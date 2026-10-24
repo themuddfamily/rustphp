@@ -1,0 +1,8 @@
+15:5 PhpNeverTypedFunctionReturnInspection: A 'never' function must not return
+18:10 PhpMissingReturnStatementInspection: Missing return statement (declared return type 'int')
+20:5 PhpUnusedLocalVariableInspection: Local variable '$x' is assigned but never read
+40:14 PhpParamsInspection: Expected 2 argument(s) for 'needs', got 1
+43:14 PhpVoidFunctionResultUsedInspection: 'nothing' returns void; its result is always null
+44:9 PhpUnusedLocalVariableInspection: Local variable '$s' is assigned but never read
+44:25 PhpParamsInspection: Expected 1 argument(s) for 'Service::__construct', got 0
+45:19 PhpParamsInspection: Expected 1 argument(s) for 'run', got 0

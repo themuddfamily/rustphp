@@ -34,4 +34,5 @@ regex.workspace = true
 rustphp-semantic = { workspace = true, features = ["typeshed"] }
 rustphp-packages = { workspace = true, features = ["python"] }
 pretty_assertions.workspace = true
+rustphp-index.workspace = true
 tempfile.workspace = true

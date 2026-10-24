@@ -315,3 +315,183 @@ fn framework_detection_and_go_to_test() {
     assert!(pest.contains("it('deposit', function () {"));
     assert_eq!(discover_pest(&pest, "t.php").len(), 2);
 }
+
+fn report(name: &str) -> String {
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/php_reports")
+            .join(name),
+    )
+    .unwrap()
+}
+
+#[test]
+fn codeception_phpspec_behat_and_infection_reports() {
+    let root = Path::new("/project");
+    let outcomes = |events: &[TestEvent]| results(events);
+    let cc = report::junit_events(Framework::Codeception, root, &report("codeception.xml"));
+    assert_eq!(
+        outcomes(&cc),
+        [
+            (
+                "tests/Unit/CalcCest.php::Tests\\Unit\\CalcCest::addsNumbers".to_string(),
+                Outcome::Passed
+            ),
+            (
+                "tests/Unit/CalcCest.php::Tests\\Unit\\CalcCest::failsOnPurpose".into(),
+                Outcome::Failed
+            ),
+            (
+                "tests/Unit/CalcCest.php::Tests\\Unit\\CalcCest::skipped".into(),
+                Outcome::Skipped
+            ),
+            (
+                "tests/Unit/CalcTest.php::Tests\\Unit\\CalcTest::testPositive".into(),
+                Outcome::Passed
+            ),
+        ]
+    );
+    let failure = cc
+        .iter()
+        .find_map(|e| match e {
+            TestEvent::Result(r) if r.outcome == Outcome::Failed => Some(r.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        crate::parse_failure_location(&failure.traceback, root),
+        Some((PathBuf::from("/project/tests/Unit/CalcCest.php"), 16))
+    );
+    let spec = report::junit_events(Framework::PhpSpec, root, &report("phpspec.xml"));
+    assert_eq!(
+        outcomes(&spec),
+        [
+            (
+                "spec/App/CalcSpec.php::spec\\App\\CalcSpec::it_is_initializable".to_string(),
+                Outcome::Passed
+            ),
+            (
+                "spec/App/CalcSpec.php::spec\\App\\CalcSpec::it_adds_numbers".into(),
+                Outcome::Passed
+            ),
+            (
+                "spec/App/CalcSpec.php::spec\\App\\CalcSpec::it_fails_on_purpose".into(),
+                Outcome::Failed
+            ),
+            (
+                "spec/App/CalcSpec.php::spec\\App\\CalcSpec::it_is_pending".into(),
+                Outcome::Skipped
+            ),
+        ]
+    );
+    let failed = spec
+        .iter()
+        .find_map(|e| match e {
+            TestEvent::Result(r) if r.outcome == Outcome::Failed => Some(r.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        failed
+            .message
+            .contains("Expected <value>[integer:4]</value>"),
+        "{}",
+        failed.message
+    );
+    assert_eq!(failed.traceback, "/project/spec/App/CalcSpec.php:22");
+    let behat = report::junit_events(Framework::Behat, root, &report("behat.xml"));
+    assert_eq!(
+        outcomes(&behat),
+        [
+            (
+                "features/calc.feature::Calculator::Adding two numbers".to_string(),
+                Outcome::Passed
+            ),
+            (
+                "features/calc.feature::Calculator::A wrong expectation".into(),
+                Outcome::Failed
+            ),
+            (
+                "features/calc.feature::Calculator::Undefined step".into(),
+                Outcome::Error
+            ),
+            (
+                "features/calc.feature::Calculator::Many sums #1".into(),
+                Outcome::Passed
+            ),
+            (
+                "features/calc.feature::Calculator::Many sums #2".into(),
+                Outcome::Failed
+            ),
+        ]
+    );
+    let infection = report::infection_events(root, &report("infection-gitlab.json"));
+    assert_eq!(
+        outcomes(&infection),
+        [(
+            "src/Calc.php::Escaped mutants::GreaterThan (line 13) #1".to_string(),
+            Outcome::Failed
+        )]
+    );
+    let feature = "Feature: F\n  Scenario: One\n    Given x\n\n  Scenario Outline: Many\n    Given <a>\n    Examples:\n      | a |\n      | 1 |\n      | 2 |\n";
+    assert_eq!(report::scenario_line(feature, "One"), Some(2));
+    assert_eq!(report::scenario_line(feature, "Many #2"), Some(10));
+    assert_eq!(report::scenario_line(feature, "Many"), Some(5));
+}
+
+#[test]
+fn cests_and_specs_are_discovered() {
+    let cest = "<?php\nnamespace Tests\\Unit;\nfinal class CalcCest\n{\n    public function _before(): void {}\n    public function addsNumbers(UnitTester $I): void {}\n    private function helper(): void {}\n}\n";
+    let found = discover_phpunit(cest, "tests/Unit/CalcCest.php");
+    let names: Vec<&str> = found[0].1.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["addsNumbers"]);
+    let spec = "<?php\nnamespace spec\\App;\nuse PhpSpec\\ObjectBehavior;\nclass CalcSpec extends ObjectBehavior\n{\n    function let() {}\n    function it_adds() {}\n    function its_total_is_zero() {}\n}\n";
+    let found = discover_phpunit(spec, "spec/App/CalcSpec.php");
+    let names: Vec<&str> = found[0].1.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["it_adds", "its_total_is_zero"]);
+    assert_eq!(found[0].0.id, "spec/App/CalcSpec.php::spec\\App\\CalcSpec");
+}
+
+#[test]
+fn spec_and_cest_navigation_and_templates() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join("composer.json"),
+        r#"{"autoload":{"psr-4":{"App\\":"src/"}}}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("spec/App")).unwrap();
+    let subject = root.join("src/Calc.php");
+    std::fs::write(&subject, "<?php\nnamespace App;\nfinal class Calc\n{\n    public function addTwo(): int { return 2; }\n}\n").unwrap();
+    let spec = root.join("spec/App/CalcSpec.php");
+    std::fs::write(&spec, "<?php").unwrap();
+    assert_eq!(
+        related::test_candidates(root, &subject),
+        std::slice::from_ref(&spec)
+    );
+    assert_eq!(
+        related::subject_candidates(root, &spec),
+        std::slice::from_ref(&subject)
+    );
+    let source = std::fs::read_to_string(&subject).unwrap();
+    let mut new =
+        related::NewTest::for_subject(root, &subject, &source, related::TestFlavour::Spec);
+    let text = new.source();
+    assert!(text.contains("namespace spec\\App;"), "{text}");
+    assert!(
+        text.contains("class CalcSpec extends ObjectBehavior"),
+        "{text}"
+    );
+    assert!(text.contains("function it_add_two()"), "{text}");
+    assert_eq!(
+        discover_phpunit(&text, "spec/App/CalcSpec.php")[0].1.len(),
+        2
+    );
+    new.flavour = related::TestFlavour::Cest;
+    let cest = new.source();
+    assert!(cest.contains("final class CalcCest"), "{cest}");
+    assert!(new.file().ends_with("CalcCest.php"));
+    assert_eq!(discover_phpunit(&cest, "tests/CalcCest.php")[0].1.len(), 1);
+}

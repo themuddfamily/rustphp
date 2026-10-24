@@ -1,0 +1,13 @@
+{
+    "require-dev": {
+        "codeception/codeception": "*",
+        "codeception/module-asserts": "*",
+        "behat/behat": "*",
+        "phpspec/phpspec": "*",
+        "infection/infection": "*",
+        "phpunit/phpunit": "*"
+    },
+    "autoload": {"psr-4": {"App\\": "src/"}},
+    "autoload-dev": {"psr-4": {"Tests\\": "tests/"}},
+    "config": {"allow-plugins": true}
+}

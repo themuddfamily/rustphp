@@ -22,7 +22,7 @@
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
-use rustphp_core::TextRange;
+use rustphp_core::{TextRange, TextSize};
 use rustphp_syntax::php::ast::{self, FunctionLike, PhpAstNode, Type};
 use rustphp_syntax::php::query::doc_comment;
 use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpSyntaxToken, PhpTokenKind as T};
@@ -159,6 +159,9 @@ impl<'a> Analyzer<'a> {
             }
             _ => {
                 if let Some(body) = func.body() {
+                    // The parameters are in scope from the body's start.
+                    let start = body.syntax().text_range().start() + TextSize::new(1);
+                    self.out.scopes.push((TextRange::empty(start), env.clone()));
                     self.statements(body.syntax(), Some(env));
                 }
             }

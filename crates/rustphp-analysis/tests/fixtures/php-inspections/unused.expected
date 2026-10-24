@@ -1,0 +1,9 @@
+5:5 PhpUnusedAliasInspection: Import 'App\Contracts\Unused' is never used [fix: Remove unused import]
+7:29 PhpUnusedAliasInspection: Import 'NotGrouped' is never used
+8:14 PhpUnusedAliasInspection: Import 'App\helpers\unused_function' is never used [fix: Remove unused import]
+16:17 PhpUnusedPrivateFieldInspection: Private property 'Holder::$never' is never used
+18:19 PhpUnusedPrivateConstantInspection: Private constant 'Holder::UNUSED' is never used
+24:44 PhpUnusedClosureUseInspection: Variable '$tmp' is imported with 'use' but never used
+35:22 PhpUnusedPrivateMethodInspection: Private method 'Holder::orphan' is never used
+35:29 PhpUnusedParameterInspection: Parameter '$unusedParam' is never used
+50:53 PhpUnusedParameterInspection: Parameter '$unused' is never used

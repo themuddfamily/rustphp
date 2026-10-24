@@ -1,0 +1,1570 @@
+//! The PHP layout engine: rewrites the whitespace between the tokens of the
+//! lossless CST (line breaks, blank lines, indentation, spaces) according to
+//! the PHP code style ([`PhpStyle`]). Tokens themselves are kept, except for
+//! the opt-in code conversions (keyword / constant case, short arrays,
+//! trailing commas), so the syntax tree of the result equals the input's
+//! modulo whitespace; the existing line breaks inside statements are kept
+//! (`KEEP_LINE_BREAKS`), statement and block structure is normalized.
+//!
+//! Files mixing PHP and HTML are formatted conservatively: line structure
+//! and indentation stay as written, only the spacing within lines changes.
+
+use std::collections::{HashMap, HashSet};
+
+use rustphp_core::{TextRange, TextSize};
+use rustphp_settings::php_style::PhpStyle;
+use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpSyntaxToken, PhpTokenKind as T};
+
+/// One non-whitespace token with the whitespace before it.
+struct Item {
+    token: PhpSyntaxToken,
+    kind: T,
+    /// Whitespace before the token (original).
+    gap: TextRange,
+    gap_text: String,
+    /// Inside a string / heredoc / backticks: spacing is content.
+    in_string: bool,
+}
+
+struct Ctx {
+    /// Item index of the opening bracket (or pseudo opener).
+    opener: usize,
+    hanging: bool,
+}
+
+pub(crate) struct Layout<'a> {
+    style: &'a PhpStyle,
+    text: &'a str,
+    items: Vec<Item>,
+    /// Item index by token start offset.
+    index: HashMap<TextSize, usize>,
+    /// Output: (gap range, new gap) and per-item replacement text.
+    pub(crate) gaps: Vec<String>,
+    pub(crate) replace: Vec<Option<String>>,
+    /// Indent (columns) of the output line each item is on.
+    line_indent: Vec<usize>,
+    /// Openers of argument / parameter / array lists placed one item per
+    /// line (chop down), decided by an earlier pass.
+    pub(crate) chop: HashSet<usize>,
+    /// The closing bracket of each opening bracket.
+    partner: Vec<Option<usize>>,
+    /// Output column each item starts at.
+    column: Vec<usize>,
+    stack: Vec<Ctx>,
+    conservative: bool,
+    indent_unit: usize,
+    continuation: usize,
+    tabs: bool,
+    tab_size: usize,
+    /// Items whose text gets a trailing comma appended.
+    pub(crate) append_comma: Vec<bool>,
+}
+
+/// A keyword token used as a name (`Foo::CLASS_CONST`, `->list()`,
+/// `function match()`, `case ARRAY`): never re-cased, spaced like a name.
+pub(crate) fn keyword_is_name(token: &PhpSyntaxToken) -> bool {
+    if matches!(parent_kind(token), Some(N::Identifier | N::Name)) {
+        return true;
+    }
+    let mut prev = token.prev_token();
+    while let Some(t) = prev.clone() {
+        if t.kind().is_trivia() || t.kind() == T::Whitespace {
+            prev = t.prev_token();
+        } else {
+            break;
+        }
+    }
+    prev.is_some_and(|t| {
+        matches!(
+            t.kind().token(),
+            Some(
+                T::ObjectOperator
+                    | T::NullsafeObjectOperator
+                    | T::DoubleColon
+                    | T::Function
+                    | T::Const
+            )
+        )
+    }) && !matches!(token.kind().token(), Some(T::Class))
+}
+
+/// The first non-trivia token of a node.
+fn first_sig(node: &PhpSyntaxNode) -> Option<PhpSyntaxToken> {
+    let range = node.text_range();
+    let mut token = node.first_token();
+    while let Some(t) = token {
+        if t.text_range().start() >= range.end() {
+            return None;
+        }
+        if !t.kind().is_trivia() {
+            return Some(t);
+        }
+        token = t.next_token();
+    }
+    None
+}
+
+/// The last non-trivia token of a node.
+fn last_sig(node: &PhpSyntaxNode) -> Option<PhpSyntaxToken> {
+    let range = node.text_range();
+    let mut token = node.last_token();
+    while let Some(t) = token {
+        if t.text_range().end() <= range.start() {
+            return None;
+        }
+        if !t.kind().is_trivia() {
+            return Some(t);
+        }
+        token = t.prev_token();
+    }
+    None
+}
+
+fn parent_kind(token: &PhpSyntaxToken) -> Option<N> {
+    token.parent().and_then(|p| p.kind().node())
+}
+
+fn node_kind(node: &PhpSyntaxNode) -> Option<N> {
+    node.kind().node()
+}
+
+fn is_statement(kind: N) -> bool {
+    matches!(
+        kind,
+        N::ExprStmt
+            | N::EchoStmt
+            | N::NamespaceDecl
+            | N::UseDecl
+            | N::ConstDecl
+            | N::FunctionDecl
+            | N::ClassDecl
+            | N::InterfaceDecl
+            | N::TraitDecl
+            | N::EnumDecl
+            | N::MethodDecl
+            | N::PropertyDecl
+            | N::ClassConstDecl
+            | N::EnumCase
+            | N::TraitUse
+            | N::IfStmt
+            | N::WhileStmt
+            | N::DoWhileStmt
+            | N::ForStmt
+            | N::ForeachStmt
+            | N::SwitchStmt
+            | N::BreakStmt
+            | N::ContinueStmt
+            | N::ReturnStmt
+            | N::GlobalStmt
+            | N::StaticVarStmt
+            | N::UnsetStmt
+            | N::DeclareStmt
+            | N::TryStmt
+            | N::GotoStmt
+            | N::LabelStmt
+            | N::HaltCompilerStmt
+            | N::EmptyStmt
+            | N::CaseClause
+            | N::InlineHtml
+    )
+}
+
+/// Brackets the layout tracks (outside strings).
+fn opens(kind: T) -> bool {
+    matches!(kind, T::LBrace | T::LParen | T::LBracket | T::Attribute)
+}
+
+fn closes(kind: T) -> bool {
+    matches!(kind, T::RBrace | T::RParen | T::RBracket)
+}
+
+/// Block-like brace containers (statements inside, one per line).
+fn block_container(token: &PhpSyntaxToken) -> Option<N> {
+    if !matches!(token.kind().token(), Some(T::LBrace | T::RBrace)) {
+        return None;
+    }
+    let parent = parent_kind(token)?;
+    matches!(
+        parent,
+        N::Block | N::MemberList | N::CaseList | N::TraitAdaptationList | N::PropertyHookList
+    )
+    .then_some(parent)
+}
+
+impl<'a> Layout<'a> {
+    pub(crate) fn new(root: &PhpSyntaxNode, text: &'a str, style: &'a PhpStyle) -> Self {
+        let mut items = Vec::new();
+        let mut pending_ws = String::new();
+        let mut gap_start = TextSize::from(0);
+        let mut conservative = false;
+        for element in root.descendants_with_tokens() {
+            let Some(token) = element.into_token() else {
+                continue;
+            };
+            let kind = token.kind().token().unwrap_or(T::BadCharacter);
+            if kind == T::Whitespace {
+                if pending_ws.is_empty() {
+                    gap_start = token.text_range().start();
+                }
+                pending_ws.push_str(token.text());
+                continue;
+            }
+            if matches!(kind, T::InlineHtml | T::CloseTag | T::OpenTagWithEcho) {
+                conservative = true;
+            }
+            let start = token.text_range().start();
+            let gap = if pending_ws.is_empty() {
+                TextRange::empty(start)
+            } else {
+                TextRange::new(gap_start, start)
+            };
+            let in_string = token.parent_ancestors().any(|n| {
+                matches!(
+                    node_kind(&n),
+                    Some(N::InterpolatedString | N::Heredoc | N::ShellExec)
+                ) && n.first_token().as_ref() != Some(&token)
+            });
+            items.push(Item {
+                token,
+                kind,
+                gap,
+                gap_text: std::mem::take(&mut pending_ws),
+                in_string,
+            });
+        }
+        // A file that is one `<?php` block (no later HTML) is not conservative.
+        let index = items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| (item.token.text_range().start(), i))
+            .collect();
+        let n = items.len();
+        let mut partner = vec![None; n];
+        let mut open_stack = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            if item.in_string {
+                continue;
+            }
+            if opens(item.kind) {
+                open_stack.push(i);
+            } else if closes(item.kind) {
+                if let Some(open) = open_stack.pop() {
+                    partner[open] = Some(i);
+                }
+            }
+        }
+        let tabs = style.flag("USE_TAB_CHARACTER");
+        Layout {
+            style,
+            text,
+            items,
+            index,
+            gaps: vec![String::new(); n],
+            replace: vec![None; n],
+            line_indent: vec![0; n],
+            column: vec![0; n],
+            partner,
+            chop: HashSet::new(),
+            stack: Vec::new(),
+            conservative,
+            indent_unit: style.number("INDENT_SIZE").max(1),
+            continuation: style.number("CONTINUATION_INDENT_SIZE"),
+            tabs,
+            tab_size: style.number("TAB_SIZE").max(1),
+            append_comma: vec![false; n],
+        }
+    }
+
+    /// The whitespace after the last token.
+    pub(crate) fn trailing(&self) -> (TextRange, String) {
+        let end = TextSize::of(self.text);
+        let last_end = self
+            .items
+            .last()
+            .map(|i| i.token.text_range().end())
+            .unwrap_or_default();
+        let range = TextRange::new(last_end, end);
+        let original = &self.text[range];
+        let new = if self.conservative || self.items.last().is_some_and(|i| i.kind == T::InlineHtml)
+        {
+            original.to_string()
+        } else if original.contains('\n') || self.items.last().is_some_and(|i| i.kind == T::OpenTag)
+        {
+            "\n".into()
+        } else {
+            original.to_string()
+        };
+        (range, new)
+    }
+
+    pub(crate) fn item_gap(&self, i: usize) -> TextRange {
+        self.items[i].gap
+    }
+
+    pub(crate) fn item_range(&self, i: usize) -> TextRange {
+        self.items[i].token.text_range()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    fn width(&self, text: &str) -> usize {
+        text.chars()
+            .map(|c| if c == '\t' { self.tab_size } else { 1 })
+            .sum()
+    }
+
+    /// The output column after item `i`.
+    fn end_column(&self, i: usize) -> usize {
+        let text = self.replace[i]
+            .as_deref()
+            .unwrap_or(self.items[i].token.text());
+        let comma = usize::from(self.append_comma[i]);
+        match text.rfind('\n') {
+            Some(pos) => self.width(&text[pos + 1..]) + comma,
+            None => self.column[i] + self.width(text) + comma,
+        }
+    }
+
+    fn whitespace(&self, columns: usize) -> String {
+        if self.tabs {
+            let mut s = "\t".repeat(columns / self.tab_size);
+            s.push_str(&" ".repeat(columns % self.tab_size));
+            s
+        } else {
+            " ".repeat(columns)
+        }
+    }
+
+    fn is_comment(&self, i: usize) -> bool {
+        matches!(self.items[i].kind, T::Comment | T::DocComment)
+    }
+
+    fn is_line_comment(&self, i: usize) -> bool {
+        self.items[i].kind == T::Comment && !self.items[i].token.text().starts_with("/*")
+    }
+
+    fn prev_sig(&self, i: usize) -> Option<usize> {
+        (0..i).rev().find(|&j| !self.is_comment(j))
+    }
+
+    fn next_sig(&self, i: usize) -> Option<usize> {
+        (i..self.items.len()).find(|&j| !self.is_comment(j))
+    }
+
+    fn kind(&self, i: usize) -> T {
+        self.items[i].kind
+    }
+
+    /// Runs the layout; fills `gaps`, `replace` and `append_comma`.
+    pub(crate) fn run(&mut self) {
+        self.conversions();
+        for i in 0..self.items.len() {
+            let gap = self.gap(i);
+            self.column[i] = match gap.rfind('\n') {
+                Some(pos) => self.width(&gap[pos + 1..]),
+                None if i == 0 => self.width(&gap),
+                None => self.end_column(i - 1) + self.width(&gap),
+            };
+            self.gaps[i] = gap;
+            let item = &self.items[i];
+            if item.in_string {
+                continue;
+            }
+            let kind = item.kind;
+            if closes(kind) && !self.stack.is_empty() {
+                self.stack.pop();
+            }
+            if opens(kind) {
+                self.stack.push(Ctx {
+                    opener: i,
+                    hanging: false,
+                });
+            }
+        }
+    }
+
+    // ----- conversions ------------------------------------------------------
+
+    fn conversions(&mut self) {
+        let lower_bool = self.style.flag("LOWER_CASE_BOOLEAN_CONST");
+        let upper_bool = self.style.flag("UPPER_CASE_BOOLEAN_CONST");
+        let lower_null = self.style.flag("LOWER_CASE_NULL_CONST");
+        let upper_null = self.style.flag("UPPER_CASE_NULL_CONST");
+        let lower_keywords = self.style.flag("LOWER_CASE_KEYWORDS");
+        let short_arrays = self.style.flag("FORCE_SHORT_DECLARATION_ARRAY_STYLE");
+        for i in 0..self.items.len() {
+            let item = &self.items[i];
+            if item.in_string {
+                continue;
+            }
+            let text = item.token.text();
+            let lower = text.to_ascii_lowercase();
+            let in_const_fetch = item
+                .token
+                .parent()
+                .is_some_and(|p| node_kind(&p) == Some(N::Name))
+                && item
+                    .token
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .is_some_and(|p| node_kind(&p) == Some(N::ConstFetch));
+            if item.kind == T::String && in_const_fetch {
+                let converted = match lower.as_str() {
+                    "true" | "false" if upper_bool => Some(lower.to_ascii_uppercase()),
+                    "true" | "false" if lower_bool => Some(lower.clone()),
+                    "null" if upper_null => Some("NULL".to_string()),
+                    "null" if lower_null => Some("null".to_string()),
+                    _ => None,
+                };
+                if let Some(converted) = converted.filter(|c| c != text) {
+                    self.replace[i] = Some(converted);
+                }
+            } else if lower_keywords
+                && item.kind.is_keyword()
+                && !keyword_is_name(&item.token)
+                && !item.kind.is_magic_constant()
+                && text != lower
+                && !text.contains(char::is_whitespace)
+            {
+                self.replace[i] = Some(lower.clone());
+            }
+            if item.kind == T::Comment && !text.starts_with("/*") && text.trim_end() != text {
+                self.replace[i] = Some(text.trim_end().to_string());
+            }
+            let item = &self.items[i];
+            if short_arrays
+                && item.kind == T::Array
+                && parent_kind(&item.token) == Some(N::ArrayExpr)
+            {
+                // `array(` … `)` → `[` … `]`
+                let open = i + 1;
+                if open < self.items.len()
+                    && self.items[open].kind == T::LParen
+                    && !self.items[open].gap_text.contains('\n')
+                {
+                    if let Some(close) = self.partner[open] {
+                        self.replace[i] = Some(String::new());
+                        self.replace[open] = Some("[".into());
+                        self.replace[close] = Some("]".into());
+                    }
+                }
+            }
+        }
+    }
+
+    // ----- gaps -------------------------------------------------------------
+
+    fn gap(&mut self, b: usize) -> String {
+        let original = self.items[b].gap_text.clone();
+        if b == 0 {
+            return original;
+        }
+        let a = b - 1;
+        // `array` converted to `[`: nothing between it and `(`.
+        if self.replace[a].as_deref() == Some("") {
+            return String::new();
+        }
+        if self.items[b].in_string {
+            self.line_indent[b] = self.line_indent[a];
+            return original;
+        }
+        if self.kind(b) == T::OpenTag {
+            self.line_indent[b] = 0;
+            return original;
+        }
+        if self.kind(a) == T::OpenTag && self.conservative && !original.contains('\n') {
+            self.line_indent[b] = 0;
+            return original;
+        }
+        if self.kind(a) == T::OpenTag && !self.conservative {
+            // `<?php` carries its own whitespace (up to one newline).
+            let n = original.matches('\n').count();
+            let keep = self.style.number("KEEP_BLANK_LINES_IN_DECLARATIONS");
+            let minimum = self.style.number("BLANK_LINES_AFTER_OPENING_TAG");
+            self.line_indent[b] = 0;
+            if self.items[a].token.text().ends_with('\n') {
+                return "\n".repeat(n.min(keep).max(minimum));
+            }
+            let tag = self.items[a].token.text();
+            if n == 0
+                && self.style.flag("NEW_LINE_AFTER_PHP_OPENING_TAG")
+                && tag.trim_end().eq_ignore_ascii_case("<?php")
+            {
+                self.replace[a] = Some(tag.trim_end().to_string());
+                return "\n".repeat(minimum + 1);
+            }
+            if n == 0 {
+                return original;
+            }
+            return "\n".repeat(n.min(keep + 1).max(minimum + 1));
+        }
+        let original_newlines = original.matches('\n').count();
+        let newlines = if self.conservative {
+            original_newlines
+        } else {
+            self.newlines(a, b, original_newlines)
+        };
+        if newlines == 0 {
+            self.line_indent[b] = self.line_indent[a];
+            let space = self.space(a, b, &original);
+            return space;
+        }
+        // A trailing comma for multiline arrays.
+        if matches!(self.kind(b), T::RBracket | T::RParen) {
+            self.maybe_trailing_comma(b);
+        }
+        if let Some(top) = self.stack.last_mut() {
+            if top.opener == a {
+                top.hanging = true;
+            }
+        }
+        let indent = if self.conservative {
+            let last_line = original.rsplit('\n').next().unwrap_or("");
+            last_line
+                .chars()
+                .map(|c| if c == '\t' { self.tab_size } else { 1 })
+                .sum()
+        } else {
+            self.indent(b)
+        };
+        self.line_indent[b] = indent;
+        // Block / doc comments keep their inner lines aligned.
+        if matches!(self.kind(b), T::DocComment | T::Comment)
+            && self.items[b].token.text().contains('\n')
+        {
+            self.realign_comment(b, indent);
+        }
+        let mut gap = "\n".repeat(newlines);
+        gap.push_str(&self.whitespace(indent));
+        gap
+    }
+
+    fn maybe_trailing_comma(&mut self, close: usize) {
+        let option = match parent_kind(&self.items[close].token) {
+            Some(N::ArrayExpr) => "COMMA_AFTER_LAST_ARRAY_ELEMENT",
+            Some(N::ArgList) => "COMMA_AFTER_LAST_ARGUMENT",
+            Some(N::ParamList) => "COMMA_AFTER_LAST_PARAMETER",
+            Some(N::ClosureUseList) => "COMMA_AFTER_LAST_CLOSURE_USE_VAR",
+            _ => return,
+        };
+        if !self.style.flag(option) {
+            return;
+        }
+        let Some(prev) = self.prev_sig(close) else {
+            return;
+        };
+        if matches!(self.kind(prev), T::Comma | T::LBracket | T::LParen) {
+            return;
+        }
+        self.append_comma[prev] = true;
+    }
+
+    fn realign_comment(&mut self, i: usize, indent: usize) {
+        let text = self.items[i].token.text();
+        let mut lines = text.split('\n');
+        let first = lines.next().unwrap_or("").trim_end();
+        let mut out = first.to_string();
+        for line in lines {
+            out.push('\n');
+            let line = line.trim_end();
+            let trimmed = line.trim_start();
+            if trimmed.starts_with('*') {
+                out.push_str(&self.whitespace(indent));
+                out.push(' ');
+                out.push_str(trimmed);
+            } else {
+                out.push_str(line);
+            }
+        }
+        if out != text {
+            self.replace[i] = Some(out);
+        }
+    }
+
+    /// Statement-level containers for blank-line caps.
+    fn in_declarations(&self, b: usize) -> bool {
+        let token = &self.items[b].token;
+        for node in token.parent_ancestors() {
+            match node_kind(&node) {
+                Some(N::MemberList) | Some(N::SourceFile) => return true,
+                Some(N::Block) => {
+                    return node
+                        .parent()
+                        .is_some_and(|p| node_kind(&p) == Some(N::NamespaceDecl))
+                }
+                Some(N::CaseList) | Some(N::AltBlock) => return false,
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// The statement node (or class member) an item starts, if any.
+    fn starts(&self, i: usize) -> Option<PhpSyntaxNode> {
+        let start = self.items[i].token.text_range().start();
+        let mut found = None;
+        for node in self.items[i].token.parent_ancestors() {
+            if first_sig(&node).map(|t| t.text_range().start()) != Some(start) {
+                break;
+            }
+            if node_kind(&node).is_some_and(is_statement) {
+                found = Some(node.clone());
+            }
+        }
+        found
+    }
+
+    /// The statement (or member) an item ends.
+    fn ends(&self, i: usize) -> Option<PhpSyntaxNode> {
+        let end = self.items[i].token.text_range().end();
+        let mut found = None;
+        for node in self.items[i].token.parent_ancestors() {
+            if last_sig(&node).map(|t| t.text_range().end()) != Some(end) {
+                break;
+            }
+            if node_kind(&node).is_some_and(is_statement) {
+                found = Some(node.clone());
+            }
+        }
+        found
+    }
+
+    fn brace_style_key(&self, brace: usize) -> Option<&'static str> {
+        let token = &self.items[brace].token;
+        let container = parent_kind(token)?;
+        let owner = token.parent()?.parent();
+        let owner_kind = owner.as_ref().and_then(node_kind);
+        Some(match (container, owner_kind) {
+            (N::MemberList, Some(N::AnonymousClass)) => "LAMBDA_BRACE_STYLE",
+            (N::MemberList, _) => "CLASS_BRACE_STYLE",
+            (N::Block, Some(N::FunctionDecl | N::MethodDecl)) => "METHOD_BRACE_STYLE",
+            (N::Block, Some(N::Closure)) => "LAMBDA_BRACE_STYLE",
+            (N::Block, Some(N::NamespaceDecl)) => "NAMESPACE_BRACE_STYLE",
+            (N::Block, _) | (N::CaseList, _) => "BRACE_STYLE",
+            _ => return None,
+        })
+    }
+
+    fn newlines(&self, a: usize, b: usize, n: usize) -> usize {
+        let ta = &self.items[a].token;
+        let tb = &self.items[b].token;
+        let ka = self.kind(a);
+        let kb = self.kind(b);
+        let code_cap = self.style.number("KEEP_BLANK_LINES_IN_CODE") + 1;
+        let decl_cap = self.style.number("KEEP_BLANK_LINES_IN_DECLARATIONS") + 1;
+        let mut cap = if self.in_declarations(b) {
+            decl_cap
+        } else {
+            code_cap
+        };
+        if self.is_line_comment(a) {
+            return n.clamp(1, cap);
+        }
+        if let Some(forced) = self
+            .chop_newlines(a, b)
+            .filter(|_| !(self.is_comment(b) && n == 0))
+        {
+            return n.clamp(forced, cap.max(forced));
+        }
+        let a_block = block_container(ta).filter(|_| ka == T::LBrace);
+        let b_block = block_container(tb).filter(|_| kb == T::RBrace);
+        // `{` of a block / class body placed by the brace style.
+        if kb == T::LBrace
+            && block_container(tb).is_some()
+            && !self.is_comment(a)
+            && !self.standalone_block(b)
+        {
+            let empty = self.matching_close(b) == Some(b + 1);
+            let key = self.brace_style_key(b);
+            let force = match key {
+                Some("METHOD_BRACE_STYLE") => self.style.flag("FORCE_EMPTY_METHODS_IN_ONE_LINE"),
+                Some("CLASS_BRACE_STYLE") => self.style.flag("FORCE_EMPTY_CLASSES_IN_ONE_LINE"),
+                _ => false,
+            };
+            if empty && force {
+                return 0;
+            }
+            let style = self.brace_style_key(b).map(|k| self.style.choice(k));
+            let header_wrapped = tb
+                .parent()
+                .and_then(|c| c.parent())
+                .and_then(|owner| {
+                    owner
+                        .children()
+                        .find(|c| node_kind(c) == Some(N::ParamList))
+                })
+                .and_then(|params| self.first_item(&params))
+                .and_then(|open| self.partner[open].map(|close| (open, close)))
+                .is_some_and(|(open, close)| {
+                    (open + 1..=close).any(|k| self.gaps[k].contains('\n'))
+                });
+            return match style.as_deref() {
+                Some("end_of_line") => 0,
+                Some("next_line_if_wrapped") => usize::from(header_wrapped),
+                Some(_)
+                    if header_wrapped
+                        && self.style.flag("KEEP_RPAREN_AND_LBRACE_ON_ONE_LINE")
+                        && self.brace_style_key(b) == Some("METHOD_BRACE_STYLE") =>
+                {
+                    0
+                }
+                Some(_) => 1,
+                None => n.min(1),
+            };
+        }
+        if let Some(container) = a_block {
+            // Empty `{}`: on one line only when the style asks for it.
+            if b_block.is_some() && self.matching_close(a) == Some(b) {
+                return usize::from(!self.empty_body_on_one_line(a, n));
+            }
+            let extra = match (container, self.brace_style_key(a)) {
+                (N::MemberList, _) => 0,
+                (_, Some("METHOD_BRACE_STYLE")) => {
+                    self.style.number("BLANK_LINES_BEFORE_METHOD_BODY")
+                }
+                _ => cap - 1,
+            };
+            if self.is_comment(b) && n == 0 {
+                return 0;
+            }
+            return n.clamp(1, 1 + extra);
+        }
+        if b_block.is_some() {
+            cap = self.style.number("KEEP_BLANK_LINES_BEFORE_RBRACE") + 1;
+            return n.clamp(1, cap);
+        }
+        // `}` followed by else / catch / finally / while (do-while).
+        if ka == T::RBrace && block_container(ta).is_some() {
+            let option = match kb {
+                T::Else | T::ElseIf => Some("ELSE_ON_NEW_LINE"),
+                T::Catch => Some("CATCH_ON_NEW_LINE"),
+                T::Finally => Some("FINALLY_ON_NEW_LINE"),
+                T::While if parent_kind(tb) == Some(N::DoWhileStmt) => Some("WHILE_ON_NEW_LINE"),
+                _ => None,
+            };
+            if let Some(option) = option {
+                return usize::from(self.style.flag(option));
+            }
+            let expression_block = ta
+                .parent()
+                .and_then(|p| p.parent())
+                .and_then(|p| node_kind(&p))
+                .is_some_and(|k| matches!(k, N::Closure | N::AnonymousClass | N::MatchExpr));
+            if expression_block {
+                return n.min(cap);
+            }
+            if self.is_comment(b) && n == 0 {
+                return 0;
+            }
+            return self.with_minimum(a, b, n.clamp(1, cap));
+        }
+        // Statement ends.
+        if ka == T::Semicolon {
+            let in_for_header = parent_kind(ta) == Some(N::ForStmt);
+            if !in_for_header {
+                if self.is_comment(b) && n == 0 {
+                    return 0;
+                }
+                if kb == T::CloseTag {
+                    return n.min(1);
+                }
+                return self.with_minimum(a, b, n.clamp(1, cap));
+            }
+        }
+        // `case x:` / alternative syntax `:` starts a body.
+        if ka == T::Colon && self.opens_body(a) {
+            if self.is_comment(b) && n == 0 {
+                return 0;
+            }
+            return n.clamp(1, cap);
+        }
+        n.min(cap)
+    }
+
+    /// The list (opener item, option prefix) a list token belongs to.
+    fn list_of(&self, i: usize) -> Option<(usize, &'static str)> {
+        let token = &self.items[i].token;
+        let parent = token.parent()?;
+        let prefix = match node_kind(&parent)? {
+            N::ArgList => "CALL_PARAMETERS",
+            N::ParamList => "METHOD_PARAMETERS",
+            N::ArrayExpr => "ARRAY_INITIALIZER",
+            _ => return None,
+        };
+        let opener = self.first_item(&parent)?;
+        let opener = if self.kind(opener) == T::Array {
+            opener + 1
+        } else {
+            opener
+        };
+        (matches!(self.kind(opener), T::LParen | T::LBracket) && self.partner[opener].is_some())
+            .then_some((opener, prefix))
+    }
+
+    /// Minimum newlines in a chopped list: after `(` / before `)` (per the
+    /// `…_ON_NEXT_LINE` options) and after every top-level comma.
+    fn chop_newlines(&self, a: usize, b: usize) -> Option<usize> {
+        if self.chop.is_empty() {
+            return None;
+        }
+        let paren = |prefix: &str, which: &str| -> bool {
+            let key = match (prefix, which) {
+                ("ARRAY_INITIALIZER", "L") => "ARRAY_INITIALIZER_LBRACE_ON_NEXT_LINE".to_string(),
+                ("ARRAY_INITIALIZER", _) => "ARRAY_INITIALIZER_RBRACE_ON_NEXT_LINE".to_string(),
+                (p, "L") => format!("{p}_LPAREN_ON_NEXT_LINE"),
+                (p, _) => format!("{p}_RPAREN_ON_NEXT_LINE"),
+            };
+            self.style.flag(&key)
+        };
+        if let Some((opener, prefix)) = self.list_of(a) {
+            if self.chop.contains(&opener) {
+                if a == opener && self.partner[opener] != Some(b) && paren(prefix, "L") {
+                    return Some(1);
+                }
+                if self.kind(a) == T::Comma && self.partner[opener] != Some(b) {
+                    return Some(1);
+                }
+            }
+        }
+        if let Some((opener, prefix)) = self.list_of(b) {
+            if self.chop.contains(&opener)
+                && self.partner[opener] == Some(b)
+                && opener != a
+                && paren(prefix, "R")
+            {
+                return Some(1);
+            }
+        }
+        None
+    }
+
+    /// Lists the wrap options chop down after this pass: "chop down if long"
+    /// lists already split across lines or longer than the right margin,
+    /// "wrap always" lists with several items.
+    pub(crate) fn lists_to_chop(&self) -> HashSet<usize> {
+        let margin = self.style.number("RIGHT_MARGIN");
+        let mut out = HashSet::new();
+        for opener in 0..self.items.len() {
+            if !matches!(self.kind(opener), T::LParen | T::LBracket) || self.items[opener].in_string
+            {
+                continue;
+            }
+            let Some((list, prefix)) = self.list_of(opener) else {
+                continue;
+            };
+            if list != opener {
+                continue;
+            }
+            let Some(close) = self.partner[opener] else {
+                continue;
+            };
+            let mode = self.style.choice(&format!("{prefix}_WRAP"));
+            let commas: Vec<usize> = (opener + 1..close)
+                .filter(|&k| {
+                    self.kind(k) == T::Comma && self.list_of(k).map(|l| l.0) == Some(opener)
+                })
+                .collect();
+            let level_gaps = std::iter::once(opener + 1)
+                .chain(commas.iter().map(|&c| c + 1))
+                .chain(std::iter::once(close))
+                .filter(|&k| k <= close);
+            let multiline = level_gaps.into_iter().any(|k| self.gaps[k].contains('\n'));
+            let one_line = !(opener + 1..=close).any(|k| self.gaps[k].contains('\n'));
+            let chop = match mode.as_str() {
+                "on_every_item" => {
+                    multiline || one_line && self.end_column(close) > margin && close > opener + 1
+                }
+                "split_into_lines" => !commas.is_empty() || multiline,
+                _ => false,
+            };
+            if chop {
+                out.insert(opener);
+            }
+        }
+        out
+    }
+
+    /// Blank-line minimums between members, after imports, namespaces and
+    /// top-level declarations, before `return`.
+    fn with_minimum(&self, a: usize, b: usize, newlines: usize) -> usize {
+        let Some(next) = self.next_sig(b) else {
+            return newlines;
+        };
+        if block_container(&self.items[next].token).is_some() && self.kind(next) == T::RBrace {
+            return newlines;
+        }
+        let ended = self.ends(a);
+        let started = self.starts(next);
+        let ended_kind = ended.as_ref().and_then(node_kind);
+        let started_kind = started.as_ref().and_then(node_kind);
+        let mut minimum = 0;
+        let in_members = ended
+            .as_ref()
+            .and_then(|n| n.parent())
+            .is_some_and(|p| node_kind(&p) == Some(N::MemberList));
+        if in_members {
+            let around = |kind: Option<N>| match kind {
+                Some(N::MethodDecl) => self.style.number("BLANK_LINES_AROUND_METHOD"),
+                Some(N::PropertyDecl) => self.style.number("BLANK_LINES_AROUND_FIELD"),
+                Some(N::ClassConstDecl) => self.style.number("BLANK_LINES_AROUND_CONSTANTS"),
+                _ => 0,
+            };
+            minimum = if matches!(ended_kind, Some(N::MethodDecl))
+                || matches!(started_kind, Some(N::MethodDecl))
+            {
+                self.style.number("BLANK_LINES_AROUND_METHOD")
+            } else if ended_kind == started_kind {
+                around(ended_kind)
+            } else {
+                around(ended_kind).max(around(started_kind))
+            };
+        } else {
+            match ended_kind {
+                Some(N::UseDecl) if started_kind != Some(N::UseDecl) => {
+                    minimum = self.style.number("BLANK_LINES_AFTER_IMPORTS")
+                }
+                Some(N::NamespaceDecl) => minimum = self.style.number("BLANK_LINES_AFTER_PACKAGE"),
+                Some(
+                    N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl | N::FunctionDecl,
+                ) => minimum = self.style.number("BLANK_LINES_AROUND_CLASS"),
+                _ => {}
+            }
+            match started_kind {
+                Some(N::NamespaceDecl) => {
+                    minimum = minimum.max(self.style.number("BLANK_LINES_BEFORE_PACKAGE"))
+                }
+                Some(N::UseDecl) if ended_kind != Some(N::UseDecl) => {
+                    minimum = minimum.max(self.style.number("BLANK_LINES_BEFORE_IMPORTS"))
+                }
+                Some(
+                    N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl | N::FunctionDecl,
+                ) => minimum = minimum.max(self.style.number("BLANK_LINES_AROUND_CLASS")),
+                Some(N::ReturnStmt) if self.style.flag("BLANK_LINE_BEFORE_RETURN_STATEMENT") => {
+                    minimum = minimum.max(1)
+                }
+                _ => {}
+            }
+        }
+        newlines.max(1 + minimum)
+    }
+
+    /// Whether the empty body opened at `open` stays `{}`.
+    fn empty_body_on_one_line(&self, open: usize, newlines: usize) -> bool {
+        match self.brace_style_key(open) {
+            Some("METHOD_BRACE_STYLE") => {
+                self.style.flag("FORCE_EMPTY_METHODS_IN_ONE_LINE")
+                    || newlines == 0 && self.style.flag("KEEP_SIMPLE_METHODS_IN_ONE_LINE")
+            }
+            Some("CLASS_BRACE_STYLE") => {
+                self.style.flag("FORCE_EMPTY_CLASSES_IN_ONE_LINE")
+                    || newlines == 0 && self.style.flag("KEEP_SIMPLE_CLASSES_IN_ONE_LINE")
+            }
+            _ => newlines == 0 && self.style.flag("KEEP_SIMPLE_BLOCKS_IN_ONE_LINE"),
+        }
+    }
+
+    fn matching_close(&self, open: usize) -> Option<usize> {
+        self.partner[open]
+    }
+
+    /// The `:` of `case x:`, `switch (…):` or an alternative-syntax header.
+    fn opens_body(&self, colon: usize) -> bool {
+        let token = &self.items[colon].token;
+        match parent_kind(token) {
+            Some(N::CaseClause) | Some(N::CaseList) => true,
+            _ => token
+                .next_sibling_or_token()
+                .and_then(|n| {
+                    let mut next = Some(n);
+                    while let Some(e) = next.clone() {
+                        if e.as_token().is_some_and(|t| {
+                            t.kind().is_trivia() || t.kind().token() == Some(T::Whitespace)
+                        }) {
+                            next = e.next_sibling_or_token();
+                        } else {
+                            break;
+                        }
+                    }
+                    next
+                })
+                .and_then(|e| e.into_node())
+                .is_some_and(|n| node_kind(&n) == Some(N::AltBlock)),
+        }
+    }
+
+    // ----- indentation ------------------------------------------------------
+
+    /// Item index of a node's first significant token.
+    fn first_item(&self, node: &PhpSyntaxNode) -> Option<usize> {
+        first_sig(node).and_then(|t| self.index.get(&t.text_range().start()).copied())
+    }
+
+    /// A `{ … }` block used as a statement of its own.
+    fn standalone_block(&self, brace: usize) -> bool {
+        let token = &self.items[brace].token;
+        parent_kind(token) == Some(N::Block)
+            && token
+                .parent()
+                .and_then(|b| b.parent())
+                .and_then(|p| node_kind(&p))
+                .is_none_or(|k| matches!(k, N::SourceFile | N::Block | N::AltBlock | N::CaseClause))
+    }
+
+    /// The indent of the line starting the declaration / statement that owns
+    /// the block opened (or closed) by `brace`.
+    fn owner_indent(&self, brace: usize) -> usize {
+        let token = &self.items[brace].token;
+        let owner = token.parent().and_then(|container| {
+            if self.standalone_block(brace) {
+                None
+            } else {
+                container.parent()
+            }
+        });
+        owner
+            .and_then(|owner| self.first_item(&owner))
+            .filter(|&first| first < brace)
+            .map_or_else(
+                || self.line_indent[brace.min(self.line_indent.len() - 1)],
+                |first| self.line_indent[first],
+            )
+    }
+
+    /// The indent of a context's closer and the indent of its content.
+    /// The third value: `None` for blocks, `Some(hanging)` for brackets.
+    fn context_indents(&self, ctx: &Ctx) -> (usize, usize, Option<bool>) {
+        let opener = &self.items[ctx.opener].token;
+        let block = block_container(opener).is_some() && !self.standalone_block(ctx.opener);
+        if block {
+            let base = self.owner_indent(ctx.opener);
+            return (base, base + self.indent_unit, None);
+        }
+        let base = self.line_indent[ctx.opener];
+        let match_arms = parent_kind(opener) == Some(N::MatchArmList);
+        if ctx.hanging || match_arms || block_container(opener).is_some() {
+            let hanging = !match_arms && block_container(opener).is_none();
+            (
+                base,
+                base + self.indent_unit,
+                if hanging { Some(true) } else { None },
+            )
+        } else {
+            let align = match parent_kind(opener) {
+                Some(N::ParamList) => self.style.flag("ALIGN_MULTILINE_PARAMETERS"),
+                Some(N::ArgList) => self.style.flag("ALIGN_MULTILINE_PARAMETERS_IN_CALLS"),
+                Some(N::ArrayExpr) => self
+                    .style
+                    .flag("ALIGN_MULTILINE_ARRAY_INITIALIZER_EXPRESSION"),
+                _ => false,
+            };
+            let first = ctx.opener + 1;
+            if align && first < self.items.len() && !self.is_comment(first) {
+                (base, self.column[first], Some(false))
+            } else {
+                (base, base + self.continuation, Some(false))
+            }
+        }
+    }
+
+    fn indent(&self, b: usize) -> usize {
+        let kb = self.kind(b);
+        let tb = &self.items[b].token;
+        // `{` on its own line under its declaration.
+        if kb == T::LBrace && block_container(tb).is_some() && !self.standalone_block(b) {
+            let base = self.owner_indent(b);
+            return match self
+                .brace_style_key(b)
+                .map(|k| self.style.choice(k))
+                .as_deref()
+            {
+                Some("next_line_shifted") | Some("next_line_shifted2") => base + self.indent_unit,
+                _ => base,
+            };
+        }
+        // A comment between two `case` clauses belongs to the body above.
+        if self.is_comment(b) && parent_kind(tb) == Some(N::CaseList) {
+            let clause = self
+                .prev_sig(b)
+                .and_then(|p| {
+                    self.items[p]
+                        .token
+                        .parent_ancestors()
+                        .find(|n| node_kind(n) == Some(N::CaseClause))
+                })
+                .filter(|c| c.parent().as_ref() == tb.parent().as_ref());
+            if let Some(first) = clause.and_then(|c| self.first_item(&c)) {
+                return self.line_indent[first] + self.indent_unit;
+            }
+        }
+        // Innermost context: an open bracket or a case / alternative body.
+        let bracket = self.stack.last();
+        let mut best: Option<(usize, usize, Option<bool>)> = bracket.map(|c| {
+            let (_, inner, plain) = self.context_indents(c);
+            (c.opener, inner, plain)
+        });
+        for node in tb.parent_ancestors() {
+            let pseudo = match node_kind(&node) {
+                Some(N::CaseClause) => node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .find(|t| matches!(t.kind().token(), Some(T::Colon | T::Semicolon)))
+                    .and_then(|colon| self.index.get(&colon.text_range().start()).copied())
+                    .filter(|&colon| colon < b)
+                    .map(|colon| {
+                        let case = self.first_item(&node).unwrap_or(colon);
+                        (colon, self.line_indent[case] + self.indent_unit)
+                    }),
+                Some(N::AltBlock) | Some(N::CaseList) => {
+                    let opener = self.first_item(&node);
+                    let is_alt_case_list = node_kind(&node) == Some(N::CaseList)
+                        && opener.is_some_and(|o| self.kind(o) == T::Colon);
+                    if node_kind(&node) == Some(N::AltBlock) || is_alt_case_list {
+                        let first = node.parent().and_then(|s| self.first_item(&s));
+                        match (opener, first) {
+                            (Some(o), Some(f)) if o <= b && !(is_alt_case_list && o == b) => {
+                                let o = if node_kind(&node) == Some(N::AltBlock) {
+                                    o.saturating_sub(1)
+                                } else {
+                                    o
+                                };
+                                Some((o, self.line_indent[f] + self.indent_unit))
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            if let Some((opener, indent)) = pseudo {
+                if best.is_none_or(|(o, _, _)| opener > o) {
+                    best = Some((opener, indent, None));
+                }
+            }
+        }
+        let Some((opener, inner, plain)) = best else {
+            return self.continuation_for(b, 0, None);
+        };
+        if let Some(c) = bracket.filter(|c| c.opener == opener) {
+            if closes(kb) && self.matching_close(c.opener) == Some(b) {
+                return self.context_indents(c).0;
+            }
+        }
+        // `endif` / `else:` … close the alternative body.
+        if matches!(
+            kb,
+            T::EndIf
+                | T::EndWhile
+                | T::EndFor
+                | T::EndForeach
+                | T::EndSwitch
+                | T::EndDeclare
+                | T::Else
+                | T::ElseIf
+        ) {
+            if let Some(statement) = tb.parent() {
+                if let Some(first) = self.first_item(&statement) {
+                    if first < b
+                        && node_kind(&statement).is_some_and(|k| {
+                            matches!(
+                                k,
+                                N::IfStmt
+                                    | N::WhileStmt
+                                    | N::ForStmt
+                                    | N::ForeachStmt
+                                    | N::SwitchStmt
+                                    | N::DeclareStmt
+                                    | N::ElseIfClause
+                                    | N::ElseClause
+                                    | N::CaseList
+                            )
+                        })
+                    {
+                        return self.line_indent[first];
+                    }
+                }
+            }
+        }
+        self.continuation_for(b, inner, plain)
+    }
+
+    /// `base` plus a continuation indent when `b` continues an expression
+    /// (inside brackets, operator-led lines align with their operands).
+    fn continuation_for(&self, b: usize, base: usize, bracket: Option<bool>) -> usize {
+        let Some(p) = self.prev_sig(b) else {
+            return base;
+        };
+        let kp = self.kind(p);
+        let kb = self.kind(b);
+        let tb = &self.items[b].token;
+        let terminator = matches!(
+            kp,
+            T::Semicolon
+                | T::LBrace
+                | T::LParen
+                | T::LBracket
+                | T::Comma
+                | T::OpenTag
+                | T::Attribute
+        ) || (kp == T::RBrace
+            && !matches!(
+                kb,
+                T::ObjectOperator | T::NullsafeObjectOperator | T::DoubleColon
+            ))
+            || (kp == T::Colon && self.opens_body(p))
+            || (kp == T::RBracket && parent_kind(&self.items[p].token) == Some(N::AttributeGroup))
+            || kp == T::DocComment
+            || kb == T::Semicolon;
+        if terminator || self.starts(self.next_sig(b).unwrap_or(b)).is_some() {
+            return base;
+        }
+        let operator_led = matches!(
+            parent_kind(tb),
+            Some(N::BinaryExpr | N::TernaryExpr | N::InstanceofExpr)
+        );
+        match bracket {
+            // The content of `foo($a,` continuation lines is already indented.
+            Some(false) => base,
+            Some(true) if operator_led => base,
+            _ => base + self.continuation,
+        }
+    }
+
+    // ----- spaces -----------------------------------------------------------
+
+    fn flag(&self, key: &str) -> bool {
+        self.style.flag(key)
+    }
+
+    fn space(&self, a: usize, b: usize, original: &str) -> String {
+        if self.is_comment(b) && !original.is_empty() && self.kind(a) != T::OpenTag {
+            // Trailing comments keep their alignment.
+            return original.to_string();
+        }
+        if self.is_comment(a) || self.is_comment(b) {
+            return if original.is_empty() {
+                String::new()
+            } else {
+                " ".into()
+            };
+        }
+        match self.space_rule(a, b) {
+            Some(true) => " ".into(),
+            Some(false) => String::new(),
+            None => {
+                if original.is_empty() {
+                    String::new()
+                } else {
+                    " ".into()
+                }
+            }
+        }
+    }
+
+    fn operator_option(&self, token: &PhpSyntaxToken) -> Option<&'static str> {
+        let kind = token.kind().token()?;
+        let parent = parent_kind(token)?;
+        Some(match parent {
+            N::AssignExpr
+                if matches!(
+                    kind,
+                    T::AmpersandFollowedByVarOrVararg | T::AmpersandNotFollowedByVarOrVararg
+                ) =>
+            {
+                return None
+            }
+            N::AssignExpr => "SPACE_AROUND_ASSIGNMENT_OPERATORS",
+            N::BinaryExpr => match kind {
+                T::Dot => "CONCAT_SPACES",
+                T::BooleanAnd | T::BooleanOr => "SPACE_AROUND_LOGICAL_OPERATORS",
+                T::LogicalAnd | T::LogicalOr | T::LogicalXor => return Some("ALWAYS"),
+                T::IsEqual | T::IsNotEqual | T::IsIdentical | T::IsNotIdentical => {
+                    "SPACE_AROUND_EQUALITY_OPERATORS"
+                }
+                T::Lt | T::Gt | T::IsSmallerOrEqual | T::IsGreaterOrEqual | T::Spaceship => {
+                    "SPACE_AROUND_RELATIONAL_OPERATORS"
+                }
+                T::Plus | T::Minus => "SPACE_AROUND_ADDITIVE_OPERATORS",
+                T::Star | T::Slash | T::Percent | T::Pow => "SPACE_AROUND_MULTIPLICATIVE_OPERATORS",
+                T::AmpersandFollowedByVarOrVararg
+                | T::AmpersandNotFollowedByVarOrVararg
+                | T::Bar
+                | T::Caret => "SPACE_AROUND_BITWISE_OPERATORS",
+                T::Sl | T::Sr => "SPACE_AROUND_SHIFT_OPERATORS",
+                T::Coalesce => "SPACE_AROUND_NULL_COALESCE_OPERATOR",
+                T::Pipe => "ALWAYS",
+                _ => return None,
+            },
+            N::TernaryExpr if matches!(kind, T::Question | T::Colon) => "SPACE_AFTER_QUEST",
+            N::ConstItem
+            | N::PropertyItem
+            | N::Param
+            | N::StaticVar
+            | N::EnumCase
+            | N::ClassConstDecl
+            | N::PropertyHook
+                if kind == T::Eq =>
+            {
+                "SPACE_AROUND_ASSIGNMENT_OPERATORS"
+            }
+            N::DeclareItem if kind == T::Eq => return None,
+            N::InstanceofExpr if kind == T::InstanceOf => "ALWAYS",
+            _ => return None,
+        })
+    }
+
+    fn space_rule(&self, a: usize, b: usize) -> Option<bool> {
+        let ta = &self.items[a].token;
+        let tb = &self.items[b].token;
+        let ka = self.kind(a);
+        let kb = self.kind(b);
+        let pa = parent_kind(ta);
+        let pb = parent_kind(tb);
+        // Separators.
+        if ka == T::Comma && kb == T::Comma {
+            return Some(self.flag("SPACE_AFTER_COMMA"));
+        }
+        if kb == T::Comma {
+            return Some(self.flag("SPACE_BEFORE_COMMA"));
+        }
+        if kb == T::Semicolon {
+            return Some(false);
+        }
+        if ka == T::Comma {
+            return Some(self.flag("SPACE_AFTER_COMMA"));
+        }
+        if ka == T::Semicolon {
+            return Some(kb != T::RParen);
+        }
+        // Member access.
+        if matches!(ka, T::ObjectOperator | T::NullsafeObjectOperator)
+            || matches!(kb, T::ObjectOperator | T::NullsafeObjectOperator)
+        {
+            return Some(self.flag("SPACE_AROUND_ARROW"));
+        }
+        if ka == T::DoubleColon || kb == T::DoubleColon {
+            return Some(false);
+        }
+        if ka == T::Attribute {
+            return Some(false);
+        }
+        if kb == T::RBracket && pb == Some(N::AttributeGroup) {
+            return Some(false);
+        }
+        // Brackets.
+        if ka == T::LParen || kb == T::RParen {
+            if ka == T::LParen && kb == T::RParen {
+                return Some(false);
+            }
+            return Some(self.flag("SPACE_WITHIN_PARENTHESES"));
+        }
+        if ka == T::LBracket || kb == T::RBracket {
+            if ka == T::LBracket && kb == T::RBracket {
+                return Some(false);
+            }
+            let parent = if ka == T::LBracket { pa } else { pb };
+            return Some(match parent {
+                Some(N::ArrayExpr) | Some(N::ListExpr) => {
+                    self.flag("SPACE_WITHIN_ARRAY_INITIALIZER_BRACES")
+                }
+                _ => {
+                    let inner = if ka == T::LBracket { kb } else { ka };
+                    self.flag("SPACE_WITHIN_BRACKETS")
+                        || (inner == T::Variable && self.flag("SPACES_AROUND_VAR_WITHIN_BRACKETS"))
+                }
+            });
+        }
+        if kb == T::LBracket && !matches!(pb, Some(N::ArrayExpr | N::ListExpr)) {
+            return Some(false);
+        }
+        if kb == T::LParen {
+            let name_like = ka.is_keyword() && keyword_is_name(ta);
+            let rule = match ka {
+                _ if name_like && pb == Some(N::ParamList) => {
+                    Some(self.flag("SPACE_BEFORE_METHOD_PARENTHESES"))
+                }
+                _ if name_like => Some(self.flag("SPACE_BEFORE_METHOD_CALL_PARENTHESES")),
+                T::If | T::ElseIf => Some(self.flag("SPACE_BEFORE_IF_PARENTHESES")),
+                T::While => Some(self.flag("SPACE_BEFORE_WHILE_PARENTHESES")),
+                T::For | T::Foreach => Some(self.flag("SPACE_BEFORE_FOR_PARENTHESES")),
+                T::Switch | T::Match => Some(self.flag("SPACE_BEFORE_SWITCH_PARENTHESES")),
+                T::Catch => Some(self.flag("SPACE_BEFORE_CATCH_PARENTHESES")),
+                T::Function => Some(self.flag("SPACE_BEFORE_CLOSURE_LEFT_PARENTHESIS")),
+                T::Fn => Some(self.flag("SPACE_BEFORE_SHORT_CLOSURE_LEFT_PARENTHESIS")),
+                T::Use | T::Class => Some(true),
+                T::Array
+                | T::List
+                | T::Isset
+                | T::Empty
+                | T::Exit
+                | T::Eval
+                | T::Unset
+                | T::Declare
+                | T::Static
+                | T::Print => Some(ka == T::Print),
+                _ if pb == Some(N::ParamList) => Some(self.flag("SPACE_BEFORE_METHOD_PARENTHESES")),
+                k if k.is_keyword() => Some(true),
+                k if k.is_name()
+                    || matches!(k, T::Variable | T::RParen | T::RBracket | T::RBrace) =>
+                {
+                    Some(self.flag("SPACE_BEFORE_METHOD_CALL_PARENTHESES"))
+                }
+                _ => None,
+            };
+            if let Some(rule) = rule {
+                return Some(rule);
+            }
+        }
+        // Blocks.
+        if kb == T::LBrace {
+            if block_container(tb).is_some() {
+                let key = match self.brace_style_key(b) {
+                    Some("CLASS_BRACE_STYLE") => "SPACE_BEFORE_CLASS_LBRACE",
+                    Some("METHOD_BRACE_STYLE") | Some("LAMBDA_BRACE_STYLE") => {
+                        "SPACE_BEFORE_METHOD_LBRACE"
+                    }
+                    _ => match ka {
+                        T::Else => "SPACE_BEFORE_ELSE_LBRACE",
+                        T::Try | T::Finally => "SPACE_BEFORE_TRY_LBRACE",
+                        _ => "SPACE_BEFORE_IF_LBRACE",
+                    },
+                };
+                return Some(self.flag(key));
+            }
+            if pb == Some(N::UseClauseList) {
+                return Some(false);
+            }
+            if pb == Some(N::MatchArmList) {
+                return Some(true);
+            }
+            return None;
+        }
+        if ka == T::LBrace && pa == Some(N::UseClauseList)
+            || kb == T::RBrace && pb == Some(N::UseClauseList)
+        {
+            return Some(false);
+        }
+        if ka == T::LBrace && kb == T::RBrace {
+            return Some(false);
+        }
+        if ka == T::RBrace && block_container(ta).is_some() && kb.is_keyword() {
+            return Some(true);
+        }
+        if (ka == T::LBrace && (block_container(ta).is_some() || pa == Some(N::MatchArmList)))
+            || (kb == T::RBrace && (block_container(tb).is_some() || pb == Some(N::MatchArmList)))
+        {
+            return Some(true);
+        }
+        // Operators.
+        let around = |token: &PhpSyntaxToken| -> Option<bool> {
+            self.operator_option(token)
+                .map(|key| key == "ALWAYS" || self.flag(key))
+        };
+        if let Some(space) = around(ta) {
+            // `?:` keeps its two characters together.
+            if ka == T::Question && kb == T::Colon {
+                return Some(false);
+            }
+            return Some(space);
+        }
+        if let Some(space) = around(tb) {
+            if ka == T::Question && kb == T::Colon {
+                return Some(false);
+            }
+            return Some(space);
+        }
+        if ka == T::DoubleArrow || kb == T::DoubleArrow {
+            return Some(true);
+        }
+        // Unary operators.
+        if pa == Some(N::PrefixExpr)
+            && ta
+                .parent()
+                .and_then(|p| p.first_token())
+                .is_some_and(|f| f == *ta)
+        {
+            return Some(if ka == T::Bang {
+                self.flag("SPACE_AFTER_UNARY_NOT")
+            } else {
+                self.flag("SPACE_AROUND_UNARY_OPERATOR")
+            });
+        }
+        if pb == Some(N::PostfixExpr) && matches!(kb, T::Inc | T::Dec) {
+            return Some(false);
+        }
+        if ka.is_cast() {
+            return Some(self.flag("SPACE_AFTER_TYPE_CAST"));
+        }
+        if ka == T::At {
+            return Some(false);
+        }
+        // Types.
+        if ka == T::Question && pa == Some(N::NullableType) {
+            return Some(false);
+        }
+        if matches!(pa, Some(N::UnionType | N::IntersectionType))
+            && matches!(
+                ka,
+                T::Bar | T::AmpersandNotFollowedByVarOrVararg | T::AmpersandFollowedByVarOrVararg
+            )
+            || matches!(pb, Some(N::UnionType | N::IntersectionType))
+                && matches!(
+                    kb,
+                    T::Bar
+                        | T::AmpersandNotFollowedByVarOrVararg
+                        | T::AmpersandFollowedByVarOrVararg
+                )
+        {
+            return Some(self.flag("SPACE_AROUND_PIPE_IN_UNION_TYPE"));
+        }
+        if kb == T::Colon {
+            return Some(match pb {
+                Some(N::ReturnType) => self.flag("SPACE_BEFORE_COLON_IN_RETURN_TYPE"),
+                _ => false,
+            });
+        }
+        if ka == T::Colon {
+            return Some(match pa {
+                Some(N::ReturnType) => self.flag("SPACE_AFTER_COLON_IN_RETURN_TYPE"),
+                Some(N::CaseClause) | Some(N::CaseList) | Some(N::LabelStmt) => true,
+                _ => true,
+            });
+        }
+        // References and spreads.
+        if matches!(
+            ka,
+            T::AmpersandFollowedByVarOrVararg | T::AmpersandNotFollowedByVarOrVararg
+        ) {
+            return Some(false);
+        }
+        if ka == T::Ellipsis && matches!(pa, Some(N::Param | N::Arg | N::ArrayItem)) {
+            return Some(false);
+        }
+        if kb == T::Ellipsis && matches!(pb, Some(N::Param | N::Arg | N::ArrayItem)) {
+            return Some(true);
+        }
+        if ka == T::Dollar {
+            return Some(false);
+        }
+        if ka == T::RParen && kb == T::Colon {
+            return Some(false);
+        }
+        // Keywords are separated from what follows and precedes them.
+        if ka.is_keyword() && !keyword_is_name(ta) && !kb.is_operator() {
+            return Some(true);
+        }
+        if kb.is_keyword() && !ka.is_operator() && !ka.is_cast()
+            || kb.is_keyword()
+                && matches!(
+                    ka,
+                    T::RParen | T::RBracket | T::Comma | T::Semicolon | T::Colon
+                )
+        {
+            return Some(true);
+        }
+        None
+    }
+}
