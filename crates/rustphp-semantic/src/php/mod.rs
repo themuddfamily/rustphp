@@ -8,6 +8,7 @@ pub mod completion;
 pub mod db;
 pub mod docs;
 pub mod infer;
+pub mod laravel;
 pub mod model;
 pub mod names;
 pub mod phpdoc;
