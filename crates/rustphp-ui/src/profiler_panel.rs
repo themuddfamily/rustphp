@@ -106,6 +106,18 @@ impl ProfilerPanel {
         self.run = Some(run);
     }
 
+    /// Shows a report loaded elsewhere (an Xdebug snapshot).
+    pub fn show_report(&mut self, report: ProfileReport, message: String) {
+        self.log.push((message, false));
+        if let Some(path) = &report.raw_file {
+            self.file_path = path.display().to_string();
+        }
+        self.graph_root = None;
+        self.selected = None;
+        self.show_log = false;
+        self.report = Some(report);
+    }
+
     pub fn poll(&mut self) -> bool {
         let changed = self.poll_files();
         let Some(run) = &mut self.run else {

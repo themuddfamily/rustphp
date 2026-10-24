@@ -34,6 +34,7 @@ use rustphp_syntax::ast::AstNode;
 mod a11y_ui;
 mod composer_ui;
 mod php_config_ui;
+mod php_profiler_ui;
 pub(crate) use composer_ui::composer_json_diagnostics;
 #[cfg(test)]
 mod accessibility_connected_tests;
@@ -1670,6 +1671,10 @@ impl IdeApp {
             .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
         {
             self.open_data_archive(path);
+            return;
+        }
+        if rustphp_run::php::xdebug_profile::is_snapshot_name(path) && path.is_file() {
+            self.open_xdebug_snapshot(path);
             return;
         }
         if path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
@@ -6707,6 +6712,7 @@ impl IdeApp {
                 };
             }
             OpenTask => self.open_task_dialog(),
+            CompareWithDeployed => self.compare_with_deployed(),
             DeploymentConfiguration
             | DeploymentUpload
             | DeploymentDownload
@@ -7372,6 +7378,7 @@ impl IdeApp {
             NextBookmark | PreviousBookmark => self.cycle_bookmark(action == NextBookmark),
             Generate => self.open_generate(),
             AnalyzeStackTrace => self.open_stack_trace_analysis(None, None, false),
+            AnalyzeXdebugSnapshot => self.analyze_xdebug_snapshot(),
             DebugLogSettings => self.open_debug_log_settings(),
             Run => self.run_action(false),
             CoverageContext => self.focused_context_action(
@@ -8384,6 +8391,7 @@ impl IdeApp {
                 item(ui,&mut pending,Action::DataFileTools);
                 item(ui, &mut pending, Action::Frameworks);
                 item(ui, &mut pending, Action::AnalyzeStackTrace);
+                item(ui, &mut pending, Action::AnalyzeXdebugSnapshot);
                 if crate::PYTHON { ui.menu_button("Python formatters", |ui| {
                     for (label, tool) in [("Black", "black"), ("Ruff", "ruff"), ("isort", "isort"), ("autopep8", "autopep8"), ("yapf", "yapf")] {
                         if ui.button(crate::i18n::tr_static(label)).clicked() { self.start_external_formatter(tool, false); ui.close(); }
@@ -8400,7 +8408,7 @@ impl IdeApp {
                 }
                 item(ui, &mut pending, Action::CreateLauncherScript);
                 ui.menu_button("Deployment", |ui| {
-                    for a in [Action::DeploymentConfiguration, Action::DeploymentUpload, Action::DeploymentDownload, Action::DeploymentSync, Action::DeploymentBrowse] {
+                    for a in [Action::DeploymentConfiguration, Action::DeploymentUpload, Action::DeploymentDownload, Action::DeploymentSync, Action::CompareWithDeployed, Action::DeploymentBrowse] {
                         item(ui, &mut pending, a);
                     }
                 });

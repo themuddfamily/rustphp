@@ -1,10 +1,15 @@
-//! Bounded, read-only analysis of pasted Python, JVM and native stack dumps.
+//! Bounded, read-only analysis of pasted Python, PHP, JVM and native stack dumps.
+//! PHP covers fatal errors and warnings (`… in file.php on line 12`),
+//! exception traces (`#0 /path/file.php(12): Foo->bar()`, `#1 {main}`) and
+//! text copied from Laravel (Ignition / `storage/logs`) and Symfony error
+//! pages (`at Foo->bar() in /path/file.php (line 12)`, `file.php:12`).
 use std::path::{Path, PathBuf};
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_LINES: usize = 20_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Language {
     Python,
+    Php,
     Java,
     Native,
     Unknown,
@@ -103,6 +108,75 @@ fn python_frame(line: &str) -> Option<(String, Source)> {
         },
     ))
 }
+/// A PHP stack frame or error location.
+fn php_frame(line: &str) -> Option<(String, Option<Source>)> {
+    let text = line.trim();
+    // `#1 {main}` ends a PHP trace (no location).
+    if let Some(rest) = text.strip_prefix('#') {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && rest[digits..].trim() == "{main}" {
+            return Some(("{main}".into(), None));
+        }
+    }
+    // Symfony: `at App\Controller\X->index() in /path/X.php (line 23)` and
+    // `in /path/X.php (line 23)`.
+    if let Some(at) = text.find(" (line ") {
+        let line_no = number(text[at + 7..].trim_end_matches(')').trim())?;
+        let before = &text[..at];
+        let (symbol, path) = match before.rsplit_once(" in ") {
+            Some((symbol, path)) => (symbol.trim_start_matches("at ").trim(), path.trim()),
+            None => ("", before.trim_start_matches("in ").trim()),
+        };
+        if path.contains(".php") || path.ends_with(".inc") || path.ends_with(".phtml") {
+            return Some((
+                if symbol.is_empty() {
+                    path.to_string()
+                } else {
+                    symbol.to_string()
+                },
+                Some(Source {
+                    path: path.into(),
+                    line: line_no,
+                    column: None,
+                }),
+            ));
+        }
+    }
+    let (range, path, line_no) = rustphp_run::php::php_file_links(text).into_iter().next()?;
+    // `#0 /path/file.php(12): Foo->bar()`: the call after `: `.
+    let after = &text[range.end..];
+    let symbol = if text.starts_with('#') {
+        after
+            .trim_start_matches(')')
+            .trim_start_matches(':')
+            .trim()
+            .to_string()
+    } else if let Some(at) = text.strip_prefix("at ") {
+        // Laravel / Pest: `at app/Http/Controllers/X.php:23`.
+        at.split_whitespace().next().unwrap_or("").to_string()
+    } else {
+        // `PHP Fatal error:  Uncaught Exception: boom in /p/x.php:3`.
+        text[..range.start]
+            .trim_end()
+            .trim_end_matches(" in")
+            .trim()
+            .chars()
+            .take(160)
+            .collect()
+    };
+    Some((
+        if symbol.is_empty() {
+            path.display().to_string()
+        } else {
+            symbol
+        },
+        Some(Source {
+            path: path.display().to_string(),
+            line: line_no,
+            column: None,
+        }),
+    ))
+}
 fn java_frame(line: &str) -> Option<(String, Option<Source>)> {
     let text = line.trim().strip_prefix("at ")?;
     let (symbol, location) = text.rsplit_once('(')?;
@@ -186,6 +260,7 @@ pub fn parse(text: &str) -> Analysis {
         }
         let frame = python_frame(&line)
             .map(|(symbol, source)| (Language::Python, symbol, Some(source)))
+            .or_else(|| php_frame(&line).map(|(symbol, source)| (Language::Php, symbol, source)))
             .or_else(|| java_frame(&line).map(|(symbol, source)| (Language::Java, symbol, source)))
             .or_else(|| {
                 native_frame(&line).map(|(symbol, source)| (Language::Native, symbol, source))
@@ -220,6 +295,9 @@ pub fn looks_like_dump(text: &str) -> bool {
         && (analysis.frames.len() > 1
             || analysis.frames.iter().any(|frame| frame.source.is_some())
             || text.contains("Traceback (")
+            || text.contains("Stack trace:")
+            || text.contains(" on line ")
+            || text.contains("{main}")
             || text.contains("Exception")
             || text.contains("most recent call first")
             || text.contains("thread #")
@@ -342,6 +420,7 @@ mod tests {
     use super::*;
     const PYTHON: &str = include_str!("fixtures/stack_trace/python.txt");
     const JAVA: &str = include_str!("fixtures/stack_trace/java.txt");
+    const PHP: &str = include_str!("fixtures/stack_trace/php.txt");
     const NATIVE: &str = include_str!("fixtures/stack_trace/native.txt");
     #[test]
     fn python_chains_windows_paths_and_faulthandler_threads_keep_source_lines() {
@@ -471,5 +550,64 @@ mod tests {
             }),
         };
         assert_eq!(resolve(&unc, &[], &[], None), Resolution::Unavailable);
+    }
+    #[test]
+    fn php_fatal_errors_traces_laravel_and_symfony_pages_become_frames() {
+        let a = parse(PHP);
+        assert!(looks_like_dump(PHP));
+        let php: Vec<&Frame> = a
+            .frames
+            .iter()
+            .filter(|f| f.language == Language::Php)
+            .collect();
+        let at = |path_end: &str, line: usize| {
+            php.iter().any(|f| {
+                f.source
+                    .as_ref()
+                    .is_some_and(|s| s.path.ends_with(path_end) && s.line == line)
+            })
+        };
+        // The fatal error line and the frames of the trace.
+        assert!(at("/var/www/app/boom.php", 2));
+        let find = php.iter().find(|f| f.symbol == "Repo->find()").unwrap();
+        assert_eq!(find.source.as_ref().unwrap().line, 3);
+        assert!(php
+            .iter()
+            .any(|f| f.symbol == "{main}" && f.source.is_none()));
+        // Warnings, `thrown in … on line`.
+        assert!(at("report.php", 14));
+        // Laravel log trace and Ignition `at file:line`.
+        assert!(at("app/Http/Controllers/UserController.php", 23));
+        assert!(at("ForwardsCalls.php", 36));
+        // Symfony error page frames.
+        let symfony = php
+            .iter()
+            .find(|f| f.symbol.starts_with("Symfony\\Component\\HttpKernel\\EventListener\\RouterListener->onKernelRequest"))
+            .unwrap();
+        assert_eq!(symfony.source.as_ref().unwrap().line, 116);
+        assert!(at("src/Controller/HomeController.php", 31));
+        assert!(at("RouterListener.php", 156));
+        let fatal = php
+            .iter()
+            .find(|f| {
+                f.source
+                    .as_ref()
+                    .is_some_and(|s| s.line == 2 && s.path.ends_with("boom.php"))
+            })
+            .unwrap();
+        assert!(
+            fatal.symbol.contains("Uncaught RuntimeException"),
+            "{}",
+            fatal.symbol
+        );
+        // Python and JVM traces are unaffected.
+        assert!(parse(JAVA)
+            .frames
+            .iter()
+            .all(|f| f.language != Language::Php));
+        assert!(parse(PYTHON)
+            .frames
+            .iter()
+            .all(|f| f.language != Language::Php));
     }
 }
