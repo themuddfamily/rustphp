@@ -245,6 +245,27 @@ fn actual_retained_git_revision_cannot_activate_behind_settings() {
     }
     paint(&mut f, vec![]);
     paint(&mut f, vec![]);
+    // Showing the Log starts the background log index; its result replaces
+    // the rows. Tab through the settled rows, not ones about to be rebuilt
+    // (on a loaded machine the index lands in the middle of the traversal).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !f
+        .app
+        .git_panel
+        .log_workspace
+        .graph_ready(&f.app.git_panel.log_query)
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the Git log index never finished"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        paint(&mut f, vec![]);
+    }
+    assert!(
+        !f.app.git_panel.log.is_empty(),
+        "the log lists the fixture's commits"
+    );
     let mut found = false;
     for _ in 0..100 {
         let update = paint(&mut f, key(egui::Key::Tab, egui::Modifiers::NONE));
