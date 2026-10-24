@@ -71,6 +71,7 @@ pub fn baseline_command(
     config: &ToolConfig,
     root: &Path,
     lookup: &dyn PhpInterpreterLookup,
+    trusted: bool,
 ) -> Result<PathBuf, String> {
     let file =
         baseline_file(tool, root).ok_or_else(|| format!("{} has no baseline", tool.label()))?;
@@ -88,7 +89,14 @@ pub fn baseline_command(
     } else {
         Vec::new()
     };
-    let mut command = tool_command(tool, config, root, Purpose::Analyze(&paths), lookup)?;
+    let mut command = tool_command(
+        tool,
+        config,
+        root,
+        Purpose::Analyze(&paths),
+        lookup,
+        trusted,
+    )?;
     let name = file.to_string_lossy().into_owned();
     match tool {
         QualityTool::Phpstan => command.args.push(format!("--generate-baseline={name}")),

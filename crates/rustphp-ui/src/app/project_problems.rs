@@ -230,9 +230,9 @@ impl IdeApp {
             pause_scan(scan_gate)?;
             let explicit_boundary=selected_file.clone();
             let mut files:Vec<PathBuf> = match selected_file {
-                Some(file) if file.is_dir()=>rustphp_search::project_files_with_progress(&file,&excluded,progress).into_iter().filter(|p|p.extension().and_then(|extension|extension.to_str()).is_some_and(|extension|matches!(extension,"py"|"pyi"|"md"|"markdown"|"txt"|"rst"))).collect(),
+                Some(file) if file.is_dir()=>rustphp_search::project_files_with_progress(&file,&excluded,progress).into_iter().filter(|p|p.extension().and_then(|extension|extension.to_str()).is_some_and(|extension|matches!(extension,"py"|"pyi"|"md"|"markdown"|"txt"|"rst"|"php"))).collect(),
                 Some(file) => vec![file],
-                None => captured_project_scope.as_ref().map(|scope|rustphp_project::files::project_files_in_with_cancel(scope,&||progress.is_cancelled())).unwrap_or_else(||rustphp_search::project_files_with_progress(&root, &excluded, progress)).into_iter().filter(|p| p.extension().and_then(|s| s.to_str()).is_some_and(|extension|matches!(extension,"py"|"pyi"|"md"|"markdown"|"txt"|"rst"))).collect(),
+                None => captured_project_scope.as_ref().map(|scope|rustphp_project::files::project_files_in_with_cancel(scope,&||progress.is_cancelled())).unwrap_or_else(||rustphp_search::project_files_with_progress(&root, &excluded, progress)).into_iter().filter(|p| p.extension().and_then(|s| s.to_str()).is_some_and(|extension|matches!(extension,"py"|"pyi"|"md"|"markdown"|"txt"|"rst"|"php"))).collect(),
             };
             // Project membership comes from this run's actual ProjectScope enumeration,
             // even if the asynchronous editor file catalogue was not ready at launch.
@@ -268,6 +268,12 @@ impl IdeApp {
                     let mut found=Vec::new();
                     if inputs.grammar {let context=if language==Language::Markdown {rustphp_grammar::policy::Context::Markdown}else{rustphp_grammar::policy::Context::Prose};if let Some(policy)=inputs.grammar_policy {found.extend(rustphp_analysis::file_analysis::grammar_problems(&rustphp_grammar::policy::check(&text,context,policy)));}}
                     if let Some(dictionary)=inputs.dictionary.as_deref(){found.extend(rustphp_analysis::file_analysis::spelling_problems(&rustphp_spell::check_plain_text(&text,dictionary),rustphp_analysis::file_analysis::DictionaryActionPolicy::ReplacementsOnly));}
+                    if let Some(policy)=&inputs.inspections.policy{policy.apply(path,&mut found);}
+                    found.into_iter().map(|problem|problem.diagnostic).collect()
+                } else if language == Language::Php {
+                    // PHP: spelling from the native PHP lexer.
+                    let mut found=Vec::new();
+                    if let Some(dictionary)=inputs.dictionary.as_deref(){found.extend(rustphp_analysis::file_analysis::spelling_problems(&rustphp_spell::check_php(&text,dictionary,rustphp_spell::CheckOptions::default()),rustphp_analysis::file_analysis::DictionaryActionPolicy::ReplacementsOnly));}
                     if let Some(policy)=&inputs.inspections.policy{policy.apply(path,&mut found);}
                     found.into_iter().map(|problem|problem.diagnostic).collect()
                 } else { return Err(format!("Inspection {selected_code} does not support {}", path.display()).into()); };

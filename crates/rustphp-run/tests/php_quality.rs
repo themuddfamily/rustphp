@@ -47,6 +47,7 @@ fn run(tool: QualityTool, root: &Path, config: &ToolConfig) -> Vec<Finding> {
         root,
         &[root.join("src/Sample.php")],
         &PathInterpreter,
+        true,
     )
     .unwrap_or_else(|error| panic!("{}: {error}", tool.label()))
 }
@@ -134,7 +135,7 @@ fn fixers_rewrite_files_and_format_text() {
     ] {
         std::fs::write(&file, SAMPLE).unwrap();
         let config = ToolConfig::for_tool(tool);
-        fix_file(tool, &config, &root, &file, &PathInterpreter)
+        fix_file(tool, &config, &root, &file, &PathInterpreter, true)
             .unwrap_or_else(|error| panic!("{}: {error}", tool.label()));
         let fixed = std::fs::read_to_string(&file).unwrap();
         assert_ne!(fixed, SAMPLE, "{} changed the file", tool.label());
@@ -145,7 +146,8 @@ fn fixers_rewrite_files_and_format_text() {
         );
         // External formatter: the same result from text, without touching the file.
         std::fs::write(&file, SAMPLE).unwrap();
-        let formatted = format_text(tool, &config, &root, &file, SAMPLE, &PathInterpreter).unwrap();
+        let formatted =
+            format_text(tool, &config, &root, &file, SAMPLE, &PathInterpreter, true).unwrap();
         assert_eq!(formatted, fixed, "{}", tool.label());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), SAMPLE);
         // A fixed file has no findings left from the fixer itself.
@@ -164,7 +166,7 @@ fn baselines_for_phpstan_and_psalm() {
     let mut config = ToolConfig::for_tool(QualityTool::Phpstan);
     config.level = "8".into();
     let baseline =
-        baseline_command(QualityTool::Phpstan, &config, &root, &PathInterpreter).unwrap();
+        baseline_command(QualityTool::Phpstan, &config, &root, &PathInterpreter, true).unwrap();
     let text = std::fs::read_to_string(&baseline).unwrap();
     assert!(text.contains("return.type"), "{text}");
     let psalm = baseline_command(
@@ -172,6 +174,7 @@ fn baselines_for_phpstan_and_psalm() {
         &ToolConfig::for_tool(QualityTool::Psalm),
         &root,
         &PathInterpreter,
+        true,
     )
     .unwrap();
     assert!(std::fs::read_to_string(psalm)

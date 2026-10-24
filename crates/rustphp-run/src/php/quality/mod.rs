@@ -268,12 +268,10 @@ impl QualityToolsSettings {
 }
 
 /// The tool executable of a project: an explicit path, else
-/// `vendor/bin/<name>`, else `<name>` on PATH.
-///
-/// TODO(trust): route through `rustphp_project::php::trust::quality_tool`
-/// once the trust-spell branch is on main; callers already refuse to run
-/// tools in untrusted (safe-mode) projects.
-pub fn tool_executable(root: &Path, name: &str, explicit: &str) -> Option<PathBuf> {
+/// `vendor/bin/<name>` through the project trust rules
+/// ([`rustphp_project::php::trust::quality_tool`]: nothing from an untrusted
+/// project), else `<name>` on PATH.
+pub fn tool_executable(root: &Path, name: &str, explicit: &str, trusted: bool) -> Option<PathBuf> {
     let explicit = explicit.trim();
     if !explicit.is_empty() {
         let path = PathBuf::from(explicit);
@@ -283,8 +281,7 @@ pub fn tool_executable(root: &Path, name: &str, explicit: &str) -> Option<PathBu
             root.join(path)
         });
     }
-    let vendor = root.join("vendor").join("bin").join(name);
-    if vendor.is_file() {
+    if let Some(vendor) = rustphp_project::php::trust::quality_tool(root, name, trusted) {
         return Some(vendor);
     }
     which::which(name).ok()

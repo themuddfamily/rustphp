@@ -222,6 +222,7 @@ pub fn tool_command(
     root: &Path,
     purpose: Purpose,
     lookup: &dyn PhpInterpreterLookup,
+    trusted: bool,
 ) -> Result<ToolCommand, String> {
     let name = match purpose {
         Purpose::Fix(_) => tool.fixer_binary(),
@@ -237,7 +238,7 @@ pub fn tool_command(
         }
         _ => config.path.clone(),
     };
-    let executable = tool_executable(root, name, &explicit).ok_or_else(|| {
+    let executable = tool_executable(root, name, &explicit, trusted).ok_or_else(|| {
         format!(
             "{} not found: install it with Composer (vendor/bin/{name}) or set its path in Settings › PHP › Quality Tools",
             tool.label()
@@ -362,8 +363,9 @@ pub fn analyze(
     root: &Path,
     files: &[PathBuf],
     lookup: &dyn PhpInterpreterLookup,
+    trusted: bool,
 ) -> Result<Vec<Finding>, String> {
-    let command = tool_command(tool, config, root, Purpose::Analyze(files), lookup)?;
+    let command = tool_command(tool, config, root, Purpose::Analyze(files), lookup, trusted)?;
     let output = run_tool(&command, Duration::from_secs(config.timeout_secs.max(1)))?;
     let mut findings =
         super::parse_output(tool, &output.stdout, root, config).map_err(|error| {
@@ -390,11 +392,12 @@ pub fn fix_file(
     root: &Path,
     file: &Path,
     lookup: &dyn PhpInterpreterLookup,
+    trusted: bool,
 ) -> Result<(), String> {
     if !tool.fixes() {
         return Err(format!("{} does not fix files", tool.label()));
     }
-    let command = tool_command(tool, config, root, Purpose::Fix(file), lookup)?;
+    let command = tool_command(tool, config, root, Purpose::Fix(file), lookup, trusted)?;
     let output = run_tool(&command, Duration::from_secs(config.timeout_secs.max(1)))?;
     // phpcbf exits 1 when it fixed everything, 2 when unfixable problems remain.
     let ok = match tool {
@@ -428,6 +431,7 @@ pub fn format_text(
     path: &Path,
     text: &str,
     lookup: &dyn PhpInterpreterLookup,
+    trusted: bool,
 ) -> Result<String, String> {
     let dir = tempfile::Builder::new()
         .prefix("rustphp-format-")
@@ -439,6 +443,6 @@ pub fn format_text(
         .unwrap_or_else(|| "file.php".into());
     let copy = dir.path().join(name);
     std::fs::write(&copy, text).map_err(|error| error.to_string())?;
-    fix_file(tool, config, root, &copy, lookup)?;
+    fix_file(tool, config, root, &copy, lookup, trusted)?;
     std::fs::read_to_string(&copy).map_err(|error| error.to_string())
 }

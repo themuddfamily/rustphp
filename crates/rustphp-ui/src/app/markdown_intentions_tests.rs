@@ -171,3 +171,36 @@ fn actual_prose_popup_drops_stale_caret_and_readonly_fix_preserves_source() {
     assert!(!app.tabs[i].state.doc.can_undo());
     assert_eq!(std::fs::read_to_string(path).unwrap(), "the the answer");
 }
+
+/// PHP spelling data: typos in a PHP comment, PHPDoc and string are
+/// underlined (native PHP lexer), PHP API names and `$variables` are not.
+#[test]
+fn php_comment_typos_are_underlined_with_suggestions() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("index.php");
+    let source = "<?php\n// Recieve the request\n/** Retruns the $count of items. */\nfunction total(array $items): int { return count($items); }\necho htmlspecialchars('Helo');\n";
+    std::fs::write(&path, source).unwrap();
+    let mut settings = Settings::default();
+    settings.trust_project(root.path());
+    let mut app = IdeApp::new(settings, Some(root.path().to_path_buf()));
+    app.open_file(&path);
+    let i = app.active.unwrap();
+    assert_eq!(app.tabs[i].state.language, Language::Php);
+    app.last_edit_time = 0.0;
+    app.sync_analysis(1.0);
+    let typos: Vec<&str> = app.tabs[i]
+        .state
+        .extra_diagnostics
+        .iter()
+        .filter(|d| d.code == "SpellCheckingInspection")
+        .map(|d| &source[d.range])
+        .collect();
+    assert_eq!(typos, ["Recieve", "Retruns", "Helo"]);
+    let receive = app.tabs[i]
+        .state
+        .quick_fixes
+        .iter()
+        .find(|(range, _)| &source[*range] == "Recieve")
+        .unwrap();
+    assert_eq!(receive.1[0].title, "Change to 'Receive'");
+}

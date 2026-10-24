@@ -37,11 +37,40 @@ OTHER DEALINGS IN THE SOFTWARE.
 For more information, please refer to <https://unlicense.org/>
 ```
 
-## Standard-library vocabulary — typeshed (Apache-2.0)
+## PHP API vocabulary — independent runtime bundle
 
-The remaining entries are lowercase identifier parts harvested from the
-typeshed standard-library stubs bundled with `rustphp-semantic`
-(`crates/rustphp-semantic/typeshed`, <https://github.com/python/typeshed>),
-so that names such as `argv`, `abspath` or `getcwd` are not reported as
-typos. typeshed is licensed under the Apache License, Version 2.0; the full
-license text is in `crates/rustphp-semantic/typeshed/LICENSE`.
+PHP identifier parts are freshly generated from every PHP declaration file in
+`crates/rustphp-index/php-stubs/php-stubs.tar.gz`, bundle ID
+`php-src-v1-42a1d43dfc1bca75a725054fa9af98f199bede09b63aefb44bdd9b4785cd65bb`.
+No vocabulary harvested from the replaced declarations is an input.
+
+The bundle combines phpstan/php-8-stubs (`d6bffbcc3afad4eb789240915e3690eefcc3e279`)
+and official php-src declarations (MIT / PHP-3.01), including historical
+PHP 7.4.33 declarations pinned to `dca8d5565b947270a29f232bc54efd9df3b92b94`,
+transformed PHP manual
+synopses (CC-BY-3.0-or-later), and first-party extension declarations:
+phpredis and AMQP (PHP-3.01), Xdebug (Xdebug License 1.03), ast and msgpack
+(BSD-3-Clause), and rdkafka (MIT). RustPHP authors the metadata/superglobals.
+The archive's `THIRD_PARTY_REVISION`, `PHP_MANUAL_PROVENANCE.json` and
+`PHP_FIRST_PARTY_PROVENANCE.json`, `PHP_HISTORICAL_PROVENANCE.json` and
+`RUSTPHP_CORE_DOCS_PROVENANCE.json` record source revisions, transformations and
+attribution. Full licence texts and copyright notices are retained in `LICENSE`
+and the seven `LICENSE-*` members. Packaging reproduces these notices and
+provenance members in its full `THIRD-PARTY-NOTICES.txt`.
+
+The English input is pinned to dwyl/english-words revision
+`8179fe68775df3f553ef19520db065228e65d1d3` by the generator's download URL.
+The separately maintained programming vocabulary in `src/vocab.rs` is preserved.
+
+From the repository root, extract the actual checked-in bundle before invoking
+the generator. Put the extraction directory inside an existing RustPHP temporary
+root (substitute its path for `<existing-rustphp-temp-root>`):
+
+```sh
+mkdir -p <existing-rustphp-temp-root>/spell-input
+tar -xzf crates/rustphp-index/php-stubs/php-stubs.tar.gz -C <existing-rustphp-temp-root>/spell-input
+python3 crates/rustphp-spell/tools/build_words.py --stubs <existing-rustphp-temp-root>/spell-input
+```
+
+Use an empty extraction directory so stale declarations cannot become inputs.
+Pass `--words <words_alpha.txt>` to use a local copy of the pinned English list.

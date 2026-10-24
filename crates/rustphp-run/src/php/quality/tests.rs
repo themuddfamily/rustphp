@@ -140,6 +140,7 @@ fn command_lines_and_settings() {
         root,
         Purpose::Analyze(std::slice::from_ref(&file)),
         &PathInterpreter,
+        true,
     )
     .unwrap();
     assert_eq!(command.program, PathBuf::from("php"));
@@ -175,6 +176,7 @@ fn command_lines_and_settings() {
         root,
         Purpose::Fix(&file),
         &PathInterpreter,
+        true,
     )
     .unwrap();
     assert!(fix.args[0].ends_with("vendor/bin/phpcbf"));
@@ -188,7 +190,8 @@ fn command_lines_and_settings() {
         },
         root,
         Purpose::Analyze(&[]),
-        &PathInterpreter
+        &PathInterpreter,
+        true
     )
     .is_ok_and(|c| c.program == root.join("missing/psalm")));
     // Settings round trip.

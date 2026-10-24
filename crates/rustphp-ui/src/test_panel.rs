@@ -300,7 +300,19 @@ impl TestPanel {
         self.error = None;
         self.selected = None;
         self.tree = Vec::new();
-        if targets.is_empty() {
+        if framework.is_php() {
+            // PHPUnit / Pest: classes, methods and Pest tests found statically.
+            if targets.is_empty() {
+                self.tree = rustphp_test::php::discover_php_project(root)
+                    .iter()
+                    .map(Node::from_item)
+                    .collect();
+            } else {
+                for t in &targets {
+                    merge_nodes(&mut self.tree, php_planned_nodes(root, t));
+                }
+            }
+        } else if targets.is_empty() {
             self.tree = discover_project(root).iter().map(Node::from_item).collect();
         } else {
             for t in &targets {
@@ -1388,6 +1400,40 @@ fn planned_nodes(root: &Path, target: &str) -> Vec<Node> {
     match rest {
         Some(rest) => narrow(items, &format!("{rel}::{rest}")),
         None => items,
+    }
+}
+
+/// Planned PHPUnit / Pest nodes of a target: a directory, a file or a test id.
+fn php_planned_nodes(root: &Path, target: &str) -> Vec<Node> {
+    let file_part = target.split("::").next().unwrap_or(target);
+    let path = if Path::new(file_part).is_absolute() {
+        PathBuf::from(file_part)
+    } else {
+        root.join(file_part)
+    };
+    if path.is_dir() {
+        return rustphp_test::php::discover_php_project(root)
+            .iter()
+            .filter(|item| item.path.starts_with(&path))
+            .map(Node::from_item)
+            .collect();
+    }
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let items: Vec<Node> = rustphp_test::php::discover_php_file(root, &path, &text)
+        .iter()
+        .map(Node::from_item)
+        .collect();
+    if target.contains("::") {
+        let rel = path
+            .strip_prefix(root)
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| file_part.to_string());
+        let rest = target.split_once("::").map(|(_, rest)| rest).unwrap_or("");
+        narrow(items, &format!("{rel}::{rest}"))
+    } else {
+        items
     }
 }
 

@@ -105,6 +105,30 @@ pub struct CoverageReport {
     pub data_file: Option<PathBuf>,
     /// Configuration file passed to coverage.py (`--rcfile`) for the run.
     pub rcfile: Option<PathBuf>,
+    /// Class and method coverage (Clover reports) for the Coverage view.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub symbols: Vec<SymbolCoverage>,
+}
+
+/// Statement coverage of a class or method.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SymbolCoverage {
+    /// `App\Calc` or `App\Calc::add`.
+    pub name: String,
+    /// `class` or `method`.
+    pub kind: String,
+    pub path: PathBuf,
+    /// 1-based declaration line (0 when unknown).
+    pub line: usize,
+    pub statements: usize,
+    pub covered: usize,
+}
+
+impl SymbolCoverage {
+    pub fn percent(&self) -> f32 {
+        percent_of(self.covered, self.statements)
+    }
 }
 
 impl CoverageReport {
@@ -228,6 +252,7 @@ pub fn load_json(text: &str, root: &Path) -> anyhow::Result<CoverageReport> {
         branch,
         data_file: None,
         rcfile: None,
+        symbols: Vec::new(),
     })
 }
 
@@ -339,6 +364,7 @@ pub fn load_cobertura_xml(text: &str, root: &Path) -> anyhow::Result<CoverageRep
         branch,
         data_file: None,
         rcfile: None,
+        symbols: Vec::new(),
     })
 }
 
@@ -382,6 +408,9 @@ pub fn import_report(path: &Path, root: &Path, python: &Path) -> anyhow::Result<
         }
         "xml" => {
             let text = std::fs::read_to_string(path)?;
+            if crate::coverage_clover::is_clover(&text) {
+                return crate::coverage_clover::load_clover_xml(&text, root);
+            }
             pick_base(&|base| load_cobertura_xml(&text, base))
         }
         _ => {

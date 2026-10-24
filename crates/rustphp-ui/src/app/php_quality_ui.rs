@@ -182,6 +182,7 @@ impl IdeApp {
         self.php_quality.jobs.retain(|job| job.path != path);
         let text = tab.state.doc.text();
         let file = path.clone();
+        let trusted = !self.project_safe_mode();
         let handle = TaskManager::global()
             .task(format!(
                 "PHP quality tools: {}",
@@ -203,13 +204,14 @@ impl IdeApp {
                         &root,
                         std::slice::from_ref(&file),
                         &registry,
+                        trusted,
                     ) {
                         Ok(findings) => {
                             let findings: Vec<Finding> =
                                 findings.into_iter().filter(|f| f.path == file).collect();
                             if tool.fixes() && !findings.is_empty() {
                                 if let Ok(fixed) = quality::format_text(
-                                    tool, &config, &root, &file, &text, &registry,
+                                    tool, &config, &root, &file, &text, &registry, trusted,
                                 ) {
                                     if fixed != text {
                                         analysis.fixed.push((tool, fixed));
@@ -365,7 +367,8 @@ impl IdeApp {
         let text = state.doc.text();
         let config = settings.tool(tool);
         let registry = PhpInterpreterRegistry::load(&root);
-        match quality::format_text(tool, &config, &root, &path, &text, &registry) {
+        let trusted = !self.project_safe_mode();
+        match quality::format_text(tool, &config, &root, &path, &text, &registry, trusted) {
             Ok(formatted) if formatted == text => self.set_status("Already formatted"),
             Ok(formatted) => {
                 let lines = crate::editor::save_actions::changed_lines(&text, &formatted).len();
@@ -404,6 +407,7 @@ impl IdeApp {
         if tools.is_empty() {
             return None;
         }
+        let trusted = !self.project_safe_mode();
         Some(move |progress: &rustphp_core::ProgressReporter| {
             let registry = PhpInterpreterRegistry::load(&root);
             let files: Vec<PathBuf> = rustphp_project::files::project_files_in_with_cancel(
@@ -426,13 +430,14 @@ impl IdeApp {
                     break;
                 }
                 progress.set_text(tool.label());
-                let findings = match quality::analyze(tool, &config, &root, &files, &registry) {
-                    Ok(findings) => findings,
-                    Err(error) => {
-                        log::warn!("{error}");
-                        continue;
-                    }
-                };
+                let findings =
+                    match quality::analyze(tool, &config, &root, &files, &registry, trusted) {
+                        Ok(findings) => findings,
+                        Err(error) => {
+                            log::warn!("{error}");
+                            continue;
+                        }
+                    };
                 for finding in findings {
                     let text = std::fs::read_to_string(&finding.path).unwrap_or_default();
                     let range = finding_range(&text, &finding);
@@ -671,7 +676,8 @@ impl IdeApp {
         if let Some(tool) = baseline {
             let config = settings.tool(tool);
             let registry = PhpInterpreterRegistry::load(&root);
-            match quality::baseline_command(tool, &config, &root, &registry) {
+            let trusted = !self.project_safe_mode();
+            match quality::baseline_command(tool, &config, &root, &registry, trusted) {
                 Ok(file) => self.set_status(format!(
                     "{} baseline written to {}",
                     tool.label(),
