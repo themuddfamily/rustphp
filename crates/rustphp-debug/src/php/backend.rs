@@ -529,9 +529,9 @@ impl DbgpBackend {
                             .any(|dir| path.starts_with(dir))
                     });
                     let filtered_function = !self.options.skipped_functions.is_empty()
-                        && self.top_function().is_some_and(|f| {
-                            self.options.skipped_functions.contains(&f)
-                        });
+                        && self
+                            .top_function()
+                            .is_some_and(|f| self.options.skipped_functions.contains(&f));
                     if filtered_path || filtered_function {
                         // Leave the filtered function: its caller is user code.
                         self.filtered_steps += 1;
