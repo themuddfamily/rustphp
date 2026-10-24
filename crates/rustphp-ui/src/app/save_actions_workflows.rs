@@ -1,5 +1,6 @@
 //! Save actions produce one isolated candidate; no tool receives --write/--fix.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustphp_settings::save_actions::WebTool;
 use std::process::Command;
 
@@ -227,7 +228,8 @@ impl IdeApp {
                             for (id, label) in super::php_save_commit_ui::SAVE_FIXERS {
                                 ui.selectable_value(&mut actions.php_fixer, id.to_string(), label);
                             }
-                        });
+                        })
+                        .combo_named("PHP fixer on save");
                 });
                 ui.label("The fixer uses its Settings › PHP › Quality Tools configuration and interpreter. Upload to the deployment server is the general option above.");
             });
