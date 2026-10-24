@@ -252,7 +252,7 @@ pub fn export_shared(
             &stubs::STUBS_COMMIT[..12],
             Some(version),
             &stubs_dir,
-            &TokenScanner,
+            &ParserScanner,
         );
         let count = bundle.entries.len();
         written.push((bundle.save(&out_dir).map_err(|e| e.to_string())?, count));
@@ -268,7 +268,7 @@ pub fn export_shared(
                 &version,
                 None,
                 &package.dir,
-                &TokenScanner,
+                &ParserScanner,
             );
             if bundle.entries.is_empty() {
                 continue;

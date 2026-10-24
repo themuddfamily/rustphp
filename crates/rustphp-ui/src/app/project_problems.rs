@@ -218,7 +218,7 @@ impl IdeApp {
         };
         let selected_file = file.clone();
         let selected_code = code.clone();
-        let php_db = self.php_db();
+        let php_db = self.php_index_db();
         #[cfg(test)]
         let scan_gate = self.bg.problems.scan_gate.take();
         self.bg.problems.cancel();
@@ -304,7 +304,7 @@ impl IdeApp {
             policy.batch = true;
         }
         let disabled = inputs.disabled_inspections;
-        let php_db = self.php_db();
+        let php_db = self.php_index_db();
         let php_policy = opts.policy.clone();
         let open_php: std::collections::BTreeMap<PathBuf, String> = self
             .tabs
