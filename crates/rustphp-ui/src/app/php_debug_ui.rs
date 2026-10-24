@@ -147,16 +147,13 @@ impl IdeApp {
                 .chain(self.debug_sessions.iter().map(|(s, _)| s))
                 .find(|s| s.id == id)
                 .map(|s| (s.is_stopped(), s.is_active(), s.name.clone()));
-            match state {
-                Some((stopped, active, name)) => {
-                    paused |= stopped;
-                    if active {
-                        self.php_debug.sessions.push((id, paused));
-                    } else if !paused {
-                        finished_unpaused.push(name);
-                    }
+            if let Some((stopped, active, name)) = state {
+                paused |= stopped;
+                if active {
+                    self.php_debug.sessions.push((id, paused));
+                } else if !paused {
+                    finished_unpaused.push(name);
                 }
-                None => {}
             }
         }
         if notify {
@@ -227,8 +224,10 @@ impl IdeApp {
                     .is_some_and(|(l, r)| l.starts_with(r));
                 let first =
                     break_at_first_line(&settings.debug, mapper.is_mapped(&fileuri), inside);
-                let mut config = RunConfig::default();
-                config.name = server.name.clone();
+                let config = RunConfig {
+                    name: server.name.clone(),
+                    ..RunConfig::default()
+                };
                 self.start_php_session(
                     connection,
                     mappings,
@@ -242,8 +241,10 @@ impl IdeApp {
                     .as_ref()
                     .is_some_and(|r| Path::new(&script).starts_with(r));
                 let first = break_at_first_line(&settings.debug, true, inside);
-                let mut config = RunConfig::default();
-                config.name = name.clone();
+                let config = RunConfig {
+                    name: name.clone(),
+                    ..RunConfig::default()
+                };
                 self.start_php_session(connection, Vec::new(), first, name, config);
             }
             Route::Ask => {
@@ -355,7 +356,10 @@ impl IdeApp {
         let php = cfg
             .type_options
             .as_ref()
-            .map(|spec| rustphp_run::php::php_executable(spec, &rustphp_run::php::PathInterpreter))
+            .and_then(|spec| rustphp_run::php::select_runtime(spec, &self.php_registry()).ok())
+            .as_ref()
+            .and_then(rustphp_run::php::local_php)
+            .map(|(php, _)| php)
             .unwrap_or_else(|| PathBuf::from("php"));
         let load = xdebug_extension_to_load(&php);
         let environment = debug_environment(
@@ -541,8 +545,10 @@ impl IdeApp {
             .map(|r| server.path_mappings(r))
             .unwrap_or_default();
         let first = self.settings_ui.php.project.debug.break_at_first_line;
-        let mut config = RunConfig::default();
-        config.name = server.name.clone();
+        let config = RunConfig {
+            name: server.name.clone(),
+            ..RunConfig::default()
+        };
         self.start_php_session(
             form.connection,
             mappings,

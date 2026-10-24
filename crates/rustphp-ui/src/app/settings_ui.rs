@@ -910,10 +910,11 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                 || old.appearance.show_memory_indicator != new.appearance.show_memory_indicator
         }
         SettingsPage::Notifications => old.notifications != new.notifications,
+        // Its project settings are written at once; only the URL waits for OK.
+        SettingsPage::Php => old.php_external_doc_url != new.php_external_doc_url,
         SettingsPage::StartupTasks
         | SettingsPage::LiveTemplates
         | SettingsPage::Interpreter
-        | SettingsPage::Php
         | SettingsPage::PhpInterpreters
         | SettingsPage::PhpSection(_)
         | SettingsPage::ProjectStructure
@@ -3209,7 +3210,11 @@ impl IdeApp {
             self.settings.editor.inlay_type_hints,
         );
         self.additional_inlay_preferences(ui);
-        ui.heading("Python");
+        ui.heading(if crate::PYTHON {
+            "Python"
+        } else {
+            "Parameter and type hints"
+        });
         ui.checkbox(
             &mut self.settings.editor.inlay_parameter_hints,
             "Parameter names at call sites",

@@ -230,6 +230,27 @@ pub(super) fn fields(
                     );
                 }
             }
+            ConfigurationType::PhpUnit | ConfigurationType::Pest => {
+                changed |= text_row(
+                    ui,
+                    "Test scope",
+                    &mut spec.target,
+                    "blank: all; a directory, file or test id (tests/Unit/FooTest.php::App\\FooTest::testBar)",
+                );
+                changed |= text_row(
+                    ui,
+                    "Configuration file",
+                    &mut spec.php.test_configuration,
+                    "blank: Test Frameworks default / phpunit.xml(.dist)",
+                );
+                changed |= text_row(ui, "Bootstrap file", &mut spec.php.test_bootstrap, "optional");
+                changed |= text_row(ui, "Groups", &mut spec.php.test_groups, "comma separated (--group)");
+                if spec.kind == ConfigurationType::PhpUnit {
+                    changed |= text_row(ui, "Test suite", &mut spec.php.test_suite, "--testsuite");
+                }
+                changed |= arguments_row(ui, spec, "Test runner options");
+                changed |= interpreter_rows(ui, spec, interpreters);
+            }
             ConfigurationType::PhpWebPage => {
                 changed |= server_rows(ui, spec);
                 changed |= text_row(ui, "Start URL", &mut spec.target, "/index.php");

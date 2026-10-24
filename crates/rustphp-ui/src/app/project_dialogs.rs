@@ -589,9 +589,7 @@ impl IdeApp {
                             .add(egui::Button::new("New Project").min_size(Vec2::new(150.0, 34.0)))
                             .clicked()
                         {
-                            self.dialog = Dialog::NewProject(Box::new(NewProjectState::new(
-                                self.project_creation_directory(),
-                            )));
+                            self.open_new_project_dialog(None);
                         }
                         if ui
                             .add(egui::Button::new("Open").min_size(Vec2::new(150.0, 34.0)))
@@ -609,8 +607,7 @@ impl IdeApp {
                         }
                     });
                     ui.add_space(8.0);
-                    // New Project's PHP project types. Copy only until the project
-                    // generators land; each opens the New Project dialog.
+                    // New Project's PHP project types, each opening its generator.
                     ui.label(
                         egui::RichText::new(WELCOME_PROJECT_TYPES_CAPTION)
                             .small()
@@ -619,9 +616,9 @@ impl IdeApp {
                     ui.horizontal_wrapped(|ui| {
                         for (name, description) in rustphp_core::identity::PHP_PROJECT_TYPES {
                             if ui.link(*name).on_hover_text(*description).clicked() {
-                                self.dialog = Dialog::NewProject(Box::new(NewProjectState::new(
-                                    self.project_creation_directory(),
-                                )));
+                                self.open_new_project_dialog(Some(
+                                    rustphp_project::php::project_types::PhpProjectType::from_welcome_name(name),
+                                ));
                             }
                         }
                     });
@@ -1855,10 +1852,19 @@ mod clone_tests {
         let cleanup_id =
             finish_abandoned_clone(job.0.take().unwrap(), target.clone(), ClonePrior::Missing);
         retain_files.0.push(cleanup_id);
+        // Wait for the IDE's cleanup task itself, not for the directory to
+        // vanish: git removes its own partial clone when it is signalled,
+        // which can happen while the transport is still being retired.
         let start = Instant::now();
-        while target.exists() && start.elapsed() < Duration::from_secs(20) {
+        while rustphp_core::TaskManager::global().is_running(cleanup_id)
+            && start.elapsed() < Duration::from_secs(20)
+        {
             std::thread::sleep(Duration::from_millis(20));
         }
+        assert!(
+            !rustphp_core::TaskManager::global().is_running(cleanup_id),
+            "the background cleanup finished"
+        );
         assert!(!target.exists(), "the abandoned clone was cleaned up");
         #[cfg(target_os = "linux")]
         assert!(

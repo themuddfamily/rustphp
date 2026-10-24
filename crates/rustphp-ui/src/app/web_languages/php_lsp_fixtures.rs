@@ -221,6 +221,26 @@ fn language_server_results_reach_editor_surfaces() {
 }
 
 #[test]
+fn versioned_edits_of_files_the_server_never_opened_are_reviewed_against_disk() {
+    let (directory, mut app, _) = php_app(FIXTURE);
+    let other = directory.path().join("Other.php");
+    std::fs::write(&other, "<?php\nfunction greet() {}\n").unwrap();
+    let snapshot = app.web_snapshot().unwrap();
+    // Phpactor versions every document of a rename, including unopened ones.
+    let edit = json!({"documentChanges":[{"textDocument":{"uri":file_uri(&other).unwrap(),"version":0},"edits":[{"range":range(1,9,14),"newText":"welcome"}]}]});
+    let plan = app.web_plan(&snapshot, &edit, "Rename").unwrap();
+    app.web_languages.plan = Some(plan);
+    app.web_apply_plan();
+    let renamed = app
+        .tabs
+        .iter()
+        .find(|tab| tab.state.path.as_ref() == Some(&other))
+        .map(|tab| tab.state.doc.text())
+        .unwrap_or_else(|| std::fs::read_to_string(&other).unwrap());
+    assert_eq!(renamed, "<?php\nfunction welcome() {}\n");
+}
+
+#[test]
 fn server_capabilities_gate_requests() {
     let capabilities = json!({"hoverProvider":true,"renameProvider":false,"semanticTokensProvider":{"legend":{},"full":false},"callHierarchyProvider":{}});
     assert!(supports(&capabilities, Kind::Hover));
@@ -589,5 +609,245 @@ fn real_intelephense_completion_auto_import_diagnostics_definition_and_rename() 
     owned.until(30, "auto-import edit", |app| {
         let text = app.tabs[index].state.doc.text();
         text.contains("use App\\Model\\User;") && text.contains("new User")
+    });
+}
+
+/// `RUSTPHP_REQUIRE_PHP_LSP=1 RUSTPHP_PHP_LSP_PHPACTOR=<dir>/phpactor.phar
+/// cargo test -p rustphp-ui real_phpactor -- --ignored` (a `.phar` runs on `php`
+/// from PATH; an installed `phpactor` executable works too).
+#[test]
+#[ignore = "requires an installed Phpactor (RUSTPHP_PHP_LSP_PHPACTOR)"]
+fn real_phpactor_diagnostics_definition_references_completion_actions_and_rename() {
+    assert_eq!(std::env::var("RUSTPHP_REQUIRE_PHP_LSP").as_deref(), Ok("1"));
+    let phpactor = PathBuf::from(std::env::var_os("RUSTPHP_PHP_LSP_PHPACTOR").unwrap());
+    assert!(phpactor.is_absolute() && phpactor.is_file());
+    let directory = tempfile::tempdir().unwrap();
+    let project = directory.path().join("project");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/php-lsp/project");
+    for relative in ["src/index.php", "src/Model/User.php"] {
+        let target = project.join(relative);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::copy(fixture.join(relative), &target).unwrap();
+    }
+    let index_path = project.join("src/index.php");
+    let user_path = project.join("src/Model/User.php");
+    let mut settings = Settings::default();
+    settings.trust_project(&project);
+    let php = &mut settings.php_language_server;
+    php.engine = Engine::Phpactor;
+    php.phpactor_path = phpactor.display().to_string();
+    // A not-yet-existing index directory: the IDE creates it at start.
+    let index_dir = directory.path().join("phpactor-index");
+    php.initialization = json!({"indexer.index_path": index_dir.display().to_string()});
+    let mut app = IdeApp::new(settings, Some(project.clone()));
+    app.open_file(&index_path);
+    let index = app.active.unwrap();
+    let mut owned = Owned {
+        app,
+        context: egui::Context::default(),
+        _directory: directory,
+    };
+    owned.until(90, "Phpactor ready with the document open", |app| {
+        app.web_languages
+            .servers
+            .values()
+            .any(|server| server.client.ready && server.open.contains_key(&index_path))
+    });
+    assert!(index_dir.is_dir(), "Phpactor's index directory was created");
+    owned.until(90, "Phpactor diagnostic for the unknown function", |app| {
+        app.tabs[index].state.diagnostics().iter().any(|row| {
+            row.code.starts_with("php:") && row.message.contains("undefined_function_xyz")
+        })
+    });
+    let source = owned.app.tabs[index].state.doc.text();
+    let greet = source.find("greet(").unwrap() + 2;
+    // References → Find Usages, across both files.
+    owned.caret(greet);
+    // Phpactor answers from the part of the workspace indexed so far: ask
+    // again until its startup indexing covers both files.
+    assert!(owned.app.web_references());
+    owned.until(60, "usages of greet in both files", |app| {
+        let found = app.usages.iter().any(|usage| usage.path == user_path)
+            && app.usages.iter().any(|usage| usage.path == index_path);
+        if !found
+            && app.web_languages.waiting.is_empty()
+            && app
+                .web_languages
+                .servers
+                .values()
+                .all(|server| server.pending.is_empty())
+        {
+            app.web_references();
+        }
+        found
+    });
+    // Hover → Quick Documentation.
+    assert!(owned.app.web_hover());
+    owned.until(30, "Quick Documentation for greet", |app| {
+        app.quick_doc.as_ref().is_some_and(|doc| {
+            format!(
+                "{}{}",
+                doc.signature,
+                doc.docstring.as_deref().unwrap_or_default()
+            )
+            .contains("greet")
+        })
+    });
+    // Go to Declaration opens the class file.
+    owned.caret(greet);
+    assert!(owned.app.web_navigation(TextSize::new(greet as u32)));
+    owned.until(60, "definition in User.php", |app| {
+        app.active
+            .and_then(|active| app.tabs[active].state.path.clone())
+            .is_some_and(|path| path == user_path)
+    });
+    owned.app.active = Some(index);
+    owned.caret(greet);
+    // Rename: a reviewed plan edits both files.
+    owned.app.web_languages.rename = "welcome".into();
+    assert!(owned.app.web_request(Kind::Rename));
+    owned.until(60, "rename plan for both files", |app| {
+        app.web_languages
+            .plan
+            .as_ref()
+            .is_some_and(|plan| plan.changes.len() == 2)
+    });
+    owned.app.web_apply_plan();
+    assert!(owned.app.tabs[index]
+        .state
+        .doc
+        .text()
+        .contains("$user->welcome('Hello')"));
+    let renamed = owned
+        .app
+        .tabs
+        .iter()
+        .find(|tab| tab.state.path.as_ref() == Some(&user_path))
+        .map(|tab| tab.state.doc.text())
+        .unwrap_or_else(|| std::fs::read_to_string(&user_path).unwrap());
+    assert!(renamed.contains("function welcome("), "{renamed}");
+    // Save All (as on frame deactivation): Phpactor reflects other classes
+    // from disk, so member completion sees the renamed method only then.
+    assert!(owned.app.save_all());
+    assert!(std::fs::read_to_string(&user_path)
+        .unwrap()
+        .contains("function welcome("));
+    // Phpactor analyses only the most recently changed document (a newer
+    // change elsewhere drops a pending analysis), so let the rename's edits of
+    // both files reach the server before editing index.php again.
+    owned.until(30, "rename edits synchronized", |app| {
+        app.web_languages.servers.values().all(|server| {
+            server.open.values().all(|open| {
+                app.tabs.iter().any(|tab| {
+                    tab.view.id == open.snapshot.view
+                        && tab.state.doc.version() == open.snapshot.version
+                })
+            })
+        })
+    });
+    // Alt+Enter with a selection: Phpactor's "Extract expression" runs as a
+    // command whose workspace/applyEdit is reviewed, then applied.
+    let end = owned.app.tabs[index].state.doc.len();
+    owned.app.tabs[index].state.apply_text_edits(
+        vec![(TextRange::empty(end), "echo strtoupper('Bob');\n".into())],
+        "type",
+    );
+    let text = owned.app.tabs[index].state.doc.text();
+    let start = text.rfind("'Bob'").unwrap();
+    owned.app.tabs[index]
+        .state
+        .set_carets(vec![crate::editor::Caret::new(
+            TextSize::new(start as u32),
+            TextSize::new((start + 5) as u32),
+        )]);
+    owned.until(30, "edit synchronized", |app| {
+        app.web_languages.servers.values().any(|server| {
+            server
+                .open
+                .get(&index_path)
+                .is_some_and(|open| open.snapshot.version == app.tabs[index].state.doc.version())
+        })
+    });
+    assert!(owned.app.web_actions());
+    owned.until(60, "extract code action", |app| {
+        let found = app
+            .intentions
+            .as_ref()
+            .is_some_and(|(fixes, _)| fixes.iter().any(|fix| fix.title == "Extract expression"));
+        if !found && !app.web_languages.actions.is_empty() {
+            let titles = app
+                .web_languages
+                .actions
+                .iter()
+                .map(|(_, _, action)| protocol::text(&action["title"]))
+                .collect::<Vec<_>>();
+            panic!("code actions without Extract expression: {titles:?}");
+        }
+        found
+    });
+    let choice = owned
+        .app
+        .intentions
+        .as_ref()
+        .unwrap()
+        .0
+        .iter()
+        .position(|fix| fix.title == "Extract expression")
+        .unwrap();
+    owned.app.apply_intention(choice);
+    owned.until(60, "extracted expression applied", |app| {
+        if app.web_languages.plan.is_some() {
+            app.web_apply_plan();
+        }
+        let text = app.tabs[index].state.doc.text();
+        text.contains("= 'Bob';") && !text.contains("strtoupper('Bob')")
+    });
+    // Member completion (Phpactor's class-name search does not find the
+    // fixture's classes without a Composer autoloader, so the `use`
+    // auto-import path is covered by the Intelephense test).
+    let end = owned.app.tabs[index].state.doc.len();
+    owned.app.tabs[index]
+        .state
+        .apply_text_edits(vec![(TextRange::empty(end), "$user->wel".into())], "type");
+    owned.caret(usize::from(owned.app.tabs[index].state.doc.len()));
+    owned.until(60, "member completion", |app| {
+        if app
+            .web_languages
+            .completion
+            .as_ref()
+            .is_some_and(|completion| {
+                completion
+                    .items
+                    .iter()
+                    .any(|item| item["label"] == "welcome")
+            })
+        {
+            return true;
+        }
+        if app.web_languages.waiting.is_empty()
+            && app
+                .web_languages
+                .servers
+                .values()
+                .all(|server| server.pending.is_empty())
+        {
+            app.web_completion(true);
+        }
+        false
+    });
+    let position = owned
+        .app
+        .web_languages
+        .completion
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .position(|item| item["label"] == "welcome")
+        .unwrap();
+    owned.app.completion.selected = position;
+    assert!(owned.app.accept_web_completion());
+    owned.until(30, "completion inserted", |app| {
+        app.tabs[index].state.doc.text().contains("$user->welcome")
     });
 }

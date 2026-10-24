@@ -21,6 +21,7 @@ pub mod extract;
 pub mod format;
 pub mod hash;
 pub mod index;
+pub mod php;
 pub mod store;
 
 pub use build::{

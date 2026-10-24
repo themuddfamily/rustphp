@@ -151,7 +151,7 @@ impl IdeApp {
                     "Place above the editor (otherwise below)",
                 );
                 for language in [
-                    "Python",
+                    if crate::PYTHON { "Python" } else { "PHP" },
                     "JavaScript",
                     "TypeScript",
                     "HTML",
@@ -732,7 +732,8 @@ impl IdeApp {
             "Parameter-name hint blacklist (label masks; or function(parameter) masks)",
             &mut prefs.inlay_parameter_blacklist,
         );
-        for language in ["Python", "JavaScript", "TypeScript", "SQL"] {
+        let first = if crate::PYTHON { "Python" } else { "PHP" };
+        for language in [first, "JavaScript", "TypeScript", "SQL"] {
             toggle(
                 ui,
                 &mut prefs.inlay_disabled_languages,
@@ -790,9 +791,12 @@ impl IdeApp {
     }
 }
 
+/// The language a Settings › File Types association names. The PHP-only build
+/// cannot map a pattern to Python: "python" (like "py") falls through to the
+/// extension lookup, which gives no Python support there.
 fn configured_language(name: &str) -> Language {
     match name.to_ascii_lowercase().as_str() {
-        "python" => Language::Python,
+        "python" if crate::PYTHON => Language::Python,
         "text" | "plain text" => Language::PlainText,
         "markdown" => Language::Markdown,
         "javascript" | "typescript" => Language::JavaScript,
@@ -902,6 +906,18 @@ impl IdeApp {
 mod connected_fixtures {
     use super::*;
     #[test]
+    fn file_type_associations_reach_python_only_with_the_python_feature() {
+        for name in ["python", "Python", "py", "pyi", "cython"] {
+            let language = configured_language(name);
+            assert_eq!(
+                matches!(language, Language::Python | Language::Cython),
+                crate::PYTHON && name != "cython",
+                "{name}: {language:?}"
+            );
+        }
+        assert_eq!(configured_language("json"), Language::Json);
+    }
+    #[test]
     fn live_association_changes_language_and_keywords_without_editing_source() {
         let mut app = IdeApp::new(Settings::default(), None);
         let mut state = EditorState::from_text("special = 1", Language::PlainText);
@@ -921,7 +937,12 @@ mod connected_fixtures {
             });
         app.sync_editor_preferences();
         let index = app.active.unwrap();
-        assert_eq!(app.tabs[index].state.language, Language::Python);
+        let mapped = if crate::PYTHON {
+            Language::Python
+        } else {
+            Language::Other
+        };
+        assert_eq!(app.tabs[index].state.language, mapped);
         assert_eq!(app.tabs[index].state.doc.version(), before);
         assert!(app.tabs[index]
             .state

@@ -165,6 +165,7 @@ pub(super) struct PhpSettingsPage {
     new_option: (String, String),
     new_mapping: (String, String),
     new_include: String,
+    new_stub_dir: String,
     tab: PhpTab,
     message: Option<String>,
 }
@@ -449,14 +450,26 @@ impl IdeApp {
             let name = page.interpreters.interpreters[index].name.clone();
             ui.strong(&name);
             let probing = page.probing.is_some() || page.phpinfo_rx.is_some();
+            // PHP trust rules: an untrusted project never runs its own
+            // interpreters (project-local binaries, project-stored or remote
+            // targets); shared system interpreters can still be probed.
+            let allowed = rustphp_project::php::trust::may_run_interpreter(
+                &page.interpreters.interpreters[index],
+                &probe_root,
+                !safe_mode,
+            );
             ui.horizontal(|ui| {
-                let can_probe = !safe_mode && !probing;
+                let can_probe = allowed.is_ok() && !probing;
                 let reload = ui
                     .add_enabled(
                         can_probe,
                         egui::Button::new(tr_static("Reload PHP information")),
                     )
-                    .on_disabled_hover_text(tr_static("Trust the project to run its interpreters"));
+                    .on_disabled_hover_text(tr_static(
+                        allowed
+                            .err()
+                            .unwrap_or("Trust the project to run its interpreters"),
+                    ));
                 if reload.clicked() {
                     let interpreter = page.interpreters.interpreters[index].clone();
                     page.probing = Some((
@@ -816,6 +829,18 @@ impl IdeApp {
             ),
         };
         ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let label = ui.label(tr_static("External documentation URL:"));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.settings.php_external_doc_url)
+                    .hint_text(super::php_docs::DEFAULT_FUNCTION_DOC_URL)
+                    .desired_width(380.0),
+            )
+            .labelled_by(label.id)
+            .on_hover_text(tr_static(
+                "Shift+F1 and the Quick Documentation link open this page for PHP core functions; %s is the function name.",
+            ));
+        });
         let mut open_interpreters = false;
         ui.horizontal(|ui| {
             let label = ui.label(tr_static("CLI interpreter:"));
@@ -910,8 +935,10 @@ impl IdeApp {
                 }
                 ui.label(egui::RichText::new(tr_static("Extensions code insight knows. Detected from the project interpreter (after Reload PHP information) and composer.json ext-* requirements; ticks here override detection.")).color(dim));
                 let effective = page.project.effective_extensions(&detected);
+                // Every extension with bundled rustphp-stubs, plus detected ones.
                 let mut names: Vec<String> =
                     KNOWN_EXTENSIONS.iter().map(|e| e.to_string()).collect();
+                names.extend(crate::php_index::stub_extensions().iter().cloned());
                 names.extend(detected.iter().cloned());
                 names.sort_by_key(|n| n.to_ascii_lowercase());
                 names.dedup();
@@ -937,6 +964,55 @@ impl IdeApp {
                             }
                         });
                     });
+                ui.separator();
+                ui.label(egui::RichText::new(tr_static("Custom stub directories: indexed like the bundled rustphp-stubs and always enabled.")).color(dim));
+                let mut remove = None;
+                for (i, entry) in page.project.stub_dirs.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.monospace(entry);
+                        if ui.small_button(tr_static("Remove")).clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+                if let Some(i) = remove {
+                    page.project.stub_dirs.remove(i);
+                    changed = true;
+                }
+                ui.horizontal(|ui| {
+                    let label = ui.label(tr_static("Stub directory:"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut page.new_stub_dir)
+                            .hint_text("stubs")
+                            .desired_width(280.0),
+                    )
+                    .labelled_by(label.id);
+                    if ui.button(tr_static("Add")).clicked() && !page.new_stub_dir.trim().is_empty()
+                    {
+                        let dir = root.join(page.new_stub_dir.trim());
+                        let entry = match dir.strip_prefix(&root) {
+                            Ok(rest) => format!(
+                                "{}/{}",
+                                rustphp_project::php::project_settings::PROJECT_DIR_MACRO,
+                                rest.to_string_lossy().replace('\\', "/")
+                            ),
+                            Err(_) => dir.to_string_lossy().into_owned(),
+                        };
+                        if !page.project.stub_dirs.contains(&entry) {
+                            page.project.stub_dirs.push(entry);
+                            changed = true;
+                        }
+                        page.new_stub_dir.clear();
+                    }
+                });
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} {}",
+                        tr_static("Bundled stubs: rustphp rustphp-stubs"),
+                        &rustphp_index::php::stubs::STUBS_COMMIT[..12]
+                    ))
+                    .color(dim),
+                );
             }
             PhpTab::Roots => {
                 ui.label(egui::RichText::new(tr_static("Sources and Test Sources roots carry a namespace prefix (Project view › Edit Properties…). composer.json autoload / autoload-dev PSR-4 entries set them; vendor is library code.")).color(dim));
@@ -1004,6 +1080,9 @@ impl IdeApp {
         let title = section.title();
         ui.heading(tr_static(title.rsplit(" › ").next().unwrap_or(title)));
         ui.label(egui::RichText::new(tr_static(section.summary())).color(dim));
+        if section == PhpSection::TestFrameworks {
+            self.page_php_test_frameworks(ui);
+        }
         if section == PhpSection::Composer {
             let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
                 ui.label(

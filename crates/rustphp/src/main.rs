@@ -68,6 +68,13 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let (Command::Help(topic), false) = (&cli.command, cfg!(feature = "python")) {
+        rustphp_cli::attach_parent_console();
+        let text = rustphp_cli::help::usage_hiding(topic.as_deref(), PYTHON_ONLY_COMMANDS);
+        use std::io::Write as _;
+        let _ = std::io::stdout().write_all(text.as_bytes());
+        return exit(0);
+    }
     if !rustphp_cli::opens_window(&cli.command) {
         rustphp_cli::attach_parent_console();
         logging::init(cli.global.verbose, logging::Mode::Headless);
@@ -96,6 +103,9 @@ fn main() -> ExitCode {
         }
     }
 }
+
+/// Left out of `rustphp --help` when the `python` feature is off.
+const PYTHON_ONLY_COMMANDS: &[&str] = &["lsp", "format", "inspect"];
 
 /// The headless commands that only serve Python, when the `python` feature is off.
 fn python_only_command(command: &Command) -> Option<&'static str> {

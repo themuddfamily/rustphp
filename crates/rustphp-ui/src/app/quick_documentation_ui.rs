@@ -320,6 +320,8 @@ impl IdeApp {
         let Some(path) = self.tabs[i].state.path.clone() else {
             return;
         };
+        // PHP core functions and keywords link to php.net.
+        let external = self.php_doc_url(i, usize::from(offset));
         let entry = Entry {
             info: HoverInfo {
                 signature,
@@ -327,7 +329,7 @@ impl IdeApp {
                 origin: Some(origin),
                 kind: None,
             },
-            external: None,
+            external: external.clone(),
             path: path.clone(),
             offset,
             context: path,
@@ -341,7 +343,7 @@ impl IdeApp {
         };
         self.documentation.unavailable = false;
         self.quick_doc = Some(entry.info.clone());
-        self.docs.quick_doc_url = None;
+        self.docs.quick_doc_url = external;
         self.quick_doc_at = Some((
             self.tabs[i].view.id,
             self.tabs[i].state.doc.version(),

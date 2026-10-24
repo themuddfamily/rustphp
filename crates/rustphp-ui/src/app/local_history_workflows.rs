@@ -44,7 +44,7 @@ impl IdeApp {
                 .state
                 .path
                 .as_ref()
-                .filter(|path| !path.starts_with("<typeshed>"))
+                .filter(|path| !crate::archive_path::is_virtual(path))
             else {
                 continue;
             };
@@ -145,7 +145,7 @@ impl IdeApp {
                 .state
                 .path
                 .as_ref()
-                .filter(|path| !path.starts_with("<typeshed>"))
+                .filter(|path| !crate::archive_path::is_virtual(path))
             else {
                 continue;
             };

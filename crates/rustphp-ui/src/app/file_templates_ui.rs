@@ -338,8 +338,8 @@ fn create_file_checked_with_header(
     .map(|created| created.path)
 }
 
-struct CreatedFile {
-    path: PathBuf,
+pub(super) struct CreatedFile {
+    pub(super) path: PathBuf,
     expansion: Option<rustphp_templates::Expansion>,
 }
 /// Captured template/destination identity stays together while the per-file
@@ -445,7 +445,7 @@ fn create_prepared_file(
 }
 
 impl IdeApp {
-    fn template_set(&self) -> TemplateSet {
+    pub(super) fn template_set(&self) -> TemplateSet {
         project_new_ui::generation_templates(
             &Settings::config_dir(),
             self.project.as_ref().map(|p| p.root.as_path()),
@@ -508,6 +508,12 @@ impl IdeApp {
         // shebang/cookie/declaration. Legacy templates retain their old include.
         if !self.settings.copyright_profiles.is_unconfigured() {
             vars.insert("COPYRIGHT".into(), String::new());
+        }
+        // PHP templates: the PSR-4 namespace of the target directory.
+        if let (Some(project), Some(dir)) = (&self.project, path.parent()) {
+            if let Some(namespace) = project.tree.model().namespace_for_dir(dir) {
+                vars.insert("NAMESPACE".into(), namespace);
+            }
         }
         Ok(vars)
     }
@@ -582,11 +588,23 @@ impl IdeApp {
     }
 
     /// Creates `typed` in `dir` from `template` (empty: an empty file).
-    fn create_from_template(
+    pub(super) fn create_from_template(
         &self,
         dir: &Path,
         template: &str,
         typed: &str,
+    ) -> Result<CreatedFile, String> {
+        self.create_from_template_with(dir, template, typed, &BTreeMap::new())
+    }
+
+    /// [`Self::create_from_template`] with variables that override the
+    /// computed ones (New PHP Class: `NAMESPACE`, `PARENT`, `INTERFACES`).
+    pub(super) fn create_from_template_with(
+        &self,
+        dir: &Path,
+        template: &str,
+        typed: &str,
+        extra: &BTreeMap<String, String>,
     ) -> Result<CreatedFile, String> {
         create_prepared_file(
             FileTemplateRequest {
@@ -595,7 +613,11 @@ impl IdeApp {
                 template,
                 typed,
             },
-            |p| self.new_file_vars(p),
+            |p| {
+                let mut vars = self.new_file_vars(p)?;
+                vars.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
+                Ok(vars)
+            },
             |p, text| self.new_file_copyright(p, text),
             |path| {
                 let mut options = self.template_format_options();
@@ -640,7 +662,7 @@ impl IdeApp {
         )
     }
 
-    fn start_file_template_fields(&mut self, created: &CreatedFile) {
+    pub(super) fn start_file_template_fields(&mut self, created: &CreatedFile) {
         let Some(expansion) = &created.expansion else {
             return;
         };

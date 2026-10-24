@@ -5,9 +5,13 @@ pub mod composer_autoload;
 pub mod discovery;
 pub mod language_level;
 pub mod model;
+pub mod new_class;
 pub mod probe;
 pub mod project_settings;
+pub mod project_types;
 pub mod remote;
+pub mod trust;
+pub mod wordpress;
 
 pub use discovery::{discover_local, discover_with, DiscoveredPhp, DiscoveryContext, HostOs};
 pub use language_level::PhpLanguageLevel;

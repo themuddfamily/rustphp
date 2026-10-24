@@ -312,6 +312,18 @@ impl CoveragePanel {
         }
     }
 
+    /// A Clover report from a PHPUnit / Pest run with coverage.
+    pub fn accept_external(&mut self, name: String, report: CoverageReport) {
+        self.log.push((
+            format!("{name}: coverage of {} file(s)", report.files.len()),
+            false,
+        ));
+        self.accept_report(name, report);
+        self.hidden = false;
+        self.html_index = None;
+        self.show_log = false;
+    }
+
     pub fn start(&mut self, run: CoverageRun) {
         self.log.clear();
         self.log.push((format!("$ {}", run.command_line), false));
@@ -775,6 +787,77 @@ impl CoveragePanel {
                                 ui.end_row();
                             }
                         });
+                    // Clover reports (PHPUnit / Pest): classes and their methods.
+                    if !r.symbols.is_empty() {
+                        let pct_color = |p: f32| {
+                            if p >= 80.0 {
+                                theme.success
+                            } else if p >= 50.0 {
+                                theme.warning
+                            } else {
+                                theme.error
+                            }
+                        };
+                        ui.separator();
+                        egui::CollapsingHeader::new("Classes and methods")
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                egui::Grid::new("coverage_symbols")
+                                    .num_columns(3)
+                                    .striped(true)
+                                    .spacing([16.0, 3.0])
+                                    .show(ui, |ui| {
+                                        ui.label(egui::RichText::new("Class / method").strong());
+                                        ui.label(egui::RichText::new("Statements").strong());
+                                        ui.label(egui::RichText::new("Line %").strong());
+                                        ui.end_row();
+                                        for symbol in &r.symbols {
+                                            let indent =
+                                                if symbol.kind == "method" { 16.0 } else { 0.0 };
+                                            let label = if symbol.kind == "method" {
+                                                symbol
+                                                    .name
+                                                    .rsplit("::")
+                                                    .next()
+                                                    .unwrap_or(&symbol.name)
+                                                    .to_string()
+                                                    + "()"
+                                            } else {
+                                                symbol.name.clone()
+                                            };
+                                            ui.horizontal(|ui| {
+                                                ui.add_space(indent);
+                                                if ui
+                                                    .add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(label)
+                                                                .color(theme.accent),
+                                                        )
+                                                        .sense(Sense::click()),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    events.push(CoverageEvent::OpenFile(
+                                                        symbol.path.clone(),
+                                                    ));
+                                                }
+                                            });
+                                            ui.label(format!(
+                                                "{}/{}",
+                                                symbol.covered, symbol.statements
+                                            ));
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{:.1}%",
+                                                    symbol.percent()
+                                                ))
+                                                .color(pct_color(symbol.percent())),
+                                            );
+                                            ui.end_row();
+                                        }
+                                    });
+                            });
+                    }
                 });
             if let Some(key) = toggle_dir {
                 if !self.collapsed.remove(&key) {
