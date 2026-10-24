@@ -227,7 +227,7 @@ impl IdeApp {
             .id_salt("inspection-registry")
             .max_height(180.0)
             .show(ui, |ui| {
-                for entry in infrastructure::REGISTRY {
+                for entry in infrastructure::all() {
                     if !filter.is_empty()
                         && !format!("{} {} {}", entry.id, entry.name, entry.group)
                             .to_lowercase()
@@ -405,7 +405,7 @@ impl IdeApp {
                 egui::ScrollArea::vertical()
                     .max_height(160.0)
                     .show(ui, |ui| {
-                        for entry in infrastructure::REGISTRY {
+                        for entry in infrastructure::all() {
                             if format!("{} {}", entry.id, entry.name)
                                 .to_lowercase()
                                 .contains(&query)

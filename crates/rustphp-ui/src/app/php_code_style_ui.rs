@@ -179,7 +179,6 @@ impl IdeApp {
                                     );
                                 }
                             })
-                            .response
                             .combo_named(label);
                         ui.label(label);
                     });
@@ -234,7 +233,6 @@ impl IdeApp {
                             ui.selectable_value(&mut rule.kind, kind, kind_label(kind));
                         }
                     })
-                    .response
                     .combo_named(crate::i18n::tr_static("Member kind"));
                 egui::ComboBox::from_id_salt(("php-rule-visibility", i))
                     .selected_text(rule.visibility.clone().unwrap_or_else(|| "any".into()))
@@ -248,7 +246,6 @@ impl IdeApp {
                             );
                         }
                     })
-                    .response
                     .combo_named(crate::i18n::tr_static("Visibility"));
                 egui::ComboBox::from_id_salt(("php-rule-static", i))
                     .selected_text(match rule.is_static {
@@ -262,8 +259,7 @@ impl IdeApp {
                         ui.selectable_value(&mut rule.is_static, Some(true), "static");
                         ui.selectable_value(&mut rule.is_static, Some(false), "instance");
                     })
-                    .response
-                    .combo_named(crate::i18n::tr_static("Static or instance"));
+                    .combo_named(crate::i18n::tr_static("Static"));
                 ui.add(
                     egui::TextEdit::singleline(&mut rule.name)
                         .hint_text("name")
@@ -331,6 +327,9 @@ fn choice_label(name: &str) -> String {
         "mixed" => "Mixed".into(),
         "camel_case" => "camelCase".into(),
         "snake_case" => "Snake case (snake_case)".into(),
+        "alphabetical" => "Alphabetically".into(),
+        "length" => "By length".into(),
+        "none" => "Do not sort".into(),
         other => other.into(),
     }
 }

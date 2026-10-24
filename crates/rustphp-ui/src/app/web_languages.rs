@@ -948,6 +948,10 @@ impl IdeApp {
         }
     }
     fn web_diagnostics(&mut self, key: &Key, params: &Value) {
+        // Native PHP inspections own PHP diagnostics; the two sources are never merged.
+        if key.1 == "php" && self.settings.php_language_server.native_inspections {
+            return;
+        }
         let Some(path) = params["uri"]
             .as_str()
             .and_then(|uri| url::Url::parse(uri).ok())

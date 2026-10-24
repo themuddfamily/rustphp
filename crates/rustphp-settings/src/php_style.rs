@@ -245,6 +245,7 @@ options! {
     "KEEP_CONTROL_STATEMENT_IN_ONE_LINE", Common, WrappingAndBraces, "Keep when reformatting", "Control statement in one line", flag(true);
     "KEEP_SIMPLE_METHODS_IN_ONE_LINE", Common, WrappingAndBraces, "Keep when reformatting", "Simple methods in one line", flag(false);
     "KEEP_SIMPLE_CLASSES_IN_ONE_LINE", Common, WrappingAndBraces, "Keep when reformatting", "Simple classes in one line", flag(false);
+    "KEEP_SIMPLE_BLOCKS_IN_ONE_LINE", Common, WrappingAndBraces, "Keep when reformatting", "Simple blocks in one line", flag(false);
     "CLASS_BRACE_STYLE", Common, WrappingAndBraces, "Braces placement", "In class declaration", braces("next_line");
     "METHOD_BRACE_STYLE", Common, WrappingAndBraces, "Braces placement", "In function declaration", braces("next_line");
     "LAMBDA_BRACE_STYLE", Common, WrappingAndBraces, "Braces placement", "In closure declaration", braces("end_of_line");
@@ -313,7 +314,7 @@ options! {
     "LOWER_CASE_NULL_CONST", Php, CodeConversion, "Constants", "null in lower case", flag(true);
     "UPPER_CASE_NULL_CONST", Php, CodeConversion, "Constants", "NULL in upper case", flag(false);
     "LOWER_CASE_KEYWORDS", Php, CodeConversion, "Constants", "Keywords in lower case", flag(true);
-    "FORCE_SHORT_DECLARATION_ARRAY_STYLE", Php, CodeConversion, "Arrays", "Force short declaration style ([])", flag(true);
+    "FORCE_SHORT_DECLARATION_ARRAY_STYLE", Php, CodeConversion, "Arrays", "Force short declaration style ([])", flag(false);
     "COMMA_AFTER_LAST_ARRAY_ELEMENT", Php, CodeConversion, "Trailing comma", "Multiline arrays", flag(false);
     "COMMA_AFTER_LAST_PARAMETER", Php, CodeConversion, "Trailing comma", "Multiline parameter lists", flag(false);
     "COMMA_AFTER_LAST_ARGUMENT", Php, CodeConversion, "Trailing comma", "Multiline argument lists", flag(false);
@@ -328,6 +329,10 @@ options! {
     "FORCE_EMPTY_CLASSES_IN_ONE_LINE", Php, Other, "", "Force empty classes into one line", flag(false);
     "PLACE_ASSIGNMENT_SIGN_ON_NEXT_LINE", Php, Other, "", "Place assignment sign on next line when wrapping", flag(false);
     "FORMATTER_TAGS_ENABLED", Common, Other, "Formatter control", "Enable @formatter:off / @formatter:on markers", flag(false);
+    "IMPORTS_SORT_ALGORITHM", Php, Other, "Imports", "Sort 'use' statements", Kind::Choice { default: "alphabetical", choices: &[("alphabetical", 0), ("length", 1), ("none", 2)] };
+    "IMPORTS_GROUP_BY_TYPE", Php, Other, "Imports", "Group by type (classes, functions, constants)", flag(true);
+    "IMPORTS_BLANK_LINE_BETWEEN_GROUPS", Php, Other, "Imports", "Blank line between import groups", flag(true);
+    "IMPORTS_REMOVE_LEADING_SLASH", Php, Other, "Imports", "Remove leading '\\' from imported names", flag(true);
 }
 
 /// The option named `name`.
@@ -554,6 +559,16 @@ impl PhpStyle {
             ("LAMBDA_BRACE_STYLE", "end_of_line"),
             ("SPACE_AFTER_TYPE_CAST", "true"),
             ("BLANK_LINES_AFTER_IMPORTS", "1"),
+            ("BLANK_LINES_AFTER_OPENING_TAG", "1"),
+            ("SPACE_BEFORE_SHORT_CLOSURE_LEFT_PARENTHESIS", "true"),
+            ("ALIGN_MULTILINE_PARAMETERS", "false"),
+            ("CALL_PARAMETERS_WRAP", "on_every_item"),
+            ("CALL_PARAMETERS_LPAREN_ON_NEXT_LINE", "true"),
+            ("CALL_PARAMETERS_RPAREN_ON_NEXT_LINE", "true"),
+            ("METHOD_PARAMETERS_WRAP", "on_every_item"),
+            ("METHOD_PARAMETERS_LPAREN_ON_NEXT_LINE", "true"),
+            ("METHOD_PARAMETERS_RPAREN_ON_NEXT_LINE", "true"),
+            ("NEW_LINE_AFTER_PHP_OPENING_TAG", "true"),
             ("LOWER_CASE_BOOLEAN_CONST", "true"),
             ("LOWER_CASE_NULL_CONST", "true"),
             ("LOWER_CASE_KEYWORDS", "true"),

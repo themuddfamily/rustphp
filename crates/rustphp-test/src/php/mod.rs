@@ -9,6 +9,7 @@
 //!   `tests/Feature/X.php::math::it adds`, datasets `…::it adds["(1, 2)"]`.
 pub mod discover;
 pub mod related;
+pub mod report;
 pub mod settings;
 pub mod teamcity;
 
@@ -449,15 +450,33 @@ pub(crate) fn start(
         || php_options.debug.is_some())
         && remote.is_none()
         && has_module(&local_php, &interpreter_options, "xdebug");
-    let (program, mut args, env) = command_args(
-        framework,
-        &local_php,
-        root,
-        targets,
-        extra_args,
-        &php_options,
-        xdebug_loaded || remote.is_some(),
-    )?;
+    let reporter_dir = tempfile::Builder::new()
+        .prefix("rustphp-phptest-")
+        .tempdir()
+        .context("cannot create a temporary directory for the test run")?;
+    let (program, mut args, env, report) = if uses_reports(framework) {
+        report_command(
+            framework,
+            &local_php,
+            root,
+            targets,
+            extra_args,
+            &php_options,
+            xdebug_loaded || remote.is_some(),
+            reporter_dir.path(),
+        )?
+    } else {
+        let (program, args, env) = command_args(
+            framework,
+            &local_php,
+            root,
+            targets,
+            extra_args,
+            &php_options,
+            xdebug_loaded || remote.is_some(),
+        )?;
+        (program, args, env, None)
+    };
     args.splice(0..0, interpreter_options.iter().cloned());
     args.splice(0..0, options.interpreter_options.iter().cloned());
     let cwd = options
@@ -506,16 +525,18 @@ pub(crate) fn start(
         cmd.env_clear();
     }
     cmd.args(&args).current_dir(&cwd).envs(env);
-    let reporter_dir = tempfile::Builder::new()
-        .prefix("rustphp-phptest-")
-        .tempdir()
-        .context("cannot create a temporary directory for the test run")?;
     // Statically known tests appear in the tree before they run.
     let pending: Vec<TestEvent> = Vec::new();
-    let mut parser = TeamCityParser::new(root);
-    if !mapper.is_empty() {
-        parser.set_mapper(mapper);
-    }
+    let mode = match report {
+        Some(report) => crate::runner::Mode::Report(Box::new(report)),
+        None => {
+            let mut parser = TeamCityParser::new(root);
+            if !mapper.is_empty() {
+                parser.set_mapper(mapper);
+            }
+            crate::runner::Mode::TeamCity(Box::new(parser))
+        }
+    };
     TestRun::spawn_owned(
         id,
         framework,
@@ -523,11 +544,303 @@ pub(crate) fn start(
         command_line,
         root,
         &program,
-        crate::runner::Mode::TeamCity(Box::new(parser)),
+        mode,
         pending,
         reporter_dir,
         None,
     )
+}
+
+/// Frameworks whose results come from report files (JUnit, Infection JSON).
+pub fn uses_reports(framework: Framework) -> bool {
+    matches!(
+        framework,
+        Framework::Codeception | Framework::Behat | Framework::PhpSpec | Framework::Infection
+    )
+}
+
+/// All PHP test frameworks the project has installed or configured.
+pub fn detect_php_frameworks(root: &Path) -> Vec<Framework> {
+    let mut found: Vec<Framework> = detect_php_framework(root).into_iter().collect();
+    let bin = |name: &str| root.join("vendor/bin").join(name).is_file();
+    if bin("codecept")
+        || root.join("codeception.yml").is_file()
+        || root.join("codeception.dist.yml").is_file()
+    {
+        found.push(Framework::Codeception);
+    }
+    if bin("behat")
+        || root.join("behat.yml").is_file()
+        || root.join("behat.yml.dist").is_file()
+        || root.join("behat.php").is_file()
+    {
+        found.push(Framework::Behat);
+    }
+    if bin("phpspec")
+        || root.join("phpspec.yml").is_file()
+        || root.join("phpspec.yml.dist").is_file()
+    {
+        found.push(Framework::PhpSpec);
+    }
+    if bin("infection")
+        || root.join("infection.json5").is_file()
+        || root.join("infection.json").is_file()
+        || root.join("infection.json.dist").is_file()
+    {
+        found.push(Framework::Infection);
+    }
+    found
+}
+
+/// The framework that runs a test file: Codeception for Cests and
+/// `Codeception\Test\Unit` classes, PHPSpec for specs, Behat for features,
+/// else PHPUnit/Pest ([`file_framework`]).
+pub fn framework_for_file(root: &Path, path: &Path, source: &str) -> Framework {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let installed = detect_php_frameworks(root);
+    if name.ends_with(".feature") {
+        return Framework::Behat;
+    }
+    if installed.contains(&Framework::Codeception)
+        && (name.ends_with("Cest.php") || source.contains("Codeception\\Test\\Unit"))
+    {
+        return Framework::Codeception;
+    }
+    if installed.contains(&Framework::PhpSpec)
+        && (name.ends_with("Spec.php") || source.contains("ObjectBehavior"))
+    {
+        return Framework::PhpSpec;
+    }
+    file_framework(root, path, source)
+}
+
+fn method_line(root: &Path, file: &str, method: &str) -> Option<usize> {
+    std::fs::read_to_string(root.join(file))
+        .ok()?
+        .lines()
+        .position(|line| line.contains(&format!("function {method}(")))
+        .map(|index| index + 1)
+}
+
+/// Program, arguments, environment and report of a report-based run.
+type ReportCommand = (
+    PathBuf,
+    Vec<String>,
+    Vec<(String, String)>,
+    Option<report::ReportRun>,
+);
+
+/// The command line of a Codeception / Behat / PHPSpec / Infection run and
+/// the report it writes into `dir`.
+#[allow(clippy::too_many_arguments)]
+fn report_command(
+    framework: Framework,
+    php: &Path,
+    root: &Path,
+    targets: &[String],
+    extra_args: &[String],
+    options: &PhpTestOptions,
+    xdebug_loaded: bool,
+    dir: &Path,
+) -> anyhow::Result<ReportCommand> {
+    let mut args: Vec<String> = options
+        .directives
+        .iter()
+        .filter(|(name, _)| !name.trim().is_empty())
+        .map(|(name, value)| format!("-d{}={value}", name.trim()))
+        .collect();
+    let mut env: Vec<(String, String)> = Vec::new();
+    if let Some((port, key)) = &options.debug {
+        if !xdebug_loaded {
+            args.push("-dzend_extension=xdebug".into());
+        }
+        args.extend([
+            "-dxdebug.mode=debug".into(),
+            "-dxdebug.start_with_request=yes".into(),
+            "-dxdebug.client_host=127.0.0.1".into(),
+            format!("-dxdebug.client_port={port}"),
+            format!("-dxdebug.idekey={key}"),
+        ]);
+        env.push(("XDEBUG_MODE".into(), "debug".into()));
+    } else if options.coverage == Some(CoverageDriver::Xdebug)
+        && framework == Framework::Codeception
+    {
+        if !xdebug_loaded {
+            args.push("-dzend_extension=xdebug".into());
+        }
+        args.push("-dxdebug.mode=coverage".into());
+        env.push(("XDEBUG_MODE".into(), "coverage".into()));
+    }
+    let name = match framework {
+        Framework::Codeception => "codecept",
+        Framework::Behat => "behat",
+        Framework::PhpSpec => "phpspec",
+        _ => "infection",
+    };
+    let script = options
+        .runner
+        .as_ref()
+        .filter(|r| !r.as_os_str().is_empty())
+        .map(|r| {
+            if r.is_absolute() {
+                r.clone()
+            } else {
+                root.join(r)
+            }
+        })
+        .or_else(|| Some(root.join("vendor/bin").join(name)).filter(|p| p.is_file()))
+        .or_else(|| which::which(name).ok())
+        .with_context(|| {
+            format!("{name} not found: install it with Composer (vendor/bin/{name})")
+        })?;
+    args.push(script.to_string_lossy().into_owned());
+    let mut report = report::ReportRun::new(framework, root);
+    let ids: Vec<&String> = targets.iter().filter(|t| t.contains("::")).collect();
+    let paths: Vec<String> = targets
+        .iter()
+        .map(|t| t.split("::").next().unwrap_or(t).to_string())
+        .collect();
+    match framework {
+        Framework::Codeception => {
+            let xml = dir.join("codeception.xml");
+            args.extend([
+                "run".into(),
+                "--no-colors".into(),
+                "--no-interaction".into(),
+            ]);
+            args.push(format!("--xml={}", xml.display()));
+            if options.coverage.is_some() {
+                if let Some(file) = &options.coverage_file {
+                    args.push(format!("--coverage-xml={}", file.display()));
+                }
+            }
+            args.extend(extra_args.iter().cloned());
+            match (ids.as_slice(), paths.as_slice()) {
+                ([id], _) => {
+                    let parts: Vec<&str> = id.split("::").collect();
+                    args.push(format!("{}:{}", parts[0], parts.last().unwrap_or(&"")));
+                }
+                (ids, _) if ids.len() > 1 => {
+                    // `--filter` needs the suite (`tests/Unit/…` → `Unit`).
+                    if let Some(suite) = paths.first().and_then(|path| {
+                        let mut parts = path.split('/');
+                        let (_, suite) = (parts.next()?, parts.next()?);
+                        root.join("tests")
+                            .join(format!("{suite}.suite.yml"))
+                            .is_file()
+                            .then(|| suite.to_string())
+                    }) {
+                        args.push(suite);
+                    }
+                    let methods: Vec<String> = ids
+                        .iter()
+                        .filter_map(|id| id.rsplit("::").next())
+                        .map(regex_escape)
+                        .collect();
+                    args.push(format!("--filter=/({})$/", methods.join("|")));
+                }
+                (_, [path, ..]) => args.push(path.clone()),
+                _ => {}
+            }
+            report.junit.push(xml);
+        }
+        Framework::Behat => {
+            let out = dir.join("behat");
+            args.extend([
+                "--no-colors".into(),
+                "--no-interaction".into(),
+                "--no-snippets".into(),
+                "--format=progress".into(),
+                "--out=std".into(),
+                "--format=junit".into(),
+                format!("--out={}", out.display()),
+            ]);
+            args.extend(extra_args.iter().cloned());
+            if ids.len() == 1 {
+                let parts: Vec<&str> = ids[0].split("::").collect();
+                let text = std::fs::read_to_string(root.join(parts[0])).unwrap_or_default();
+                match parts
+                    .last()
+                    .and_then(|name| report::scenario_line(&text, name))
+                {
+                    Some(line) if parts.len() >= 3 => args.push(format!("{}:{line}", parts[0])),
+                    _ => args.push(parts[0].to_string()),
+                }
+                // One outline row runs as row #1 of its own run.
+                if let Some((base, row)) = ids[0].rsplit_once(" #") {
+                    if row != "1" && row.chars().all(|c| c.is_ascii_digit()) {
+                        report
+                            .rename
+                            .push((format!("{base} #1"), ids[0].to_string()));
+                    }
+                }
+            } else if ids.len() > 1 {
+                let names: Vec<String> = ids
+                    .iter()
+                    .filter_map(|id| id.rsplit("::").next())
+                    .map(|name| regex_escape(name.rsplit_once(" #").map_or(name, |(base, _)| base)))
+                    .collect();
+                args.push(format!("--name=/^({})$/", names.join("|")));
+                let files: std::collections::BTreeSet<&String> = paths.iter().collect();
+                if files.len() == 1 {
+                    args.push(paths[0].clone());
+                }
+            } else if let Some(path) = paths.first() {
+                args.push(path.clone());
+            }
+            report.junit.push(out);
+        }
+        Framework::PhpSpec => {
+            args.extend([
+                "run".into(),
+                "--no-interaction".into(),
+                "--format=junit".into(),
+            ]);
+            args.extend(extra_args.iter().cloned());
+            let files: std::collections::BTreeSet<&String> = paths.iter().collect();
+            if ids.len() == 1 {
+                let parts: Vec<&str> = ids[0].split("::").collect();
+                match parts.last().and_then(|m| method_line(root, parts[0], m)) {
+                    Some(line) if parts.len() >= 3 => args.push(format!("{}:{line}", parts[0])),
+                    _ => args.push(parts[0].to_string()),
+                }
+            } else if files.len() == 1 {
+                args.push(paths[0].clone());
+            }
+            report.junit_stdout = true;
+        }
+        _ => {
+            let gitlab = dir.join("infection.json");
+            let summary = dir.join("summary.json");
+            args.extend([
+                "--no-interaction".into(),
+                "--no-progress".into(),
+                format!("--logger-gitlab={}", gitlab.display()),
+                format!("--logger-summary-json={}", summary.display()),
+                format!(
+                    "--logger-html={}",
+                    root.join(".rustphp")
+                        .join("infection-report.html")
+                        .display()
+                ),
+            ]);
+            if !xdebug_loaded && options.coverage != Some(CoverageDriver::Pcov) {
+                // The initial test run needs a coverage driver.
+                args.push(
+                    "--initial-tests-php-options=-dzend_extension=xdebug -dxdebug.mode=coverage"
+                        .into(),
+                );
+            }
+            if !paths.is_empty() {
+                args.push(format!("--filter={}", paths.join(",")));
+            }
+            args.extend(extra_args.iter().cloned());
+            report.gitlab = Some(gitlab);
+            report.summary = Some(summary);
+        }
+    }
+    let _ = std::fs::create_dir_all(root.join(".rustphp"));
+    Ok((php.to_path_buf(), args, env, Some(report)))
 }
 
 #[cfg(test)]

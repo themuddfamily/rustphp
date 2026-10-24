@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites time="0.014418" tests="4" failures="1" errors="0">
+<testsuite name="App\Calc" time="0.014400" tests="4" failures="1" errors="0" skipped="1">
+<testcase name="it is initializable" time="0.013692" classname="spec\App\CalcSpec" status="passed" />
+<testcase name="it adds numbers" time="0.000272" classname="spec\App\CalcSpec" status="passed" />
+<testcase name="it fails on purpose" time="0.000082" classname="spec\App\CalcSpec" status="failed">
+<failure type="PhpSpec\Exception\Example\NotEqualException" message="Expected &lt;value&gt;[integer:4]&lt;/value&gt;, but got &lt;value&gt;[integer:3]&lt;/value&gt;." />
+<system-err>
+<![CDATA[
+#0 /project/vendor/phpspec/phpspec/src/PhpSpec/Matcher/BasicMatcher.php(27): PhpSpec\Matcher\IdentityMatcher->getFailureException()
+#1 /project/vendor/phpspec/phpspec/src/PhpSpec/Wrapper/Subject/Expectation/Positive.php(29): PhpSpec\Matcher\BasicMatcher->positiveMatch()
+#2 /project/vendor/phpspec/phpspec/src/PhpSpec/Wrapper/Subject/Expectation/DispatcherDecorator.php(52): PhpSpec\Wrapper\Subject\Expectation\Positive->match()
+#3 /project/vendor/phpspec/phpspec/src/PhpSpec/Wrapper/Subject/Expectation/UnwrapDecorator.php(33): PhpSpec\Wrapper\Subject\Expectation\DispatcherDecorator->match()
+#4 /project/vendor/phpspec/phpspec/src/PhpSpec/Wrapper/Subject/Expectation/ConstructorDecorator.php(52): PhpSpec\Wrapper\Subject\Expectation\UnwrapDecorator->match()
+#5 /project/vendor/phpspec/phpspec/src/PhpSpec/Wrapper/Subject.php(245): PhpSpec\Wrapper\Subject\Expectation\ConstructorDecorator->match()
+#6 /project/vendor/phpspec/phpspec/src/PhpSpec/Wrapper/Subject.php(200): PhpSpec\Wrapper\Subject->callExpectation()
+#7 /project/spec/App/CalcSpec.php(22): PhpSpec\Wrapper\Subject->__call()
+#8 [internal function]: spec\App\CalcSpec->it_fails_on_purpose()
+#9 /project/vendor/phpspec/phpspec/src/PhpSpec/Runner/ExampleRunner.php(130): ReflectionMethod->invokeArgs()
+#10 /project/vendor/phpspec/phpspec/src/PhpSpec/Runner/ExampleRunner.php(63): PhpSpec\Runner\ExampleRunner->executeExample()
+#11 /project/vendor/phpspec/phpspec/src/PhpSpec/Runner/SpecificationRunner.php(45): PhpSpec\Runner\ExampleRunner->run()
+#12 /project/vendor/phpspec/phpspec/src/PhpSpec/Runner/SuiteRunner.php(42): PhpSpec\Runner\SpecificationRunner->run()
+#13 /project/vendor/phpspec/phpspec/src/PhpSpec/Console/Command/RunCommand.php(189): PhpSpec\Runner\SuiteRunner->run()
+#14 /project/vendor/symfony/console/Command/Command.php(285): PhpSpec\Console\Command\RunCommand->execute()
+#15 /project/vendor/symfony/console/Application.php(1152): Symfony\Component\Console\Command\Command->run()
+#16 /project/vendor/symfony/console/Application.php(380): Symfony\Component\Console\Application->doRunCommand()
+#17 /project/vendor/phpspec/phpspec/src/PhpSpec/Console/Application.php(88): Symfony\Component\Console\Application->doRun()
+#18 /project/vendor/symfony/console/Application.php(219): PhpSpec\Console\Application->doRun()
+#19 /project/vendor/phpspec/phpspec/bin/phpspec(25): Symfony\Component\Console\Application->run()
+#20 /project/vendor/phpspec/phpspec/bin/phpspec(27): {closure:/project/vendor/phpspec/phpspec/bin/phpspec:4}()
+#21 /project/vendor/bin/phpspec(119): include('...')
+#22 {main}
+]]>
+</system-err>
+</testcase>
+<testcase name="it is pending" time="0.000162" classname="spec\App\CalcSpec" status="pending" />
+</testsuite>
+</testsuites>
