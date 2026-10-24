@@ -829,6 +829,18 @@ impl IdeApp {
             ),
         };
         ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let label = ui.label(tr_static("External documentation URL:"));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.settings.php_external_doc_url)
+                    .hint_text(super::php_docs::DEFAULT_FUNCTION_DOC_URL)
+                    .desired_width(380.0),
+            )
+            .labelled_by(label.id)
+            .on_hover_text(tr_static(
+                "Shift+F1 and the Quick Documentation link open this page for PHP core functions; %s is the function name.",
+            ));
+        });
         let mut open_interpreters = false;
         ui.horizontal(|ui| {
             let label = ui.label(tr_static("CLI interpreter:"));

@@ -167,7 +167,7 @@ impl DeployUi {
             });
         });
     }
-    pub(super) fn remote_operation(
+    pub(crate) fn remote_operation(
         &mut self,
         root: &Path,
         server: Server,

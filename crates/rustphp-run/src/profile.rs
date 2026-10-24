@@ -282,6 +282,9 @@ pub struct ProfileRun {
     error: Option<String>,
     exit_code: Option<i32>,
     finished: bool,
+    /// Xdebug profiling: the snapshot directory and the start time; the
+    /// report is read from the newest `cachegrind.out.*` there.
+    xdebug: Option<(PathBuf, std::time::SystemTime)>,
 }
 
 /// Starts `python <runner> [-m] <target> args…` for the configuration.
@@ -380,6 +383,53 @@ pub fn run_with_profiler_opts(
         error: None,
         exit_code: None,
         finished: false,
+        xdebug: None,
+    })
+}
+
+/// Starts a PHP launch under Xdebug's profiler: `program args` must already
+/// carry the profile options (see `php::xdebug_profile::profile_options`);
+/// the snapshot written to `snapshot_dir` becomes the report.
+#[allow(clippy::too_many_arguments)]
+pub fn run_with_xdebug_profiler(
+    id: u64,
+    name: &str,
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    env: &std::collections::BTreeMap<String, String>,
+    snapshot_dir: &Path,
+    inherit_environment: bool,
+) -> anyhow::Result<ProfileRun> {
+    std::fs::create_dir_all(snapshot_dir)?;
+    let started = std::time::SystemTime::now() - Duration::from_secs(1);
+    let command_line = std::iter::once(program.display().to_string())
+        .chain(args.iter().cloned())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let process = Streamed::spawn_with_environment(
+        program,
+        args,
+        cwd,
+        env,
+        std::process::Stdio::null(),
+        inherit_environment,
+    )?;
+    Ok(ProfileRun {
+        pstat_file: PathBuf::new(),
+        id,
+        name: name.to_string(),
+        command_line,
+        process,
+        runner_file: PathBuf::new(),
+        profile_lines: String::new(),
+        collecting_profile_line: false,
+        stdout_line_start: true,
+        report: None,
+        error: None,
+        exit_code: None,
+        finished: false,
+        xdebug: Some((snapshot_dir.to_path_buf(), started)),
     })
 }
 
@@ -413,6 +463,40 @@ impl ProfileRun {
                 self.finished = true;
                 self.exit_code = exit.code();
                 let _ = std::fs::remove_file(&self.runner_file);
+                if let Some((dir, since)) = &self.xdebug {
+                    let loaded = crate::php::xdebug_profile::newest_snapshot(dir, *since)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "Xdebug wrote no snapshot to {} (is the Xdebug extension installed?)",
+                                dir.display()
+                            )
+                        })
+                        .and_then(|path| crate::php::xdebug_profile::load_snapshot(&path));
+                    match loaded {
+                        Ok(r) => {
+                            out.push((
+                                format!(
+                                    "Profile: {} function(s), {} calls, {:.3}s ({})",
+                                    r.functions.len(),
+                                    r.total_calls,
+                                    r.elapsed,
+                                    r.raw_file
+                                        .as_deref()
+                                        .map(|p| p.display().to_string())
+                                        .unwrap_or_default()
+                                ),
+                                false,
+                            ));
+                            self.report = Some(r);
+                        }
+                        Err(e) => {
+                            let msg = format!("No profile data: {e:#}");
+                            out.push((msg.clone(), true));
+                            self.error = Some(msg);
+                        }
+                    }
+                    return out;
+                }
                 match load_json_lines(&self.profile_lines) {
                     Ok(mut r) => {
                         r.raw_file = self.pstat_file.is_file().then(|| self.pstat_file.clone());
@@ -476,6 +560,9 @@ impl ProfileRun {
 
 impl Drop for ProfileRun {
     fn drop(&mut self) {
+        if self.xdebug.is_some() {
+            return;
+        }
         let _ = std::fs::remove_file(&self.runner_file);
     }
 }
@@ -591,6 +678,7 @@ mod protocol_framing_tests {
             error: None,
             exit_code: None,
             finished: false,
+            xdebug: None,
         };
         let deadline = Instant::now() + Duration::from_secs(15);
         let mut output = Vec::new();

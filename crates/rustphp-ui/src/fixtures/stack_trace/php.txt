@@ -1,0 +1,23 @@
+PHP Fatal error:  Uncaught RuntimeException: No row 7 in /var/www/app/boom.php:2
+Stack trace:
+#0 /var/www/app/boom.php(3): Repo->find()
+#1 /var/www/app/boom.php(4): Service->load()
+#2 /var/www/app/boom.php(5): main()
+#3 {main}
+  thrown in /var/www/app/boom.php on line 2
+PHP Warning:  Undefined variable $total in /var/www/app/report.php on line 14
+
+[2026-10-24 10:12:01] local.ERROR: Call to undefined method App\Models\User::profiles() {"userId":1,"exception":"[object] (BadMethodCallException(code: 0): Call to undefined method App\\Models\\User::profiles() at /var/www/app/vendor/laravel/framework/src/Illuminate/Support/Traits/ForwardsCalls.php:67)
+[stacktrace]
+#0 /var/www/app/vendor/laravel/framework/src/Illuminate/Support/Traits/ForwardsCalls.php(36): Illuminate\Database\Eloquent\Model::throwBadMethodCallException('profiles')
+#1 /var/www/app/app/Http/Controllers/UserController.php(23): Illuminate\Database\Eloquent\Model->forwardCallTo(Object(Illuminate\Database\Eloquent\Builder), 'profiles', Array)
+#2 {main}
+"}
+
+  at app/Http/Controllers/UserController.php:23
+
+Symfony\Component\HttpKernel\Exception\NotFoundHttpException:
+No route found for "GET http://localhost/missing"
+  at vendor/symfony/http-kernel/EventListener/RouterListener.php:156
+  at Symfony\Component\HttpKernel\EventListener\RouterListener->onKernelRequest(object(RequestEvent), 'kernel.request', object(TraceableEventDispatcher)) in /var/www/app/vendor/symfony/event-dispatcher/Debug/WrappedListener.php (line 116)
+  in /var/www/app/src/Controller/HomeController.php (line 31)
