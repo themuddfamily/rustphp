@@ -6213,6 +6213,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smol_str 0.3.6",
+ "tempfile",
  "thiserror 2.0.21",
  "unicode-ident",
  "unicode-normalization",

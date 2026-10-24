@@ -2515,9 +2515,18 @@ mod tests {
             ctx: &egui::Context,
             target: &str,
         ) -> egui::Id {
+            let mut visited = Vec::new();
             for _ in 0..100 {
                 let update = frame(panel, repo, ctx, key(egui::Key::Tab, egui::Modifiers::NONE));
                 let focused = ctx.memory(|memory| memory.focused());
+                visited.push(format!(
+                    "{:?}",
+                    update
+                        .nodes
+                        .iter()
+                        .find(|(id, _)| focused.is_some_and(|f| f.accesskit_id() == *id))
+                        .map(|(_, n)| (n.role(), n.label().map(str::to_string)))
+                ));
                 if update.nodes.iter().any(|(id, node)| {
                     node.label()
                         .or_else(|| node.value())
@@ -2527,7 +2536,11 @@ mod tests {
                     return focused.unwrap();
                 }
             }
-            panic!("real Tab reaches {target}");
+            panic!(
+                "real Tab reaches {target}; log {} rows, index ready {}, visited {visited:?}",
+                panel.log.len(),
+                panel.log_workspace.graph_ready(&panel.log_query)
+            );
         }
         let (temporary, repo) = TempRepo::new("keyboard-menu-π");
         temporary.commit(&repo, "tracked.py", "π = 1\n", "Unicode π initial");
@@ -2580,6 +2593,17 @@ mod tests {
         );
         panel.tab = GitTab::Log;
         frame(&mut panel, &repo, &ctx, vec![]);
+        // Showing the Log starts its background index, whose "Indexing…"
+        // row moves the revision rows until it lands; traverse settled rows.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !panel.log_workspace.graph_ready(&panel.log_query) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the Git log index never finished"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            frame(&mut panel, &repo, &ctx, vec![]);
+        }
         tab_to(&mut panel, &repo, &ctx, "Revision");
         frame(
             &mut panel,
