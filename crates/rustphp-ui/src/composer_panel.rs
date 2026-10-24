@@ -1067,7 +1067,10 @@ mod tests {
         // No `composer outdated`, and the audit is OSV-only.
         assert!(panel.outdated_rx.is_none());
         panel.check_vulnerabilities();
-        assert_eq!(panel.audit_status.as_deref(), Some("Checking composer.lock (OSV)…"));
+        assert_eq!(
+            panel.audit_status.as_deref(),
+            Some("Checking composer.lock (OSV)…")
+        );
         // Trusting the project starts the outdated check with that executable.
         panel.set_trusted(true);
         assert!(panel.outdated_rx.is_some());

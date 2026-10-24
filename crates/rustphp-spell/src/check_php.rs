@@ -180,7 +180,10 @@ fn mask_php_prose(text: &str, escapes: bool) -> String {
 fn mask_variables(b: &mut [u8]) {
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'$' && b.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_') {
+        if b[i] == b'$'
+            && b.get(i + 1)
+                .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+        {
             let end = i
                 + 1
                 + b[i + 1..]
@@ -206,7 +209,10 @@ fn mask_doc_comment(doc: &str) -> String {
     }
     let mut start = 0;
     while start < n {
-        let end = b[start..].iter().position(|&c| c == b'\n').map_or(n, |p| start + p);
+        let end = b[start..]
+            .iter()
+            .position(|&c| c == b'\n')
+            .map_or(n, |p| start + p);
         let mut i = start;
         while i < end && (b[i] == b' ' || b[i] == b'\t') {
             i += 1;
@@ -225,7 +231,9 @@ fn mask_doc_comment(doc: &str) -> String {
                 .count();
             let tag = String::from_utf8_lossy(&b[i + 1..word_end]).into_owned();
             blank(&mut b, i..word_end);
-            let tag = tag.trim_start_matches("phpstan-").trim_start_matches("psalm-");
+            let tag = tag
+                .trim_start_matches("phpstan-")
+                .trim_start_matches("psalm-");
             if TYPED_TAGS.contains(&tag) {
                 // The type (or reference) that follows: up to the next
                 // whitespace outside `<…>`, `{…}` and `(…)`.
@@ -276,7 +284,15 @@ mod tests {
                    $c = <<<TXT\n  Heredoc speling\n  TXT;\n";
         let found = typos(src);
         let words: Vec<&str> = found.iter().map(|(w, _)| w.as_str()).collect();
-        for word in ["Recieve", "Calcualte", "Seperate", "Fetchs", "optoins", "wrold", "speling"] {
+        for word in [
+            "Recieve",
+            "Calcualte",
+            "Seperate",
+            "Fetchs",
+            "optoins",
+            "wrold",
+            "speling",
+        ] {
             assert!(words.contains(&word), "{word} missing in {words:?}");
         }
         // Tags, types, `$variables` and namespaced names are not prose.
@@ -284,8 +300,12 @@ mod tests {
             assert!(!words.contains(&word), "{word} reported: {words:?}");
         }
         assert_eq!(words.iter().filter(|w| **w == "Recieve").count(), 1);
-        assert!(found.iter().any(|(w, k)| w == "wrold" && *k == TypoKind::String));
-        assert!(found.iter().any(|(w, k)| w == "Calcualte" && *k == TypoKind::Comment));
+        assert!(found
+            .iter()
+            .any(|(w, k)| w == "wrold" && *k == TypoKind::String));
+        assert!(found
+            .iter()
+            .any(|(w, k)| w == "Calcualte" && *k == TypoKind::Comment));
     }
 
     #[test]
@@ -301,7 +321,15 @@ mod tests {
                    echo str_pad(strtolower(htmlspecialchars($_SERVER['QUERY'])), 10);\n";
         let found = typos(src);
         let words: Vec<&str> = found.iter().map(|(w, _)| w.as_str()).collect();
-        for word in ["Repositry", "RETRIS", "Usres", "limitt", "calcualte", "resutl", "Statsu"] {
+        for word in [
+            "Repositry",
+            "RETRIS",
+            "Usres",
+            "limitt",
+            "calcualte",
+            "resutl",
+            "Statsu",
+        ] {
             assert!(words.contains(&word), "{word} missing in {words:?}");
         }
         // Each declaration once: the variable's later uses and `::class` are not.
@@ -319,7 +347,14 @@ mod tests {
     #[test]
     fn php_api_words_are_known_and_inline_html_is_skipped() {
         let dict = Dictionary::bundled();
-        for word in ["strlen", "preg", "mysqli", "htmlspecialchars", "ucfirst", "stdClass"] {
+        for word in [
+            "strlen",
+            "preg",
+            "mysqli",
+            "htmlspecialchars",
+            "ucfirst",
+            "stdClass",
+        ] {
             assert!(dict.contains(word), "{word}");
         }
         let src = "<p>Thsi is markup</p>\n<?php // Uses preg_match, mb_strlen and json_encode.\n";

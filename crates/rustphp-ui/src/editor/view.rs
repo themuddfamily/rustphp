@@ -889,7 +889,14 @@ pub fn show(
     };
     let mut diagnostics = match state.language {
         super::Language::Python => state.diagnostics(),
-        super::Language::Php => state.php_diagnostics(),
+        super::Language::Php => {
+            let mut found = state.php_diagnostics();
+            // Spelling (`rustphp_spell::check_php`) once analysed.
+            if state.semantic_version == Some(state.doc.version()) {
+                found.extend(state.extra_diagnostics.iter().cloned());
+            }
+            found
+        }
         // Prose files only carry grammar findings once analysed.
         super::Language::Markdown | super::Language::PlainText | super::Language::Gherkin
             if state.semantic_version == Some(state.doc.version()) =>

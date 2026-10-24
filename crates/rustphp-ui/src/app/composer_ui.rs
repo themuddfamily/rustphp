@@ -674,7 +674,11 @@ mod tests {
         .unwrap();
         // A project-local "composer" that would leave a marker if it ran.
         let composer = root.join("composer");
-        std::fs::write(&composer, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        std::fs::write(
+            &composer,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        )
+        .unwrap();
         std::fs::set_permissions(&composer, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut app = IdeApp::new(Settings::default(), Some(root.clone()));
         app.safe_mode = true;
@@ -705,7 +709,11 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(200));
         assert!(app.run_panel.sessions.is_empty());
         assert!(!marker.exists(), "Composer ran in an untrusted project");
-        let status = app.status.as_ref().map(|(text, _)| text.as_str()).unwrap_or("");
+        let status = app
+            .status
+            .as_ref()
+            .map(|(text, _)| text.as_str())
+            .unwrap_or("");
         assert!(status.contains("Safe mode"), "{status}");
     }
 

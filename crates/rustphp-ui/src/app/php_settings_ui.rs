@@ -464,9 +464,11 @@ impl IdeApp {
                         can_probe,
                         egui::Button::new(tr_static("Reload PHP information")),
                     )
-                    .on_disabled_hover_text(tr_static(allowed.err().unwrap_or(
-                        "Trust the project to run its interpreters",
-                    )));
+                    .on_disabled_hover_text(tr_static(
+                        allowed
+                            .err()
+                            .unwrap_or("Trust the project to run its interpreters"),
+                    ));
                 if reload.clicked() {
                     let interpreter = page.interpreters.interpreters[index].clone();
                     page.probing = Some((

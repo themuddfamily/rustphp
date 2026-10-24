@@ -41,7 +41,11 @@ fn python_only_commands_are_not_available_without_the_python_feature() {
 
 #[test]
 fn help_does_not_list_python_only_commands_without_the_python_feature() {
-    for args in [vec!["--help"], vec!["help", "inspect"], vec!["lsp", "--help"]] {
+    for args in [
+        vec!["--help"],
+        vec!["help", "inspect"],
+        vec!["lsp", "--help"],
+    ] {
         let output = Command::new(env!("CARGO_BIN_EXE_rustphp"))
             .args(&args)
             .stdin(Stdio::null())
