@@ -6,6 +6,7 @@ pub use rustphp_project::config;
 pub mod concurrency;
 pub mod console_buffer;
 pub mod coverage;
+pub mod coverage_clover;
 pub mod coverage_suites;
 pub mod docs;
 pub use rustphp_project::interpreter;

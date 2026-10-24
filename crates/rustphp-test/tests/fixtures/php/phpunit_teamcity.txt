@@ -1,0 +1,54 @@
+PHPUnit 13.4.3 by Sebastian Bergmann and contributors.
+
+Runtime:       PHP 8.4.27
+Configuration: /project/phpunit.xml
+
+##teamcity[testCount count='6' flowId='42']
+##teamcity[testSuiteStarted name='CLI Arguments' flowId='42']
+##teamcity[testSuiteStarted name='Tests\Unit\CalcTest' locationHint='php_qn:///project/tests/Unit/CalcTest.php::\Tests\Unit\CalcTest' flowId='42']
+##teamcity[testStarted name='testAddPasses' locationHint='php_qn:///project/tests/Unit/CalcTest.php::\Tests\Unit\CalcTest::testAddPasses' flowId='42']
+##teamcity[testFinished name='testAddPasses' duration='0' flowId='42']
+##teamcity[testStarted name='testAddFails' locationHint='php_qn:///project/tests/Unit/CalcTest.php::\Tests\Unit\CalcTest::testAddFails' flowId='42']
+##teamcity[testFailed name='testAddFails' message='Failed asserting that 3 is identical to 4.' details='/project/tests/Unit/CalcTest.php:19|n' duration='1' flowId='42']
+##teamcity[testFinished name='testAddFails' duration='1' flowId='42']
+##teamcity[testStarted name='testSkipped' locationHint='php_qn:///project/tests/Unit/CalcTest.php::\Tests\Unit\CalcTest::testSkipped' flowId='42']
+##teamcity[testIgnored name='testSkipped' message='not today' duration='0' flowId='42']
+##teamcity[testFinished name='testSkipped' duration='0' flowId='42']
+##teamcity[testStarted name='testError' locationHint='php_qn:///project/tests/Unit/CalcTest.php::\Tests\Unit\CalcTest::testError' flowId='42']
+##teamcity[testFailed name='testError' message='DivisionByZeroError: div by zero' details='/project/src/Calc.php:14|n/project/tests/Unit/CalcTest.php:29|n' duration='0' flowId='42']
+##teamcity[testFinished name='testError' duration='0' flowId='42']
+##teamcity[testSuiteStarted name='testSums' locationHint='php_qn:///project/tests/Unit/CalcTest.php::\Tests\Unit\CalcTest::testSums' flowId='42']
+##teamcity[testStarted name='testSums with data set "one plus one"' locationHint='php_qn:///project/tests/Unit/CalcTest.php::\Tests\Unit\CalcTest::testSums with data set "one plus one"' flowId='42']
+##teamcity[testFinished name='testSums with data set "one plus one"' duration='0' flowId='42']
+##teamcity[testStarted name='testSums with data set "two plus two"' locationHint='php_qn:///project/tests/Unit/CalcTest.php::\Tests\Unit\CalcTest::testSums with data set "two plus two"' flowId='42']
+##teamcity[testFailed name='testSums with data set "two plus two"' message='Failed asserting that 4 is identical to 5.' details='/project/tests/Unit/CalcTest.php:40|n' duration='0' flowId='42']
+##teamcity[testFinished name='testSums with data set "two plus two"' duration='0' flowId='42']
+##teamcity[testSuiteFinished name='testSums' flowId='42']
+##teamcity[testSuiteFinished name='Tests\Unit\CalcTest' flowId='42']
+##teamcity[testSuiteFinished name='CLI Arguments' flowId='42']
+Time: 00:00.002, Memory: 20.00 MB
+
+There was 1 error:
+
+1) Tests\Unit\CalcTest::testError
+DivisionByZeroError: div by zero
+
+/project/src/Calc.php:14
+/project/tests/Unit/CalcTest.php:29
+
+--
+
+There were 2 failures:
+
+1) Tests\Unit\CalcTest::testAddFails
+Failed asserting that 3 is identical to 4.
+
+/project/tests/Unit/CalcTest.php:19
+
+2) Tests\Unit\CalcTest::testSums@two plus two with data (2, 2, 5)
+Failed asserting that 4 is identical to 5.
+
+/project/tests/Unit/CalcTest.php:40
+
+ERRORS!
+Tests: 6, Assertions: 4, Errors: 1, Failures: 2, Skipped: 1.

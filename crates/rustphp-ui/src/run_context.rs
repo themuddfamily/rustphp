@@ -206,8 +206,7 @@ pub fn gutter_targets_in(
     parse: &Parse,
 ) -> Vec<(usize, GutterTarget)> {
     if rustphp_run::php::is_php_script(path) {
-        // PHP files: one ▶ on the `<?php` line runs the file (PHP Script).
-        return vec![(rustphp_run::php::run_line(text), GutterTarget::Script)];
+        return php_gutter_targets(root, path, text);
     }
     let mut out: Vec<(usize, GutterTarget)> = Vec::new();
     for test in rustphp_syntax::doctest::discover(text, parse) {
@@ -351,6 +350,105 @@ fn relative(root: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// PHP ▶ markers: PHPUnit test classes and methods or Pest tests (and
+/// `describe` groups) of a test file, else one ▶ on the `<?php` line that
+/// runs the file (PHP Script).
+pub fn php_gutter_targets(root: &Path, path: &Path, text: &str) -> Vec<(usize, GutterTarget)> {
+    let rel = relative(root, path);
+    let mut out: Vec<(usize, GutterTarget)> = Vec::new();
+    for (class, methods) in rustphp_test::php::discover_phpunit(text, &rel) {
+        out.push((
+            class.line.saturating_sub(1),
+            GutterTarget::Test {
+                id: class.id,
+                name: class.name,
+                kind: TestKind::Class,
+            },
+        ));
+        for method in methods {
+            out.push((
+                method.line.saturating_sub(1),
+                GutterTarget::Test {
+                    id: method.id,
+                    name: method.name,
+                    kind: TestKind::Function,
+                },
+            ));
+        }
+    }
+    if out.is_empty() {
+        let tests = rustphp_test::php::discover_pest(text, &rel);
+        let mut groups: Vec<String> = Vec::new();
+        for test in &tests {
+            // A `describe` group's ▶ runs everything inside it (first test's line - its own line is not known).
+            let parts: Vec<&str> = test.id[rel.len() + 2..].split("::").collect();
+            let mut prefix = rel.clone();
+            for group in &parts[..parts.len().saturating_sub(1)] {
+                prefix = format!("{prefix}::{group}");
+                if !groups.contains(&prefix) {
+                    groups.push(prefix.clone());
+                    if let Some(line) = text
+                        .lines()
+                        .position(|line| line.contains("describe(") && line.contains(group))
+                    {
+                        out.push((
+                            line,
+                            GutterTarget::Test {
+                                id: prefix.clone(),
+                                name: group.to_string(),
+                                kind: TestKind::Class,
+                            },
+                        ));
+                    }
+                }
+            }
+            out.push((
+                test.line.saturating_sub(1),
+                GutterTarget::Test {
+                    id: test.id.clone(),
+                    name: test.name.clone(),
+                    kind: TestKind::Function,
+                },
+            ));
+        }
+    }
+    if out.is_empty() {
+        out.push((rustphp_run::php::run_line(text), GutterTarget::Script));
+    }
+    out.sort_by_key(|(line, _)| *line);
+    out.dedup_by_key(|(line, _)| *line);
+    out
+}
+
+/// The PHPUnit / Pest framework of a test file.
+fn php_test_kind(
+    root: &Path,
+    path: &Path,
+    text: &str,
+) -> rustphp_project::configuration_types::ConfigurationType {
+    use rustphp_project::configuration_types::ConfigurationType;
+    match rustphp_test::php::file_framework(root, path, text) {
+        rustphp_test::Framework::Pest => ConfigurationType::Pest,
+        _ => ConfigurationType::PhpUnit,
+    }
+}
+
+/// A PHPUnit / Pest configuration for a test id, file or directory.
+pub fn php_test_config(root: &Path, path: &Path, text: &str, target: &str) -> RunConfig {
+    rustphp_project::configuration_types::php_test_config(
+        php_test_kind(root, path, text),
+        root,
+        target,
+    )
+}
+
+/// The tests of a PHP file (a file with test classes or Pest tests).
+fn php_file_has_tests(root: &Path, path: &Path, text: &str) -> bool {
+    php_gutter_targets(root, path, text)
+        .iter()
+        .any(|(_, target)| matches!(target, GutterTarget::Test { .. }))
+}
+
 /// The PHP Script configuration of a PHP file; scratches run from the
 /// project root with the project's Composer autoloader prepended.
 pub fn php_config(root: &Path, path: &Path) -> RunConfig {
@@ -365,6 +463,12 @@ pub fn php_config(root: &Path, path: &Path) -> RunConfig {
 pub fn config_for_target(root: &Path, path: &Path, target: &GutterTarget) -> RunConfig {
     match target {
         GutterTarget::Script if rustphp_run::php::is_php_script(path) => php_config(root, path),
+        GutterTarget::Test { id, .. } if rustphp_run::php::is_php_script(path) => php_test_config(
+            root,
+            path,
+            &std::fs::read_to_string(path).unwrap_or_default(),
+            id,
+        ),
         GutterTarget::Script => RunConfig::for_script(path),
         GutterTarget::Test { id, .. } => test_config(id, root),
         GutterTarget::Doctest => doctest_config(path),
@@ -384,6 +488,9 @@ pub fn config_for_target(root: &Path, path: &Path, target: &GutterTarget) -> Run
 /// otherwise the file as a script.
 pub fn file_config(root: &Path, path: &Path, text: &str) -> RunConfig {
     if rustphp_run::php::is_php_script(path) {
+        if php_file_has_tests(root, path, text) {
+            return php_test_config(root, path, text, &relative(root, path));
+        }
         return php_config(root, path);
     }
     if rustphp_test::is_test_file_in(root, path) && !located_tests(root, path, text).is_empty() {
@@ -396,7 +503,19 @@ pub fn file_config(root: &Path, path: &Path, text: &str) -> RunConfig {
 /// around the caret, else the file's tests (test files), else the script.
 pub fn context_config(root: &Path, path: &Path, text: &str, caret_line0: usize) -> RunConfig {
     if rustphp_run::php::is_php_script(path) {
-        return php_config(root, path);
+        // The innermost test (method, Pest test, class/group) around the caret.
+        let targets = php_gutter_targets(root, path, text);
+        let tests: Vec<(usize, &String)> = targets
+            .iter()
+            .filter_map(|(line, target)| match target {
+                GutterTarget::Test { id, .. } => Some((*line, id)),
+                _ => None,
+            })
+            .collect();
+        if let Some((_, id)) = tests.iter().rev().find(|(line, _)| *line <= caret_line0) {
+            return php_test_config(root, path, text, id);
+        }
+        return file_config(root, path, text);
     }
     let starts = line_starts(text);
     let parse = rustphp_syntax::parse(text);
@@ -427,6 +546,15 @@ pub fn context_config(root: &Path, path: &Path, text: &str, caret_line0: usize) 
 /// directory or a test file, otherwise the script.
 pub fn config_for_path(root: &Path, path: &Path) -> RunConfig {
     if path.is_dir() {
+        if let Some(framework) = rustphp_test::php::detect_php_framework(root) {
+            let kind = if framework == rustphp_test::Framework::Pest {
+                rustphp_project::configuration_types::ConfigurationType::Pest
+            } else {
+                rustphp_project::configuration_types::ConfigurationType::PhpUnit
+            };
+            let rel = relative(root, path);
+            return rustphp_project::configuration_types::php_test_config(kind, root, &rel);
+        }
         let rel = relative(root, path);
         let mut cfg = RunConfig::for_pytest(if rel.is_empty() { "" } else { &rel }, root);
         if rel.is_empty() {
@@ -820,9 +948,19 @@ impl ContextAction {
         Self::Modify,
         Self::Create,
     ];
+    /// PHPUnit / Pest tests: Run, Debug, Run with Coverage, Modify and Create.
+    pub const PHP_TEST: [Self; 5] = [
+        Self::Launch(RunMode::Run),
+        Self::Launch(RunMode::Debug),
+        Self::Launch(RunMode::Coverage),
+        Self::Modify,
+        Self::Create,
+    ];
     /// The actions offered for a run target at `path`.
     pub fn for_path(path: &Path) -> &'static [Self] {
-        if rustphp_run::php::is_php_script(path) {
+        if rustphp_run::php::is_php_script(path) && rustphp_test::php::is_php_test_file(path) {
+            &Self::PHP_TEST
+        } else if rustphp_run::php::is_php_script(path) {
             &Self::PHP
         } else {
             &Self::ALL

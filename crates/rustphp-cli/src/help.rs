@@ -329,9 +329,44 @@ pub fn usage(command: Option<&str>) -> String {
     text.replace("{version}", VERSION)
 }
 
+/// [`usage`] for a build that leaves out the `hidden` commands (the PHP-only
+/// `rustphp` binary hides `lsp`, `format` and `inspect`): their usage lines are
+/// dropped from the main help, and asking for one of them shows the main help.
+pub fn usage_hiding(command: Option<&str>, hidden: &[&str]) -> String {
+    let command = command.filter(|c| !hidden.contains(c));
+    let text = usage(command);
+    if command.is_some() {
+        return text;
+    }
+    text.lines()
+        .filter(|line| {
+            !hidden.iter().any(|c| {
+                line.trim_start()
+                    .strip_prefix("rustphp ")
+                    .is_some_and(|rest| rest == *c || rest.starts_with(&format!("{c} ")))
+            })
+        })
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_commands_leave_the_main_help() {
+        let hidden = ["lsp", "format", "inspect"];
+        let main = usage_hiding(None, &hidden);
+        for c in hidden {
+            assert!(!main.contains(&format!("rustphp {c}")), "{c}: {main}");
+            assert_eq!(usage_hiding(Some(c), &hidden), main);
+        }
+        assert!(main.contains("rustphp diff <left>") && main.contains("rustphp test [options]"));
+        assert_eq!(main.lines().count() + 3, usage(None).lines().count());
+        assert_eq!(usage_hiding(Some("diff"), &hidden), usage(Some("diff")));
+        assert_eq!(usage_hiding(None, &[]), usage(None));
+    }
 
     #[test]
     fn every_command_has_help() {

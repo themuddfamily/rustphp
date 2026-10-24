@@ -34,6 +34,7 @@ use rustphp_syntax::ast::AstNode;
 mod a11y_ui;
 mod composer_ui;
 mod php_config_ui;
+mod php_profiler_ui;
 mod template_php_ui;
 pub(crate) use composer_ui::composer_json_diagnostics;
 #[cfg(test)]
@@ -214,6 +215,7 @@ mod php_run_ui;
 mod php_settings_ui;
 mod php_smart_keys_ui;
 mod php_status;
+mod php_test_ui;
 mod plugin_runtime;
 mod plugin_scripting;
 mod plugin_vim;
@@ -1143,6 +1145,8 @@ pub struct IdeApp {
     php_servers: Vec<rustphp_run::php::BuiltinServer>,
     /// The PHP built-in server behind "Open in browser" for `.php` files.
     php_preview: Option<rustphp_run::php::PreviewServer>,
+    /// PHPUnit / Pest: pending coverage import, Create Test dialog, settings page.
+    php_tests: php_test_ui::PhpTests,
     /// Smoke test: open the terminal and type this command.
     pub terminal_on_start: Option<String>,
     startup_terminal_session: Option<u64>,
@@ -1412,6 +1416,7 @@ impl IdeApp {
             run_on_start: false,
             php_servers: Vec::new(),
             php_preview: None,
+            php_tests: Default::default(),
             terminal_on_start: None,
             startup_terminal_session: None,
             tool_on_start: None,
@@ -1681,6 +1686,10 @@ impl IdeApp {
             .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
         {
             self.open_data_archive(path);
+            return;
+        }
+        if rustphp_run::php::xdebug_profile::is_snapshot_name(path) && path.is_file() {
+            self.open_xdebug_snapshot(path);
             return;
         }
         if path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
@@ -2413,8 +2422,18 @@ impl IdeApp {
             .as_deref()
             .is_some_and(rustphp_run::php::is_php_script)
         {
-            // PHP files: the ▶ on the `<?php` line runs the file (PHP Script).
-            return vec![rustphp_run::php::run_line(&tab.state.doc.text())];
+            // PHP files: test classes/methods and Pest tests, else the `<?php` line (PHP Script).
+            let root = self
+                .project
+                .as_ref()
+                .map(|p| p.root.clone())
+                .unwrap_or_default();
+            let tab = &self.tabs[i];
+            let path = tab.state.path.clone().unwrap_or_default();
+            return crate::run_context::php_gutter_targets(&root, &path, &tab.state.doc.text())
+                .into_iter()
+                .map(|(line, _)| line)
+                .collect();
         }
         if tab.state.language != Language::Python
             || tab
@@ -2605,6 +2624,30 @@ impl IdeApp {
                     diags.extend(d);
                     fixes.extend(f);
                 }
+                tab.state.set_prose_diagnostics(diags, fixes);
+            }
+            return;
+        }
+        // PHP: spelling of comments, PHPDoc, string literals and declared
+        // names, from the native PHP lexer (`rustphp_spell::check_php`).
+        if tab.state.language == Language::Php {
+            let v = tab.state.doc.version();
+            if !tab.state.is_large_file()
+                && tab.state.semantic_version != Some(v)
+                && now - self.last_edit_time
+                    > self.settings.editor.preferences.reparse_delay_ms.min(5000) as f64 / 1000.0
+            {
+                let (diags, fixes) = if spelling_on {
+                    spelling_diagnostics(&rustphp_spell::check_php(
+                        &tab.state.doc.text(),
+                        &spell_dictionary_for(
+                            self.project.as_ref().map(|project| project.root.as_path()),
+                        ),
+                        rustphp_spell::CheckOptions::default(),
+                    ))
+                } else {
+                    Default::default()
+                };
                 tab.state.set_prose_diagnostics(diags, fixes);
             }
             return;
@@ -6730,6 +6773,7 @@ impl IdeApp {
                 };
             }
             OpenTask => self.open_task_dialog(),
+            CompareWithDeployed => self.compare_with_deployed(),
             DeploymentConfiguration
             | DeploymentUpload
             | DeploymentDownload
@@ -7392,6 +7436,7 @@ impl IdeApp {
             NextBookmark | PreviousBookmark => self.cycle_bookmark(action == NextBookmark),
             Generate => self.open_generate(),
             AnalyzeStackTrace => self.open_stack_trace_analysis(None, None, false),
+            AnalyzeXdebugSnapshot => self.analyze_xdebug_snapshot(),
             DebugLogSettings => self.open_debug_log_settings(),
             Run => self.run_action(false),
             CoverageContext => self.focused_context_action(
@@ -8404,6 +8449,7 @@ impl IdeApp {
                 item(ui,&mut pending,Action::DataFileTools);
                 item(ui, &mut pending, Action::Frameworks);
                 item(ui, &mut pending, Action::AnalyzeStackTrace);
+                item(ui, &mut pending, Action::AnalyzeXdebugSnapshot);
                 if crate::PYTHON { ui.menu_button("Python formatters", |ui| {
                     for (label, tool) in [("Black", "black"), ("Ruff", "ruff"), ("isort", "isort"), ("autopep8", "autopep8"), ("yapf", "yapf")] {
                         if ui.button(crate::i18n::tr_static(label)).clicked() { self.start_external_formatter(tool, false); ui.close(); }
@@ -8420,7 +8466,7 @@ impl IdeApp {
                 }
                 item(ui, &mut pending, Action::CreateLauncherScript);
                 ui.menu_button("Deployment", |ui| {
-                    for a in [Action::DeploymentConfiguration, Action::DeploymentUpload, Action::DeploymentDownload, Action::DeploymentSync, Action::DeploymentBrowse] {
+                    for a in [Action::DeploymentConfiguration, Action::DeploymentUpload, Action::DeploymentDownload, Action::DeploymentSync, Action::CompareWithDeployed, Action::DeploymentBrowse] {
                         item(ui, &mut pending, a);
                     }
                 });
@@ -13147,6 +13193,8 @@ impl eframe::App for IdeApp {
         self.frame_count += 1;
         self.poll_php_servers(&ctx);
         self.poll_php_debug(&ctx);
+        self.poll_php_test_coverage();
+        self.php_create_test_ui(&ctx);
         if self.run_on_start && self.frame_count == 3 {
             self.run_on_start = false;
             self.run_action(true);
