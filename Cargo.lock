@@ -6180,6 +6180,7 @@ dependencies = [
  "indexmap",
  "libc",
  "log",
+ "roxmltree 0.21.1",
  "rustphp-core",
  "serde",
  "serde_json",

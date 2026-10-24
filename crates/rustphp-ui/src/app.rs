@@ -207,6 +207,7 @@ mod param_info;
 mod parameter_info_connected_tests;
 mod parameter_info_ui;
 mod path_variables_ui;
+mod php_code_style_ui;
 mod php_debug_ui;
 mod php_docs;
 mod php_new_class_ui;
@@ -13249,6 +13250,8 @@ impl eframe::App for IdeApp {
             if let Some(page) = tool.strip_prefix("settings:") {
                 self.settings_ui.page = match page {
                     "keymap" => settings_ui::SettingsPage::Keymap,
+                    "code-style" => settings_ui::SettingsPage::CodeStyle,
+                    "code-style-php" => settings_ui::SettingsPage::CodeStylePhp,
                     "font" => settings_ui::SettingsPage::EditorFont,
                     "scheme" => settings_ui::SettingsPage::ColorScheme,
                     "templates" => settings_ui::SettingsPage::LiveTemplates,

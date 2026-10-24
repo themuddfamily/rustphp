@@ -67,6 +67,8 @@ pub(super) enum SettingsPage {
     EditorFont,
     ColorScheme,
     CodeStyle,
+    /// Editor › Code Style › PHP.
+    CodeStylePhp,
     InlayHints,
     ReaderMode,
     Inspections,
@@ -202,6 +204,7 @@ impl SettingsPage {
             SettingsPage::ColorScheme if crate::PYTHON => "Editor › Color Scheme › Python",
             SettingsPage::ColorScheme => "Editor › Color Scheme",
             SettingsPage::CodeStyle => "Editor › Code Style",
+            SettingsPage::CodeStylePhp => "Editor › Code Style › PHP",
             SettingsPage::InlayHints => "Editor › Inlay Hints",
             SettingsPage::ReaderMode => "Editor › Reader Mode",
             SettingsPage::CodeCompletion => "Editor › General › Code Completion",
@@ -328,6 +331,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
             ("Font", SettingsPage::EditorFont),
             ("Color Scheme", SettingsPage::ColorScheme),
             ("Code Style", SettingsPage::CodeStyle),
+            ("Code Style/PHP", SettingsPage::CodeStylePhp),
             ("Inlay Hints", SettingsPage::InlayHints),
             ("Code Completion", SettingsPage::CodeCompletion),
             ("Intentions", SettingsPage::Intentions),
@@ -490,6 +494,7 @@ pub(super) struct SettingsUi {
     pub scheme_tag: Option<HighlightTag>,
     pub scheme_save_name: String,
     pub code_style: super::code_style_ui::State,
+    pub(super) php_code_style: super::php_code_style_ui::PhpCodeStylePage,
     pub python_style_page: String,
     pub scheme_advanced: super::scheme_editor::State,
     pub ui_theme_file: String,
@@ -781,6 +786,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                 || a.rainbow_brackets != b.rainbow_brackets
                 || old.semantic_highlighting != new.semantic_highlighting
         }
+        SettingsPage::CodeStylePhp => old.code_style.php != new.code_style.php,
         SettingsPage::CodeStyle => {
             old.save_actions != new.save_actions
                 || old.code_style != new.code_style
@@ -1576,6 +1582,7 @@ impl IdeApp {
                     SettingsPage::EditorFont => self.page_editor_font(ui, ctx),
                     SettingsPage::ColorScheme => self.page_color_scheme(ui),
                     SettingsPage::CodeStyle => self.page_code_style(ui),
+                    SettingsPage::CodeStylePhp => self.page_code_style_php(ui),
                     SettingsPage::InlayHints => self.page_inlay_hints(ui),
                     SettingsPage::ReaderMode => self.page_reader_mode(ui),
                     SettingsPage::CodeCompletion => {
