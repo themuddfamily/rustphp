@@ -126,6 +126,9 @@ pub struct PhpLanguageServer {
     pub engine: Engine,
     /// Start the server for PHP files of trusted projects without asking.
     pub automatic: bool,
+    /// Native PHP inspections own diagnostics (the stopgap hand-over): the
+    /// language server's diagnostics are then ignored, never merged.
+    pub native_inspections: bool,
     /// Intelephense: a user-specified `intelephense` executable or its
     /// `lib/intelephense.js` entry. Empty: the managed install in the system
     /// directory, then `intelephense` on PATH.
@@ -153,6 +156,7 @@ impl Default for PhpLanguageServer {
         Self {
             engine: Engine::Intelephense,
             automatic: true,
+            native_inspections: true,
             intelephense_path: String::new(),
             node: String::new(),
             phpactor_path: String::new(),
