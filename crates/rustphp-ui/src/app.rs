@@ -5107,7 +5107,7 @@ impl IdeApp {
                 }
             }
             ChoiceKind::Generate => self.generate_member(key.clone()),
-            ChoiceKind::PhpPasteImports => self.php_paste_imports_chosen(&key),
+            ChoiceKind::PhpPasteImports => self.php_paste_imports_chosen(key),
             ChoiceKind::Extract(kind) => {
                 if let Some(r) = self.extract_candidates.get(idx).copied() {
                     self.run_extract(kind, r);
@@ -5582,7 +5582,11 @@ impl IdeApp {
         ));
     }
     fn generate_member(&mut self, key: String) {
-        if key.starts_with("php:") && self.php_generate(&key) {
+        if self
+            .active
+            .is_some_and(|i| self.tabs[i].state.language == Language::Php)
+            && self.php_generate(&key)
+        {
             return;
         }
         match key.as_str() {

@@ -8,11 +8,11 @@
 //! exception types of `catch`), so the editor can call it synchronously.
 
 use rustphp_core::{TextRange, TextSize};
+use rustphp_syntax::php::ast::PhpAstNode;
 use rustphp_syntax::php::query::{doc_comment, documented_node, significant_token_at};
 use rustphp_syntax::php::{
     parse, tokenize, PhpNodeKind as N, PhpSyntaxNode, PhpSyntaxToken, PhpTokenKind as T,
 };
-use rustphp_syntax::php::ast::PhpAstNode;
 use rustphp_syntax::rowan::NodeOrToken;
 
 use super::db::PhpDb;
@@ -47,18 +47,13 @@ fn inner_range(node: &PhpSyntaxNode) -> Option<TextRange> {
         .children_with_tokens()
         .filter_map(NodeOrToken::into_token)
         .collect();
-    let open = tokens.iter().find(|t| {
-        matches!(
-            t.kind().token(),
-            Some(T::LBrace | T::LParen | T::LBracket)
-        )
-    })?;
-    let close = tokens.iter().rev().find(|t| {
-        matches!(
-            t.kind().token(),
-            Some(T::RBrace | T::RParen | T::RBracket)
-        )
-    })?;
+    let open = tokens
+        .iter()
+        .find(|t| matches!(t.kind().token(), Some(T::LBrace | T::LParen | T::LBracket)))?;
+    let close = tokens
+        .iter()
+        .rev()
+        .find(|t| matches!(t.kind().token(), Some(T::RBrace | T::RParen | T::RBracket)))?;
     if close.text_range().start() <= open.text_range().end() {
         return None;
     }
@@ -88,11 +83,7 @@ pub fn extend_selection(text: &str, range: TextRange) -> Option<TextRange> {
         NodeOrToken::Token(t) => {
             let r = t.text_range();
             // The inside of a string literal before the literal itself.
-            if matches!(
-                t.kind().token(),
-                Some(T::ConstantEncapsedString)
-            ) && r.len() >= ts(2)
-            {
+            if matches!(t.kind().token(), Some(T::ConstantEncapsedString)) && r.len() >= ts(2) {
                 let inner = TextRange::new(r.start() + ts(1), r.end() - ts(1));
                 if inner.contains_range(range) && inner != range && !inner.is_empty() {
                     return Some(inner);
@@ -108,7 +99,14 @@ pub fn extend_selection(text: &str, range: TextRange) -> Option<TextRange> {
     loop {
         if matches!(
             kind(&node),
-            Some(N::Block | N::MemberList | N::ArgList | N::ParamList | N::ArrayExpr | N::MatchArmList)
+            Some(
+                N::Block
+                    | N::MemberList
+                    | N::ArgList
+                    | N::ParamList
+                    | N::ArrayExpr
+                    | N::MatchArmList
+            )
         ) {
             if let Some(inner) = inner_range(&node) {
                 if inner.contains_range(range) && inner != range {
@@ -190,8 +188,7 @@ fn unit_lines(text: &str, node: &PhpSyntaxNode) -> Option<TextRange> {
     if !text[ls..start].trim().is_empty() || !text[end..le].trim().is_empty() {
         // Only a trailing line comment may follow.
         let rest = text[end..le].trim();
-        if !text[ls..start].trim().is_empty()
-            || !(rest.starts_with("//") || rest.starts_with('#'))
+        if !text[ls..start].trim().is_empty() || !(rest.starts_with("//") || rest.starts_with('#'))
         {
             return None;
         }
@@ -347,7 +344,10 @@ pub fn join_lines(current: &str, next: &str) -> Option<String> {
         }
     }
     // `use A\B;` + `use A\C;` → `use A\B, A\C;`.
-    if let (Some(a), Some(b)) = (cur.trim_start().strip_prefix("use "), nxt.strip_prefix("use ")) {
+    if let (Some(a), Some(b)) = (
+        cur.trim_start().strip_prefix("use "),
+        nxt.strip_prefix("use "),
+    ) {
         let kind_of = |s: &str| {
             if s.starts_with("function ") {
                 "function"
@@ -419,8 +419,16 @@ pub fn complete_statement(
         .to_ascii_lowercase();
     let block_keyword = matches!(
         first_word.as_str(),
-        "if" | "elseif" | "while" | "for" | "foreach" | "switch" | "catch" | "else" | "try"
-            | "do" | "finally"
+        "if" | "elseif"
+            | "while"
+            | "for"
+            | "foreach"
+            | "switch"
+            | "catch"
+            | "else"
+            | "try"
+            | "do"
+            | "finally"
     );
     let declaration = {
         let words: Vec<String> = trimmed
@@ -433,15 +441,35 @@ pub fn complete_statement(
             .take_while(|w| {
                 matches!(
                     w.as_str(),
-                    "public" | "protected" | "private" | "static" | "abstract" | "final" | "readonly"
-                        | "function" | "class" | "interface" | "trait" | "enum"
+                    "public"
+                        | "protected"
+                        | "private"
+                        | "static"
+                        | "abstract"
+                        | "final"
+                        | "readonly"
+                        | "function"
+                        | "class"
+                        | "interface"
+                        | "trait"
+                        | "enum"
                 )
             })
-            .any(|w| matches!(w.as_str(), "function" | "class" | "interface" | "trait" | "enum"));
+            .any(|w| {
+                matches!(
+                    w.as_str(),
+                    "function" | "class" | "interface" | "trait" | "enum"
+                )
+            });
         decl.then(|| {
             words
                 .iter()
-                .find(|w| matches!(w.as_str(), "function" | "class" | "interface" | "trait" | "enum"))
+                .find(|w| {
+                    matches!(
+                        w.as_str(),
+                        "function" | "class" | "interface" | "trait" | "enum"
+                    )
+                })
                 .cloned()
                 .unwrap_or_default()
         })
@@ -450,8 +478,12 @@ pub fn complete_statement(
     let body_indent = format!("{indent}{indent_unit}");
     let ends_with_brace = trimmed.ends_with('{');
     let end = ts(code_end);
-    if block_keyword || declaration.as_deref() == Some("function") && !abstract_or_interface(text, at, trimmed)
-        || matches!(declaration.as_deref(), Some("class" | "interface" | "trait" | "enum"))
+    if block_keyword
+        || declaration.as_deref() == Some("function") && !abstract_or_interface(text, at, trimmed)
+        || matches!(
+            declaration.as_deref(),
+            Some("class" | "interface" | "trait" | "enum")
+        )
     {
         if ends_with_brace {
             // Already open: go to (or create) the body line.
@@ -459,7 +491,10 @@ pub fn complete_statement(
             if le < text.len() && next.trim().is_empty() {
                 let pos = next_line_start + next.len();
                 return Some((
-                    vec![(TextRange::new(ts(next_line_start), ts(pos)), body_indent.clone())],
+                    vec![(
+                        TextRange::new(ts(next_line_start), ts(pos)),
+                        body_indent.clone(),
+                    )],
                     ts(next_line_start + body_indent.len()),
                 ));
             }
@@ -498,14 +533,19 @@ pub fn complete_statement(
             ts(caret_in),
         ));
     }
-    let complete = matches!(last, Some(T::Semicolon | T::LBrace | T::RBrace | T::Colon | T::Comma))
-        && closers.is_empty();
+    let complete = matches!(
+        last,
+        Some(T::Semicolon | T::LBrace | T::RBrace | T::Colon | T::Comma)
+    ) && closers.is_empty();
     if complete || trimmed.starts_with("//") || trimmed.starts_with('#') || trimmed.starts_with('*')
     {
         // Already complete: a new line below.
         let insert = format!("\n{indent}");
         let at_end = ts(le);
-        return Some((vec![(TextRange::empty(at_end), insert.clone())], at_end + ts(insert.len())));
+        return Some((
+            vec![(TextRange::empty(at_end), insert.clone())],
+            at_end + ts(insert.len()),
+        ));
     }
     let insert = format!("{closers};");
     Some((
@@ -523,8 +563,12 @@ fn abstract_or_interface(text: &str, at: usize, line: &str) -> bool {
     let root = parse.syntax_node();
     significant_token_at(&root, ts(at))
         .and_then(|t| {
-            t.parent_ancestors()
-                .find(|a| matches!(kind(a), Some(N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl)))
+            t.parent_ancestors().find(|a| {
+                matches!(
+                    kind(a),
+                    Some(N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl)
+                )
+            })
         })
         .is_some_and(|d| kind(&d) == Some(N::InterfaceDecl))
 }
@@ -561,13 +605,13 @@ fn first_token_range(node: &PhpSyntaxNode) -> Option<TextRange> {
 fn exit_points_of(func: &PhpSyntaxNode) -> Vec<TextRange> {
     let mut out = Vec::new();
     for n in own_descendants(func) {
-        match kind(&n) {
-            Some(N::ReturnStmt | N::ThrowExpr | N::YieldExpr | N::YieldFromExpr | N::ExitExpr) => {
-                if let Some(r) = first_token_range(&n) {
-                    out.push(r);
-                }
+        if matches!(
+            kind(&n),
+            Some(N::ReturnStmt | N::ThrowExpr | N::YieldExpr | N::YieldFromExpr | N::ExitExpr)
+        ) {
+            if let Some(r) = first_token_range(&n) {
+                out.push(r);
             }
-            _ => {}
         }
     }
     out
@@ -585,7 +629,10 @@ fn thrown_classes(body: &PhpSyntaxNode, names: &NameContext) -> Vec<(TextRange, 
                 .and_then(|new| new.children().find(|c| kind(c) == Some(N::Name)))
                 .and_then(|name| name.first_token())
                 .map(|t| names.resolve_class_name(t.text()));
-            (significant_range(&n).unwrap_or_else(|| n.text_range()), class)
+            (
+                significant_range(&n).unwrap_or_else(|| n.text_range()),
+                class,
+            )
         })
         .collect()
 }
@@ -595,7 +642,11 @@ fn thrown_classes(body: &PhpSyntaxNode, names: &NameContext) -> Vec<(TextRange, 
 /// of `X` (or a subclass) in the `try` block; on `@throws X` in a doc
 /// comment the documented function's throws of `X`. `None`: no such
 /// context (the usual usage highlighting applies).
-pub fn exit_point_highlights(text: &str, offset: TextSize, db: Option<&PhpDb>) -> Option<Vec<TextRange>> {
+pub fn exit_point_highlights(
+    text: &str,
+    offset: TextSize,
+    db: Option<&PhpDb>,
+) -> Option<Vec<TextRange>> {
     let parse = parse(text);
     let root = parse.syntax_node();
     let token = significant_token_at(&root, offset)?;
@@ -625,11 +676,17 @@ pub fn exit_point_highlights(text: &str, offset: TextSize, db: Option<&PhpDb>) -
         T::DocComment => {
             let doc_text = token.text();
             let rel = usize::from(offset - token.text_range().start());
-            let ls = doc_text[..rel.min(doc_text.len())].rfind('\n').map_or(0, |i| i + 1);
+            let ls = doc_text[..rel.min(doc_text.len())]
+                .rfind('\n')
+                .map_or(0, |i| i + 1);
             let le = doc_text[ls..].find('\n').map_or(doc_text.len(), |i| ls + i);
-            let line = doc_text[ls..le].trim_start_matches(|c: char| c.is_whitespace() || c == '*' || c == '/');
+            let line = doc_text[ls..le]
+                .trim_start_matches(|c: char| c.is_whitespace() || c == '*' || c == '/');
             let rest = line.strip_prefix("@throws")?;
-            let class = rest.split_whitespace().next().map(|c| names.resolve_class_name(c));
+            let class = rest
+                .split_whitespace()
+                .next()
+                .map(|c| names.resolve_class_name(c));
             let func = documented_node(&token).filter(is_function_like)?;
             let mut out: Vec<TextRange> = thrown_classes(&func, &names)
                 .into_iter()
@@ -708,7 +765,11 @@ mod tests {
         assert_eq!(steps[5], "$y = foo($x + 1, 'abc')");
         assert_eq!(steps[6], "$y = foo($x + 1, 'abc');");
         assert!(steps[7].starts_with("$y = foo") && steps[7].ends_with("return $y;"));
-        assert!(steps[8].starts_with("{") || steps[8].starts_with("public function"), "{:?}", steps[8]);
+        assert!(
+            steps[8].starts_with("{") || steps[8].starts_with("public function"),
+            "{:?}",
+            steps[8]
+        );
         let s = text.find("abc").unwrap();
         assert_eq!(
             extend_selection(text, TextRange::empty(ts(s + 1))).map(|r| slice(text, r)),
@@ -731,10 +792,16 @@ mod tests {
             }
             m => panic!("{m:?}"),
         }
-        assert_eq!(move_statement(text, sel(text, "$a", "$a"), false), StatementMove::Stay);
+        assert_eq!(
+            move_statement(text, sel(text, "$a", "$a"), false),
+            StatementMove::Stay
+        );
         match move_statement(text, sel(text, "public function", "public function"), false) {
             StatementMove::Swap(moved, other) => {
-                assert_eq!(slice(text, moved), "    /** Doc. */\n    public function m() {}");
+                assert_eq!(
+                    slice(text, moved),
+                    "    /** Doc. */\n    public function m() {}"
+                );
                 assert_eq!(slice(text, other), "    public $x;");
             }
             m => panic!("{m:?}"),
@@ -764,13 +831,31 @@ mod tests {
 
     #[test]
     fn php_join_lines() {
-        assert_eq!(join_lines("    $s = 'abc' .", "        'def';").as_deref(), Some("    $s = 'abcdef';"));
-        assert_eq!(join_lines("    $s = \"a\"", "        . \"b\";").as_deref(), Some("    $s = \"ab\";"));
-        assert_eq!(join_lines("$s = $a .", "    $b;").as_deref(), Some("$s = $a . $b;"));
-        assert_eq!(join_lines("use App\\A;", "use App\\B;").as_deref(), Some("use App\\A, App\\B;"));
-        assert_eq!(join_lines("use function f;", "use function g;").as_deref(), Some("use function f, g;"));
+        assert_eq!(
+            join_lines("    $s = 'abc' .", "        'def';").as_deref(),
+            Some("    $s = 'abcdef';")
+        );
+        assert_eq!(
+            join_lines("    $s = \"a\"", "        . \"b\";").as_deref(),
+            Some("    $s = \"ab\";")
+        );
+        assert_eq!(
+            join_lines("$s = $a .", "    $b;").as_deref(),
+            Some("$s = $a . $b;")
+        );
+        assert_eq!(
+            join_lines("use App\\A;", "use App\\B;").as_deref(),
+            Some("use App\\A, App\\B;")
+        );
+        assert_eq!(
+            join_lines("use function f;", "use function g;").as_deref(),
+            Some("use function f, g;")
+        );
         assert_eq!(join_lines("use A;", "use function g;"), None);
-        assert_eq!(join_lines("$q = $db->table('x')", "    ->where('a');").as_deref(), Some("$q = $db->table('x')->where('a');"));
+        assert_eq!(
+            join_lines("$q = $db->table('x')", "    ->where('a');").as_deref(),
+            Some("$q = $db->table('x')->where('a');")
+        );
         assert_eq!(join_lines("$a = 1;", "$b = 2;"), None);
     }
 
@@ -790,14 +875,23 @@ mod tests {
 
     #[test]
     fn completes_current_statements() {
-        assert_eq!(complete("<?php\n$a = foo(bar(1|\n"), "<?php\n$a = foo(bar(1));|\n");
+        assert_eq!(
+            complete("<?php\n$a = foo(bar(1|\n"),
+            "<?php\n$a = foo(bar(1));|\n"
+        );
         assert_eq!(complete("<?php\n$x = [1, 2|\n"), "<?php\n$x = [1, 2];|\n");
-        assert_eq!(complete("<?php\n    $a = 1;|\n"), "<?php\n    $a = 1;\n    |\n");
+        assert_eq!(
+            complete("<?php\n    $a = 1;|\n"),
+            "<?php\n    $a = 1;\n    |\n"
+        );
         assert_eq!(
             complete("<?php\nif ($a > (1|\n"),
             "<?php\nif ($a > (1)) {\n    |\n}\n"
         );
-        assert_eq!(complete("<?php\nforeach| \n"), "<?php\nforeach (|) {\n    \n}\n");
+        assert_eq!(
+            complete("<?php\nforeach| \n"),
+            "<?php\nforeach (|) {\n    \n}\n"
+        );
         assert_eq!(
             complete("<?php\nclass A {\n    public function f(int $x|\n}\n"),
             "<?php\nclass A {\n    public function f(int $x)\n    {\n        |\n    }\n}\n"
@@ -806,20 +900,36 @@ mod tests {
             complete("<?php\ninterface I {\n    public function f(int $x|\n}\n"),
             "<?php\ninterface I {\n    public function f(int $x);|\n}\n"
         );
-        assert_eq!(complete("<?php\nfinal class B extends A|\n"), "<?php\nfinal class B extends A\n{\n    |\n}\n");
+        assert_eq!(
+            complete("<?php\nfinal class B extends A|\n"),
+            "<?php\nfinal class B extends A\n{\n    |\n}\n"
+        );
         assert_eq!(complete("<?php\n} else|\n"), "<?php\n} else {\n    |\n}\n");
-        assert_eq!(complete("<?php\nif ($a) {|\n}\n"), "<?php\nif ($a) {\n    |\n}\n");
+        assert_eq!(
+            complete("<?php\nif ($a) {|\n}\n"),
+            "<?php\nif ($a) {\n    |\n}\n"
+        );
     }
 
     #[test]
     fn exit_points_and_thrown_exceptions() {
         let text = "<?php\nnamespace App;\nclass NotFound extends \\Exception {}\nfunction f($a) {\n    if ($a) {\n        return 1;\n    }\n    $g = function () { return 2; };\n    try {\n        throw new NotFound();\n        throw new \\LogicException();\n    } catch (NotFound $e) {\n        exit(1);\n    }\n    yield 3;\n}\n/**\n * @throws NotFound\n */\nfunction g() { throw new NotFound(); }\n";
-        let words = |ranges: Vec<TextRange>| ranges.iter().map(|r| text[*r].split_whitespace().next().unwrap_or("").to_string()).collect::<Vec<_>>();
-        let f = exit_point_highlights(text, ts(text.find("function f").unwrap() + 2), None).unwrap();
-        assert_eq!(words(f), vec!["function", "return", "throw", "throw", "exit", "yield"]);
+        let words = |ranges: Vec<TextRange>| {
+            ranges
+                .iter()
+                .map(|r| text[*r].split_whitespace().next().unwrap_or("").to_string())
+                .collect::<Vec<_>>()
+        };
+        let f =
+            exit_point_highlights(text, ts(text.find("function f").unwrap() + 2), None).unwrap();
+        assert_eq!(
+            words(f),
+            vec!["function", "return", "throw", "throw", "exit", "yield"]
+        );
         let r = exit_point_highlights(text, ts(text.find("return 1").unwrap() + 1), None).unwrap();
         assert_eq!(r.len(), 6);
-        let c = exit_point_highlights(text, ts(text.find("NotFound $e").unwrap() + 1), None).unwrap();
+        let c =
+            exit_point_highlights(text, ts(text.find("NotFound $e").unwrap() + 1), None).unwrap();
         assert_eq!(c.len(), 2, "{:?}", words(c.clone()));
         assert_eq!(&text[c[1]], "throw new NotFound()");
         let d = exit_point_highlights(text, ts(text.find("@throws").unwrap() + 2), None).unwrap();

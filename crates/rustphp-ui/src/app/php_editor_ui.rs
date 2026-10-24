@@ -55,7 +55,7 @@ pub(super) struct GenerateDialog {
 #[derive(Default)]
 pub(super) struct PhpEditorUi {
     /// `(document, version)` the inlay hints were computed for.
-    hints_for: Option<(rustphp_text::DocumentId, u64)>,
+    hints_for: Option<(rustphp_text::DocumentId, u64, u64)>,
     /// Caret the exit-point highlights were computed for, and whether they are shown.
     exit_for: Option<(rustphp_text::DocumentId, u64, TextSize)>,
     exit_shown: bool,
@@ -101,11 +101,11 @@ impl IdeApp {
             types: self.settings.editor.inlay_type_hints,
         };
         if native
-            && self.php_editor.hints_for != Some((identity, version))
+            && self.php_editor.hints_for != Some((identity, version, self.php_index.generation()))
             && now - self.last_edit_time
                 > self.settings.editor.preferences.reparse_delay_ms.min(5000) as f64 / 1000.0
         {
-            self.php_editor.hints_for = Some((identity, version));
+            self.php_editor.hints_for = Some((identity, version, self.php_index.generation()));
             let found = if options.parameters || options.types {
                 let path = self.tabs[i]
                     .state
@@ -202,7 +202,11 @@ impl IdeApp {
     }
 
     /// Postfix template items for `expr.|` in PHP code.
-    pub(super) fn php_postfix_items(&mut self, text: &str, prefix_start: usize) -> Vec<CompletionItem> {
+    pub(super) fn php_postfix_items(
+        &mut self,
+        text: &str,
+        prefix_start: usize,
+    ) -> Vec<CompletionItem> {
         let prefs = &self.settings.editor.preferences;
         if !prefs.postfix_enabled
             || prefix_start == 0
@@ -291,7 +295,9 @@ impl IdeApp {
                 {
                     edits.push(edit);
                 }
-                self.tabs[i].state.apply_text_edits(edits, "Paste reference");
+                self.tabs[i]
+                    .state
+                    .apply_text_edits(edits, "Paste reference");
                 return;
             }
         }
@@ -353,8 +359,13 @@ impl IdeApp {
         let mut added = Vec::new();
         for fqn in fqns {
             let text = self.tabs[i].state.doc.text();
-            if let Some(edit) = rustphp_semantic::php::completion::use_edit(&text, caret, "use", fqn) {
-                if self.tabs[i].state.apply_text_edits(vec![edit], "Add import") {
+            if let Some(edit) =
+                rustphp_semantic::php::completion::use_edit(&text, caret, "use", fqn)
+            {
+                if self.tabs[i]
+                    .state
+                    .apply_text_edits(vec![edit], "Add import")
+                {
                     added.push(fqn.clone());
                 }
             }
@@ -409,22 +420,22 @@ impl IdeApp {
 
     pub(super) fn php_generate_items(&self) -> Vec<(String, String)> {
         [
-            ("php:constructor", "Constructor"),
-            ("php:getters", "Getters"),
-            ("php:setters", "Setters"),
-            ("php:accessors", "Getters and Setters"),
-            ("php:implement", "Implement Methods…"),
-            ("php:override", "Override Methods…"),
-            ("php:phpdoc", "PHPDoc Comment"),
-            ("php:tostring", "__toString()"),
-            ("copyright", "Copyright"),
+            ("Constructor", "pick properties"),
+            ("Getters", "pick properties"),
+            ("Setters", "pick properties"),
+            ("Getters and Setters", "pick properties"),
+            ("Implement Methods…", "Ctrl+I"),
+            ("Override Methods…", "parent:: call, #[\\Override]"),
+            ("PHPDoc Comment", "for the function at the caret"),
+            ("__toString()", "pick properties"),
+            ("Copyright", "update the header"),
         ]
         .into_iter()
         .map(|(k, l)| (k.to_string(), l.to_string()))
         .collect()
     }
 
-    /// Runs a PHP Generate item (`php:…` keys).
+    /// Runs a PHP Generate item (keys of [`Self::php_generate_items`]).
     pub(super) fn php_generate(&mut self, key: &str) -> bool {
         let Some(i) = self.active.filter(|i| self.php_tab(*i)) else {
             return false;
@@ -434,21 +445,28 @@ impl IdeApp {
             return true;
         }
         let mode = match key {
-            "php:constructor" => GenerateMode::Constructor,
-            "php:getters" => GenerateMode::Getters,
-            "php:setters" => GenerateMode::Setters,
-            "php:accessors" => GenerateMode::GettersSetters,
-            "php:implement" => GenerateMode::Implement,
-            "php:override" => GenerateMode::Override,
-            "php:tostring" => GenerateMode::ToString,
-            "php:phpdoc" => {
+            "Constructor" => GenerateMode::Constructor,
+            "Getters" => GenerateMode::Getters,
+            "Setters" => GenerateMode::Setters,
+            "Getters and Setters" => GenerateMode::GettersSetters,
+            "Implement Methods…" => GenerateMode::Implement,
+            "Override Methods…" => GenerateMode::Override,
+            "__toString()" => GenerateMode::ToString,
+            "Copyright" => {
+                self.update_copyright();
+                return true;
+            }
+            "PHPDoc Comment" => {
                 let state = &mut self.tabs[i].state;
                 let text = state.doc.text();
                 match generate::phpdoc_at(&text, state.primary().head()) {
                     Some((at, doc)) => {
-                        state.apply_text_edits(vec![(TextRange::empty(at), doc)], "Generate PHPDoc");
+                        state
+                            .apply_text_edits(vec![(TextRange::empty(at), doc)], "Generate PHPDoc");
                     }
-                    None => self.set_status("Place the caret in a function without a PHPDoc comment"),
+                    None => {
+                        self.set_status("Place the caret in a function without a PHPDoc comment")
+                    }
                 }
                 return true;
             }
@@ -630,39 +648,52 @@ impl IdeApp {
             .collapsible(false)
             .resizable(true)
             .default_width(460.0)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
             .show_modal(ctx, |ui| {
                 ui.label(format!("Class {}", dialog.facts.name));
-                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                    if dialog.mode.methods() {
-                        for (c, on) in &mut dialog.methods {
-                            let label = format!(
-                                "{}() — {}{}",
-                                c.method.name,
-                                c.owner.rsplit('\\').next().unwrap_or(&c.owner),
-                                if c.abstract_() { " (abstract)" } else { "" }
-                            );
-                            ui.checkbox(on, label);
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        if dialog.mode.methods() {
+                            for (c, on) in &mut dialog.methods {
+                                let label = format!(
+                                    "{}() — {}{}",
+                                    c.method.name,
+                                    c.owner.rsplit('\\').next().unwrap_or(&c.owner),
+                                    if c.abstract_() { " (abstract)" } else { "" }
+                                );
+                                ui.checkbox(on, label);
+                            }
+                        } else {
+                            for (f, on) in &mut dialog.fields {
+                                ui.checkbox(on, format!("${f}"));
+                            }
                         }
-                    } else {
-                        for (f, on) in &mut dialog.fields {
-                            ui.checkbox(on, format!("${f}"));
-                        }
-                    }
-                });
+                    });
                 ui.separator();
                 match dialog.mode {
                     GenerateMode::Constructor => {
-                        ui.checkbox(&mut dialog.options.promoted, "Promote properties to constructor parameters");
+                        ui.checkbox(
+                            &mut dialog.options.promoted,
+                            "Promote properties to constructor parameters",
+                        );
                         ui.checkbox(&mut dialog.options.phpdoc, "Add PHPDoc");
                         if dialog.parent_params.is_some() {
-                            ui.checkbox(&mut dialog.options.parent_call, "Call parent::__construct()");
+                            ui.checkbox(
+                                &mut dialog.options.parent_call,
+                                "Call parent::__construct()",
+                            );
                         }
                     }
                     GenerateMode::Setters | GenerateMode::GettersSetters => {
                         ui.checkbox(&mut dialog.options.fluent, "Fluent setters (return $this)");
                     }
                     GenerateMode::Override => {
-                        ui.checkbox(&mut dialog.options.override_attribute, "Add #[\\Override] (PHP 8.3+)");
+                        ui.checkbox(
+                            &mut dialog.options.override_attribute,
+                            "Add #[\\Override] (PHP 8.3+)",
+                        );
                         ui.checkbox(&mut dialog.options.phpdoc, "Add PHPDoc");
                     }
                     GenerateMode::Implement => {
@@ -673,8 +704,9 @@ impl IdeApp {
                 if !dialog.mode.methods() && dialog.mode != GenerateMode::ToString {
                     ui.horizontal(|ui| {
                         ui.label("Field name prefixes");
-                        ui.text_edit_singleline(&mut dialog.prefixes)
-                            .on_hover_text("Stripped from accessor and parameter names, e.g. m_, _");
+                        ui.text_edit_singleline(&mut dialog.prefixes).on_hover_text(
+                            "Stripped from accessor and parameter names, e.g. m_, _",
+                        );
                     });
                 }
                 ui.horizontal(|ui| {
@@ -710,8 +742,7 @@ mod tests {
         let mut settings = Settings::default();
         settings.trust_project(dir.path());
         settings.php_language_server.automatic = false;
-        settings.php_language_server.engine =
-            rustphp_settings::php_language_server::Engine::Native;
+        settings.php_language_server.engine = rustphp_settings::php_language_server::Engine::Native;
         let mut app = IdeApp::new(settings, Some(dir.path().into()));
         app.open_file(&path);
         (app, dir, path)
@@ -732,7 +763,12 @@ mod tests {
         let i = app.active.unwrap();
         app.last_edit_time = -10.0;
         app.php_editor_tick(i, 100.0);
-        let hints: Vec<String> = app.tabs[i].state.inlay_hints.iter().map(|h| h.label.clone()).collect();
+        let hints: Vec<String> = app.tabs[i]
+            .state
+            .inlay_hints
+            .iter()
+            .map(|h| h.label.clone())
+            .collect();
         assert_eq!(hints, vec!["to:".to_string()]);
         caret(&mut app, CODE.find("function run").unwrap() + 1);
         app.php_editor_tick(i, 100.5);
@@ -750,27 +786,51 @@ mod tests {
         let (mut app, _dir, _) = php_app(CODE);
         let i = app.active.unwrap();
         caret(&mut app, CODE.find("private string").unwrap());
-        assert!(app.php_generate("php:accessors"));
+        assert!(app.php_generate("Getters and Setters"));
         {
             let d = app.php_editor.generate.as_mut().unwrap();
-            assert_eq!(d.fields.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>(), vec!["name", "active"]);
+            assert_eq!(
+                d.fields.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>(),
+                vec!["name", "active"]
+            );
             d.options.fluent = true;
         }
         app.apply_php_generate();
         let text = app.tabs[i].state.doc.text();
-        assert!(text.contains("    public function getName(): string\n    {\n        return $this->name;\n    }"), "{text}");
-        assert!(text.contains("    public function isActive(): bool\n"), "{text}");
+        assert!(
+            text.contains(
+                "    public function getName(): string\n    {\n        return $this->name;\n    }"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("    public function isActive(): bool\n"),
+            "{text}"
+        );
         assert!(text.contains("    public function setActive(bool $active): static\n    {\n        $this->active = $active;\n        return $this;\n    }\n}\n"), "{text}");
-        assert!(app.settings.editor.preferences.php_generate.fluent_setters, "remembered");
-        assert!(app.php_generate("php:constructor"));
+        assert!(
+            app.settings.editor.preferences.php_generate.fluent_setters,
+            "remembered"
+        );
+        assert!(app.php_generate("Constructor"));
         app.php_editor.generate.as_mut().unwrap().fields[1].1 = false;
         app.apply_php_generate();
         let text = app.tabs[i].state.doc.text();
         assert!(text.contains("    private bool $active = false;\n\n    public function __construct(string $name)\n    {\n        $this->name = $name;\n    }\n"), "{text}");
         // Generate items for PHP.
         app.open_generate();
-        let keys: Vec<String> = app.choice.as_ref().unwrap().items.iter().map(|(k, _)| k.clone()).collect();
-        assert!(keys.contains(&"php:implement".to_string()) && keys.contains(&"php:phpdoc".to_string()));
+        let keys: Vec<String> = app
+            .choice
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .map(|(k, _)| k.clone())
+            .collect();
+        assert!(
+            keys.contains(&"Implement Methods…".to_string())
+                && keys.contains(&"PHPDoc Comment".to_string())
+        );
     }
 
     #[test]
@@ -779,21 +839,44 @@ mod tests {
         let i = app.active.unwrap();
         // Complete Current Statement.
         let at = CODE.find("$u->rename('x');").unwrap() + "$u->rename('x'".len();
-        app.tabs[i].state.apply_text_edits(vec![(TextRange::new(TextSize::new(at as u32), TextSize::new(at as u32 + 2)), String::new())], "t");
+        app.tabs[i].state.apply_text_edits(
+            vec![(
+                TextRange::new(TextSize::new(at as u32), TextSize::new(at as u32 + 2)),
+                String::new(),
+            )],
+            "t",
+        );
         caret(&mut app, at);
         assert!(app.php_complete_statement(i));
         assert!(app.tabs[i].state.doc.text().contains("$u->rename('x');\n}"));
         // Postfix: `$u.if`.
         let text = app.tabs[i].state.doc.text();
         let end = text.find("$u->rename('x');").unwrap() + "$u->rename('x');".len();
-        app.tabs[i].state.apply_text_edits(vec![(TextRange::empty(TextSize::new(end as u32)), "\n    $u.if".into())], "t");
+        app.tabs[i].state.apply_text_edits(
+            vec![(
+                TextRange::empty(TextSize::new(end as u32)),
+                "\n    $u.if".into(),
+            )],
+            "t",
+        );
         let text = app.tabs[i].state.doc.text();
         let dot = text.find("$u.if").unwrap() + 2;
         let items = app.php_postfix_items(&text, dot + 1);
         assert!(items.iter().any(|i| i.label == "if"));
-        assert!(!items.iter().any(|i| i.label == "dd"), "no dd() in this project");
+        assert!(
+            !items.iter().any(|i| i.label == "dd"),
+            "no dd() in this project"
+        );
         assert!(app.php_apply_postfix(i, "if", dot));
-        assert!(app.tabs[i].state.doc.text().contains("    if ($u) {\n        \n    }"), "{}", app.tabs[i].state.doc.text());
+        assert!(
+            app.tabs[i]
+                .state
+                .doc
+                .text()
+                .contains("    if ($u) {\n        \n    }"),
+            "{}",
+            app.tabs[i].state.doc.text()
+        );
         // Copy Reference on the method name, then paste it in another namespace.
         let text = app.tabs[i].state.doc.text();
         caret(&mut app, text.find("rename(string").unwrap() + 1);
@@ -809,7 +892,10 @@ mod tests {
         app.tabs[j].state.paste("\\App\\User::rename()", &opts);
         app.php_editor_tick(j, 200.0);
         let text = app.tabs[j].state.doc.text();
-        assert_eq!(text, "<?php\nnamespace Web;\n\nuse App\\User;\n\nUser::rename()");
+        assert_eq!(
+            text,
+            "<?php\nnamespace Web;\n\nuse App\\User;\n\nUser::rename()"
+        );
         // Imports of pasted code (Always).
         app.settings.editor.preferences.php_auto_import.on_paste = ImportOnPaste::Always;
         app.php_remember_copy(i, "new User();");
@@ -817,6 +903,14 @@ mod tests {
         caret(&mut app, usize::from(end));
         app.tabs[j].state.paste("\nnew User();", &opts);
         app.php_editor_tick(j, 201.0);
-        assert!(app.tabs[j].state.doc.text().matches("use App\\User;").count() == 1);
+        assert!(
+            app.tabs[j]
+                .state
+                .doc
+                .text()
+                .matches("use App\\User;")
+                .count()
+                == 1
+        );
     }
 }

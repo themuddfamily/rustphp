@@ -25,7 +25,10 @@ fn ts(n: usize) -> TextSize {
 fn significant_text(node: &PhpSyntaxNode) -> String {
     let mut out = String::new();
     let mut pending_space = false;
-    for t in node.descendants_with_tokens().filter_map(NodeOrToken::into_token) {
+    for t in node
+        .descendants_with_tokens()
+        .filter_map(NodeOrToken::into_token)
+    {
         if t.kind().is_trivia() {
             pending_space = !out.is_empty();
             continue;
@@ -89,7 +92,10 @@ pub fn class_at(text: &str, offset: TextSize, unit: &str) -> Option<ClassFacts> 
     let root = parse(text).syntax_node();
     let token = significant_token_at(&root, offset)?;
     let decl = token.parent_ancestors().find(|a| {
-        matches!(kind(a), Some(N::ClassDecl | N::TraitDecl | N::EnumDecl | N::InterfaceDecl))
+        matches!(
+            kind(a),
+            Some(N::ClassDecl | N::TraitDecl | N::EnumDecl | N::InterfaceDecl)
+        )
     })?;
     let names = NameContext::at(&root, decl.text_range().start());
     let name = decl
@@ -159,12 +165,16 @@ pub fn class_at(text: &str, offset: TextSize, unit: &str) -> Option<ClassFacts> 
                     .find(|c| {
                         matches!(
                             kind(c),
-                            Some(N::NamedType | N::NullableType | N::UnionType | N::IntersectionType)
+                            Some(
+                                N::NamedType | N::NullableType | N::UnionType | N::IntersectionType
+                            )
                         )
                     })
                     .map(|t| significant_text(&t));
-                let items: Vec<PhpSyntaxNode> =
-                    m.children().filter(|c| kind(c) == Some(N::PropertyItem)).collect();
+                let items: Vec<PhpSyntaxNode> = m
+                    .children()
+                    .filter(|c| kind(c) == Some(N::PropertyItem))
+                    .collect();
                 let start = line_start(text, usize::from(m.text_range().start()));
                 let decl_end = line_end(text, usize::from(m.text_range().end()));
                 for item in &items {
@@ -303,9 +313,17 @@ pub fn constructor(
         let mut args = Vec::new();
         for p in parent {
             params.push(param_text(p, &facts.names));
-            args.push(format!("{}${}", if p.variadic { "..." } else { "" }, p.name));
+            args.push(format!(
+                "{}${}",
+                if p.variadic { "..." } else { "" },
+                p.name
+            ));
             if options.phpdoc {
-                doc.push(format!(" * @param {} ${}", short_type(&p.ty, &facts.names), p.name));
+                doc.push(format!(
+                    " * @param {} ${}",
+                    short_type(&p.ty, &facts.names),
+                    p.name
+                ));
             }
         }
         body.push(format!("parent::__construct({});", args.join(", ")));
@@ -324,7 +342,9 @@ pub fn constructor(
         if options.phpdoc {
             doc.push(format!(
                 " * @param {}${pname}",
-                f.ty.clone().map(|t| format!("{t} ")).unwrap_or_else(|| "mixed ".into())
+                f.ty.clone()
+                    .map(|t| format!("{t} "))
+                    .unwrap_or_else(|| "mixed ".into())
             ));
         }
     }
@@ -334,7 +354,15 @@ pub fn constructor(
     }
     let one_line = params.join(", ");
     let params_text = if one_line.len() > 80 {
-        format!("\n{}\n", params.iter().map(|p| format!("{u}{p},")).collect::<Vec<_>>().join("\n").trim_end_matches(','))
+        format!(
+            "\n{}\n",
+            params
+                .iter()
+                .map(|p| format!("{u}{p},"))
+                .collect::<Vec<_>>()
+                .join("\n")
+                .trim_end_matches(',')
+        )
     } else {
         one_line
     };
@@ -343,7 +371,11 @@ pub fn constructor(
         code.push_str(&format!("{u}{line}\n"));
     }
     code.push_str("}\n");
-    let at = if facts.fields.is_empty() { facts.end } else { facts.after_fields };
+    let at = if facts.fields.is_empty() {
+        facts.end
+    } else {
+        facts.after_fields
+    };
     let code = format!("\n{}\n", indent_block(&code, &facts.indent));
     edits.push((TextRange::empty(at), code));
     edits
@@ -415,8 +447,16 @@ pub fn to_string_method(facts: &ClassFacts, fields: &[String]) -> String {
     let body = if parts.is_empty() {
         format!("{u}return '{}';", facts.name)
     } else {
-        let format = parts.iter().map(|p| format!("{p}=%s")).collect::<Vec<_>>().join(", ");
-        let args = parts.iter().map(|p| format!("$this->{p}")).collect::<Vec<_>>().join(", ");
+        let format = parts
+            .iter()
+            .map(|p| format!("{p}=%s"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let args = parts
+            .iter()
+            .map(|p| format!("$this->{p}"))
+            .collect::<Vec<_>>()
+            .join(", ");
         format!("{u}return sprintf('{}({format})', {args});", facts.name)
     };
     indent_block(
@@ -456,7 +496,9 @@ pub fn candidates(db: &PhpDb, facts: &ClassFacts, implement: bool) -> Vec<Candid
                 || m.is_final
                 || m.visibility == Visibility::Private
                 || facts.methods.contains(&lower)
-                || out.iter().any(|c| c.method.name.eq_ignore_ascii_case(&m.name))
+                || out
+                    .iter()
+                    .any(|c| c.method.name.eq_ignore_ascii_case(&m.name))
             {
                 continue;
             }
@@ -479,7 +521,12 @@ pub fn candidates(db: &PhpDb, facts: &ClassFacts, implement: bool) -> Vec<Candid
             .iter()
             .skip(1)
             .filter(|(h, _)| h.kind == ClassKind::Class)
-            .flat_map(|(h, _)| h.methods.iter().filter(|m| !m.is_abstract && !m.magic).map(|m| m.name.to_ascii_lowercase()))
+            .flat_map(|(h, _)| {
+                h.methods
+                    .iter()
+                    .filter(|m| !m.is_abstract && !m.magic)
+                    .map(|m| m.name.to_ascii_lowercase())
+            })
             .collect();
         out.retain(|c| !concrete.contains(&c.method.name.to_ascii_lowercase()));
     }
@@ -551,12 +598,20 @@ pub fn phpdoc_at(text: &str, offset: TextSize) -> Option<(TextSize, String)> {
     let names = NameContext::at(&root, func.text_range().start());
     let start = usize::from(func.text_range().start());
     let ls = line_start(text, start);
-    let indent: String = text[ls..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+    let indent: String = text[ls..]
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
     let mut lines = Vec::new();
     for p in func.descendants().filter(|n| kind(n) == Some(N::Param)) {
         let ty = p
             .children()
-            .find(|c| matches!(kind(c), Some(N::NamedType | N::NullableType | N::UnionType | N::IntersectionType)))
+            .find(|c| {
+                matches!(
+                    kind(c),
+                    Some(N::NamedType | N::NullableType | N::UnionType | N::IntersectionType)
+                )
+            })
             .map(|t| significant_text(&t))
             .unwrap_or_else(|| "mixed".into());
         let var = p
@@ -573,7 +628,10 @@ pub fn phpdoc_at(text: &str, offset: TextSize) -> Option<(TextSize, String)> {
         ));
     }
     if let Some(rt) = func.children().find(|c| kind(c) == Some(N::ReturnType)) {
-        let ty = significant_text(&rt).trim_start_matches(':').trim().to_string();
+        let ty = significant_text(&rt)
+            .trim_start_matches(':')
+            .trim()
+            .to_string();
         if ty != "void" || lines.is_empty() {
             lines.push(format!("@return {ty}"));
         }
@@ -581,11 +639,12 @@ pub fn phpdoc_at(text: &str, offset: TextSize) -> Option<(TextSize, String)> {
     // Thrown classes.
     let mut thrown: Vec<String> = Vec::new();
     for t in func.descendants().filter(|n| kind(n) == Some(N::ThrowExpr)) {
-        if t.ancestors()
-            .skip(1)
-            .take_while(|a| *a != func)
-            .any(|a| matches!(kind(&a), Some(N::Closure | N::ArrowFunction | N::FunctionDecl)))
-        {
+        if t.ancestors().skip(1).take_while(|a| *a != func).any(|a| {
+            matches!(
+                kind(&a),
+                Some(N::Closure | N::ArrowFunction | N::FunctionDecl)
+            )
+        }) {
             continue;
         }
         if let Some(name) = t
@@ -642,8 +701,20 @@ mod tests {
         let f = class_at(CLASS, ts(CLASS.find("getName").unwrap()), "    ").unwrap();
         assert_eq!(f.fqn, "App\\User");
         assert_eq!(f.parent.as_deref(), Some("App\\Model"));
-        let fields: Vec<(&str, Option<&str>)> = f.fields.iter().map(|x| (x.name.as_str(), x.ty.as_deref())).collect();
-        assert_eq!(fields, vec![("name", Some("string")), ("m_age", Some("?int")), ("active", Some("bool")), ("count", Some("int"))]);
+        let fields: Vec<(&str, Option<&str>)> = f
+            .fields
+            .iter()
+            .map(|x| (x.name.as_str(), x.ty.as_deref()))
+            .collect();
+        assert_eq!(
+            fields,
+            vec![
+                ("name", Some("string")),
+                ("m_age", Some("?int")),
+                ("active", Some("bool")),
+                ("count", Some("int"))
+            ]
+        );
         assert_eq!(f.methods, vec!["getname".to_string()]);
         assert_eq!(&CLASS[usize::from(f.end)..], "}\n");
         assert!(CLASS[..usize::from(f.after_fields)].ends_with("$count = 0;\n"));
@@ -656,9 +727,17 @@ mod tests {
             prefixes: vec!["m_".into()],
             ..Default::default()
         };
-        let out = apply(CLASS, constructor(&f, &["name".into(), "m_age".into()], None, &options));
+        let out = apply(
+            CLASS,
+            constructor(&f, &["name".into(), "m_age".into()], None, &options),
+        );
         assert!(out.contains("    public static int $count = 0;\n\n    public function __construct(string $name, ?int $age)\n    {\n        $this->name = $name;\n        $this->m_age = $age;\n    }\n\n"), "{out}");
-        let promoted = GenerateOptions { promoted: true, phpdoc: true, parent_call: true, ..options.clone() };
+        let promoted = GenerateOptions {
+            promoted: true,
+            phpdoc: true,
+            parent_call: true,
+            ..options.clone()
+        };
         let parent = [crate::php::model::ParamInfo {
             name: "id".into(),
             ty: PhpType::Int,
@@ -668,35 +747,82 @@ mod tests {
             by_ref: false,
             promoted: false,
         }];
-        let out = apply(CLASS, constructor(&f, &["name".into()], Some(&parent), &promoted));
+        let out = apply(
+            CLASS,
+            constructor(&f, &["name".into()], Some(&parent), &promoted),
+        );
         assert!(!out.contains("private string $name;"), "{out}");
         assert!(out.contains("    /**\n     * @param int $id\n     * @param string $name\n     */\n    public function __construct(int $id, private string $name)\n    {\n        parent::__construct($id);\n    }\n"), "{out}");
-        let acc = accessors(&f, &["name".into(), "m_age".into(), "active".into(), "count".into()], true, true, &GenerateOptions { fluent: true, ..options.clone() });
+        let acc = accessors(
+            &f,
+            &[
+                "name".into(),
+                "m_age".into(),
+                "active".into(),
+                "count".into(),
+            ],
+            true,
+            true,
+            &GenerateOptions {
+                fluent: true,
+                ..options.clone()
+            },
+        );
         assert!(!acc.contains("function getName"), "existing getter kept");
         assert!(acc.contains("    public function setName(string $name): static\n    {\n        $this->name = $name;\n        return $this;\n    }"), "{acc}");
-        assert!(acc.contains("    public function getAge(): ?int\n"), "{acc}");
-        assert!(acc.contains("    public function isActive(): bool\n"), "{acc}");
+        assert!(
+            acc.contains("    public function getAge(): ?int\n"),
+            "{acc}"
+        );
+        assert!(
+            acc.contains("    public function isActive(): bool\n"),
+            "{acc}"
+        );
         assert!(acc.contains("    public static function setCount(int $count): void\n    {\n        self::$count = $count;\n    }"), "{acc}");
         let s = to_string_method(&f, &["name".into(), "active".into()]);
-        assert!(s.contains("return sprintf('User(name=%s, active=%s)', $this->name, $this->active);"), "{s}");
+        assert!(
+            s.contains("return sprintf('User(name=%s, active=%s)', $this->name, $this->active);"),
+            "{s}"
+        );
     }
 
     #[test]
     fn implement_and_override() {
         let source = MemorySource::new();
         source.insert("/p/Model.php", "<?php namespace App;\nabstract class Model implements \\JsonSerializable {\n public function save(array $options = []): bool { return true; }\n abstract protected function table(): string;\n final public function key() {}\n private function hidden() {}\n public function jsonSerialize(): mixed { return []; }\n}\n");
-        source.insert("/p/Json.php", "<?php\ninterface JsonSerializable { public function jsonSerialize(): mixed; }\n");
+        source.insert(
+            "/p/Json.php",
+            "<?php\ninterface JsonSerializable { public function jsonSerialize(): mixed; }\n",
+        );
         let db = PhpDb::new(Arc::new(source));
         let text = "<?php\nnamespace App;\n\nclass Admin extends Model\n{\n}\n";
         db.set_overlay("/p/Admin.php", text);
         let f = class_at(text, ts(text.find("Admin").unwrap()), "    ").unwrap();
         let implement = candidates(&db, &f, true);
-        assert_eq!(implement.iter().map(|c| c.method.name.as_str()).collect::<Vec<_>>(), vec!["table"]);
+        assert_eq!(
+            implement
+                .iter()
+                .map(|c| c.method.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["table"]
+        );
         let overridable = candidates(&db, &f, false);
         let names: Vec<&str> = overridable.iter().map(|c| c.method.name.as_str()).collect();
-        assert!(names.contains(&"save") && names.contains(&"table") && !names.contains(&"key") && !names.contains(&"hidden"), "{names:?}");
-        let options = GenerateOptions { override_attribute: true, ..Default::default() };
-        let save: Vec<Candidate> = overridable.into_iter().filter(|c| c.method.name == "save").collect();
+        assert!(
+            names.contains(&"save")
+                && names.contains(&"table")
+                && !names.contains(&"key")
+                && !names.contains(&"hidden"),
+            "{names:?}"
+        );
+        let options = GenerateOptions {
+            override_attribute: true,
+            ..Default::default()
+        };
+        let save: Vec<Candidate> = overridable
+            .into_iter()
+            .filter(|c| c.method.name == "save")
+            .collect();
         let code = method_stubs(&f, &save, &options);
         assert!(code.contains("    #[\\Override]\n    public function save(array $options = []): bool\n    {\n        return parent::save($options);\n    }"), "{code}");
         let code = method_stubs(&f, &implement, &options);

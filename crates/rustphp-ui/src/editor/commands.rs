@@ -1058,7 +1058,8 @@ impl EditorState {
                     if let Some(result) =
                         rustphp_semantic::php::editing::join_lines(&joined[tail_start..], &next)
                     {
-                        first_join.get_or_insert(tail_start + joined[tail_start..].trim_end().len());
+                        first_join
+                            .get_or_insert(tail_start + joined[tail_start..].trim_end().len());
                         joined = format!("{}{result}", &joined[..tail_start]);
                         continue;
                     }

@@ -4,9 +4,9 @@
 use std::path::Path;
 
 use rustphp_core::{TextRange, TextSize};
+use rustphp_syntax::php::ast::PhpAstNode;
 use rustphp_syntax::php::query::significant_token_at;
 use rustphp_syntax::php::{parse, PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T};
-use rustphp_syntax::php::ast::PhpAstNode;
 use rustphp_syntax::rowan::NodeOrToken;
 
 use super::db::PhpDb;
@@ -71,7 +71,13 @@ pub fn inlay_hints(db: &PhpDb, path: &Path, options: HintOptions) -> Vec<InlayHi
         if options.parameters
             && matches!(
                 k,
-                Some(N::FuncCall | N::MethodCall | N::NullsafeMethodCall | N::StaticCall | N::NewExpr)
+                Some(
+                    N::FuncCall
+                        | N::MethodCall
+                        | N::NullsafeMethodCall
+                        | N::StaticCall
+                        | N::NewExpr
+                )
             )
         {
             parameter_hints(db, unit_of(&node), &node, &mut out);
@@ -84,7 +90,10 @@ pub fn inlay_hints(db: &PhpDb, path: &Path, options: HintOptions) -> Vec<InlayHi
             Some(N::AssignExpr) => assignment_hint(unit_of(&node), &node, &mut out),
             _ => {}
         }
-        if matches!(k, Some(N::MethodCall | N::NullsafeMethodCall | N::PropertyFetch)) {
+        if matches!(
+            k,
+            Some(N::MethodCall | N::NullsafeMethodCall | N::PropertyFetch)
+        ) {
             chain_hint(&text, unit_of(&node), &node, &mut out);
         }
     }
@@ -97,7 +106,10 @@ fn parameter_hints(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode, out: &mut Vec<
     let Some(args) = call.children().find(|c| kind(c) == Some(N::ArgList)) else {
         return;
     };
-    let list: Vec<PhpSyntaxNode> = args.children().filter(|c| kind(c) == Some(N::Arg)).collect();
+    let list: Vec<PhpSyntaxNode> = args
+        .children()
+        .filter(|c| kind(c) == Some(N::Arg))
+        .collect();
     if list.is_empty() {
         return;
     }
@@ -110,7 +122,9 @@ fn parameter_hints(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode, out: &mut Vec<
         let Some(first) = toks.next() else { continue };
         let second = toks.next();
         if first.kind().token() == Some(T::Ellipsis)
-            || second.as_ref().is_some_and(|s| s.kind().token() == Some(T::Colon))
+            || second
+                .as_ref()
+                .is_some_and(|s| s.kind().token() == Some(T::Colon))
                 && matches!(first.kind().token(), Some(T::String))
         {
             continue;
@@ -156,7 +170,10 @@ fn closure_hint(unit: &Unit, func: &PhpSyntaxNode, out: &mut Vec<InlayHint>) {
         let mut stack: Vec<PhpSyntaxNode> = func.children().collect();
         let mut has_return = false;
         while let Some(n) = stack.pop() {
-            if matches!(kind(&n), Some(N::Closure | N::ArrowFunction | N::FunctionDecl | N::AnonymousClass)) {
+            if matches!(
+                kind(&n),
+                Some(N::Closure | N::ArrowFunction | N::FunctionDecl | N::AnonymousClass)
+            ) {
                 continue;
             }
             if kind(&n) == Some(N::ReturnStmt) {
@@ -165,7 +182,9 @@ fn closure_hint(unit: &Unit, func: &PhpSyntaxNode, out: &mut Vec<InlayHint>) {
                     .children()
                     .find(|c| rustphp_syntax::php::ast::Expr::can_cast(c.kind()))
                 {
-                    Some(e) => returns.push(unit.types.type_of(&e).cloned().unwrap_or(PhpType::Mixed)),
+                    Some(e) => {
+                        returns.push(unit.types.type_of(&e).cloned().unwrap_or(PhpType::Mixed))
+                    }
                     None => returns.push(PhpType::Void),
                 }
             }
@@ -256,7 +275,9 @@ fn chain_hint(text: &str, unit: &Unit, node: &PhpSyntaxNode, out: &mut Vec<Inlay
     let end = usize::from(node.text_range().end());
     let rest = &text[end..];
     let ws = rest.len() - rest.trim_start().len();
-    if !rest[..ws].contains('\n') || !(rest[ws..].starts_with("->") || rest[ws..].starts_with("?->")) {
+    if !rest[..ws].contains('\n')
+        || !(rest[ws..].starts_with("->") || rest[ws..].starts_with("?->"))
+    {
         return;
     }
     let Some(ty) = unit.types.type_of(node).filter(|t| t.is_known()) else {
@@ -311,7 +332,10 @@ fn declaration_reference(
     let model = db.file_model(path)?;
     let class_of = |n: &PhpSyntaxNode| {
         let decl = n.ancestors().find(|a| {
-            matches!(kind(a), Some(N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl))
+            matches!(
+                kind(a),
+                Some(N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl)
+            )
         })?;
         let name = decl.children().find(|c| kind(c) == Some(N::Identifier))?;
         model
@@ -321,9 +345,10 @@ fn declaration_reference(
             .cloned()
     };
     // A reference (not a declaration name) resolves first.
-    let on_name = token.parent().is_some_and(|p| {
-        kind(&p) == Some(N::Identifier) && p.parent().as_ref() == Some(node)
-    }) || token.parent().as_ref() == Some(node);
+    let on_name = token
+        .parent()
+        .is_some_and(|p| kind(&p) == Some(N::Identifier) && p.parent().as_ref() == Some(node))
+        || token.parent().as_ref() == Some(node);
     match kind(node)? {
         N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl => {
             let c = class_of(node)?;
@@ -346,8 +371,13 @@ fn declaration_reference(
             match class_of(node) {
                 Some(c) => Some(format!("\\{}::{name}", c.fqn)),
                 None => {
-                    let ns = NameContext::at(&node.ancestors().last()?, node.text_range().start()).namespace;
-                    Some(if ns.is_empty() { format!("\\{name}") } else { format!("\\{ns}\\{name}") })
+                    let ns = NameContext::at(&node.ancestors().last()?, node.text_range().start())
+                        .namespace;
+                    Some(if ns.is_empty() {
+                        format!("\\{name}")
+                    } else {
+                        format!("\\{ns}\\{name}")
+                    })
                 }
             }
         }
@@ -359,7 +389,10 @@ fn declaration_reference(
         N::FunctionDecl => {
             let name = node.children().find(|c| kind(c) == Some(N::Identifier))?;
             let name_range = name.text_range();
-            let f = model.functions.iter().find(|f| f.location.range == name_range)?;
+            let f = model
+                .functions
+                .iter()
+                .find(|f| f.location.range == name_range)?;
             // Inside the body a reference at the caret wins.
             if !name_range.contains_inclusive(token.text_range().start())
                 && resolve_at(db, path, token.text_range().start()).is_some()
@@ -379,7 +412,9 @@ fn declaration_reference(
         | N::ClassConstFetch
         | N::NewExpr
         | N::ConstFetch
-        | N::NamedType => resolve_at(db, path, token.text_range().start()).and_then(|r| reference_of(&r)),
+        | N::NamedType => {
+            resolve_at(db, path, token.text_range().start()).and_then(|r| reference_of(&r))
+        }
         _ => None,
     }
 }
@@ -397,15 +432,33 @@ pub fn reference_paste(db: &PhpDb, reference: &str) -> Option<(String, String, S
     }
     if let Some((class, member)) = fq.split_once("::") {
         let short = class.rsplit('\\').next()?;
-        return Some((format!("{short}::{member}"), "use".into(), class.to_string()));
+        return Some((
+            format!("{short}::{member}"),
+            "use".into(),
+            class.to_string(),
+        ));
     }
-    let (name, ns) = (fq.rsplit('\\').next()?, fq.rsplit_once('\\').map(|(n, _)| n));
+    let (name, ns) = (
+        fq.rsplit('\\').next()?,
+        fq.rsplit_once('\\').map(|(n, _)| n),
+    );
     if let Some(func) = fq.strip_suffix("()") {
         let short = func.rsplit('\\').next()?;
-        return ns.map(|_| (format!("{short}()"), "use function".into(), func.to_string()));
+        return ns.map(|_| {
+            (
+                format!("{short}()"),
+                "use function".into(),
+                func.to_string(),
+            )
+        });
     }
     ns?;
-    if db.class(fq).is_some() || name.starts_with(char::is_uppercase) && !name.chars().all(|c| c.is_uppercase() || c == '_' || c.is_numeric()) {
+    if db.class(fq).is_some()
+        || name.starts_with(char::is_uppercase)
+            && !name
+                .chars()
+                .all(|c| c.is_uppercase() || c == '_' || c.is_numeric())
+    {
         Some((name.to_string(), "use".into(), fq.to_string()))
     } else {
         Some((name.to_string(), "use const".into(), fq.to_string()))
@@ -435,31 +488,38 @@ pub fn paste_imports(
     let root = parse(&code).syntax_node();
     let mut out: Vec<String> = Vec::new();
     for name in root.descendants().filter(|n| kind(n) == Some(N::Name)) {
-        let Some(parent) = name.parent() else { continue };
-        let class_position = match kind(&parent) {
+        let Some(parent) = name.parent() else {
+            continue;
+        };
+        let class_position = matches!(
+            kind(&parent),
             Some(
                 N::NewExpr
-                | N::NamedType
-                | N::InstanceofExpr
-                | N::ClassConstFetch
-                | N::StaticCall
-                | N::StaticPropertyFetch
-                | N::Attribute
-                | N::ExtendsClause
-                | N::ImplementsClause
-                | N::TraitUse
-                | N::CatchClause,
-            ) => true,
-            Some(N::NameList) => true,
-            _ => false,
-        };
+                    | N::NamedType
+                    | N::InstanceofExpr
+                    | N::ClassConstFetch
+                    | N::StaticCall
+                    | N::StaticPropertyFetch
+                    | N::Attribute
+                    | N::ExtendsClause
+                    | N::ImplementsClause
+                    | N::TraitUse
+                    | N::CatchClause
+                    | N::NameList
+            )
+        );
         if !class_position {
             continue;
         }
-        let Some(token) = name.first_token() else { continue };
+        let Some(token) = name.first_token() else {
+            continue;
+        };
         let written = token.text();
         if written.starts_with('\\')
-            || matches!(written.to_ascii_lowercase().as_str(), "self" | "static" | "parent")
+            || matches!(
+                written.to_ascii_lowercase().as_str(),
+                "self" | "static" | "parent"
+            )
             || super::types::keyword_type(written).is_some()
         {
             continue;
@@ -526,12 +586,24 @@ mod tests {
         let db = db(&[("/p/User.php", LIB)]);
         let code = "<?php namespace App;\nfunction t(User $u, string $name) {\n    $u->rename('x', true);\n    $u->rename($name);\n    $u->rename(name: 'y');\n    $found = User::find(1, 'a', 'b');\n    $f = fn(int $x) => $x > 1;\n    $g = function () { return new Post(); };\n    $p = $u->posts()\n        ->latest()\n        ->first();\n    helper(3);\n}\n";
         db.set_overlay("/p/t.php", code);
-        let hints = inlay_hints(&db, Path::new("/p/t.php"), HintOptions { parameters: true, types: true });
+        let hints = inlay_hints(
+            &db,
+            Path::new("/p/t.php"),
+            HintOptions {
+                parameters: true,
+                types: true,
+            },
+        );
         let at = |h: &InlayHint| {
             let o = usize::from(h.offset);
             let line_start = code[..o].rfind('\n').unwrap() + 1;
             let line_end = code[o..].find('\n').unwrap() + o;
-            format!("{}⟨{}⟩{}", code[line_start..o].trim_start(), h.label, &code[o..line_end])
+            format!(
+                "{}⟨{}⟩{}",
+                code[line_start..o].trim_start(),
+                h.label,
+                &code[o..line_end]
+            )
         };
         let shown: Vec<String> = hints.iter().map(at).collect();
         let want = [
@@ -549,9 +621,22 @@ mod tests {
         for w in want {
             assert!(shown.iter().any(|s| s == w), "missing {w}\n{shown:#?}");
         }
-        assert!(!shown.iter().any(|s| s.contains("rename(⟨name:⟩$name")), "{shown:#?}");
-        assert!(!shown.iter().any(|s| s.contains("⟨name:⟩'y'")), "{shown:#?}");
-        let none = inlay_hints(&db, Path::new("/p/t.php"), HintOptions { parameters: false, types: false });
+        assert!(
+            !shown.iter().any(|s| s.contains("rename(⟨name:⟩$name")),
+            "{shown:#?}"
+        );
+        assert!(
+            !shown.iter().any(|s| s.contains("⟨name:⟩'y'")),
+            "{shown:#?}"
+        );
+        let none = inlay_hints(
+            &db,
+            Path::new("/p/t.php"),
+            HintOptions {
+                parameters: false,
+                types: false,
+            },
+        );
         assert!(none.is_empty());
     }
 
@@ -561,18 +646,44 @@ mod tests {
         db.set_overlay("/p/User.php", LIB);
         let path = Path::new("/p/User.php");
         let at = |s: &str| TextSize::new(LIB.find(s).unwrap() as u32 + 1);
-        assert_eq!(copy_reference(&db, path, at("User {")).as_deref(), Some("\\App\\User"));
-        assert_eq!(copy_reference(&db, path, at("rename")).as_deref(), Some("\\App\\User::rename()"));
-        assert_eq!(copy_reference(&db, path, at("return $this")).as_deref(), Some("\\App\\User::rename()"));
-        assert_eq!(copy_reference(&db, path, at("$name = ''")).as_deref(), Some("\\App\\User::$name"));
-        assert_eq!(copy_reference(&db, path, at("ADMIN")).as_deref(), Some("\\App\\User::ADMIN"));
-        assert_eq!(copy_reference(&db, path, at("helper")).as_deref(), Some("\\App\\helper()"));
-        assert_eq!(copy_reference(&db, path, at("LIMIT")).as_deref(), Some("\\App\\LIMIT"));
+        assert_eq!(
+            copy_reference(&db, path, at("User {")).as_deref(),
+            Some("\\App\\User")
+        );
+        assert_eq!(
+            copy_reference(&db, path, at("rename")).as_deref(),
+            Some("\\App\\User::rename()")
+        );
+        assert_eq!(
+            copy_reference(&db, path, at("return $this")).as_deref(),
+            Some("\\App\\User::rename()")
+        );
+        assert_eq!(
+            copy_reference(&db, path, at("$name = ''")).as_deref(),
+            Some("\\App\\User::$name")
+        );
+        assert_eq!(
+            copy_reference(&db, path, at("ADMIN")).as_deref(),
+            Some("\\App\\User::ADMIN")
+        );
+        assert_eq!(
+            copy_reference(&db, path, at("helper")).as_deref(),
+            Some("\\App\\helper()")
+        );
+        assert_eq!(
+            copy_reference(&db, path, at("LIMIT")).as_deref(),
+            Some("\\App\\LIMIT")
+        );
         let code = "<?php namespace App\\Http;\nuse App\\User;\nUser::find(1)->posts();\n";
         db.set_overlay("/p/c.php", code);
         let c = Path::new("/p/c.php");
         assert_eq!(
-            copy_reference(&db, c, TextSize::new(code.find("posts").unwrap() as u32 + 1)).as_deref(),
+            copy_reference(
+                &db,
+                c,
+                TextSize::new(code.find("posts").unwrap() as u32 + 1)
+            )
+            .as_deref(),
             Some("\\App\\User::posts()")
         );
         assert_eq!(
@@ -581,7 +692,11 @@ mod tests {
         );
         assert_eq!(
             reference_paste(&db, "\\App\\helper()"),
-            Some(("helper()".into(), "use function".into(), "App\\helper".into()))
+            Some((
+                "helper()".into(),
+                "use function".into(),
+                "App\\helper".into()
+            ))
         );
         assert_eq!(
             reference_paste(&db, "\\App\\LIMIT"),
@@ -598,11 +713,15 @@ mod tests {
     fn imports_for_pasted_code() {
         let db = db(&[
             ("/p/User.php", LIB),
-            ("/p/Other.php", "<?php namespace Lib;\nclass Mailer {}\nclass Post {}\n"),
+            (
+                "/p/Other.php",
+                "<?php namespace Lib;\nclass Mailer {}\nclass Post {}\n",
+            ),
         ]);
         let source_text = "<?php namespace App\\Jobs;\nuse App\\User;\nuse Lib\\Mailer;\n";
         let source = NameContext::at(&parse(source_text).syntax_node(), TextSize::of(source_text));
-        let pasted = "$u = new User();\n$m = Mailer::create();\nif ($x instanceof \\Throwable) {}\n";
+        let pasted =
+            "$u = new User();\n$m = Mailer::create();\nif ($x instanceof \\Throwable) {}\n";
         let target = "<?php namespace App\\Http;\nuse Lib\\Mailer;\n\n";
         assert_eq!(
             paste_imports(&db, Some(&source), pasted, target, target.len()),
@@ -610,7 +729,13 @@ mod tests {
         );
         // Without the copied context: unique short names from the index.
         assert_eq!(
-            paste_imports(&db, None, "new Posts(); new Post(); new Mailer();", "<?php namespace X;\n", 20),
+            paste_imports(
+                &db,
+                None,
+                "new Posts(); new Post(); new Mailer();",
+                "<?php namespace X;\n",
+                20
+            ),
             vec!["App\\Posts".to_string(), "Lib\\Mailer".to_string()]
         );
     }
