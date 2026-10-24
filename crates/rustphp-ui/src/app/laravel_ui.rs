@@ -383,7 +383,14 @@ impl IdeApp {
                 return true;
             }
             if let Some(hit) = build.index.class(&class, filter) {
-                queue.extend(hit.symbol.supertypes.iter().cloned());
+                queue.extend(
+                    hit.symbol
+                        .extends
+                        .iter()
+                        .chain(&hit.symbol.implements)
+                        .chain(&hit.symbol.uses)
+                        .cloned(),
+                );
             }
         }
         false
