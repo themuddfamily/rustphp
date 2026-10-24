@@ -805,8 +805,9 @@ impl PhpSource for IndexSource {
             for symbol in &file.symbols {
                 if symbol.kind.is_class_like()
                     && symbol
-                        .supertypes
+                        .extends
                         .iter()
+                        .chain(&symbol.implements)
                         .any(|s| s.trim_start_matches('\\').eq_ignore_ascii_case(fqn))
                     && !out.contains(&symbol.fqn)
                 {
