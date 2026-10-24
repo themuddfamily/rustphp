@@ -368,10 +368,6 @@ impl IdeApp {
             "Before run"
         });
         let original = cfg.clone();
-        let mut cfg = cfg;
-        // PHP configurations: bind the configured interpreter (blank: `php` on
-        // PATH) for this launch only; the stored configuration keeps its choice.
-        rustphp_run::php::bind_interpreter(&mut cfg, &rustphp_run::php::PathInterpreter);
         if self.launch_configuration_type(&cfg, mode) {
             self.finish_run_workflow(&original, mode, previous_bottom);
             return;
@@ -387,6 +383,15 @@ impl IdeApp {
         } else {
             cfg
         };
+        // PHP configurations: bind the configured / project interpreter (local
+        // executable, or a remote target's wrapped command) for this launch.
+        let (cfg, php_links) = match self.bind_php_launch(cfg) {
+            Ok(bound) => bound,
+            Err(error) => {
+                self.set_status(error);
+                return;
+            }
+        };
         if let Some(id) = replaces {
             if let Some(old) = self
                 .run_panel
@@ -400,6 +405,9 @@ impl IdeApp {
         let new_session = self.next_session_id;
         if mode == RunMode::Run {
             self.watch_php_server(new_session, &original);
+        }
+        if let Some(mapper) = php_links {
+            self.run_panel.link_mappers.insert(new_session, mapper);
         }
         match mode {
             RunMode::Run => self.start_run(cfg, replaces),
@@ -988,7 +996,7 @@ impl IdeApp {
             return;
         }
         if rustphp_run::php::is_php_script(&path) {
-            self.launch_context(rustphp_run::php::script_config(&path), mode);
+            self.launch_context(run_context::php_config(&root, &path), mode);
             return;
         }
         let text = self.tabs[i].state.doc.text();
@@ -1757,11 +1765,23 @@ impl IdeApp {
         let Some(p) = &mut self.project else {
             return false;
         };
+        // Configured PHP interpreter names (re-read every few seconds while open).
+        let key = egui::Id::new(("php-interpreter-names", &p.root));
+        let now = ctx.input(|input| input.time);
+        let php_interpreters = match ctx.data(|data| data.get_temp::<(f64, Vec<String>)>(key)) {
+            Some((read, names)) if now - read < 3.0 => names,
+            _ => {
+                let names = rustphp_run::php::PhpInterpreterRegistry::load(&p.root).names();
+                ctx.data_mut(|data| data.insert_temp(key, (now, names.clone())));
+                names
+            }
+        };
         let events = {
             let input = DialogInput {
                 root: &p.root,
                 interpreters: &p.interpreters,
                 project_interpreter: p.interpreter.as_ref(),
+                php_interpreters: &php_interpreters,
             };
             crate::run_config_dialog::show(ctx, &theme, &mut p.run_configs, &input, &mut open)
         };

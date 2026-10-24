@@ -1,0 +1,214 @@
+//! Which PHP interpreter a configuration runs, and how its lowered `php …`
+//! command is wrapped for remote interpreters (Docker, Compose, SSH, WSL,
+//! Vagrant) with path mappings for console links.
+//!
+//! Order: the configuration's interpreter (by name), else its explicit
+//! executable, else the project interpreter (`.rustphp/php.xml`), else `php`
+//! on `PATH`.
+use std::path::{Path, PathBuf};
+
+use rustphp_project::configuration_types::ConfigurationSpec;
+use rustphp_project::php::{PhpInterpreter, PhpInterpreters, PhpProjectSettings};
+use rustphp_project::{RunConfig, RunConfigKind};
+
+use super::console_filters::PathMapper;
+
+/// The seam to configured PHP interpreters (Settings › PHP › CLI Interpreter).
+pub trait PhpInterpreterLookup {
+    /// A configured interpreter by its name.
+    fn interpreter(&self, name: &str) -> Option<PhpInterpreter>;
+    /// The project's default CLI interpreter.
+    fn project_interpreter(&self) -> Option<PhpInterpreter> {
+        None
+    }
+}
+
+/// No configured interpreters: `php` on `PATH` (or the explicit executable).
+pub struct PathInterpreter;
+
+impl PhpInterpreterLookup for PathInterpreter {
+    fn interpreter(&self, _: &str) -> Option<PhpInterpreter> {
+        None
+    }
+}
+
+/// The real registry: shared and project interpreters plus the project's selection.
+#[derive(Clone, Debug, Default)]
+pub struct PhpInterpreterRegistry {
+    pub interpreters: PhpInterpreters,
+    /// Name of the project interpreter (`.rustphp/php.xml`).
+    pub project: Option<String>,
+}
+
+impl PhpInterpreterRegistry {
+    pub fn load(project_root: &Path) -> Self {
+        Self {
+            interpreters: PhpInterpreters::load(Some(project_root)),
+            project: PhpProjectSettings::load(project_root).interpreter,
+        }
+    }
+
+    /// Interpreter names for the configuration editor's combo.
+    pub fn names(&self) -> Vec<String> {
+        self.interpreters
+            .interpreters
+            .iter()
+            .map(|interpreter| interpreter.name.clone())
+            .collect()
+    }
+}
+
+impl PhpInterpreterLookup for PhpInterpreterRegistry {
+    fn interpreter(&self, name: &str) -> Option<PhpInterpreter> {
+        self.interpreters.find(name).cloned()
+    }
+    fn project_interpreter(&self) -> Option<PhpInterpreter> {
+        self.project
+            .as_deref()
+            .and_then(|name| self.interpreters.find(name))
+            .cloned()
+    }
+}
+
+/// What runs a PHP configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PhpRuntime {
+    Interpreter(Box<PhpInterpreter>),
+    Executable(PathBuf),
+}
+
+pub fn select_runtime(
+    spec: &ConfigurationSpec,
+    lookup: &dyn PhpInterpreterLookup,
+) -> Result<PhpRuntime, String> {
+    let name = spec.php.interpreter_id.trim();
+    if !name.is_empty() {
+        return lookup
+            .interpreter(name)
+            .map(|interpreter| PhpRuntime::Interpreter(Box::new(interpreter)))
+            .ok_or_else(|| format!("PHP interpreter '{name}' is not configured"));
+    }
+    if !spec.executable.as_os_str().is_empty() {
+        return Ok(PhpRuntime::Executable(spec.executable.clone()));
+    }
+    Ok(match lookup.project_interpreter() {
+        Some(interpreter) => PhpRuntime::Interpreter(Box::new(interpreter)),
+        None => PhpRuntime::Executable(PathBuf::from("php")),
+    })
+}
+
+/// The local `php` executable and `-c`/`-d` options of a runtime for local
+/// helpers (the browser preview server); `None` for remote interpreters.
+pub fn local_php(runtime: &PhpRuntime) -> Option<(PathBuf, Vec<String>)> {
+    match runtime {
+        PhpRuntime::Executable(path) => Some((path.clone(), Vec::new())),
+        PhpRuntime::Interpreter(interpreter) if !interpreter.target.is_remote() => {
+            let mut argv = interpreter.php_prefix(false).into_iter();
+            let php = PathBuf::from(argv.next()?);
+            Some((php, argv.collect()))
+        }
+        PhpRuntime::Interpreter(_) => None,
+    }
+}
+
+/// A lowered PHP launch bound to its interpreter.
+#[derive(Clone, Debug)]
+pub struct BoundLaunch {
+    pub config: RunConfig,
+    /// Remote → local mapping of console links (configuration + interpreter mappings).
+    pub mapper: PathMapper,
+}
+
+fn spec_pairs(spec: &ConfigurationSpec) -> Vec<(String, String)> {
+    spec.path_mappings
+        .iter()
+        .map(|(local, remote)| (local.clone(), remote.clone()))
+        .collect()
+}
+
+/// Binds a lowered PHP Script / built-in server (`Program { php, args }`) to
+/// its interpreter: a local interpreter's executable and `-c`/`-d` options,
+/// or a remote target's wrapped command (`docker run …`, `ssh …`) with paths
+/// translated. Other configurations pass through unchanged.
+pub fn bind_launch(
+    lowered: RunConfig,
+    lookup: &dyn PhpInterpreterLookup,
+    project_root: &Path,
+) -> Result<BoundLaunch, String> {
+    let Some(spec) = lowered
+        .type_options
+        .clone()
+        .filter(|spec| spec.kind.is_php())
+    else {
+        return Ok(BoundLaunch {
+            config: lowered,
+            mapper: PathMapper::default(),
+        });
+    };
+    let mut pairs = spec_pairs(&spec);
+    let RunConfigKind::Program { args, .. } = &lowered.kind else {
+        return Ok(BoundLaunch {
+            mapper: PathMapper::new(pairs.iter().map(|(l, r)| (l.as_str(), r.as_str()))),
+            config: lowered,
+        });
+    };
+    let mut config = lowered.clone();
+    match select_runtime(&spec, lookup)? {
+        PhpRuntime::Executable(php) => {
+            config.kind = RunConfigKind::Program {
+                program: php,
+                args: args.clone(),
+            };
+        }
+        PhpRuntime::Interpreter(interpreter) => {
+            // The parameters go inside the (possibly wrapped) PHP command.
+            let mut php_args = args.clone();
+            php_args.extend(RunConfig::split_args(&lowered.parameters));
+            if interpreter.target.is_remote() {
+                // `-dname=/local/path` (e.g. the scratch autoloader) names a target path.
+                for arg in &mut php_args {
+                    let Some((name, value)) = arg
+                        .strip_prefix("-d")
+                        .and_then(|directive| directive.split_once('='))
+                    else {
+                        continue;
+                    };
+                    if Path::new(value).is_absolute() {
+                        if let Some(remote) =
+                            interpreter.map_to_remote(project_root, Path::new(value))
+                        {
+                            *arg = format!("-d{name}={remote}");
+                        }
+                    }
+                }
+            }
+            let cwd = lowered.working_dir_in(project_root);
+            let command = interpreter.command_line(project_root, &php_args, Some(&cwd))?;
+            config.kind = RunConfigKind::Program {
+                program: command.program,
+                args: command.args,
+            };
+            config.parameters.clear();
+            if let Some(cwd) = command.cwd {
+                config.working_dir = Some(cwd);
+            }
+            for (name, value) in command.env {
+                config.env.insert(name, value);
+            }
+            if interpreter.target.is_remote() {
+                pairs.extend(
+                    interpreter
+                        .mappings(project_root)
+                        .into_iter()
+                        .map(|mapping| {
+                            (mapping.local.to_string_lossy().into_owned(), mapping.remote)
+                        }),
+                );
+            }
+        }
+    }
+    Ok(BoundLaunch {
+        mapper: PathMapper::new(pairs.iter().map(|(l, r)| (l.as_str(), r.as_str()))),
+        config,
+    })
+}

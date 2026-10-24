@@ -54,6 +54,29 @@ pub fn outline(source: &str, path: &Path) -> Vec<StructureItem> {
         })
         .unwrap_or_default();
     }
+    if rustphp_project::php_config::phpstan::is_neon(path) {
+        let doc = rustphp_project::php_config::neon::parse(source);
+        return doc
+            .members
+            .into_iter()
+            .map(|member| {
+                let mut item = row(
+                    source,
+                    member.path.last().cloned().unwrap_or_default(),
+                    member.key_range.start,
+                    member.value_range.end.max(member.key_range.end),
+                    member.path.len().saturating_sub(1),
+                );
+                item.detail = source
+                    .get(member.value_range.clone())
+                    .unwrap_or("")
+                    .chars()
+                    .take(40)
+                    .collect();
+                item
+            })
+            .collect();
+    }
     if matches!(extension, "xml" | "xsd" | "html" | "htm") {
         if let Ok(document) = roxmltree::Document::parse(source) {
             return document
