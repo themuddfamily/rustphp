@@ -31,6 +31,11 @@ pub enum Framework {
     Behave,
     /// Twisted Trial: `python -m twisted.trial --reporter=timing`.
     Trial,
+    /// PHPUnit (`phpunit --teamcity`).
+    #[serde(rename = "phpunit")]
+    PhpUnit,
+    /// Pest (`pest --teamcity`).
+    Pest,
 }
 
 impl Framework {
@@ -45,7 +50,13 @@ impl Framework {
             Framework::Tox => "tox",
             Framework::Behave => "behave",
             Framework::Trial => "trial",
+            Framework::PhpUnit => "PHPUnit",
+            Framework::Pest => "Pest",
         }
+    }
+    /// The PHP test frameworks (TeamCity output, PHP interpreters).
+    pub fn is_php(self) -> bool {
+        matches!(self, Framework::PhpUnit | Framework::Pest)
     }
 }
 
@@ -364,6 +375,9 @@ pub struct TestRunOptions {
     /// information for code insight"), merging into the project's
     /// `.rustphp/runtime_types.json` like a collected script run.
     pub collect_runtime_types: bool,
+    /// PHPUnit / Pest: interpreter, runner, configuration and coverage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub php: Option<crate::php::PhpTestOptions>,
 }
 
 impl Default for TestRunOptions {
@@ -374,6 +388,7 @@ impl Default for TestRunOptions {
             cwd: None,
             interpreter_options: Vec::new(),
             collect_runtime_types: false,
+            php: None,
         }
     }
 }
@@ -480,13 +495,15 @@ enum Raw {
 }
 
 /// How the output of the test process is turned into events.
-enum Mode {
+pub(crate) enum Mode {
     /// pytest / unittest through the embedded JSON-lines reporter.
     Reporter,
     /// behave: console lines for progress, the JSON report for results.
     Behave(Box<BehaveRun>),
     /// Twisted Trial: the `timing` reporter's console output.
     Trial(Box<TrialRun>),
+    /// PHPUnit / Pest TeamCity service messages.
+    TeamCity(Box<crate::php::teamcity::TeamCityParser>),
 }
 
 /// A running (or finished) test process.
@@ -614,6 +631,17 @@ impl TestRun {
         extra_args: &[String],
         options: &TestRunOptions,
     ) -> anyhow::Result<TestRun> {
+        if framework.is_php() {
+            return crate::php::start(
+                id,
+                framework,
+                interpreter,
+                project_root,
+                targets,
+                extra_args,
+                options,
+            );
+        }
         let reporter_dir = tempfile::Builder::new()
             .prefix("rustphp-test-")
             .tempdir()
@@ -642,7 +670,7 @@ impl TestRun {
                     }
                 })
                 .filter(|d| d != project_root),
-            Framework::Behave | Framework::Trial => None,
+            Framework::Behave | Framework::Trial | Framework::PhpUnit | Framework::Pest => None,
         };
         let (args, mode, pending) = match framework {
             Framework::Pytest
@@ -716,6 +744,7 @@ impl TestRun {
                 let (run, collected) = TrialRun::new(plan);
                 (args, Mode::Trial(Box::new(run)), collected)
             }
+            Framework::PhpUnit | Framework::Pest => unreachable!("PHP runs start in php::start"),
         };
 
         if let Some(cwd) = reporter_cwd.as_ref().filter(|d| !d.is_dir()) {
@@ -819,14 +848,46 @@ impl TestRun {
         }
         cmd.args(&args)
             .current_dir(reporter_cwd.as_deref().unwrap_or(project_root))
-            .envs(&envs)
-            .stdin(Stdio::null())
+            .envs(&envs);
+        Self::spawn_owned(
+            id,
+            framework,
+            cmd,
+            command_line,
+            project_root,
+            interpreter,
+            mode,
+            pending,
+            reporter_dir,
+            debug_events,
+        )
+    }
+
+    /// Spawns a prepared test command and owns its process tree; the output
+    /// is turned into events by `mode`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn spawn_owned(
+        id: u64,
+        framework: Framework,
+        mut cmd: std::process::Command,
+        command_line: String,
+        project_root: &Path,
+        interpreter: &Path,
+        mode: Mode,
+        pending: Vec<TestEvent>,
+        reporter_dir: tempfile::TempDir,
+        debug_events: Option<crate::debug_events::DebugEvents>,
+    ) -> anyhow::Result<TestRun> {
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         rustphp_run::ProcessTree::prepare(&mut cmd);
-        let mut child = cmd
-            .spawn()
-            .with_context(|| format!("Cannot run program \"{}\"", interpreter.display()))?;
+        let mut child = cmd.spawn().with_context(|| {
+            format!(
+                "Cannot run program \"{}\"",
+                cmd.get_program().to_string_lossy()
+            )
+        })?;
         let tree = match rustphp_run::ProcessTree::new(&mut child) {
             Ok(tree) => Arc::new(tree),
             Err(error) => {
@@ -931,6 +992,7 @@ impl TestRun {
                             events.extend(derived);
                         }
                     }
+                    Mode::TeamCity(parser) => events.extend(parser.line(&text, is_stderr)),
                 },
                 Raw::Eof => self.eofs += 1,
                 Raw::Exited(code) => self.exit_code = Some(code),
@@ -946,6 +1008,7 @@ impl TestRun {
                     Mode::Reporter => {}
                     Mode::Behave(run) => events.extend(run.finish(code, &self.interpreter)),
                     Mode::Trial(run) => events.extend(run.finish(code, &self.interpreter)),
+                    Mode::TeamCity(parser) => events.extend(parser.finish(code)),
                 }
                 self.note_terminal_events(&events);
                 if !self.done_seen && !self.failed_seen {
@@ -1158,6 +1221,28 @@ pub fn parse_failure_location(traceback: &str, project_root: &Path) -> Option<(P
                         cand = Some((path.to_string(), n));
                     }
                 }
+            }
+        } else if let Some(idx) = line
+            .find(".php:")
+            .or_else(|| line.find(".phpt:"))
+            .filter(|_| !line.contains("/vendor/"))
+        {
+            // PHPUnit / Pest: `/abs/FooTest.php:12`, `at tests/FooTest.php:12`.
+            let start = line.find(['/', '\\']).map_or(0, |slash| {
+                line[..slash].rfind(' ').map_or(0, |space| space + 1)
+            });
+            let ext = if line[idx..].starts_with(".phpt:") {
+                5
+            } else {
+                4
+            };
+            let path = &line[start..idx + ext];
+            let digits: String = line[idx + ext + 1..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if let Ok(n) = digits.parse::<usize>() {
+                cand = Some((path.trim_start_matches("at ").to_string(), n));
             }
         } else if let Some(idx) = line.find(".py:") {
             // pytest: path.py:N: Error   /   path.py:N: in func

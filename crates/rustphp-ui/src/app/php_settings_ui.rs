@@ -1016,6 +1016,9 @@ impl IdeApp {
         let title = section.title();
         ui.heading(tr_static(title.rsplit(" › ").next().unwrap_or(title)));
         ui.label(egui::RichText::new(tr_static(section.summary())).color(dim));
+        if section == PhpSection::TestFrameworks {
+            self.page_php_test_frameworks(ui);
+        }
         if section == PhpSection::Composer {
             let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
                 ui.label(

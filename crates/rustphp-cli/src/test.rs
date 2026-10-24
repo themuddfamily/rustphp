@@ -239,6 +239,7 @@ fn preferences(
         cwd: args.cwd.clone(),
         interpreter_options: args.interpreter_options.clone(),
         collect_runtime_types: false,
+        php: None,
     };
     if framework == Framework::Pytest {
         // Same argument lexer used by External Tools, including quoted spaces.

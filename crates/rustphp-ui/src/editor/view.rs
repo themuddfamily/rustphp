@@ -1920,7 +1920,7 @@ pub fn show(
                     let menu = if cfg.keyboard {
                         egui::Popup::menu(&r).id(popup_id).show(|ui| {
                             let mut chosen = None;
-                            let actions = if php { &crate::run_context::ContextAction::PHP[..] } else { &crate::run_context::ContextAction::ALL[..] };
+                            let actions = match state.path.as_deref() { Some(path) if php => crate::run_context::ContextAction::for_path(path), _ => &crate::run_context::ContextAction::ALL[..] };
                             for &action in actions {
                                 if ui.button(action.label()).clicked() { chosen = Some(action); ui.close(); }
                             }
@@ -2327,6 +2327,7 @@ pub fn show(
             // Translates the submenu titles (action texts translate themselves).
             let ui = &mut crate::i18n::LocalizedUi::new(ui);
             let is_php_file = state.path.as_deref().is_some_and(rustphp_run::php::is_php_script);
+            let php_test_file = is_php_file && state.path.as_deref().is_some_and(rustphp_test::php::is_php_test_file);
             let source_configuration = state.path.as_ref().filter(|path| is_php_file || (is_python && !path.starts_with("<typeshed>") && path.extension().is_some_and(|extension| extension == "py" || extension == "pyw")))
                 .map(|path| crate::run_context::context_config(&run_owner.root, path, &state.doc.text(), state.doc.line_of(state.primary().head())));
             let mut run = |ui: &mut egui::Ui, a: Action| {
@@ -2391,6 +2392,7 @@ pub fn show(
             if is_python {
                 for action in [Action::CoverageContext, Action::ProfileContext, Action::ModifyContextConfiguration, Action::CreateContextConfiguration] { run(ui, action); }
             } else if is_php_file {
+                if php_test_file { run(ui, Action::CoverageContext); }
                 for action in [Action::ModifyContextConfiguration, Action::CreateContextConfiguration] { run(ui, action); }
             }
             if !is_python {run(ui,Action::DataFileTools);if is_json{run(ui,Action::CopyJsonPath);}}

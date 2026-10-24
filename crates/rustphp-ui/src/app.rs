@@ -213,6 +213,7 @@ mod php_run_ui;
 mod php_settings_ui;
 mod php_smart_keys_ui;
 mod php_status;
+mod php_test_ui;
 mod plugin_runtime;
 mod plugin_scripting;
 mod plugin_vim;
@@ -1142,6 +1143,8 @@ pub struct IdeApp {
     php_servers: Vec<rustphp_run::php::BuiltinServer>,
     /// The PHP built-in server behind "Open in browser" for `.php` files.
     php_preview: Option<rustphp_run::php::PreviewServer>,
+    /// PHPUnit / Pest: pending coverage import, Create Test dialog, settings page.
+    php_tests: php_test_ui::PhpTests,
     /// Smoke test: open the terminal and type this command.
     pub terminal_on_start: Option<String>,
     startup_terminal_session: Option<u64>,
@@ -1411,6 +1414,7 @@ impl IdeApp {
             run_on_start: false,
             php_servers: Vec::new(),
             php_preview: None,
+            php_tests: Default::default(),
             terminal_on_start: None,
             startup_terminal_session: None,
             tool_on_start: None,
@@ -2412,8 +2416,18 @@ impl IdeApp {
             .as_deref()
             .is_some_and(rustphp_run::php::is_php_script)
         {
-            // PHP files: the ▶ on the `<?php` line runs the file (PHP Script).
-            return vec![rustphp_run::php::run_line(&tab.state.doc.text())];
+            // PHP files: test classes/methods and Pest tests, else the `<?php` line (PHP Script).
+            let root = self
+                .project
+                .as_ref()
+                .map(|p| p.root.clone())
+                .unwrap_or_default();
+            let tab = &self.tabs[i];
+            let path = tab.state.path.clone().unwrap_or_default();
+            return crate::run_context::php_gutter_targets(&root, &path, &tab.state.doc.text())
+                .into_iter()
+                .map(|(line, _)| line)
+                .collect();
         }
         if tab.state.language != Language::Python
             || tab
@@ -13164,6 +13178,8 @@ impl eframe::App for IdeApp {
         self.frame_count += 1;
         self.poll_php_servers(&ctx);
         self.poll_php_debug(&ctx);
+        self.poll_php_test_coverage();
+        self.php_create_test_ui(&ctx);
         if self.run_on_start && self.frame_count == 3 {
             self.run_on_start = false;
             self.run_action(true);
