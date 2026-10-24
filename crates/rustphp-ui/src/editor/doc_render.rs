@@ -583,7 +583,7 @@ pub fn toggle_all(state: &mut EditorState) {
 /// the deepest project root do not classify its own sources as libraries;
 /// installed packages inside that project's virtual environment still do.
 pub fn is_library_file(path: &Path, search_paths: &[PathBuf], roots: &[PathBuf]) -> bool {
-    if path.starts_with("<typeshed>") {
+    if crate::archive_path::is_virtual(path) {
         return true;
     }
     let under = |dirs: &[PathBuf]| {
@@ -625,7 +625,7 @@ pub fn make_writable(state: &mut EditorState) -> bool {
         && state
             .path
             .as_ref()
-            .is_some_and(|p| !p.starts_with("<typeshed>"));
+            .is_some_and(|p| !crate::archive_path::is_virtual(p));
     if !library_source || !state.doc.is_read_only() {
         return false;
     }
@@ -663,7 +663,7 @@ pub fn lock_library_file(
     protect: bool,
 ) {
     let Some(path) = &state.path else { return };
-    if path.starts_with("<typeshed>") {
+    if crate::archive_path::is_virtual(path) {
         return; // Bundled stubs always remain protected.
     }
     state.doc_render.library_source = opens_read_only(path, search_paths, roots);

@@ -82,6 +82,10 @@ pub enum TreeAction {
     Encoding(PathBuf, &'static str),
     LineEndings(PathBuf, &'static str),
     CreateGist(PathBuf),
+    /// Run a `.phar` with the project PHP interpreter (`php tool.phar`).
+    RunPhar(PathBuf),
+    /// Show a Phar's manifest, signature and loader stub.
+    PharInfo(PathBuf),
 }
 
 /// What a key press means in the focused Project view.
@@ -436,6 +440,27 @@ impl ProjectTree {
     }
 
     pub fn reveal(&mut self, path: &Path) {
+        if crate::archive_path::is_phar_url(path) {
+            // Expand the entry's directories inside the archive, the archive
+            // node and its real ancestors.
+            let Some(archive) = crate::archive_path::archive_of(path) else {
+                return;
+            };
+            let root = PathBuf::from(rustphp_index::php::phar_url(&archive, ""));
+            let mut p = path.parent();
+            while let Some(dir) = p {
+                if !dir.starts_with(&root) || dir == root {
+                    break;
+                }
+                self.expanded.insert(dir.to_path_buf());
+                p = dir.parent();
+            }
+            self.expanded.insert(archive.clone());
+            self.reveal(&archive);
+            self.selected = Some(path.to_path_buf());
+            self.reveal = Some(path.to_path_buf());
+            return;
+        }
         if self.options.show_libraries && self.is_stub_library_path(path) {
             self.expanded.insert(PathBuf::from("<external-libraries>"));
             self.expanded.insert(PathBuf::from("<python-stubs>"));
@@ -503,7 +528,13 @@ impl ProjectTree {
         if let Some(c) = self.cache.get(dir) {
             return c.clone();
         }
-        let mut entries: Vec<Entry> = if let Some(entries) = self.stub_children(dir) {
+        let mut entries: Vec<Entry> = if let Some(entries) = crate::archive_path::children(dir) {
+            // A Phar archive: a read-only directory of its entries.
+            entries
+                .into_iter()
+                .map(|(path, name, is_dir)| Entry { path, name, is_dir })
+                .collect()
+        } else if let Some(entries) = self.stub_children(dir) {
             entries
         } else {
             match std::fs::read_dir(dir) {
@@ -513,7 +544,8 @@ impl ProjectTree {
                         let name = e.file_name().to_string_lossy().into_owned();
                         let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false)
                             || (e.file_type().map(|t| t.is_symlink()).unwrap_or(false)
-                                && e.path().is_dir());
+                                && e.path().is_dir())
+                            || crate::archive_path::is_phar_file(&e.path());
                         Entry {
                             path: e.path(),
                             name,
@@ -802,6 +834,7 @@ impl ProjectTree {
             || path.starts_with("<extended-definitions>")
             || self.library_roots.iter().any(|root| path.starts_with(root))
             || path.starts_with("<typeshed>")
+            || crate::archive_path::is_phar_url(path)
             || path.starts_with("<python-stubs>")
             || self
                 .python_stub_roots
@@ -1641,6 +1674,17 @@ impl ProjectTree {
             {
                 return "Module content root".into();
             }
+            if entry
+                .path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("phar"))
+                && !crate::archive_path::is_phar_url(&entry.path)
+            {
+                return "Phar archive (read-only)".into();
+            }
+            if crate::archive_path::is_phar_url(&entry.path) {
+                return "Phar directory".into();
+            }
             if self.is_stub_library_path(&entry.path)
                 || self
                     .library_roots
@@ -2017,6 +2061,18 @@ impl ProjectTree {
                 Some(&entry.path),
                 crate::external_tools::MenuPlace::Project,
             );
+            if crate::archive_path::is_phar_file(&entry.path) {
+                let name = entry.name.clone();
+                if ui.button(format!("Run 'php {name}'")).clicked() {
+                    *action = Some(TreeAction::RunPhar(entry.path.clone()));
+                    ui.close();
+                }
+                if ui.button("Phar Info…").clicked() {
+                    *action = Some(TreeAction::PharInfo(entry.path.clone()));
+                    ui.close();
+                }
+                ui.separator();
+            }
             if !entry.is_dir && ui.button("Open in Right Split").clicked() {
                 *action = Some(TreeAction::OpenInRightSplit(entry.path.clone()));
                 ui.close();

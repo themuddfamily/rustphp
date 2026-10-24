@@ -1396,6 +1396,9 @@ pub struct SearchEverywhere {
     /// `workspace/symbol` results of a language server for the query they
     /// answer (Go to Class / Go to Symbol in files the index does not cover).
     language_server_symbols: (String, Vec<NavItem>),
+    /// The project's PHP symbol index (classes, functions, constants of the
+    /// project, Composer packages, include path, Phar archives and stubs).
+    php_index: Option<Arc<crate::php_index::PhpIndexBuild>>,
 }
 
 impl NavItem {
@@ -1474,6 +1477,7 @@ impl Default for SearchEverywhere {
             git_limit: 100,
             abbreviation: String::new(),
             language_server_symbols: (String::new(), Vec::new()),
+            php_index: None,
         }
     }
 }
@@ -1522,6 +1526,85 @@ impl SearchEverywhere {
             .filter_map(|item| match item {
                 NavItem::Symbol { name, .. } => Some(name.clone()),
                 _ => None,
+            })
+            .collect()
+    }
+    /// Installs a new PHP index; the list is recomputed.
+    pub fn set_php_index(&mut self, index: Option<Arc<crate::php_index::PhpIndexBuild>>) {
+        self.php_index = index;
+        self.last_query = "\0".into();
+    }
+    /// PHP declarations matching `query` as Search Everywhere rows.
+    fn php_items(&self, query: &str, classes_only: bool, root: &Path) -> Vec<NavItem> {
+        use rustphp_index::php::{PhpOrigin, PhpSymbolKind as K};
+        let Some(build) = &self.php_index else {
+            return Vec::new();
+        };
+        let include_non_project = self.include_non_project;
+        build
+            .index
+            .search(
+                query,
+                |kind| {
+                    if classes_only {
+                        kind.is_class_like()
+                    } else {
+                        !matches!(kind, K::Property)
+                    }
+                },
+                &build.plan.filter,
+                SYMBOL_LIMIT,
+            )
+            .into_iter()
+            .filter(|hit| include_non_project || hit.file.origin == PhpOrigin::Project)
+            .map(|hit| {
+                let symbol = hit.symbol;
+                let kind = match symbol.kind {
+                    K::Class | K::Interface | K::Trait | K::Enum => SymbolKind::Class,
+                    K::Function => SymbolKind::Function,
+                    K::Method => SymbolKind::Method,
+                    K::Constant | K::ClassConstant | K::EnumCase => SymbolKind::Constant,
+                    K::Property => SymbolKind::Variable,
+                };
+                let container = match symbol.fqn.rsplit_once("::") {
+                    Some((class, _)) => class.to_owned(),
+                    None => symbol
+                        .fqn
+                        .rsplit_once('\\')
+                        .map(|(namespace, _)| namespace.to_owned())
+                        .unwrap_or_default(),
+                };
+                let location = match &hit.file.origin {
+                    PhpOrigin::Project => String::new(),
+                    PhpOrigin::Vendor(name) => name.clone(),
+                    PhpOrigin::IncludePath => "include path".into(),
+                    PhpOrigin::Phar(path) => path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    PhpOrigin::Stub(extension) => format!("PHP runtime · {extension}"),
+                };
+                let score = everywhere_features::match_score(&symbol.name, query).unwrap_or(0)
+                    + if hit.file.origin == PhpOrigin::Project {
+                        20
+                    } else {
+                        10
+                    };
+                let _ = root;
+                NavItem::Symbol {
+                    name: symbol.name.clone(),
+                    detail: if symbol.deprecated {
+                        " (deprecated)".into()
+                    } else {
+                        String::new()
+                    },
+                    path: hit.file.path.clone(),
+                    line: symbol.line as usize,
+                    score,
+                    kind: Some(kind),
+                    container,
+                    location,
+                }
             })
             .collect()
     }
@@ -1700,6 +1783,7 @@ impl SearchEverywhere {
             } else {
                 &[]
             };
+            items.extend(self.php_items(q, classes_only, root));
             if self.language_server_symbols.0 == q {
                 for item in &self.language_server_symbols.1 {
                     let NavItem::Symbol {
