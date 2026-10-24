@@ -1052,6 +1052,17 @@ impl EditorState {
                     }
                     continue;
                 }
+                if self.language == super::Language::Php {
+                    // The last line of what is joined so far.
+                    let tail_start = joined.rfind('\n').map_or(0, |i| i + 1);
+                    if let Some(result) =
+                        rustphp_semantic::php::editing::join_lines(&joined[tail_start..], &next)
+                    {
+                        first_join.get_or_insert(tail_start + joined[tail_start..].trim_end().len());
+                        joined = format!("{}{result}", &joined[..tail_start]);
+                        continue;
+                    }
+                }
                 let cur = joined.trim_end().to_string();
                 let mut next_trimmed = next.trim_start();
                 if let Some(c) = comment {
@@ -1316,6 +1327,9 @@ impl EditorState {
         opts: &EditOptions,
     ) {
         let normalized = rustphp_text::LineEnding::normalize_to_lf(text);
+        if self.language == super::Language::Php {
+            self.last_paste = Some((self.primary().range().start(), normalized.to_string()));
+        }
         let pieces = payload.and_then(|p| p.matching_pieces(&normalized, self.carets.len()));
         if self.column_mode
             || self
@@ -1348,6 +1362,9 @@ impl EditorState {
     /// Paste: distributes lines over carets when counts match (PyCharm behavior).
     pub fn paste(&mut self, text: &str, opts: &EditOptions) {
         let text = rustphp_text::LineEnding::normalize_to_lf(text).into_owned();
+        if self.language == super::Language::Php {
+            self.last_paste = Some((self.primary().range().start(), text.clone()));
+        }
         if self.virtual_space.allow_in_block
             && (self.column_mode
                 || self
@@ -1948,6 +1965,29 @@ impl EditorState {
 
     fn extend_selection_once(&mut self, opts: &EditOptions) {
         self.selection_history.push(self.carets.clone());
+        if self.language == super::Language::Php && !self.is_large_file() {
+            let text = self.doc.text();
+            let doc_len = self.doc.len();
+            let carets = self
+                .carets
+                .iter()
+                .map(|k| {
+                    let r = k.range();
+                    if !k.has_selection() {
+                        if let Some(w) = self.word_range_with_opts(k.head(), opts) {
+                            return Caret::new(w.start(), w.end());
+                        }
+                    }
+                    match rustphp_semantic::php::editing::extend_selection(&text, r) {
+                        Some(next) => Caret::new(next.start(), next.end()),
+                        None => Caret::new(ts(0), doc_len),
+                    }
+                })
+                .collect();
+            self.set_carets(carets);
+            self.last_op = LastOp::Other;
+            return;
+        }
         if self.language == super::Language::Python {
             let parse = self.syntax().clone();
             let doc_len = self.doc.len();

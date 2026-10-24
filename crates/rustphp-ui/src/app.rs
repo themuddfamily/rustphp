@@ -212,6 +212,7 @@ mod parameter_info_ui;
 mod path_variables_ui;
 mod php_debug_ui;
 mod php_docs;
+mod php_editor_ui;
 mod php_native_ui;
 mod php_new_class_ui;
 mod php_project_ui;
@@ -504,6 +505,8 @@ enum ChoiceKind {
     Surround,
     LiveTemplate,
     PasteHistory,
+    /// Add `use` statements for pasted PHP code (Ask).
+    PhpPasteImports,
     CopyPath,
     Bookmarks,
     Generate,
@@ -887,6 +890,7 @@ pub struct IdeApp {
     completion_ui: completion_ui::CompletionUiState,
     basic_completion_ui: basic_completion_ui::BasicCompletionUi,
     php_native: php_native_ui::PhpNativeUi,
+    php_editor: php_editor_ui::PhpEditorUi,
     import_completion: Option<index_ui::ImportCompletionJob>,
     completion_worker: completion_worker::CompletionWorker,
     import_workflows: import_workflows::State,
@@ -1230,6 +1234,7 @@ impl IdeApp {
             completion_ui: Default::default(),
             basic_completion_ui: Default::default(),
             php_native: Default::default(),
+            php_editor: Default::default(),
             import_completion: None,
             completion_worker: Default::default(),
             import_workflows: Default::default(),
@@ -2753,6 +2758,7 @@ impl IdeApp {
                 };
                 tab.state.set_prose_diagnostics(diags, fixes);
             }
+            self.php_editor_tick(i, now);
             return;
         }
         if tab.state.language != Language::Python || path.starts_with("<typeshed>") {
@@ -4159,6 +4165,9 @@ impl IdeApp {
             return;
         }
         let Some(i) = self.active else { return };
+        if self.php_apply_postfix(i, key, dot_off) {
+            return;
+        }
         let tab = &mut self.tabs[i];
         let text = tab.state.doc.text();
         let line = tab.state.doc.line_of(TextSize::new(dot_off as u32));
@@ -5067,6 +5076,7 @@ impl IdeApp {
                 }
             }
             ChoiceKind::Generate => self.generate_member(key.clone()),
+            ChoiceKind::PhpPasteImports => self.php_paste_imports_chosen(&key),
             ChoiceKind::Extract(kind) => {
                 if let Some(r) = self.extract_candidates.get(idx).copied() {
                     self.run_extract(kind, r);
@@ -5503,6 +5513,18 @@ impl IdeApp {
         if !self.active.is_some_and(|i| i < self.tabs.len()) {
             return;
         }
+        if self
+            .active
+            .is_some_and(|i| self.tabs[i].state.language == Language::Php)
+        {
+            let items = self.php_generate_items();
+            self.choice = Some(ChoicePopup::new(
+                ChoiceKind::Generate,
+                "Generate".into(),
+                items,
+            ));
+            return;
+        }
         let items = vec![
             ("__init__", "Constructor"),
             ("__repr__", "__repr__"),
@@ -5529,6 +5551,9 @@ impl IdeApp {
         ));
     }
     fn generate_member(&mut self, key: String) {
+        if key.starts_with("php:") && self.php_generate(&key) {
+            return;
+        }
         match key.as_str() {
             "docstring" => self.generate_docstring(),
             "copyright" => self.update_copyright(),
@@ -7174,6 +7199,10 @@ impl IdeApp {
             MakeAbstract => self.make_member_abstract(),
             ImplementAbstractMethods => {
                 let Some(i) = self.active else { return };
+                if self.tabs[i].state.language == Language::Php {
+                    self.open_php_generate(i, php_editor_ui::GenerateMode::Implement);
+                    return;
+                }
                 self.sync_analysis_now();
                 let Some((analysis, file)) = self.analysis_file(i) else {
                     return;
@@ -9329,6 +9358,7 @@ impl IdeApp {
                     self.emacs_editing.interrupt();
                     let rich = self.settings.editor.preferences.rich_text_copy
                         && self.tabs[i].state.copy_text() == text;
+                    self.php_remember_copy(i, &text);
                     self.remember_copied(text);
                     if rich {
                         self.publish_editor_rich_copy(i);
@@ -9463,6 +9493,23 @@ impl IdeApp {
         if self.tabs[i].state.language != Language::Python || self.project.is_none() {
             self.document_completion_frame(ui, i, &typed, caret_rect, lookup_focused, now);
             self.php_parameter_info_frame(ui, i, &typed, caret_rect);
+            if self.tabs[i].state.language == Language::Php {
+                let hovered = if egui::Popup::is_any_open(ui.ctx()) {
+                    None
+                } else {
+                    hovered
+                };
+                let enabled = self.active == Some(i)
+                    && hovered.is_some()
+                    && self.settings.editor.documentation_on_hover
+                    && self.documentation_popup_owned(ui);
+                self.tick_documentation_hover(
+                    ui,
+                    i,
+                    enabled,
+                    self.settings.editor.documentation_delay_ms,
+                );
+            }
             // Quick Documentation from a language server or the PHP keyword
             // reference: closes when the caret moves, like the Python popup.
             let here = Some((self.tabs[i].view.id, version, caret));
@@ -13215,6 +13262,7 @@ impl eframe::App for IdeApp {
         self.draw_choice_popup(&ctx);
         self.live_template_choices_ui(&ctx);
         self.generate_methods_popup(&ctx);
+        self.php_generate_window(&ctx);
         self.stack_trace_analysis_ui(&ctx);
         self.diff_asset_windows(&ctx);
         self.poll_directory_comparison(&ctx);

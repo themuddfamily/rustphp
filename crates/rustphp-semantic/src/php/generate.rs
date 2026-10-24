@@ -1,0 +1,716 @@
+//! PHP code generation (roadmap "PHP Generate menu"): constructor (with
+//! promoted properties, PHPDoc and the parent constructor call), getters and
+//! setters (fluent option, field-name prefixes), implement / override methods
+//! (`parent::` call, `#[\Override]`), `__toString` and PHPDoc blocks.
+
+use rustphp_core::{TextRange, TextSize};
+use rustphp_syntax::php::query::{doc_comment, significant_token_at};
+use rustphp_syntax::php::{parse, PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T};
+use rustphp_syntax::rowan::NodeOrToken;
+
+use super::db::PhpDb;
+use super::model::{ClassKind, MethodInfo, Visibility};
+use super::names::NameContext;
+use super::signature::{param_text, short_type};
+use super::types::PhpType;
+
+fn kind(node: &PhpSyntaxNode) -> Option<N> {
+    node.kind().node()
+}
+
+fn ts(n: usize) -> TextSize {
+    TextSize::new(n as u32)
+}
+
+fn significant_text(node: &PhpSyntaxNode) -> String {
+    let mut out = String::new();
+    let mut pending_space = false;
+    for t in node.descendants_with_tokens().filter_map(NodeOrToken::into_token) {
+        if t.kind().is_trivia() {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        out.push_str(t.text());
+    }
+    out
+}
+
+/// A property of the class at the caret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Field {
+    /// Without `$`.
+    pub name: String,
+    /// The declared type as written (`?string`), if any.
+    pub ty: Option<String>,
+    pub visibility: String,
+    pub is_static: bool,
+    pub readonly: bool,
+    pub has_default: bool,
+    /// The declaration's lines (for promotion into the constructor).
+    pub declaration: TextRange,
+    /// The only property of its declaration.
+    pub single: bool,
+}
+
+/// The class (or trait/enum) around the caret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClassFacts {
+    pub fqn: String,
+    pub name: String,
+    pub kind: ClassKind,
+    pub parent: Option<String>,
+    pub fields: Vec<Field>,
+    /// Lower-case names of the declared methods.
+    pub methods: Vec<String>,
+    /// Where members go: the start of the closing brace's line.
+    pub end: TextSize,
+    /// After the last property / constant / trait use (or the opening brace).
+    pub after_fields: TextSize,
+    /// One indentation level of the members.
+    pub indent: String,
+    pub unit: String,
+    pub names: NameContext,
+}
+
+fn line_start(text: &str, at: usize) -> usize {
+    text[..at].rfind('\n').map_or(0, |i| i + 1)
+}
+
+fn line_end(text: &str, at: usize) -> usize {
+    text[at..].find('\n').map_or(text.len(), |i| at + i)
+}
+
+/// The class declaration containing `offset`.
+pub fn class_at(text: &str, offset: TextSize, unit: &str) -> Option<ClassFacts> {
+    let root = parse(text).syntax_node();
+    let token = significant_token_at(&root, offset)?;
+    let decl = token.parent_ancestors().find(|a| {
+        matches!(kind(a), Some(N::ClassDecl | N::TraitDecl | N::EnumDecl | N::InterfaceDecl))
+    })?;
+    let names = NameContext::at(&root, decl.text_range().start());
+    let name = decl
+        .children()
+        .find(|c| kind(c) == Some(N::Identifier))
+        .and_then(|i| i.first_token())?
+        .text()
+        .to_string();
+    let fqn = if names.namespace.is_empty() {
+        name.clone()
+    } else {
+        format!("{}\\{name}", names.namespace)
+    };
+    let class_kind = match kind(&decl)? {
+        N::InterfaceDecl => ClassKind::Interface,
+        N::TraitDecl => ClassKind::Trait,
+        N::EnumDecl => ClassKind::Enum,
+        _ => ClassKind::Class,
+    };
+    let parent = decl
+        .children()
+        .find(|c| kind(c) == Some(N::ExtendsClause))
+        .and_then(|e| e.descendants().find(|n| kind(n) == Some(N::Name)))
+        .and_then(|n| n.first_token())
+        .map(|t| names.resolve_class_name(t.text()));
+    let members = decl.children().find(|c| kind(c) == Some(N::MemberList))?;
+    let close = members
+        .children_with_tokens()
+        .filter_map(NodeOrToken::into_token)
+        .filter(|t| t.kind().token() == Some(T::RBrace))
+        .last()?;
+    let open = members
+        .children_with_tokens()
+        .filter_map(NodeOrToken::into_token)
+        .find(|t| t.kind().token() == Some(T::LBrace))?;
+    let decl_line = line_start(text, usize::from(decl.text_range().start()));
+    let decl_indent: String = text[decl_line..]
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
+    let close_at = usize::from(close.text_range().start());
+    let close_line = line_start(text, close_at);
+    let end = if text[close_line..close_at].trim().is_empty() {
+        close_line
+    } else {
+        close_at
+    };
+    let mut fields = Vec::new();
+    let mut methods = Vec::new();
+    let mut after_fields = line_end(text, usize::from(open.text_range().end()));
+    for m in members.children() {
+        match kind(&m) {
+            Some(N::PropertyDecl) => {
+                let modifiers: Vec<String> = m
+                    .children()
+                    .find(|c| kind(c) == Some(N::ModifierList))
+                    .map(|l| {
+                        l.descendants_with_tokens()
+                            .filter_map(NodeOrToken::into_token)
+                            .filter(|t| !t.kind().is_trivia())
+                            .map(|t| t.text().to_ascii_lowercase())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let ty = m
+                    .children()
+                    .find(|c| {
+                        matches!(
+                            kind(c),
+                            Some(N::NamedType | N::NullableType | N::UnionType | N::IntersectionType)
+                        )
+                    })
+                    .map(|t| significant_text(&t));
+                let items: Vec<PhpSyntaxNode> =
+                    m.children().filter(|c| kind(c) == Some(N::PropertyItem)).collect();
+                let start = line_start(text, usize::from(m.text_range().start()));
+                let decl_end = line_end(text, usize::from(m.text_range().end()));
+                for item in &items {
+                    let Some(var) = item
+                        .children_with_tokens()
+                        .filter_map(NodeOrToken::into_token)
+                        .find(|t| t.kind().token() == Some(T::Variable))
+                    else {
+                        continue;
+                    };
+                    fields.push(Field {
+                        name: var.text().trim_start_matches('$').to_string(),
+                        ty: ty.clone(),
+                        visibility: modifiers
+                            .iter()
+                            .find(|w| matches!(w.as_str(), "public" | "protected" | "private"))
+                            .cloned()
+                            .unwrap_or_else(|| "public".into()),
+                        is_static: modifiers.iter().any(|w| w == "static"),
+                        readonly: modifiers.iter().any(|w| w == "readonly"),
+                        has_default: item
+                            .children_with_tokens()
+                            .any(|e| e.kind().token() == Some(T::Eq)),
+                        declaration: TextRange::new(ts(start), ts((decl_end + 1).min(text.len()))),
+                        single: items.len() == 1,
+                    });
+                }
+                after_fields = decl_end;
+            }
+            Some(N::ClassConstDecl | N::TraitUse | N::EnumCase) => {
+                after_fields = line_end(text, usize::from(m.text_range().end()));
+            }
+            Some(N::MethodDecl) => {
+                if let Some(name) = m
+                    .children()
+                    .find(|c| kind(c) == Some(N::Identifier))
+                    .and_then(|i| i.first_token())
+                {
+                    methods.push(name.text().to_ascii_lowercase());
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(ClassFacts {
+        fqn,
+        name,
+        kind: class_kind,
+        parent,
+        fields,
+        methods,
+        end: ts(end),
+        after_fields: ts((after_fields + 1).min(text.len())),
+        indent: format!("{decl_indent}{unit}"),
+        unit: unit.to_string(),
+        names,
+    })
+}
+
+/// Options of the Generate actions.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GenerateOptions {
+    /// Constructor: promote the chosen properties into its parameters.
+    pub promoted: bool,
+    /// Constructor / methods: add a PHPDoc block.
+    pub phpdoc: bool,
+    /// Constructor: call `parent::__construct(...)`.
+    pub parent_call: bool,
+    /// Setters return `static` (`return $this;`).
+    pub fluent: bool,
+    /// Overrides get `#[\Override]` (PHP 8.3+).
+    pub override_attribute: bool,
+    /// Field-name prefixes stripped for accessor and parameter names.
+    pub prefixes: Vec<String>,
+}
+
+fn strip_prefix<'a>(name: &'a str, prefixes: &[String]) -> &'a str {
+    for p in prefixes {
+        if let Some(rest) = name.strip_prefix(p.as_str()) {
+            if !rest.is_empty() {
+                return rest;
+            }
+        }
+    }
+    name
+}
+
+fn ucfirst(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+fn lcfirst(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_lowercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+/// Indents every non-empty line of `code` by `indent`.
+fn indent_block(code: &str, indent: &str) -> String {
+    code.lines()
+        .map(|l| {
+            if l.is_empty() {
+                String::new()
+            } else {
+                format!("{indent}{l}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The edits generating a constructor for `fields` (names) of `facts`.
+pub fn constructor(
+    facts: &ClassFacts,
+    fields: &[String],
+    parent_params: Option<&[super::model::ParamInfo]>,
+    options: &GenerateOptions,
+) -> Vec<(TextRange, String)> {
+    let u = &facts.unit;
+    let chosen: Vec<&Field> = facts
+        .fields
+        .iter()
+        .filter(|f| fields.contains(&f.name) && !f.is_static)
+        .collect();
+    let mut params: Vec<String> = Vec::new();
+    let mut doc: Vec<String> = Vec::new();
+    let mut body: Vec<String> = Vec::new();
+    let mut edits = Vec::new();
+    if let (true, Some(parent)) = (options.parent_call, parent_params) {
+        let mut args = Vec::new();
+        for p in parent {
+            params.push(param_text(p, &facts.names));
+            args.push(format!("{}${}", if p.variadic { "..." } else { "" }, p.name));
+            if options.phpdoc {
+                doc.push(format!(" * @param {} ${}", short_type(&p.ty, &facts.names), p.name));
+            }
+        }
+        body.push(format!("parent::__construct({});", args.join(", ")));
+    }
+    for f in &chosen {
+        let pname = lcfirst(strip_prefix(&f.name, &options.prefixes));
+        let ty = f.ty.clone().map(|t| format!("{t} ")).unwrap_or_default();
+        if options.promoted && f.single && !f.has_default {
+            let readonly = if f.readonly { "readonly " } else { "" };
+            params.push(format!("{} {readonly}{ty}${}", f.visibility, f.name));
+            edits.push((f.declaration, String::new()));
+        } else {
+            params.push(format!("{ty}${pname}"));
+            body.push(format!("$this->{} = ${pname};", f.name));
+        }
+        if options.phpdoc {
+            doc.push(format!(
+                " * @param {}${pname}",
+                f.ty.clone().map(|t| format!("{t} ")).unwrap_or_else(|| "mixed ".into())
+            ));
+        }
+    }
+    let mut code = String::new();
+    if options.phpdoc && !doc.is_empty() {
+        code.push_str(&format!("/**\n{}\n */\n", doc.join("\n")));
+    }
+    let one_line = params.join(", ");
+    let params_text = if one_line.len() > 80 {
+        format!("\n{}\n", params.iter().map(|p| format!("{u}{p},")).collect::<Vec<_>>().join("\n").trim_end_matches(','))
+    } else {
+        one_line
+    };
+    code.push_str(&format!("public function __construct({params_text})\n{{\n"));
+    for line in &body {
+        code.push_str(&format!("{u}{line}\n"));
+    }
+    code.push_str("}\n");
+    let at = if facts.fields.is_empty() { facts.end } else { facts.after_fields };
+    let code = format!("\n{}\n", indent_block(&code, &facts.indent));
+    edits.push((TextRange::empty(at), code));
+    edits
+}
+
+/// Getters and/or setters for `fields`.
+pub fn accessors(
+    facts: &ClassFacts,
+    fields: &[String],
+    getters: bool,
+    setters: bool,
+    options: &GenerateOptions,
+) -> String {
+    let u = &facts.unit;
+    let mut out = String::new();
+    for f in facts.fields.iter().filter(|f| fields.contains(&f.name)) {
+        let base = ucfirst(strip_prefix(&f.name, &options.prefixes));
+        let pname = lcfirst(&base);
+        let ty = f.ty.clone();
+        let target = if f.is_static {
+            format!("self::${}", f.name)
+        } else {
+            format!("$this->{}", f.name)
+        };
+        let stat = if f.is_static { "static " } else { "" };
+        let bool_like = ty
+            .as_deref()
+            .is_some_and(|t| matches!(t.trim_start_matches('?'), "bool" | "true" | "false"));
+        if getters {
+            let getter = if bool_like && !base.starts_with("Is") {
+                format!("is{base}")
+            } else {
+                format!("get{base}")
+            };
+            if !facts.methods.contains(&getter.to_ascii_lowercase()) {
+                let ret = ty.as_ref().map(|t| format!(": {t}")).unwrap_or_default();
+                out.push_str(&format!(
+                    "\npublic {stat}function {getter}(){ret}\n{{\n{u}return {target};\n}}\n"
+                ));
+            }
+        }
+        if setters && !f.readonly {
+            let setter = format!("set{base}");
+            if !facts.methods.contains(&setter.to_ascii_lowercase()) {
+                let pty = ty.as_ref().map(|t| format!("{t} ")).unwrap_or_default();
+                let (ret, tail) = if options.fluent && !f.is_static {
+                    (": static", format!("\n{u}return $this;"))
+                } else {
+                    (": void", String::new())
+                };
+                out.push_str(&format!(
+                    "\npublic {stat}function {setter}({pty}${pname}){ret}\n{{\n{u}{target} = ${pname};{tail}\n}}\n"
+                ));
+            }
+        }
+    }
+    indent_block(&out, &facts.indent) + "\n"
+}
+
+/// `__toString()` listing `fields`.
+pub fn to_string_method(facts: &ClassFacts, fields: &[String]) -> String {
+    let u = &facts.unit;
+    let parts: Vec<String> = facts
+        .fields
+        .iter()
+        .filter(|f| fields.contains(&f.name) && !f.is_static)
+        .map(|f| f.name.clone())
+        .collect();
+    let body = if parts.is_empty() {
+        format!("{u}return '{}';", facts.name)
+    } else {
+        let format = parts.iter().map(|p| format!("{p}=%s")).collect::<Vec<_>>().join(", ");
+        let args = parts.iter().map(|p| format!("$this->{p}")).collect::<Vec<_>>().join(", ");
+        format!("{u}return sprintf('{}({format})', {args});", facts.name)
+    };
+    indent_block(
+        &format!("\npublic function __toString(): string\n{{\n{body}\n}}\n"),
+        &facts.indent,
+    ) + "\n"
+}
+
+/// A method that can be implemented or overridden: `(owner, method)`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Candidate {
+    pub owner: String,
+    pub owner_kind: ClassKind,
+    pub method: MethodInfo,
+}
+
+impl Candidate {
+    pub fn abstract_(&self) -> bool {
+        self.method.is_abstract || self.owner_kind == ClassKind::Interface
+    }
+}
+
+/// Methods of the supertypes the class does not declare: abstract ones to
+/// implement (`implement`), or overridable ones.
+pub fn candidates(db: &PhpDb, facts: &ClassFacts, implement: bool) -> Vec<Candidate> {
+    let mut out: Vec<Candidate> = Vec::new();
+    let Some(class) = db.class(&facts.fqn) else {
+        return out;
+    };
+    for (i, (h, _)) in db.hierarchy(&class.self_type()).iter().enumerate() {
+        if i == 0 {
+            continue;
+        }
+        for m in &h.methods {
+            let lower = m.name.to_ascii_lowercase();
+            if m.magic
+                || m.is_final
+                || m.visibility == Visibility::Private
+                || facts.methods.contains(&lower)
+                || out.iter().any(|c| c.method.name.eq_ignore_ascii_case(&m.name))
+            {
+                continue;
+            }
+            let abstract_ = m.is_abstract || h.kind == ClassKind::Interface;
+            // A concrete implementation further up satisfies an interface.
+            if implement && !abstract_ {
+                continue;
+            }
+            out.push(Candidate {
+                owner: h.fqn.clone(),
+                owner_kind: h.kind,
+                method: m.clone(),
+            });
+        }
+    }
+    if implement {
+        // Drop abstract methods already implemented by a parent class.
+        let concrete: Vec<String> = db
+            .hierarchy(&class.self_type())
+            .iter()
+            .skip(1)
+            .filter(|(h, _)| h.kind == ClassKind::Class)
+            .flat_map(|(h, _)| h.methods.iter().filter(|m| !m.is_abstract && !m.magic).map(|m| m.name.to_ascii_lowercase()))
+            .collect();
+        out.retain(|c| !concrete.contains(&c.method.name.to_ascii_lowercase()));
+    }
+    out
+}
+
+/// The method stubs for `chosen`.
+pub fn method_stubs(facts: &ClassFacts, chosen: &[Candidate], options: &GenerateOptions) -> String {
+    let u = &facts.unit;
+    let names = &facts.names;
+    let mut out = String::new();
+    for c in chosen {
+        let m = &c.method;
+        let params: Vec<String> = m.params.iter().map(|p| param_text(p, names)).collect();
+        let ret = m
+            .declared_return
+            .as_ref()
+            .map(|t| format!(": {}", short_type(t, names)))
+            .unwrap_or_default();
+        let visibility = match m.visibility {
+            Visibility::Public => "public",
+            Visibility::Protected => "protected",
+            Visibility::Private => "private",
+        };
+        let stat = if m.is_static { "static " } else { "" };
+        if options.phpdoc {
+            out.push_str("\n/**\n * @inheritDoc\n */");
+        }
+        if options.override_attribute && !c.abstract_() {
+            out.push_str("\n#[\\Override]");
+        }
+        let body = if c.abstract_() {
+            format!("{u}// TODO: Implement {}() method.", m.name)
+        } else {
+            let args: Vec<String> = m
+                .params
+                .iter()
+                .map(|p| format!("{}${}", if p.variadic { "..." } else { "" }, p.name))
+                .collect();
+            let call = format!("parent::{}({})", m.name, args.join(", "));
+            let void = matches!(m.declared_return, Some(PhpType::Void | PhpType::Never))
+                || m.name == "__construct";
+            if void {
+                format!("{u}{call};")
+            } else {
+                format!("{u}return {call};")
+            }
+        };
+        out.push_str(&format!(
+            "\n{visibility} {stat}function {}({}){ret}\n{{\n{body}\n}}\n",
+            m.name,
+            params.join(", ")
+        ));
+    }
+    indent_block(&out, &facts.indent) + "\n"
+}
+
+/// A PHPDoc block for the function or method at `offset` (none when it
+/// has one): where it goes and its text.
+pub fn phpdoc_at(text: &str, offset: TextSize) -> Option<(TextSize, String)> {
+    let root = parse(text).syntax_node();
+    let token = significant_token_at(&root, offset)?;
+    let func = token
+        .parent_ancestors()
+        .find(|a| matches!(kind(a), Some(N::FunctionDecl | N::MethodDecl)))?;
+    if doc_comment(&func).is_some() {
+        return None;
+    }
+    let names = NameContext::at(&root, func.text_range().start());
+    let start = usize::from(func.text_range().start());
+    let ls = line_start(text, start);
+    let indent: String = text[ls..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+    let mut lines = Vec::new();
+    for p in func.descendants().filter(|n| kind(n) == Some(N::Param)) {
+        let ty = p
+            .children()
+            .find(|c| matches!(kind(c), Some(N::NamedType | N::NullableType | N::UnionType | N::IntersectionType)))
+            .map(|t| significant_text(&t))
+            .unwrap_or_else(|| "mixed".into());
+        let var = p
+            .children_with_tokens()
+            .filter_map(NodeOrToken::into_token)
+            .find(|t| t.kind().token() == Some(T::Variable))?;
+        let variadic = p
+            .children_with_tokens()
+            .any(|e| e.kind().token() == Some(T::Ellipsis));
+        lines.push(format!(
+            "@param {ty} {}{}",
+            if variadic { "..." } else { "" },
+            var.text()
+        ));
+    }
+    if let Some(rt) = func.children().find(|c| kind(c) == Some(N::ReturnType)) {
+        let ty = significant_text(&rt).trim_start_matches(':').trim().to_string();
+        if ty != "void" || lines.is_empty() {
+            lines.push(format!("@return {ty}"));
+        }
+    }
+    // Thrown classes.
+    let mut thrown: Vec<String> = Vec::new();
+    for t in func.descendants().filter(|n| kind(n) == Some(N::ThrowExpr)) {
+        if t.ancestors()
+            .skip(1)
+            .take_while(|a| *a != func)
+            .any(|a| matches!(kind(&a), Some(N::Closure | N::ArrowFunction | N::FunctionDecl)))
+        {
+            continue;
+        }
+        if let Some(name) = t
+            .descendants()
+            .find(|n| kind(n) == Some(N::NewExpr))
+            .and_then(|n| n.children().find(|c| kind(c) == Some(N::Name)))
+            .and_then(|n| n.first_token())
+        {
+            let fqn = names.resolve_class_name(name.text());
+            let short = short_type(&PhpType::named(fqn), &names);
+            if !thrown.contains(&short) {
+                thrown.push(short);
+            }
+        }
+    }
+    for t in thrown {
+        lines.push(format!("@throws {t}"));
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    let mut doc = format!("{indent}/**\n");
+    for l in lines {
+        if l.is_empty() {
+            doc.push_str(&format!("{indent} *\n"));
+        } else {
+            doc.push_str(&format!("{indent} * {l}\n"));
+        }
+    }
+    doc.push_str(&format!("{indent} */\n"));
+    // Above the attributes / modifiers of the declaration.
+    Some((ts(ls), doc))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::php::db::MemorySource;
+    use std::sync::Arc;
+
+    const CLASS: &str = "<?php\nnamespace App;\n\nclass User extends Model\n{\n    private string $name;\n    protected ?int $m_age = null;\n    private bool $active;\n    public static int $count = 0;\n\n    public function getName(): string\n    {\n        return $this->name;\n    }\n}\n";
+
+    fn apply(text: &str, mut edits: Vec<(TextRange, String)>) -> String {
+        edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start()));
+        let mut out = text.to_string();
+        for (r, s) in edits {
+            out.replace_range(std::ops::Range::<usize>::from(r), &s);
+        }
+        out
+    }
+
+    #[test]
+    fn class_facts() {
+        let f = class_at(CLASS, ts(CLASS.find("getName").unwrap()), "    ").unwrap();
+        assert_eq!(f.fqn, "App\\User");
+        assert_eq!(f.parent.as_deref(), Some("App\\Model"));
+        let fields: Vec<(&str, Option<&str>)> = f.fields.iter().map(|x| (x.name.as_str(), x.ty.as_deref())).collect();
+        assert_eq!(fields, vec![("name", Some("string")), ("m_age", Some("?int")), ("active", Some("bool")), ("count", Some("int"))]);
+        assert_eq!(f.methods, vec!["getname".to_string()]);
+        assert_eq!(&CLASS[usize::from(f.end)..], "}\n");
+        assert!(CLASS[..usize::from(f.after_fields)].ends_with("$count = 0;\n"));
+    }
+
+    #[test]
+    fn constructors_accessors_and_to_string() {
+        let f = class_at(CLASS, ts(CLASS.find("getName").unwrap()), "    ").unwrap();
+        let options = GenerateOptions {
+            prefixes: vec!["m_".into()],
+            ..Default::default()
+        };
+        let out = apply(CLASS, constructor(&f, &["name".into(), "m_age".into()], None, &options));
+        assert!(out.contains("    public static int $count = 0;\n\n    public function __construct(string $name, ?int $age)\n    {\n        $this->name = $name;\n        $this->m_age = $age;\n    }\n\n"), "{out}");
+        let promoted = GenerateOptions { promoted: true, phpdoc: true, parent_call: true, ..options.clone() };
+        let parent = [crate::php::model::ParamInfo {
+            name: "id".into(),
+            ty: PhpType::Int,
+            has_default: false,
+            default: None,
+            variadic: false,
+            by_ref: false,
+            promoted: false,
+        }];
+        let out = apply(CLASS, constructor(&f, &["name".into()], Some(&parent), &promoted));
+        assert!(!out.contains("private string $name;"), "{out}");
+        assert!(out.contains("    /**\n     * @param int $id\n     * @param string $name\n     */\n    public function __construct(int $id, private string $name)\n    {\n        parent::__construct($id);\n    }\n"), "{out}");
+        let acc = accessors(&f, &["name".into(), "m_age".into(), "active".into(), "count".into()], true, true, &GenerateOptions { fluent: true, ..options.clone() });
+        assert!(!acc.contains("function getName"), "existing getter kept");
+        assert!(acc.contains("    public function setName(string $name): static\n    {\n        $this->name = $name;\n        return $this;\n    }"), "{acc}");
+        assert!(acc.contains("    public function getAge(): ?int\n"), "{acc}");
+        assert!(acc.contains("    public function isActive(): bool\n"), "{acc}");
+        assert!(acc.contains("    public static function setCount(int $count): void\n    {\n        self::$count = $count;\n    }"), "{acc}");
+        let s = to_string_method(&f, &["name".into(), "active".into()]);
+        assert!(s.contains("return sprintf('User(name=%s, active=%s)', $this->name, $this->active);"), "{s}");
+    }
+
+    #[test]
+    fn implement_and_override() {
+        let source = MemorySource::new();
+        source.insert("/p/Model.php", "<?php namespace App;\nabstract class Model implements \\JsonSerializable {\n public function save(array $options = []): bool { return true; }\n abstract protected function table(): string;\n final public function key() {}\n private function hidden() {}\n public function jsonSerialize(): mixed { return []; }\n}\n");
+        source.insert("/p/Json.php", "<?php\ninterface JsonSerializable { public function jsonSerialize(): mixed; }\n");
+        let db = PhpDb::new(Arc::new(source));
+        let text = "<?php\nnamespace App;\n\nclass Admin extends Model\n{\n}\n";
+        db.set_overlay("/p/Admin.php", text);
+        let f = class_at(text, ts(text.find("Admin").unwrap()), "    ").unwrap();
+        let implement = candidates(&db, &f, true);
+        assert_eq!(implement.iter().map(|c| c.method.name.as_str()).collect::<Vec<_>>(), vec!["table"]);
+        let overridable = candidates(&db, &f, false);
+        let names: Vec<&str> = overridable.iter().map(|c| c.method.name.as_str()).collect();
+        assert!(names.contains(&"save") && names.contains(&"table") && !names.contains(&"key") && !names.contains(&"hidden"), "{names:?}");
+        let options = GenerateOptions { override_attribute: true, ..Default::default() };
+        let save: Vec<Candidate> = overridable.into_iter().filter(|c| c.method.name == "save").collect();
+        let code = method_stubs(&f, &save, &options);
+        assert!(code.contains("    #[\\Override]\n    public function save(array $options = []): bool\n    {\n        return parent::save($options);\n    }"), "{code}");
+        let code = method_stubs(&f, &implement, &options);
+        assert!(code.contains("    protected function table(): string\n    {\n        // TODO: Implement table() method.\n    }"), "{code}");
+        assert!(!code.contains("Override"));
+    }
+
+    #[test]
+    fn phpdoc_blocks() {
+        let text = "<?php\nnamespace App;\nclass A {\n    public function f(int $a, ?User $u, string ...$rest): bool\n    {\n        throw new NotFound();\n    }\n}\n";
+        let (at, doc) = phpdoc_at(text, ts(text.find("$a").unwrap())).unwrap();
+        assert_eq!(&text[usize::from(at)..usize::from(at) + 10], "    public");
+        assert_eq!(doc, "    /**\n     * @param int $a\n     * @param ?User $u\n     * @param string ...$rest\n     * @return bool\n     * @throws NotFound\n     */\n");
+        let documented = "<?php\n/** Doc. */\nfunction g() {}\n";
+        assert!(phpdoc_at(documented, ts(documented.find("g()").unwrap())).is_none());
+    }
+}

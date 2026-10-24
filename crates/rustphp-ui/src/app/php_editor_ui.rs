@@ -1,0 +1,822 @@
+//! PHP editor intelligence on the native engine (roadmap "PHP inlay hints",
+//! "PHP exit-point / exception highlighting", "Complete Current Statement for
+//! PHP", "PHP Copy Reference", "PHP smart paste", "PHP postfix templates",
+//! "PHP Generate menu", PHP hover documentation): the editor glue around
+//! `rustphp_semantic::php::{editing, hints, postfix, generate}`.
+
+use super::*;
+use crate::a11y::DialogWindow;
+use rustphp_semantic::php::generate::{self, Candidate, ClassFacts, GenerateOptions};
+use rustphp_semantic::php::names::NameContext;
+use rustphp_semantic::php::{editing, hints, postfix};
+use rustphp_settings::editor_pages::ImportOnPaste;
+
+/// What the PHP Generate dialog generates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GenerateMode {
+    Constructor,
+    Getters,
+    Setters,
+    GettersSetters,
+    Implement,
+    Override,
+    ToString,
+}
+
+impl GenerateMode {
+    fn title(self) -> &'static str {
+        match self {
+            GenerateMode::Constructor => "Generate Constructor",
+            GenerateMode::Getters => "Generate Getters",
+            GenerateMode::Setters => "Generate Setters",
+            GenerateMode::GettersSetters => "Generate Getters and Setters",
+            GenerateMode::Implement => "Implement Methods",
+            GenerateMode::Override => "Override Methods",
+            GenerateMode::ToString => "Generate __toString()",
+        }
+    }
+    fn methods(self) -> bool {
+        matches!(self, GenerateMode::Implement | GenerateMode::Override)
+    }
+}
+
+pub(super) struct GenerateDialog {
+    document: rustphp_text::DocumentId,
+    version: u64,
+    pub(super) mode: GenerateMode,
+    facts: ClassFacts,
+    pub(super) fields: Vec<(String, bool)>,
+    pub(super) methods: Vec<(Candidate, bool)>,
+    pub(super) options: GenerateOptions,
+    prefixes: String,
+    parent_params: Option<Vec<rustphp_semantic::php::model::ParamInfo>>,
+}
+
+#[derive(Default)]
+pub(super) struct PhpEditorUi {
+    /// `(document, version)` the inlay hints were computed for.
+    hints_for: Option<(rustphp_text::DocumentId, u64)>,
+    /// Caret the exit-point highlights were computed for, and whether they are shown.
+    exit_for: Option<(rustphp_text::DocumentId, u64, TextSize)>,
+    exit_shown: bool,
+    /// The last text copied from a PHP editor and the names in effect there.
+    copied: Option<(String, NameContext)>,
+    /// The last reference copied with Copy Reference.
+    copied_reference: Option<String>,
+    /// Imports offered for a paste (Ask): `(document, fqns)`.
+    pending_imports: Option<(rustphp_text::DocumentId, Vec<String>)>,
+    pub(super) generate: Option<GenerateDialog>,
+}
+
+fn indent_unit(options: &EditOptions) -> String {
+    if options.use_tabs {
+        "\t".into()
+    } else {
+        " ".repeat(options.indent_size.max(1))
+    }
+}
+
+impl IdeApp {
+    fn php_tab(&self, i: usize) -> bool {
+        self.tabs
+            .get(i)
+            .is_some_and(|t| t.state.language == Language::Php && !t.state.is_large_file())
+    }
+
+    /// Background-analysis tick for the active PHP editor: inlay hints,
+    /// exit-point highlights and the imports of the last paste.
+    pub(super) fn php_editor_tick(&mut self, i: usize, now: f64) {
+        if !self.php_tab(i) {
+            return;
+        }
+        if let Some((start, text)) = self.tabs[i].state.last_paste.take() {
+            self.php_after_paste(i, start, &text);
+        }
+        let native = self.settings.php_language_server.native_code_insight();
+        let identity = self.tabs[i].state.doc.identity();
+        let version = self.tabs[i].state.doc.version();
+        // Inlay hints, after the reparse delay.
+        let options = hints::HintOptions {
+            parameters: self.settings.editor.inlay_parameter_hints,
+            types: self.settings.editor.inlay_type_hints,
+        };
+        if native
+            && self.php_editor.hints_for != Some((identity, version))
+            && now - self.last_edit_time
+                > self.settings.editor.preferences.reparse_delay_ms.min(5000) as f64 / 1000.0
+        {
+            self.php_editor.hints_for = Some((identity, version));
+            let found = if options.parameters || options.types {
+                let path = self.tabs[i]
+                    .state
+                    .path
+                    .clone()
+                    .unwrap_or_else(|| PathBuf::from("untitled.php"));
+                let db = self.php_db();
+                db.set_overlay(path.clone(), &self.tabs[i].state.doc.text());
+                hints::inlay_hints(&db, &path, options)
+            } else {
+                Vec::new()
+            };
+            self.tabs[i].state.inlay_hints = found;
+        }
+        // Exit points / thrown exceptions at the caret.
+        let caret = self.tabs[i].state.primary().head();
+        let key = (identity, version, caret);
+        if self.settings.editor.highlight_usages_on_caret_move
+            && self.php_editor.exit_for != Some(key)
+            && now - self.last_edit_time > 0.2
+        {
+            self.php_editor.exit_for = Some(key);
+            let db = native.then(|| self.php_db());
+            let text = self.tabs[i].state.doc.text();
+            match editing::exit_point_highlights(&text, caret, db.as_deref()) {
+                Some(ranges) => {
+                    self.tabs[i].state.usage_highlights =
+                        ranges.into_iter().map(|r| (r, false)).collect();
+                    self.php_editor.exit_shown = true;
+                }
+                None if self.php_editor.exit_shown => {
+                    self.tabs[i].state.usage_highlights.clear();
+                    self.php_editor.exit_shown = false;
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// Ctrl+Shift+Enter in a PHP editor.
+    pub(super) fn php_complete_statement(&mut self, i: usize) -> bool {
+        if !self.php_tab(i) {
+            return false;
+        }
+        let unit = indent_unit(&self.edit_options_for(i));
+        let state = &mut self.tabs[i].state;
+        let text = state.doc.text();
+        let caret = state.primary().head();
+        if let Some((edits, caret)) = editing::complete_statement(&text, caret, &unit) {
+            let edits = edits
+                .into_iter()
+                .map(|(r, t)| rustphp_text::Edit::replace(r, t))
+                .collect();
+            if state.apply(
+                edits,
+                vec![crate::editor::Caret::at(caret)],
+                rustphp_text::EditGroup::Separate,
+                Some("Complete statement"),
+            ) {
+                state.last_op = crate::editor::state::LastOp::Other;
+                self.completion.visible = false;
+            }
+        }
+        true
+    }
+
+    /// Postfix completion in a PHP editor (`expr.key`).
+    pub(super) fn php_apply_postfix(&mut self, i: usize, key: &str, dot: usize) -> bool {
+        if !self.php_tab(i) {
+            return false;
+        }
+        let unit = indent_unit(&self.edit_options_for(i));
+        let tab = &mut self.tabs[i];
+        let text = tab.state.doc.text();
+        let line = tab.state.doc.line_of(TextSize::new(dot as u32));
+        let indent: String = tab
+            .state
+            .doc
+            .line_text(line)
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        if let Some(e) = postfix::apply(&text, dot, key, &indent, &unit) {
+            let caret = e.range.start() + TextSize::new(e.caret as u32);
+            tab.state.apply(
+                vec![rustphp_text::Edit::replace(e.range, e.text)],
+                vec![crate::editor::Caret::at(caret)],
+                rustphp_text::EditGroup::Separate,
+                Some("Postfix completion"),
+            );
+            tab.state.last_op = crate::editor::state::LastOp::Other;
+        }
+        true
+    }
+
+    /// Postfix template items for `expr.|` in PHP code.
+    pub(super) fn php_postfix_items(&mut self, text: &str, prefix_start: usize) -> Vec<CompletionItem> {
+        let prefs = &self.settings.editor.preferences;
+        if !prefs.postfix_enabled
+            || prefix_start == 0
+            || text.as_bytes().get(prefix_start - 1) != Some(&b'.')
+            || postfix::expression_before_dot(text, prefix_start - 1).is_none()
+        {
+            return Vec::new();
+        }
+        let prefix = &text[prefix_start..];
+        let prefix: String = prefix
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        let disabled = prefs.postfix_disabled.clone();
+        let db = self.php_db();
+        postfix::TEMPLATES
+            .iter()
+            .filter(|t| t.key.starts_with(&prefix) && !disabled.iter().any(|d| d == t.key))
+            // `dd`/`dump` where the project has them (Laravel, Symfony VarDumper).
+            .filter(|t| !matches!(t.key, "dd" | "dump") || db.function(t.key).is_some())
+            .map(|t| CompletionItem {
+                label: t.key.into(),
+                kind: CompletionKind::Postfix,
+                detail: t.description.into(),
+                insert: t.key.into(),
+                caret_offset: None,
+                priority: 3,
+            })
+            .collect()
+    }
+
+    // ----- Copy Reference and paste -------------------------------------------------------
+
+    /// Copy Reference in a PHP editor: the FQN of the symbol at the caret.
+    pub(super) fn php_copy_reference(&mut self, i: usize) -> bool {
+        if !self.php_tab(i) {
+            return false;
+        }
+        let Some(path) = self.tabs[i].state.path.clone() else {
+            return false;
+        };
+        let db = self.php_db();
+        db.set_overlay(path.clone(), &self.tabs[i].state.doc.text());
+        let caret = self.tabs[i].state.primary().head();
+        match hints::copy_reference(&db, &path, caret) {
+            Some(reference) => {
+                self.set_status(format!("Copied: {reference}"));
+                self.php_editor.copied_reference = Some(reference.clone());
+                self.pending_copy = Some(reference);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Remembers the names in effect where PHP code was copied.
+    pub(super) fn php_remember_copy(&mut self, i: usize, text: &str) {
+        if !self.php_tab(i) || text.is_empty() {
+            return;
+        }
+        let source = self.tabs[i].state.doc.text();
+        let at = self.tabs[i].state.primary().range().start();
+        let root = rustphp_syntax::php::parse(&source).syntax_node();
+        self.php_editor.copied = Some((text.to_string(), NameContext::at(&root, at)));
+    }
+
+    /// After a paste into PHP code: a copied reference becomes its short
+    /// name plus a `use`; classes of pasted code get their imports
+    /// (Settings › Editor › General › Auto Import › PHP › Insert imports on paste).
+    fn php_after_paste(&mut self, i: usize, start: TextSize, pasted: &str) {
+        let text = self.tabs[i].state.doc.text();
+        let s = usize::from(start);
+        if s + pasted.len() > text.len() || &text[s..s + pasted.len()] != pasted {
+            return;
+        }
+        if crate::editor::php_editing::in_html(&text, s) {
+            return;
+        }
+        let db = self.php_db();
+        if self.php_editor.copied_reference.as_deref() == Some(pasted.trim()) {
+            if let Some((insert, kind, fqn)) = hints::reference_paste(&db, pasted) {
+                let range = TextRange::new(start, start + TextSize::of(pasted));
+                let mut edits = vec![(range, insert.clone())];
+                if let Some(edit) =
+                    rustphp_semantic::php::completion::use_edit(&text, s, &kind, &fqn)
+                {
+                    edits.push(edit);
+                }
+                self.tabs[i].state.apply_text_edits(edits, "Paste reference");
+                return;
+            }
+        }
+        let mode = self.settings.editor.preferences.php_auto_import.on_paste;
+        if mode == ImportOnPaste::Never || !pasted.contains(|c: char| c.is_uppercase()) {
+            return;
+        }
+        let source = self
+            .php_editor
+            .copied
+            .as_ref()
+            .filter(|(copied, _)| copied == pasted)
+            .map(|(_, ctx)| ctx.clone());
+        let fqns = hints::paste_imports(&db, source.as_ref(), pasted, &text, s);
+        if fqns.is_empty() {
+            return;
+        }
+        match mode {
+            ImportOnPaste::Always => self.php_add_imports(i, &fqns),
+            _ => {
+                let identity = self.tabs[i].state.doc.identity();
+                let label = if fqns.len() == 1 {
+                    format!("Import {}", fqns[0])
+                } else {
+                    format!("Import {} classes: {}", fqns.len(), fqns.join(", "))
+                };
+                self.php_editor.pending_imports = Some((identity, fqns));
+                self.choice = Some(ChoicePopup::new(
+                    ChoiceKind::PhpPasteImports,
+                    "Add imports for pasted code?".into(),
+                    vec![
+                        ("import".into(), label),
+                        ("skip".into(), "Don't import".into()),
+                    ],
+                ));
+            }
+        }
+    }
+
+    /// The Ask popup's answer.
+    pub(super) fn php_paste_imports_chosen(&mut self, key: &str) {
+        let Some((document, fqns)) = self.php_editor.pending_imports.take() else {
+            return;
+        };
+        if key != "import" {
+            return;
+        }
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.state.doc.identity() == document)
+        {
+            self.php_add_imports(i, &fqns);
+        }
+    }
+
+    fn php_add_imports(&mut self, i: usize, fqns: &[String]) {
+        let caret = usize::from(self.tabs[i].state.primary().head());
+        let mut added = Vec::new();
+        for fqn in fqns {
+            let text = self.tabs[i].state.doc.text();
+            if let Some(edit) = rustphp_semantic::php::completion::use_edit(&text, caret, "use", fqn) {
+                if self.tabs[i].state.apply_text_edits(vec![edit], "Add import") {
+                    added.push(fqn.clone());
+                }
+            }
+        }
+        if !added.is_empty() {
+            self.set_status(format!("Added use {}", added.join(", ")));
+        }
+    }
+
+    // ----- hover documentation ----------------------------------------------------------------
+
+    /// Hover documentation in a PHP editor: the identifier at `offset` and
+    /// its documentation from the native engine.
+    pub(super) fn php_hover_target(&self, i: usize, offset: TextSize) -> Option<TextSize> {
+        if !self.php_tab(i) || !self.settings.php_language_server.native_code_insight() {
+            return None;
+        }
+        let text = self.tabs[i].state.doc.text();
+        let (tokens, _) = rustphp_syntax::php::tokenize(&text);
+        use rustphp_syntax::php::PhpTokenKind as K;
+        tokens
+            .iter()
+            .find(|t| t.range.start() <= offset && offset < t.range.end())
+            .filter(|t| {
+                matches!(
+                    t.kind,
+                    K::String | K::Variable | K::NameQualified | K::NameFullyQualified
+                )
+            })
+            .map(|t| t.range.start())
+    }
+
+    pub(super) fn php_hover_documentation(&mut self, i: usize, offset: TextSize) {
+        let path = self.tabs[i]
+            .state
+            .path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("untitled.php"));
+        let db = self.php_db();
+        db.set_overlay(path.clone(), &self.tabs[i].state.doc.text());
+        if let Some(doc) = rustphp_semantic::php::docs::documentation(&db, &path, offset) {
+            let origin = if doc.origin.is_empty() {
+                "PHP".to_string()
+            } else {
+                doc.origin
+            };
+            self.show_language_server_documentation(i, offset, &doc.contents, origin);
+        }
+    }
+
+    // ----- Generate ---------------------------------------------------------------------------
+
+    pub(super) fn php_generate_items(&self) -> Vec<(String, String)> {
+        [
+            ("php:constructor", "Constructor"),
+            ("php:getters", "Getters"),
+            ("php:setters", "Setters"),
+            ("php:accessors", "Getters and Setters"),
+            ("php:implement", "Implement Methods…"),
+            ("php:override", "Override Methods…"),
+            ("php:phpdoc", "PHPDoc Comment"),
+            ("php:tostring", "__toString()"),
+            ("copyright", "Copyright"),
+        ]
+        .into_iter()
+        .map(|(k, l)| (k.to_string(), l.to_string()))
+        .collect()
+    }
+
+    /// Runs a PHP Generate item (`php:…` keys).
+    pub(super) fn php_generate(&mut self, key: &str) -> bool {
+        let Some(i) = self.active.filter(|i| self.php_tab(*i)) else {
+            return false;
+        };
+        if self.tabs[i].state.doc.is_read_only() {
+            self.set_status("Cannot generate in a read-only document");
+            return true;
+        }
+        let mode = match key {
+            "php:constructor" => GenerateMode::Constructor,
+            "php:getters" => GenerateMode::Getters,
+            "php:setters" => GenerateMode::Setters,
+            "php:accessors" => GenerateMode::GettersSetters,
+            "php:implement" => GenerateMode::Implement,
+            "php:override" => GenerateMode::Override,
+            "php:tostring" => GenerateMode::ToString,
+            "php:phpdoc" => {
+                let state = &mut self.tabs[i].state;
+                let text = state.doc.text();
+                match generate::phpdoc_at(&text, state.primary().head()) {
+                    Some((at, doc)) => {
+                        state.apply_text_edits(vec![(TextRange::empty(at), doc)], "Generate PHPDoc");
+                    }
+                    None => self.set_status("Place the caret in a function without a PHPDoc comment"),
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        self.open_php_generate(i, mode);
+        true
+    }
+
+    pub(super) fn open_php_generate(&mut self, i: usize, mode: GenerateMode) {
+        let unit = indent_unit(&self.edit_options_for(i));
+        let state = &self.tabs[i].state;
+        let text = state.doc.text();
+        let (document, version) = (state.doc.identity(), state.doc.version());
+        let tab_path = state.path.clone();
+        let Some(facts) = generate::class_at(&text, state.primary().head(), &unit) else {
+            self.set_status("Place the caret inside a class");
+            return;
+        };
+        let prefs = self.settings.editor.preferences.php_generate.clone();
+        let mut options = GenerateOptions {
+            fluent: prefs.fluent_setters,
+            override_attribute: prefs.override_attribute,
+            prefixes: prefs.field_prefixes.clone(),
+            ..Default::default()
+        };
+        let mut methods = Vec::new();
+        let mut parent_params = None;
+        if mode.methods() || mode == GenerateMode::Constructor {
+            let path = tab_path.unwrap_or_else(|| PathBuf::from("untitled.php"));
+            let db = self.php_db();
+            db.set_overlay(path, &text);
+            if mode.methods() {
+                methods = generate::candidates(&db, &facts, mode == GenerateMode::Implement)
+                    .into_iter()
+                    .map(|c| {
+                        let on = mode == GenerateMode::Implement;
+                        (c, on)
+                    })
+                    .collect();
+                if methods.is_empty() {
+                    self.set_status(if mode == GenerateMode::Implement {
+                        "No methods to implement"
+                    } else {
+                        "No methods to override"
+                    });
+                    return;
+                }
+            } else if let Some(parent) = &facts.parent {
+                parent_params = db
+                    .class(parent)
+                    .and_then(|c| {
+                        db.member(
+                            &c.self_type(),
+                            rustphp_semantic::php::MemberKind::Method,
+                            "__construct",
+                        )
+                    })
+                    .and_then(|m| m.method)
+                    .map(|m| m.params);
+                options.parent_call = parent_params.is_some();
+            }
+        }
+        let fields: Vec<(String, bool)> = facts
+            .fields
+            .iter()
+            .filter(|f| match mode {
+                GenerateMode::Constructor | GenerateMode::ToString => !f.is_static,
+                GenerateMode::Setters | GenerateMode::GettersSetters => !f.readonly,
+                _ => true,
+            })
+            .map(|f| (f.name.clone(), true))
+            .collect();
+        if !mode.methods() && fields.is_empty() && mode != GenerateMode::Constructor {
+            self.set_status("The class has no properties to use");
+            return;
+        }
+        self.php_editor.generate = Some(GenerateDialog {
+            document,
+            version,
+            mode,
+            facts,
+            fields,
+            methods,
+            options,
+            prefixes: prefs.field_prefixes.join(", "),
+            parent_params,
+        });
+        self.choice = None;
+        self.completion.visible = false;
+    }
+
+    /// Applies the dialog's choices.
+    pub(super) fn apply_php_generate(&mut self) {
+        let Some(dialog) = self.php_editor.generate.take() else {
+            return;
+        };
+        let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.state.doc.identity() == dialog.document)
+        else {
+            return;
+        };
+        if self.tabs[i].state.doc.version() != dialog.version {
+            self.set_status("The file changed; run Generate again");
+            return;
+        }
+        let mut options = dialog.options.clone();
+        options.prefixes = dialog
+            .prefixes
+            .split(',')
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect();
+        // Remember the dialog's options.
+        let prefs = &mut self.settings.editor.preferences.php_generate;
+        prefs.field_prefixes = options.prefixes.clone();
+        prefs.fluent_setters = options.fluent;
+        prefs.override_attribute = options.override_attribute;
+        let fields: Vec<String> = dialog
+            .fields
+            .iter()
+            .filter(|(_, on)| *on)
+            .map(|(f, _)| f.clone())
+            .collect();
+        let facts = &dialog.facts;
+        let edits: Vec<(TextRange, String)> = match dialog.mode {
+            GenerateMode::Constructor => {
+                generate::constructor(facts, &fields, dialog.parent_params.as_deref(), &options)
+            }
+            GenerateMode::Getters | GenerateMode::Setters | GenerateMode::GettersSetters => {
+                let getters = dialog.mode != GenerateMode::Setters;
+                let setters = dialog.mode != GenerateMode::Getters;
+                vec![(
+                    TextRange::empty(facts.end),
+                    generate::accessors(facts, &fields, getters, setters, &options),
+                )]
+            }
+            GenerateMode::ToString => vec![(
+                TextRange::empty(facts.end),
+                generate::to_string_method(facts, &fields),
+            )],
+            GenerateMode::Implement | GenerateMode::Override => {
+                let chosen: Vec<Candidate> = dialog
+                    .methods
+                    .iter()
+                    .filter(|(_, on)| *on)
+                    .map(|(c, _)| c.clone())
+                    .collect();
+                if chosen.is_empty() {
+                    return;
+                }
+                vec![(
+                    TextRange::empty(facts.end),
+                    generate::method_stubs(facts, &chosen, &options),
+                )]
+            }
+        };
+        if self.tabs[i]
+            .state
+            .apply_text_edits(edits, dialog.mode.title())
+        {
+            self.focus_editor = true;
+        }
+    }
+
+    /// The PHP Generate dialog.
+    pub(super) fn php_generate_window(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.php_editor.generate.as_mut() else {
+            return;
+        };
+        let mut ok = false;
+        let mut cancel = false;
+        let mut open = true;
+        egui::Window::new(dialog.mode.title())
+            .id(egui::Id::new("php_generate"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(460.0)
+            .show_modal(ctx, |ui| {
+                ui.label(format!("Class {}", dialog.facts.name));
+                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    if dialog.mode.methods() {
+                        for (c, on) in &mut dialog.methods {
+                            let label = format!(
+                                "{}() — {}{}",
+                                c.method.name,
+                                c.owner.rsplit('\\').next().unwrap_or(&c.owner),
+                                if c.abstract_() { " (abstract)" } else { "" }
+                            );
+                            ui.checkbox(on, label);
+                        }
+                    } else {
+                        for (f, on) in &mut dialog.fields {
+                            ui.checkbox(on, format!("${f}"));
+                        }
+                    }
+                });
+                ui.separator();
+                match dialog.mode {
+                    GenerateMode::Constructor => {
+                        ui.checkbox(&mut dialog.options.promoted, "Promote properties to constructor parameters");
+                        ui.checkbox(&mut dialog.options.phpdoc, "Add PHPDoc");
+                        if dialog.parent_params.is_some() {
+                            ui.checkbox(&mut dialog.options.parent_call, "Call parent::__construct()");
+                        }
+                    }
+                    GenerateMode::Setters | GenerateMode::GettersSetters => {
+                        ui.checkbox(&mut dialog.options.fluent, "Fluent setters (return $this)");
+                    }
+                    GenerateMode::Override => {
+                        ui.checkbox(&mut dialog.options.override_attribute, "Add #[\\Override] (PHP 8.3+)");
+                        ui.checkbox(&mut dialog.options.phpdoc, "Add PHPDoc");
+                    }
+                    GenerateMode::Implement => {
+                        ui.checkbox(&mut dialog.options.phpdoc, "Add PHPDoc");
+                    }
+                    _ => {}
+                }
+                if !dialog.mode.methods() && dialog.mode != GenerateMode::ToString {
+                    ui.horizontal(|ui| {
+                        ui.label("Field name prefixes");
+                        ui.text_edit_singleline(&mut dialog.prefixes)
+                            .on_hover_text("Stripped from accessor and parameter names, e.g. m_, _");
+                    });
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("OK").clicked() {
+                        ok = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        } else if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+            ok = true;
+        }
+        if ok {
+            self.apply_php_generate();
+        } else if cancel || !open {
+            self.php_editor.generate = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn php_app(text: &str) -> (IdeApp, tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.php");
+        std::fs::write(&path, text).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(dir.path());
+        settings.php_language_server.automatic = false;
+        settings.php_language_server.engine =
+            rustphp_settings::php_language_server::Engine::Native;
+        let mut app = IdeApp::new(settings, Some(dir.path().into()));
+        app.open_file(&path);
+        (app, dir, path)
+    }
+
+    fn caret(app: &mut IdeApp, offset: usize) {
+        let i = app.active.unwrap();
+        app.tabs[i]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(offset as u32))]);
+    }
+
+    const CODE: &str = "<?php\nnamespace App;\n\nclass User\n{\n    private string $name;\n    private bool $active = false;\n\n    public function rename(string $to): void\n    {\n        $this->name = $to;\n    }\n}\n\nfunction run(User $u): void\n{\n    $u->rename('x');\n}\n";
+
+    #[test]
+    fn inlay_hints_and_exit_points_in_a_php_editor() {
+        let (mut app, _dir, _) = php_app(CODE);
+        let i = app.active.unwrap();
+        app.last_edit_time = -10.0;
+        app.php_editor_tick(i, 100.0);
+        let hints: Vec<String> = app.tabs[i].state.inlay_hints.iter().map(|h| h.label.clone()).collect();
+        assert_eq!(hints, vec!["to:".to_string()]);
+        caret(&mut app, CODE.find("function run").unwrap() + 1);
+        app.php_editor_tick(i, 100.5);
+        let marks: Vec<&str> = app.tabs[i]
+            .state
+            .usage_highlights
+            .iter()
+            .map(|(r, _)| &CODE[*r])
+            .collect();
+        assert_eq!(marks, vec!["function"]);
+    }
+
+    #[test]
+    fn generate_getters_setters_and_constructor() {
+        let (mut app, _dir, _) = php_app(CODE);
+        let i = app.active.unwrap();
+        caret(&mut app, CODE.find("private string").unwrap());
+        assert!(app.php_generate("php:accessors"));
+        {
+            let d = app.php_editor.generate.as_mut().unwrap();
+            assert_eq!(d.fields.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>(), vec!["name", "active"]);
+            d.options.fluent = true;
+        }
+        app.apply_php_generate();
+        let text = app.tabs[i].state.doc.text();
+        assert!(text.contains("    public function getName(): string\n    {\n        return $this->name;\n    }"), "{text}");
+        assert!(text.contains("    public function isActive(): bool\n"), "{text}");
+        assert!(text.contains("    public function setActive(bool $active): static\n    {\n        $this->active = $active;\n        return $this;\n    }\n}\n"), "{text}");
+        assert!(app.settings.editor.preferences.php_generate.fluent_setters, "remembered");
+        assert!(app.php_generate("php:constructor"));
+        app.php_editor.generate.as_mut().unwrap().fields[1].1 = false;
+        app.apply_php_generate();
+        let text = app.tabs[i].state.doc.text();
+        assert!(text.contains("    private bool $active = false;\n\n    public function __construct(string $name)\n    {\n        $this->name = $name;\n    }\n"), "{text}");
+        // Generate items for PHP.
+        app.open_generate();
+        let keys: Vec<String> = app.choice.as_ref().unwrap().items.iter().map(|(k, _)| k.clone()).collect();
+        assert!(keys.contains(&"php:implement".to_string()) && keys.contains(&"php:phpdoc".to_string()));
+    }
+
+    #[test]
+    fn statement_completion_postfix_reference_and_paste_imports() {
+        let (mut app, _dir, path) = php_app(CODE);
+        let i = app.active.unwrap();
+        // Complete Current Statement.
+        let at = CODE.find("$u->rename('x');").unwrap() + "$u->rename('x'".len();
+        app.tabs[i].state.apply_text_edits(vec![(TextRange::new(TextSize::new(at as u32), TextSize::new(at as u32 + 2)), String::new())], "t");
+        caret(&mut app, at);
+        assert!(app.php_complete_statement(i));
+        assert!(app.tabs[i].state.doc.text().contains("$u->rename('x');\n}"));
+        // Postfix: `$u.if`.
+        let text = app.tabs[i].state.doc.text();
+        let end = text.find("$u->rename('x');").unwrap() + "$u->rename('x');".len();
+        app.tabs[i].state.apply_text_edits(vec![(TextRange::empty(TextSize::new(end as u32)), "\n    $u.if".into())], "t");
+        let text = app.tabs[i].state.doc.text();
+        let dot = text.find("$u.if").unwrap() + 2;
+        let items = app.php_postfix_items(&text, dot + 1);
+        assert!(items.iter().any(|i| i.label == "if"));
+        assert!(!items.iter().any(|i| i.label == "dd"), "no dd() in this project");
+        assert!(app.php_apply_postfix(i, "if", dot));
+        assert!(app.tabs[i].state.doc.text().contains("    if ($u) {\n        \n    }"), "{}", app.tabs[i].state.doc.text());
+        // Copy Reference on the method name, then paste it in another namespace.
+        let text = app.tabs[i].state.doc.text();
+        caret(&mut app, text.find("rename(string").unwrap() + 1);
+        assert!(app.php_copy_reference(i));
+        assert_eq!(app.pending_copy.as_deref(), Some("\\App\\User::rename()"));
+        let other = path.with_file_name("other.php");
+        std::fs::write(&other, "<?php\nnamespace Web;\n\n").unwrap();
+        app.open_file(&other);
+        let j = app.active.unwrap();
+        let end = app.tabs[j].state.doc.len();
+        caret(&mut app, usize::from(end));
+        let opts = app.edit_options();
+        app.tabs[j].state.paste("\\App\\User::rename()", &opts);
+        app.php_editor_tick(j, 200.0);
+        let text = app.tabs[j].state.doc.text();
+        assert_eq!(text, "<?php\nnamespace Web;\n\nuse App\\User;\n\nUser::rename()");
+        // Imports of pasted code (Always).
+        app.settings.editor.preferences.php_auto_import.on_paste = ImportOnPaste::Always;
+        app.php_remember_copy(i, "new User();");
+        let end = app.tabs[j].state.doc.len();
+        caret(&mut app, usize::from(end));
+        app.tabs[j].state.paste("\nnew User();", &opts);
+        app.php_editor_tick(j, 201.0);
+        assert!(app.tabs[j].state.doc.text().matches("use App\\User;").count() == 1);
+    }
+}
