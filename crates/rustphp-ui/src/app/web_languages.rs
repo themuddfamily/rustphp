@@ -359,7 +359,10 @@ impl IdeApp {
             Kind::Actions => {
                 let position = params["position"].clone();
                 params.as_object_mut().unwrap().remove("position");
-                params["range"] = json!({"start":position,"end":position});
+                // The selection (extract refactorings act on it), else the caret.
+                params["range"] = self
+                    .web_selection(&snapshot)
+                    .unwrap_or_else(|| json!({"start":position,"end":position}));
                 let diagnostics = self
                     .web_languages
                     .servers
