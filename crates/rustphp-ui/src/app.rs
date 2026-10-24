@@ -212,6 +212,7 @@ mod parameter_info_ui;
 mod path_variables_ui;
 mod php_debug_ui;
 mod php_docs;
+mod php_native_ui;
 mod php_new_class_ui;
 mod php_project_ui;
 mod php_run_ui;
@@ -885,6 +886,7 @@ pub struct IdeApp {
     completion: CompletionPopup,
     completion_ui: completion_ui::CompletionUiState,
     basic_completion_ui: basic_completion_ui::BasicCompletionUi,
+    php_native: php_native_ui::PhpNativeUi,
     import_completion: Option<index_ui::ImportCompletionJob>,
     completion_worker: completion_worker::CompletionWorker,
     import_workflows: import_workflows::State,
@@ -1227,6 +1229,7 @@ impl IdeApp {
             completion: CompletionPopup::default(),
             completion_ui: Default::default(),
             basic_completion_ui: Default::default(),
+            php_native: Default::default(),
             import_completion: None,
             completion_worker: Default::default(),
             import_workflows: Default::default(),
@@ -3480,6 +3483,10 @@ impl IdeApp {
         if self.open_remote_completion(explicit) {
             return;
         }
+        // PHP: the native engine unless the language server is chosen for completion.
+        if self.open_php_completion(explicit, false) {
+            return;
+        }
         if self.web_completion(explicit) {
             return;
         }
@@ -3742,7 +3749,9 @@ impl IdeApp {
     fn open_smart_completion(&mut self) {
         let Some(i) = self.active else { return };
         if self.tabs[i].state.language != Language::Python {
-            self.open_completion(true);
+            if !self.open_php_completion(true, true) {
+                self.open_completion(true);
+            }
             return;
         }
         let Some((analysis, file)) = self.analysis_file(i) else {
@@ -3813,6 +3822,9 @@ impl IdeApp {
             return;
         };
         self.remember_completion(&item.label);
+        if self.accept_php_import(&item, replace) {
+            return;
+        }
         if self.accept_virtual_completion(&item, replace) {
             return;
         }
@@ -5738,6 +5750,9 @@ impl IdeApp {
 
     /// Ctrl+P / auto: parameter info for the call around the caret.
     fn update_param_info(&mut self, explicit: bool) {
+        if self.php_parameter_info(explicit) {
+            return;
+        }
         if self.web_signature_help(explicit) {
             return;
         }
@@ -6649,7 +6664,10 @@ impl IdeApp {
             GenerateNativeStub => self.generate_native_stub(),
             GenerateDocstring => self.generate_docstring(),
             QuickDocumentation => {
-                if !self.php_keyword_documentation() && !self.web_hover() {
+                if !self.php_keyword_documentation()
+                    && !self.php_native_documentation()
+                    && !self.web_hover()
+                {
                     self.quick_documentation();
                 }
             }
@@ -9444,6 +9462,7 @@ impl IdeApp {
         self.draw_source_intentions(ui, i);
         if self.tabs[i].state.language != Language::Python || self.project.is_none() {
             self.document_completion_frame(ui, i, &typed, caret_rect, lookup_focused, now);
+            self.php_parameter_info_frame(ui, i, &typed, caret_rect);
             // Quick Documentation from a language server or the PHP keyword
             // reference: closes when the caret moves, like the Python popup.
             let here = Some((self.tabs[i].view.id, version, caret));

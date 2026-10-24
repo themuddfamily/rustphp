@@ -386,6 +386,10 @@ impl IdeApp {
         self.set_status(format!("Web language service: {method}"));
         true
     }
+    /// Another provider took over the lookup: its items are not the server's.
+    pub(in crate::app) fn web_forget_completion(&mut self) {
+        self.web_languages.completion = None;
+    }
     pub(super) fn web_completion(&mut self, explicit: bool) -> bool {
         let Some(snapshot) = self.web_snapshot() else {
             return false;
