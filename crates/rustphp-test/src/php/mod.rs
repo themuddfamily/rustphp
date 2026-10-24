@@ -1,0 +1,534 @@
+//! PHPUnit and Pest (roadmap §3.4): static discovery, run planning, the
+//! TeamCity output parser, coverage drivers and Go to Test.
+//!
+//! Test ids follow the node-id shape of the other frameworks, relative to
+//! the project root, with `::` between parts:
+//! * PHPUnit: `tests/Unit/CalcTest.php::Tests\Unit\CalcTest::testAdd`, data
+//!   sets `…::testSums["one plus one"]` / `…::testSums[#0]`;
+//! * Pest: `tests/Feature/X.php::it adds`, inside `describe('math')` blocks
+//!   `tests/Feature/X.php::math::it adds`, datasets `…::it adds["(1, 2)"]`.
+pub mod discover;
+pub mod related;
+pub mod settings;
+pub mod teamcity;
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+use serde::{Deserialize, Serialize};
+
+pub use discover::{
+    discover_pest, discover_php_file, discover_php_project, discover_phpunit, is_php_test_file,
+    PhpTest,
+};
+pub use teamcity::{id_from_location, parse_message, TeamCityParser};
+
+use crate::{Framework, TestEvent, TestRun, TestRunOptions};
+
+/// How line coverage is collected for "Run with Coverage".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CoverageDriver {
+    /// Xdebug 3 (`xdebug.mode=coverage`; loaded with `-dzend_extension=xdebug` when needed).
+    #[default]
+    Xdebug,
+    /// PCOV (`-dextension=pcov -dpcov.enabled=1`).
+    Pcov,
+    /// phpdbg (`phpdbg -qrr`).
+    Phpdbg,
+}
+
+impl CoverageDriver {
+    pub const ALL: [Self; 3] = [Self::Xdebug, Self::Pcov, Self::Phpdbg];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Xdebug => "Xdebug",
+            Self::Pcov => "PCOV",
+            Self::Phpdbg => "phpdbg",
+        }
+    }
+}
+
+/// PHPUnit / Pest process options (from Settings › PHP › Test Frameworks and
+/// the run configuration).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhpTestOptions {
+    /// Configured PHP interpreter name (blank: the project interpreter, else `php` on PATH).
+    pub interpreter: String,
+    /// PHPUnit/Pest script or `phpunit.phar` (blank: `vendor/bin/…`, then `phpunit.phar`, then PATH).
+    pub runner: Option<PathBuf>,
+    /// `--configuration` (blank: PHPUnit finds `phpunit.xml(.dist)` itself).
+    pub configuration: Option<PathBuf>,
+    /// `--bootstrap`.
+    pub bootstrap: Option<PathBuf>,
+    /// `--testsuite`.
+    pub test_suite: String,
+    /// `--group` / `--exclude-group`.
+    pub groups: Vec<String>,
+    pub exclude_groups: Vec<String>,
+    /// `-d name=value` interpreter directives.
+    pub directives: Vec<(String, String)>,
+    /// Run with coverage through this driver, writing Clover XML to `coverage_file`.
+    pub coverage: Option<CoverageDriver>,
+    pub coverage_file: Option<PathBuf>,
+    /// Pest `--parallel` / ParaTest (`vendor/bin/paratest`) for PHPUnit.
+    pub parallel: bool,
+    /// Debug seam (the Xdebug client is owned by the debugger): load Xdebug in
+    /// debug mode connecting to `127.0.0.1:debug_port` with this IDE key.
+    pub debug: Option<(u16, String)>,
+}
+
+/// The test framework a PHP project uses: Pest when `pestphp/pest` is
+/// required or installed, else PHPUnit when available.
+pub fn detect_php_framework(root: &Path) -> Option<Framework> {
+    let composer = std::fs::read_to_string(root.join("composer.json")).unwrap_or_default();
+    let manifest: serde_json::Value = serde_json::from_str(&composer).unwrap_or_default();
+    let requires = |name: &str| {
+        ["require", "require-dev"]
+            .iter()
+            .any(|section| manifest[*section].get(name).is_some())
+    };
+    if requires("pestphp/pest") || root.join("vendor/bin/pest").is_file() {
+        Some(Framework::Pest)
+    } else if requires("phpunit/phpunit")
+        || root.join("vendor/bin/phpunit").is_file()
+        || root.join("phpunit.phar").is_file()
+        || root.join("phpunit.xml").is_file()
+        || root.join("phpunit.xml.dist").is_file()
+    {
+        Some(Framework::PhpUnit)
+    } else {
+        None
+    }
+}
+
+/// The framework of one file: Pest files call `it()`/`test()` without a test class.
+pub fn file_framework(root: &Path, path: &Path, source: &str) -> Framework {
+    let rel = path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let no_classes = discover_phpunit(source, &rel).is_empty();
+    if no_classes
+        && (!discover_pest(source, &rel).is_empty()
+            || detect_php_framework(root) == Some(Framework::Pest))
+    {
+        Framework::Pest
+    } else {
+        Framework::PhpUnit
+    }
+}
+
+/// The runner script: explicit, else `vendor/bin/{pest,phpunit}`, else
+/// `phpunit.phar`; `None` means `phpunit`/`pest` on PATH.
+pub fn runner_script(
+    root: &Path,
+    framework: Framework,
+    options: &PhpTestOptions,
+) -> Option<PathBuf> {
+    if let Some(runner) = options
+        .runner
+        .as_ref()
+        .filter(|r| !r.as_os_str().is_empty())
+    {
+        return Some(if runner.is_absolute() {
+            runner.clone()
+        } else {
+            root.join(runner)
+        });
+    }
+    let name = match framework {
+        Framework::Pest => "pest",
+        _ if options.parallel && root.join("vendor/bin/paratest").is_file() => "paratest",
+        _ => "phpunit",
+    };
+    let vendor = root.join("vendor/bin").join(name);
+    if vendor.is_file() {
+        return Some(vendor);
+    }
+    let phar = root.join("phpunit.phar");
+    (framework == Framework::PhpUnit && phar.is_file()).then_some(phar)
+}
+
+/// PCRE-escapes `text` for a PHPUnit / Pest `--filter`.
+fn regex_escape(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if "\\.+*?()|[]{}^$#/-".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The `--filter` alternative selecting one test id (without the file part).
+fn filter_for(framework: Framework, id: &str) -> Option<String> {
+    let mut parts: Vec<&str> = id.split("::").collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    parts.remove(0);
+    let last = parts.pop()?;
+    let (name, data_set) = match last.find('[') {
+        Some(index) if last.ends_with(']') => {
+            (&last[..index], Some(&last[index + 1..last.len() - 1]))
+        }
+        _ => (last, None),
+    };
+    let data = match data_set {
+        Some(set) => format!(" with data set {}$", regex_escape(set)),
+        None => "(?: with data set .*)?$".to_string(),
+    };
+    Some(match framework {
+        Framework::Pest => {
+            let mut text = String::new();
+            for group in &parts {
+                text.push_str(&regex_escape(&format!("`{group}` → ")));
+            }
+            text.push_str(&regex_escape(name));
+            text.push_str(&data);
+            if data_set.is_none() {
+                // The id may also be a `describe` group: everything inside it.
+                let mut group = String::new();
+                for outer in &parts {
+                    group.push_str(&regex_escape(&format!("`{outer}` → ")));
+                }
+                group.push_str(&regex_escape(&format!("`{name}` → ")));
+                text = format!("{text}|{group}");
+            }
+            text
+        }
+        _ => {
+            if parts.is_empty() {
+                // A class: all of its tests.
+                return Some(format!("{}::", regex_escape(name)));
+            }
+            format!(
+                "{}::{}{}",
+                regex_escape(&parts.join("::")),
+                regex_escape(name),
+                data
+            )
+        }
+    })
+}
+
+/// Path arguments and the `--filter` for test targets (ids, files or directories).
+pub fn target_args(
+    framework: Framework,
+    root: &Path,
+    targets: &[String],
+) -> (Vec<String>, Option<String>) {
+    let mut paths: Vec<String> = Vec::new();
+    let mut filters: Vec<String> = Vec::new();
+    let mut whole_file = false;
+    for target in targets {
+        let relative = target
+            .strip_prefix(&format!("{}/", root.display()))
+            .unwrap_or(target);
+        let file = relative.split("::").next().unwrap_or(relative).to_string();
+        if !paths.contains(&file) {
+            paths.push(file);
+        }
+        match relative
+            .contains("::")
+            .then(|| filter_for(framework, relative))
+            .flatten()
+        {
+            Some(filter) => filters.push(filter),
+            None => whole_file = true,
+        }
+    }
+    let filter = (!whole_file && !filters.is_empty()).then(|| {
+        if framework == Framework::Pest {
+            filters.join("|")
+        } else {
+            format!("/(?:{})/", filters.join("|"))
+        }
+    });
+    (paths, filter)
+}
+
+/// Is the extension loaded in this PHP (`php -m`)?
+fn has_module(php: &Path, prefix: &[String], module: &str) -> bool {
+    let mut command = std::process::Command::new(php);
+    command.args(prefix).arg("-m");
+    command
+        .output()
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(|line| line.trim().eq_ignore_ascii_case(module))
+        })
+        .unwrap_or(false)
+}
+
+/// Program, arguments and extra environment of a PHP test process.
+pub type PhpCommand = (PathBuf, Vec<String>, Vec<(String, String)>);
+
+/// The PHP command line (`php [-d…] runner --teamcity …`) of a run, before
+/// wrapping for a remote interpreter. `php` is the local executable.
+pub fn command_args(
+    framework: Framework,
+    php: &Path,
+    root: &Path,
+    targets: &[String],
+    extra_args: &[String],
+    options: &PhpTestOptions,
+    xdebug_loaded: bool,
+) -> anyhow::Result<PhpCommand> {
+    let mut program = php.to_path_buf();
+    let mut args: Vec<String> = Vec::new();
+    let mut env: Vec<(String, String)> = Vec::new();
+    for (name, value) in &options.directives {
+        if !name.trim().is_empty() {
+            args.push(format!("-d{}={value}", name.trim()));
+        }
+    }
+    let load_xdebug = |args: &mut Vec<String>| {
+        if !xdebug_loaded {
+            args.push("-dzend_extension=xdebug".into());
+        }
+    };
+    if let Some((port, key)) = &options.debug {
+        load_xdebug(&mut args);
+        let mode = if options.coverage == Some(CoverageDriver::Xdebug) {
+            "debug,coverage"
+        } else {
+            "debug"
+        };
+        args.extend([
+            format!("-dxdebug.mode={mode}"),
+            "-dxdebug.start_with_request=yes".into(),
+            "-dxdebug.client_host=127.0.0.1".into(),
+            format!("-dxdebug.client_port={port}"),
+            format!("-dxdebug.idekey={key}"),
+        ]);
+        env.push(("XDEBUG_MODE".into(), mode.into()));
+    }
+    match (options.coverage, options.debug.is_some()) {
+        (Some(CoverageDriver::Xdebug), false) => {
+            load_xdebug(&mut args);
+            args.push("-dxdebug.mode=coverage".into());
+            env.push(("XDEBUG_MODE".into(), "coverage".into()));
+        }
+        (Some(CoverageDriver::Pcov), _) => {
+            args.extend(["-dextension=pcov".into(), "-dpcov.enabled=1".into()]);
+            args.push(format!("-dpcov.directory={}", root.display()));
+        }
+        (Some(CoverageDriver::Phpdbg), _) => {
+            // phpdbg next to php (php8.4 → phpdbg8.4), else on PATH.
+            let name = php
+                .file_name()
+                .map(|n| n.to_string_lossy().replace("php", "phpdbg"))
+                .unwrap_or_else(|| "phpdbg".into());
+            let sibling = php.with_file_name(&name);
+            program = if sibling.is_file() {
+                sibling
+            } else {
+                PathBuf::from("phpdbg")
+            };
+            args.insert(0, "-qrr".into());
+        }
+        _ => {}
+    }
+    match runner_script(root, framework, options) {
+        Some(script) => args.push(script.to_string_lossy().into_owned()),
+        None => {
+            // A runner on PATH is its own program (its shebang picks PHP).
+            let name = if framework == Framework::Pest {
+                "pest"
+            } else {
+                "phpunit"
+            };
+            let found = which::which(name)
+                .with_context(|| format!("{name} not found: install it with Composer (vendor/bin/{name}) or set it in Settings › PHP › Test Frameworks"))?;
+            args.push(found.to_string_lossy().into_owned());
+        }
+    }
+    args.push("--teamcity".into());
+    if framework == Framework::Pest {
+        args.push("--colors=never".into());
+        if options.parallel {
+            args.push("--parallel".into());
+        }
+    }
+    if let Some(configuration) = &options.configuration {
+        args.extend([
+            "--configuration".into(),
+            configuration.to_string_lossy().into_owned(),
+        ]);
+    }
+    if let Some(bootstrap) = &options.bootstrap {
+        args.extend([
+            "--bootstrap".into(),
+            bootstrap.to_string_lossy().into_owned(),
+        ]);
+    }
+    if !options.test_suite.trim().is_empty() {
+        args.extend(["--testsuite".into(), options.test_suite.trim().into()]);
+    }
+    for group in &options.groups {
+        args.extend(["--group".into(), group.clone()]);
+    }
+    for group in &options.exclude_groups {
+        args.extend(["--exclude-group".into(), group.clone()]);
+    }
+    if options.coverage.is_some() {
+        if let Some(file) = &options.coverage_file {
+            args.extend([
+                "--coverage-clover".into(),
+                file.to_string_lossy().into_owned(),
+            ]);
+        }
+    }
+    let (paths, filter) = target_args(framework, root, targets);
+    if let Some(filter) = filter {
+        args.extend(["--filter".into(), filter]);
+    }
+    args.extend(extra_args.iter().cloned());
+    args.extend(paths);
+    Ok((program, args, env))
+}
+
+fn quote(arg: &str) -> String {
+    if arg.contains(' ') || arg.is_empty() {
+        format!("\"{arg}\"")
+    } else {
+        arg.to_string()
+    }
+}
+
+/// Starts a PHPUnit / Pest run (see [`TestRun::start_with`]). `interpreter`
+/// is the local PHP executable used when no configured interpreter applies.
+pub(crate) fn start(
+    id: u64,
+    framework: Framework,
+    interpreter: &Path,
+    root: &Path,
+    targets: &[String],
+    extra_args: &[String],
+    options: &TestRunOptions,
+) -> anyhow::Result<TestRun> {
+    let php_options = options.php.clone().unwrap_or_default();
+    let registry = rustphp_run::php::PhpInterpreterRegistry::load(root);
+    let configured = if php_options.interpreter.trim().is_empty() {
+        rustphp_run::php::PhpInterpreterLookup::project_interpreter(&registry)
+    } else {
+        Some(
+            rustphp_run::php::PhpInterpreterLookup::interpreter(
+                &registry,
+                php_options.interpreter.trim(),
+            )
+            .with_context(|| {
+                format!(
+                    "PHP interpreter '{}' is not configured",
+                    php_options.interpreter
+                )
+            })?,
+        )
+    };
+    let remote = configured
+        .as_ref()
+        .filter(|i| i.target.is_remote())
+        .cloned();
+    let local_php = match &configured {
+        Some(interpreter) if !interpreter.target.is_remote() => PathBuf::from(&interpreter.php),
+        _ if !interpreter.as_os_str().is_empty() => interpreter.to_path_buf(),
+        _ => PathBuf::from("php"),
+    };
+    let interpreter_options: Vec<String> = configured
+        .as_ref()
+        .filter(|i| !i.target.is_remote())
+        .map(|i| i.php_prefix(false).into_iter().skip(1).collect())
+        .unwrap_or_default();
+    let xdebug_loaded = (php_options.coverage == Some(CoverageDriver::Xdebug)
+        || php_options.debug.is_some())
+        && remote.is_none()
+        && has_module(&local_php, &interpreter_options, "xdebug");
+    let (program, mut args, env) = command_args(
+        framework,
+        &local_php,
+        root,
+        targets,
+        extra_args,
+        &php_options,
+        xdebug_loaded || remote.is_some(),
+    )?;
+    args.splice(0..0, interpreter_options.iter().cloned());
+    args.splice(0..0, options.interpreter_options.iter().cloned());
+    let cwd = options
+        .cwd
+        .as_ref()
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(|d| {
+            if d.is_absolute() {
+                d.clone()
+            } else {
+                root.join(d)
+            }
+        })
+        .unwrap_or_else(|| root.to_path_buf());
+    let mut mapper = rustphp_run::php::PathMapper::default();
+    let (program, args, cwd, mut env) = match &remote {
+        Some(interpreter) => {
+            let command = interpreter
+                .command_line(root, &args, Some(&cwd))
+                .map_err(anyhow::Error::msg)?;
+            let mappings = interpreter.mappings(root);
+            mapper = rustphp_run::php::PathMapper::new(
+                mappings
+                    .iter()
+                    .map(|m| (m.local.to_str().unwrap_or_default(), m.remote.as_str())),
+            );
+            let mut all_env = env;
+            all_env.extend(command.env);
+            (
+                command.program,
+                command.args,
+                command.cwd.unwrap_or(cwd),
+                all_env,
+            )
+        }
+        None => (program, args, cwd, env),
+    };
+    env.extend(options.env.iter().cloned());
+    let command_line = std::iter::once(program.to_string_lossy().into_owned())
+        .chain(args.iter().cloned())
+        .map(|a| quote(&a))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut cmd = std::process::Command::new(&program);
+    if !options.inherit_environment {
+        cmd.env_clear();
+    }
+    cmd.args(&args).current_dir(&cwd).envs(env);
+    let reporter_dir = tempfile::Builder::new()
+        .prefix("rustphp-phptest-")
+        .tempdir()
+        .context("cannot create a temporary directory for the test run")?;
+    // Statically known tests appear in the tree before they run.
+    let pending: Vec<TestEvent> = Vec::new();
+    let mut parser = TeamCityParser::new(root);
+    if !mapper.is_empty() {
+        parser.set_mapper(mapper);
+    }
+    TestRun::spawn_owned(
+        id,
+        framework,
+        cmd,
+        command_line,
+        root,
+        &program,
+        crate::runner::Mode::TeamCity(Box::new(parser)),
+        pending,
+        reporter_dir,
+        None,
+    )
+}
+
+#[cfg(test)]
+mod tests;

@@ -83,7 +83,11 @@ impl IdeApp {
                     ui.selectable_value(&mut profile.style,CommentStyle::Line,"Line comments");
                     ui.selectable_value(&mut profile.style,CommentStyle::Block,"Block comments");
                 });
-                ui.label("Python block comments use a boxed # notice; XML uses <!-- -->.");
+                ui.label(if crate::PYTHON {
+                    "Python block comments use a boxed # notice; XML uses <!-- -->."
+                } else {
+                    "Languages with # comments use a boxed # notice; XML uses <!-- -->."
+                });
                 ui.checkbox(&mut profile.blank_after,"Blank line after notice");
                 ui.checkbox(&mut profile.border,"Top border on line comments");
                 ui.horizontal(|ui| {ui.label("Wrap width (0 preserves lines)");ui.add(egui::DragValue::new(&mut profile.width).range(0..=240));});

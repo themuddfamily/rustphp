@@ -42,6 +42,8 @@ SOURCES = [
      'crates/rustphp-project/data/NOTICE-php-ini.txt'),
     ('Spelling vocabulary provenance and notice',
      'crates/rustphp-spell/NOTICE.md'),
+    ('rustphp/rustphp-stubs license (spelling vocabulary)',
+     'crates/rustphp-spell/rustphp-STUBS-LICENSE'),
     ('Solarized palette license',
      'crates/rustphp-plugins/examples/solarized-theme/LICENSE.solarized'),
     ('Solarized palette provenance notice',
