@@ -36,6 +36,7 @@ use rustphp_syntax::ast::AstNode;
 
 mod a11y_ui;
 mod composer_ui;
+mod laravel_ui;
 mod php_config_ui;
 mod php_profiler_ui;
 mod template_php_ui;
@@ -946,6 +947,7 @@ pub struct IdeApp {
     packages_panel: PackagesPanel,
     composer_panel: crate::composer_panel::ComposerPanel,
     composer_ui: composer_ui::ComposerUi,
+    laravel_ui: laravel_ui::LaravelUi,
     hierarchy_panel: HierarchyPanel,
     services_panel: ServicesPanel,
     coverage_panel: CoveragePanel,
@@ -1283,6 +1285,7 @@ impl IdeApp {
             packages_panel: PackagesPanel::default(),
             composer_panel: Default::default(),
             composer_ui: Default::default(),
+            laravel_ui: Default::default(),
             hierarchy_panel: HierarchyPanel::default(),
             services_panel: ServicesPanel::default(),
             coverage_panel: CoveragePanel::default(),
@@ -3270,6 +3273,9 @@ impl IdeApp {
     /// none in the PHP-only build).
     fn scan_endpoints(&mut self) {
         if !crate::PYTHON {
+            // Laravel routes (`routes/*.php`).
+            self.endpoints_panel.endpoints = self.laravel_endpoints();
+            self.endpoints_panel.files_scanned = self.laravel_route_files();
             self.endpoints_panel.scanned = true;
             return;
         }
@@ -3452,6 +3458,9 @@ impl IdeApp {
         if self.composer_navigation(offset) {
             return;
         }
+        if self.laravel_navigation(offset) {
+            return;
+        }
         if self.template_php_navigation(offset) {
             return;
         }
@@ -3503,6 +3512,9 @@ impl IdeApp {
             return;
         }
         if self.open_markdown_completion(explicit) {
+            return;
+        }
+        if self.open_laravel_completion(explicit) {
             return;
         }
         if self.open_template_php_completion(explicit) {
@@ -7399,6 +7411,7 @@ impl IdeApp {
             }
             ToggleConcurrencyView => self.toggle_bottom(BottomTool::Concurrency),
             ToggleComposerView => self.toggle_bottom(BottomTool::Composer),
+            RunArtisanCommand => self.open_artisan_popup(),
             ComposerInstall => {
                 self.composer_run(rustphp_packages::composer::ComposerAction::Install)
             }
@@ -8563,6 +8576,7 @@ impl IdeApp {
                 self.plugin_runtime_menu(ui);
                 item(ui,&mut pending,Action::DataFileTools);
                 item(ui, &mut pending, Action::Frameworks);
+                item(ui, &mut pending, Action::RunArtisanCommand);
                 item(ui, &mut pending, Action::AnalyzeStackTrace);
                 item(ui, &mut pending, Action::AnalyzeXdebugSnapshot);
                 if crate::PYTHON { ui.menu_button("Python formatters", |ui| {
@@ -13329,6 +13343,7 @@ impl eframe::App for IdeApp {
         self.poll_php_commit();
         self.poll_php_debug(&ctx);
         self.poll_php_test_coverage();
+        self.poll_laravel(&ctx);
         self.php_create_test_ui(&ctx);
         if self.run_on_start && self.frame_count == 3 {
             self.run_on_start = false;

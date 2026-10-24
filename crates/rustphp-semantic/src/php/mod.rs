@@ -6,6 +6,7 @@
 
 pub mod db;
 pub mod infer;
+pub mod laravel;
 pub mod model;
 pub mod names;
 pub mod phpdoc;
