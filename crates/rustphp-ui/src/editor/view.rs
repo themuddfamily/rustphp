@@ -889,7 +889,12 @@ pub fn show(
     };
     let mut diagnostics = match state.language {
         super::Language::Python => state.diagnostics(),
-        super::Language::Php => state.php_diagnostics(),
+        super::Language::Php => {
+            // Built-in PHP checks plus external annotators (quality tools, language servers).
+            let mut diagnostics = state.php_diagnostics();
+            diagnostics.extend(state.current_external_diagnostics());
+            diagnostics
+        }
         // Prose files only carry grammar findings once analysed.
         super::Language::Markdown | super::Language::PlainText | super::Language::Gherkin
             if state.semantic_version == Some(state.doc.version()) =>
@@ -931,9 +936,20 @@ pub fn show(
             | super::Language::Markdown
             | super::Language::PlainText
             | super::Language::Gherkin
+            | super::Language::Php
     ) || state.has_data_syntax();
     let readiness = if !inspected_language || state.is_large_file() {
         inspection_widget::Readiness::Unavailable
+    } else if state.language == super::Language::Php {
+        if state
+            .external_diagnostics
+            .as_ref()
+            .is_some_and(|(version, _)| *version == state.doc.version())
+        {
+            inspection_widget::Readiness::Complete
+        } else {
+            inspection_widget::Readiness::CurrentFindings
+        }
     } else if state.has_data_syntax() {
         if state.data_syntax_current() {
             inspection_widget::Readiness::Complete

@@ -1,0 +1,302 @@
+//! PHP quality tools (roadmap §7): PHP_CodeSniffer, PHP CS Fixer, PHPStan,
+//! Psalm, PHP Mess Detector and Laravel Pint as external-annotator
+//! inspections, batch analysis, per-file fixers and external formatters.
+//!
+//! Every tool runs on a PHP interpreter from the registry (local, or remote
+//! with its command wrapping and path mappings); the executable is the
+//! project's `vendor/bin/<tool>` or an explicit path. Settings live in
+//! `.rustphp/php-quality-tools.json` (Settings › PHP › Quality Tools).
+pub mod command;
+pub mod fixes;
+pub mod parse;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+pub use command::{
+    analyze, fix_file, format_text, run_tool, tool_args, tool_command, Purpose, ToolCommand,
+    ToolOutput,
+};
+pub use fixes::{baseline_command, baseline_file, suppression_fix, Suppression};
+pub use parse::parse_output;
+
+/// A PHP quality tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QualityTool {
+    #[serde(rename = "phpcs")]
+    Phpcs,
+    PhpCsFixer,
+    #[serde(rename = "phpstan")]
+    Phpstan,
+    Psalm,
+    #[serde(rename = "phpmd")]
+    Phpmd,
+    Pint,
+}
+
+impl QualityTool {
+    pub const ALL: [Self; 6] = [
+        Self::Phpcs,
+        Self::PhpCsFixer,
+        Self::Phpstan,
+        Self::Psalm,
+        Self::Phpmd,
+        Self::Pint,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Phpcs => "phpcs",
+            Self::PhpCsFixer => "php-cs-fixer",
+            Self::Phpstan => "phpstan",
+            Self::Psalm => "psalm",
+            Self::Phpmd => "phpmd",
+            Self::Pint => "pint",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Phpcs => "PHP_CodeSniffer",
+            Self::PhpCsFixer => "PHP CS Fixer",
+            Self::Phpstan => "PHPStan",
+            Self::Psalm => "Psalm",
+            Self::Phpmd => "PHP Mess Detector",
+            Self::Pint => "Laravel Pint",
+        }
+    }
+
+    /// The analyser's `vendor/bin` name.
+    pub fn binary(self) -> &'static str {
+        self.id()
+    }
+
+    /// Tools that rewrite files ("Fix the file", external formatter).
+    pub fn fixes(self) -> bool {
+        matches!(self, Self::Phpcs | Self::PhpCsFixer | Self::Pint)
+    }
+
+    /// The fixer binary (`phpcbf` for PHP_CodeSniffer).
+    pub fn fixer_binary(self) -> &'static str {
+        match self {
+            Self::Phpcs => "phpcbf",
+            other => other.id(),
+        }
+    }
+
+    /// Tools that analyse the whole project for one file (cached by the tool).
+    pub fn project_wide(self) -> bool {
+        matches!(self, Self::Phpstan | Self::Psalm)
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tool| tool.id() == id)
+    }
+}
+
+/// Severity of a finding in the editor and the Problems view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FindingSeverity {
+    Error,
+    Warning,
+    WeakWarning,
+    Info,
+}
+
+/// One problem reported by a tool (1-based lines/columns).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finding {
+    pub tool: QualityTool,
+    pub path: PathBuf,
+    pub line: usize,
+    pub column: Option<usize>,
+    pub end_line: Option<usize>,
+    pub end_column: Option<usize>,
+    pub severity: FindingSeverity,
+    pub message: String,
+    /// Sniff, rule, identifier or issue type (`PSR12.Files.FileHeader`, `return.type`).
+    pub rule: String,
+    pub fixable: bool,
+}
+
+impl Finding {
+    /// The inspection code shown in the editor (`phpstan:return.type`).
+    pub fn code(&self) -> String {
+        if self.rule.is_empty() {
+            self.tool.id().to_string()
+        } else {
+            format!("{}:{}", self.tool.id(), self.rule)
+        }
+    }
+}
+
+/// Configuration of one tool.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolConfig {
+    pub enabled: bool,
+    /// Run on the fly (on save and when the editor is idle).
+    pub on_the_fly: bool,
+    /// PHP interpreter name (blank: the project interpreter, else `php` on PATH).
+    pub interpreter: String,
+    /// Executable path (blank: `vendor/bin/<tool>`, then PATH).
+    pub path: String,
+    pub timeout_secs: u64,
+    /// `memory_limit` for the tool's PHP process (`-1`, `1G`; blank: default).
+    pub memory_limit: String,
+    /// Configuration file (`phpcs.xml`, `.php-cs-fixer.dist.php`, `phpstan.neon`,
+    /// `psalm.xml`, custom PHPMD ruleset XML, `pint.json`); blank: auto.
+    pub config: String,
+    /// PHPCS standard (`PSR12`), PHP CS Fixer rules (`@PSR12`), PHPMD
+    /// rulesets (`cleancode,codesize,…`), Pint preset (`laravel`).
+    pub ruleset: String,
+    /// PHPStan level (`0`–`10`, `max`).
+    pub level: String,
+    /// PHPStan `--autoload-file`.
+    pub autoload: String,
+    /// PHPCS `installed_paths`.
+    pub installed_paths: String,
+    /// PHPCS: warnings are weak warnings; PHPStan/Psalm: errors are errors.
+    pub warnings_as_weak: bool,
+    /// PHPCS: show sniff names in messages.
+    pub show_sniff: bool,
+    /// PHP CS Fixer: allow risky rules.
+    pub allow_risky: bool,
+    /// Psalm: show info-level issues; find unused code; threads.
+    pub show_info: bool,
+    pub find_unused: bool,
+    pub threads: u32,
+}
+
+impl ToolConfig {
+    pub fn for_tool(tool: QualityTool) -> Self {
+        Self {
+            enabled: false,
+            on_the_fly: true,
+            interpreter: String::new(),
+            path: String::new(),
+            timeout_secs: if tool.project_wide() { 60 } else { 30 },
+            memory_limit: String::new(),
+            config: String::new(),
+            ruleset: match tool {
+                QualityTool::Phpcs => "PSR12".into(),
+                QualityTool::PhpCsFixer => "@PSR12".into(),
+                QualityTool::Phpmd => {
+                    "cleancode,codesize,controversial,design,naming,unusedcode".into()
+                }
+                QualityTool::Pint => String::new(),
+                _ => String::new(),
+            },
+            level: if tool == QualityTool::Phpstan {
+                "5".into()
+            } else {
+                String::new()
+            },
+            autoload: String::new(),
+            installed_paths: String::new(),
+            warnings_as_weak: true,
+            show_sniff: true,
+            allow_risky: false,
+            show_info: false,
+            find_unused: false,
+            threads: 1,
+        }
+    }
+}
+
+impl Default for ToolConfig {
+    fn default() -> Self {
+        Self::for_tool(QualityTool::Phpstan)
+    }
+}
+
+/// Settings › PHP › Quality Tools.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QualityToolsSettings {
+    pub tools: BTreeMap<QualityTool, ToolConfig>,
+    /// External formatter used by Reformat Code for PHP files (PHP CS Fixer,
+    /// `phpcbf` or Pint); `None` keeps the built-in behaviour.
+    pub external_formatter: Option<QualityTool>,
+}
+
+pub fn settings_path(root: &Path) -> PathBuf {
+    root.join(".rustphp").join("php-quality-tools.json")
+}
+
+impl QualityToolsSettings {
+    pub fn load(root: &Path) -> Self {
+        std::fs::read(settings_path(root))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, root: &Path) -> std::io::Result<()> {
+        let path = settings_path(root);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        std::fs::write(path, json + "\n")
+    }
+
+    /// The configuration of `tool` (defaults when not configured).
+    pub fn tool(&self, tool: QualityTool) -> ToolConfig {
+        self.tools
+            .get(&tool)
+            .cloned()
+            .unwrap_or_else(|| ToolConfig::for_tool(tool))
+    }
+
+    pub fn tool_mut(&mut self, tool: QualityTool) -> &mut ToolConfig {
+        self.tools
+            .entry(tool)
+            .or_insert_with(|| ToolConfig::for_tool(tool))
+    }
+
+    /// Enabled tools, in order.
+    pub fn enabled(&self) -> Vec<QualityTool> {
+        QualityTool::ALL
+            .into_iter()
+            .filter(|tool| self.tools.get(tool).is_some_and(|c| c.enabled))
+            .collect()
+    }
+}
+
+/// The tool executable of a project: an explicit path, else
+/// `vendor/bin/<name>`, else `<name>` on PATH.
+///
+/// TODO(trust): route through `rustphp_project::php::trust::quality_tool`
+/// once the trust-spell branch is on main; callers already refuse to run
+/// tools in untrusted (safe-mode) projects.
+pub fn tool_executable(root: &Path, name: &str, explicit: &str) -> Option<PathBuf> {
+    let explicit = explicit.trim();
+    if !explicit.is_empty() {
+        let path = PathBuf::from(explicit);
+        return Some(if path.is_absolute() {
+            path
+        } else {
+            root.join(path)
+        });
+    }
+    let vendor = root.join("vendor").join("bin").join(name);
+    if vendor.is_file() {
+        return Some(vendor);
+    }
+    which::which(name).ok()
+}
+
+/// Is the tool installed in the project (`vendor/bin`)?
+pub fn detected(root: &Path, tool: QualityTool) -> bool {
+    root.join("vendor")
+        .join("bin")
+        .join(tool.binary())
+        .is_file()
+}
+
+#[cfg(test)]
+mod tests;

@@ -298,6 +298,8 @@ impl IdeApp {
         let disabled = inputs.disabled_inspections;
         self.bg.problems.inspection = None;
         self.bg.problems.cancel();
+        // PHP quality tools (PHPStan, Psalm, PHPCS, …) over the project's PHP files.
+        let php_batch = self.php_quality_batch();
         let handle = TaskManager::global()
             .task("Inspecting project")
             .spawn(move |progress| {
@@ -337,7 +339,14 @@ impl IdeApp {
                         (!errors.is_empty()).then_some((path, errors))
                     })
                     .collect();
-                Ok((errors, files.len(), fix_titles))
+                let mut errors = errors;
+                let mut files = files.len();
+                if let Some(batch) = php_batch {
+                    let php = batch(progress);
+                    files += php.len();
+                    errors.extend(php);
+                }
+                Ok((errors, files, fix_titles))
             });
         self.bg.problems.job = Some(handle);
     }

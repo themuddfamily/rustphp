@@ -1,0 +1,808 @@
+//! PHP quality tools in the IDE (roadmap §7): on-the-fly external-annotator
+//! inspections (on save and when the editor is idle) as editor annotations
+//! and Problems, quick-fixes (suppression comments, "Fix the file"),
+//! batch runs in Inspect Code, external formatters for Reformat Code, and
+//! Settings › PHP › Quality Tools.
+use super::*;
+use crate::a11y::AccessibleCombo;
+use rustphp_analysis::inspections::QuickFix;
+use rustphp_core::{TaskError, TaskHandle, TaskManager};
+use rustphp_run::php::quality::{
+    self, Finding, FindingSeverity, QualityTool, QualityToolsSettings, ToolConfig,
+};
+use rustphp_run::php::PhpInterpreterRegistry;
+
+/// How long a clean PHP editor must be idle before the tools run.
+const IDLE: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// Findings of one analysis of a file, with the fixers' results.
+struct Analysis {
+    findings: Vec<Finding>,
+    /// "Fix the file" results: `(tool, fixed text)`.
+    fixed: Vec<(QualityTool, String)>,
+    errors: Vec<String>,
+}
+
+struct Job {
+    document: rustphp_text::DocumentId,
+    version: u64,
+    path: PathBuf,
+    handle: TaskHandle<Analysis>,
+}
+
+/// State of the PHP quality tools on the app.
+#[derive(Default)]
+pub(crate) struct PhpQuality {
+    /// Settings per project root (re-read when they change on disk).
+    settings: Option<(PathBuf, QualityToolsSettings)>,
+    jobs: Vec<Job>,
+    /// `(document, version)` analysed or being analysed.
+    analysed: std::collections::HashSet<(rustphp_text::DocumentId, u64)>,
+    /// When the active document's version was first seen (idle detection).
+    seen: Option<(rustphp_text::DocumentId, u64, std::time::Instant)>,
+    pub(crate) last_errors: Vec<String>,
+}
+
+fn code_is_quality(code: &str) -> bool {
+    QualityTool::ALL
+        .iter()
+        .any(|tool| code.starts_with(&format!("{}:", tool.id())) || code == tool.id())
+}
+
+fn severity(severity: FindingSeverity) -> rustphp_core::Severity {
+    match severity {
+        FindingSeverity::Error => rustphp_core::Severity::Error,
+        FindingSeverity::Warning => rustphp_core::Severity::Warning,
+        FindingSeverity::WeakWarning => rustphp_core::Severity::WeakWarning,
+        FindingSeverity::Info => rustphp_core::Severity::Info,
+    }
+}
+
+/// The text range of a finding: its columns on the line, else the line's text.
+pub(super) fn finding_range(text: &str, finding: &Finding) -> TextRange {
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
+    let line_span = |line: usize| {
+        let index = line.saturating_sub(1).min(starts.len().saturating_sub(1));
+        let start = starts[index];
+        let end = starts
+            .get(index + 1)
+            .map(|next| next - 1)
+            .unwrap_or(text.len());
+        (start, end)
+    };
+    let (line_start, line_end) = line_span(finding.line);
+    let column = |line_start: usize, line_end: usize, column: usize| {
+        let mut offset = line_start;
+        for (count, (index, _)) in text[line_start..line_end].char_indices().enumerate() {
+            if count + 1 == column {
+                return line_start + index;
+            }
+            offset = line_start + index;
+        }
+        offset.max(line_end.min(line_start + column.saturating_sub(1)))
+    };
+    let (mut start, mut end) = match (finding.column, finding.end_column) {
+        (Some(column_from), Some(column_to))
+            if finding.end_line.unwrap_or(finding.line) == finding.line =>
+        {
+            (
+                column(line_start, line_end, column_from),
+                column(line_start, line_end, column_to),
+            )
+        }
+        (Some(column_from), None) => {
+            // From the column to the end of its word.
+            let from = column(line_start, line_end, column_from);
+            let word = text[from..line_end]
+                .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                .map(|n| from + n)
+                .unwrap_or(line_end);
+            (from, if word > from { word } else { line_end })
+        }
+        _ => {
+            // The line without its indentation (through `end_line` when given).
+            let indent = text[line_start..line_end]
+                .find(|c: char| !c.is_whitespace())
+                .map(|n| line_start + n)
+                .unwrap_or(line_start);
+            let end = finding
+                .end_line
+                .filter(|end| *end > finding.line)
+                .map(|end| line_span(end).1)
+                .unwrap_or(line_end);
+            (indent, end)
+        }
+    };
+    end = end.max(start).min(text.len());
+    start = start.min(end);
+    if start == end && end < line_end {
+        end = line_end;
+    }
+    TextRange::new((start as u32).into(), (end as u32).into())
+}
+
+impl IdeApp {
+    /// The project's quality-tool settings (cached per root, re-read after a save).
+    pub(super) fn php_quality_settings(&mut self) -> Option<(PathBuf, QualityToolsSettings)> {
+        let root = self.project.as_ref().map(|p| p.root.clone())?;
+        if self
+            .php_quality
+            .settings
+            .as_ref()
+            .is_none_or(|(owner, _)| owner != &root)
+        {
+            self.php_quality.settings = Some((root.clone(), QualityToolsSettings::load(&root)));
+        }
+        self.php_quality.settings.clone()
+    }
+
+    /// A PHP file was saved: run the on-the-fly tools on it.
+    pub(super) fn php_quality_saved(&mut self, path: &Path) {
+        if quality::settings_path(&self.project_root()) == path {
+            self.php_quality.settings = None;
+            return;
+        }
+        if !rustphp_run::php::is_php_script(path) {
+            return;
+        }
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.state.path.as_deref() == Some(path))
+        {
+            self.start_php_quality(index);
+        }
+    }
+
+    /// Starts the enabled on-the-fly tools on the (saved) file of tab `index`.
+    pub(super) fn start_php_quality(&mut self, index: usize) -> bool {
+        if self.project_safe_mode() {
+            return false;
+        }
+        let Some((root, settings)) = self.php_quality_settings() else {
+            return false;
+        };
+        let tools: Vec<(QualityTool, ToolConfig)> = settings
+            .enabled()
+            .into_iter()
+            .map(|tool| (tool, settings.tool(tool)))
+            .filter(|(_, config)| config.on_the_fly)
+            .collect();
+        let tab = &self.tabs[index];
+        let Some(path) = tab.state.path.clone().filter(|p| p.is_file()) else {
+            return false;
+        };
+        if tools.is_empty() || tab.state.doc.is_modified() {
+            return false;
+        }
+        let key = (tab.state.doc.identity(), tab.state.doc.version());
+        self.php_quality.analysed.insert(key);
+        self.php_quality.jobs.retain(|job| job.path != path);
+        let text = tab.state.doc.text();
+        let file = path.clone();
+        let handle = TaskManager::global()
+            .task(format!(
+                "PHP quality tools: {}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ))
+            .spawn(move |progress| {
+                let registry = PhpInterpreterRegistry::load(&root);
+                let mut analysis = Analysis {
+                    findings: Vec::new(),
+                    fixed: Vec::new(),
+                    errors: Vec::new(),
+                };
+                for (tool, config) in tools {
+                    progress.check()?;
+                    progress.set_text(tool.label());
+                    match quality::analyze(
+                        tool,
+                        &config,
+                        &root,
+                        std::slice::from_ref(&file),
+                        &registry,
+                    ) {
+                        Ok(findings) => {
+                            let findings: Vec<Finding> =
+                                findings.into_iter().filter(|f| f.path == file).collect();
+                            if tool.fixes() && !findings.is_empty() {
+                                if let Ok(fixed) = quality::format_text(
+                                    tool, &config, &root, &file, &text, &registry,
+                                ) {
+                                    if fixed != text {
+                                        analysis.fixed.push((tool, fixed));
+                                    }
+                                }
+                            }
+                            analysis.findings.extend(findings);
+                        }
+                        Err(error) => analysis.errors.push(error),
+                    }
+                }
+                Ok(analysis)
+            });
+        self.php_quality.jobs.push(Job {
+            document: key.0,
+            version: key.1,
+            path,
+            handle,
+        });
+        true
+    }
+
+    /// Per frame: idle runs for the active clean PHP editor, and finished analyses.
+    pub(super) fn poll_php_quality(&mut self) {
+        if let Some(index) = self.active.filter(|&i| i < self.tabs.len()) {
+            let state = &self.tabs[index].state;
+            if state.language == Language::Php && !state.doc.is_modified() {
+                let key = (state.doc.identity(), state.doc.version());
+                let now = std::time::Instant::now();
+                match self.php_quality.seen {
+                    Some((document, version, since))
+                        if (document, version) == key
+                            && now.duration_since(since) >= IDLE
+                            && !self.php_quality.analysed.contains(&key) =>
+                    {
+                        if !self.start_php_quality(index) {
+                            self.php_quality.analysed.insert(key);
+                        }
+                    }
+                    Some((document, version, _)) if (document, version) == key => {}
+                    _ => self.php_quality.seen = Some((key.0, key.1, now)),
+                }
+            }
+        }
+        let mut finished = Vec::new();
+        self.php_quality
+            .jobs
+            .retain_mut(|job| match job.handle.try_result() {
+                Some(result) => {
+                    finished.push((job.document, job.version, job.path.clone(), result));
+                    false
+                }
+                None => true,
+            });
+        for (document, version, path, result) in finished {
+            match result {
+                Ok(analysis) => self.publish_php_quality(document, version, &path, analysis),
+                Err(TaskError::Cancelled) => {}
+                Err(TaskError::Failed(error)) => self.set_status(error),
+            }
+        }
+    }
+
+    fn publish_php_quality(
+        &mut self,
+        document: rustphp_text::DocumentId,
+        version: u64,
+        _path: &Path,
+        analysis: Analysis,
+    ) {
+        self.php_quality.last_errors = analysis.errors.clone();
+        if let Some(error) = analysis.errors.first() {
+            self.set_status(error.lines().next().unwrap_or(error).to_string());
+        }
+        let Some(tab) = self
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.state.doc.identity() == document && tab.state.doc.version() == version)
+        else {
+            return;
+        };
+        let text = tab.state.doc.text();
+        let mut diagnostics: Vec<rustphp_core::Diagnostic> = Vec::new();
+        let mut fixes: Vec<(TextRange, Vec<QuickFix>)> = Vec::new();
+        for finding in &analysis.findings {
+            let range = finding_range(&text, finding);
+            diagnostics.push(rustphp_core::Diagnostic::new(
+                range,
+                severity(finding.severity),
+                finding.code(),
+                finding.message.clone(),
+            ));
+            let mut offered: Vec<QuickFix> = Vec::new();
+            if finding.fixable {
+                if let Some((tool, fixed)) = analysis
+                    .fixed
+                    .iter()
+                    .find(|(tool, _)| *tool == finding.tool)
+                {
+                    offered.push(QuickFix {
+                        title: format!("Fix the file with {}", tool.label()),
+                        edits: vec![(
+                            TextRange::new(0.into(), (text.len() as u32).into()),
+                            fixed.clone(),
+                        )],
+                    });
+                }
+            }
+            if let Some(suppression) = quality::suppression_fix(finding, &text) {
+                let at: TextSize = (suppression.offset as u32).into();
+                offered.push(QuickFix {
+                    title: suppression.title,
+                    edits: vec![(TextRange::empty(at), suppression.insert)],
+                });
+            }
+            if !offered.is_empty() {
+                fixes.push((range, offered));
+            }
+        }
+        // Other external annotators (language servers) keep their findings.
+        if let Some((previous_version, previous)) = &tab.state.external_diagnostics {
+            if *previous_version == version {
+                diagnostics.extend(
+                    previous
+                        .iter()
+                        .filter(|d| !code_is_quality(d.code.as_str()))
+                        .cloned(),
+                );
+            }
+        }
+        diagnostics.truncate(1024);
+        tab.state.external_diagnostics = Some((version, diagnostics));
+        tab.state.external_fixes = Some((version, fixes));
+    }
+
+    /// Reformat Code on a PHP file with the selected external formatter
+    /// (PHP CS Fixer, `phpcbf` or Pint). Returns false when none is selected.
+    pub(super) fn php_external_format(&mut self, index: usize) -> bool {
+        let Some((root, settings)) = self.php_quality_settings() else {
+            return false;
+        };
+        let Some(tool) = settings.external_formatter else {
+            return false;
+        };
+        if self.project_safe_mode() {
+            self.set_status("Trust the project before running an external formatter");
+            return true;
+        }
+        let state = &self.tabs[index].state;
+        let Some(path) = state.path.clone() else {
+            return false;
+        };
+        let text = state.doc.text();
+        let config = settings.tool(tool);
+        let registry = PhpInterpreterRegistry::load(&root);
+        match quality::format_text(tool, &config, &root, &path, &text, &registry) {
+            Ok(formatted) if formatted == text => self.set_status("Already formatted"),
+            Ok(formatted) => {
+                let lines = crate::editor::save_actions::changed_lines(&text, &formatted).len();
+                self.tabs[index].state.apply_text_edits(
+                    vec![(
+                        TextRange::new(0.into(), (text.len() as u32).into()),
+                        formatted,
+                    )],
+                    "Reformat Code",
+                );
+                self.set_status(format!("{lines} lines reformatted with {}", tool.label()));
+            }
+            Err(error) => self.set_status(error),
+        }
+        true
+    }
+
+    /// Inspect Code: the enabled tools over the project's PHP files, as
+    /// Project Errors rows `(path, [(line, column, diagnostic)])`.
+    pub(super) fn php_quality_batch(
+        &mut self,
+    ) -> Option<
+        impl FnOnce(&rustphp_core::ProgressReporter) -> Vec<super::project_problems::FileErrors>
+            + Send
+            + 'static,
+    > {
+        if self.project_safe_mode() {
+            return None;
+        }
+        let (root, settings) = self.php_quality_settings()?;
+        let tools: Vec<(QualityTool, ToolConfig)> = settings
+            .enabled()
+            .into_iter()
+            .map(|tool| (tool, settings.tool(tool)))
+            .collect();
+        if tools.is_empty() {
+            return None;
+        }
+        Some(move |progress: &rustphp_core::ProgressReporter| {
+            let registry = PhpInterpreterRegistry::load(&root);
+            let files: Vec<PathBuf> = rustphp_project::files::project_files_in_with_cancel(
+                &rustphp_project::ProjectScope::new(root.clone()),
+                &|| progress.is_cancelled(),
+            )
+            .into_iter()
+            .filter(|p| {
+                rustphp_run::php::is_php_script(p)
+                    && !p.components().any(|c| c.as_os_str() == "vendor")
+            })
+            .take(5000)
+            .collect();
+            let mut by_file: std::collections::BTreeMap<
+                PathBuf,
+                Vec<(usize, usize, rustphp_core::Diagnostic)>,
+            > = Default::default();
+            for (tool, config) in tools {
+                if progress.is_cancelled() || files.is_empty() {
+                    break;
+                }
+                progress.set_text(tool.label());
+                let findings = match quality::analyze(tool, &config, &root, &files, &registry) {
+                    Ok(findings) => findings,
+                    Err(error) => {
+                        log::warn!("{error}");
+                        continue;
+                    }
+                };
+                for finding in findings {
+                    let text = std::fs::read_to_string(&finding.path).unwrap_or_default();
+                    let range = finding_range(&text, &finding);
+                    by_file.entry(finding.path.clone()).or_default().push((
+                        finding.line.saturating_sub(1),
+                        finding.column.unwrap_or(1).saturating_sub(1),
+                        rustphp_core::Diagnostic::new(
+                            range,
+                            severity(finding.severity),
+                            finding.code(),
+                            finding.message.clone(),
+                        ),
+                    ));
+                }
+            }
+            by_file
+                .into_iter()
+                .map(|(path, mut rows)| {
+                    rows.sort_by_key(|(line, column, _)| (*line, *column));
+                    (path, rows)
+                })
+                .collect()
+        })
+    }
+
+    /// Settings › PHP › Quality Tools.
+    pub(super) fn page_php_quality_tools(&mut self, ui: &mut egui::Ui) {
+        let dim = self.theme.text_dim;
+        ui.heading("Quality Tools");
+        let Some((root, mut settings)) = self.php_quality_settings() else {
+            ui.label(
+                egui::RichText::new("Open a project to configure its PHP quality tools.")
+                    .color(dim),
+            );
+            return;
+        };
+        let before = settings.clone();
+        let interpreters = PhpInterpreterRegistry::load(&root).names();
+        ui.label(
+            egui::RichText::new(
+                "Tools run on the fly (on save and when the editor is idle) as inspections, in Code › Inspect Code, and as quick-fixes. Stored in .rustphp/php-quality-tools.json.",
+            )
+            .color(dim)
+            .small(),
+        );
+        ui.horizontal(|ui| {
+            let label = ui.label("External formatter (Reformat Code):");
+            egui::ComboBox::from_id_salt("php_external_formatter")
+                .selected_text(
+                    settings
+                        .external_formatter
+                        .map(|t| t.label())
+                        .unwrap_or("None (built-in)"),
+                )
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut settings.external_formatter, None, "None (built-in)");
+                    for tool in QualityTool::ALL.into_iter().filter(|t| t.fixes()) {
+                        let label = if tool == QualityTool::Phpcs {
+                            "PHP_CodeSniffer (phpcbf)"
+                        } else {
+                            tool.label()
+                        };
+                        ui.selectable_value(&mut settings.external_formatter, Some(tool), label);
+                    }
+                })
+                .combo_labelled(&label);
+        });
+        let mut baseline: Option<QualityTool> = None;
+        for tool in QualityTool::ALL {
+            let detected = quality::detected(&root, tool);
+            let config = settings.tool_mut(tool);
+            ui.separator();
+            egui::CollapsingHeader::new(format!(
+                "{}{}",
+                tool.label(),
+                if detected { "  (vendor/bin)" } else { "" }
+            ))
+            .id_salt(("php_quality_tool", tool.id()))
+            .default_open(config.enabled)
+            .show(ui, |ui| {
+                ui.checkbox(&mut config.enabled, "Enabled");
+                ui.checkbox(&mut config.on_the_fly, "Run on the fly (on save / idle)");
+                egui::Grid::new(("php_quality_grid", tool.id()))
+                    .num_columns(2)
+                    .spacing([12.0, 4.0])
+                    .show(ui, |ui| {
+                        let label = ui.label("Interpreter");
+                        egui::ComboBox::from_id_salt(("php_quality_interpreter", tool.id()))
+                            .selected_text(if config.interpreter.is_empty() {
+                                "Project Default"
+                            } else {
+                                config.interpreter.as_str()
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut config.interpreter,
+                                    String::new(),
+                                    "Project Default",
+                                );
+                                for name in &interpreters {
+                                    ui.selectable_value(
+                                        &mut config.interpreter,
+                                        name.clone(),
+                                        name,
+                                    );
+                                }
+                            })
+                            .combo_labelled(&label);
+                        ui.end_row();
+                        let field =
+                            |ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str| {
+                                ui.label(label);
+                                ui.add(
+                                    egui::TextEdit::singleline(value)
+                                        .desired_width(340.0)
+                                        .hint_text(hint),
+                                );
+                                ui.end_row();
+                            };
+                        field(
+                            ui,
+                            "Path",
+                            &mut config.path,
+                            &format!("blank: vendor/bin/{}", tool.binary()),
+                        );
+                        field(
+                            ui,
+                            "Configuration file",
+                            &mut config.config,
+                            match tool {
+                                QualityTool::Phpcs => "phpcs.xml (blank: auto)",
+                                QualityTool::PhpCsFixer => ".php-cs-fixer.dist.php (blank: auto)",
+                                QualityTool::Phpstan => "phpstan.neon (blank: auto)",
+                                QualityTool::Psalm => "psalm.xml (blank: auto)",
+                                QualityTool::Phpmd => "custom ruleset XML",
+                                QualityTool::Pint => "pint.json (blank: auto)",
+                            },
+                        );
+                        match tool {
+                            QualityTool::Phpcs => {
+                                field(
+                                    ui,
+                                    "Coding standard",
+                                    &mut config.ruleset,
+                                    "PSR12, PSR2, Squiz, PEAR, Zend or a path",
+                                );
+                                field(
+                                    ui,
+                                    "installed_paths",
+                                    &mut config.installed_paths,
+                                    "vendor/slevomat/coding-standard",
+                                );
+                                ui.label("");
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut config.show_sniff, "Show sniff names");
+                                    ui.checkbox(
+                                        &mut config.warnings_as_weak,
+                                        "Warnings as weak warnings",
+                                    );
+                                });
+                                ui.end_row();
+                            }
+                            QualityTool::PhpCsFixer => {
+                                field(
+                                    ui,
+                                    "Ruleset",
+                                    &mut config.ruleset,
+                                    "@PSR12, @PER-CS, @Symfony, @PhpCsFixer",
+                                );
+                                ui.label("");
+                                ui.checkbox(&mut config.allow_risky, "Allow risky rules");
+                                ui.end_row();
+                            }
+                            QualityTool::Phpstan => {
+                                field(ui, "Level", &mut config.level, "0–10 or max");
+                                field(ui, "Autoload file", &mut config.autoload, "optional");
+                            }
+                            QualityTool::Psalm => {
+                                ui.label("");
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut config.show_info, "Show info");
+                                    ui.checkbox(
+                                        &mut config.find_unused,
+                                        "Find unused code (batch)",
+                                    );
+                                    ui.label("Threads");
+                                    ui.add(egui::DragValue::new(&mut config.threads).range(1..=64));
+                                });
+                                ui.end_row();
+                            }
+                            QualityTool::Phpmd => {
+                                field(
+                                    ui,
+                                    "Rulesets",
+                                    &mut config.ruleset,
+                                    "cleancode,codesize,controversial,design,naming,unusedcode",
+                                );
+                            }
+                            QualityTool::Pint => {
+                                field(
+                                    ui,
+                                    "Preset",
+                                    &mut config.ruleset,
+                                    "laravel, psr12, per, symfony (blank: pint.json)",
+                                );
+                            }
+                        }
+                        field(
+                            ui,
+                            "Memory limit",
+                            &mut config.memory_limit,
+                            "e.g. 1G or -1",
+                        );
+                        ui.label("Timeout (s)");
+                        ui.add(egui::DragValue::new(&mut config.timeout_secs).range(1..=3600));
+                        ui.end_row();
+                    });
+                if matches!(tool, QualityTool::Phpstan | QualityTool::Psalm)
+                    && ui.button("Generate / update baseline").clicked()
+                {
+                    baseline = Some(tool);
+                }
+            });
+        }
+        if settings != before {
+            match settings.save(&root) {
+                Ok(()) => {
+                    self.php_quality.settings = Some((root.clone(), settings.clone()));
+                    self.php_quality.analysed.clear();
+                }
+                Err(error) => {
+                    self.set_status(format!("Cannot save the quality tool settings: {error}"))
+                }
+            }
+        }
+        if let Some(tool) = baseline {
+            let config = settings.tool(tool);
+            let registry = PhpInterpreterRegistry::load(&root);
+            match quality::baseline_command(tool, &config, &root, &registry) {
+                Ok(file) => self.set_status(format!(
+                    "{} baseline written to {}",
+                    tool.label(),
+                    file.display()
+                )),
+                Err(error) => self.set_status(error),
+            }
+        }
+        if let Some(error) = self.php_quality.last_errors.first() {
+            ui.separator();
+            ui.label(
+                egui::RichText::new(format!("Last run: {error}"))
+                    .color(self.theme.warning)
+                    .small(),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = include_str!("../../../rustphp-run/tests/fixtures/php_quality/Sample.php");
+
+    /// A scratch project inside the quality-tool fixture (tools in `vendor/bin`).
+    fn project() -> Option<(tempfile::TempDir, PathBuf)> {
+        let fixture = std::env::var_os("RUSTPHP_PHP_QUALITY_PROJECT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp/rustpy-work/tmp/p5qt"));
+        if !fixture.join("vendor/bin/phpstan").is_file() {
+            return None;
+        }
+        let dir = tempfile::Builder::new()
+            .prefix("qt-ui-")
+            .tempdir_in(&fixture)
+            .unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/Sample.php"), SAMPLE).unwrap();
+        std::os::unix::fs::symlink(fixture.join("vendor"), root.join("vendor")).unwrap();
+        Some((dir, root))
+    }
+
+    #[test]
+    fn ranges_follow_columns_or_lines() {
+        let text = "<?php\n    $value = 1;\nreturn;\n";
+        let finding = |line, column, end_column| Finding {
+            tool: QualityTool::Psalm,
+            path: PathBuf::new(),
+            line,
+            column,
+            end_line: None,
+            end_column,
+            severity: FindingSeverity::Warning,
+            message: String::new(),
+            rule: String::new(),
+            fixable: false,
+        };
+        let slice = |r: TextRange| &text[usize::from(r.start())..usize::from(r.end())];
+        assert_eq!(
+            slice(finding_range(text, &finding(2, Some(5), Some(11)))),
+            "$value"
+        );
+        assert_eq!(
+            slice(finding_range(text, &finding(2, Some(5), None))),
+            "$value"
+        );
+        assert_eq!(
+            slice(finding_range(text, &finding(2, None, None))),
+            "$value = 1;"
+        );
+        assert_eq!(slice(finding_range(text, &finding(9, None, None))), "");
+        assert!(code_is_quality("phpstan:return.type"));
+        assert!(!code_is_quality("intelephense:P1013"));
+    }
+
+    #[test]
+    fn phpstan_annotations_quick_fixes_and_external_formatter() {
+        let Some((_dir, root)) = project() else {
+            return;
+        };
+        let mut settings = QualityToolsSettings::default();
+        {
+            let stan = settings.tool_mut(QualityTool::Phpstan);
+            stan.enabled = true;
+            stan.level = "8".into();
+        }
+        settings.tool_mut(QualityTool::PhpCsFixer).enabled = true;
+        settings.external_formatter = Some(QualityTool::PhpCsFixer);
+        settings.save(&root).unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(&root);
+        let file = root.join("src/Sample.php");
+        app.open_file(&file);
+        let index = app.active.unwrap();
+        assert!(app.start_php_quality(index), "the on-the-fly tools start");
+        let start = std::time::Instant::now();
+        while !app.php_quality.jobs.is_empty() && start.elapsed().as_secs() < 120 {
+            app.poll_php_quality();
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        assert!(
+            app.php_quality.last_errors.is_empty(),
+            "{:?}",
+            app.php_quality.last_errors
+        );
+        let state = &mut app.tabs[index].state;
+        let diagnostics = state.diagnostics();
+        let stan = diagnostics
+            .iter()
+            .find(|d| d.code == "phpstan:return.type")
+            .expect("PHPStan annotation");
+        assert_eq!(state.doc.line_of(stan.range.start()), 6);
+        assert!(diagnostics
+            .iter()
+            .any(|d| d.code.starts_with("php-cs-fixer")));
+        let fixes = crate::app::analysis_jobs::current_quick_fixes(state).into_owned();
+        let titles: Vec<&str> = fixes
+            .iter()
+            .flat_map(|(_, f)| f.iter().map(|f| f.title.as_str()))
+            .collect();
+        assert!(
+            titles.contains(&"Ignore this error (@phpstan-ignore return.type)"),
+            "{titles:?}"
+        );
+        assert!(
+            titles.contains(&"Fix the file with PHP CS Fixer"),
+            "{titles:?}"
+        );
+        // Reformat Code uses the selected external formatter.
+        assert!(app.php_external_format(index));
+        assert!(app.tabs[index].state.doc.text().contains("class Sample\n{"));
+    }
+}

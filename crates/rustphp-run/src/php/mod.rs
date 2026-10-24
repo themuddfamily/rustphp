@@ -9,6 +9,7 @@
 pub mod console_filters;
 pub mod interpreter;
 pub mod preview;
+pub mod quality;
 pub mod web;
 
 use std::path::Path;
