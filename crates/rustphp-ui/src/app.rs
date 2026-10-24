@@ -33,6 +33,7 @@ use rustphp_syntax::ast::AstNode;
 
 mod a11y_ui;
 mod composer_ui;
+mod php_config_ui;
 pub(crate) use composer_ui::composer_json_diagnostics;
 #[cfg(test)]
 mod accessibility_connected_tests;
@@ -207,6 +208,7 @@ mod parameter_info_ui;
 mod path_variables_ui;
 mod php_new_class_ui;
 mod php_project_ui;
+mod php_run_ui;
 mod php_settings_ui;
 mod php_smart_keys_ui;
 mod php_status;
@@ -1133,6 +1135,10 @@ pub struct IdeApp {
     pub screenshot_path: Option<PathBuf>,
     /// Smoke test: run the opened file on startup.
     pub run_on_start: bool,
+    /// PHP built-in servers waiting to be opened in the browser once they listen.
+    php_servers: Vec<rustphp_run::php::BuiltinServer>,
+    /// The PHP built-in server behind "Open in browser" for `.php` files.
+    php_preview: Option<rustphp_run::php::PreviewServer>,
     /// Smoke test: open the terminal and type this command.
     pub terminal_on_start: Option<String>,
     startup_terminal_session: Option<u64>,
@@ -1399,6 +1405,8 @@ impl IdeApp {
             exit_requested: false,
             screenshot_path: None,
             run_on_start: false,
+            php_servers: Vec::new(),
+            php_preview: None,
             terminal_on_start: None,
             startup_terminal_session: None,
             tool_on_start: None,
@@ -2394,6 +2402,15 @@ impl IdeApp {
             lines.extend(f.scenarios.iter().map(|s| s.line.saturating_sub(1)));
             return lines;
         }
+        if tab
+            .state
+            .path
+            .as_deref()
+            .is_some_and(rustphp_run::php::is_php_script)
+        {
+            // PHP files: the ▶ on the `<?php` line runs the file (PHP Script).
+            return vec![rustphp_run::php::run_line(&tab.state.doc.text())];
+        }
         if tab.state.language != Language::Python
             || tab
                 .state
@@ -3325,6 +3342,9 @@ impl IdeApp {
             return;
         }
         if self.open_markdown_completion(explicit) {
+            return;
+        }
+        if self.open_php_config_completion(explicit) {
             return;
         }
         if self.open_composer_completion(explicit) {
@@ -8870,6 +8890,7 @@ impl IdeApp {
         }
         let controls_available = self.non_text_controls_available(ui.ctx());
         self.composer_editor_banner(ui, i);
+        self.php_ini_toolbar(ui, i);
         self.data_files_toolbar(ui, i);
         if ui
             .add_enabled_ui(controls_available, |ui| self.csv_table_area(ui, i))
@@ -13096,6 +13117,7 @@ impl eframe::App for IdeApp {
         self.diagnostics_workspace_ui(&ctx);
         self.debug_log_settings_ui(&ctx);
         self.frame_count += 1;
+        self.poll_php_servers(&ctx);
         if self.run_on_start && self.frame_count == 3 {
             self.run_on_start = false;
             self.run_action(true);

@@ -244,6 +244,7 @@ impl IdeApp {
                 ComposerEvent::OpenUrl(url) => self.open_url(&url),
                 ComposerEvent::OpenFile(path) => self.open_file(&path),
                 ComposerEvent::Status(message) => self.set_status(message),
+                ComposerEvent::OpenSettings => self.open_settings_page("php-composer"),
             }
         }
     }

@@ -205,6 +205,10 @@ pub fn gutter_targets_in(
     text: &str,
     parse: &Parse,
 ) -> Vec<(usize, GutterTarget)> {
+    if rustphp_run::php::is_php_script(path) {
+        // PHP files: one ▶ on the `<?php` line runs the file (PHP Script).
+        return vec![(rustphp_run::php::run_line(text), GutterTarget::Script)];
+    }
     let mut out: Vec<(usize, GutterTarget)> = Vec::new();
     for test in rustphp_syntax::doctest::discover(text, parse) {
         if let Some(first) = test.lines.first() {
@@ -347,9 +351,20 @@ fn relative(root: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// The PHP Script configuration of a PHP file; scratches run from the
+/// project root with the project's Composer autoloader prepended.
+pub fn php_config(root: &Path, path: &Path) -> RunConfig {
+    if !root.as_os_str().is_empty() && crate::scratches::is_scratch(path) {
+        rustphp_run::php::scratch_config(path, root)
+    } else {
+        rustphp_run::php::script_config(path)
+    }
+}
+
 /// The configuration a ▶ target runs.
 pub fn config_for_target(root: &Path, path: &Path, target: &GutterTarget) -> RunConfig {
     match target {
+        GutterTarget::Script if rustphp_run::php::is_php_script(path) => php_config(root, path),
         GutterTarget::Script => RunConfig::for_script(path),
         GutterTarget::Test { id, .. } => test_config(id, root),
         GutterTarget::Doctest => doctest_config(path),
@@ -368,6 +383,9 @@ pub fn config_for_target(root: &Path, path: &Path, target: &GutterTarget) -> Run
 /// What "Current File" runs for an editor file: the tests of a test file,
 /// otherwise the file as a script.
 pub fn file_config(root: &Path, path: &Path, text: &str) -> RunConfig {
+    if rustphp_run::php::is_php_script(path) {
+        return php_config(root, path);
+    }
     if rustphp_test::is_test_file_in(root, path) && !located_tests(root, path, text).is_empty() {
         return RunConfig::for_pytest(&relative(root, path), root);
     }
@@ -377,6 +395,9 @@ pub fn file_config(root: &Path, path: &Path, text: &str) -> RunConfig {
 /// "Run/Debug context configuration" for the caret line: the innermost test
 /// around the caret, else the file's tests (test files), else the script.
 pub fn context_config(root: &Path, path: &Path, text: &str, caret_line0: usize) -> RunConfig {
+    if rustphp_run::php::is_php_script(path) {
+        return php_config(root, path);
+    }
     let starts = line_starts(text);
     let parse = rustphp_syntax::parse(text);
     for doctest in rustphp_syntax::doctest::discover(text, &parse) {
@@ -451,6 +472,43 @@ pub fn target_path(root: &Path, target: &str) -> PathBuf {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn php_files_run_as_php_scripts() {
+        let root = Path::new("/project");
+        let path = root.join("public/index.php");
+        let text = "#!/usr/bin/env php\n<?php\nfunction test_x() {}\necho 1;\n";
+        assert_eq!(
+            gutter_targets(root, &path, text),
+            [(1, GutterTarget::Script)],
+            "one ▶ on the open tag, no Python test markers"
+        );
+        for cfg in [
+            config_for_target(root, &path, &GutterTarget::Script),
+            file_config(root, &path, text),
+            context_config(root, &path, text, 3),
+        ] {
+            assert_eq!(cfg.name, "index.php");
+            let spec = cfg.type_options.as_ref().unwrap();
+            assert_eq!(
+                spec.kind,
+                rustphp_project::configuration_types::ConfigurationType::PhpScript
+            );
+            assert_eq!(spec.target, path.to_string_lossy());
+            assert!(matches!(
+                &cfg.kind,
+                RunConfigKind::Program { program, args }
+                    if program == Path::new("php") && args == &[path.to_string_lossy().into_owned()]
+            ));
+        }
+        // PHP scratches run from the project root.
+        let scratch = crate::scratches::scratch_dir().join("scratch_7.php");
+        let cfg = config_for_target(root, &scratch, &GutterTarget::Script);
+        assert_eq!(cfg.working_dir.as_deref(), Some(root));
+        assert_eq!(cfg.name, "scratch_7.php");
+        assert_eq!(ContextAction::for_path(&path).len(), 4);
+        assert_eq!(ContextAction::for_path(Path::new("/p/a.py")).len(), 7);
+    }
 
     const TESTS: &str = r#"import unittest
 import pytest
@@ -755,6 +813,21 @@ impl ContextAction {
         Self::Modify,
         Self::Create,
     ];
+    /// The P2 PHP Script actions (coverage and profiling arrive with Xdebug, P3).
+    pub const PHP: [Self; 4] = [
+        Self::Launch(RunMode::Run),
+        Self::Launch(RunMode::Debug),
+        Self::Modify,
+        Self::Create,
+    ];
+    /// The actions offered for a run target at `path`.
+    pub fn for_path(path: &Path) -> &'static [Self] {
+        if rustphp_run::php::is_php_script(path) {
+            &Self::PHP
+        } else {
+            &Self::ALL
+        }
+    }
     pub fn label(self) -> &'static str {
         match self {
             Self::Launch(mode) => mode.label(),

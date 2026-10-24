@@ -14,6 +14,7 @@ use egui::Vec2;
 use rustphp_project::{Interpreter, RunConfig, RunConfigKind, RunConfigStore};
 
 use crate::theme::UiTheme;
+mod php_form;
 mod workflow_form;
 use rustphp_project::configuration_types::{ConfigurationType, TargetKind};
 
@@ -30,6 +31,8 @@ pub struct DialogInput<'a> {
     pub root: &'a Path,
     pub interpreters: &'a [Interpreter],
     pub project_interpreter: Option<&'a Interpreter>,
+    /// Names of the configured PHP CLI interpreters.
+    pub php_interpreters: &'a [String],
 }
 
 /// Configuration kinds offered by the "+" menu.
@@ -389,13 +392,17 @@ fn form(
     other_names: &[String],
     input: &DialogInput,
 ) -> bool {
-    let mut changed = typed_form(ui, cfg);
+    let mut changed = typed_form(ui, cfg, input.php_interpreters);
     let typed = cfg.type_options.is_some();
     let is_test = matches!(
         cfg.kind,
         RunConfigKind::Pytest { .. } | RunConfigKind::Unittest { .. }
     );
     let is_shell = matches!(cfg.kind, RunConfigKind::ShellScript { .. });
+    let php = cfg
+        .type_options
+        .as_ref()
+        .is_some_and(|spec| spec.kind.is_php());
     egui::Grid::new("run_cfg_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
         ui.label("Name:");
         ui.vertical(|ui| {
@@ -481,7 +488,7 @@ fn form(
         ui.label(if is_test { "Additional arguments:" } else { "Parameters:" });
         changed |= ui.add(egui::TextEdit::singleline(&mut cfg.parameters).desired_width(FIELD_WIDTH).hint_text("$FilePath$, $FileDir$, $ProjectFileDir$ and $Prompt$ are expanded")).changed();
         ui.end_row();
-        if !is_shell {
+        if !is_shell && !php {
             let interpreter_label = ui.label("Python interpreter:");
             let project_label = input.project_interpreter.map(|i| format!("Project Default ({})", i.label())).unwrap_or_else(|| "Project Default".to_string());
             let current = match &cfg.interpreter {
@@ -504,6 +511,11 @@ fn form(
             ui.end_row();
             ui.label("Interpreter options:");
             changed |= ui.add(egui::TextEdit::singleline(&mut cfg.interpreter_options).desired_width(FIELD_WIDTH).hint_text("-X dev -W error")).changed();
+            ui.end_row();
+        }
+        if php {
+            ui.label("Interpreter options:");
+            changed |= ui.add(egui::TextEdit::singleline(&mut cfg.interpreter_options).desired_width(FIELD_WIDTH).hint_text("-n -d memory_limit=1G")).changed();
             ui.end_row();
         }
         ui.label("Working directory:");
@@ -569,12 +581,14 @@ fn form(
         ui.label("Storage:");
         changed |= ui.checkbox(&mut cfg.shared, "Store as project file (share through version control)").changed();
         ui.end_row();
+        if !php {
         ui.label("PYTHONPATH:");
         ui.vertical(|ui| {
             changed |= ui.checkbox(&mut cfg.add_content_roots, "Add content roots to PYTHONPATH").changed();
             changed |= ui.checkbox(&mut cfg.add_source_roots, "Add source roots to PYTHONPATH").changed();
         });
         ui.end_row();
+        }
         if !is_test {
             ui.label("Execution:");
             ui.vertical(|ui| {
@@ -621,12 +635,24 @@ fn form(
 }
 
 /// The type-specific editor is intentionally separate from shared launch options.
-fn typed_form(ui: &mut egui::Ui, cfg: &mut RunConfig) -> bool {
+fn typed_form(ui: &mut egui::Ui, cfg: &mut RunConfig, php_interpreters: &[String]) -> bool {
     let Some(spec) = &mut cfg.type_options else {
         return false;
     };
     let mut changed = false;
     ui.heading(spec.label());
+    if spec.kind.is_php() {
+        let changed = php_form::fields(ui, spec, php_interpreters);
+        let options = spec.clone();
+        if changed {
+            if let Ok(lowered) = options.materialize(cfg) {
+                cfg.kind = lowered.kind;
+                cfg.add_content_roots = lowered.add_content_roots;
+                cfg.add_source_roots = lowered.add_source_roots;
+            }
+        }
+        return changed;
+    }
     egui::Grid::new("configuration_type_options")
         .num_columns(2)
         .show(ui, |ui| {

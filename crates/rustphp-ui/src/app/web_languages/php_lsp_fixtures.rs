@@ -153,9 +153,10 @@ fn language_server_results_reach_editor_surfaces() {
         pending(Kind::FoldingRange, &snapshot),
         &json!([{"startLine":2,"endLine":4},{"startLine":3,"endLine":3}]),
     );
+    // PHP folds come from the native folder; a server's ranges never replace them.
     let folds = app.tabs[index].state.fold_regions().to_vec();
     assert_eq!(folds.len(), 1);
-    assert_eq!((folds[0].first_line, folds[0].last_line), (2, 4));
+    assert_eq!((folds[0].first_line, folds[0].last_line), (2, 3));
     app.web_result(
         &key,
         pending(Kind::InlayHints, &snapshot),

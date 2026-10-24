@@ -33,6 +33,8 @@ pub enum ComposerEvent {
     OpenUrl(String),
     OpenFile(PathBuf),
     Status(String),
+    /// Open Languages & Frameworks › PHP › Composer.
+    OpenSettings,
 }
 
 type Rx<T> = Option<Receiver<Result<T, String>>>;
@@ -70,7 +72,6 @@ pub struct ComposerPanel {
     /// The Require form: package, chosen version constraint, dev.
     require_version: String,
     require_dev: bool,
-    show_settings: bool,
     exe_check_rx: Rx<String>,
     exe_status: Option<String>,
     download_rx: Rx<PathBuf>,
@@ -438,11 +439,11 @@ impl ComposerPanel {
                 self.refresh();
             }
             if ui
-                .selectable_label(self.show_settings, "⚙ Settings")
-                .on_hover_text("Settings › PHP › Composer")
+                .button("⚙ Settings")
+                .on_hover_text("Languages & Frameworks › PHP › Composer")
                 .clicked()
             {
-                self.show_settings = !self.show_settings;
+                events.push(ComposerEvent::OpenSettings);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let label = exe
@@ -472,9 +473,6 @@ impl ComposerPanel {
                 theme.text_dim
             }));
         }
-        if self.show_settings {
-            self.settings_ui(ui, theme, &root);
-        }
         ui.separator();
         if let Some(e) = &self.load_error {
             if has_manifest {
@@ -492,7 +490,9 @@ impl ComposerPanel {
         events
     }
 
-    fn settings_ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, root: &Path) {
+    /// Languages & Frameworks › PHP › Composer (shown on that settings page).
+    pub fn settings_ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, root: &Path) {
+        self.poll();
         let mut changed = false;
         ui.group(|ui| {
             ui.label(egui::RichText::new("Settings › PHP › Composer").strong());

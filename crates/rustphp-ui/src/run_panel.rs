@@ -57,6 +57,8 @@ pub struct RunPanel {
     pub focused: bool,
     /// Run Anything, the Run…/Debug… choosers and the Stop picker.
     pub launcher: crate::run_anything::Launcher,
+    /// Remote → local mappings of PHP sessions' console links (remote interpreters).
+    pub link_mappers: std::collections::HashMap<u64, rustphp_run::php::PathMapper>,
 }
 
 #[derive(Default)]
@@ -120,6 +122,7 @@ impl Default for RunPanel {
             keyboard_session: None,
             focused: false,
             launcher: Default::default(),
+            link_mappers: Default::default(),
         }
     }
 }
@@ -703,6 +706,20 @@ impl RunPanel {
         for action in actions {
             match action {
                 ConsoleAction::OpenFile(path, line) => {
+                    // PHP: remote (container/server) paths map to project files.
+                    let path = self
+                        .link_mappers
+                        .get(&session.id)
+                        .cloned()
+                        .or_else(|| {
+                            session
+                                .config
+                                .as_ref()
+                                .map(rustphp_run::php::console_mapper)
+                        })
+                        .filter(|mapper| !mapper.is_empty())
+                        .map(|mapper| mapper.map(&path))
+                        .unwrap_or(path);
                     if let Some(path) = tab
                         .external_links
                         .as_ref()

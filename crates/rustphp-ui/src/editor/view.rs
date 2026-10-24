@@ -1900,7 +1900,8 @@ pub fn show(
                     ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
                 }
                 let cell = state.language == super::Language::Python && super::console_code::is_cell_marker(&state.doc.line_text(line));
-                if state.language == super::Language::Python && !cell {
+                let php = state.path.as_deref().is_some_and(rustphp_run::php::is_php_script);
+                if (state.language == super::Language::Python || php) && !cell {
                     let owner = ui.data(|data| data.get_temp::<crate::run_context::ProjectOwner>(crate::run_context::owner_key(view.id))).unwrap_or_default();
                     let authority = egui::Id::new((&owner, state.doc.identity(), state.doc.version(), &state.path, line));
                     let popup_id = egui::Popup::default_response_id(&r).with(authority);
@@ -1912,7 +1913,8 @@ pub fn show(
                     let menu = if cfg.keyboard {
                         egui::Popup::menu(&r).id(popup_id).show(|ui| {
                             let mut chosen = None;
-                            for action in crate::run_context::ContextAction::ALL {
+                            let actions = if php { &crate::run_context::ContextAction::PHP[..] } else { &crate::run_context::ContextAction::ALL[..] };
+                            for &action in actions {
                                 if ui.button(action.label()).clicked() { chosen = Some(action); ui.close(); }
                             }
                             chosen
@@ -2317,7 +2319,8 @@ pub fn show(
             let has_cells = is_python && state.doc.rope().lines().any(|l| l.chars().next() == Some('#') && super::console_code::is_cell_marker(&l.to_string()));
             // Translates the submenu titles (action texts translate themselves).
             let ui = &mut crate::i18n::LocalizedUi::new(ui);
-            let source_configuration = state.path.as_ref().filter(|path| is_python && !path.starts_with("<typeshed>") && path.extension().is_some_and(|extension| extension == "py" || extension == "pyw"))
+            let is_php_file = state.path.as_deref().is_some_and(rustphp_run::php::is_php_script);
+            let source_configuration = state.path.as_ref().filter(|path| is_php_file || (is_python && !path.starts_with("<typeshed>") && path.extension().is_some_and(|extension| extension == "py" || extension == "pyw")))
                 .map(|path| crate::run_context::context_config(&run_owner.root, path, &state.doc.text(), state.doc.line_of(state.primary().head())));
             let mut run = |ui: &mut egui::Ui, a: Action| {
                 let context_action = match a {
@@ -2380,6 +2383,8 @@ pub fn show(
             run(ui, Action::DebugContext);
             if is_python {
                 for action in [Action::CoverageContext, Action::ProfileContext, Action::ModifyContextConfiguration, Action::CreateContextConfiguration] { run(ui, action); }
+            } else if is_php_file {
+                for action in [Action::ModifyContextConfiguration, Action::CreateContextConfiguration] { run(ui, action); }
             }
             if !is_python {run(ui,Action::DataFileTools);if is_json{run(ui,Action::CopyJsonPath);}}
             if is_python {

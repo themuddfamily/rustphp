@@ -178,6 +178,32 @@ pub(super) fn documentation_options(ui: &mut egui::Ui, enabled: &mut bool, delay
 }
 impl IdeApp {
     fn documentation_entry(&mut self, i: usize, offset: TextSize) -> Option<Entry> {
+        if let Some((markdown, origin)) = self.php_config_doc(i, offset) {
+            let path = self.tabs[i].state.path.clone()?;
+            let (signature, doc) = markdown
+                .split_once("\n\n")
+                .map(|(s, d)| (s.replace("**", ""), d.to_string()))
+                .unwrap_or((markdown.replace("**", ""), String::new()));
+            return Some(Entry {
+                info: HoverInfo {
+                    signature,
+                    docstring: (!doc.trim().is_empty()).then_some(doc),
+                    origin: Some(origin),
+                    kind: None,
+                },
+                external: None,
+                path: path.clone(),
+                offset,
+                context: path,
+                context_text: self.tabs[i].state.doc.text().into(),
+                problems: crate::editor::diag_style::messages_at(
+                    &self.tabs[i].state.diagnostics(),
+                    offset,
+                ),
+                peps: vec![],
+                doc_owner: None,
+            });
+        }
         let (analysis, file) = self.analysis_file(i)?;
         let token = features::ident_at(&file, offset)?;
         let word = token.text();

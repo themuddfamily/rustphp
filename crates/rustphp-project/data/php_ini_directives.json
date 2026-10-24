@@ -1,0 +1,2161 @@
+{
+    "meta": {
+        "generated_by": "scripts/gen-php-ini-directives.sh",
+        "php_version": "8.4.26",
+        "documentation": "php.ini-development from PHP 8.4.26 (PHP License 3.01)"
+    },
+    "directives": [
+        {
+            "name": "SMTP",
+            "default": "localhost",
+            "access": "all",
+            "extension": "Core",
+            "doc": "For Win32 only.",
+            "url": "https://php.net/smtp"
+        },
+        {
+            "name": "allow_url_fopen",
+            "default": "1",
+            "access": "system",
+            "extension": "Core",
+            "doc": "Whether to allow the treatment of URLs (like http:// or ftp://) as files.",
+            "url": "https://php.net/allow-url-fopen"
+        },
+        {
+            "name": "allow_url_include",
+            "default": "0",
+            "access": "system",
+            "extension": "Core",
+            "doc": "Whether to allow include/require to open URLs (like https:// or ftp://) as files.",
+            "url": "https://php.net/allow-url-include"
+        },
+        {
+            "name": "arg_separator.input",
+            "default": "&",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "List of separator(s) used by PHP to parse input URLs into variables.\nPHP's default setting is \"&\".\nNOTE: Every character in this directive is considered as separator!\nExample:",
+            "url": "https://php.net/arg-separator.input"
+        },
+        {
+            "name": "arg_separator.output",
+            "default": "&",
+            "access": "all",
+            "extension": "Core",
+            "doc": "The separator used in PHP generated URLs to separate arguments.\nPHP's default setting is \"&\".\nExample:",
+            "url": "https://php.net/arg-separator.output"
+        },
+        {
+            "name": "assert.active",
+            "default": "1",
+            "access": "all",
+            "extension": "standard",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "assert.bail",
+            "default": "0",
+            "access": "all",
+            "extension": "standard",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "assert.callback",
+            "default": "",
+            "access": "all",
+            "extension": "standard",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "assert.exception",
+            "default": "1",
+            "access": "all",
+            "extension": "standard",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "assert.warning",
+            "default": "1",
+            "access": "all",
+            "extension": "standard",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "auto_append_file",
+            "default": "",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "Automatically add files after PHP document.",
+            "url": "https://php.net/auto-append-file"
+        },
+        {
+            "name": "auto_detect_line_endings",
+            "default": "0",
+            "access": "all",
+            "extension": "standard",
+            "doc": "If your scripts have to deal with files from Macintosh systems,\nor you are running on a Mac and need to deal with files from\nunix or win32 systems, setting this flag will cause PHP to\nautomatically detect the EOL character in those files so that\nfgets() and file() will work regardless of the source of the file.",
+            "url": "https://php.net/auto-detect-line-endings"
+        },
+        {
+            "name": "auto_globals_jit",
+            "default": "1",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "When enabled, the ENV, REQUEST and SERVER variables are created when they're\nfirst used (Just In Time) instead of when the script starts. If these\nvariables are not used within a script, having this directive on will result\nin a performance gain. The PHP directive register_argc_argv must be disabled\nfor this directive to have any effect.",
+            "url": "https://php.net/auto-globals-jit"
+        },
+        {
+            "name": "auto_prepend_file",
+            "default": "",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "Automatically add files before PHP document.",
+            "url": "https://php.net/auto-prepend-file"
+        },
+        {
+            "name": "browscap",
+            "default": "",
+            "access": "system",
+            "extension": "Core",
+            "doc": "",
+            "url": "https://php.net/browscap"
+        },
+        {
+            "name": "cli.pager",
+            "default": "",
+            "access": "all",
+            "extension": "readline",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "cli.prompt",
+            "default": "\\b \\> ",
+            "access": "all",
+            "extension": "readline",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "curl.cainfo",
+            "default": "",
+            "access": "system",
+            "extension": "curl",
+            "doc": "A default value for the CURLOPT_CAINFO option. This is required to be an\nabsolute path.",
+            "url": ""
+        },
+        {
+            "name": "date.default_latitude",
+            "default": "31.7667",
+            "access": "all",
+            "extension": "date",
+            "doc": "",
+            "url": "https://php.net/date.default-latitude"
+        },
+        {
+            "name": "date.default_longitude",
+            "default": "35.2333",
+            "access": "all",
+            "extension": "date",
+            "doc": "",
+            "url": "https://php.net/date.default-longitude"
+        },
+        {
+            "name": "date.sunrise_zenith",
+            "default": "90.833333",
+            "access": "all",
+            "extension": "date",
+            "doc": "",
+            "url": "https://php.net/date.sunrise-zenith"
+        },
+        {
+            "name": "date.sunset_zenith",
+            "default": "90.833333",
+            "access": "all",
+            "extension": "date",
+            "doc": "",
+            "url": "https://php.net/date.sunset-zenith"
+        },
+        {
+            "name": "date.timezone",
+            "default": "UTC",
+            "access": "all",
+            "extension": "date",
+            "doc": "Defines the default timezone used by the date functions",
+            "url": "https://php.net/date.timezone"
+        },
+        {
+            "name": "default_charset",
+            "default": "UTF-8",
+            "access": "all",
+            "extension": "Core",
+            "doc": "PHP's default character set is set to UTF-8.",
+            "url": "https://php.net/default-charset"
+        },
+        {
+            "name": "default_mimetype",
+            "default": "text/html",
+            "access": "all",
+            "extension": "Core",
+            "doc": "By default, PHP will output a media type using the Content-Type header. To\ndisable this, simply set it to be empty.\nPHP's built-in default media type is set to text/html.",
+            "url": "https://php.net/default-mimetype"
+        },
+        {
+            "name": "default_socket_timeout",
+            "default": "60",
+            "access": "all",
+            "extension": "standard",
+            "doc": "Default timeout for socket based streams (seconds)",
+            "url": "https://php.net/default-socket-timeout"
+        },
+        {
+            "name": "disable_classes",
+            "default": "",
+            "access": "system",
+            "extension": "Core",
+            "doc": "This directive allows you to disable certain classes.\nIt receives a comma-delimited list of class names.",
+            "url": "https://php.net/disable-classes"
+        },
+        {
+            "name": "disable_functions",
+            "default": "",
+            "access": "system",
+            "extension": "Core",
+            "doc": "This directive allows you to disable certain functions.\nIt receives a comma-delimited list of function names.",
+            "url": "https://php.net/disable-functions"
+        },
+        {
+            "name": "display_errors",
+            "default": "1",
+            "access": "all",
+            "extension": "Core",
+            "doc": "This directive controls whether or not and where PHP will output errors,\nnotices and warnings too. Error output is very useful during development, but\nit could be very dangerous in production environments. Depending on the code\nwhich is triggering the error, sensitive information could potentially leak\nout of your application such as database usernames and passwords or worse.\nFor production environments, we recommend logging errors rather than\nsending them to STDOUT.\nPossible Values:\nOff = Do not display any errors\nstderr = Display errors to STDERR (affects only CGI/CLI binaries!)\nOn or stdout = Display errors to STDOUT",
+            "url": "https://php.net/display-errors"
+        },
+        {
+            "name": "display_startup_errors",
+            "default": "0",
+            "access": "all",
+            "extension": "Core",
+            "doc": "The display of errors which occur during PHP's startup sequence are handled\nseparately from display_errors. We strongly recommend you set this to 'off'\nfor production servers to avoid leaking configuration details.",
+            "url": "https://php.net/display-startup-errors"
+        },
+        {
+            "name": "doc_root",
+            "default": "",
+            "access": "system",
+            "extension": "Core",
+            "doc": "The root of the PHP pages, used only if nonempty.\nif PHP was not compiled with FORCE_REDIRECT, you SHOULD set doc_root\nif you are running php as a CGI under any web server (other than IIS)\nsee documentation for security issues.  The alternate is to use the\ncgi.force_redirect configuration below",
+            "url": "https://php.net/doc-root"
+        },
+        {
+            "name": "docref_ext",
+            "default": "",
+            "access": "all",
+            "extension": "Core",
+            "doc": "",
+            "url": "https://php.net/docref-ext"
+        },
+        {
+            "name": "docref_root",
+            "default": "",
+            "access": "all",
+            "extension": "Core",
+            "doc": "If html_errors is set to On *and* docref_root is not empty, then PHP\nproduces clickable error messages that direct to a page describing the error\nor function causing the error in detail.\nYou can download a copy of the PHP manual from https://php.net/docs\nand change docref_root to the base URL of your local copy including the\nleading '/'. You must also specify the file extension being used including\nthe dot. PHP's default behavior is to leave these settings empty, in which\ncase no links to documentation are generated.\nNote: Never use this feature for production boxes.\nExamples",
+            "url": "https://php.net/docref-root"
+        },
+        {
+            "name": "enable_dl",
+            "default": "1",
+            "access": "system",
+            "extension": "Core",
+            "doc": "Whether or not to enable the dl() function.  The dl() function does NOT work\nproperly in multithreaded servers, such as IIS or Zeus, and is automatically\ndisabled on them.",
+            "url": "https://php.net/enable-dl"
+        },
+        {
+            "name": "enable_post_data_reading",
+            "default": "1",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "Whether PHP will read the POST data.\nThis option is enabled by default.\nMost likely, you won't want to disable this option globally. It causes $_POST\nand $_FILES to always be empty; the only way you will be able to read the\nPOST data will be through the php://input stream wrapper. This can be useful\nto proxy requests or to process the POST data in a memory efficient fashion.",
+            "url": "https://php.net/enable-post-data-reading"
+        },
+        {
+            "name": "error_append_string",
+            "default": "",
+            "access": "all",
+            "extension": "Core",
+            "doc": "String to output after an error message. PHP's default behavior is to leave\nthis setting blank.\nExample:",
+            "url": "https://php.net/error-append-string"
+        },
+        {
+            "name": "error_log",
+            "default": "",
+            "access": "all",
+            "extension": "Core",
+            "doc": "Log errors to specified file. PHP's default behavior is to leave this value\nempty.\nExample:",
+            "url": "https://php.net/error-log"
+        },
+        {
+            "name": "error_log_mode",
+            "default": "0644",
+            "access": "all",
+            "extension": "Core",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "error_prepend_string",
+            "default": "",
+            "access": "all",
+            "extension": "Core",
+            "doc": "String to output before an error message. PHP's default behavior is to leave\nthis setting blank.\nExample:",
+            "url": "https://php.net/error-prepend-string"
+        },
+        {
+            "name": "error_reporting",
+            "default": "",
+            "access": "all",
+            "extension": "Core",
+            "doc": "This directive informs PHP of which errors, warnings and notices you would like\nit to take action for. The recommended way of setting values for this\ndirective is through the use of the error level constants and bitwise\noperators. The error level constants are below here for convenience as well as\nsome common settings and their meanings.\nBy default, PHP is set to take action on all errors, notices and warnings EXCEPT\nthose related to E_NOTICE, which together cover best practices and\nrecommended coding standards in PHP. For performance reasons, this is the\nrecommend error reporting setting. Your production server shouldn't be wasting\nresources complaining about best practices and coding standards. That's what\ndevelopment servers and development settings are for.\nNote: The php.ini-development file has this setting as E_ALL. This\nmeans it pretty much reports everything which is exactly what you want during\ndevelopment and early testing.\nError Level Constants:\nE_ALL             - All errors and warnings\nE_ERROR           - fatal run-time errors\nE_RECOVERABLE_ERROR  - almost fatal run-time errors\nE_WARNING         - run-time warnings (non-fatal errors)\nE_PARSE           - compile-time parse errors\nE_NOTICE          - run-time notices (these are warnings which often result\nfrom a bug in your code, but it's possible that it was\nintentional (e.g., using an uninitialized variable and\nrelying on the fact it is automatically initialized to an\nempty string)\nE_CORE_ERROR      - fatal errors that occur during PHP's initial startup\nE_CORE_WARNING    - warnings (non-fatal errors) that occur during PHP's\ninitial startup\nE_COMPILE_ERROR   - fatal compile-time errors\nE_COMPILE_WARNING - compile-time warnings (non-fatal errors)\nE_USER_ERROR      - user-generated error message\nE_USER_WARNING    - user-generated warning message\nE_USER_NOTICE     - user-generated notice message\nE_DEPRECATED      - warn about code that will not work in future versions\nof PHP\nE_USER_DEPRECATED - user-generated deprecation warnings\nCommon Values:\nE_ALL (Show all errors, warnings and notices including coding standards.)\nE_ALL & ~E_NOTICE  (Show all errors, except for notices)\nE_COMPILE_ERROR|E_RECOVERABLE_ERROR|E_ERROR|E_CORE_ERROR  (Show only errors)",
+            "url": "https://php.net/error-reporting"
+        },
+        {
+            "name": "exif.decode_jis_intel",
+            "default": "JIS",
+            "access": "all",
+            "extension": "exif",
+            "doc": "",
+            "url": "https://php.net/exif.decode-jis-intel"
+        },
+        {
+            "name": "exif.decode_jis_motorola",
+            "default": "JIS",
+            "access": "all",
+            "extension": "exif",
+            "doc": "",
+            "url": "https://php.net/exif.decode-jis-motorola"
+        },
+        {
+            "name": "exif.decode_unicode_intel",
+            "default": "UCS-2LE",
+            "access": "all",
+            "extension": "exif",
+            "doc": "",
+            "url": "https://php.net/exif.decode-unicode-intel"
+        },
+        {
+            "name": "exif.decode_unicode_motorola",
+            "default": "UCS-2BE",
+            "access": "all",
+            "extension": "exif",
+            "doc": "",
+            "url": "https://php.net/exif.decode-unicode-motorola"
+        },
+        {
+            "name": "exif.encode_jis",
+            "default": "",
+            "access": "all",
+            "extension": "exif",
+            "doc": "",
+            "url": "https://php.net/exif.encode-jis"
+        },
+        {
+            "name": "exif.encode_unicode",
+            "default": "ISO-8859-15",
+            "access": "all",
+            "extension": "exif",
+            "doc": "Exif UNICODE user comments are handled as UCS-2BE/UCS-2LE and JIS as JIS.\nWith mbstring support this will automatically be converted into the encoding\ngiven by corresponding encode setting. When empty mbstring.internal_encoding\nis used. For the decode settings you can distinguish between motorola and\nintel byte order. A decode setting must not be empty.",
+            "url": "https://php.net/exif.encode-unicode"
+        },
+        {
+            "name": "expose_php",
+            "default": "1",
+            "access": "system",
+            "extension": "Core",
+            "doc": "Decides whether PHP may expose the fact that it is installed on the server\n(e.g. by adding its signature to the Web server header).  It is no security\nthreat in any way, but it makes it possible to determine whether you use PHP\non your server or not.",
+            "url": "https://php.net/expose-php"
+        },
+        {
+            "name": "extension_dir",
+            "default": "/usr/lib/php/20240924",
+            "access": "system",
+            "extension": "Core",
+            "doc": "Directory in which the loadable extensions (modules) reside.",
+            "url": "https://php.net/extension-dir"
+        },
+        {
+            "name": "ffi.enable",
+            "default": "preload",
+            "access": "system",
+            "extension": "ffi",
+            "doc": "FFI API restriction. Possible values:\n\"preload\" - enabled in CLI scripts and preloaded files (default)\n\"false\"   - always disabled\n\"true\"    - always enabled",
+            "url": ""
+        },
+        {
+            "name": "ffi.preload",
+            "default": "",
+            "access": "system",
+            "extension": "ffi",
+            "doc": "List of headers files to preload, wildcard patterns allowed.",
+            "url": ""
+        },
+        {
+            "name": "fiber.stack_size",
+            "default": "",
+            "access": "all",
+            "extension": "Core",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "file_uploads",
+            "default": "1",
+            "access": "system",
+            "extension": "Core",
+            "doc": "Whether to allow HTTP file uploads.",
+            "url": "https://php.net/file-uploads"
+        },
+        {
+            "name": "filter.default",
+            "default": "unsafe_raw",
+            "access": "perdir",
+            "extension": "filter",
+            "doc": "",
+            "url": "https://php.net/filter.default"
+        },
+        {
+            "name": "filter.default_flags",
+            "default": "",
+            "access": "perdir",
+            "extension": "filter",
+            "doc": "",
+            "url": "https://php.net/filter.default-flags"
+        },
+        {
+            "name": "from",
+            "default": "",
+            "access": "all",
+            "extension": "standard",
+            "doc": "Define the anonymous ftp password (your email address). PHP's default setting\nfor this is empty.",
+            "url": "https://php.net/from"
+        },
+        {
+            "name": "gd.jpeg_ignore_warning",
+            "default": "1",
+            "access": "all",
+            "extension": "gd",
+            "doc": "Tell the jpeg decode to ignore warnings and try to create\na gd image. The warning will then be displayed as notices\ndisabled by default",
+            "url": "https://php.net/gd.jpeg-ignore-warning"
+        },
+        {
+            "name": "hard_timeout",
+            "default": "2",
+            "access": "system",
+            "extension": "Core",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "highlight.comment",
+            "default": "#FF8000",
+            "access": "all",
+            "extension": "Core",
+            "doc": "Colors for Syntax Highlighting mode.  Anything that's acceptable in\n<span style=\"color: ???????\"> would work.",
+            "url": "https://php.net/syntax-highlighting"
+        },
+        {
+            "name": "highlight.default",
+            "default": "#0000BB",
+            "access": "all",
+            "extension": "Core",
+            "doc": "Colors for Syntax Highlighting mode.  Anything that's acceptable in\n<span style=\"color: ???????\"> would work.",
+            "url": "https://php.net/syntax-highlighting"
+        },
+        {
+            "name": "highlight.html",
+            "default": "#000000",
+            "access": "all",
+            "extension": "Core",
+            "doc": "Colors for Syntax Highlighting mode.  Anything that's acceptable in\n<span style=\"color: ???????\"> would work.",
+            "url": "https://php.net/syntax-highlighting"
+        },
+        {
+            "name": "highlight.keyword",
+            "default": "#007700",
+            "access": "all",
+            "extension": "Core",
+            "doc": "Colors for Syntax Highlighting mode.  Anything that's acceptable in\n<span style=\"color: ???????\"> would work.",
+            "url": "https://php.net/syntax-highlighting"
+        },
+        {
+            "name": "highlight.string",
+            "default": "#DD0000",
+            "access": "all",
+            "extension": "Core",
+            "doc": "Colors for Syntax Highlighting mode.  Anything that's acceptable in\n<span style=\"color: ???????\"> would work.",
+            "url": "https://php.net/syntax-highlighting"
+        },
+        {
+            "name": "html_errors",
+            "default": "0",
+            "access": "all",
+            "extension": "Core",
+            "doc": "When PHP displays or logs an error, it has the capability of formatting the\nerror message as HTML for easier reading. This directive controls whether\nthe error message is formatted as HTML or not.\nNote: This directive is hardcoded to Off for the CLI SAPI",
+            "url": "https://php.net/html-errors"
+        },
+        {
+            "name": "iconv.input_encoding",
+            "default": "",
+            "access": "all",
+            "extension": "iconv",
+            "doc": "Use of this INI entry is deprecated, use global input_encoding instead.\nIf empty, default_charset or input_encoding or iconv.input_encoding is used.\nThe precedence is: default_charset < input_encoding < iconv.input_encoding",
+            "url": ""
+        },
+        {
+            "name": "iconv.internal_encoding",
+            "default": "",
+            "access": "all",
+            "extension": "iconv",
+            "doc": "Use of this INI entry is deprecated, use global internal_encoding instead.\nIf empty, default_charset or internal_encoding or iconv.internal_encoding is used.\nThe precedence is: default_charset < internal_encoding < iconv.internal_encoding",
+            "url": ""
+        },
+        {
+            "name": "iconv.output_encoding",
+            "default": "",
+            "access": "all",
+            "extension": "iconv",
+            "doc": "Use of this INI entry is deprecated, use global output_encoding instead.\nIf empty, default_charset or output_encoding or iconv.output_encoding is used.\nThe precedence is: default_charset < output_encoding < iconv.output_encoding\nTo use an output encoding conversion, iconv's output handler must be set\notherwise output encoding conversion cannot be performed.",
+            "url": ""
+        },
+        {
+            "name": "ignore_repeated_errors",
+            "default": "0",
+            "access": "all",
+            "extension": "Core",
+            "doc": "Do not log repeated messages. Repeated errors must occur in same file on same\nline unless ignore_repeated_source is set true.",
+            "url": "https://php.net/ignore-repeated-errors"
+        },
+        {
+            "name": "ignore_repeated_source",
+            "default": "0",
+            "access": "all",
+            "extension": "Core",
+            "doc": "Ignore source of message when ignoring repeated messages. When this setting\nis On you will not log errors with repeated messages from different files or\nsource lines.",
+            "url": "https://php.net/ignore-repeated-source"
+        },
+        {
+            "name": "ignore_user_abort",
+            "default": "0",
+            "access": "all",
+            "extension": "Core",
+            "doc": "If enabled, the request will be allowed to complete even if the user aborts\nthe request. Consider enabling it if executing long requests, which may end up\nbeing interrupted by the user or a browser timing out. PHP's default behavior\nis to disable this feature.",
+            "url": "https://php.net/ignore-user-abort"
+        },
+        {
+            "name": "implicit_flush",
+            "default": "1",
+            "access": "all",
+            "extension": "Core",
+            "doc": "Implicit flush tells PHP to tell the output layer to flush itself\nautomatically after every output block.  This is equivalent to calling the\nPHP function flush() after each and every call to print() or echo() and each\nand every HTML block.  Turning this option on has serious performance\nimplications and is generally recommended for debugging purposes only.\nNote: This directive is hardcoded to On for the CLI SAPI",
+            "url": "https://php.net/implicit-flush"
+        },
+        {
+            "name": "include_path",
+            "default": ".:/usr/share/php",
+            "access": "all",
+            "extension": "Core",
+            "doc": "UNIX: \"/path1:/path2\"",
+            "url": ""
+        },
+        {
+            "name": "input_encoding",
+            "default": "",
+            "access": "all",
+            "extension": "Core",
+            "doc": "PHP input character encoding is set to empty.\nIf empty, default_charset is used.",
+            "url": "https://php.net/input-encoding"
+        },
+        {
+            "name": "internal_encoding",
+            "default": "",
+            "access": "all",
+            "extension": "Core",
+            "doc": "PHP internal character encoding is set to empty.\nIf empty, default_charset is used.",
+            "url": "https://php.net/internal-encoding"
+        },
+        {
+            "name": "intl.default_locale",
+            "default": "",
+            "access": "all",
+            "extension": "intl",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "intl.error_level",
+            "default": "0",
+            "access": "all",
+            "extension": "intl",
+            "doc": "This directive allows you to produce PHP errors when some error\nhappens within intl functions. The value is the level of the error produced.\nDefault is 0, which does not produce any errors.",
+            "url": ""
+        },
+        {
+            "name": "intl.use_exceptions",
+            "default": "0",
+            "access": "all",
+            "extension": "intl",
+            "doc": "This directive allows you to produce PHP errors when some error\nhappens within intl functions. The value is the level of the error produced.\nDefault is 0, which does not produce any errors.",
+            "url": ""
+        },
+        {
+            "name": "log_errors",
+            "default": "0",
+            "access": "all",
+            "extension": "Core",
+            "doc": "Besides displaying errors, PHP can also log errors to locations such as a\nserver-specific log, STDERR, or a location specified by the error_log\ndirective found below. While errors should not be displayed on productions\nservers they should still be monitored and logging is a great way to do that.",
+            "url": "https://php.net/log-errors"
+        },
+        {
+            "name": "mail.add_x_header",
+            "default": "0",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "Add X-PHP-Originating-Script: that will include uid of the script followed by the filename",
+            "url": ""
+        },
+        {
+            "name": "mail.force_extra_parameters",
+            "default": "",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "Force the addition of the specified parameters to be passed as extra parameters\nto the sendmail binary. These parameters will always replace the value of\nthe 5th parameter to mail().",
+            "url": ""
+        },
+        {
+            "name": "mail.log",
+            "default": "",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "The path to a log file that will log all mail() calls. Log entries include\nthe full path of the script, line number, To address and headers.",
+            "url": ""
+        },
+        {
+            "name": "mail.mixed_lf_and_crlf",
+            "default": "0",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "Use mixed LF and CRLF line separators to keep compatibility with some\nRFC 2822 non conformant MTA.",
+            "url": ""
+        },
+        {
+            "name": "max_execution_time",
+            "default": "0",
+            "access": "all",
+            "extension": "Core",
+            "doc": "Maximum execution time of each script, in seconds\nNote: This directive is hardcoded to 0 for the CLI SAPI",
+            "url": "https://php.net/max-execution-time"
+        },
+        {
+            "name": "max_file_uploads",
+            "default": "20",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "Maximum number of files that can be uploaded via a single request",
+            "url": ""
+        },
+        {
+            "name": "max_input_nesting_level",
+            "default": "64",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "Maximum input variable nesting level",
+            "url": "https://php.net/max-input-nesting-level"
+        },
+        {
+            "name": "max_input_time",
+            "default": "-1",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "Maximum amount of time each script may spend parsing request data. It's a good\nidea to limit this time on productions servers in order to eliminate unexpectedly\nlong running scripts.\nNote: This directive is hardcoded to -1 for the CLI SAPI",
+            "url": "https://php.net/max-input-time"
+        },
+        {
+            "name": "max_input_vars",
+            "default": "1000",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "How many GET/POST/COOKIE input variables may be accepted",
+            "url": ""
+        },
+        {
+            "name": "max_multipart_body_parts",
+            "default": "-1",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "How many multipart body parts (combined input variable and file uploads) may\nbe accepted.",
+            "url": ""
+        },
+        {
+            "name": "mbstring.detect_order",
+            "default": "",
+            "access": "all",
+            "extension": "mbstring",
+            "doc": "automatic encoding detection order.\n\"auto\" detect order is changed according to mbstring.language",
+            "url": "https://php.net/mbstring.detect-order"
+        },
+        {
+            "name": "mbstring.encoding_translation",
+            "default": "0",
+            "access": "perdir",
+            "extension": "mbstring",
+            "doc": "enable automatic encoding translation according to\nmbstring.internal_encoding setting. Input chars are\nconverted to internal encoding by setting this to On.\nNote: Do _not_ use automatic encoding translation for\nportable libs/applications.",
+            "url": "https://php.net/mbstring.encoding-translation"
+        },
+        {
+            "name": "mbstring.http_input",
+            "default": "",
+            "access": "all",
+            "extension": "mbstring",
+            "doc": "Use of this INI entry is deprecated, use global input_encoding instead.\nhttp input encoding.\nmbstring.encoding_translation = On is needed to use this setting.\nIf empty, default_charset or input_encoding or mbstring.input is used.\nThe precedence is: default_charset < input_encoding < mbstring.http_input",
+            "url": "https://php.net/mbstring.http-input"
+        },
+        {
+            "name": "mbstring.http_output",
+            "default": "",
+            "access": "all",
+            "extension": "mbstring",
+            "doc": "Use of this INI entry is deprecated, use global output_encoding instead.\nhttp output encoding.\nmb_output_handler must be registered as output buffer to function.\nIf empty, default_charset or output_encoding or mbstring.http_output is used.\nThe precedence is: default_charset < output_encoding < mbstring.http_output\nTo use an output encoding conversion, mbstring's output handler must be set\notherwise output encoding conversion cannot be performed.",
+            "url": "https://php.net/mbstring.http-output"
+        },
+        {
+            "name": "mbstring.http_output_conv_mimetypes",
+            "default": "^(text/|application/xhtml\\+xml)",
+            "access": "all",
+            "extension": "mbstring",
+            "doc": "This directive specifies the regex pattern of content types for which mb_output_handler()\nis activated.\nDefault: mbstring.http_output_conv_mimetypes=^(text/|application/xhtml\\+xml)",
+            "url": ""
+        },
+        {
+            "name": "mbstring.internal_encoding",
+            "default": "",
+            "access": "all",
+            "extension": "mbstring",
+            "doc": "Use of this INI entry is deprecated, use global internal_encoding instead.\ninternal/script encoding.\nSome encoding cannot work as internal encoding. (e.g. SJIS, BIG5, ISO-2022-*)\nIf empty, default_charset or internal_encoding or iconv.internal_encoding is used.\nThe precedence is: default_charset < internal_encoding < iconv.internal_encoding",
+            "url": ""
+        },
+        {
+            "name": "mbstring.language",
+            "default": "neutral",
+            "access": "all",
+            "extension": "mbstring",
+            "doc": "language for internal character representation.\nThis affects mb_send_mail() and mbstring.detect_order.",
+            "url": "https://php.net/mbstring.language"
+        },
+        {
+            "name": "mbstring.regex_retry_limit",
+            "default": "1000000",
+            "access": "all",
+            "extension": "mbstring",
+            "doc": "This directive specifies maximum retry count for mbstring regular expressions. It is similar\nto the pcre.backtrack_limit for PCRE.",
+            "url": ""
+        },
+        {
+            "name": "mbstring.regex_stack_limit",
+            "default": "100000",
+            "access": "all",
+            "extension": "mbstring",
+            "doc": "This directive specifies maximum stack depth for mbstring regular expressions. It is similar\nto the pcre.recursion_limit for PCRE.",
+            "url": ""
+        },
+        {
+            "name": "mbstring.strict_detection",
+            "default": "0",
+            "access": "all",
+            "extension": "mbstring",
+            "doc": "Enable strict encoding detection.",
+            "url": ""
+        },
+        {
+            "name": "mbstring.substitute_character",
+            "default": "",
+            "access": "all",
+            "extension": "mbstring",
+            "doc": "substitute_character used when character cannot be converted\none from another",
+            "url": "https://php.net/mbstring.substitute-character"
+        },
+        {
+            "name": "memory_limit",
+            "default": "128M",
+            "access": "all",
+            "extension": "Core",
+            "doc": "Maximum amount of memory a script may consume",
+            "url": "https://php.net/memory-limit"
+        },
+        {
+            "name": "mysqli.allow_local_infile",
+            "default": "0",
+            "access": "system",
+            "extension": "mysqli",
+            "doc": "Allow accessing, from PHP's perspective, local files with LOAD DATA statements",
+            "url": "https://php.net/mysqli.allow_local_infile"
+        },
+        {
+            "name": "mysqli.allow_persistent",
+            "default": "1",
+            "access": "system",
+            "extension": "mysqli",
+            "doc": "Allow or prevent persistent links.",
+            "url": "https://php.net/mysqli.allow-persistent"
+        },
+        {
+            "name": "mysqli.default_host",
+            "default": "",
+            "access": "all",
+            "extension": "mysqli",
+            "doc": "Default host for mysqli_connect() (doesn't apply in safe mode).",
+            "url": "https://php.net/mysqli.default-host"
+        },
+        {
+            "name": "mysqli.default_port",
+            "default": "3306",
+            "access": "all",
+            "extension": "mysqli",
+            "doc": "Default port number for mysqli_connect().  If unset, mysqli_connect() will use\nthe $MYSQL_TCP_PORT or the mysql-tcp entry in /etc/services or the\ncompile-time value defined MYSQL_PORT (in that order).  Win32 will only look\nat MYSQL_PORT.",
+            "url": "https://php.net/mysqli.default-port"
+        },
+        {
+            "name": "mysqli.default_pw",
+            "default": "",
+            "access": "all",
+            "extension": "mysqli",
+            "doc": "Default password for mysqli_connect() (doesn't apply in safe mode).\nNote that this is generally a *bad* idea to store passwords in this file.\n*Any* user with PHP access can run 'echo get_cfg_var(\"mysqli.default_pw\")\nand reveal this password!  And of course, any users with read access to this\nfile will be able to reveal the password as well.",
+            "url": "https://php.net/mysqli.default-pw"
+        },
+        {
+            "name": "mysqli.default_socket",
+            "default": "/var/run/mysqld/mysqld.sock",
+            "access": "all",
+            "extension": "mysqli",
+            "doc": "Default socket name for local MySQL connects.  If empty, uses the built-in\nMySQL defaults.",
+            "url": "https://php.net/mysqli.default-socket"
+        },
+        {
+            "name": "mysqli.default_user",
+            "default": "",
+            "access": "all",
+            "extension": "mysqli",
+            "doc": "Default user for mysqli_connect() (doesn't apply in safe mode).",
+            "url": "https://php.net/mysqli.default-user"
+        },
+        {
+            "name": "mysqli.local_infile_directory",
+            "default": "",
+            "access": "system",
+            "extension": "mysqli",
+            "doc": "It allows the user to specify a folder where files that can be sent via LOAD DATA\nLOCAL can exist. It is ignored if mysqli.allow_local_infile is enabled.",
+            "url": ""
+        },
+        {
+            "name": "mysqli.max_links",
+            "default": "-1",
+            "access": "system",
+            "extension": "mysqli",
+            "doc": "Maximum number of links.  -1 means no limit.",
+            "url": "https://php.net/mysqli.max-links"
+        },
+        {
+            "name": "mysqli.max_persistent",
+            "default": "-1",
+            "access": "system",
+            "extension": "mysqli",
+            "doc": "Maximum number of persistent links.  -1 means no limit.",
+            "url": "https://php.net/mysqli.max-persistent"
+        },
+        {
+            "name": "mysqli.rollback_on_cached_plink",
+            "default": "0",
+            "access": "system",
+            "extension": "mysqli",
+            "doc": "If this option is enabled, closing a persistent connection will rollback\nany pending transactions of this connection, before it is put back\ninto the persistent connection pool.",
+            "url": ""
+        },
+        {
+            "name": "mysqlnd.collect_memory_statistics",
+            "default": "0",
+            "access": "system",
+            "extension": "mysqlnd",
+            "doc": "Enable / Disable collection of memory usage statistics by mysqlnd which can be\nused to tune and monitor MySQL operations.",
+            "url": ""
+        },
+        {
+            "name": "mysqlnd.collect_statistics",
+            "default": "1",
+            "access": "all",
+            "extension": "mysqlnd",
+            "doc": "Enable / Disable collection of general statistics by mysqlnd which can be\nused to tune and monitor MySQL operations.",
+            "url": ""
+        },
+        {
+            "name": "mysqlnd.debug",
+            "default": "",
+            "access": "system",
+            "extension": "mysqlnd",
+            "doc": "Records communication from all extensions using mysqlnd to the specified log\nfile.",
+            "url": "https://php.net/mysqlnd.debug"
+        },
+        {
+            "name": "mysqlnd.log_mask",
+            "default": "0",
+            "access": "all",
+            "extension": "mysqlnd",
+            "doc": "Defines which queries will be logged.",
+            "url": ""
+        },
+        {
+            "name": "mysqlnd.mempool_default_size",
+            "default": "16000",
+            "access": "all",
+            "extension": "mysqlnd",
+            "doc": "Default size of the mysqlnd memory pool, which is used by result sets.",
+            "url": ""
+        },
+        {
+            "name": "mysqlnd.net_cmd_buffer_size",
+            "default": "4096",
+            "access": "all",
+            "extension": "mysqlnd",
+            "doc": "Size of a pre-allocated buffer used when sending commands to MySQL in bytes.",
+            "url": ""
+        },
+        {
+            "name": "mysqlnd.net_read_buffer_size",
+            "default": "32768",
+            "access": "all",
+            "extension": "mysqlnd",
+            "doc": "Size of a pre-allocated buffer used for reading data sent by the server in\nbytes.",
+            "url": ""
+        },
+        {
+            "name": "mysqlnd.net_read_timeout",
+            "default": "86400",
+            "access": "all",
+            "extension": "mysqlnd",
+            "doc": "Timeout for network requests in seconds.",
+            "url": ""
+        },
+        {
+            "name": "mysqlnd.sha256_server_public_key",
+            "default": "",
+            "access": "perdir",
+            "extension": "mysqlnd",
+            "doc": "SHA-256 Authentication Plugin related. File with the MySQL server public RSA\nkey.",
+            "url": ""
+        },
+        {
+            "name": "mysqlnd.trace_alloc",
+            "default": "",
+            "access": "system",
+            "extension": "mysqlnd",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "opcache.blacklist_filename",
+            "default": "",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "The location of the OPcache blacklist file (wildcards allowed).\nEach OPcache blacklist file is a text file that holds the names of files\nthat should not be accelerated. The file format is to add each filename\nto a new line. The filename may be a full path or just a file prefix\n(i.e., /var/www/x  blacklists all the files and directories in /var/www\nthat start with 'x'). Line starting with a ; are ignored (comments).",
+            "url": ""
+        },
+        {
+            "name": "opcache.dups_fix",
+            "default": "0",
+            "access": "all",
+            "extension": "opcache",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "opcache.enable",
+            "default": "1",
+            "access": "all",
+            "extension": "opcache",
+            "doc": "Determines if Zend OPCache is enabled",
+            "url": ""
+        },
+        {
+            "name": "opcache.enable_cli",
+            "default": "0",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "Determines if Zend OPCache is enabled for the CLI version of PHP",
+            "url": ""
+        },
+        {
+            "name": "opcache.enable_file_override",
+            "default": "0",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "Allow file existence override (file_exists, etc.) performance feature.",
+            "url": ""
+        },
+        {
+            "name": "opcache.error_log",
+            "default": "",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "OPcache error_log file name. Empty string assumes \"stderr\".",
+            "url": ""
+        },
+        {
+            "name": "opcache.file_cache",
+            "default": "",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "Enables and sets the second level cache directory.\nIt should improve performance when SHM memory is full, at server restart or\nSHM reset. The default \"\" disables file based caching.",
+            "url": ""
+        },
+        {
+            "name": "opcache.file_cache_consistency_checks",
+            "default": "1",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "Enables or disables checksum validation when script loaded from file cache.",
+            "url": ""
+        },
+        {
+            "name": "opcache.file_cache_only",
+            "default": "0",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "Enables or disables opcode caching in shared memory.",
+            "url": ""
+        },
+        {
+            "name": "opcache.file_update_protection",
+            "default": "2",
+            "access": "all",
+            "extension": "opcache",
+            "doc": "Prevents caching files that are less than this number of seconds old. It\nprotects from caching of incompletely updated files. In case all file updates\non your site are atomic, you may increase performance by setting it to \"0\".",
+            "url": ""
+        },
+        {
+            "name": "opcache.force_restart_timeout",
+            "default": "180",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "How long to wait (in seconds) for a scheduled restart to begin if the cache\nis not being accessed.",
+            "url": ""
+        },
+        {
+            "name": "opcache.huge_code_pages",
+            "default": "0",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "Enables or disables copying of PHP code (text segment) into HUGE PAGES.\nUnder certain circumstances (if only a single global PHP process is\nstarted from which all others fork), this can increase performance\nby a tiny amount because TLB misses are reduced.  On the other hand, this\ndelays PHP startup, increases memory usage and degrades performance\nunder memory pressure - use with care.\nRequires appropriate OS configuration.",
+            "url": ""
+        },
+        {
+            "name": "opcache.interned_strings_buffer",
+            "default": "8",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "The amount of memory for interned strings in Mbytes.",
+            "url": ""
+        },
+        {
+            "name": "opcache.jit",
+            "default": "disable",
+            "access": "all",
+            "extension": "opcache",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "opcache.jit_bisect_limit",
+            "default": "0",
+            "access": "all",
+            "extension": "opcache",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "opcache.jit_blacklist_root_trace",
+            "default": "16",
+            "access": "all",
+            "extension": "opcache",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "opcache.jit_blacklist_side_trace",
+            "default": "8",
+            "access": "all",
+            "extension": "opcache",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "opcache.jit_buffer_size",
+            "default": "64M",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "opcache.jit_debug",
+            "default": "0",
+            "access": "all",
+            "extension": "opcache",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "opcache.jit_hot_func",
+            "default": "127",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "opcache.jit_hot_loop",
+            "default": "64",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "opcache.jit_hot_return",
+            "default": "8",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "opcache.jit_hot_side_exit",
+            "default": "8",
+            "access": "all",
+            "extension": "opcache",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "opcache.jit_max_exit_counters",
+            "default": "8192",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "opcache.jit_max_loop_unrolls",
+            "default": "8",
+            "access": "all",
+            "extension": "opcache",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "opcache.jit_max_polymorphic_calls",
+            "default": "2",
+            "access": "all",
+            "extension": "opcache",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "opcache.jit_max_recursive_calls",
+            "default": "2",
+            "access": "all",
+            "extension": "opcache",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "opcache.jit_max_recursive_returns",
+            "default": "2",
+            "access": "all",
+            "extension": "opcache",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "opcache.jit_max_root_traces",
+            "default": "1024",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "opcache.jit_max_side_traces",
+            "default": "128",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "opcache.jit_max_trace_length",
+            "default": "1024",
+            "access": "all",
+            "extension": "opcache",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "opcache.jit_prof_threshold",
+            "default": "0.005",
+            "access": "all",
+            "extension": "opcache",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "opcache.lockfile_path",
+            "default": "/tmp",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "Absolute path used to store shared lockfiles (for *nix only).",
+            "url": ""
+        },
+        {
+            "name": "opcache.log_verbosity_level",
+            "default": "1",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "All OPcache errors go to the Web server log.\nBy default, only fatal errors (level 0) or errors (level 1) are logged.\nYou can also enable warnings (level 2), info messages (level 3) or\ndebug messages (level 4).",
+            "url": ""
+        },
+        {
+            "name": "opcache.max_accelerated_files",
+            "default": "10000",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "The maximum number of keys (scripts) in the OPcache hash table.\nOnly numbers between 200 and 1000000 are allowed.",
+            "url": ""
+        },
+        {
+            "name": "opcache.max_file_size",
+            "default": "0",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "Allows exclusion of large files from being cached. By default all files\nare cached.",
+            "url": ""
+        },
+        {
+            "name": "opcache.max_wasted_percentage",
+            "default": "5",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "The maximum percentage of \"wasted\" memory until a restart is scheduled.",
+            "url": ""
+        },
+        {
+            "name": "opcache.memory_consumption",
+            "default": "128",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "The OPcache shared memory storage size.",
+            "url": ""
+        },
+        {
+            "name": "opcache.opt_debug_level",
+            "default": "0",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "If specified, it produces opcode dumps for debugging different stages of\noptimizations.",
+            "url": ""
+        },
+        {
+            "name": "opcache.optimization_level",
+            "default": "0x7FFEBFFF",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "A bitmask, where each bit enables or disables the appropriate OPcache\npasses",
+            "url": ""
+        },
+        {
+            "name": "opcache.preferred_memory_model",
+            "default": "",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "Preferred Shared Memory back-end. Leave empty and let the system decide.",
+            "url": ""
+        },
+        {
+            "name": "opcache.preload",
+            "default": "",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "Specifies a PHP script that is going to be compiled and executed at server\nstart-up.",
+            "url": "https://php.net/opcache.preload"
+        },
+        {
+            "name": "opcache.preload_user",
+            "default": "",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "Preloading code as root is not allowed for security reasons. This directive\nfacilitates to let the preloading to be run as another user.",
+            "url": "https://php.net/opcache.preload_user"
+        },
+        {
+            "name": "opcache.protect_memory",
+            "default": "0",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "Protect the shared memory from unexpected writing during script execution.\nUseful for internal debugging only.",
+            "url": ""
+        },
+        {
+            "name": "opcache.record_warnings",
+            "default": "0",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "If enabled, compilation warnings (including notices and deprecations) will\nbe recorded and replayed each time a file is included. Otherwise, compilation\nwarnings will only be emitted when the file is first cached.",
+            "url": ""
+        },
+        {
+            "name": "opcache.restrict_api",
+            "default": "",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "Allows calling OPcache API functions only from PHP scripts which path is\nstarted from specified string. The default \"\" means no restriction",
+            "url": ""
+        },
+        {
+            "name": "opcache.revalidate_freq",
+            "default": "2",
+            "access": "all",
+            "extension": "opcache",
+            "doc": "How often (in seconds) to check file timestamps for changes to the shared\nmemory storage allocation. (\"1\" means validate once per second, but only\nonce per request. \"0\" means always validate)",
+            "url": ""
+        },
+        {
+            "name": "opcache.revalidate_path",
+            "default": "0",
+            "access": "all",
+            "extension": "opcache",
+            "doc": "Enables or disables file search in include_path optimization",
+            "url": ""
+        },
+        {
+            "name": "opcache.save_comments",
+            "default": "1",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "If disabled, all PHPDoc comments are dropped from the code to reduce the\nsize of the optimized code.",
+            "url": ""
+        },
+        {
+            "name": "opcache.use_cwd",
+            "default": "1",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "When this directive is enabled, the OPcache appends the current working\ndirectory to the script key, thus eliminating possible collisions between\nfiles with the same name (basename). Disabling the directive improves\nperformance, but may break existing applications.",
+            "url": ""
+        },
+        {
+            "name": "opcache.validate_permission",
+            "default": "0",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "Validate cached file permissions.",
+            "url": ""
+        },
+        {
+            "name": "opcache.validate_root",
+            "default": "0",
+            "access": "system",
+            "extension": "opcache",
+            "doc": "Prevent name collisions in chroot'ed environment.",
+            "url": ""
+        },
+        {
+            "name": "opcache.validate_timestamps",
+            "default": "1",
+            "access": "all",
+            "extension": "opcache",
+            "doc": "When disabled, you must reset the OPcache manually or restart the\nwebserver for changes to the filesystem to take effect.",
+            "url": ""
+        },
+        {
+            "name": "open_basedir",
+            "default": "",
+            "access": "all",
+            "extension": "Core",
+            "doc": "NOTE: this is considered a \"broken\" security measure.\nApplications relying on this feature will not receive full\nsupport by the security team.  For more information please\nsee /usr/share/doc/php-common/README.Debian.security",
+            "url": ""
+        },
+        {
+            "name": "openssl.cafile",
+            "default": "",
+            "access": "perdir",
+            "extension": "openssl",
+            "doc": "The location of a Certificate Authority (CA) file on the local filesystem\nto use when verifying the identity of SSL/TLS peers. Most users should\nnot specify a value for this directive as PHP will attempt to use the\nOS-managed cert stores in its absence. If specified, this value may still\nbe overridden on a per-stream basis via the \"cafile\" SSL stream context\noption.",
+            "url": ""
+        },
+        {
+            "name": "openssl.capath",
+            "default": "",
+            "access": "perdir",
+            "extension": "openssl",
+            "doc": "If openssl.cafile is not specified or if the CA file is not found, the\ndirectory pointed to by openssl.capath is searched for a suitable\ncertificate. This value must be a correctly hashed certificate directory.\nMost users should not specify a value for this directive as PHP will\nattempt to use the OS-managed cert stores in its absence. If specified,\nthis value may still be overridden on a per-stream basis via the \"capath\"\nSSL stream context option.",
+            "url": ""
+        },
+        {
+            "name": "output_buffering",
+            "default": "0",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "Output buffering is a mechanism for controlling how much output data\n(excluding headers and cookies) PHP should keep internally before pushing that\ndata to the client. If your application's output exceeds this setting, PHP\nwill send that data in chunks of roughly the size you specify.\nTurning on this setting and managing its maximum buffer size can yield some\ninteresting side-effects depending on your application and web server.\nYou may be able to send headers and cookies after you've already sent output\nthrough print or echo. You also may see performance benefits if your server is\nemitting less packets due to buffered output versus PHP streaming the output\nas it gets it. On production servers, 4096 bytes is a good setting for performance\nreasons.\nNote: Output buffering can also be controlled via Output Buffering Control\nfunctions.\nPossible Values:\nOn = Enabled and buffer is unlimited. (Use with caution)\nOff = Disabled\nInteger = Enables the buffer and sets its maximum size in bytes.\nNote: This directive is hardcoded to Off for the CLI SAPI",
+            "url": "https://php.net/output-buffering"
+        },
+        {
+            "name": "output_encoding",
+            "default": "",
+            "access": "all",
+            "extension": "Core",
+            "doc": "PHP output character encoding is set to empty.\nIf empty, default_charset is used.\nSee also output_buffer.",
+            "url": "https://php.net/output-encoding"
+        },
+        {
+            "name": "output_handler",
+            "default": "",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "You can redirect all of the output of your scripts to a function.  For\nexample, if you set output_handler to \"mb_output_handler\", character\nencoding will be transparently converted to the specified encoding.\nSetting any output handler automatically turns on output buffering.\nNote: People who wrote portable scripts should not depend on this ini\ndirective. Instead, explicitly set the output handler using ob_start().\nUsing this ini directive may cause problems unless you know what script\nis doing.\nNote: You cannot use both \"mb_output_handler\" with \"ob_iconv_handler\"\nand you cannot use both \"ob_gzhandler\" and \"zlib.output_compression\".\nNote: output_handler must be empty if this is set 'On' !!!!\nInstead you must use zlib.output_handler.",
+            "url": "https://php.net/output-handler"
+        },
+        {
+            "name": "pcre.backtrack_limit",
+            "default": "1000000",
+            "access": "all",
+            "extension": "pcre",
+            "doc": "PCRE library backtracking limit.",
+            "url": "https://php.net/pcre.backtrack-limit"
+        },
+        {
+            "name": "pcre.jit",
+            "default": "1",
+            "access": "all",
+            "extension": "pcre",
+            "doc": "Enables or disables JIT compilation of patterns. This requires the PCRE\nlibrary to be compiled with JIT support.",
+            "url": ""
+        },
+        {
+            "name": "pcre.recursion_limit",
+            "default": "100000",
+            "access": "all",
+            "extension": "pcre",
+            "doc": "PCRE library recursion limit.\nPlease note that if you set this value to a high number you may consume all\nthe available process stack and eventually crash PHP (due to reaching the\nstack size limit imposed by the Operating System).",
+            "url": "https://php.net/pcre.recursion-limit"
+        },
+        {
+            "name": "pdo_mysql.default_socket",
+            "default": "/var/run/mysqld/mysqld.sock",
+            "access": "system",
+            "extension": "pdo_mysql",
+            "doc": "Default socket name for local MySQL connects.  If empty, uses the built-in\nMySQL defaults.",
+            "url": ""
+        },
+        {
+            "name": "pgsql.allow_persistent",
+            "default": "1",
+            "access": "system",
+            "extension": "pgsql",
+            "doc": "Allow or prevent persistent links.",
+            "url": "https://php.net/pgsql.allow-persistent"
+        },
+        {
+            "name": "pgsql.auto_reset_persistent",
+            "default": "0",
+            "access": "system",
+            "extension": "pgsql",
+            "doc": "Detect broken persistent links always with pg_pconnect().\nAuto reset feature requires a little overheads.",
+            "url": "https://php.net/pgsql.auto-reset-persistent"
+        },
+        {
+            "name": "pgsql.ignore_notice",
+            "default": "0",
+            "access": "all",
+            "extension": "pgsql",
+            "doc": "Ignore PostgreSQL backends Notice message or not.\nNotice message logging require a little overheads.",
+            "url": "https://php.net/pgsql.ignore-notice"
+        },
+        {
+            "name": "pgsql.log_notice",
+            "default": "0",
+            "access": "all",
+            "extension": "pgsql",
+            "doc": "Log PostgreSQL backends Notice message or not.\nUnless pgsql.ignore_notice=0, module cannot log notice message.",
+            "url": "https://php.net/pgsql.log-notice"
+        },
+        {
+            "name": "pgsql.max_links",
+            "default": "-1",
+            "access": "system",
+            "extension": "pgsql",
+            "doc": "Maximum number of links (persistent+non persistent).  -1 means no limit.",
+            "url": "https://php.net/pgsql.max-links"
+        },
+        {
+            "name": "pgsql.max_persistent",
+            "default": "-1",
+            "access": "system",
+            "extension": "pgsql",
+            "doc": "Maximum number of persistent links.  -1 means no limit.",
+            "url": "https://php.net/pgsql.max-persistent"
+        },
+        {
+            "name": "phar.cache_list",
+            "default": "",
+            "access": "system",
+            "extension": "phar",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "phar.readonly",
+            "default": "1",
+            "access": "all",
+            "extension": "phar",
+            "doc": "",
+            "url": "https://php.net/phar.readonly"
+        },
+        {
+            "name": "phar.require_hash",
+            "default": "1",
+            "access": "all",
+            "extension": "phar",
+            "doc": "",
+            "url": "https://php.net/phar.require-hash"
+        },
+        {
+            "name": "post_max_size",
+            "default": "8M",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "Maximum size of POST data that PHP will accept.\nIts value may be 0 to disable the limit. It is ignored if POST data reading\nis disabled through enable_post_data_reading.",
+            "url": "https://php.net/post-max-size"
+        },
+        {
+            "name": "precision",
+            "default": "14",
+            "access": "all",
+            "extension": "Core",
+            "doc": "The number of significant digits displayed in floating point numbers.",
+            "url": "https://php.net/precision"
+        },
+        {
+            "name": "realpath_cache_size",
+            "default": "4096K",
+            "access": "system",
+            "extension": "Core",
+            "doc": "Determines the size of the realpath cache to be used by PHP. This value should\nbe increased on systems where PHP opens many files to reflect the quantity of\nthe file operations performed.\nNote: if open_basedir is set, the cache is disabled",
+            "url": "https://php.net/realpath-cache-size"
+        },
+        {
+            "name": "realpath_cache_ttl",
+            "default": "120",
+            "access": "system",
+            "extension": "Core",
+            "doc": "Duration of time, in seconds for which to cache realpath information for a given\nfile or directory. For systems with rarely changing files, consider increasing this\nvalue.",
+            "url": "https://php.net/realpath-cache-ttl"
+        },
+        {
+            "name": "register_argc_argv",
+            "default": "1",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "This directive determines whether PHP registers $argv & $argc each time it\nruns. $argv contains an array of all the arguments passed to PHP when a script\nis invoked. $argc contains an integer representing the number of arguments\nthat were passed when the script was invoked. These arrays are extremely\nuseful when running scripts from the command line. When this directive is\nenabled, registering these variables consumes CPU cycles and memory each time\na script is executed. For performance reasons, this feature should be disabled\non production servers.\nNote: This directive is hardcoded to On for the CLI SAPI",
+            "url": "https://php.net/register-argc-argv"
+        },
+        {
+            "name": "report_memleaks",
+            "default": "1",
+            "access": "all",
+            "extension": "Core",
+            "doc": "If this parameter is set to Off, then memory leaks will not be shown (on\nstdout or in the log). This is only effective in a debug compile, and if\nerror reporting includes E_WARNING in the allowed list",
+            "url": "https://php.net/report-memleaks"
+        },
+        {
+            "name": "report_zend_debug",
+            "default": "0",
+            "access": "all",
+            "extension": "Core",
+            "doc": "This setting is off by default.",
+            "url": ""
+        },
+        {
+            "name": "request_order",
+            "default": "",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "This directive determines which super global data (G,P & C) should be\nregistered into the super global array REQUEST. If so, it also determines\nthe order in which that data is registered. The values for this directive\nare specified in the same manner as the variables_order directive,\nEXCEPT one. Leaving this value empty will cause PHP to use the value set\nin the variables_order directive. It does not mean it will leave the super\nglobals array REQUEST empty.",
+            "url": "https://php.net/request-order"
+        },
+        {
+            "name": "sendmail_from",
+            "default": "",
+            "access": "all",
+            "extension": "Core",
+            "doc": "For Win32 only.",
+            "url": "https://php.net/sendmail-from"
+        },
+        {
+            "name": "sendmail_path",
+            "default": "/usr/sbin/sendmail -t -i",
+            "access": "system",
+            "extension": "Core",
+            "doc": "For Unix only.  You may supply arguments as well (default: \"sendmail -t -i\").",
+            "url": "https://php.net/sendmail-path"
+        },
+        {
+            "name": "serialize_precision",
+            "default": "-1",
+            "access": "all",
+            "extension": "Core",
+            "doc": "When floats & doubles are serialized, store serialize_precision significant\ndigits after the floating point. The default value ensures that when floats\nare decoded with unserialize, the data will remain the same.\nThe value is also used for json_encode when encoding double values.\nIf -1 is used, then dtoa mode 0 is used which automatically select the best\nprecision.",
+            "url": ""
+        },
+        {
+            "name": "session.auto_start",
+            "default": "0",
+            "access": "perdir",
+            "extension": "session",
+            "doc": "Initialize session on request startup.",
+            "url": "https://php.net/session.auto-start"
+        },
+        {
+            "name": "session.cache_expire",
+            "default": "180",
+            "access": "all",
+            "extension": "session",
+            "doc": "Document expires after n minutes.",
+            "url": "https://php.net/session.cache-expire"
+        },
+        {
+            "name": "session.cache_limiter",
+            "default": "nocache",
+            "access": "all",
+            "extension": "session",
+            "doc": "Set to {nocache,private,public,} to determine HTTP caching aspects\nor leave this empty to avoid sending anti-caching headers.",
+            "url": "https://php.net/session.cache-limiter"
+        },
+        {
+            "name": "session.cookie_domain",
+            "default": "",
+            "access": "all",
+            "extension": "session",
+            "doc": "The domain for which the cookie is valid.",
+            "url": "https://php.net/session.cookie-domain"
+        },
+        {
+            "name": "session.cookie_httponly",
+            "default": "0",
+            "access": "all",
+            "extension": "session",
+            "doc": "Whether or not to add the httpOnly flag to the cookie, which makes it\ninaccessible to browser scripting languages such as JavaScript.",
+            "url": "https://php.net/session.cookie-httponly"
+        },
+        {
+            "name": "session.cookie_lifetime",
+            "default": "0",
+            "access": "all",
+            "extension": "session",
+            "doc": "Lifetime in seconds of cookie or, if 0, until browser is restarted.",
+            "url": "https://php.net/session.cookie-lifetime"
+        },
+        {
+            "name": "session.cookie_path",
+            "default": "/",
+            "access": "all",
+            "extension": "session",
+            "doc": "The path for which the cookie is valid.",
+            "url": "https://php.net/session.cookie-path"
+        },
+        {
+            "name": "session.cookie_samesite",
+            "default": "",
+            "access": "all",
+            "extension": "session",
+            "doc": "Add SameSite attribute to cookie to help mitigate Cross-Site Request Forgery (CSRF/XSRF)\nCurrent valid values are \"Strict\", \"Lax\" or \"None\". When using \"None\",\nmake sure to include the quotes, as `none` is interpreted like `false` in ini files.",
+            "url": "https://tools.ietf.org/html/draft-west-first-party-cookies-07"
+        },
+        {
+            "name": "session.cookie_secure",
+            "default": "0",
+            "access": "all",
+            "extension": "session",
+            "doc": "",
+            "url": "https://php.net/session.cookie-secure"
+        },
+        {
+            "name": "session.gc_divisor",
+            "default": "100",
+            "access": "all",
+            "extension": "session",
+            "doc": "Defines the probability that the 'garbage collection' process is started on every\nsession initialization. The probability is calculated by using gc_probability/gc_divisor,\ne.g. 1/100 means there is a 1% chance that the GC process starts on each request.\nFor high volume production servers, using a value of 1000 is a more efficient approach.",
+            "url": "https://php.net/session.gc-divisor"
+        },
+        {
+            "name": "session.gc_maxlifetime",
+            "default": "1440",
+            "access": "all",
+            "extension": "session",
+            "doc": "After this number of seconds, stored data will be seen as 'garbage' and\ncleaned up by the garbage collection process.",
+            "url": "https://php.net/session.gc-maxlifetime"
+        },
+        {
+            "name": "session.gc_probability",
+            "default": "1",
+            "access": "all",
+            "extension": "session",
+            "doc": "Defines the probability that the 'garbage collection' process is started on every\nsession initialization. The probability is calculated by using gc_probability/gc_divisor,\ne.g. 1/100 means there is a 1% chance that the GC process starts on each request.\nDebian Default Value: 0\nThis is disabled in the Debian packages due to the strict permissions\non /var/lib/php. Instead, GC is performed through /etc/cron.d/php,\nwhich uses the session.gc_maxlifetime setting. Please, check\n/usr/share/doc/php8.3-common/README.Debian.gz for further reference.",
+            "url": "https://php.net/session.gc-probability"
+        },
+        {
+            "name": "session.lazy_write",
+            "default": "1",
+            "access": "all",
+            "extension": "session",
+            "doc": "Only write session data when session data is changed. Enabled by default.",
+            "url": "https://php.net/session.lazy-write"
+        },
+        {
+            "name": "session.name",
+            "default": "PHPSESSID",
+            "access": "all",
+            "extension": "session",
+            "doc": "Name of the session (used as cookie name).",
+            "url": "https://php.net/session.name"
+        },
+        {
+            "name": "session.referer_check",
+            "default": "",
+            "access": "all",
+            "extension": "session",
+            "doc": "Check HTTP Referer to invalidate externally stored URLs containing ids.\nHTTP_REFERER has to contain this substring for the session to be\nconsidered as valid.",
+            "url": "https://php.net/session.referer-check"
+        },
+        {
+            "name": "session.save_handler",
+            "default": "files",
+            "access": "all",
+            "extension": "session",
+            "doc": "Handler used to store/retrieve data.",
+            "url": "https://php.net/session.save-handler"
+        },
+        {
+            "name": "session.save_path",
+            "default": "/var/lib/php/sessions",
+            "access": "all",
+            "extension": "session",
+            "doc": "Argument passed to save_handler.  In the case of files, this is the path\nwhere data files are stored. Note: Windows users have to change this\nvariable in order to use PHP's session functions.\nThe path can be defined as:\nsession.save_path = \"N;/path\"\nwhere N is an integer.  Instead of storing all the session files in\n/path, what this will do is use subdirectories N-levels deep, and\nstore the session data in those directories.  This is useful if\nyour OS has problems with many files in one directory, and is\na more efficient layout for servers that handle many sessions.\nNOTE 1: PHP will not create this directory structure automatically.\nYou can use the script in the ext/session dir for that purpose.\nNOTE 2: See the section on garbage collection below if you choose to\nuse subdirectories for session storage\nThe file storage module creates files using mode 600 by default.\nYou can change that by using\nsession.save_path = \"N;MODE;/path\"\nwhere MODE is the octal representation of the mode. Note that this\ndoes not overwrite the process's umask.",
+            "url": "https://php.net/session.save-path"
+        },
+        {
+            "name": "session.serialize_handler",
+            "default": "php",
+            "access": "all",
+            "extension": "session",
+            "doc": "Handler used to serialize data. php is the standard serializer of PHP.",
+            "url": "https://php.net/session.serialize-handler"
+        },
+        {
+            "name": "session.sid_bits_per_character",
+            "default": "4",
+            "access": "all",
+            "extension": "session",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "session.sid_length",
+            "default": "32",
+            "access": "all",
+            "extension": "session",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "session.trans_sid_hosts",
+            "default": "",
+            "access": "all",
+            "extension": "standard",
+            "doc": "URL rewriter does not rewrite absolute URLs by default.\nTo enable rewrites for absolute paths, target hosts must be specified\nat RUNTIME. i.e. use ini_set()\n<form> tags is special. PHP will check action attribute's URL regardless\nof session.trans_sid_tags setting.\nIf no host is defined, HTTP_HOST will be used for allowed host.\nExample value: php.net,www.php.net,wiki.php.net\nUse \",\" for multiple hosts. No spaces are allowed.",
+            "url": ""
+        },
+        {
+            "name": "session.trans_sid_tags",
+            "default": "a=href,area=href,frame=src,form=",
+            "access": "all",
+            "extension": "standard",
+            "doc": "The URL rewriter will look for URLs in a defined set of HTML tags.\n<form> is special; if you include them here, the rewriter will\nadd a hidden <input> field with the info which is otherwise appended\nto URLs. <form> tag's action attribute URL will not be modified\nunless it is specified.\nNote that all valid entries require a \"=\", even if no value follows.",
+            "url": "https://php.net/url-rewriter.tags"
+        },
+        {
+            "name": "session.upload_progress.cleanup",
+            "default": "1",
+            "access": "perdir",
+            "extension": "session",
+            "doc": "Cleanup the progress information as soon as all POST data has been read\n(i.e. upload completed).",
+            "url": "https://php.net/session.upload-progress.cleanup"
+        },
+        {
+            "name": "session.upload_progress.enabled",
+            "default": "1",
+            "access": "perdir",
+            "extension": "session",
+            "doc": "Enable upload progress tracking in $_SESSION",
+            "url": "https://php.net/session.upload-progress.enabled"
+        },
+        {
+            "name": "session.upload_progress.freq",
+            "default": "1%",
+            "access": "perdir",
+            "extension": "session",
+            "doc": "How frequently the upload progress should be updated.\nGiven either in percentages (per-file), or in bytes",
+            "url": "https://php.net/session.upload-progress.freq"
+        },
+        {
+            "name": "session.upload_progress.min_freq",
+            "default": "1",
+            "access": "perdir",
+            "extension": "session",
+            "doc": "The minimum delay between updates, in seconds",
+            "url": "https://php.net/session.upload-progress.min-freq"
+        },
+        {
+            "name": "session.upload_progress.name",
+            "default": "PHP_SESSION_UPLOAD_PROGRESS",
+            "access": "perdir",
+            "extension": "session",
+            "doc": "The index name (concatenated with the prefix) in $_SESSION\ncontaining the upload progress information",
+            "url": "https://php.net/session.upload-progress.name"
+        },
+        {
+            "name": "session.upload_progress.prefix",
+            "default": "upload_progress_",
+            "access": "perdir",
+            "extension": "session",
+            "doc": "A prefix used for the upload progress key in $_SESSION",
+            "url": "https://php.net/session.upload-progress.prefix"
+        },
+        {
+            "name": "session.use_cookies",
+            "default": "1",
+            "access": "all",
+            "extension": "session",
+            "doc": "Whether to use cookies.",
+            "url": "https://php.net/session.use-cookies"
+        },
+        {
+            "name": "session.use_only_cookies",
+            "default": "1",
+            "access": "all",
+            "extension": "session",
+            "doc": "This option forces PHP to fetch and use a cookie for storing and maintaining\nthe session id. We encourage this operation as it's very helpful in combating\nsession hijacking when not specifying and managing your own session id. It is\nnot the be-all and end-all of session hijacking defense, but it's a good start.",
+            "url": "https://php.net/session.use-only-cookies"
+        },
+        {
+            "name": "session.use_strict_mode",
+            "default": "0",
+            "access": "all",
+            "extension": "session",
+            "doc": "Whether to use strict session mode.\nStrict session mode does not accept an uninitialized session ID, and\nregenerates the session ID if the browser sends an uninitialized session ID.\nStrict mode protects applications from session fixation via a session adoption\nvulnerability. It is disabled by default for maximum compatibility, but\nenabling it is encouraged.",
+            "url": "https://wiki.php.net/rfc/strict_sessions"
+        },
+        {
+            "name": "session.use_trans_sid",
+            "default": "0",
+            "access": "all",
+            "extension": "session",
+            "doc": "trans sid support is disabled by default.\nUse of trans sid may risk your users' security.\nUse this option with caution.\n- User may send URL contains active session ID\nto other person via. email/irc/etc.\n- URL that contains active session ID may be stored\nin publicly accessible computer.\n- User may access your site with the same session ID\nalways using URL stored in browser's history or bookmarks.",
+            "url": "https://php.net/session.use-trans-sid"
+        },
+        {
+            "name": "short_open_tag",
+            "default": "1",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "This directive determines whether or not PHP will recognize code between\n<? and ?> tags as PHP source which should be processed as such. It is\ngenerally recommended that <?php and ?> should be used and that this feature\nshould be disabled, as enabling it may result in issues when generating XML\ndocuments, however this remains supported for backward compatibility reasons.\nNote that this directive does not control the <?= shorthand tag, which can be\nused regardless of this directive.",
+            "url": "https://php.net/short-open-tag"
+        },
+        {
+            "name": "smtp_port",
+            "default": "25",
+            "access": "all",
+            "extension": "Core",
+            "doc": "For Win32 only.",
+            "url": "https://php.net/smtp"
+        },
+        {
+            "name": "sqlite3.defensive",
+            "default": "1",
+            "access": "user",
+            "extension": "sqlite3",
+            "doc": "SQLite defensive mode flag (only available from SQLite 3.26+)\nWhen the defensive flag is enabled, language features that allow ordinary\nSQL to deliberately corrupt the database file are disabled. This forbids\nwriting directly to the schema, shadow tables (eg. FTS data tables), or\nthe sqlite_dbpage virtual table.\n(for older SQLite versions, this flag has no use)",
+            "url": "https://www.sqlite.org/c3ref/c_dbconfig_defensive.html"
+        },
+        {
+            "name": "sqlite3.extension_dir",
+            "default": "",
+            "access": "system",
+            "extension": "sqlite3",
+            "doc": "Directory pointing to SQLite3 extensions",
+            "url": "https://php.net/sqlite3.extension-dir"
+        },
+        {
+            "name": "sys_temp_dir",
+            "default": "",
+            "access": "system",
+            "extension": "Core",
+            "doc": "Directory where the temporary files should be placed.\nDefaults to the system default (see sys_get_temp_dir)",
+            "url": ""
+        },
+        {
+            "name": "syslog.facility",
+            "default": "LOG_USER",
+            "access": "system",
+            "extension": "Core",
+            "doc": "The syslog facility is used to specify what type of program is logging\nthe message. Only used when error_log is set to syslog.",
+            "url": ""
+        },
+        {
+            "name": "syslog.filter",
+            "default": "no-ctrl",
+            "access": "all",
+            "extension": "Core",
+            "doc": "Set this to disable filtering control characters (the default).\nSome loggers only accept NVT-ASCII, others accept anything that's not\ncontrol characters. If your logger accepts everything, then no filtering\nis needed at all.\nAllowed values are:\nascii (all printable ASCII characters and NL)\nno-ctrl (all characters except control characters)\nall (all characters)\nraw (like \"all\", but messages are not split at newlines)",
+            "url": "https://php.net/syslog.filter"
+        },
+        {
+            "name": "syslog.ident",
+            "default": "php",
+            "access": "system",
+            "extension": "Core",
+            "doc": "The syslog ident is a string which is prepended to every message logged\nto syslog. Only used when error_log is set to syslog.",
+            "url": ""
+        },
+        {
+            "name": "unserialize_callback_func",
+            "default": "",
+            "access": "all",
+            "extension": "Core",
+            "doc": "The unserialize callback function will be called (with the undefined class'\nname as parameter), if the unserializer finds an undefined class\nwhich should be instantiated. A warning appears if the specified function is\nnot defined, or if the function doesn't include/implement the missing class.\nSo only set this entry, if you really want to implement such a\ncallback-function.",
+            "url": ""
+        },
+        {
+            "name": "unserialize_max_depth",
+            "default": "4096",
+            "access": "all",
+            "extension": "standard",
+            "doc": "The unserialize_max_depth specifies the default depth limit for unserialized\nstructures. Setting the depth limit too high may result in stack overflows\nduring unserialization. The unserialize_max_depth ini setting can be\noverridden by the max_depth option on individual unserialize() calls.\nA value of 0 disables the depth limit.",
+            "url": ""
+        },
+        {
+            "name": "upload_max_filesize",
+            "default": "2M",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "Maximum allowed size for uploaded files.",
+            "url": "https://php.net/upload-max-filesize"
+        },
+        {
+            "name": "upload_tmp_dir",
+            "default": "",
+            "access": "system",
+            "extension": "Core",
+            "doc": "Temporary directory for HTTP uploaded files (will use system default if not\nspecified).",
+            "url": "https://php.net/upload-tmp-dir"
+        },
+        {
+            "name": "url_rewriter.hosts",
+            "default": "",
+            "access": "all",
+            "extension": "standard",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "url_rewriter.tags",
+            "default": "form=",
+            "access": "all",
+            "extension": "standard",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "user_agent",
+            "default": "",
+            "access": "all",
+            "extension": "standard",
+            "doc": "Define the User-Agent string. PHP's default setting for this is empty.",
+            "url": "https://php.net/user-agent"
+        },
+        {
+            "name": "user_dir",
+            "default": "",
+            "access": "system",
+            "extension": "Core",
+            "doc": "The directory under which PHP opens the script using /~username used only\nif nonempty.",
+            "url": "https://php.net/user-dir"
+        },
+        {
+            "name": "user_ini.cache_ttl",
+            "default": "300",
+            "access": "system",
+            "extension": "Core",
+            "doc": "TTL for user-defined php.ini files (time-to-live) in seconds. Default is 300 seconds (5 minutes)",
+            "url": ""
+        },
+        {
+            "name": "user_ini.filename",
+            "default": ".user.ini",
+            "access": "system",
+            "extension": "Core",
+            "doc": "php.ini Options  ;\nName for user-defined php.ini (.htaccess) files. Default is \".user.ini\"",
+            "url": ""
+        },
+        {
+            "name": "variables_order",
+            "default": "EGPCS",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "This directive determines which super global arrays are registered when PHP\nstarts up. G,P,C,E & S are abbreviations for the following respective super\nglobals: GET, POST, COOKIE, ENV and SERVER. There is a performance penalty\npaid for the registration of these arrays and because ENV is not as commonly\nused as the others, ENV is not recommended on productions servers. You\ncan still get access to the environment variables through getenv() should you\nneed to.",
+            "url": "https://php.net/variables-order"
+        },
+        {
+            "name": "xmlrpc_error_number",
+            "default": "0",
+            "access": "all",
+            "extension": "Core",
+            "doc": "An XML-RPC faultCode",
+            "url": ""
+        },
+        {
+            "name": "xmlrpc_errors",
+            "default": "0",
+            "access": "system",
+            "extension": "Core",
+            "doc": "Turn off normal error reporting and emit XML-RPC error XML",
+            "url": "https://php.net/xmlrpc-errors"
+        },
+        {
+            "name": "zend.assertions",
+            "default": "1",
+            "access": "all",
+            "extension": "Core",
+            "doc": "Switch whether to compile assertions at all (to have no overhead at run-time)\n-1: Do not compile at all\n0: Jump over assertion at run-time\n1: Execute assertions\nChanging from or to a negative value is only possible in php.ini!\n(For turning assertions on and off at run-time, toggle zend.assertions between the values 1 and 0)",
+            "url": "https://php.net/zend.assertions"
+        },
+        {
+            "name": "zend.detect_unicode",
+            "default": "1",
+            "access": "all",
+            "extension": "Core",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "zend.enable_gc",
+            "default": "1",
+            "access": "all",
+            "extension": "Core",
+            "doc": "Enables or disables the circular reference collector.",
+            "url": "https://php.net/zend.enable-gc"
+        },
+        {
+            "name": "zend.exception_ignore_args",
+            "default": "0",
+            "access": "all",
+            "extension": "Core",
+            "doc": "Allows to include or exclude arguments from stack traces generated for exceptions.\nIn production, it is recommended to turn this setting on to prohibit the output\nof sensitive information in stack traces",
+            "url": ""
+        },
+        {
+            "name": "zend.exception_string_param_max_len",
+            "default": "15",
+            "access": "all",
+            "extension": "Core",
+            "doc": "Allows setting the maximum string length in an argument of a stringified stack trace\nto a value between 0 and 1000000.\nThis has no effect when zend.exception_ignore_args is enabled.",
+            "url": ""
+        },
+        {
+            "name": "zend.max_allowed_stack_size",
+            "default": "0",
+            "access": "system",
+            "extension": "Core",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "zend.multibyte",
+            "default": "0",
+            "access": "perdir",
+            "extension": "Core",
+            "doc": "If enabled, scripts may be written in encodings that are incompatible with\nthe scanner.  CP936, Big5, CP949 and Shift_JIS are the examples of such\nencodings.  To use this feature, mbstring extension must be enabled.",
+            "url": ""
+        },
+        {
+            "name": "zend.reserved_stack_size",
+            "default": "0",
+            "access": "system",
+            "extension": "Core",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "zend.script_encoding",
+            "default": "",
+            "access": "all",
+            "extension": "Core",
+            "doc": "Allows to set the default encoding for the scripts.  This value will be used\nunless \"declare(encoding=...)\" directive appears at the top of the script.\nOnly affects if zend.multibyte is set.",
+            "url": ""
+        },
+        {
+            "name": "zend.signal_check",
+            "default": "0",
+            "access": "system",
+            "extension": "Core",
+            "doc": "",
+            "url": ""
+        },
+        {
+            "name": "zlib.output_compression",
+            "default": "0",
+            "access": "all",
+            "extension": "zlib",
+            "doc": "Transparent output compression using the zlib library\nValid values for this option are 'off', 'on', or a specific buffer size\nto be used for compression (default is 4KB)\nNote: Resulting chunk size may vary due to nature of compression. PHP\noutputs chunks that are few hundreds bytes each as a result of\ncompression. If you prefer a larger chunk size for better\nperformance, enable output_buffering in addition.\nNote: You need to use zlib.output_handler instead of the standard\noutput_handler, or otherwise the output will be corrupted.",
+            "url": "https://php.net/zlib.output-compression"
+        },
+        {
+            "name": "zlib.output_compression_level",
+            "default": "-1",
+            "access": "all",
+            "extension": "zlib",
+            "doc": "",
+            "url": "https://php.net/zlib.output-compression-level"
+        },
+        {
+            "name": "zlib.output_handler",
+            "default": "",
+            "access": "all",
+            "extension": "zlib",
+            "doc": "You cannot specify additional output handlers if zlib.output_compression\nis activated here. This setting does the same as output_handler but in\na different order.",
+            "url": "https://php.net/zlib.output-handler"
+        }
+    ]
+}

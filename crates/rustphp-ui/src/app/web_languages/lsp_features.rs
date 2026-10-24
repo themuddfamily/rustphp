@@ -253,7 +253,10 @@ impl IdeApp {
                 };
                 let uri = file_uri(&path).unwrap_or_default();
                 for kind in DOCUMENT_INSIGHT {
-                    if !supports(&server.capabilities, kind) {
+                    // PHP folding is native; the two sources are never mixed.
+                    if !supports(&server.capabilities, kind)
+                        || (kind == Kind::FoldingRange && key.1 == "php")
+                    {
                         continue;
                     }
                     let mut params = json!({"textDocument": {"uri": uri}});
