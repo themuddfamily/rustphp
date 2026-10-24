@@ -212,6 +212,7 @@ mod parameter_info_ui;
 mod path_variables_ui;
 mod php_debug_ui;
 mod php_docs;
+mod php_inspections_ui;
 mod php_new_class_ui;
 mod php_project_ui;
 mod php_run_ui;
@@ -1094,6 +1095,8 @@ pub struct IdeApp {
     symbol_indexes: crate::symbol_index::SymbolIndexes,
     /// The project's PHP symbol index (autoload roots, stubs, Phar archives).
     php_index: crate::php_index::PhpIndexService,
+    /// Native PHP inspections of the active editor.
+    php_inspections: php_inspections_ui::PhpInspections,
     /// Phar Info window: (archive, manifest summary, loader stub).
     phar_info: Option<(PathBuf, String, String)>,
     /// Actions refused or queued while the indexes are built (dumb mode).
@@ -1439,6 +1442,7 @@ impl IdeApp {
             project_view: Default::default(),
             symbol_indexes: Default::default(),
             php_index: Default::default(),
+            php_inspections: Default::default(),
             phar_info: None,
             dumb_mode: Default::default(),
             updates: Default::default(),
@@ -2730,26 +2734,12 @@ impl IdeApp {
         }
         // PHP: spelling of comments, PHPDoc, string literals and declared
         // names, from the native PHP lexer (`rustphp_spell::check_php`).
+        // Native PHP inspections (and parser errors) run in the background.
         if tab.state.language == Language::Php {
-            let v = tab.state.doc.version();
-            if !tab.state.is_large_file()
-                && tab.state.semantic_version != Some(v)
-                && now - self.last_edit_time
-                    > self.settings.editor.preferences.reparse_delay_ms.min(5000) as f64 / 1000.0
-            {
-                let (diags, fixes) = if spelling_on {
-                    spelling_diagnostics(&rustphp_spell::check_php(
-                        &tab.state.doc.text(),
-                        &spell_dictionary_for(
-                            self.project.as_ref().map(|project| project.root.as_path()),
-                        ),
-                        rustphp_spell::CheckOptions::default(),
-                    ))
-                } else {
-                    Default::default()
-                };
-                tab.state.set_prose_diagnostics(diags, fixes);
-            }
+            let dictionary = spelling_on.then(|| {
+                spell_dictionary_for(self.project.as_ref().map(|project| project.root.as_path()))
+            });
+            self.php_inspections_tick(i, now, dictionary);
             return;
         }
         if tab.state.language != Language::Python || path.starts_with("<typeshed>") {

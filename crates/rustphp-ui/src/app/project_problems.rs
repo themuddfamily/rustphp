@@ -218,6 +218,7 @@ impl IdeApp {
         };
         let selected_file = file.clone();
         let selected_code = code.clone();
+        let php_db = self.php_db();
         #[cfg(test)]
         let scan_gate = self.bg.problems.scan_gate.take();
         self.bg.problems.cancel();
@@ -271,8 +272,9 @@ impl IdeApp {
                     if let Some(policy)=&inputs.inspections.policy{policy.apply(path,&mut found);}
                     found.into_iter().map(|problem|problem.diagnostic).collect()
                 } else if language == Language::Php {
-                    // PHP: spelling from the native PHP lexer.
+                    // PHP: native inspections and parser errors, spelling from the native PHP lexer.
                     let mut found=Vec::new();
+                    if let Some(php_db)=&php_db {php_db.set_overlay(path.clone(),&text);let problems=super::php_inspections_ui::inspect_php(php_db,path,None,&selected_code);for problem in &problems {if rustphp_analysis::inspections::infrastructure::matches_inspection(&selected_code,&problem.diagnostic.code){for fix in &problem.fixes {if !fix.edits.is_empty()&&fix_titles.len()<1000 {fix_titles.insert(fix.title.clone());}}}}found.extend(problems);php_db.remove_overlay(path);}
                     if let Some(dictionary)=inputs.dictionary.as_deref(){found.extend(rustphp_analysis::file_analysis::spelling_problems(&rustphp_spell::check_php(&text,dictionary,rustphp_spell::CheckOptions::default()),rustphp_analysis::file_analysis::DictionaryActionPolicy::ReplacementsOnly));}
                     if let Some(policy)=&inputs.inspections.policy{policy.apply(path,&mut found);}
                     found.into_iter().map(|problem|problem.diagnostic).collect()
@@ -302,23 +304,71 @@ impl IdeApp {
             policy.batch = true;
         }
         let disabled = inputs.disabled_inspections;
+        let php_db = self.php_db();
+        let php_policy = opts.policy.clone();
+        let open_php: std::collections::BTreeMap<PathBuf, String> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.state.language == Language::Php)
+            .filter_map(|tab| Some((tab.state.path.clone()?, tab.state.doc.text())))
+            .collect();
         self.bg.problems.inspection = None;
         self.bg.problems.cancel();
         let handle = TaskManager::global()
             .task("Inspecting project")
             .spawn(move |progress| {
                 progress.set_text("Inspecting project files");
-                let files: Vec<PathBuf> =
+                let all_files =
                     rustphp_project::files::project_files_in_with_cancel(&scope, &|| {
                         progress.is_cancelled()
-                    })
-                    .into_iter()
+                    });
+                let files: Vec<PathBuf> = all_files
+                    .iter()
                     .filter(|p| {
                         p.extension()
                             .and_then(|e| e.to_str())
                             .is_some_and(|extension| matches!(extension, "py" | "pyi"))
                     })
+                    .cloned()
                     .collect();
+                // PHP files: native inspections (the vendor directory is library code).
+                let php_files: Vec<PathBuf> = all_files
+                    .iter()
+                    .filter(|p| {
+                        rustphp_syntax::php::is_php_file(&p.to_string_lossy())
+                            && !p.components().any(|c| c.as_os_str() == "vendor")
+                    })
+                    .cloned()
+                    .collect();
+                let mut php_errors: Vec<FileErrors> = Vec::new();
+                if let Some(php_db) = &php_db {
+                    for path in &php_files {
+                        progress.check()?;
+                        progress.set_text(path.display().to_string());
+                        let Some(text) = open_php
+                            .get(path)
+                            .cloned()
+                            .or_else(|| std::fs::read_to_string(path).ok())
+                        else {
+                            continue;
+                        };
+                        php_db.set_overlay(path.clone(), &text);
+                        let problems: Vec<_> = super::php_inspections_ui::inspect_php(
+                            php_db,
+                            path,
+                            php_policy.as_ref(),
+                            "",
+                        )
+                        .into_iter()
+                        .filter(|p| !disabled.contains(&p.diagnostic.code.to_string()))
+                        .collect();
+                        php_db.remove_overlay(path);
+                        let errors = errors_of(&text, problems);
+                        if !errors.is_empty() {
+                            php_errors.push((path.clone(), errors));
+                        }
+                    }
+                }
                 progress.check()?;
                 let found = inspections::inspect_files(&db, &files, &opts, progress)?;
                 let fix_titles: Vec<_> = found
@@ -343,7 +393,9 @@ impl IdeApp {
                         (!errors.is_empty()).then_some((path, errors))
                     })
                     .collect();
-                Ok((errors, files.len(), fix_titles))
+                let mut errors = errors;
+                errors.extend(php_errors);
+                Ok((errors, files.len() + php_files.len(), fix_titles))
             });
         self.bg.problems.job = Some(handle);
     }

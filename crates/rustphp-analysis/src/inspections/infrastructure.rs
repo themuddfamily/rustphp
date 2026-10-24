@@ -1719,8 +1719,14 @@ pub static REGISTRY: &[Inspection] = &[
         options: &[],
     },
 ];
+/// Every registered inspection: the built-in ones and the native PHP ones.
+pub fn all() -> impl Iterator<Item = &'static Inspection> {
+    REGISTRY
+        .iter()
+        .chain(crate::php::registry::PHP_REGISTRY.iter())
+}
 pub fn inspection(id: &str) -> Option<&'static Inspection> {
-    REGISTRY.iter().find(|entry| entry.id == id).or_else(|| {
+    all().find(|entry| entry.id == id).or_else(|| {
         let suffix = id.strip_prefix("PEP8:")?;
         if suffix.len() != 4
             || !matches!(suffix.as_bytes()[0], b'E' | b'W')

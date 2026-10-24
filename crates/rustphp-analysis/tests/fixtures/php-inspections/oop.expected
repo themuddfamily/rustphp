@@ -1,0 +1,17 @@
+23:7 PhpClassMustBeAbstractInspection: Class 'Circle' must be declared abstract or implement 'draw' [fix: Make the class abstract]
+40:21 PhpFinalMethodOverrideInspection: Cannot override final method 'Base::id'
+44:24 PhpVisibilityWeakeningInspection: Access level of 'name' must be public (as in 'Base')
+52:21 PhpDuplicateMemberInspection: Method 'size' is already declared
+57:21 PhpOverrideWithoutParentInspection: 'invented' has #[\Override] but no parent declares it
+61:21 PhpOverrideWithoutParentInspection: 'area2' has #[\Override] but no parent declares it
+64:29 PhpPromotionOutsideConstructorInspection: Promoted parameters are only allowed in a constructor
+64:29 PhpUnusedPrivateFieldInspection: Private property 'Square::$x' is never used
+73:22 PhpFinalClassExtensionInspection: Cannot extend final class 'Leaf'
+80:5 PhpEnumPropertyInspection: Enums may not have properties
+85:5 PhpNewResultUnusedInspection: The created object is not used
+85:9 PhpAbstractInstantiationInspection: Cannot instantiate interface 'Shape'
+86:5 PhpNewResultUnusedInspection: The created object is not used
+86:9 PhpAbstractInstantiationInspection: Cannot instantiate abstract class 'Base'
+87:5 PhpNewResultUnusedInspection: The created object is not used
+87:9 PhpAbstractInstantiationInspection: Cannot instantiate enum 'Suit'
+88:5 PhpNewResultUnusedInspection: The created object is not used

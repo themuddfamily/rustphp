@@ -5666,6 +5666,7 @@ dependencies = [
  "rustphp-format",
  "rustphp-grammar",
  "rustphp-http",
+ "rustphp-index",
  "rustphp-packages",
  "rustphp-project",
  "rustphp-refactor",
