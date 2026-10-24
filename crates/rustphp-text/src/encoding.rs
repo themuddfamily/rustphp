@@ -126,6 +126,226 @@ pub enum Encoding {
     /// UTF-16 big endian without a byte-order mark.
     Utf16BeNoBom,
     Latin1,
+    /// A single-byte legacy code page (Windows-125x, ISO-8859-x, KOI8).
+    Legacy(LegacyCodec),
+}
+
+/// Single-byte legacy code pages, for old PHP code bases (roadmap §1.2
+/// "PHP encoding specifics"). Decoded and encoded through `encoding_rs`
+/// without replacement characters.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum LegacyCodec {
+    Windows1250,
+    Windows1251,
+    Windows1252,
+    Windows1253,
+    Windows1254,
+    Windows1255,
+    Windows1256,
+    Windows1257,
+    Windows1258,
+    Iso8859_2,
+    Iso8859_3,
+    Iso8859_4,
+    Iso8859_5,
+    Iso8859_6,
+    Iso8859_7,
+    Iso8859_8,
+    Iso8859_10,
+    Iso8859_13,
+    Iso8859_14,
+    Iso8859_15,
+    Iso8859_16,
+    Koi8R,
+    Koi8U,
+}
+
+impl LegacyCodec {
+    pub const ALL: &'static [LegacyCodec] = &[
+        Self::Windows1250,
+        Self::Windows1251,
+        Self::Windows1252,
+        Self::Windows1253,
+        Self::Windows1254,
+        Self::Windows1255,
+        Self::Windows1256,
+        Self::Windows1257,
+        Self::Windows1258,
+        Self::Iso8859_2,
+        Self::Iso8859_3,
+        Self::Iso8859_4,
+        Self::Iso8859_5,
+        Self::Iso8859_6,
+        Self::Iso8859_7,
+        Self::Iso8859_8,
+        Self::Iso8859_10,
+        Self::Iso8859_13,
+        Self::Iso8859_14,
+        Self::Iso8859_15,
+        Self::Iso8859_16,
+        Self::Koi8R,
+        Self::Koi8U,
+    ];
+
+    /// Settings key (lower-case WHATWG name).
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Windows1250 => "windows-1250",
+            Self::Windows1251 => "windows-1251",
+            Self::Windows1252 => "windows-1252",
+            Self::Windows1253 => "windows-1253",
+            Self::Windows1254 => "windows-1254",
+            Self::Windows1255 => "windows-1255",
+            Self::Windows1256 => "windows-1256",
+            Self::Windows1257 => "windows-1257",
+            Self::Windows1258 => "windows-1258",
+            Self::Iso8859_2 => "iso-8859-2",
+            Self::Iso8859_3 => "iso-8859-3",
+            Self::Iso8859_4 => "iso-8859-4",
+            Self::Iso8859_5 => "iso-8859-5",
+            Self::Iso8859_6 => "iso-8859-6",
+            Self::Iso8859_7 => "iso-8859-7",
+            Self::Iso8859_8 => "iso-8859-8",
+            Self::Iso8859_10 => "iso-8859-10",
+            Self::Iso8859_13 => "iso-8859-13",
+            Self::Iso8859_14 => "iso-8859-14",
+            Self::Iso8859_15 => "iso-8859-15",
+            Self::Iso8859_16 => "iso-8859-16",
+            Self::Koi8R => "koi8-r",
+            Self::Koi8U => "koi8-u",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        self.codec().name()
+    }
+
+    fn codec(self) -> &'static encoding_rs::Encoding {
+        use encoding_rs as e;
+        match self {
+            Self::Windows1250 => e::WINDOWS_1250,
+            Self::Windows1251 => e::WINDOWS_1251,
+            Self::Windows1252 => e::WINDOWS_1252,
+            Self::Windows1253 => e::WINDOWS_1253,
+            Self::Windows1254 => e::WINDOWS_1254,
+            Self::Windows1255 => e::WINDOWS_1255,
+            Self::Windows1256 => e::WINDOWS_1256,
+            Self::Windows1257 => e::WINDOWS_1257,
+            Self::Windows1258 => e::WINDOWS_1258,
+            Self::Iso8859_2 => e::ISO_8859_2,
+            Self::Iso8859_3 => e::ISO_8859_3,
+            Self::Iso8859_4 => e::ISO_8859_4,
+            Self::Iso8859_5 => e::ISO_8859_5,
+            Self::Iso8859_6 => e::ISO_8859_6,
+            Self::Iso8859_7 => e::ISO_8859_7,
+            Self::Iso8859_8 => e::ISO_8859_8,
+            Self::Iso8859_10 => e::ISO_8859_10,
+            Self::Iso8859_13 => e::ISO_8859_13,
+            Self::Iso8859_14 => e::ISO_8859_14,
+            Self::Iso8859_15 => e::ISO_8859_15,
+            Self::Iso8859_16 => e::ISO_8859_16,
+            Self::Koi8R => e::KOI8_R,
+            Self::Koi8U => e::KOI8_U,
+        }
+    }
+
+    /// A codec name or alias (`cp1252`, `Windows-1251`, `latin9`, `ISO_8859-2`).
+    /// ISO-8859-1 is not a legacy codec here (see [`Encoding::Latin1`]).
+    pub fn from_label(label: &str) -> Option<Self> {
+        let label = label.trim();
+        if is_latin1_label(label) {
+            return None;
+        }
+        let mut normalized = label.to_ascii_lowercase().replace('_', "-");
+        if normalized == "latin9" || normalized == "latin-9" {
+            normalized = "iso-8859-15".into();
+        }
+        let codec = encoding_rs::Encoding::for_label_no_replacement(normalized.as_bytes())?;
+        Self::ALL.iter().copied().find(|c| c.codec() == codec)
+    }
+
+    fn decode(self, bytes: &[u8]) -> Result<String, EncodingError> {
+        self.codec()
+            .decode_without_bom_handling_and_without_replacement(bytes)
+            .map(|text| text.into_owned())
+            .ok_or(EncodingError::Legacy(self.key()))
+    }
+
+    fn encode(self, text: &str) -> Result<Vec<u8>, EncodingError> {
+        let (bytes, _, unmappable) = self.codec().encode(text);
+        if !unmappable {
+            return Ok(bytes.into_owned());
+        }
+        for (offset, character) in text.char_indices() {
+            let mut buffer = [0u8; 4];
+            if self.codec().encode(character.encode_utf8(&mut buffer)).2 {
+                return Err(EncodingError::Unrepresentable { character, offset });
+            }
+        }
+        Ok(bytes.into_owned())
+    }
+}
+
+fn is_latin1_label(label: &str) -> bool {
+    matches!(
+        label.to_ascii_lowercase().replace('_', "-").as_str(),
+        "latin1" | "latin-1" | "iso-8859-1" | "iso8859-1" | "l1" | "iso-latin-1"
+    )
+}
+
+/// `declare(encoding='…')` near the start of a PHP file (PHP's own
+/// `zend.multibyte` declaration): the declared codec, when supported.
+pub fn php_declared_encoding(bytes: &[u8]) -> Option<Encoding> {
+    let name = php_declared_encoding_name(bytes)?;
+    let lower = name.to_ascii_lowercase();
+    if matches!(lower.as_str(), "utf-8" | "utf8") {
+        return Some(Encoding::Utf8);
+    }
+    if is_latin1_label(&lower) {
+        return Some(Encoding::Latin1);
+    }
+    LegacyCodec::from_label(name).map(Encoding::Legacy)
+}
+
+/// The raw name of `declare(encoding='name')` in the first 4 KiB.
+pub fn php_declared_encoding_name(bytes: &[u8]) -> Option<&str> {
+    let head = &bytes[..bytes.len().min(4096)];
+    let mut i = 0;
+    while i + 7 <= head.len() {
+        if !head[i..i + 7].eq_ignore_ascii_case(b"declare")
+            || (i > 0 && (head[i - 1].is_ascii_alphanumeric() || head[i - 1] == b'_'))
+        {
+            i += 1;
+            continue;
+        }
+        let skip = |mut j: usize| {
+            while j < head.len() && head[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            j
+        };
+        let mut j = skip(i + 7);
+        i += 7;
+        if head.get(j) != Some(&b'(') {
+            continue;
+        }
+        j = skip(j + 1);
+        if head.len() < j + 8 || !head[j..j + 8].eq_ignore_ascii_case(b"encoding") {
+            continue;
+        }
+        j = skip(j + 8);
+        if head.get(j) != Some(&b'=') {
+            continue;
+        }
+        j = skip(j + 1);
+        let Some(&quote @ (b'\'' | b'"')) = head.get(j) else {
+            continue;
+        };
+        let start = j + 1;
+        let len = head[start..].iter().position(|&b| b == quote)?;
+        return std::str::from_utf8(&head[start..start + len]).ok();
+    }
+    None
 }
 
 /// A decoding or serialization failure; no partial text or bytes are returned.
@@ -143,10 +363,25 @@ pub enum EncodingError {
     CookieConflict,
     #[error("UTF-16 is supported for text editing but is not a Python source encoding")]
     Utf16PythonSource,
+    #[error("bytes are not valid {0}")]
+    Legacy(&'static str),
     #[error("encoded bytes would change text or be detected as a different BOM format")]
     ConversionFormatConflict,
     #[error("character {character:?} at UTF-8 byte {offset} cannot be encoded as Latin-1; select UTF-8 and update the encoding cookie")]
     Unrepresentable { character: char, offset: usize },
+}
+
+/// PHP sources (`.php`, `.phtml`, `.inc`, …).
+pub fn is_php_source_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            [
+                "php", "phtml", "php3", "php4", "php5", "php7", "php8", "phps", "inc",
+            ]
+            .iter()
+            .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+        })
 }
 
 /// Shared frontend policy: Python files must use a Python source encoding.
@@ -171,6 +406,7 @@ impl Encoding {
             Encoding::Utf16LeNoBom => "UTF-16 LE (no BOM)",
             Encoding::Utf16BeNoBom => "UTF-16 BE (no BOM)",
             Encoding::Latin1 => "ISO-8859-1",
+            Encoding::Legacy(codec) => codec.label(),
         }
     }
 
@@ -287,6 +523,7 @@ impl Encoding {
                 }
                 bytes
             }
+            Encoding::Legacy(codec) => codec.encode(text)?,
         })
     }
 }
@@ -296,11 +533,16 @@ impl Encoding {
 pub enum SourcePolicy {
     Generic,
     Python,
+    /// PHP: like generic text, but `declare(encoding='…')` selects the codec
+    /// of a file without a BOM or an explicit choice.
+    Php,
 }
 impl SourcePolicy {
     pub fn for_path(path: &std::path::Path) -> Self {
         if is_python_source_path(path) {
             Self::Python
+        } else if is_php_source_path(path) {
+            Self::Php
         } else {
             Self::Generic
         }
@@ -328,6 +570,7 @@ impl Encoding {
             Self::Utf16LeNoBom => "utf-16le-no-bom",
             Self::Utf16BeNoBom => "utf-16be-no-bom",
             Self::Latin1 => "latin1",
+            Self::Legacy(codec) => codec.key(),
         }
     }
     pub fn from_key(key: &str) -> Option<Self> {
@@ -339,7 +582,7 @@ impl Encoding {
             "utf-16le-no-bom" => Some(Self::Utf16LeNoBom),
             "utf-16be-no-bom" => Some(Self::Utf16BeNoBom),
             "latin1" => Some(Self::Latin1),
-            _ => None,
+            _ => LegacyCodec::from_label(key).map(Self::Legacy),
         }
     }
     fn is_utf16(self) -> bool {
@@ -395,6 +638,11 @@ impl Encoding {
             selected.or(declared).unwrap_or(Self::Utf8)
         } else if let Some(selected) = selected {
             selected
+        } else if let Some(declared) = (policy == SourcePolicy::Php)
+            .then(|| php_declared_encoding(bytes))
+            .flatten()
+        {
+            declared
         } else {
             return Ok(match std::str::from_utf8(bytes) {
                 Ok(text) => (text.to_owned(), Self::Utf8),
@@ -406,6 +654,7 @@ impl Encoding {
             Self::Latin1 => (latin1_text(bytes), Self::Latin1),
             Self::Utf16Le | Self::Utf16LeNoBom => (decode_utf16(bytes, true)?, Self::Utf16LeNoBom),
             Self::Utf16Be | Self::Utf16BeNoBom => (decode_utf16(bytes, false)?, Self::Utf16BeNoBom),
+            Self::Legacy(codec) => (codec.decode(bytes)?, Self::Legacy(codec)),
         })
     }
     pub fn decode_for_path(
@@ -621,6 +870,89 @@ impl fmt::Display for Encoding {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn legacy_codecs_round_trip_and_refuse_unmappable_text() {
+        use super::{Encoding, LegacyCodec, SourcePolicy};
+        let cp1252 = Encoding::from_key("windows-1252").unwrap();
+        assert_eq!(cp1252, Encoding::Legacy(LegacyCodec::Windows1252));
+        assert_eq!(
+            Encoding::from_key("cp1251"),
+            Some(Encoding::Legacy(LegacyCodec::Windows1251))
+        );
+        assert_eq!(
+            Encoding::from_key("latin9"),
+            Some(Encoding::Legacy(LegacyCodec::Iso8859_15))
+        );
+        assert_eq!(Encoding::from_key("latin1"), Some(Encoding::Latin1));
+        let (text, enc) =
+            Encoding::decode_with_policy(&[b'a', 0x80, 0xe9], SourcePolicy::Generic, Some(cp1252))
+                .unwrap();
+        assert_eq!((text.as_str(), enc), ("a€é", cp1252));
+        assert_eq!(
+            cp1252
+                .encode_with_policy("a€é", SourcePolicy::Generic)
+                .unwrap(),
+            vec![b'a', 0x80, 0xe9]
+        );
+        assert!(matches!(
+            cp1252.encode_with_policy("ж", SourcePolicy::Generic),
+            Err(super::EncodingError::Unrepresentable {
+                character: 'ж',
+                offset: 0
+            })
+        ));
+        let cyrillic = Encoding::Legacy(LegacyCodec::Windows1251);
+        assert_eq!(
+            cyrillic
+                .encode_with_policy("ж", SourcePolicy::Generic)
+                .unwrap(),
+            vec![0xe6]
+        );
+        assert_eq!(cyrillic.key(), "windows-1251");
+        assert_eq!(Encoding::from_key(cyrillic.key()), Some(cyrillic));
+        for codec in LegacyCodec::ALL {
+            let encoding = Encoding::Legacy(*codec);
+            assert_eq!(
+                Encoding::from_key(encoding.key()),
+                Some(encoding),
+                "{codec:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn php_declare_encoding_selects_the_codec_without_bom_or_choice() {
+        use super::{php_declared_encoding, Encoding, LegacyCodec, SourcePolicy};
+        let src = b"<?php\nDECLARE ( encoding = 'ISO-8859-15' );\necho '\xa4';\n";
+        assert_eq!(
+            php_declared_encoding(src),
+            Some(Encoding::Legacy(LegacyCodec::Iso8859_15))
+        );
+        let policy = SourcePolicy::for_path(std::path::Path::new("legacy.php"));
+        assert_eq!(policy, SourcePolicy::Php);
+        let (text, enc) = Encoding::decode_with_policy(src, policy, None).unwrap();
+        assert!(text.contains('€'), "{text}");
+        assert_eq!(enc, Encoding::Legacy(LegacyCodec::Iso8859_15));
+        // An explicit choice (per-file or directory default) wins.
+        let (_, enc) = Encoding::decode_with_policy(src, policy, Some(Encoding::Latin1)).unwrap();
+        assert_eq!(enc, Encoding::Latin1);
+        // Generic files ignore the declaration.
+        let (_, enc) = Encoding::decode_with_policy(src, SourcePolicy::Generic, None).unwrap();
+        assert_eq!(enc, Encoding::Latin1);
+        assert_eq!(
+            php_declared_encoding(b"<?php declare(strict_types=1);"),
+            None
+        );
+        assert_eq!(
+            php_declared_encoding(b"<?php declare(encoding=\"utf-8\");"),
+            Some(Encoding::Utf8)
+        );
+        assert_eq!(
+            php_declared_encoding(b"<?php mydeclare(encoding='cp1252');"),
+            None
+        );
+    }
+
     use super::*;
 
     #[test]
