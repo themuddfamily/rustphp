@@ -2608,6 +2608,30 @@ impl IdeApp {
             }
             return;
         }
+        // PHP: spelling of comments, PHPDoc, string literals and declared
+        // names, from the native PHP lexer (`rustphp_spell::check_php`).
+        if tab.state.language == Language::Php {
+            let v = tab.state.doc.version();
+            if !tab.state.is_large_file()
+                && tab.state.semantic_version != Some(v)
+                && now - self.last_edit_time
+                    > self.settings.editor.preferences.reparse_delay_ms.min(5000) as f64 / 1000.0
+            {
+                let (diags, fixes) = if spelling_on {
+                    spelling_diagnostics(&rustphp_spell::check_php(
+                        &tab.state.doc.text(),
+                        &spell_dictionary_for(
+                            self.project.as_ref().map(|project| project.root.as_path()),
+                        ),
+                        rustphp_spell::CheckOptions::default(),
+                    ))
+                } else {
+                    Default::default()
+                };
+                tab.state.set_prose_diagnostics(diags, fixes);
+            }
+            return;
+        }
         if tab.state.language != Language::Python || path.starts_with("<typeshed>") {
             return;
         }

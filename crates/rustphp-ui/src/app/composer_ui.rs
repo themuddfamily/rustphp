@@ -144,7 +144,9 @@ impl IdeApp {
             return;
         };
         let launcher = self.composer_launcher(&root);
+        let trusted = !self.project_safe_mode();
         self.composer_panel.set_project(Some(&root), launcher);
+        self.composer_panel.set_trusted(trusted);
         self.composer_panel.refresh_if_changed();
         let has_php = self.tabs.iter().any(|t| {
             t.state
@@ -183,6 +185,12 @@ impl IdeApp {
 
     /// Runs a Composer action in the Run tool window.
     pub(super) fn composer_run(&mut self, action: ComposerAction) {
+        // Install, update, require and scripts run the project's code (plugins,
+        // scripts, a project-local composer.phar): never in safe mode.
+        if self.project_safe_mode() {
+            self.set_status(crate::composer_panel::UNTRUSTED);
+            return;
+        }
         let root = self.project_root();
         if self.composer_panel.project() != Some(root.as_path()) {
             let launcher = self.composer_launcher(&root);
@@ -649,6 +657,66 @@ pub(crate) fn composer_json_diagnostics(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PHP trust rules: an untrusted project never runs Composer, whether
+    /// from the tool window, the composer.json gutter or a run configuration.
+    #[cfg(unix)]
+    #[test]
+    fn untrusted_projects_never_run_composer_from_any_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let marker = root.join("ran");
+        let manifest = root.join("composer.json");
+        std::fs::write(
+            &manifest,
+            "{\n  \"require\": {\"psr/log\": \"^3\"},\n  \"scripts\": {\"test\": \"phpunit\"}\n}\n",
+        )
+        .unwrap();
+        // A project-local "composer" that would leave a marker if it ran.
+        let composer = root.join("composer");
+        std::fs::write(
+            &composer,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&composer, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut app = IdeApp::new(Settings::default(), Some(root.clone()));
+        app.safe_mode = true;
+        app.composer_sync();
+        app.composer_panel.settings.executable = composer::ComposerChoice::Executable {
+            path: composer.clone(),
+        };
+        // Tool window actions.
+        for action in [
+            ComposerAction::Install,
+            ComposerAction::Update { packages: vec![] },
+        ] {
+            app.composer_run(action);
+        }
+        // composer.json gutter: a script line and a package line.
+        app.open_file(&manifest);
+        let i = app.active.unwrap();
+        let text = app.tabs[i].state.doc.text();
+        let script_line = line_of(&text, text.find("\"test\"").unwrap());
+        let package_line = line_of(&text, text.find("\"psr/log\"").unwrap());
+        assert!(app.composer_gutter_run(i, script_line, RunMode::Run));
+        assert!(app.composer_gutter_run(i, package_line, RunMode::Run));
+        // A Composer script run configuration.
+        app.launch_config(
+            RunConfig::for_composer_script("test", &root, Some(&composer)),
+            RunMode::Run,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(app.run_panel.sessions.is_empty());
+        assert!(!marker.exists(), "Composer ran in an untrusted project");
+        let status = app
+            .status
+            .as_ref()
+            .map(|(text, _)| text.as_str())
+            .unwrap_or("");
+        assert!(status.contains("Safe mode"), "{status}");
+    }
 
     #[test]
     fn composer_json_problems_become_diagnostics() {
