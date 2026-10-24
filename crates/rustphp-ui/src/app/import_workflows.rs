@@ -9,6 +9,10 @@ pub(super) struct State {
 }
 impl IdeApp {
     pub(super) fn optimize_imports_action(&mut self) {
+        if let Some(i) = self.active_php_tab() {
+            self.php_optimize_imports(i);
+            return;
+        }
         let Some(i) = self.active else { return };
         if self.tabs[i].state.doc.is_read_only() {
             self.set_status("Cannot optimize read-only imports");

@@ -1,0 +1,263 @@
+//! The native PHP formatter (roadmap §4 "PHP formatter engine"): Reformat
+//! Code for a file, a selection or the line being typed, Optimize Imports
+//! ([`imports`]) and Rearrange Code ([`arrange`]), all driven by the PHP code
+//! style ([`PhpStyle`]) and working on the lossless CST of
+//! `rustphp_syntax::php`.
+//!
+//! Formatting only rewrites whitespace between tokens (plus the opt-in code
+//! conversions of the style: keyword / `true` / `null` case, short arrays,
+//! trailing commas in multiline arrays), keeps every comment, and is checked
+//! before it is returned: the result must parse without errors and have the
+//! same token / node structure as the input ([`fingerprint`]); otherwise
+//! formatting fails with [`PhpFormatError::Unsafe`] and the code is left
+//! alone. Files that do not parse cleanly are refused.
+
+pub mod arrange;
+pub mod imports;
+mod layout;
+
+#[cfg(test)]
+mod tests;
+
+use rustphp_core::{TextRange, TextSize};
+use rustphp_settings::php_style::PhpStyle;
+use rustphp_syntax::php::{parse, PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T};
+use rustphp_syntax::rowan::NodeOrToken;
+
+pub use arrange::rearrange_php;
+pub use imports::{optimize_php_imports, unused_php_imports};
+
+/// Why PHP formatting did not happen.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PhpFormatError {
+    #[error("the file has syntax errors (line {line}: {message})")]
+    Syntax { line: usize, message: String },
+    #[error("formatting would change the code ({0}); the file was left unchanged")]
+    Unsafe(String),
+}
+
+/// One replacement in the original text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhpEdit {
+    pub range: TextRange,
+    pub text: String,
+}
+
+fn check_syntax(text: &str) -> Result<PhpSyntaxNode, PhpFormatError> {
+    let parse = parse(text);
+    if let Some(error) = parse.errors().first() {
+        let offset = usize::from(error.range.start()).min(text.len());
+        return Err(PhpFormatError::Syntax {
+            line: text[..offset].matches('\n').count() + 1,
+            message: error.message.clone(),
+        });
+    }
+    Ok(parse.syntax_node())
+}
+
+/// Formats a whole PHP file.
+pub fn format_php(text: &str, style: &PhpStyle) -> Result<String, PhpFormatError> {
+    let edits = php_format_edits(text, style, None)?;
+    Ok(apply(text, &edits))
+}
+
+/// Formats the lines of `range` (Reformat Code with a selection): only the
+/// whitespace and tokens inside the range change.
+pub fn format_php_range(
+    text: &str,
+    style: &PhpStyle,
+    range: TextRange,
+) -> Result<String, PhpFormatError> {
+    let edits = php_format_edits(text, style, Some(range))?;
+    Ok(apply(text, &edits))
+}
+
+/// Formatting on typing: after `}`, `;`, `:` or Enter, reformats the line
+/// at `offset` (its indentation and spacing). `None` when nothing changes or
+/// the file does not parse.
+pub fn php_on_type_edits(text: &str, style: &PhpStyle, offset: TextSize) -> Option<Vec<PhpEdit>> {
+    let offset = usize::from(offset).min(text.len());
+    let start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[offset..].find('\n').map_or(text.len(), |i| offset + i);
+    let range = TextRange::new(TextSize::from(start as u32), TextSize::from(end as u32));
+    let edits = php_format_edits(text, style, Some(range)).ok()?;
+    (!edits.is_empty()).then_some(edits)
+}
+
+/// The edits formatting makes (sorted, non-overlapping), restricted to
+/// `range` when given. The result of applying them is verified.
+pub fn php_format_edits(
+    text: &str,
+    style: &PhpStyle,
+    range: Option<TextRange>,
+) -> Result<Vec<PhpEdit>, PhpFormatError> {
+    let root = check_syntax(text)?;
+    let crlf = text.contains("\r\n");
+    // Wrapping decisions need the line widths of a pass: re-run until the
+    // set of chopped lists is stable.
+    let mut chop = std::collections::HashSet::new();
+    let mut layout = layout::Layout::new(&root, text, style);
+    for _ in 0..4 {
+        layout = layout::Layout::new(&root, text, style);
+        layout.chop = chop.clone();
+        layout.run();
+        let more = layout.lists_to_chop();
+        if more.is_subset(&chop) {
+            break;
+        }
+        chop.extend(more);
+    }
+    let newline = |s: String| if crlf { s.replace('\n', "\r\n") } else { s };
+    let mut edits = Vec::new();
+    let wanted = |r: TextRange| match range {
+        None => true,
+        Some(range) => r.end() >= range.start() && r.start() <= range.end(),
+    };
+    for i in 0..layout.len() {
+        let gap = layout.item_gap(i);
+        let new_gap = newline(std::mem::take(&mut layout.gaps[i]));
+        if text[gap] != new_gap && wanted(gap) {
+            edits.push(PhpEdit {
+                range: gap,
+                text: new_gap,
+            });
+        }
+        let token = layout.item_range(i);
+        let mut replacement = layout.replace[i].take();
+        if layout.append_comma[i] {
+            replacement = Some(format!(
+                "{},",
+                replacement.as_deref().unwrap_or(&text[token])
+            ));
+        }
+        if let Some(replacement) = replacement.map(newline) {
+            if text[token] != replacement && wanted(token) {
+                edits.push(PhpEdit {
+                    range: token,
+                    text: replacement,
+                });
+            }
+        }
+    }
+    let (trailing, new) = layout.trailing();
+    let new = newline(new);
+    if text[trailing] != new
+        && (range.is_none() || range.is_some_and(|r| r.end() >= trailing.start()))
+    {
+        edits.push(PhpEdit {
+            range: trailing,
+            text: new,
+        });
+    }
+    let formatted = apply(text, &edits);
+    verify(text, &formatted)?;
+    Ok(edits)
+}
+
+/// Applies sorted, non-overlapping edits.
+pub fn apply(text: &str, edits: &[PhpEdit]) -> String {
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut last = 0;
+    for edit in edits {
+        let start = usize::from(edit.range.start());
+        out.push_str(&text[last..start]);
+        out.push_str(&edit.text);
+        last = usize::from(edit.range.end());
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+fn verify(before: &str, after: &str) -> Result<(), PhpFormatError> {
+    if before == after {
+        return Ok(());
+    }
+    let reparsed = parse(after);
+    if let Some(error) = reparsed.errors().first() {
+        return Err(PhpFormatError::Unsafe(format!(
+            "the result does not parse: {}",
+            error.message
+        )));
+    }
+    let old = fingerprint(&parse(before).syntax_node());
+    let new = fingerprint(&reparsed.syntax_node());
+    if old != new {
+        let position = old
+            .iter()
+            .zip(&new)
+            .position(|(a, b)| a != b)
+            .unwrap_or(old.len().min(new.len()));
+        let near =
+            |v: &[String]| v[position.saturating_sub(3)..(position + 3).min(v.len())].join(" ");
+        return Err(PhpFormatError::Unsafe(format!(
+            "structure differs near `{}` → `{}`",
+            near(&old),
+            near(&new)
+        )));
+    }
+    Ok(())
+}
+
+/// The structure of a PHP tree modulo whitespace and the formatter's code
+/// conversions: node kinds and token texts (keywords and `true` / `false` /
+/// `null` lower-cased, `array(…)` as `[…]`, trailing commas in arrays
+/// dropped, comments with their trailing whitespace trimmed and PHPDoc lines
+/// stripped of their indentation).
+pub fn fingerprint(root: &PhpSyntaxNode) -> Vec<String> {
+    let mut out = Vec::new();
+    for event in root.preorder_with_tokens() {
+        match event {
+            rustphp_syntax::rowan::WalkEvent::Enter(NodeOrToken::Node(node)) => {
+                out.push(format!("({}", node.kind().node().map_or("?", N::name)));
+            }
+            rustphp_syntax::rowan::WalkEvent::Leave(NodeOrToken::Node(_)) => out.push(")".into()),
+            rustphp_syntax::rowan::WalkEvent::Enter(NodeOrToken::Token(token)) => {
+                let kind = token.kind().token().unwrap_or(T::BadCharacter);
+                let parent = token.parent().and_then(|p| p.kind().node());
+                let text = token.text();
+                match kind {
+                    T::Whitespace => continue,
+                    T::OpenTag => out.push(text.trim_end().to_ascii_lowercase()),
+                    T::Comment | T::DocComment => out.push(
+                        text.lines()
+                            .map(|l| l.trim())
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    ),
+                    T::Array if parent == Some(N::ArrayExpr) => continue,
+                    T::LParen | T::RParen if parent == Some(N::ArrayExpr) => {
+                        out.push(if kind == T::LParen { "[" } else { "]" }.into())
+                    }
+                    T::Comma
+                        if matches!(
+                            parent,
+                            Some(N::ArrayExpr | N::ArgList | N::ParamList | N::ClosureUseList)
+                        ) =>
+                    {
+                        let next = token
+                            .siblings_with_tokens(rustphp_syntax::rowan::Direction::Next)
+                            .skip(1)
+                            .find(|e| !e.kind().is_trivia() && e.kind() != T::Whitespace);
+                        if next.is_some_and(|e| {
+                            matches!(e.kind().token(), Some(T::RBracket | T::RParen))
+                        }) {
+                            continue;
+                        }
+                        out.push(",".into());
+                    }
+                    _ if kind.is_keyword() && !layout::keyword_is_name(&token) => {
+                        out.push(text.to_ascii_lowercase())
+                    }
+                    T::String if parent == Some(N::Name) => {
+                        let lower = text.to_ascii_lowercase();
+                        let is_const = matches!(lower.as_str(), "true" | "false" | "null");
+                        out.push(if is_const { lower } else { text.to_string() });
+                    }
+                    _ => out.push(text.to_string()),
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}

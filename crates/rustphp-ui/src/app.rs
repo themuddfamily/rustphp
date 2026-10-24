@@ -210,6 +210,7 @@ mod path_variables_ui;
 mod php_code_style_ui;
 mod php_debug_ui;
 mod php_docs;
+mod php_format_ui;
 mod php_new_class_ui;
 mod php_project_ui;
 mod php_run_ui;
@@ -4613,6 +4614,10 @@ impl IdeApp {
             return;
         }
         let tab = &self.tabs[index];
+        if tab.state.language == Language::Php {
+            self.php_reformat(index, true);
+            return;
+        }
         if tab.state.language != Language::Python {
             self.data_format_active();
             return;
