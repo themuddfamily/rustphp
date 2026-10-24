@@ -14,6 +14,38 @@ pub enum HttpEvent {
     CreateRequest(String),
     OpenBrowser(String),
     NetworkSettings,
+    /// "Run with PHP debugger" (or with the Xdebug profiler): the IDE starts
+    /// listening and runs the request with the Xdebug cookie.
+    RunWithPhpDebugger(Box<HttpRequest>, bool),
+}
+
+/// The request with the Xdebug trigger cookie (`XDEBUG_SESSION`, or
+/// `XDEBUG_PROFILE` for profiling) merged into its `Cookie` header.
+pub fn with_xdebug_cookie(mut request: HttpRequest, idekey: &str, profile: bool) -> HttpRequest {
+    let cookie = if profile {
+        format!("XDEBUG_PROFILE={idekey}")
+    } else {
+        format!("XDEBUG_SESSION={idekey}")
+    };
+    let name = cookie.split('=').next().unwrap_or_default().to_string();
+    match request
+        .headers
+        .iter_mut()
+        .find(|(header, _)| header.eq_ignore_ascii_case("cookie"))
+    {
+        Some((_, value)) => {
+            let kept: Vec<&str> = value
+                .split(';')
+                .map(str::trim)
+                .filter(|part| !part.is_empty() && part.split('=').next() != Some(name.as_str()))
+                .collect();
+            let mut parts: Vec<String> = kept.into_iter().map(str::to_string).collect();
+            parts.push(cookie);
+            *value = parts.join("; ");
+        }
+        None => request.headers.push(("Cookie".into(), cookie)),
+    }
+    request
 }
 pub struct Execution {
     pub id: u64,
@@ -53,7 +85,7 @@ pub struct HttpPanel {
     pub executions: Vec<Execution>,
     pub selected: Option<u64>,
     next_id: u64,
-    file_text: String,
+    pub(crate) file_text: String,
     history_root: PathBuf,
     globals: HashMap<PathBuf, HashMap<String, String>>,
     notice: String,
@@ -545,6 +577,26 @@ impl HttpPanel {
                             self.run(request.clone(), &text, root);
                         }
                         if ui
+                            .button("🐞")
+                            .on_hover_text("Run with PHP debugger (XDEBUG_SESSION cookie)")
+                            .clicked()
+                        {
+                            events.push(HttpEvent::RunWithPhpDebugger(
+                                Box::new(request.clone()),
+                                false,
+                            ));
+                        }
+                        if ui
+                            .button("◴")
+                            .on_hover_text("Run with the Xdebug profiler (XDEBUG_PROFILE cookie)")
+                            .clicked()
+                        {
+                            events.push(HttpEvent::RunWithPhpDebugger(
+                                Box::new(request.clone()),
+                                true,
+                            ));
+                        }
+                        if ui
                             .link(
                                 request.name.clone().unwrap_or_else(|| {
                                     format!("{} {}", request.method, request.url)
@@ -825,5 +877,36 @@ mod configuration_tests {
             .contains("unresolved"));
         assert!(panel.show_execution(captured));
         assert_eq!(panel.selected, Some(captured));
+    }
+}
+
+#[cfg(test)]
+mod php_debug_cookie_tests {
+    use super::*;
+
+    #[test]
+    fn xdebug_cookie_is_added_or_merged() {
+        let request = rustphp_http::parse("GET http://localhost:8000/\n")
+            .into_iter()
+            .next()
+            .unwrap();
+        let debug = with_xdebug_cookie(request.clone(), "RUSTPHP", false);
+        assert!(debug
+            .headers
+            .contains(&("Cookie".to_string(), "XDEBUG_SESSION=RUSTPHP".to_string())));
+        let mut with_cookie = request;
+        with_cookie
+            .headers
+            .push(("cookie".into(), "a=1; XDEBUG_SESSION=old".into()));
+        let merged = with_xdebug_cookie(with_cookie, "K", true);
+        assert_eq!(
+            merged.headers.last().unwrap().1,
+            "a=1; XDEBUG_SESSION=old; XDEBUG_PROFILE=K"
+        );
+        let replaced = with_xdebug_cookie(merged, "K2", false);
+        assert_eq!(
+            replaced.headers.last().unwrap().1,
+            "a=1; XDEBUG_PROFILE=K; XDEBUG_SESSION=K2"
+        );
     }
 }

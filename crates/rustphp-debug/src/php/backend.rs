@@ -49,6 +49,8 @@ pub struct FrameInfo {
     pub name: String,
     pub path: Option<PathBuf>,
     pub line: usize,
+    /// Engine URI of code that is no file (`dbgp://1`: eval'd code).
+    pub code_uri: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +117,24 @@ pub trait DebugBackend: Send {
         requested: &[BreakpointRequest],
     ) -> Vec<BreakpointResult>;
     fn set_exception_breakpoints(&mut self, filters: &[String]) -> anyhow::Result<()>;
+    /// Method / function breakpoints: `function`, `Class::method`; a
+    /// `:return` suffix breaks when it returns instead of when it is called.
+    fn set_function_breakpoints(&mut self, names: &[String]) -> Vec<BreakpointResult> {
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, _)| BreakpointResult {
+                id: i as i64 + 1,
+                verified: false,
+                line: 0,
+                message: Some("not supported".into()),
+            })
+            .collect()
+    }
+    /// Completion candidates for `prefix` in `frame` (debug console).
+    fn completions(&mut self, _frame: Option<i64>, _prefix: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// Breakpoints are set: start (or continue) execution.
     fn configuration_done(&mut self) -> anyhow::Result<()>;
     fn resume(&mut self, how: Resume) -> anyhow::Result<()>;
@@ -138,6 +158,10 @@ pub trait DebugBackend: Send {
     fn exception_info(&self) -> Option<(String, String)>;
     /// Source text of a file the engine runs (for unmapped files).
     fn source(&mut self, path: &Path) -> anyhow::Result<String>;
+    /// Source of code that is no file (eval'd code) by its engine URI.
+    fn source_uri(&mut self, uri: &str) -> anyhow::Result<String> {
+        anyhow::bail!("no source for {uri}")
+    }
     /// Stops (`terminate`) or detaches from the engine.
     fn disconnect(&mut self, terminate: bool);
     /// Events since the last call; waits up to `timeout` for the first.
@@ -156,6 +180,11 @@ pub struct DbgpOptions {
     pub redirect_output: bool,
     /// Ask Xdebug to move breakpoints to the next line with code.
     pub resolve_breakpoints: bool,
+    /// Step filters: stepping never stops in files under these directories
+    /// (`vendor/`) …
+    pub skipped_paths: Vec<PathBuf>,
+    /// … or in these functions / methods (`Class::method`, `function`).
+    pub skipped_functions: Vec<String>,
 }
 
 impl Default for DbgpOptions {
@@ -166,6 +195,8 @@ impl Default for DbgpOptions {
             max_children: 1000,
             redirect_output: false,
             resolve_breakpoints: true,
+            skipped_paths: Vec::new(),
+            skipped_functions: Vec::new(),
         }
     }
 }
@@ -204,10 +235,50 @@ pub struct DbgpBackend {
     handles: Vec<Handle>,
     running: Option<(u64, Resume)>,
     first_run: bool,
+    /// A pause was requested: the next break is reported as `pause`.
+    pause_requested: bool,
+    /// Steps repeated because they ended in filtered code.
+    filtered_steps: usize,
+    function_ids: Vec<String>,
+    /// Cached function names for completion.
+    function_names: Option<Vec<String>>,
     ended: bool,
     exception: Option<(String, String)>,
     events: VecDeque<BackendEvent>,
     next_bp_id: i64,
+}
+
+/// Asks Xdebug to pause through its control socket (`xdebug-ctrl.PID`, an
+/// abstract Unix socket; Linux only).
+#[cfg(target_os = "linux")]
+pub fn control_socket_pause(name: &str) -> anyhow::Result<()> {
+    use std::io::{Read, Write};
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixStream};
+    let address = SocketAddr::from_abstract_name(name.as_bytes())?;
+    let mut stream = UnixStream::connect_addr(&address)?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.write_all(b"pause -i 1\0")?;
+    let mut reply = Vec::new();
+    let mut buffer = [0u8; 4096];
+    loop {
+        let n = stream.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        reply.extend_from_slice(&buffer[..n]);
+        if reply.contains(&0) {
+            break;
+        }
+    }
+    let text = String::from_utf8_lossy(&reply);
+    anyhow::ensure!(text.contains("success=\"1\""), "pause refused: {text}");
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn control_socket_pause(_name: &str) -> anyhow::Result<()> {
+    anyhow::bail!("the Xdebug control socket is only supported on Linux")
 }
 
 /// Xdebug hit conditions: `(operator, value)` from `5`, `>= 3`, `% 2`.
@@ -296,6 +367,10 @@ impl DbgpBackend {
             handles: Vec::new(),
             running: None,
             first_run: true,
+            pause_requested: false,
+            filtered_steps: 0,
+            function_ids: Vec::new(),
+            function_names: None,
             ended: false,
             exception: None,
             events: VecDeque::new(),
@@ -396,6 +471,13 @@ impl DbgpBackend {
         self.mapper.to_local(uri)
     }
 
+    /// The function of the top frame (`Class->method` shown as `Class::method`).
+    fn top_function(&mut self) -> Option<String> {
+        let response = self.call(Command::new("stack_get").arg('d', "0")).ok()?;
+        let where_ = response.stack.first()?.where_.clone();
+        Some(where_.replace("->", "::"))
+    }
+
     fn logpoint_at(&self, path: &Path, line: usize) -> Option<String> {
         self.breakpoints
             .get(path)?
@@ -438,9 +520,32 @@ impl DbgpBackend {
                         return;
                     }
                 }
+                // Step filters: keep stepping out of skipped code.
+                if how != Resume::Continue && !self.pause_requested && self.filtered_steps < 200 {
+                    let filtered_path = path_line.as_ref().is_some_and(|(path, _)| {
+                        self.options
+                            .skipped_paths
+                            .iter()
+                            .any(|dir| path.starts_with(dir))
+                    });
+                    let filtered_function = !self.options.skipped_functions.is_empty()
+                        && self.top_function().is_some_and(|f| {
+                            self.options.skipped_functions.contains(&f)
+                        });
+                    if filtered_path || filtered_function {
+                        // Leave the filtered function: its caller is user code.
+                        self.filtered_steps += 1;
+                        let _ = self.resume(Resume::StepOut);
+                        return;
+                    }
+                }
+                self.filtered_steps = 0;
                 self.exception = response.exception.clone();
+                let paused = std::mem::take(&mut self.pause_requested);
                 let reason = if response.exception.is_some() {
                     "exception"
+                } else if paused {
+                    "pause"
                 } else if self.first_run && self.options.break_at_first_line {
                     "entry"
                 } else if how == Resume::Continue {
@@ -671,10 +776,99 @@ impl DebugBackend for DbgpBackend {
     }
 
     fn pause(&mut self) -> anyhow::Result<()> {
-        // Xdebug reads `break` while running only through its control socket
-        // (Xdebug 3.3+, `xdebug.control_socket`); try the DBGp socket anyway.
+        anyhow::ensure!(self.running.is_some(), "the script is not running");
+        self.pause_requested = true;
+        // Xdebug 3.3+ pauses a running script through its control socket
+        // (`xdebug:ctrl_socket`, an abstract Unix socket on Linux).
+        if let Some(name) = self.connection.init.ctrl_socket.clone() {
+            match control_socket_pause(&name) {
+                Ok(()) => return Ok(()),
+                Err(error) => log::debug!("Xdebug control socket {name}: {error}"),
+            }
+        }
+        // Older engines only read `break` at their next statement hook, if at all.
         self.connection.send(&Command::new("break"))?;
         Ok(())
+    }
+
+    fn set_function_breakpoints(&mut self, names: &[String]) -> Vec<BreakpointResult> {
+        for id in std::mem::take(&mut self.function_ids) {
+            let _ = self.call(Command::new("breakpoint_remove").arg('d', id));
+        }
+        let mut results = Vec::new();
+        for name in names {
+            let id = self.next_bp_id;
+            self.next_bp_id += 1;
+            let (name, kind) = match name.trim().strip_suffix(":return") {
+                Some(rest) => (rest.trim(), "return"),
+                None => (name.trim(), "call"),
+            };
+            let mut command = Command::new("breakpoint_set").arg('t', kind);
+            command = match name.split_once("::") {
+                Some((class, method)) => command
+                    .arg('a', class.trim_start_matches('\\'))
+                    .arg('m', method),
+                None => command.arg('m', name.trim_start_matches('\\')),
+            };
+            match self.call(command) {
+                Ok(response) => {
+                    if let Some(engine) = response.attr("id") {
+                        self.function_ids.push(engine.to_string());
+                    }
+                    results.push(BreakpointResult {
+                        id,
+                        verified: true,
+                        line: 0,
+                        message: None,
+                    });
+                }
+                Err(error) => results.push(BreakpointResult {
+                    id,
+                    verified: false,
+                    line: 0,
+                    message: Some(error.to_string()),
+                }),
+            }
+        }
+        results
+    }
+
+    fn completions(&mut self, frame: Option<i64>, prefix: &str) -> Vec<String> {
+        let depth = Self::depth_of(frame);
+        let mut out: Vec<String> = Vec::new();
+        if prefix.starts_with('$') {
+            for context in [0u32, 1] {
+                if let Ok(response) = self.call(
+                    Command::new("context_get")
+                        .arg('d', depth.to_string())
+                        .arg('c', context.to_string()),
+                ) {
+                    out.extend(response.properties.into_iter().map(|p| p.name));
+                }
+            }
+            if !out.iter().any(|n| n == "$this") {
+                out.push("$this".into());
+            }
+        } else {
+            if self.function_names.is_none() {
+                let code = "implode(',', array_merge(get_defined_functions()['user'], get_defined_functions()['internal'], get_declared_classes()))";
+                self.function_names = Some(
+                    self.call(Command::new("eval").data(code))
+                        .ok()
+                        .and_then(|r| r.properties.into_iter().next())
+                        .and_then(|p| p.value)
+                        .map(|v| v.split(',').map(str::to_string).collect())
+                        .unwrap_or_default(),
+                );
+            }
+            out.extend(self.function_names.clone().unwrap_or_default());
+        }
+        let lower = prefix.to_ascii_lowercase();
+        out.retain(|name| name.to_ascii_lowercase().starts_with(&lower) && name != prefix);
+        out.sort();
+        out.dedup();
+        out.truncate(200);
+        out
     }
 
     fn stack(&mut self) -> anyhow::Result<Vec<FrameInfo>> {
@@ -682,11 +876,15 @@ impl DebugBackend for DbgpBackend {
         Ok(response
             .stack
             .iter()
-            .map(|entry| FrameInfo {
-                id: i64::from(entry.level) + 1,
-                name: entry.where_.clone(),
-                path: self.engine_location(&entry.filename),
-                line: entry.lineno,
+            .map(|entry| {
+                let path = self.engine_location(&entry.filename);
+                FrameInfo {
+                    id: i64::from(entry.level) + 1,
+                    name: entry.where_.clone(),
+                    code_uri: path.is_none().then(|| entry.filename.clone()),
+                    path,
+                    line: entry.lineno,
+                }
             })
             .collect())
     }
@@ -829,6 +1027,11 @@ impl DebugBackend for DbgpBackend {
 
     fn exception_info(&self) -> Option<(String, String)> {
         self.exception.clone()
+    }
+
+    fn source_uri(&mut self, uri: &str) -> anyhow::Result<String> {
+        let response = self.call(Command::new("source").arg('f', uri))?;
+        Ok(response.text.unwrap_or_default())
     }
 
     fn source(&mut self, path: &Path) -> anyhow::Result<String> {

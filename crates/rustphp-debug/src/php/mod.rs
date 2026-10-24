@@ -9,7 +9,10 @@ pub mod connection;
 pub mod dbgp;
 pub mod launch;
 pub mod mapping;
+pub mod proxy;
 pub mod routing;
+pub mod zend;
+pub mod zeroconf;
 
 pub use backend::{DbgpBackend, DbgpOptions, DebugBackend};
 pub use bridge::start_bridge;

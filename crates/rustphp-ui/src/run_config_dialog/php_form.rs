@@ -262,6 +262,23 @@ pub(super) fn fields(
                 ui.end_row();
                 changed |= text_row(ui, "Xdebug IDE key", &mut spec.php.ide_key, "RUSTPHP");
             }
+            ConfigurationType::PhpRemoteDebug => {
+                changed |= text_row(
+                    ui,
+                    "Server (Settings › PHP › Servers)",
+                    &mut spec.php.server_name,
+                    "path mappings come from this server",
+                );
+                ui.label("Connections");
+                changed |= ui
+                    .checkbox(
+                        &mut spec.php.filter_by_ide_key,
+                        "Filter debug connection by IDE key",
+                    )
+                    .changed();
+                ui.end_row();
+                changed |= text_row(ui, "IDE key (session id)", &mut spec.php.ide_key, "RUSTPHP");
+            }
             _ => {}
         });
     if let Err(problem) = spec.validate() {
