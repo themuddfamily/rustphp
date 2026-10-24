@@ -417,7 +417,8 @@ class Controller {
             $key;
         }
         $arr = ['a' => 1, 'b' => 'x'];
-        $arr['b'];
+        $bv = $arr['b'];
+        $bv;
         $n = $id + 1.5;
         $n;
         $c = $mixed ?? 'default';
@@ -453,7 +454,7 @@ class Controller {
         assert_eq!(t("$h;"), "\\App\\Models\\User");
         assert_eq!(t("$key;\n        } else"), "string");
         assert_eq!(t("$key;\n        }\n        $arr"), "int");
-        assert_eq!(t("$arr['b']"), "string");
+        assert_eq!(t("$bv;"), "string");
         assert_eq!(t("$n;"), "float");
         assert_eq!(t("$c;"), "mixed");
         assert_eq!(t("$self;"), "\\App\\Models\\User");

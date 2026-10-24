@@ -400,7 +400,7 @@ enum Tok<'a> {
     Arrow,
     Ellipsis,
     Str,
-    Num,
+    Num(&'a str),
     Var(&'a str),
 }
 
@@ -431,10 +431,11 @@ fn lex(text: &str) -> Vec<Tok<'_>> {
             out.push(Tok::Str);
         } else if c.is_ascii_digit() || (c == b'-' && b.get(i + 1).is_some_and(u8::is_ascii_digit)) {
             i += 1;
+            let start = i - 1;
             while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'.' || b[i] == b'_') {
                 i += 1;
             }
-            out.push(Tok::Num);
+            out.push(Tok::Num(&text[start..i]));
         } else if c == b'$' {
             let start = i;
             i += 1;
@@ -653,7 +654,7 @@ impl<'a> DocParser<'_, 'a> {
                 Some(t)
             }
             Tok::Str => Some(PhpType::String),
-            Tok::Num => Some(PhpType::Int),
+            Tok::Num(_) => Some(PhpType::Int),
             Tok::Var(v) if v == "$this" => Some(PhpType::Static),
             Tok::Name(name) => self.named(name),
             _ => None,
@@ -809,7 +810,8 @@ impl<'a> DocParser<'_, 'a> {
             let save = self.pos;
             let key = match self.peek() {
                 Some(Tok::Name(n)) => Some(n.to_string()),
-                Some(Tok::Num) | Some(Tok::Str) => Some(String::new()),
+                Some(Tok::Num(n)) => Some(n.to_string()),
+                Some(Tok::Str) => Some(String::new()),
                 _ => None,
             };
             let mut keyed = false;
