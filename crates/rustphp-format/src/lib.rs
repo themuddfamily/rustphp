@@ -36,10 +36,10 @@ use rustphp_syntax::rowan::NodeOrToken;
 use rustphp_syntax::SyntaxKind::{self, *};
 use rustphp_syntax::SyntaxNode;
 
-pub mod php_preview;
 pub mod candidate;
 pub mod fragments;
 pub mod imports;
+pub mod php_preview;
 pub mod python_style;
 pub mod style_policy;
 
