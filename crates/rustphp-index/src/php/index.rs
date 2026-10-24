@@ -48,6 +48,8 @@ pub struct PhpIndexInput {
     pub excluded: Vec<PathBuf>,
     /// Files larger than this are listed but not scanned (default 5 MiB).
     pub max_file_size: Option<u64>,
+    /// Shared index bundles: files whose content they hold are not scanned.
+    pub shared: Option<std::sync::Arc<super::shared::PhpSharedSet>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +67,8 @@ pub struct PhpIndexStats {
     pub files: usize,
     /// Files scanned in this build (the rest were reused).
     pub scanned: usize,
+    /// Files whose declarations came from a shared index bundle.
+    pub from_shared: usize,
     pub symbols: usize,
 }
 
@@ -138,7 +142,7 @@ pub struct PhpIndex {
     by_fqn: FxHashMap<String, Vec<(u32, u32)>>,
 }
 
-const FORMAT: &str = "rustphp-php-index-1";
+const FORMAT: &str = "rustphp-php-index-2";
 
 fn key(symbol: &PhpSymbol) -> String {
     match symbol.kind {
@@ -257,6 +261,8 @@ impl PhpIndex {
             })
             .unwrap_or_default();
         let scanned = std::sync::atomic::AtomicUsize::new(0);
+        let from_shared = std::sync::atomic::AtomicUsize::new(0);
+        let shared = input.shared.as_deref().filter(|set| !set.is_empty());
         let mut files: Vec<PhpFile> = listed
             .par_iter()
             .filter_map(|(path, origin)| {
@@ -269,9 +275,17 @@ impl PhpIndex {
                     }
                 }
                 let symbols = if size <= max {
-                    scanned.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let bytes = std::fs::read(path).ok()?;
-                    scanner.scan(&String::from_utf8_lossy(&bytes)).symbols
+                    match shared.and_then(|set| set.symbols(&bytes)) {
+                        Some(symbols) => {
+                            from_shared.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            symbols.clone()
+                        }
+                        None => {
+                            scanned.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            scanner.scan(&String::from_utf8_lossy(&bytes)).symbols
+                        }
+                    }
                 } else {
                     Vec::new()
                 };
@@ -337,6 +351,7 @@ impl PhpIndex {
         let stats = PhpIndexStats {
             files: index.files.len(),
             scanned: scanned.into_inner(),
+            from_shared: from_shared.into_inner(),
             symbols: index.files.iter().map(|file| file.symbols.len()).sum(),
         };
         (index, stats)
@@ -666,6 +681,7 @@ mod tests {
             ],
             excluded: vec![root.join("vendor")],
             max_file_size: None,
+            shared: None,
         };
         let (index, stats) = PhpIndex::build(&input, &TokenScanner, None);
         assert_eq!((stats.files, stats.scanned), (3, 3));

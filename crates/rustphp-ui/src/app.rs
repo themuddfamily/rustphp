@@ -147,6 +147,9 @@ mod gutter_actions_ui;
 mod gutter_context;
 mod hidden_source_actions;
 mod hierarchy_ui;
+mod php_hierarchy_ui;
+#[cfg(test)]
+pub(crate) use php_hierarchy_ui::php_diagram_for_tests;
 mod http_workspace;
 mod i18n_workspace;
 #[cfg(test)]
@@ -210,11 +213,14 @@ mod param_info;
 mod parameter_info_connected_tests;
 mod parameter_info_ui;
 mod path_variables_ui;
+mod php_code_style_ui;
 mod php_debug_ui;
 mod php_docs;
 mod php_new_class_ui;
 mod php_project_ui;
+mod php_quality_ui;
 mod php_run_ui;
+mod php_save_commit_ui;
 mod php_settings_ui;
 mod php_smart_keys_ui;
 mod php_status;
@@ -1097,6 +1103,11 @@ pub struct IdeApp {
     php_index: crate::php_index::PhpIndexService,
     /// Phar Info window: (archive, manifest summary, loader stub).
     phar_info: Option<(PathBuf, String, String)>,
+    /// PHP gutter icons of one editor version and PHP index generation.
+    php_gutter: Option<(
+        (rustphp_text::DocumentId, u64, u64),
+        Vec<gutter_actions::Marker>,
+    )>,
     /// Actions refused or queued while the indexes are built (dumb mode).
     dumb_mode: crate::dumb_mode::DumbMode,
     learn_seen_version: Option<u64>,
@@ -1157,6 +1168,10 @@ pub struct IdeApp {
     symfony: php_symfony_ui::Symfony,
     /// PHPUnit / Pest: pending coverage import, Create Test dialog, settings page.
     php_tests: php_test_ui::PhpTests,
+    /// PHP quality tools: settings, on-the-fly analyses.
+    php_quality: php_quality_ui::PhpQuality,
+    /// PHP commit checks (quality tools on the checked files).
+    php_commit: php_save_commit_ui::PhpCommit,
     /// Smoke test: open the terminal and type this command.
     pub terminal_on_start: Option<String>,
     startup_terminal_session: Option<u64>,
@@ -1428,6 +1443,8 @@ impl IdeApp {
             php_preview: None,
             symfony: Default::default(),
             php_tests: Default::default(),
+            php_quality: Default::default(),
+            php_commit: Default::default(),
             terminal_on_start: None,
             startup_terminal_session: None,
             tool_on_start: None,
@@ -1444,6 +1461,7 @@ impl IdeApp {
             symbol_indexes: Default::default(),
             php_index: Default::default(),
             phar_info: None,
+            php_gutter: None,
             dumb_mode: Default::default(),
             updates: Default::default(),
             help_workspace: Default::default(),
@@ -2514,7 +2532,7 @@ impl IdeApp {
             .open(&mut open)
             .resizable(true)
             .default_width(620.0)
-            .show(ctx, |ui| {
+            .show_modeless(ctx, |ui| {
                 ui.monospace(path.display().to_string());
                 ui.separator();
                 for line in summary.lines() {
@@ -4725,6 +4743,10 @@ impl IdeApp {
             return;
         }
         let tab = &self.tabs[index];
+        if tab.state.language == Language::Php && self.php_external_format(index) {
+            return;
+        }
+        let tab = &self.tabs[index];
         if tab.state.language != Language::Python {
             self.data_format_active();
             return;
@@ -5584,7 +5606,7 @@ impl IdeApp {
         let at_caret = quick_fixes
             .iter()
             .any(|(range, _)| range.contains_inclusive(caret));
-        for (range, fx) in quick_fixes {
+        for (range, fx) in quick_fixes.iter() {
             let same_line = tab.state.doc.line_of(range.start()) == line;
             if range.contains_inclusive(caret) || (!at_caret && same_line) {
                 for f in fx {
@@ -6114,6 +6136,7 @@ impl IdeApp {
         if disk_changed {
             self.framework_model_saved(&path);
             self.web_preview_saved(&path);
+            self.php_quality_saved(&path);
             self.web_language_saved(&path);
             let deployment_root = self.project.as_ref().map(|project| project.root.clone());
             self.deploy.note_local_save(&path);
@@ -7420,6 +7443,7 @@ impl IdeApp {
             TypeHierarchy => self.show_hierarchy(HierarchyKind::Subtypes),
             MethodHierarchy => self.show_hierarchy(HierarchyKind::Method),
             CallHierarchy => self.show_hierarchy(HierarchyKind::Callers),
+            GotoImplementation if self.php_goto_implementation() => {}
             GotoImplementation if self.web_implementation() => {}
             GotoImplementation => {
                 self.sync_analysis_now();
@@ -13318,6 +13342,8 @@ impl eframe::App for IdeApp {
         self.debug_log_settings_ui(&ctx);
         self.frame_count += 1;
         self.poll_php_servers(&ctx);
+        self.poll_php_quality();
+        self.poll_php_commit();
         self.poll_symfony();
         self.symfony_console_ui(&ctx);
         self.poll_php_debug(&ctx);
@@ -13366,6 +13392,8 @@ impl eframe::App for IdeApp {
             if let Some(page) = tool.strip_prefix("settings:") {
                 self.settings_ui.page = match page {
                     "keymap" => settings_ui::SettingsPage::Keymap,
+                    "code-style" => settings_ui::SettingsPage::CodeStyle,
+                    "code-style-php" => settings_ui::SettingsPage::CodeStylePhp,
                     "font" => settings_ui::SettingsPage::EditorFont,
                     "scheme" => settings_ui::SettingsPage::ColorScheme,
                     "templates" => settings_ui::SettingsPage::LiveTemplates,

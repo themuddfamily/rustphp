@@ -8,6 +8,20 @@ impl IdeApp {
                 HttpEvent::CreateRequest(text) => self.create_http_request_buffer(&text),
                 HttpEvent::OpenBrowser(url) => self.open_url(&url),
                 HttpEvent::NetworkSettings => self.handle_action(Action::Settings, ctx),
+                HttpEvent::RunWithPhpDebugger(request, profile) => {
+                    if !profile && self.ensure_php_listening().is_none() {
+                        continue;
+                    }
+                    let request = crate::http_panel::with_xdebug_cookie(
+                        *request,
+                        rustphp_project::php_run::DEFAULT_IDE_KEY,
+                        profile,
+                    );
+                    let root = self.project_root();
+                    let text = self.http_panel.file_text.clone();
+                    self.http_panel.run(request, &text, &root);
+                    self.bottom = Some(BottomTool::HttpClient);
+                }
                 HttpEvent::Navigate(path, line) => {
                     self.mark_nav_jump();
                     self.open_file(&path);

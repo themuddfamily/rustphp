@@ -37,6 +37,8 @@ pub struct Workspace {
     pub body_limit: usize,
     pub check_todo: bool,
     pub check_spelling: bool,
+    /// Analyze the checked PHP files with the PHP quality tools before commit.
+    pub php_quality_check: bool,
     pub prepare_before_commit: usize,
     #[serde(skip)]
     pub prepared_signature: Option<u64>,
@@ -1424,6 +1426,15 @@ if ui.button("Exclude / unstage hunk").clicked(){match prepare_patch(patch,0,tru
                 }
             })
             .combo_named(crate::i18n::tr_static("Before commit"));
+        if ui
+            .checkbox(
+                &mut self.commit_workspace.php_quality_check,
+                "Analyze PHP files with quality tools (PHPStan, PHPCS, …)",
+            )
+            .changed()
+        {
+            self.commit_workspace.save();
+        }
         if self.commit_workspace.preparation.is_some() {
             ui.label("Commit preparation in progress; review each requested dialog / preview");
             if ui.button("Cancel preparation").clicked() {

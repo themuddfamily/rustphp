@@ -7,8 +7,10 @@
 //! same way); this module adds what happens around the process: choosing the
 //! interpreter, built-in server readiness and URLs, and output hyperlinks.
 pub mod console_filters;
+pub mod imports;
 pub mod interpreter;
 pub mod preview;
+pub mod quality;
 pub mod symfony;
 pub mod web;
 pub mod xdebug_profile;

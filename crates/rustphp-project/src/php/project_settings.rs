@@ -186,6 +186,16 @@ pub struct PhpDebugSettings {
     pub max_connections: usize,
     /// Accept connections from other hosts (Docker, VMs, remote servers).
     pub accept_external: bool,
+    /// Zend Debugger port (0: not listening for Zend Debugger).
+    pub zend_port: u16,
+    /// Step filters: skipped directories (`$PROJECT_DIR$/vendor`) and
+    /// functions / methods (`Class::method`).
+    pub step_filters: bool,
+    pub skipped_paths: Vec<String>,
+    pub skipped_functions: Vec<String>,
+    /// DBGp proxy (`host:port`) and the IDE key registered there.
+    pub proxy_address: String,
+    pub proxy_idekey: String,
 }
 
 impl Default for PhpDebugSettings {
@@ -200,6 +210,12 @@ impl Default for PhpDebugSettings {
             resolve_breakpoints: true,
             max_connections: 5,
             accept_external: true,
+            zend_port: 10137,
+            step_filters: true,
+            skipped_paths: Vec::new(),
+            skipped_functions: Vec::new(),
+            proxy_address: String::new(),
+            proxy_idekey: String::new(),
         }
     }
 }
@@ -362,6 +378,25 @@ impl PhpProjectSettings {
             if let Some(n) = c.attr("max_connections").and_then(|n| n.parse().ok()) {
                 d.max_connections = n;
             }
+            if let Some(n) = c.attr("zend_debug_port").and_then(|n| n.parse().ok()) {
+                d.zend_port = n;
+            }
+            d.step_filters = flag("step_filters", d.step_filters);
+            let list = |key: &str| -> Vec<String> {
+                c.attr(key)
+                    .map(|v| {
+                        v.split(';')
+                            .map(str::trim)
+                            .filter(|p| !p.is_empty())
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            d.skipped_paths = list("skipped_paths");
+            d.skipped_functions = list("skipped_functions");
+            d.proxy_address = c.attr("proxy_address").unwrap_or_default().to_string();
+            d.proxy_idekey = c.attr("proxy_idekey").unwrap_or_default().to_string();
         }
         Some(settings)
     }
@@ -490,6 +525,12 @@ impl PhpProjectSettings {
             c.set_attr("resolve_breakpoints", b(d.resolve_breakpoints));
             c.set_attr("accept_external", b(d.accept_external));
             c.set_attr("max_connections", &d.max_connections.to_string());
+            c.set_attr("zend_debug_port", &d.zend_port.to_string());
+            c.set_attr("step_filters", b(d.step_filters));
+            c.set_attr("skipped_paths", &d.skipped_paths.join(";"));
+            c.set_attr("skipped_functions", &d.skipped_functions.join(";"));
+            c.set_attr("proxy_address", &d.proxy_address);
+            c.set_attr("proxy_idekey", &d.proxy_idekey);
         }
         let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
         document.write(&mut out, 0);
@@ -774,6 +815,11 @@ mod debug_settings_tests {
         settings.debug.xdebug_ports = vec![9003, 9000];
         settings.debug.break_at_first_line = true;
         settings.debug.max_connections = 2;
+        settings.debug.skipped_paths = vec!["$PROJECT_DIR$/vendor".into(), "/usr/share/php".into()];
+        settings.debug.skipped_functions = vec!["Logger::log".into()];
+        settings.debug.proxy_address = "proxy:9001".into();
+        settings.debug.proxy_idekey = "ada".into();
+        settings.debug.zend_port = 0;
         let xml = settings.to_xml();
         assert!(
             xml.contains("PhpServers") && xml.contains("remote-root=\"/var/www/html\""),

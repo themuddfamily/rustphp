@@ -39,6 +39,7 @@ use rustphp_syntax::SyntaxNode;
 pub mod candidate;
 pub mod fragments;
 pub mod imports;
+pub mod php_preview;
 pub mod python_style;
 pub mod style_policy;
 
