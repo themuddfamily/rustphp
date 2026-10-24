@@ -256,6 +256,7 @@ mod save_pipeline_tests;
 mod save_synchronization;
 mod save_ui;
 mod scheme_editor;
+mod php_smart_keys_ui;
 mod scheme_php_pages;
 mod scientific_ui;
 mod scope_ui;
@@ -3659,11 +3660,33 @@ impl IdeApp {
         }
         let range = TextRange::new(start, end);
         // "Insert parentheses when completing callables"; no second `(` before an existing one.
+        let php = tab.state.language == crate::editor::Language::Php;
+        let php_keys = &self.settings.editor.preferences.php_smart_keys;
         let (mut insert, mut insert_caret) = features::insert_text_for(
             &item,
-            self.settings.completion.insert_parentheses,
+            if php {
+                php_keys.completion_insert_parentheses
+            } else {
+                self.settings.completion.insert_parentheses
+            },
             tab.state.doc.char_at(end),
         );
+        if php && !naming {
+            let line = tab.state.doc.line_of(start);
+            let line_range = tab.state.doc.line_range(line);
+            let line_text = tab.state.doc.line_text(line);
+            let before = &line_text[..usize::from(start - line_range.start()).min(line_text.len())];
+            let after = &line_text[usize::from(end - line_range.start()).min(line_text.len())..];
+            (insert, insert_caret) = crate::editor::php_editing::completion_insert(
+                matches!(item.kind, CompletionKind::Variable | CompletionKind::Parameter),
+                matches!(item.kind, CompletionKind::Function | CompletionKind::Method),
+                insert,
+                insert_caret,
+                before,
+                after,
+                php_keys,
+            );
+        }
         if let Some(Some((module, name))) = self
             .completion
             .imports
@@ -5408,6 +5431,11 @@ impl IdeApp {
                     title: "Optimize imports".into(),
                     edits,
                 });
+            }
+        }
+        for (title, edits) in self.tabs[i].state.php_intentions() {
+            if !fixes.iter().any(|f| f.title == title) {
+                fixes.push(QuickFix { title, edits });
             }
         }
         fixes.extend(self.injected_intentions());

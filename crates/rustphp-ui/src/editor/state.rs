@@ -335,6 +335,8 @@ pub struct EditOptions {
     pub visual_guides: Option<Vec<usize>>,
     /// Insert safe physical line breaks while typing at the file margin.
     pub wrap_on_typing: bool,
+    /// Smart Keys › PHP.
+    pub php: rustphp_settings::editor_pages::PhpSmartKeys,
 }
 
 impl Default for EditOptions {
@@ -365,6 +367,7 @@ impl Default for EditOptions {
             right_margin: 120,
             visual_guides: None,
             wrap_on_typing: false,
+            php: Default::default(),
         }
     }
 }
@@ -400,6 +403,7 @@ impl EditOptions {
             right_margin: e.right_margin,
             visual_guides: None,
             wrap_on_typing: e.wrap_on_typing,
+            php: e.preferences.php_smart_keys.clone(),
         }
     }
 }
@@ -417,6 +421,8 @@ pub enum LastOp {
 #[derive(Debug)]
 pub struct EditorState {
     pub(crate) preferences: rustphp_settings::editor_pages::Preferences,
+    /// PHP lexer / encoding diagnostics of a document version.
+    pub(super) php_diagnostics_cache: Option<(u64, Vec<Diagnostic>)>,
     data_syntax: data_syntax::Cache,
     pub framework_inputs: std::sync::Arc<rustphp_analysis::inspections::framework_tools::Inputs>,
     pub doc: Document,
@@ -538,6 +544,7 @@ impl EditorState {
         let fold_document = doc.identity();
         let mut s = Self {
             preferences: Default::default(),
+            php_diagnostics_cache: None,
             data_syntax: Default::default(),
             framework_inputs: Default::default(),
             doc,
@@ -1553,6 +1560,8 @@ impl EditorState {
             let doc = &self.doc;
             let folds = if self.language == Language::Python {
                 syntax_support::fold_regions(&parse, &|off| doc.line_of(off))
+            } else if self.language == Language::Php && !self.is_large_file() {
+                super::php_folding::fold_regions(&doc.text(), &|off| doc.line_of(off))
             } else if self.is_large_file() || !super::text_folding::supports(self.language) {
                 Vec::new()
             } else {

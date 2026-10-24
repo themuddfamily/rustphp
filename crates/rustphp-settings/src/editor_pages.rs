@@ -51,7 +51,54 @@ pub struct Preferences {
     pub image_grid: bool,
     pub image_zoom: f32,
     pub image_editor: String,
+    /// Settings › Editor › General › Smart Keys › PHP.
+    pub php_smart_keys: PhpSmartKeys,
 }
+
+/// Settings › Editor › General › Smart Keys › PHP (and the PHP commenting
+/// options of Code Style › PHP › Code Generation).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhpSmartKeys {
+    /// Enter after `/**` above a declaration inserts a PHPDoc stub.
+    pub phpdoc_stub_on_enter: bool,
+    /// Enter inside a PHPDoc / block comment continues it with `* `.
+    pub continue_comments: bool,
+    /// Indent after alternative syntax (`if (…):`) and `case …:` / `default:`.
+    pub indent_alternative_syntax: bool,
+    /// Typing `}` / `endif;` / `else:` on its own line re-indents it.
+    pub reindent_closing: bool,
+    /// Typing `<?` in HTML inserts the closing `?>`.
+    pub auto_close_php_tags: bool,
+    /// Typing `{` before `$var` in a double-quoted string wraps it: `{$var}`.
+    pub wrap_interpolation_braces: bool,
+    /// Completion of a call inserts `()` (and `;` at the end of a statement).
+    pub completion_insert_parentheses: bool,
+    /// Completion of a variable name inserts the `$`.
+    pub completion_insert_dollar: bool,
+    /// Line comments use `#` instead of `//`.
+    pub line_comment_hash: bool,
+    /// Comment actions inside HTML regions of a PHP file use `<!-- -->`.
+    pub html_comments_in_html: bool,
+}
+
+impl Default for PhpSmartKeys {
+    fn default() -> Self {
+        Self {
+            phpdoc_stub_on_enter: true,
+            continue_comments: true,
+            indent_alternative_syntax: true,
+            reindent_closing: true,
+            auto_close_php_tags: true,
+            wrap_interpolation_braces: true,
+            completion_insert_parentheses: true,
+            completion_insert_dollar: true,
+            line_comment_hash: false,
+            html_comments_in_html: true,
+        }
+    }
+}
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
@@ -98,6 +145,7 @@ impl Default for Preferences {
             image_checkerboard: true,
             image_grid: false,
             image_zoom: 1.0,
+            php_smart_keys: PhpSmartKeys::default(),
             image_editor: String::new(),
         }
     }
