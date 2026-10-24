@@ -1685,16 +1685,12 @@ mod tests {
             Some(PathBuf::from("/p/index.php")),
         );
         assert!(none.grammar_for(&state).is_none());
-        // Blade editors have no native highlighter and get the bundled grammar.
-        let state = EditorState::new(
-            Document::new("{{ $x }}\n"),
-            Some(PathBuf::from("/p/welcome.blade.php")),
-        );
-        let (found, name) = none.grammar_for(&state).unwrap();
-        assert_eq!(
-            (found.scope_name(), name.as_str()),
-            ("text.html.php.blade", "Blade")
-        );
+        // Blade and Twig editors use their native lexers too; the bundled
+        // grammars stay the fallback for files picked by name (above).
+        for file in ["/p/welcome.blade.php", "/p/base.html.twig"] {
+            let state = EditorState::new(Document::new("{{ x }}\n"), Some(PathBuf::from(file)));
+            assert!(none.grammar_for(&state).is_none(), "{file}");
+        }
         // A configured grammar for the same files takes precedence.
         let dir = scratch("bundled-fallback");
         let g = dir.join("myphp.tmLanguage.json");

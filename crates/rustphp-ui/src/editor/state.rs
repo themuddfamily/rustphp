@@ -76,6 +76,10 @@ pub enum Language {
     Properties,
     /// NEON (`phpstan.neon`, Nette configuration).
     Neon,
+    /// Laravel Blade templates (`.blade.php`).
+    Blade,
+    /// Twig templates (`.twig`, `.html.twig`).
+    Twig,
     Other,
 }
 
@@ -148,11 +152,13 @@ impl Language {
         if ext == "feature" {
             return Language::Gherkin;
         }
-        // Blade (`.blade.php`) and Twig are template languages, not PHP: they
-        // stay `Other` so a TextMate grammar (or a future native template
-        // highlighter) can claim them.
-        if name.to_ascii_lowercase().ends_with(".blade.php") || ext == "twig" {
-            return Language::Other;
+        // Blade (`.blade.php`) and Twig are template languages with native
+        // lexers (`rustphp_syntax::blade` / `twig`), not PHP.
+        if name.to_ascii_lowercase().ends_with(".blade.php") {
+            return Language::Blade;
+        }
+        if ext == "twig" {
+            return Language::Twig;
         }
         if rustphp_syntax::php::PHP_FILE_EXTENSIONS.contains(&ext.as_str()) {
             return Language::Php;
@@ -234,6 +240,8 @@ impl Language {
             Language::Csv => "CSV",
             Language::Properties => "Properties",
             Language::Neon => "NEON",
+            Language::Blade => "Blade",
+            Language::Twig => "Twig",
             Language::Other => "Text",
         }
     }
@@ -270,7 +278,8 @@ impl Language {
             Language::Css | Language::JavaScript | Language::Sql | Language::Php => {
                 Some(("/*", "*/"))
             }
-            Language::Template => Some(("{#", "#}")),
+            Language::Template | Language::Twig => Some(("{#", "#}")),
+            Language::Blade => Some(("{{--", "--}}")),
             _ => None,
         }
     }
@@ -1195,6 +1204,8 @@ impl EditorState {
                 Language::Yaml => rustphp_highlight::highlight_for("yaml", &self.doc.text()),
                 Language::Ini => rustphp_highlight::highlight_for("ini", &self.doc.text()),
                 Language::Neon => rustphp_highlight::highlight_for("neon", &self.doc.text()),
+                Language::Blade => rustphp_highlight::highlight_blade(&self.doc.text()),
+                Language::Twig => rustphp_highlight::highlight_twig(&self.doc.text()),
                 Language::Shell => rustphp_highlight::highlight_for("shell", &self.doc.text()),
                 Language::Html => rustphp_highlight::highlight_for("html", &self.doc.text()),
                 Language::Css => rustphp_highlight::highlight_for("css", &self.doc.text()),
@@ -1584,6 +1595,12 @@ impl EditorState {
                 syntax_support::fold_regions(&parse, &|off| doc.line_of(off))
             } else if self.language == Language::Php && !self.is_large_file() {
                 super::php_folding::fold_regions(&doc.text(), &|off| doc.line_of(off))
+            } else if matches!(self.language, Language::Blade | Language::Twig)
+                && !self.is_large_file()
+            {
+                super::template_folding::fold_regions(self.language, &doc.text(), &|off| {
+                    doc.line_of(off)
+                })
             } else if self.is_large_file() || !super::text_folding::supports(self.language) {
                 Vec::new()
             } else {
@@ -3491,13 +3508,19 @@ mod php_language_tests {
                 "{name}"
             );
         }
-        for name in ["welcome.blade.php", "base.html.twig", "page.twig"] {
+        assert_eq!(
+            Language::from_path(Path::new("welcome.blade.php")),
+            Language::Blade
+        );
+        for name in ["base.html.twig", "page.twig"] {
             assert_eq!(
                 Language::from_path(Path::new(name)),
-                Language::Other,
+                Language::Twig,
                 "{name}"
             );
         }
+        assert_eq!(Language::Blade.block_comment(), Some(("{{--", "--}}")));
+        assert_eq!(Language::Twig.block_comment(), Some(("{#", "#}")));
         assert_eq!(Language::Php.line_comment(), Some("//"));
         assert_eq!(Language::Php.block_comment(), Some(("/*", "*/")));
         assert_eq!(Language::Php.display_name(), "PHP");

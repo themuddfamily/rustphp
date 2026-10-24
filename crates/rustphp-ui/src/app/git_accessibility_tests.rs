@@ -6,6 +6,8 @@ struct Fixture {
     ctx: egui::Context,
     root: tempfile::TempDir,
     initial: String,
+    /// UI time (seconds) for tests that drive their own clock.
+    clock: f64,
 }
 fn fixture() -> Fixture {
     let root = tempfile::tempdir().unwrap();
@@ -33,6 +35,7 @@ fn fixture() -> Fixture {
         ctx,
         root,
         initial,
+        clock: 0.0,
     }
 }
 fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
@@ -228,6 +231,11 @@ fn actual_retained_git_revision_cannot_activate_behind_settings() {
     fn paint(f: &mut Fixture, events: Vec<egui::Event>) -> egui::accesskit::TreeUpdate {
         let output = f.ctx.run_ui(
             egui::RawInput {
+                // The test's own clock: waiting for the background log index
+                // takes no UI time, so the panel's periodic refresh (every
+                // 2 s, restarting the index and its "Indexing…" row above
+                // the revisions) cannot land in the traversal on a slow machine.
+                time: Some(f.clock),
                 events,
                 focused: true,
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 850.0))),
@@ -245,21 +253,56 @@ fn actual_retained_git_revision_cannot_activate_behind_settings() {
     }
     paint(&mut f, vec![]);
     paint(&mut f, vec![]);
+    // Showing the Log starts the background log index; its result replaces
+    // the rows. Tab through the settled rows, not ones about to be rebuilt
+    // (on a loaded machine the index lands in the middle of the traversal).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !f
+        .app
+        .git_panel
+        .log_workspace
+        .graph_ready(&f.app.git_panel.log_query)
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the Git log index never finished"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        paint(&mut f, vec![]);
+    }
+    assert!(
+        !f.app.git_panel.log.is_empty(),
+        "the log lists the fixture's commits"
+    );
     let mut found = false;
+    // The focused node of every step, reported when the row is never reached.
+    let mut visited: Vec<String> = Vec::new();
     for _ in 0..100 {
+        f.clock += 1.0 / 60.0;
         let update = paint(&mut f, key(egui::Key::Tab, egui::Modifiers::NONE));
-        found = update.nodes.iter().any(|(id, node)| {
+        let focus = f.ctx.memory(|memory| memory.focused());
+        let focused = update
+            .nodes
+            .iter()
+            .find(|(id, _)| focus.is_some_and(|focus| focus.accesskit_id() == *id));
+        visited.push(format!(
+            "{:?}",
+            focused.map(|(_, node)| (node.role(), node.label().map(str::to_string)))
+        ));
+        found = focused.is_some_and(|(_, node)| {
             node.label()
                 .is_some_and(|label| label.starts_with("Revision "))
-                && f.ctx
-                    .memory(|memory| memory.focused())
-                    .is_some_and(|focus| focus.accesskit_id() == *id)
         });
         if found {
             break;
         }
     }
-    assert!(found, "real Tab reaches the actual Git revision row");
+    assert!(
+        found,
+        "real Tab reaches the actual Git revision row; log {} rows, dialog none {}, visited {visited:?}",
+        f.app.git_panel.log.len(),
+        matches!(f.app.dialog, Dialog::None)
+    );
     let selection = f.app.git_panel.selected_commit.clone();
     let checked = f.app.git_panel.checked.clone();
     f.app.handle_action(Action::Settings, &f.ctx);

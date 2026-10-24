@@ -1422,6 +1422,19 @@ pub fn show(
         }
 
         // ---- matching brace ---------------------------------------------
+        if cfg.settings.highlight_matching_brace
+            && !state.has_selection()
+            && matches!(state.language, crate::editor::Language::Blade | crate::editor::Language::Twig)
+            && !state.is_large_file()
+        {
+            // Template blocks: `@foreach` … `@endforeach`, `{% if %}` … `{% endif %}`.
+            let head = usize::from(state.primary().head());
+            if let Some((a, b)) = crate::editor::template_folding::matching_block(state.language, &state.doc.text(), head) {
+                for r in [a, b] {
+                    paint_text_range(&painter, state, &layouts, r, rgb(cfg.scheme.editor.matched_brace_bg), tab_size, char_w, line_h);
+                }
+            }
+        }
         if cfg.settings.highlight_matching_brace && !state.has_selection() {
             if let Some((a, b)) = matching_brace(state, state.primary().head()) {
                 for off in [a, b] {
