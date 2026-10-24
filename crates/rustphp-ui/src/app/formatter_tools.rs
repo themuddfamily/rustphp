@@ -814,6 +814,7 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[cfg(feature = "python")]
     #[test]
     fn all_five_tools_apply_snapshot_once_and_undo_without_writing_disk() {
         for tool in ["black", "ruff", "isort", "autopep8", "yapf"] {
@@ -832,6 +833,7 @@ mod tests {
         }
     }
     #[cfg(unix)]
+    #[cfg(feature = "python")]
     #[test]
     fn reformat_and_save_triggers_masks_and_black_default_use_same_runner() {
         let (_directory, mut app, path) = fixture("sed 's/x=1/x = 1/'");
@@ -860,6 +862,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(path).unwrap(), "x=1\n");
     }
     #[cfg(unix)]
+    #[cfg(feature = "python")]
     #[test]
     fn ruff_exit_one_imports_diagnostics_but_edit_discards_stale_worker_output() {
         let (_directory, mut app, _) = fixture(

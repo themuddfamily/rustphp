@@ -407,6 +407,7 @@ mod tests {
         assert_eq!(app.hierarchy_panel.roots[0].children[0].name, "Base");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn actual_diagram_producer_resolves_dependency_and_protocol_base_aliases() {
         let root = tempfile::tempdir().unwrap();

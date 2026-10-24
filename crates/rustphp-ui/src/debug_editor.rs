@@ -1005,6 +1005,7 @@ mod tests {
     /// suspended: resting it anywhere on a line must neither change the program's
     /// state (`f.readline().strip` read a line) nor block the suspended thread
     /// (`q.get().x` on an empty queue never answered, and stepping hung after it).
+    #[cfg(feature = "python")]
     #[test]
     fn hovering_suspended_lines_runs_no_program_code() {
         let Some(py) = python_with_debugpy() else {
@@ -1232,6 +1233,7 @@ mod tests {
     /// Render the real passive editor-hover path while debugpy is suspended.
     /// Initial variable rendering may call repr; compare after those values
     /// loaded, so this guards only extra work caused by resting the pointer.
+    #[cfg(feature = "python")]
     #[test]
     fn passive_hover_reuses_values_without_running_python() {
         let Some(py) = python_with_debugpy() else {

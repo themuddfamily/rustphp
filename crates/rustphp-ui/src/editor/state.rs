@@ -120,13 +120,18 @@ impl Language {
         if name.starts_with("Dockerfile") || name.ends_with(".dockerfile") {
             return Language::Dockerfile;
         }
-        if name.starts_with("requirements") && name.ends_with(".txt") || name == "constraints.txt" {
+        if crate::PYTHON
+            && (name.starts_with("requirements") && name.ends_with(".txt")
+                || name == "constraints.txt")
+        {
             return Language::Requirements;
         }
         if name.ends_with(".rst") {
             return Language::Rst;
         }
-        if name.ends_with(".pyx") || name.ends_with(".pxd") || name.ends_with(".pxi") {
+        if crate::PYTHON
+            && (name.ends_with(".pyx") || name.ends_with(".pxd") || name.ends_with(".pxi"))
+        {
             return Language::Cython;
         }
         let ext = path
@@ -153,7 +158,8 @@ impl Language {
             return Language::Php;
         }
         // HTML/text files inside a `templates` folder are template files (Flask/Django convention).
-        if matches!(ext.as_str(), "html" | "htm" | "xml" | "txt")
+        if crate::PYTHON
+            && matches!(ext.as_str(), "html" | "htm" | "xml" | "txt")
             && path
                 .ancestors()
                 .skip(1)
@@ -167,7 +173,9 @@ impl Language {
             .map(|e| e.to_ascii_lowercase())
             .as_deref()
         {
-            Some("py" | "pyi" | "pyw") => Language::Python,
+            // The PHP-only build has no Python language support: `.py` files
+            // are plain text (or TextMate-highlighted when a bundle has them).
+            Some("py" | "pyi" | "pyw") if crate::PYTHON => Language::Python,
             Some("md" | "markdown") => Language::Markdown,
             Some("json" | "json5" | "jsonc" | "jsonl" | "ndjson" | "ipynb") => Language::Json,
             Some("toml") => Language::Toml,
@@ -342,6 +350,8 @@ pub struct EditOptions {
     pub visual_guides: Option<Vec<usize>>,
     /// Insert safe physical line breaks while typing at the file margin.
     pub wrap_on_typing: bool,
+    /// Smart Keys › PHP.
+    pub php: rustphp_settings::editor_pages::PhpSmartKeys,
 }
 
 impl Default for EditOptions {
@@ -372,6 +382,7 @@ impl Default for EditOptions {
             right_margin: 120,
             visual_guides: None,
             wrap_on_typing: false,
+            php: Default::default(),
         }
     }
 }
@@ -407,6 +418,7 @@ impl EditOptions {
             right_margin: e.right_margin,
             visual_guides: None,
             wrap_on_typing: e.wrap_on_typing,
+            php: e.preferences.php_smart_keys.clone(),
         }
     }
 }
@@ -424,6 +436,8 @@ pub enum LastOp {
 #[derive(Debug)]
 pub struct EditorState {
     pub(crate) preferences: rustphp_settings::editor_pages::Preferences,
+    /// PHP lexer / encoding diagnostics of a document version.
+    pub(super) php_diagnostics_cache: Option<(u64, Vec<Diagnostic>)>,
     data_syntax: data_syntax::Cache,
     pub framework_inputs: std::sync::Arc<rustphp_analysis::inspections::framework_tools::Inputs>,
     pub doc: Document,
@@ -545,6 +559,7 @@ impl EditorState {
         let fold_document = doc.identity();
         let mut s = Self {
             preferences: Default::default(),
+            php_diagnostics_cache: None,
             data_syntax: Default::default(),
             framework_inputs: Default::default(),
             doc,
@@ -1561,6 +1576,8 @@ impl EditorState {
             let doc = &self.doc;
             let folds = if self.language == Language::Python {
                 syntax_support::fold_regions(&parse, &|off| doc.line_of(off))
+            } else if self.language == Language::Php && !self.is_large_file() {
+                super::php_folding::fold_regions(&doc.text(), &|off| doc.line_of(off))
             } else if self.is_large_file() || !super::text_folding::supports(self.language) {
                 Vec::new()
             } else {
@@ -3488,5 +3505,36 @@ mod php_language_tests {
         ] {
             assert!(tags.contains(&tag), "{tag:?} in {tags:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod python_gating_tests {
+    use super::Language;
+    use std::path::Path;
+
+    #[test]
+    fn python_files_get_python_support_only_with_the_python_feature() {
+        let lang = |p: &str| Language::from_path(Path::new(p));
+        let (python, cython, requirements) = if crate::PYTHON {
+            (Language::Python, Language::Cython, Language::Requirements)
+        } else {
+            (Language::Other, Language::Other, Language::PlainText)
+        };
+        for file in ["main.py", "stub.pyi", "gui.pyw", "pkg/MOD.PY"] {
+            assert_eq!(lang(file), python, "{file}");
+        }
+        assert_eq!(lang("fast.pyx"), cython);
+        assert_eq!(lang("requirements-dev.txt"), requirements);
+        // A PHP project's `templates/` HTML is HTML, not a Jinja/Django template.
+        let template = if crate::PYTHON {
+            Language::Template
+        } else {
+            Language::Html
+        };
+        assert_eq!(lang("app/templates/index.html"), template);
+        // Language-neutral detection is unchanged.
+        assert_eq!(lang("composer.json"), Language::Json);
+        assert_eq!(lang("notes.txt"), Language::PlainText);
     }
 }

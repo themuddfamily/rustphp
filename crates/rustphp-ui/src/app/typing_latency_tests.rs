@@ -42,6 +42,7 @@ fn percentile(samples: &mut [Duration], p: f64) -> Duration {
     samples[((samples.len() - 1) as f64 * p).round() as usize]
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn typing_into_a_five_thousand_line_file_keeps_ui_frames_short() {
     let root = tempfile::tempdir().unwrap();
@@ -183,6 +184,7 @@ fn typing_into_a_five_thousand_line_file_keeps_ui_frames_short() {
     );
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn an_edit_cancels_the_obsolete_analysis_of_a_five_thousand_line_file_promptly() {
     let db = Arc::new(Analysis::for_project(Path::new("/typing-latency")));
@@ -260,6 +262,7 @@ fn background_text_pushes_are_coalesced_and_never_overwrite_newer_text() {
     );
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn typing_in_a_large_file_gets_completions_from_the_worker() {
     let root = tempfile::tempdir().unwrap();

@@ -10,9 +10,12 @@ fn fixture(notebook: bool) -> Fixture {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join(if notebook { "π.ipynb" } else { "π.py" });
     if notebook {
-        let mut model = rustphp_notebook::Notebook::empty();
-        model.insert_cell(0, rustphp_notebook::Cell::markdown("# π title\n"));
-        model.save(&path).unwrap();
+        #[cfg(feature = "python")]
+        {
+            let mut model = rustphp_notebook::Notebook::empty();
+            model.insert_cell(0, rustphp_notebook::Cell::markdown("# π title\n"));
+            model.save(&path).unwrap();
+        }
     } else {
         std::fs::write(&path, "π = 1\n").unwrap();
     }
@@ -88,6 +91,7 @@ fn tab_to(f: &mut Fixture, notebook: bool, target: &str) -> egui::Id {
     }
     panic!("real Tab reaches {target}");
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_rendered_markdown_tab_enter_edits_and_foreign_owner_cannot_reenter() {
     let mut f = fixture(true);
@@ -232,6 +236,7 @@ fn actual_database_path_field_and_add_source_are_keyboard_reachable_with_owned_s
     assert!(!f.app.tabs[f.app.active.unwrap()].state.doc.can_undo());
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn actual_editing_notebook_cell_rejects_text_and_paste_under_settings() {
     let mut f = fixture(true);

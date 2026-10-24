@@ -327,6 +327,7 @@ mod tests {
         }
         assert!(app.intentions.is_none());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn actual_flags_off_project_publishes_and_readonly_override_navigates() {
         let directory = tempfile::tempdir().unwrap();
@@ -393,6 +394,7 @@ mod tests {
         );
         assert_eq!(app.tabs[0].state.primary().head(), before);
     }
+    #[cfg(feature = "python")]
     #[test]
     #[cfg(unix)]
     fn initial_readonly_open_uses_normal_analysis_lifecycle_and_worker_snapshot() {

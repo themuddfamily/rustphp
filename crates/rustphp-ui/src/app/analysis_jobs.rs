@@ -1588,6 +1588,7 @@ mod tests {
         assert_eq!(*result, direct, "identical results");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn results_are_cached_by_content_and_invalidated_by_other_changes() {
         let (db, files) = db_with(&[
@@ -1695,6 +1696,7 @@ mod tests {
     /// workload: 5k module-level bindings, each a naming problem). The
     /// per-problem suppression fixes once ran for a quarter of the run
     /// without a cancellation checkpoint (a linear token lookup per problem).
+    #[cfg(feature = "python")]
     #[test]
     fn cancellation_ends_runs_promptly_in_a_large_project() {
         use std::time::Duration;

@@ -6,6 +6,13 @@ license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: Debug Adapter Protocol client for debugpy"
 
+[features]
+default = ["python"]
+# debugpy/pydevd launch, attach and listen plus the embedded Python bootstrap,
+# value and scientific helpers. Without it (the default `rustphp` binary) those
+# entry points fail with "not available"; the DAP client stays (JS adapters).
+python = []
+
 [dependencies]
 rustphp-project.workspace = true
 rustphp-core.workspace = true

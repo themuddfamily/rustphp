@@ -717,6 +717,7 @@ mod selected_inspection_tests {
         }
         assert!(app.bg.problems.summary.is_some(), "{:?}", app.status);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn selected_inspection_uses_the_shared_named_scope_for_actual_batch_inputs() {
         use rustphp_settings::scopes::{NamedScope, ScopeSelection};
@@ -751,6 +752,7 @@ mod selected_inspection_tests {
             .iter()
             .any(|(path, _)| path == &excluded));
     }
+    #[cfg(feature = "python")]
     #[test]
     fn actual_project_run_lists_selected_warnings_and_inspects_open_and_closed_files() {
         let root = tempfile::tempdir().unwrap();
@@ -821,6 +823,7 @@ mod selected_inspection_tests {
         assert!(!app.tabs[0].state.doc.can_undo());
         assert_eq!(std::fs::read_to_string(path).unwrap(), text);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn actual_emitted_incorrect_docstring_code_runs_instead_of_unknown_refusal() {
         let root = tempfile::tempdir().unwrap();
@@ -871,6 +874,7 @@ mod selected_inspection_tests {
         app.open_file(&path);
         (root, app)
     }
+    #[cfg(feature = "python")]
     #[test]
     fn actual_two_apps_overlap_without_cancelling_each_other_and_same_app_supersedes() {
         let (_first_root, mut first) = inspection_app();

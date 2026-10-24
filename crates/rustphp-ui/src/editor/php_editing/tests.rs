@@ -1,0 +1,254 @@
+use super::*;
+
+/// An editor on `text` with the caret at `|`.
+fn ed(text: &str) -> EditorState {
+    let at = text.find('|').expect("caret marker");
+    let mut e = EditorState::from_text(&text.replacen('|', "", 1), Language::Php);
+    e.set_carets(vec![Caret::at(ts(at))]);
+    e
+}
+
+/// The text with `|` at the caret.
+fn show(e: &EditorState) -> String {
+    let mut text = e.doc.text();
+    text.insert(usize::from(e.primary().head()), '|');
+    text
+}
+
+fn type_str(e: &mut EditorState, s: &str, o: &EditOptions) {
+    for c in s.chars() {
+        if c == '\n' {
+            e.newline(o);
+        } else {
+            e.insert_text(&c.to_string(), o);
+        }
+    }
+}
+
+fn opts() -> EditOptions {
+    EditOptions::default()
+}
+
+#[test]
+fn enter_indents_after_brackets_and_splits_braces() {
+    let mut e = ed("<?php\nfunction f() {|}\n");
+    e.newline(&opts());
+    assert_eq!(show(&e), "<?php\nfunction f() {\n    |\n}\n");
+    let mut e = ed("<?php\n$a = [|]");
+    e.newline(&opts());
+    assert_eq!(show(&e), "<?php\n$a = [\n    |\n]");
+    let mut e = ed("<?php\n    foo(|");
+    e.newline(&opts());
+    assert_eq!(show(&e), "<?php\n    foo(\n        |");
+}
+
+#[test]
+fn enter_indents_alternative_syntax_and_case() {
+    for line in [
+        "if ($a):",
+        "foreach ($xs as $x):",
+        "else:",
+        "case 1:",
+        "default:",
+    ] {
+        let mut e = ed(&format!("<?php\n{line}|"));
+        e.newline(&opts());
+        assert_eq!(show(&e), format!("<?php\n{line}\n    |"), "{line}");
+    }
+    // A ternary's colon is no block.
+    let mut e = ed("<?php\n$a = $b ? 1 :|");
+    e.newline(&opts());
+    assert_eq!(show(&e), "<?php\n$a = $b ? 1 :\n|");
+    let mut o = opts();
+    o.php.indent_alternative_syntax = false;
+    let mut e = ed("<?php\nif ($a):|");
+    e.newline(&o);
+    assert_eq!(show(&e), "<?php\nif ($a):\n|");
+}
+
+#[test]
+fn typed_closers_reindent() {
+    let o = opts();
+    let mut e = ed("<?php\nif ($a) {\n    foo();\n    |");
+    type_str(&mut e, "}", &o);
+    assert_eq!(show(&e), "<?php\nif ($a) {\n    foo();\n}|");
+    let mut e = ed("<?php\nif ($a):\n    foo();\n    endif|");
+    type_str(&mut e, ";", &o);
+    assert_eq!(show(&e), "<?php\nif ($a):\n    foo();\nendif;|");
+    let mut e = ed("<?php\nif ($a):\n    foo();\n    else|");
+    type_str(&mut e, ":", &o);
+    assert_eq!(show(&e), "<?php\nif ($a):\n    foo();\nelse:|");
+}
+
+#[test]
+fn phpdoc_stub_on_enter() {
+    let mut e = ed(
+        "<?php\nclass A {\n    /**|\n    public function f(int $a, ?Foo &$b, string ...$rest): ?string\n    {\n        if (!$a) {\n            throw new \\InvalidArgumentException();\n        }\n        return 'x';\n    }\n}\n",
+    );
+    e.newline(&opts());
+    assert_eq!(
+        show(&e),
+        "<?php\nclass A {\n    /**\n     * |\n     * @param int $a\n     * @param ?Foo $b\n     * @param string ...$rest\n     * @return ?string\n     * @throws \\InvalidArgumentException\n     */\n    public function f(int $a, ?Foo &$b, string ...$rest): ?string\n    {\n        if (!$a) {\n            throw new \\InvalidArgumentException();\n        }\n        return 'x';\n    }\n}\n"
+    );
+    // Constructors get no @return; untyped functions returning a value get `mixed`.
+    let mut e = ed("<?php\n/**|\nfunction g($x) { return $x; }\n");
+    e.newline(&opts());
+    assert!(
+        show(&e).contains(" * @param $x\n * @return mixed\n */"),
+        "{}",
+        show(&e)
+    );
+    let mut e = ed("<?php\n/**|\n#[Pure]\npublic function __construct(private int $id) {}\n");
+    e.newline(&opts());
+    assert!(show(&e).contains(" * @param int $id\n */"), "{}", show(&e));
+    // Properties and classes.
+    let mut e = ed("<?php\n/**|\nprivate ?Foo $foo;\n");
+    e.newline(&opts());
+    assert!(show(&e).contains(" * |\n * @var ?Foo\n */"), "{}", show(&e));
+    let mut e = ed("<?php\n/**|\nfinal class K {}\n");
+    e.newline(&opts());
+    assert_eq!(show(&e), "<?php\n/**\n * |\n */\nfinal class K {}\n");
+    // An existing comment is not regenerated: `/**` closing later is just continued.
+    let mut e = ed("<?php\n/**|\n * Doc.\n */\nfunction h() {}\n");
+    e.newline(&opts());
+    assert_eq!(
+        show(&e),
+        "<?php\n/**\n * |\n * Doc.\n */\nfunction h() {}\n"
+    );
+}
+
+#[test]
+fn comment_continuation() {
+    let mut e = ed("<?php\n    /**\n     * Summary.|\n     */");
+    e.newline(&opts());
+    assert_eq!(
+        show(&e),
+        "<?php\n    /**\n     * Summary.\n     * |\n     */"
+    );
+    let mut e = ed("<?php\n/* block|");
+    e.newline(&opts());
+    assert_eq!(show(&e), "<?php\n/* block\n * |");
+    let mut o = opts();
+    o.php.continue_comments = false;
+    let mut e = ed("<?php\n/**\n * a|\n */");
+    e.newline(&o);
+    assert_eq!(show(&e), "<?php\n/**\n * a\n |\n */");
+}
+
+#[test]
+fn php_tag_and_interpolation_helpers() {
+    let o = opts();
+    let mut e = ed("<p>|</p>");
+    type_str(&mut e, "<?", &o);
+    assert_eq!(show(&e), "<p><?|?></p>");
+    // In PHP code `<?` is a comparison.
+    let mut e = ed("<?php $a <|");
+    type_str(&mut e, "?", &o);
+    assert_eq!(show(&e), "<?php $a <?|");
+    let mut e = ed("<?php echo \"Hi |$name!\";");
+    type_str(&mut e, "{", &o);
+    assert_eq!(show(&e), "<?php echo \"Hi {|$name}!\";");
+    // Outside strings `{` is an ordinary brace.
+    let mut e = ed("<?php |$x;");
+    type_str(&mut e, "{", &o);
+    assert!(!show(&e).contains("$x}"), "{}", show(&e));
+}
+
+#[test]
+fn line_and_block_comments() {
+    let mut e = ed("<?php\n|echo 1;\n");
+    e.toggle_line_comment();
+    assert_eq!(e.doc.text(), "<?php\n// echo 1;\n");
+    e.set_carets(vec![Caret::at(ts(7))]);
+    e.toggle_line_comment();
+    assert_eq!(e.doc.text(), "<?php\necho 1;\n");
+    // `#` comments uncomment too, and `#` is used when configured.
+    let mut e = ed("<?php\n|# echo 1;\n");
+    e.toggle_line_comment();
+    assert_eq!(e.doc.text(), "<?php\necho 1;\n");
+    e.preferences.php_smart_keys.line_comment_hash = true;
+    e.set_carets(vec![Caret::at(ts(6))]);
+    e.toggle_line_comment();
+    assert_eq!(e.doc.text(), "<?php\n# echo 1;\n");
+    // HTML regions get `<!-- -->`.
+    let mut e = ed("<?php echo 1; ?>\n<p>|x</p>\n");
+    e.toggle_line_comment();
+    assert_eq!(e.doc.text(), "<?php echo 1; ?>\n<!-- <p>x</p> -->\n");
+    // Block comments.
+    let mut e = ed("<?php\n$a = |1;\n");
+    e.toggle_block_comment();
+    assert_eq!(e.doc.text(), "<?php\n/*$a = 1;*/\n");
+}
+
+#[test]
+fn block_comment_on_a_declaration_inserts_phpdoc() {
+    let mut e = ed("<?php\nclass A {\n    public function |f(int $a): void {}\n}\n");
+    e.toggle_block_comment();
+    assert_eq!(
+        show(&e),
+        "<?php\nclass A {\n    /**\n     * |\n     * @param int $a\n     * @return void\n     */\n    public function f(int $a): void {}\n}\n"
+    );
+    // Documented already: falls back to a block comment.
+    let mut e = ed("<?php\n/** Doc. */\nfunction |f() {}\n");
+    e.toggle_block_comment();
+    assert_eq!(e.doc.text(), "<?php\n/** Doc. */\n/*function f() {}*/\n");
+}
+
+#[test]
+fn quote_conversion_intention() {
+    let e = ed("<?php $a = 'it\\'s |$x \"q\" \\n';");
+    let intentions = e.php_intentions();
+    let (title, edits) = &intentions[0];
+    assert_eq!(title, "Convert to double-quoted string");
+    let mut text = e.doc.text();
+    let (range, new) = &edits[0];
+    text.replace_range(usize::from(range.start())..usize::from(range.end()), new);
+    assert_eq!(text, "<?php $a = \"it's $x \\\"q\\\" \\\\n\";");
+    assert!(ed("<?php $a = \"|x\";").php_intentions().is_empty());
+}
+
+#[test]
+fn completion_adjustments() {
+    let keys = rustphp_settings::editor_pages::PhpSmartKeys::default();
+    assert_eq!(
+        completion_insert(true, false, "name".into(), None, "    echo ", "", &keys),
+        ("$name".to_string(), None)
+    );
+    assert_eq!(
+        completion_insert(true, false, "name".into(), None, "    echo $", "", &keys).0,
+        "name"
+    );
+    assert_eq!(
+        completion_insert(false, true, "foo()".into(), Some(4), "    ", "", &keys),
+        ("foo();".to_string(), Some(4))
+    );
+    assert_eq!(
+        completion_insert(false, true, "foo()".into(), Some(4), "    $a = ", "", &keys).0,
+        "foo()"
+    );
+}
+
+#[test]
+fn encoding_diagnostics() {
+    let bom = php_file_diagnostics("<?php\necho 1;\n", Encoding::Utf8Bom);
+    assert!(bom.iter().any(|d| d.code == "PhpBomBeforeOpenTag"));
+    assert!(php_file_diagnostics("<?php\necho 1;\n", Encoding::Utf8).is_empty());
+    let declared = "<?php\ndeclare(encoding='ISO-8859-15');\n";
+    let mismatch = php_file_diagnostics(declared, Encoding::Utf8);
+    let d = mismatch
+        .iter()
+        .find(|d| d.code == "PhpDeclareEncodingMismatch")
+        .unwrap();
+    assert_eq!(&declared[d.range], "ISO-8859-15");
+    assert!(php_file_diagnostics(
+        declared,
+        Encoding::Legacy(rustphp_text::LegacyCodec::Iso8859_15)
+    )
+    .is_empty());
+    let unknown = php_file_diagnostics("<?php declare(encoding='EBCDIC-XX');", Encoding::Utf8);
+    assert!(unknown
+        .iter()
+        .any(|d| d.code == "PhpDeclareEncodingUnknown"));
+    let unterminated = php_file_diagnostics("<?php $a = 'abc", Encoding::Utf8);
+    assert!(unterminated.iter().any(|d| d.severity == Severity::Error));
+}

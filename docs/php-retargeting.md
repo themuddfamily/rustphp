@@ -550,3 +550,68 @@ never merged (roadmap §2.4 "Stopgap hand-over").
   `#[cfg(feature = "python")]`.
 - Until PHP engines exist, gated-off entry points return "not available" (no
   Python fallbacks on `.php` files).
+
+## P1 gating status (default `rustphp` build)
+
+The `rustphp` binary builds without its `python` feature. Each Python crate
+below has a `python` feature that is on by default at crate level, so its own
+tests run unchanged. The workspace dependency sets `default-features = false`,
+and `rustphp-ui/python` turns the feature back on.
+
+| Crate | Gated by `python` | Default build |
+|---|---|---|
+| `rustphp-notebook` | whole crate (optional dependency of `ui`) | not compiled |
+| `rustphp-semantic` | `typeshed` (bundled stubs) | stub tables empty |
+| `rustphp-console` | embedded helper / value engine | `""`; `ConsoleSession::start` fails with "not available" |
+| `rustphp-debug` | debugpy bootstrap, runtime-type, value and scientific helpers; `launch`, `attach_endpoint`, `listen_pydevd*` | payloads `""`; those entry points fail with `PYTHON_UNAVAILABLE`. The DAP client and `attach_adapter` stay (JS adapters) |
+| `rustphp-packages` | pip / uv / conda / Poetry runs (`run_capture`, `PipTask::spawn`, `CommandPlan::start`, `conda_installed`, probes) | fail with `UNAVAILABLE` (probes answer false). `PipTask::spawn_command`, manifest parsing and data types stay |
+| `rustphp-ui` | Python UI (first pass), plus the reachability guards below | — |
+| `rustphp` | `lsp`, `format`, `inspect` | exit 2: "not available in this build" |
+
+Reachability guards in `rustphp-ui` (all `crate::PYTHON`):
+
+- `Language::from_path`: `.py`/`.pyi`/`.pyw` become `Other` (plain text, or a
+  TextMate bundle's grammar). `.pyx`/`.pxd`/`.pxi` (Cython) and
+  `requirements*.txt` are no longer special. HTML under `templates/` stays HTML,
+  not a Jinja/Django template. No editor tab gets `Language::Python`, so the
+  background analysis (`analyzed_in_background`), Inspect Code / project
+  problems, Python completion, smart keys and refactorings are never reached.
+- The project symbol index (`symbol_index::project_sources`) collects no files.
+  Interpreter discovery is off, so no library index is built either.
+- Framework adapters: Flask/FastAPI/Django endpoint scans (the Endpoints tool
+  window and Search Everywhere), `models.py` migration hints, template
+  `{% url %}` / `url_for` slots and navigation, and framework document
+  completion all return early.
+- New Project: the default name is `untitled` and the type defaults to Empty
+  Project. Only the language-neutral types (Empty, Angular, React, Vue, HTML5)
+  are offered. There is no interpreter or environment section, no `main.py`,
+  and no interpreter probe. A new Git project's `.gitignore` uses the Composer and
+  Node templates (`new_php_project_gitignore`).
+- Builtin file templates: Python templates are hidden (first pass). Dockerfile,
+  `.dockerignore`, `.gitignore` and `.editorconfig` get PHP/Composer bodies
+  (`php:8.4-cli` plus `composer install`, `vendor/`, PSR-12 `[*.php]`).
+- Settings › Code Style: the Python formatter section (quote style,
+  Black/Ruff/isort/autopep8/yapf) and the import options are hidden.
+
+These stay compiled in the default build but are unreachable:
+`rustphp-syntax`, `rustphp-semantic` (except typeshed), `rustphp-analysis`,
+`rustphp-refactor`, `rustphp-format`, `rustphp-index` extraction, `rustphp-lsp`
+and the Python parts of `rustphp-project` (interpreters, conda/Poetry/uv
+environment managers, `frameworks`, `manage_py`) and `rustphp-test` (pytest,
+unittest). Compile-gating them now is not reasonable:
+
+- They are not leaf modules. The editor core is typed on the Python CST.
+  `EditorState::syntax()` returns a `rustphp_syntax::Parse` for every buffer
+  (folding, brace matching, reparse, injections). Non-Python buffers get an
+  empty module, so the parser does not run on them. `rustphp-ui` uses `rustphp_syntax` and
+  `rustphp_semantic` at about 150 and 220 sites, and `Language::Python` at about
+  290. Gating them means cfg attributes across most of `rustphp-ui`, the same
+  files the concurrent PHP work (editor `Language`, LSP client, run configs,
+  Composer UI) is changing.
+- `rustphp-cli` and `rustphp-lsp` depend on `analysis`, `format`, `semantic` and
+  `refactor` directly, and `rustphp-project`'s `RunConfig` and `Interpreter`
+  types are shared by every run, debug and test path.
+
+They will be gated crate by crate as the native PHP engines replace them (P4),
+when their callers move to the PHP seams. Until then, the guards above keep the
+default build from reaching them.
