@@ -9,7 +9,8 @@ use super::*;
 use crate::a11y::AccessibleCombo;
 use crate::i18n::tr_static;
 use rustphp_project::php::project_types::{
-    self as types, PhpProjectOptions, PhpProjectPlan, PhpProjectType, COMPOSER_TEMPLATES,
+    self as types, ExistingFilesServer, PhpProjectOptions, PhpProjectPlan, PhpProjectType,
+    COMPOSER_TEMPLATES,
 };
 use std::io::BufRead;
 use std::sync::{Arc, Mutex};
@@ -39,6 +40,8 @@ pub(super) struct NewPhpProjectState {
     pub kind: PhpProjectType,
     pub options: PhpProjectOptions,
     pub git_init: bool,
+    /// "PHP Project from Existing Files": the web server scenario.
+    pub server: ExistingFilesServer,
     pub output: Vec<String>,
     pub job: Option<CreateProjectJob>,
     pub error: Option<String>,
@@ -54,6 +57,7 @@ impl NewPhpProjectState {
                 ..Default::default()
             },
             git_init: false,
+            server: ExistingFilesServer::None,
             output: Vec::new(),
             job: None,
             error: None,
@@ -61,18 +65,18 @@ impl NewPhpProjectState {
     }
 }
 
+/// Output lines, the exit result and the process of a started create-project.
+type StartedJob = (
+    crossbeam_channel::Receiver<String>,
+    crossbeam_channel::Receiver<Result<(), String>>,
+    Arc<Mutex<Option<std::process::Child>>>,
+);
+
 fn start_create_project(
     composer: &Path,
     args: &[String],
     cwd: &Path,
-) -> Result<
-    (
-        crossbeam_channel::Receiver<String>,
-        crossbeam_channel::Receiver<Result<(), String>>,
-        Arc<Mutex<Option<std::process::Child>>>,
-    ),
-    String,
-> {
+) -> Result<StartedJob, String> {
     let mut command = std::process::Command::new(composer);
     command
         .args(args)
@@ -241,7 +245,14 @@ impl IdeApp {
                         }
                     });
                     ui.label(egui::RichText::new(tr_static(st.kind.description())).color(theme.text_dim));
+                    let existing = st.kind == PhpProjectType::ExistingFiles;
+                    if existing {
+                        existing_files_ui(ui, &mut st.server);
+                    }
                     egui::Grid::new("new_php_project_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                        if existing {
+                            return;
+                        }
                         let label = ui.label(tr_static("Name:"));
                         let name = ui.add(egui::TextEdit::singleline(&mut st.options.name).desired_width(300.0)).labelled_by(label.id);
                         if ui.memory(|m| m.focused().is_none()) {
@@ -300,7 +311,7 @@ impl IdeApp {
                             None => tr_static("Composer was not found on PATH; install it to create this project.").to_string(),
                         }).color(if composer.is_some() { theme.text_dim } else { theme.error }));
                     }
-                    ui.label(egui::RichText::new(tr_static("Parent directory")).strong());
+                    ui.label(egui::RichText::new(tr_static(if existing { "Project folder (existing sources)" } else { "Parent directory" })).strong());
                     let _ = st.browser.ui(ui, &theme, false, 170.0);
                     ui.checkbox(&mut st.git_init, tr_static("Create Git repository"));
                 });
@@ -326,7 +337,8 @@ impl IdeApp {
                     if ui.button(tr_static("Cancel")).clicked() {
                         cancel = true;
                     }
-                    if ui.add_enabled(!running && !st.options.name.trim().is_empty(), egui::Button::new(tr_static("Create"))).clicked() {
+                    let ready = st.kind == PhpProjectType::ExistingFiles || !st.options.name.trim().is_empty();
+                    if ui.add_enabled(!running && ready, egui::Button::new(tr_static("Create"))).clicked() {
                         create = true;
                     }
                 });
@@ -358,6 +370,9 @@ impl IdeApp {
     /// Validates and creates the project; `Ok(true)` when it is open already,
     /// `Ok(false)` when `composer create-project` started.
     fn start_php_project(&mut self, st: &mut NewPhpProjectState) -> Result<bool, String> {
+        if st.kind == PhpProjectType::ExistingFiles {
+            return self.open_existing_php_project(st).map(|()| true);
+        }
         let name = st.options.name.trim().to_string();
         if name.is_empty() || matches!(name.as_str(), "." | "..") || name.contains(['/', '\\']) {
             return Err("Enter a project name without directory separators".into());
@@ -401,6 +416,48 @@ impl IdeApp {
         Ok(true)
     }
 
+    /// "PHP Project from Existing Files": the chosen folder becomes the
+    /// project; a web server scenario adds a deployment server.
+    fn open_existing_php_project(&mut self, st: &NewPhpProjectState) -> Result<(), String> {
+        let folder = PathBuf::from(st.browser.path_input.trim());
+        if let Some(problem) = types::existing_folder_problem(&folder) {
+            return Err(problem);
+        }
+        st.server.validate()?;
+        if !self.save_all() {
+            return Err("Save or close the modified files first".into());
+        }
+        let folder = folder.canonicalize().map_err(|e| e.to_string())?;
+        if let Some(server) =
+            rustphp_deploy::php_interpreter::server_for_existing_files(&st.server, &folder)
+        {
+            let mut config = rustphp_deploy::config::DeploymentConfig::load(&folder)
+                .map_err(|e| format!("{e:#}"))?;
+            let mut server = server;
+            let base = server.name.clone();
+            let mut n = 2;
+            while config.servers.iter().any(|s| s.name == server.name) {
+                server.name = format!("{base} ({n})");
+                n += 1;
+            }
+            config.default_server = Some(server.name.clone());
+            config.servers.push(server);
+            config.save(&folder).map_err(|e| format!("{e:#}"))?;
+        }
+        let plan = types::plan(
+            PhpProjectType::ExistingFiles,
+            &PhpProjectOptions {
+                name: folder
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "project".into()),
+                ..Default::default()
+            },
+            &folder,
+        )?;
+        self.finish_php_project(&folder, &plan, st.git_init)
+    }
+
     /// Opens the created project (trusted: the user just made it) and its main file.
     fn finish_php_project(
         &mut self,
@@ -440,6 +497,68 @@ impl IdeApp {
     }
 }
 
+/// The web server questions of "PHP Project from Existing Files".
+fn existing_files_ui(ui: &mut egui::Ui, server: &mut ExistingFilesServer) {
+    let mut index = server.index();
+    for (i, label) in ExistingFilesServer::LABELS.iter().enumerate() {
+        ui.radio_value(&mut index, i, tr_static(label));
+    }
+    if index != server.index() {
+        *server = ExistingFilesServer::from_index(index);
+    }
+    let row = |ui: &mut egui::Ui, label: &'static str, value: &mut String| {
+        ui.horizontal(|ui| {
+            let label = ui.label(tr_static(label));
+            ui.add(egui::TextEdit::singleline(value).desired_width(280.0))
+                .labelled_by(label.id);
+        });
+    };
+    let folder_row = |ui: &mut egui::Ui, folder: &mut PathBuf| {
+        let mut text = folder.display().to_string();
+        ui.horizontal(|ui| {
+            let label = ui.label(tr_static("Web server document folder:"));
+            if ui
+                .add(egui::TextEdit::singleline(&mut text).desired_width(280.0))
+                .labelled_by(label.id)
+                .changed()
+            {
+                *folder = PathBuf::from(text.trim());
+            }
+        });
+    };
+    match server {
+        ExistingFilesServer::None => {}
+        ExistingFilesServer::LocalInPlace { url } => row(ui, "Project URL:", url),
+        ExistingFilesServer::LocalCopy { folder, url }
+        | ExistingFilesServer::Mounted { folder, url } => {
+            folder_row(ui, folder);
+            row(ui, "Project URL:", url);
+        }
+        ExistingFilesServer::Remote {
+            sftp,
+            host,
+            port,
+            user,
+            root_path,
+            url,
+        } => {
+            ui.horizontal(|ui| {
+                ui.radio_value(sftp, true, "SFTP");
+                ui.radio_value(sftp, false, "FTP");
+            });
+            row(ui, "Host:", host);
+            ui.horizontal(|ui| {
+                let label = ui.label(tr_static("Port:"));
+                ui.add(egui::DragValue::new(port).range(1..=65535))
+                    .labelled_by(label.id);
+            });
+            row(ui, "User name:", user);
+            row(ui, "Root path:", root_path);
+            row(ui, "Project URL:", url);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -450,6 +569,45 @@ mod tests {
             strip_ansi("\u{1b}[32mInstalling\u{1b}[39m psr/log"),
             "Installing psr/log"
         );
+    }
+
+    #[test]
+    fn existing_files_open_with_a_deployment_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap().join("legacy");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("index.php"), "<?php echo 1;\n").unwrap();
+        let mut app = IdeApp::new(
+            Settings {
+                reopen_last_project: false,
+                ..Default::default()
+            },
+            None,
+        );
+        let mut st = NewPhpProjectState::new(folder.clone(), PhpProjectType::ExistingFiles);
+        st.browser.path_input = folder.display().to_string();
+        st.server = ExistingFilesServer::LocalInPlace {
+            url: "http://localhost/legacy".into(),
+        };
+        assert_eq!(app.start_php_project(&mut st), Ok(true));
+        assert_eq!(
+            app.project.as_ref().map(|p| p.root.clone()),
+            Some(folder.clone())
+        );
+        let config = rustphp_deploy::config::DeploymentConfig::load(&folder).unwrap();
+        assert_eq!(config.servers.len(), 1);
+        assert_eq!(config.default_server.as_deref(), Some("Local web server"));
+        assert_eq!(
+            config.servers[0].web_url.as_deref(),
+            Some("http://localhost/legacy")
+        );
+        assert!(app
+            .tabs
+            .iter()
+            .any(|t| t.state.path.as_deref() == Some(folder.join("index.php").as_path())));
+        let mut missing = NewPhpProjectState::new(folder.clone(), PhpProjectType::ExistingFiles);
+        missing.browser.path_input = folder.join("nope").display().to_string();
+        assert!(app.start_php_project(&mut missing).is_err());
     }
 
     #[test]

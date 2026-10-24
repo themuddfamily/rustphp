@@ -20,8 +20,54 @@ pub(super) struct NewPhpClassState {
     /// Template used for the kind (defaults to the bundled one).
     pub template: String,
     pub suggestions: Vec<String>,
+    /// Classes and interfaces of the project and `vendor`, for the parent
+    /// and interfaces fields.
+    pub types: Vec<nc::DeclaredType>,
     pub focused: bool,
     pub error: Option<String>,
+}
+
+/// Whether a field's completion list shows: while it has the focus, and
+/// while nothing else has it (a click on a suggestion button takes the focus
+/// away from the field before the click completes).
+fn completion_open(ui: &egui::Ui, field: &egui::Response) -> bool {
+    let id = field.id.with("completion-open");
+    let focused = ui.memory(|m| m.focused());
+    let open = field.has_focus()
+        || (focused.is_none() && ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false)));
+    ui.data_mut(|d| d.insert_temp(id, open));
+    open
+}
+
+/// Class / interface names matching what is typed in a focused field, as
+/// buttons in the next grid row; a click puts the qualified name in.
+fn type_completion(
+    ui: &mut egui::Ui,
+    field: &egui::Response,
+    types: &[nc::DeclaredType],
+    text: &mut String,
+    kinds: &[ClassKind],
+) {
+    if !completion_open(ui, field) {
+        return;
+    }
+    let matches = nc::complete_type(types, text, kinds, 8);
+    if matches.is_empty() {
+        return;
+    }
+    let mut picked = None;
+    ui.label("");
+    ui.vertical(|ui| {
+        for t in matches {
+            if ui.small_button(&t.name).clicked() {
+                picked = Some(t.name.clone());
+            }
+        }
+    });
+    ui.end_row();
+    if let Some(name) = picked {
+        *text = nc::accept_type(text, &name);
+    }
 }
 
 impl IdeApp {
@@ -46,6 +92,7 @@ impl IdeApp {
             file_name_edited: false,
             template: kind.template().into(),
             suggestions: nc::namespace_suggestions(&model),
+            types: nc::type_suggestions(&model, 3000),
             focused: false,
             error: None,
         }));
@@ -104,9 +151,16 @@ impl IdeApp {
                                     .desired_width(320.0),
                             )
                             .labelled_by(label.id);
+                        // Ask until the field has it: the click that opened the
+                        // dialog (a menu item) can take the focus away again.
                         if !st.focused {
                             name.request_focus();
-                            st.focused = true;
+                            st.focused = name.has_focus()
+                                && !ui.input(|i| {
+                                    i.pointer.any_down()
+                                        || i.pointer.any_released()
+                                        || i.pointer.any_click()
+                                });
                         }
                         if ui.input(|i| i.key_pressed(egui::Key::Enter)) && name.lost_focus() {
                             create = true;
@@ -121,7 +175,7 @@ impl IdeApp {
                             .labelled_by(label.id);
                         ui.end_row();
                         // Namespace completion: matches of the typed text below the field.
-                        if namespace.has_focus() {
+                        if completion_open(ui, &namespace) {
                             let typed = st
                                 .request
                                 .namespace
@@ -179,22 +233,37 @@ impl IdeApp {
                                 } else {
                                     "Parent class:"
                                 }));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut st.request.parent)
-                                    .desired_width(320.0),
-                            )
-                            .labelled_by(label.id);
+                            let field = ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut st.request.parent)
+                                        .desired_width(320.0),
+                                )
+                                .labelled_by(label.id);
                             ui.end_row();
+                            let kinds: &[ClassKind] = if st.request.kind == ClassKind::Interface {
+                                &[ClassKind::Interface]
+                            } else {
+                                &[ClassKind::Class]
+                            };
+                            type_completion(ui, &field, &st.types, &mut st.request.parent, kinds);
                         }
                         if matches!(st.request.kind, ClassKind::Class | ClassKind::Enum) {
                             let label = ui.label(tr_static("Interfaces:"));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut st.interfaces)
-                                    .hint_text("Countable, \\JsonSerializable")
-                                    .desired_width(320.0),
-                            )
-                            .labelled_by(label.id);
+                            let field = ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut st.interfaces)
+                                        .hint_text("Countable, \\JsonSerializable")
+                                        .desired_width(320.0),
+                                )
+                                .labelled_by(label.id);
                             ui.end_row();
+                            type_completion(
+                                ui,
+                                &field,
+                                &st.types,
+                                &mut st.interfaces,
+                                &[ClassKind::Interface],
+                            );
                         }
                         if st.request.kind == ClassKind::Enum {
                             let label = ui.label(tr_static("Backed type:"));

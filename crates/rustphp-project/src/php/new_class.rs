@@ -6,7 +6,7 @@ use crate::project::ProjectModel;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ClassKind {
     #[default]
     Class,
@@ -246,6 +246,147 @@ pub fn namespace_suggestions(model: &ProjectModel) -> Vec<String> {
     out.into_iter().collect()
 }
 
+/// A class-like declared in the project, for parent/interface completion.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DeclaredType {
+    /// Fully qualified name without the leading `\`.
+    pub name: String,
+    pub kind: ClassKind,
+}
+
+/// The namespace and class-like declarations of PHP source text, from line
+/// starts (`final class A`, `interface B`, `namespace App;`). Anything
+/// clever (several namespaces per file, conditional declarations) is a
+/// best effort.
+pub fn declared_types(text: &str) -> Vec<DeclaredType> {
+    let mut namespace = String::new();
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut words = line
+            .split(|c: char| c.is_whitespace() || c == '{' || c == ';' || c == ':')
+            .filter(|w| !w.is_empty());
+        let Some(mut first) = words.next() else {
+            continue;
+        };
+        if first == "namespace" {
+            if let Some(name) = words.next().filter(|n| n.split('\\').all(is_identifier)) {
+                namespace = normalize_namespace(name);
+            }
+            continue;
+        }
+        while matches!(first, "final" | "abstract" | "readonly") {
+            match words.next() {
+                Some(next) => first = next,
+                None => break,
+            }
+        }
+        let kind = match first {
+            "class" => ClassKind::Class,
+            "interface" => ClassKind::Interface,
+            "trait" => ClassKind::Trait,
+            "enum" => ClassKind::Enum,
+            _ => continue,
+        };
+        if let Some(name) = words.next().filter(|n| is_identifier(n)) {
+            out.push(DeclaredType {
+                name: if namespace.is_empty() {
+                    name.to_string()
+                } else {
+                    format!("{namespace}\\{name}")
+                },
+                kind,
+            });
+        }
+    }
+    out
+}
+
+/// Classes and interfaces declared under the project's Sources/Test Sources
+/// roots and its library roots (`vendor`), bounded to `max_files` PHP files.
+pub fn type_suggestions(model: &ProjectModel, max_files: usize) -> Vec<DeclaredType> {
+    let mut out = BTreeSet::new();
+    let mut files = 0usize;
+    let mut stack: Vec<(PathBuf, usize)> = model
+        .source_roots
+        .iter()
+        .chain(&model.test_roots)
+        .chain(&model.library_roots)
+        .map(|r| (r.clone(), 0))
+        .collect();
+    while let Some((dir, depth)) = stack.pop() {
+        if files >= max_files || depth > 12 {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                if !model.excluded.iter().any(|e| path.starts_with(e)) {
+                    stack.push((path, depth + 1));
+                }
+            } else if name.ends_with(".php") && files < max_files {
+                files += 1;
+                if entry.metadata().is_ok_and(|m| m.len() <= 512 * 1024) {
+                    if let Ok(text) = std::fs::read_to_string(&path) {
+                        out.extend(declared_types(&text));
+                    }
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// Completion for the parent / interfaces fields: types of `kinds` whose
+/// short or qualified name starts with the last comma-separated item of
+/// `typed` (case-insensitive).
+pub fn complete_type<'a>(
+    types: &'a [DeclaredType],
+    typed: &str,
+    kinds: &[ClassKind],
+    limit: usize,
+) -> Vec<&'a DeclaredType> {
+    let last = typed
+        .rsplit(',')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('\\')
+        .to_ascii_lowercase();
+    if last.is_empty() {
+        return Vec::new();
+    }
+    types
+        .iter()
+        .filter(|t| kinds.contains(&t.kind))
+        .filter(|t| {
+            let full = t.name.to_ascii_lowercase();
+            let short = full.rsplit('\\').next().unwrap_or(&full).to_string();
+            (full.starts_with(&last) || short.starts_with(&last)) && full != last
+        })
+        .take(limit)
+        .collect()
+}
+
+/// `typed` with its last comma-separated item replaced by `\name`.
+pub fn accept_type(typed: &str, name: &str) -> String {
+    match typed.rfind(',') {
+        Some(at) => format!("{}, \\{name}", typed[..at].trim_end()),
+        None => format!("\\{name}"),
+    }
+}
+
 /// Everything the New PHP Class dialog collected.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NewClassRequest {
@@ -431,6 +572,59 @@ mod tests {
                 "App\\Tests\\Unit"
             ]
         );
+    }
+
+    #[test]
+    fn declared_types_complete_parent_and_interfaces() {
+        let text = "<?php\nnamespace App\\Http;\n\nfinal readonly class Controller extends Base\n{\n}\ninterface Handler {}\nenum Suit: string {}\n$x = new class {};\n";
+        let types = declared_types(text);
+        assert_eq!(
+            types,
+            [
+                DeclaredType {
+                    name: "App\\Http\\Controller".into(),
+                    kind: ClassKind::Class
+                },
+                DeclaredType {
+                    name: "App\\Http\\Handler".into(),
+                    kind: ClassKind::Interface
+                },
+                DeclaredType {
+                    name: "App\\Http\\Suit".into(),
+                    kind: ClassKind::Enum
+                },
+            ]
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src/Http")).unwrap();
+        std::fs::create_dir_all(root.join("vendor/psr/log/src")).unwrap();
+        std::fs::write(root.join("src/Http/Controller.php"), text).unwrap();
+        std::fs::write(
+            root.join("vendor/psr/log/src/LoggerInterface.php"),
+            "<?php\n\nnamespace Psr\\Log;\n\ninterface LoggerInterface\n{\n}\n",
+        )
+        .unwrap();
+        let mut m = model(root);
+        m.library_roots.push(root.join("vendor"));
+        let all = type_suggestions(&m, 100);
+        assert_eq!(all.len(), 4);
+        let parents: Vec<_> = complete_type(&all, "contr", &[ClassKind::Class], 10)
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect();
+        assert_eq!(parents, ["App\\Http\\Controller"]);
+        let interfaces: Vec<_> = complete_type(&all, "Countable, Log", &[ClassKind::Interface], 10)
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect();
+        assert_eq!(interfaces, ["Psr\\Log\\LoggerInterface"]);
+        assert_eq!(
+            accept_type("Countable, Log", "Psr\\Log\\LoggerInterface"),
+            "Countable, \\Psr\\Log\\LoggerInterface"
+        );
+        assert_eq!(accept_type("Contr", "App\\Base"), "\\App\\Base");
+        assert!(complete_type(&all, "", &[ClassKind::Class], 10).is_empty());
     }
 
     #[test]

@@ -208,6 +208,7 @@ mod path_variables_ui;
 mod php_new_class_ui;
 mod php_project_ui;
 mod php_settings_ui;
+mod php_smart_keys_ui;
 mod php_status;
 mod plugin_runtime;
 mod plugin_scripting;
@@ -258,7 +259,6 @@ mod save_pipeline_tests;
 mod save_synchronization;
 mod save_ui;
 mod scheme_editor;
-mod php_smart_keys_ui;
 mod scheme_php_pages;
 mod scientific_ui;
 mod scope_ui;
@@ -3684,7 +3684,10 @@ impl IdeApp {
             let before = &line_text[..usize::from(start - line_range.start()).min(line_text.len())];
             let after = &line_text[usize::from(end - line_range.start()).min(line_text.len())..];
             (insert, insert_caret) = crate::editor::php_editing::completion_insert(
-                matches!(item.kind, CompletionKind::Variable | CompletionKind::Parameter),
+                matches!(
+                    item.kind,
+                    CompletionKind::Variable | CompletionKind::Parameter
+                ),
                 matches!(item.kind, CompletionKind::Function | CompletionKind::Method),
                 insert,
                 insert_caret,
@@ -3857,9 +3860,8 @@ impl IdeApp {
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "untitled.py".into());
-        let php = (tab.state.language == Language::Php).then(|| {
-            templates::php_context::php_scope_at(&tab.state.doc.text(), usize::from(at))
-        });
+        let php = (tab.state.language == Language::Php)
+            .then(|| templates::php_context::php_scope_at(&tab.state.doc.text(), usize::from(at)));
         let (class_name, function_name) = if let Some(scope) = &php {
             (scope.class_name.clone(), scope.function_name.clone())
         } else {

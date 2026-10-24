@@ -16,6 +16,9 @@ pub enum PhpProjectType {
     Symfony,
     WordPressPlugin,
     DrupalModule,
+    /// "PHP Project from Existing Files": open a folder, optionally with
+    /// its web server / deployment setup.
+    ExistingFiles,
 }
 
 /// Packagist project templates offered for [`PhpProjectType::ComposerProject`].
@@ -38,7 +41,7 @@ pub const COMPOSER_TEMPLATES: &[(&str, &str)] = &[
 ];
 
 impl PhpProjectType {
-    pub const ALL: [PhpProjectType; 7] = [
+    pub const ALL: [PhpProjectType; 8] = [
         PhpProjectType::Empty,
         PhpProjectType::ComposerPackage,
         PhpProjectType::ComposerProject,
@@ -46,6 +49,7 @@ impl PhpProjectType {
         PhpProjectType::Symfony,
         PhpProjectType::WordPressPlugin,
         PhpProjectType::DrupalModule,
+        PhpProjectType::ExistingFiles,
     ];
 
     pub fn label(self) -> &'static str {
@@ -57,6 +61,7 @@ impl PhpProjectType {
             PhpProjectType::Symfony => "Symfony",
             PhpProjectType::WordPressPlugin => "WordPress Plugin",
             PhpProjectType::DrupalModule => "Drupal Module",
+            PhpProjectType::ExistingFiles => "PHP Project from Existing Files",
         }
     }
 
@@ -71,6 +76,9 @@ impl PhpProjectType {
             PhpProjectType::Symfony => "composer create-project symfony/skeleton",
             PhpProjectType::WordPressPlugin => "A WordPress plugin skeleton",
             PhpProjectType::DrupalModule => "A Drupal module skeleton",
+            PhpProjectType::ExistingFiles => {
+                "Open existing sources, optionally with their web server and deployment"
+            }
         }
     }
 
@@ -307,6 +315,8 @@ pub fn plan(
             ));
             plan.open = Some(format!("{slug}.php").into());
         }
+        // The folder exists; only the server setup (UI) is written.
+        PhpProjectType::ExistingFiles => {}
         PhpProjectType::DrupalModule => {
             let machine = slug(name).replace('-', "_");
             let machine = if machine.is_empty() {
@@ -331,6 +341,103 @@ pub fn plan(
         }
     }
     Ok(plan)
+}
+
+/// The web server questions of "PHP Project from Existing Files"
+/// (rustphp's five scenarios).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ExistingFilesServer {
+    /// Source files are in a local directory, no web server is configured yet.
+    #[default]
+    None,
+    /// A local web server serves the project folder itself (document root).
+    LocalInPlace { url: String },
+    /// A local web server; files are copied to its document root `folder`.
+    LocalCopy { folder: PathBuf, url: String },
+    /// A remote web server whose files are reachable through a mounted
+    /// drive or network share at `folder`.
+    Mounted { folder: PathBuf, url: String },
+    /// A remote web server reached through SFTP (`sftp: true`) or FTP.
+    Remote {
+        sftp: bool,
+        host: String,
+        port: u16,
+        user: String,
+        root_path: String,
+        url: String,
+    },
+}
+
+impl ExistingFilesServer {
+    pub const LABELS: [&'static str; 5] = [
+        "No web server is configured yet",
+        "Web server is installed locally, sources are under its document root",
+        "Web server is installed locally, sources are elsewhere locally",
+        "Web server is on a remote host, files are on a mounted drive or share",
+        "Web server is on a remote host, files are reachable via FTP/SFTP",
+    ];
+
+    pub fn index(&self) -> usize {
+        match self {
+            ExistingFilesServer::None => 0,
+            ExistingFilesServer::LocalInPlace { .. } => 1,
+            ExistingFilesServer::LocalCopy { .. } => 2,
+            ExistingFilesServer::Mounted { .. } => 3,
+            ExistingFilesServer::Remote { .. } => 4,
+        }
+    }
+
+    /// The scenario at `index` of [`Self::LABELS`] with empty fields.
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => ExistingFilesServer::LocalInPlace {
+                url: "http://localhost/".into(),
+            },
+            2 => ExistingFilesServer::LocalCopy {
+                folder: PathBuf::new(),
+                url: "http://localhost/".into(),
+            },
+            3 => ExistingFilesServer::Mounted {
+                folder: PathBuf::new(),
+                url: "http://".into(),
+            },
+            4 => ExistingFilesServer::Remote {
+                sftp: true,
+                host: String::new(),
+                port: 22,
+                user: String::new(),
+                root_path: "/var/www/html".into(),
+                url: "http://".into(),
+            },
+            _ => ExistingFilesServer::None,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            ExistingFilesServer::LocalCopy { folder, .. }
+            | ExistingFilesServer::Mounted { folder, .. }
+                if !folder.is_absolute() =>
+            {
+                Err("Choose the absolute folder the web server serves".into())
+            }
+            ExistingFilesServer::Remote { host, .. } if host.trim().is_empty() => {
+                Err("Enter the remote host".into())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Validates the folder of "PHP Project from Existing Files".
+pub fn existing_folder_problem(folder: &Path) -> Option<String> {
+    if !folder.is_absolute() {
+        return Some("Choose an absolute project folder".into());
+    }
+    if !folder.is_dir() {
+        return Some(format!("{} is not a folder", folder.display()));
+    }
+    None
 }
 
 /// Writes the generated files under `root` (never replacing an existing file).
@@ -444,6 +551,21 @@ mod tests {
             ..options("x")
         };
         assert!(plan(PhpProjectType::ComposerProject, &bad, root).is_err());
+    }
+
+    #[test]
+    fn existing_files_scenarios() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(existing_folder_problem(dir.path()), None);
+        assert!(existing_folder_problem(&dir.path().join("missing")).is_some());
+        let plan = plan(PhpProjectType::ExistingFiles, &options("x"), dir.path()).unwrap();
+        assert!(plan.files.is_empty() && plan.create_project.is_none());
+        for index in 0..ExistingFilesServer::LABELS.len() {
+            assert_eq!(ExistingFilesServer::from_index(index).index(), index);
+        }
+        assert!(ExistingFilesServer::from_index(2).validate().is_err());
+        assert!(ExistingFilesServer::from_index(4).validate().is_err());
+        assert_eq!(ExistingFilesServer::from_index(1).validate(), Ok(()));
     }
 
     #[test]

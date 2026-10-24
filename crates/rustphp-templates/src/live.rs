@@ -317,8 +317,9 @@ pub(crate) fn eval_expression(
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default(),
         "className" | "pyClassName" | "phpClassName" => ctx.class_name.clone()?,
-        "methodName" | "functionName" | "pyFunctionName" | "phpFunctionName"
-        | "phpMethodName" => ctx.function_name.clone()?,
+        "methodName" | "functionName" | "pyFunctionName" | "phpFunctionName" | "phpMethodName" => {
+            ctx.function_name.clone()?
+        }
         "phpNamespace" => ctx.namespace.clone()?,
         // Variables in scope and element types need code insight (phase 4):
         // the template variable's default applies.
@@ -997,7 +998,9 @@ static SURROUND: Lazy<Vec<LiveTemplate>> = Lazy::new(|| {
 
 /// Surround-with templates (Ctrl+Alt+T).
 pub fn surround_templates() -> Vec<LiveTemplate> {
-    SURROUND.clone()
+    let mut all = SURROUND.clone();
+    all.extend(crate::php_live::php_surround_templates());
+    all
 }
 
 /// Loads user templates from a JSON file (an empty list if missing/invalid).

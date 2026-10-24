@@ -151,6 +151,97 @@ pub fn php_live_templates() -> Vec<LiveTemplate> {
     ]
 }
 
+/// PHP surround templates (Code › Surround With, Ctrl+Alt+T): statements in
+/// `if`, loops, `try`, functions, closures and region comments; inline HTML
+/// in `<?php ?>`.
+pub fn php_surround_templates() -> Vec<LiveTemplate> {
+    let s = |abbrev: &str, description: &str, template: &str| {
+        LiveTemplate::new(
+            abbrev,
+            description,
+            template,
+            &[TemplateContext::PhpStatement],
+            "PHP Surround",
+        )
+    };
+    vec![
+        s("if", "if", "if ($CONDITION$) {\n    $SELECTION$\n}$END$").with_variables(vec![var(
+            "CONDITION",
+            "",
+            "true",
+        )]),
+        s(
+            "ifelse",
+            "if / else",
+            "if ($CONDITION$) {\n    $SELECTION$\n} else {\n    $END$\n}",
+        )
+        .with_variables(vec![var("CONDITION", "", "true")]),
+        s(
+            "while",
+            "while",
+            "while ($CONDITION$) {\n    $SELECTION$\n}$END$",
+        )
+        .with_variables(vec![var("CONDITION", "", "true")]),
+        s(
+            "dowhile",
+            "do / while",
+            "do {\n    $SELECTION$\n} while ($CONDITION$);$END$",
+        )
+        .with_variables(vec![var("CONDITION", "", "true")]),
+        s(
+            "for",
+            "for",
+            "for ($$$INDEX$ = 0; $$$INDEX$ < $LIMIT$; $$$INDEX$++) {\n    $SELECTION$\n}$END$",
+        )
+        .with_variables(vec![var("INDEX", "", "i"), var("LIMIT", "", "10")]),
+        s(
+            "foreach",
+            "foreach",
+            "foreach ($$$ARRAY$ as $$$VALUE$) {\n    $SELECTION$\n}$END$",
+        )
+        .with_variables(vec![
+            var("ARRAY", "phpCollectionVar()", "array"),
+            var("VALUE", "phpSuggestVariableName(ARRAY)", "value"),
+        ]),
+        s(
+            "trycatch",
+            "try / catch",
+            "try {\n    $SELECTION$\n} catch ($EXCEPTION$ $$e) {\n    $END$\n}",
+        )
+        .with_variables(vec![var("EXCEPTION", "", "\\Exception")]),
+        s(
+            "tryfinally",
+            "try / finally",
+            "try {\n    $SELECTION$\n} finally {\n    $END$\n}",
+        ),
+        s(
+            "function",
+            "function",
+            "function $NAME$()\n{\n    $SELECTION$\n}$END$",
+        )
+        .with_variables(vec![var("NAME", "", "name")]),
+        s(
+            "closure",
+            "closure",
+            "$$$VAR$ = function () {\n    $SELECTION$\n};$END$",
+        )
+        .with_variables(vec![var("VAR", "", "closure")]),
+        s(
+            "region",
+            "// region … // endregion",
+            "// region $DESCRIPTION$\n$SELECTION$\n// endregion$END$",
+        )
+        .with_variables(vec![var("DESCRIPTION", "", "Description")]),
+        LiveTemplate::new(
+            "php",
+            "<?php … ?>",
+            "<?php $SELECTION$ ?>$END$",
+            &[TemplateContext::Html],
+            "PHP Surround",
+        ),
+    ]
+}
+
 /// `items` → `item`, `categories` → `category`, `$list` → `listItem`.
 pub fn singular_variable_name(collection: &str) -> String {
     let name = collection.trim().trim_start_matches('$');
@@ -274,6 +365,54 @@ mod tests {
         );
         let get = find("__get").unwrap();
         assert!(expand(get, &ctx()).text.contains("string $name"));
+    }
+
+    #[test]
+    fn surround_templates_wrap_the_selection() {
+        let ctx = ExpandContext {
+            selection: Some("$total++;".into()),
+            ..ctx()
+        };
+        let all = crate::live::surround_templates();
+        let php: Vec<_> = all
+            .iter()
+            .filter(|t| t.applies_in(TemplateContext::PhpStatement))
+            .map(|t| t.abbreviation.as_str())
+            .collect();
+        assert_eq!(
+            php,
+            [
+                "if",
+                "ifelse",
+                "while",
+                "dowhile",
+                "for",
+                "foreach",
+                "trycatch",
+                "tryfinally",
+                "function",
+                "closure",
+                "region"
+            ]
+        );
+        let foreach = all.iter().find(|t| t.abbreviation == "foreach").unwrap();
+        assert_eq!(
+            expand(foreach, &ctx).text,
+            "foreach ($array as $value) {\n    $total++;\n}"
+        );
+        let trycatch = all.iter().find(|t| t.abbreviation == "trycatch").unwrap();
+        assert!(expand(trycatch, &ctx)
+            .text
+            .contains("} catch (\\Exception $e) {"));
+        let tag = all
+            .iter()
+            .find(|t| t.applies_in(TemplateContext::Html) && t.abbreviation == "php")
+            .unwrap();
+        assert_eq!(expand(tag, &ctx).text, "<?php $total++; ?>");
+        // Python surround templates stay out of PHP code.
+        assert!(!all
+            .iter()
+            .any(|t| t.group == "Surround" && t.applies_in(TemplateContext::PhpStatement)));
     }
 
     #[test]

@@ -533,7 +533,15 @@ pub fn variables(file: &NewFile, now: chrono::NaiveDateTime) -> BTreeMap<String,
     set("COPYRIGHT", file.copyright.clone().unwrap_or_default());
     set("DS", "$".to_string());
     // PHP: the caller fills these in (New PHP Class, the PSR-4 namespace).
-    for key in ["NAMESPACE", "PARENT", "INTERFACES", "BACKED_TYPE", "TYPE_HINT", "STATIC", "FIELD_NAME"] {
+    for key in [
+        "NAMESPACE",
+        "PARENT",
+        "INTERFACES",
+        "BACKED_TYPE",
+        "TYPE_HINT",
+        "STATIC",
+        "FIELD_NAME",
+    ] {
         set(key, String::new());
     }
     v

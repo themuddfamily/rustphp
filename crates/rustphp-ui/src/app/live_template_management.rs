@@ -691,6 +691,7 @@ impl IdeApp {
                 Language::Html => "html",
                 Language::JavaScript => "javascript",
                 Language::Template => "django",
+                Language::Php => "php",
                 _ => "other",
             };
             let contexts = templates::management::selection_contexts(
