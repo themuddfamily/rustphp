@@ -168,6 +168,14 @@ pub(super) struct PhpSettingsPage {
     new_stub_dir: String,
     tab: PhpTab,
     message: Option<String>,
+    /// Web Server Debug Validation: local web root, URL of the script, the
+    /// running check and its findings.
+    validation_root: String,
+    validation_url: String,
+    validation: Option<
+        crossbeam_channel::Receiver<Result<Vec<rustphp_debug::php::zeroconf::Finding>, String>>,
+    >,
+    findings: Vec<rustphp_debug::php::zeroconf::Finding>,
 }
 
 impl PhpSettingsPage {
@@ -1201,10 +1209,174 @@ impl IdeApp {
             &mut d.resolve_breakpoints,
             tr_static("Resolve breakpoints if unavailable on current line"),
         );
+        egui::CollapsingHeader::new(tr_static("Pre-configuration: zero-configuration debugging"))
+            .id_salt("php-zero-config")
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new(tr_static(
+                    "1. Install Xdebug on the web server. 2. Validate the configuration below. 3. Start listening (toolbar). 4. Start a debug session in the browser with a bookmarklet or a browser extension (Xdebug helper for Chrome/Firefox, Xdebug Helper for Safari) using the IDE key.",
+                )).color(dim).small());
+                let key = rustphp_project::php_run::DEFAULT_IDE_KEY;
+                for (label, script) in rustphp_debug::php::zeroconf::bookmarklets(key) {
+                    ui.horizontal(|ui| {
+                        ui.label(tr_static(label));
+                        if ui.small_button(tr_static("Copy bookmarklet")).clicked() {
+                            ui.ctx().copy_text(script.clone());
+                        }
+                    });
+                }
+                ui.separator();
+                ui.label(egui::RichText::new(tr_static("Web Server Debug Validation")).strong());
+                egui::Grid::new("php-validation").num_columns(2).show(ui, |ui| {
+                    ui.label(tr_static("Local web root (script is created there)"));
+                    ui.text_edit_singleline(&mut page.validation_root);
+                    ui.end_row();
+                    ui.label(tr_static("URL of the web root"));
+                    ui.text_edit_singleline(&mut page.validation_url);
+                    ui.end_row();
+                });
+                if let Some(rx) = &page.validation {
+                    match rx.try_recv() {
+                        Ok(Ok(findings)) => {
+                            page.findings = findings;
+                            page.validation = None;
+                        }
+                        Ok(Err(error)) => {
+                            page.findings = vec![rustphp_debug::php::zeroconf::Finding {
+                                ok: false,
+                                message: error,
+                            }];
+                            page.validation = None;
+                        }
+                        Err(_) => {
+                            ui.spinner();
+                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                        }
+                    }
+                }
+                let ready = page.validation.is_none()
+                    && !page.validation_root.trim().is_empty()
+                    && !page.validation_url.trim().is_empty();
+                if ui.add_enabled(ready, egui::Button::new(tr_static("Validate"))).clicked() {
+                    let dir = PathBuf::from(page.validation_root.trim());
+                    let url = format!(
+                        "{}/{}",
+                        page.validation_url.trim().trim_end_matches('/'),
+                        rustphp_debug::php::zeroconf::VALIDATION_FILE
+                    );
+                    let port = d.xdebug_ports.first().copied().unwrap_or(9003);
+                    let (tx, rx) = crossbeam_channel::bounded(1);
+                    std::thread::spawn(move || {
+                        let _ = tx.send(
+                            rustphp_debug::php::zeroconf::validate_server(&dir, &url, port, key)
+                                .map_err(|e| e.to_string()),
+                        );
+                    });
+                    page.validation = Some(rx);
+                }
+                for finding in &page.findings {
+                    ui.label(format!(
+                        "{} {}",
+                        if finding.ok { "✔" } else { "✖" },
+                        finding.message
+                    ));
+                }
+            });
+        ui.label(egui::RichText::new("Zend Debugger").strong());
+        ui.horizontal(|ui| {
+            ui.label(tr_static("Debug port (0: off)"));
+            ui.add(egui::DragValue::new(&mut d.zend_port).range(0..=65535));
+        });
+        ui.label(egui::RichText::new(tr_static("Step filters")).strong());
+        ui.checkbox(
+            &mut d.step_filters,
+            tr_static("Do not step into skipped paths and methods"),
+        );
+        ui.add_enabled_ui(d.step_filters, |ui| {
+            let mut paths = d.skipped_paths.join("\n");
+            ui.label(tr_static(
+                "Skipped paths ($PROJECT_DIR$/vendor, one per line)",
+            ));
+            if ui
+                .add(egui::TextEdit::multiline(&mut paths).desired_rows(2))
+                .changed()
+            {
+                d.skipped_paths = paths
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
+            let mut functions = d.skipped_functions.join("\n");
+            ui.label(tr_static(
+                "Skipped methods (Class::method or function, one per line)",
+            ));
+            if ui
+                .add(egui::TextEdit::multiline(&mut functions).desired_rows(2))
+                .changed()
+            {
+                d.skipped_functions = functions
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
+        });
+        ui.label(egui::RichText::new(tr_static("DBGp proxy")).strong());
+        let mut register = None;
+        egui::Grid::new("php-dbgp-proxy")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label(tr_static("IDE key"));
+                ui.text_edit_singleline(&mut d.proxy_idekey);
+                ui.end_row();
+                ui.label(tr_static("Proxy host:port"));
+                ui.text_edit_singleline(&mut d.proxy_address);
+                ui.end_row();
+            });
+        ui.horizontal(|ui| {
+            let ready = !d.proxy_idekey.trim().is_empty() && !d.proxy_address.trim().is_empty();
+            if ui
+                .add_enabled(ready, egui::Button::new(tr_static("Register IDE")))
+                .clicked()
+            {
+                register = Some(true);
+            }
+            if ui
+                .add_enabled(
+                    ready,
+                    egui::Button::new(tr_static("Cancel IDE registration")),
+                )
+                .clicked()
+            {
+                register = Some(false);
+            }
+        });
         let changed = page.project.debug != before;
         if changed {
             page.save_project(&root);
         }
+        if let Some(register) = register {
+            let proxy = page.project.debug.proxy_address.trim().to_string();
+            let key = page.project.debug.proxy_idekey.trim().to_string();
+            let result = if register {
+                match self.ensure_php_listening() {
+                    Some(port) => rustphp_debug::php::proxy::register(&proxy, port, &key)
+                        .map(|_| format!("Registered IDE key '{key}' with the DBGp proxy {proxy}")),
+                    None => Err(anyhow::anyhow!("not listening for debug connections")),
+                }
+            } else {
+                rustphp_debug::php::proxy::unregister(&proxy, &key)
+                    .map(|_| format!("Cancelled the registration of '{key}' at {proxy}"))
+            };
+            self.settings_ui.php.message = Some(match result {
+                Ok(message) => message,
+                Err(error) => format!("DBGp proxy: {error}"),
+            });
+            return;
+        }
+        let page = &mut self.settings_ui.php;
         if let Some(message) = &page.message {
             ui.label(egui::RichText::new(message).color(dim));
         }
