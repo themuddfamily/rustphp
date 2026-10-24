@@ -11,6 +11,7 @@ pub mod imports;
 pub mod interpreter;
 pub mod preview;
 pub mod quality;
+pub mod symfony;
 pub mod web;
 pub mod xdebug_profile;
 
