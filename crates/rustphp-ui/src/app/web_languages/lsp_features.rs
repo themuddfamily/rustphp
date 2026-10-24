@@ -160,7 +160,10 @@ impl IdeApp {
             php.initialization_options(&storage.display().to_string(), licence.as_deref());
         // The cache directory the server will use, including a user override.
         for key in ["storagePath", "indexer.index_path"] {
-            if let Some(path) = initialization[key].as_str().filter(|path| !path.contains('%')) {
+            if let Some(path) = initialization[key]
+                .as_str()
+                .filter(|path| !path.contains('%'))
+            {
                 let _ = std::fs::create_dir_all(path);
             }
         }
