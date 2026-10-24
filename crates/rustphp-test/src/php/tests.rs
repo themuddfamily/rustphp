@@ -290,7 +290,7 @@ fn framework_detection_and_go_to_test() {
     );
     assert_eq!(
         related::subject_candidates(root, &mirrored),
-        [subject.clone()]
+        std::slice::from_ref(&subject)
     );
     assert!(related::is_php_test(root, &mirrored));
     assert!(!related::is_php_test(root, &subject));

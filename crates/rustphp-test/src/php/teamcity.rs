@@ -102,10 +102,8 @@ pub fn id_from_location(hint: &str, root: &Path) -> Option<String> {
         (rest, false)
     } else if let Some(rest) = hint.strip_prefix("pest_qn://") {
         (rest, true)
-    } else if let Some(rest) = hint.strip_prefix("file://") {
-        (rest, false)
     } else {
-        return None;
+        (hint.strip_prefix("file://")?, false)
     };
     let (file, member) = match rest.split_once("::") {
         Some((file, member)) => (file, Some(member)),

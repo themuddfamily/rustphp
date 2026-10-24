@@ -4,7 +4,7 @@
 //! and Settings › PHP › Test Frameworks.
 use super::navigation::NavChoice;
 use super::*;
-use crate::a11y::AccessibleCombo;
+use crate::a11y::{AccessibleCombo, DialogWindow};
 use rustphp_project::configuration_types::ConfigurationType;
 use rustphp_test::php::related::{self as php_related, NewTest, TestFlavour};
 use rustphp_test::php::settings::{PhpTestFrameworks, PhpUnitSource};
@@ -272,7 +272,7 @@ impl IdeApp {
             .resizable(true)
             .default_width(520.0)
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modal(ctx, |ui| {
                 egui::Grid::new("php_create_test")
                     .num_columns(2)
                     .spacing([12.0, 6.0])

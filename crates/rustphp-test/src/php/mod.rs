@@ -110,10 +110,10 @@ pub fn file_framework(root: &Path, path: &Path, source: &str) -> Framework {
         .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/");
-    if discover_phpunit(source, &rel).is_empty() && !discover_pest(source, &rel).is_empty() {
-        Framework::Pest
-    } else if detect_php_framework(root) == Some(Framework::Pest)
-        && discover_phpunit(source, &rel).is_empty()
+    let no_classes = discover_phpunit(source, &rel).is_empty();
+    if no_classes
+        && (!discover_pest(source, &rel).is_empty()
+            || detect_php_framework(root) == Some(Framework::Pest))
     {
         Framework::Pest
     } else {
@@ -266,6 +266,9 @@ fn has_module(php: &Path, prefix: &[String], module: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Program, arguments and extra environment of a PHP test process.
+pub type PhpCommand = (PathBuf, Vec<String>, Vec<(String, String)>);
+
 /// The PHP command line (`php [-d…] runner --teamcity …`) of a run, before
 /// wrapping for a remote interpreter. `php` is the local executable.
 pub fn command_args(
@@ -276,7 +279,7 @@ pub fn command_args(
     extra_args: &[String],
     options: &PhpTestOptions,
     xdebug_loaded: bool,
-) -> anyhow::Result<(PathBuf, Vec<String>, Vec<(String, String)>)> {
+) -> anyhow::Result<PhpCommand> {
     let mut program = php.to_path_buf();
     let mut args: Vec<String> = Vec::new();
     let mut env: Vec<(String, String)> = Vec::new();
