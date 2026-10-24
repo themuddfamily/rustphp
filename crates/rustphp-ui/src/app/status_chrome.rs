@@ -14,6 +14,9 @@ fn status_width(id: &str) -> f32 {
         "indent" => 90.0,
         "git" => 160.0,
         "interpreter" => 190.0,
+        "php-level" => 80.0,
+        "php-interpreter" => 170.0,
+        "php-debug" => 28.0,
         "status" => 220.0,
         "task" => 260.0,
         "highlighting" => 150.0,
@@ -45,6 +48,9 @@ fn status_plan(width: f32, available: &[&'static str]) -> StatusPlan {
         "encoding",
         "line-endings",
         "indent",
+        "php-debug",
+        "php-level",
+        "php-interpreter",
         "interpreter",
         "task",
         "language",
@@ -240,6 +246,8 @@ impl IdeApp {
                         .is_some_and(|p| p.git_branch.is_some())
             }
             "memory" => self.settings.appearance.show_memory_indicator,
+            "php-level" | "php-interpreter" => self.project.is_some(),
+            "php-debug" => self.php_debug_listening.is_some(),
             // Only reserve the slot while a task is shown (or Power Save is on).
             "progress" => {
                 self.settings.power_save_mode
@@ -409,6 +417,9 @@ impl IdeApp {
                 }
                 self.interpreter_configuration_banner(ui);
             }
+            "php-level" => self.php_level_status_widget(ui),
+            "php-interpreter" => self.php_interpreter_status_widget(ui),
+            "php-debug" => self.php_debug_status_widget(ui),
             "indexing" => self.index_status_widget(ui),
             "progress" => self.status_bar_tasks(ui),
             _ => self.extra_status_widget(ui, id, pending),
@@ -504,6 +515,7 @@ impl IdeApp {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "python")]
     #[test]
     fn hidden_widgets_do_not_render_or_sample_and_can_be_restored_individually() {
         let mut app = IdeApp::new(

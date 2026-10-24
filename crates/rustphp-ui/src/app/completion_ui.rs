@@ -942,6 +942,7 @@ mod tests {
             vec!["path", "pardir", "pathsep", "Pa", "anext"]
         );
     }
+    #[cfg(feature = "python")]
     #[test]
     fn path_completion_works_explicitly_with_auto_popup_disabled_and_preserves_quotes() {
         let (root, mut app) = app("path = 'im'\n");
@@ -964,6 +965,7 @@ mod tests {
         app.accept_completion(false);
         assert_eq!(app.tabs[index].state.doc.text(), "path = 'image.png'\n");
     }
+    #[cfg(feature = "python")]
     #[test]
     fn selected_documentation_and_definition_follow_candidate_without_editing_buffer() {
         let source = "def convert(value: int) -> str:\n    \"\"\"Converts the selected value.\"\"\"\n    return str(value)\ncon";
@@ -1001,6 +1003,7 @@ mod tests {
             .contains("def convert"));
         assert_eq!(app.tabs[app.active.unwrap()].state.doc.text(), source);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn callable_commit_parenthesis_is_not_inserted_twice_and_parameter_help_opens() {
         let (_root, mut app) = app("def convert(value: int) -> str: return str(value)\ncon");
@@ -1031,6 +1034,7 @@ mod tests {
         assert_eq!(tab.state.doc.char_at(tab.state.primary().head()), Some(')'));
         assert!(app.param_info.is_some());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn variable_context_commit_keeps_existing_argument_delimiter() {
         for (source, expected) in [
@@ -1069,6 +1073,7 @@ mod tests {
             assert_eq!(tab.state.doc.char_at(tab.state.primary().head()), Some(')'));
         }
     }
+    #[cfg(feature = "python")]
     #[test]
     fn path_candidates_cannot_break_the_existing_python_literal() {
         let (root, mut app) = app("path = 'it'");

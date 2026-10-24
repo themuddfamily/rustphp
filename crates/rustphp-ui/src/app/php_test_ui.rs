@@ -365,7 +365,6 @@ impl IdeApp {
     /// Settings › PHP › Test Frameworks.
     pub(super) fn page_php_test_frameworks(&mut self, ui: &mut egui::Ui) {
         let dim = self.theme.text_dim;
-        ui.heading("Test Frameworks");
         let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
             ui.label("Open a project to configure its PHP test frameworks.");
             return;

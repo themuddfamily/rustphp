@@ -169,6 +169,9 @@ impl IdeApp {
         text: &str,
         caret: usize,
     ) -> Option<(usize, Vec<CompletionItem>)> {
+        if !crate::PYTHON {
+            return None;
+        }
         let (slot, start) = rustphp_semantic::framework_templates::slot(text, caret)?;
         let prefix = text.get(start..caret)?;
         let names: Vec<(String, &str, CompletionKind)> = match slot {
@@ -286,7 +289,8 @@ impl IdeApp {
     /// Go to the `path(name=…)` declaration of a `{% url %}` name or the view
     /// of a Jinja `url_for` endpoint at `offset`.
     pub(super) fn template_url_declaration(&mut self, offset: TextSize) -> bool {
-        let Some(index) = self.active else {
+        // Django `{% url %}` / Flask `url_for` targets: Python-only.
+        let Some(index) = self.active.filter(|_| crate::PYTHON) else {
             return false;
         };
         if !matches!(
@@ -402,6 +406,7 @@ mod tests {
         assert_eq!(names("{% load humanize | %}"), ["custom", "humanize"]);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn slot_items_offer_template_names_libraries_and_urls() {
         let dir = tempfile::TempDir::with_prefix("rustphp-template-catalog").unwrap();

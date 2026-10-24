@@ -184,6 +184,20 @@ impl RunSession {
                 program = resolve_program(p);
                 args.extend(a.iter().cloned());
             }
+            RunConfigKind::ComposerScript { script, composer } => {
+                // The configured PHP binary runs a `composer.phar`.
+                let (p, a) = rustphp_project::config::composer_script_command(
+                    script,
+                    composer.as_deref(),
+                    cfg.interpreter.as_deref(),
+                );
+                program = resolve_program(&p);
+                args.extend(a);
+                let parameters = RunConfig::split_args(&cfg.parameters);
+                if !parameters.is_empty() {
+                    args.push("--".into());
+                }
+            }
         }
         args.extend(RunConfig::split_args(&cfg.parameters));
         let (mut env, errors) = cfg.load_env(project_root);

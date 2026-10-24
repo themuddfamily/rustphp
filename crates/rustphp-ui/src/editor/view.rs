@@ -889,6 +889,7 @@ pub fn show(
     };
     let mut diagnostics = match state.language {
         super::Language::Python => state.diagnostics(),
+        super::Language::Php => state.php_diagnostics(),
         // Prose files only carry grammar findings once analysed.
         super::Language::Markdown | super::Language::PlainText | super::Language::Gherkin
             if state.semantic_version == Some(state.doc.version()) =>

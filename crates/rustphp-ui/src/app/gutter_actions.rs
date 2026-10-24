@@ -300,6 +300,7 @@ mod tests {
             analysis,
         }
     }
+    #[cfg(feature = "python")]
     #[test]
     fn actual_override_and_implementation_destinations_use_semantic_identity() {
         let source="class Base:\n    def work(self):\n        return 1\nclass Child(Base):\n    def work(self):\n        return 2\nclass Unrelated:\n    def work(self):\n        return 3\n";

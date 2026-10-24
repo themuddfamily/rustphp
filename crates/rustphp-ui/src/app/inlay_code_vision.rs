@@ -379,6 +379,7 @@ mod tests {
             std::thread::yield_now();
         }
     }
+    #[cfg(feature = "python")]
     #[test]
     fn background_real_producers_publish_unicode_return_and_semantic_usage() {
         let (_directory, request) = fixture();
@@ -445,6 +446,7 @@ mod tests {
             .set_file_text(&request.stamp.project.root.join("other.py"), "value = 2\n");
         assert!(!request.current());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn cancelled_worker_drains_before_latest_job_and_stale_result_cannot_publish() {
         let (_directory, request) = fixture();

@@ -456,6 +456,7 @@ pub(super) fn static_import_candidates(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "python")]
     use crate::editor::Caret;
     fn app(source: &str) -> (tempfile::TempDir, IdeApp, PathBuf) {
         let directory = tempfile::tempdir().unwrap();
@@ -492,6 +493,7 @@ mod tests {
         assert_eq!(app.tabs[0].state.doc.text(), source);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn idle_optimization_waits_and_never_rewrites_current_import() {
         let source = "import os\nvalue=1\n";
@@ -577,6 +579,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn static_popup_imports_actual_owner_and_inserts_qualified_member() {
         let (root, app, _) = app("prod\n");

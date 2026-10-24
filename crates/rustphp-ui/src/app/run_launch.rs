@@ -165,6 +165,12 @@ impl IdeApp {
                     *arg = expand(arg);
                 }
             }
+            RunConfigKind::ComposerScript { script, composer } => {
+                *script = expand(script);
+                if let Some(c) = composer {
+                    *c = PathBuf::from(expand(&c.to_string_lossy()));
+                }
+            }
         }
         for file in &mut launch.env_files {
             *file = PathBuf::from(expand(&file.to_string_lossy()));
@@ -931,6 +937,9 @@ impl IdeApp {
         }
         if language == Language::Requirements {
             self.data_requirement_gutter(i, line);
+            return;
+        }
+        if self.composer_gutter_run(i, line, mode) {
             return;
         }
         if language == Language::Http {

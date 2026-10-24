@@ -41,6 +41,7 @@ pub(super) fn supports(language: Language) -> bool {
             | Language::JavaScript
             | Language::Sql
             | Language::Http
+            | Language::Neon
     )
 }
 impl Cache {
@@ -120,6 +121,16 @@ impl Cache {
                 }
             }
             let mut diagnostics = parse(&source, language, path, inputs.django_template_engine);
+            if language == Language::Json
+                && path
+                    .and_then(Path::file_name)
+                    .is_some_and(|n| n == "composer.json")
+            {
+                diagnostics.extend(crate::app::composer_json_diagnostics(
+                    &source,
+                    path.and_then(Path::parent),
+                ));
+            }
             if let Some(path) = path {
                 for issue in rustphp_project::document_tools::inspect(
                     &source,
@@ -235,6 +246,35 @@ fn parse(
                 error.message(),
             )],
         },
+        Language::Ini if path.is_some_and(rustphp_project::php_config::ini::is_php_ini) => {
+            // php.ini: PHP's own syntax (repeated `extension=`, no required
+            // section) and the known directives' values.
+            rustphp_project::php_config::ini::validate(source)
+                .into_iter()
+                .take(MAX_DIAGNOSTICS + 1)
+                .map(|p| {
+                    if p.error {
+                        Diagnostic::error(range(source, p.range), "php-ini", p.message)
+                    } else {
+                        Diagnostic::warning(range(source, p.range), "php-ini", p.message)
+                    }
+                })
+                .collect()
+        }
+        Language::Neon => rustphp_project::php_config::phpstan::validate(
+            source,
+            path.unwrap_or(Path::new("config.neon")),
+        )
+        .into_iter()
+        .take(MAX_DIAGNOSTICS + 1)
+        .map(|p| {
+            if p.error {
+                Diagnostic::error(range(source, p.range), "neon", p.message)
+            } else {
+                Diagnostic::warning(range(source, p.range), "neon", p.message)
+            }
+        })
+        .collect(),
         Language::Ini => {
             let editorconfig = path
                 .and_then(Path::file_name)

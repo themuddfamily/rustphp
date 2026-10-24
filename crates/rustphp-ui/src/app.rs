@@ -32,6 +32,9 @@ use rustphp_semantic::Analysis;
 use rustphp_syntax::ast::AstNode;
 
 mod a11y_ui;
+mod composer_ui;
+mod php_config_ui;
+pub(crate) use composer_ui::composer_json_diagnostics;
 #[cfg(test)]
 mod accessibility_connected_tests;
 mod accessibility_workspace;
@@ -205,6 +208,8 @@ mod parameter_info_ui;
 mod path_variables_ui;
 mod php_run_ui;
 mod php_settings_ui;
+mod php_smart_keys_ui;
+mod php_status;
 mod php_test_ui;
 mod plugin_runtime;
 mod plugin_scripting;
@@ -330,7 +335,7 @@ mod structural_ui;
 mod tab_policy;
 mod tab_policy_settings;
 mod tab_presentation;
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tab_state_tests;
 mod tab_strip;
 mod tasks_ui;
@@ -573,6 +578,7 @@ enum BottomTool {
     Debug,
     Tests,
     Packages,
+    Composer,
     Hierarchy,
     Services,
     Coverage,
@@ -633,6 +639,7 @@ impl BottomTool {
             BottomTool::Debug => "Debug",
             BottomTool::Tests => "Tests",
             BottomTool::Packages => "Python Packages",
+            BottomTool::Composer => "Composer",
             BottomTool::Hierarchy => "Hierarchy",
             BottomTool::Services => "Services",
             BottomTool::Coverage => "Coverage",
@@ -657,6 +664,8 @@ enum LeftTool {
 }
 
 enum Dialog {
+    /// Project view › Edit Properties… of a source root: (root, package prefix).
+    RootProperties(PathBuf, String),
     Frameworks,
     WebLanguages,
     OpenWebUrl,
@@ -919,6 +928,8 @@ pub struct IdeApp {
     test_panel: TestPanel,
     testing_ui: testing_ui::State,
     packages_panel: PackagesPanel,
+    composer_panel: crate::composer_panel::ComposerPanel,
+    composer_ui: composer_ui::ComposerUi,
     hierarchy_panel: HierarchyPanel,
     services_panel: ServicesPanel,
     coverage_panel: CoveragePanel,
@@ -934,6 +945,9 @@ pub struct IdeApp {
     detached_bounds: Option<rustphp_settings::LogicalScreenBounds>,
     detached_bounds_pending: bool,
     settings_ui: settings_ui::SettingsUi,
+    /// DBGp port while the IDE listens for PHP debug connections (phase 3);
+    /// shown by the "php-debug" status widget.
+    php_debug_listening: Option<u16>,
     dialog_workspace: dialog_workspace::State,
     shortcuts_applied: bool,
     /// Remembered active tab (view id) per editor group.
@@ -1241,6 +1255,8 @@ impl IdeApp {
             test_panel: TestPanel::default(),
             testing_ui: testing_ui::State::default(),
             packages_panel: PackagesPanel::default(),
+            composer_panel: Default::default(),
+            composer_ui: Default::default(),
             hierarchy_panel: HierarchyPanel::default(),
             services_panel: ServicesPanel::default(),
             coverage_panel: CoveragePanel::default(),
@@ -1257,6 +1273,7 @@ impl IdeApp {
             detached_bounds_pending: false,
             group_active: [None, None],
             settings_ui: settings_ui::SettingsUi::default(),
+            php_debug_listening: None,
             dialog_workspace: Default::default(),
             shortcuts_applied: false,
             exec_point: None,
@@ -2335,6 +2352,9 @@ impl IdeApp {
 
     /// Lines of the active editor that show a ▶ gutter icon.
     fn run_lines(&mut self, i: usize) -> Vec<usize> {
+        if let Some(lines) = self.composer_run_lines(i) {
+            return lines;
+        }
         let tab = &mut self.tabs[i];
         if tab
             .state
@@ -3096,8 +3116,13 @@ impl IdeApp {
         }
     }
 
-    /// Re-scans the project's Python files for HTTP routes.
+    /// Re-scans the project's Python files for HTTP routes (Flask/FastAPI/Django;
+    /// none in the PHP-only build).
     fn scan_endpoints(&mut self) {
+        if !crate::PYTHON {
+            self.endpoints_panel.scanned = true;
+            return;
+        }
         let files: Vec<PathBuf> = self
             .project_files()
             .into_iter()
@@ -3274,6 +3299,9 @@ impl IdeApp {
     }
 
     fn go_to_declaration(&mut self, offset: TextSize) {
+        if self.composer_navigation(offset) {
+            return;
+        }
         if self.template_url_declaration(offset) {
             return;
         }
@@ -3322,6 +3350,12 @@ impl IdeApp {
             return;
         }
         if self.open_markdown_completion(explicit) {
+            return;
+        }
+        if self.open_php_config_completion(explicit) {
+            return;
+        }
+        if self.open_composer_completion(explicit) {
             return;
         }
         if self.open_data_completion(explicit) {
@@ -3660,11 +3694,36 @@ impl IdeApp {
         }
         let range = TextRange::new(start, end);
         // "Insert parentheses when completing callables"; no second `(` before an existing one.
+        let php = tab.state.language == crate::editor::Language::Php;
+        let php_keys = &self.settings.editor.preferences.php_smart_keys;
         let (mut insert, mut insert_caret) = features::insert_text_for(
             &item,
-            self.settings.completion.insert_parentheses,
+            if php {
+                php_keys.completion_insert_parentheses
+            } else {
+                self.settings.completion.insert_parentheses
+            },
             tab.state.doc.char_at(end),
         );
+        if php && !naming {
+            let line = tab.state.doc.line_of(start);
+            let line_range = tab.state.doc.line_range(line);
+            let line_text = tab.state.doc.line_text(line);
+            let before = &line_text[..usize::from(start - line_range.start()).min(line_text.len())];
+            let after = &line_text[usize::from(end - line_range.start()).min(line_text.len())..];
+            (insert, insert_caret) = crate::editor::php_editing::completion_insert(
+                matches!(
+                    item.kind,
+                    CompletionKind::Variable | CompletionKind::Parameter
+                ),
+                matches!(item.kind, CompletionKind::Function | CompletionKind::Method),
+                insert,
+                insert_caret,
+                before,
+                after,
+                php_keys,
+            );
+        }
         if let Some(Some((module, name))) = self
             .completion
             .imports
@@ -5409,6 +5468,11 @@ impl IdeApp {
                     title: "Optimize imports".into(),
                     edits,
                 });
+            }
+        }
+        for (title, edits) in self.tabs[i].state.php_intentions() {
+            if !fixes.iter().any(|f| f.title == title) {
+                fixes.push(QuickFix { title, edits });
             }
         }
         fixes.extend(self.injected_intentions());
@@ -7169,6 +7233,23 @@ impl IdeApp {
                 self.launch_selected_or_context(false, crate::run_context::RunMode::Concurrency)
             }
             ToggleConcurrencyView => self.toggle_bottom(BottomTool::Concurrency),
+            ToggleComposerView => self.toggle_bottom(BottomTool::Composer),
+            ComposerInstall => {
+                self.composer_run(rustphp_packages::composer::ComposerAction::Install)
+            }
+            ComposerUpdate => {
+                self.composer_run(rustphp_packages::composer::ComposerAction::Update {
+                    packages: Vec::new(),
+                })
+            }
+            ComposerDumpAutoload => {
+                self.composer_run(rustphp_packages::composer::ComposerAction::DumpAutoload {
+                    optimize: true,
+                })
+            }
+            ComposerValidate => {
+                self.composer_run(rustphp_packages::composer::ComposerAction::Validate)
+            }
             ToggleProfilerView => self.toggle_bottom(BottomTool::Profiler),
             RunWithCoverage | ProfileRun => {
                 let mode = if action == RunWithCoverage {
@@ -8813,6 +8894,8 @@ impl IdeApp {
             return;
         }
         let controls_available = self.non_text_controls_available(ui.ctx());
+        self.composer_editor_banner(ui, i);
+        self.php_ini_toolbar(ui, i);
         self.data_files_toolbar(ui, i);
         if ui
             .add_enabled_ui(controls_available, |ui| self.csv_table_area(ui, i))
@@ -10447,6 +10530,7 @@ impl IdeApp {
                     }
                 }
             }
+            BottomTool::Composer => self.composer_tool_ui(ui),
             BottomTool::Packages => {
                 self.configure_package_context();
                 let mono = egui::FontId::new(
@@ -10628,6 +10712,7 @@ impl IdeApp {
             Dialog::EncodingReload(request) => self.encoding_reload_dialog(ctx, request),
             Dialog::DataFiles => self.data_files_dialog(ctx),
             Dialog::Frameworks => self.frameworks_dialog(ctx),
+            Dialog::RootProperties(dir, prefix) => self.root_properties_dialog(ctx, dir, prefix),
             Dialog::WebLanguages => self.web_languages_dialog(ctx),
             Dialog::None => {}
             Dialog::StringPaste(prompt) => self.draw_string_paste(ctx, prompt),
@@ -12621,6 +12706,7 @@ impl eframe::App for IdeApp {
         if self.packages_panel.poll() {
             ctx.request_repaint();
         }
+        self.poll_composer_completion(&ctx);
         if self.packages_panel.take_packages_changed() {
             self.packages_changed();
         }
@@ -13172,6 +13258,11 @@ impl eframe::App for IdeApp {
                 "debug" => Some(BottomTool::Debug),
                 "tests" => Some(BottomTool::Tests),
                 "packages" => Some(BottomTool::Packages),
+                "composer" => Some(BottomTool::Composer),
+                "composer-vuln" => {
+                    self.composer_panel.audit_pending = true;
+                    Some(BottomTool::Composer)
+                }
                 "hierarchy" => Some(BottomTool::Hierarchy),
                 "services" => Some(BottomTool::Services),
                 "coverage" => Some(BottomTool::Coverage),

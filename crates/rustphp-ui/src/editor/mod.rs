@@ -23,6 +23,8 @@ pub mod method_separators;
 pub mod navigation_scroll;
 mod paste_format;
 pub mod paste_indent;
+pub mod php_editing;
+pub mod php_folding;
 pub(crate) mod preferences;
 pub mod python_indent;
 pub mod review_comments;

@@ -34,6 +34,7 @@ const TOOL_WINDOWS: &[(&str, Action)] = &[
     ("AI Assistant", Action::ToggleAiAssistant),
     ("Learn", Action::LearnIdeFeatures),
     ("Python Packages", Action::TogglePythonPackages),
+    ("Composer", Action::ToggleComposerView),
     ("Tests", Action::ToggleTestsView),
     ("Coverage", Action::ToggleCoverageView),
     ("Profiler", Action::ToggleProfilerView),

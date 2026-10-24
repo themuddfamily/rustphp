@@ -630,7 +630,7 @@ pub(super) fn scientific_split<T>(
     (console_rect, rect)
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, target_os = "linux", feature = "python"))]
 #[path = "scientific_ui/configured_producer_tests.rs"]
 mod configured_producer_tests;
 

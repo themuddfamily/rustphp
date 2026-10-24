@@ -34,6 +34,8 @@ SOURCES = [
      'crates/rustphp-ui/assets/fonts/OFL-NotoEmoji.txt'),
     ('Bundled TextMate grammars (PHP, Blade, Twig, HTML, CSS, JavaScript)',
      'crates/rustphp-textmate/grammars/NOTICE.txt'),
+    ('php.ini directive documentation (php.ini-development, PHP License 3.01)',
+     'crates/rustphp-project/data/NOTICE-php-ini.txt'),
     ('Spelling vocabulary provenance and notice',
      'crates/rustphp-spell/NOTICE.md'),
     ('Solarized palette license',

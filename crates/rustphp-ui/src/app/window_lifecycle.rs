@@ -1260,6 +1260,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
+    #[cfg(feature = "python")]
     #[test]
     fn managed_cancel_retains_notebook_decisions_and_guard_until_central_abort() {
         let (dir, mut app) = fixture();
@@ -1556,6 +1557,7 @@ mod tests {
             .is_err());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn dirty_notebook_discard_cancel_preserves_model_and_clean_document() {
         let (dir, mut app) = fixture();
@@ -1594,6 +1596,7 @@ mod tests {
         assert_eq!(tab.notebook.as_ref().unwrap().to_json(), before);
         assert_eq!(std::fs::read(path).unwrap(), original_bytes);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn staged_notebook_change_is_rejected_at_readiness_before_workspace_save() {
         let (dir, mut app) = fixture();
@@ -2100,6 +2103,7 @@ mod tests {
         );
         assert_eq!(app.tabs.len(), 2);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn prepared_guard_rechecks_current_debug_watch_expressions() {
         let Some(python) = ["python3", "python"]

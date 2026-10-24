@@ -5,6 +5,7 @@
 //! Certificates, …), Version Control, Plugins. The network and password pages
 //! are in `netsec_ui`.
 
+use super::php_settings_ui::PhpSection;
 use super::*;
 use crate::a11y::AccessibleCombo;
 use crate::a11y::DialogWindow;
@@ -47,6 +48,8 @@ pub(super) enum SettingsPage {
     AutoImport,
     Breadcrumbs,
     SmartKeys,
+    /// Editor › General › Smart Keys › PHP.
+    SmartKeysPhp,
     EditorConsole,
     EditorTabs,
     GutterIcons,
@@ -109,9 +112,11 @@ pub(super) enum SettingsPage {
     WindowChrome,
     DataSharing,
     PathVariables,
+    /// Languages & Frameworks › PHP (language level, interpreter, include path, runtime).
+    Php,
     PhpInterpreters,
-    PhpLanguageLevel,
-    PhpTestFrameworks,
+    /// A PHP page that later phases fill (Composer, Debug, Servers, …).
+    PhpSection(PhpSection),
 }
 
 impl SettingsPage {
@@ -178,6 +183,7 @@ impl SettingsPage {
             SettingsPage::AutoImport => "Editor › General › Auto Import",
             SettingsPage::Breadcrumbs => "Editor › General › Breadcrumbs",
             SettingsPage::SmartKeys => "Editor › General › Smart Keys",
+            SettingsPage::SmartKeysPhp => "Editor › General › Smart Keys › PHP",
             SettingsPage::EditorConsole => "Editor › General › Console",
             SettingsPage::EditorTabs => "Editor › General › Editor Tabs",
             SettingsPage::GutterIcons => "Editor › General › Gutter Icons",
@@ -246,9 +252,9 @@ impl SettingsPage {
             SettingsPage::WindowChrome => "Appearance & Behavior › Menus, Toolbars and Window",
             SettingsPage::DataSharing => "Appearance & Behavior › System Settings › Data Sharing",
             SettingsPage::PathVariables => "Appearance & Behavior › Path Variables",
-            SettingsPage::PhpInterpreters => "PHP › CLI Interpreters",
-            SettingsPage::PhpLanguageLevel => "PHP › Language Level",
-            SettingsPage::PhpTestFrameworks => "PHP › Test Frameworks",
+            SettingsPage::Php => "Languages & Frameworks › PHP",
+            SettingsPage::PhpInterpreters => "Languages & Frameworks › PHP › CLI Interpreters",
+            SettingsPage::PhpSection(section) => section.title(),
         })
     }
 }
@@ -302,6 +308,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
             ("General/Auto Import", SettingsPage::AutoImport),
             ("General/Breadcrumbs", SettingsPage::Breadcrumbs),
             ("General/Smart Keys", SettingsPage::SmartKeys),
+            ("General/Smart Keys/PHP", SettingsPage::SmartKeysPhp),
             ("General/Console", SettingsPage::EditorConsole),
             ("General/Editor Tabs", SettingsPage::EditorTabs),
             ("General/Gutter Icons", SettingsPage::GutterIcons),
@@ -347,11 +354,32 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
         ],
     ),
     (
-        "PHP",
+        "Languages & Frameworks",
         &[
-            ("CLI Interpreters", SettingsPage::PhpInterpreters),
-            ("Language Level", SettingsPage::PhpLanguageLevel),
-            ("Test Frameworks", SettingsPage::PhpTestFrameworks),
+            ("PHP", SettingsPage::Php),
+            ("PHP/CLI Interpreters", SettingsPage::PhpInterpreters),
+            (
+                "PHP/Composer",
+                SettingsPage::PhpSection(PhpSection::Composer),
+            ),
+            ("PHP/Debug", SettingsPage::PhpSection(PhpSection::Debug)),
+            ("PHP/Servers", SettingsPage::PhpSection(PhpSection::Servers)),
+            (
+                "PHP/Test Frameworks",
+                SettingsPage::PhpSection(PhpSection::TestFrameworks),
+            ),
+            (
+                "PHP/Quality Tools",
+                SettingsPage::PhpSection(PhpSection::QualityTools),
+            ),
+            (
+                "PHP/Frameworks",
+                SettingsPage::PhpSection(PhpSection::Frameworks),
+            ),
+            ("PHP/Blade", SettingsPage::PhpSection(PhpSection::Blade)),
+            ("PHP/Twig", SettingsPage::PhpSection(PhpSection::Twig)),
+            ("PHP/Smarty", SettingsPage::PhpSection(PhpSection::Smarty)),
+            ("PHP/Phing", SettingsPage::PhpSection(PhpSection::Phing)),
         ],
     ),
     (
@@ -664,6 +692,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         | SettingsPage::AutoImport
         | SettingsPage::Breadcrumbs
         | SettingsPage::SmartKeys
+        | SettingsPage::SmartKeysPhp
         | SettingsPage::EditorConsole
         | SettingsPage::EditorTabs
         | SettingsPage::GutterIcons
@@ -884,9 +913,9 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::StartupTasks
         | SettingsPage::LiveTemplates
         | SettingsPage::Interpreter
+        | SettingsPage::Php
         | SettingsPage::PhpInterpreters
-        | SettingsPage::PhpLanguageLevel
-        | SettingsPage::PhpTestFrameworks
+        | SettingsPage::PhpSection(_)
         | SettingsPage::ProjectStructure
         | SettingsPage::FileTemplates => false,
     }
@@ -1483,12 +1512,18 @@ impl IdeApp {
                         }
                         ui.label(egui::RichText::new(tr_static(group)).strong().color(theme.text));
                         let mut parent: Option<&str> = None;
+                        // A page that is also the parent of the next ones (PHP › …)
+                        // is the node itself: no separate label.
+                        let mut previous_page: Option<&str> = None;
                         for (name, page) in visible {
                             let (node, leaf) = match name.split_once('/') {
                                 Some((n, l)) => (Some(n), l),
                                 None => (None, *name),
                             };
-                            if let Some(n) = node.filter(|n| Some(*n) != parent) {
+                            if node.is_none() {
+                                previous_page = Some(leaf);
+                            }
+                            if let Some(n) = node.filter(|n| Some(*n) != parent && Some(*n) != previous_page) {
                                 ui.horizontal(|ui| {
                                     // Lines up with the selectable page labels.
                                     ui.add_space(14.0 + ui.spacing().button_padding.x);
@@ -1523,6 +1558,7 @@ impl IdeApp {
                     SettingsPage::Scopes => self.scope_settings_page(ui),
                     SettingsPage::EditorAppearance | SettingsPage::AutoImport | SettingsPage::Breadcrumbs | SettingsPage::SmartKeys | SettingsPage::EditorConsole | SettingsPage::EditorTabs | SettingsPage::GutterIcons | SettingsPage::PostfixCompletion | SettingsPage::FileEncodings | SettingsPage::FileTypes | SettingsPage::Copyright | SettingsPage::Duplicates | SettingsPage::Images | SettingsPage::LanguageInjections | SettingsPage::CodeVision | SettingsPage::StickyLines | SettingsPage::Emmet => self.editor_preferences_page(ui, self.settings_ui.page),
                     SettingsPage::EditorCodeEditing => self.editor_preferences_page(ui,SettingsPage::SmartKeys),
+                    SettingsPage::SmartKeysPhp => self.page_smart_keys_php(ui),
                     SettingsPage::EditorFolding => self.editor_folding_preferences(ui),
                     SettingsPage::SchemeGeneral => self.editor_color_section(ui,"General"),
                     SettingsPage::SchemeDefaults => self.editor_color_section(ui,"Language Defaults"),
@@ -1770,9 +1806,9 @@ impl IdeApp {
                     SettingsPage::WindowChrome => self.window_chrome_settings(ui),
                     SettingsPage::DataSharing => self.data_sharing_settings_page(ui),
                     SettingsPage::PathVariables => self.page_path_variables(ui),
+                    SettingsPage::Php => self.page_php(ui),
                     SettingsPage::PhpInterpreters => self.page_php_interpreters(ui),
-                    SettingsPage::PhpLanguageLevel => self.page_php_language_level(ui),
-                    SettingsPage::PhpTestFrameworks => self.page_php_test_frameworks(ui),
+                    SettingsPage::PhpSection(section) => self.page_php_section(ui, section),
                 }
             });
         });
@@ -3031,6 +3067,31 @@ impl IdeApp {
                     .collect();
             }
         });
+        if crate::PYTHON {
+            self.page_code_style_python(ui);
+        }
+        let cs = &mut self.settings.code_style;
+        ui.checkbox(&mut cs.format_on_save, "Reformat code on save");
+        ui.checkbox(
+            &mut cs.format_whole_file_on_save,
+            "Whole-file save formatting (including inactive editors)",
+        );
+        if crate::PYTHON {
+            Self::code_style_python_imports(ui, cs);
+        }
+        ui.checkbox(&mut cs.rearrange_on_save, "Rearrange code on save");
+        ui.checkbox(&mut cs.cleanup_on_save, "Code cleanup on save");
+        ui.checkbox(
+            &mut cs.show_reformat_dialog,
+            "Show Reformat File dialog (Ctrl+Alt+L)",
+        );
+        ui.add_space(8.0);
+        self.save_action_settings(ui);
+        self.copyright_profiles_panel(ui);
+    }
+
+    /// Code Style's Python formatter section (quote style, Black/Ruff/… engines).
+    fn page_code_style_python(&mut self, ui: &mut egui::Ui) {
         ui.heading("Formatter");
         let cs = &mut self.settings.code_style;
         ui.horizontal(|ui| {
@@ -3115,11 +3176,10 @@ impl IdeApp {
                 );
             });
         }
-        ui.checkbox(&mut cs.format_on_save, "Reformat code on save");
-        ui.checkbox(
-            &mut cs.format_whole_file_on_save,
-            "Whole-file save formatting (including inactive editors)",
-        );
+    }
+
+    /// Code Style's Python import options (optimize / add imports).
+    fn code_style_python_imports(ui: &mut egui::Ui, cs: &mut rustphp_settings::CodeStyleSettings) {
         ui.checkbox(&mut cs.optimize_imports_on_save, "Optimize imports on save");
         ui.checkbox(
             &mut cs.optimize_imports_on_commit,
@@ -3141,15 +3201,6 @@ impl IdeApp {
             &mut cs.show_import_popup,
             "Show import popup for classes and static methods",
         );
-        ui.checkbox(&mut cs.rearrange_on_save, "Rearrange code on save");
-        ui.checkbox(&mut cs.cleanup_on_save, "Code cleanup on save");
-        ui.checkbox(
-            &mut cs.show_reformat_dialog,
-            "Show Reformat File dialog (Ctrl+Alt+L)",
-        );
-        ui.add_space(8.0);
-        self.save_action_settings(ui);
-        self.copyright_profiles_panel(ui);
     }
 
     fn page_inlay_hints(&mut self, ui: &mut egui::Ui) {

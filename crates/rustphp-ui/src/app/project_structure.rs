@@ -204,6 +204,7 @@ impl IdeApp {
         if let Some(project) = &mut self.project {
             project.tree.set_model(&model);
         }
+        self.sync_php_composer_roots_on_open(root);
     }
 
     pub(super) fn load_project_structure(&mut self, root: &Path) {
@@ -222,6 +223,21 @@ impl IdeApp {
         };
         if let Some(p) = &mut self.project {
             p.tree.set_model(&model);
+        }
+        self.sync_php_composer_roots_on_open(root);
+    }
+
+    /// With "Synchronize with composer.json" on (Settings › PHP), composer
+    /// autoload PSR-4 entries become source/test roots when the project opens.
+    fn sync_php_composer_roots_on_open(&mut self, root: &Path) {
+        if self.project_index.structure_error.is_none()
+            && root.join("composer.json").is_file()
+            && rustphp_project::php::PhpProjectSettings::load(root).synchronize_with_composer
+        {
+            let message = self.sync_php_composer_roots(false);
+            if !message.is_empty() {
+                self.set_status(message);
+            }
         }
     }
 
@@ -800,6 +816,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn template_folders_make_html_templates() {
         let dirs: std::collections::HashSet<PathBuf> =

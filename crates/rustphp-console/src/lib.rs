@@ -28,8 +28,18 @@ use serde::{Deserialize, Serialize};
 pub use history::History;
 
 /// The embedded helper script.
+#[cfg(feature = "python")]
 pub const HELPER_SOURCE: &str = include_str!("console_helper.py");
+#[cfg(feature = "python")]
 pub const VALUE_ENGINE_SOURCE: &str = include_str!("console_values.py");
+/// Without the `python` feature (the PHP-only `rustphp` binary) no Python
+/// helper is embedded and [`ConsoleSession::start`] fails with [`UNAVAILABLE`].
+#[cfg(not(feature = "python"))]
+pub const HELPER_SOURCE: &str = "";
+#[cfg(not(feature = "python"))]
+pub const VALUE_ENGINE_SOURCE: &str = "";
+/// The error of every console entry point in a build without the `python` feature.
+pub const UNAVAILABLE: &str = "The Python Console is not available in this build";
 /// Shared bounded scientific adapter embedded directly into remote notebook kernels.
 pub const SCIENTIFIC_TABLE_SOURCE: &str = rustphp_debug::scientific::TABLE_SOURCE;
 pub mod debugger;
@@ -250,6 +260,9 @@ impl ConsoleSession {
     }
 
     fn spawn(params: StartParams) -> anyhow::Result<ConsoleSession> {
+        if !cfg!(feature = "python") {
+            anyhow::bail!(UNAVAILABLE);
+        }
         let seq = HELPER_SEQ.fetch_add(1, Ordering::Relaxed);
         if seq == 0 {
             remove_dead_helper_dirs(&std::env::temp_dir());

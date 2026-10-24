@@ -245,6 +245,7 @@ mod tests {
         app.open_file(&path);
         (root, app, path)
     }
+    #[cfg(feature = "python")]
     #[test]
     fn code_style_markers_and_exclusions_reach_actual_reformat() {
         let (_root, mut app, _) = fixture("# @formatter:off\na=  1\n# @formatter:on\nb=2\n");
@@ -262,6 +263,7 @@ mod tests {
         app.reformat_code();
         assert_eq!(app.tabs[0].state.doc.text(), "other=3\n")
     }
+    #[cfg(feature = "python")]
     #[test]
     fn only_changed_lines_uses_saved_document_not_whole_file() {
         let (_root, mut app, _) = fixture("a=1\nb=2\n");

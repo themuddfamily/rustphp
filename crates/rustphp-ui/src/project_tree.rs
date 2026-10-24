@@ -58,6 +58,8 @@ pub enum TreeAction {
     RevealInFiles(PathBuf),
     /// Mark Directory as (`None` = unmark).
     MarkAs(PathBuf, Option<RootKind>),
+    /// Edit Properties… of a Sources/Test Sources root (namespace prefix).
+    EditRootProperties(PathBuf),
     /// Local History › Show History (a folder lists deleted files too).
     LocalHistory(PathBuf),
     LocalHistoryLabel(PathBuf),
@@ -393,6 +395,8 @@ impl ProjectTree {
             template_dirs: list(&self.template_dirs),
             namespace_packages: list(&self.namespace_packages),
             excluded: list(&self.excluded),
+            package_prefixes: self.project_configuration.package_prefixes.clone(),
+            library_roots: self.project_configuration.library_roots.clone(),
         }
     }
 
@@ -1613,7 +1617,18 @@ impl ProjectTree {
     fn row_detail(&self, entry: &Entry, is_root: bool) -> String {
         if entry.is_dir {
             if let Some(kind) = self.kind_of(&entry.path) {
-                return kind.label().into();
+                // PSR-4 roots show their namespace prefix (`Sources Root · App\`).
+                return match self.project_configuration.package_prefix(&entry.path) {
+                    Some(prefix) => format!("{} · {prefix}\\", kind.label()),
+                    None => kind.label().into(),
+                };
+            }
+            if self
+                .project_configuration
+                .library_roots
+                .contains(&entry.path)
+            {
+                return "Library root".into();
             }
             if is_root {
                 return "Project root".into();
@@ -2230,6 +2245,17 @@ impl ProjectTree {
                         }
                     }
                 });
+                if self
+                    .kind_of(&entry.path)
+                    .is_some_and(RootKind::is_import_root)
+                    && ui
+                        .button("Edit Properties…")
+                        .on_hover_text("Package (namespace) prefix of this root")
+                        .clicked()
+                {
+                    *action = Some(TreeAction::EditRootProperties(entry.path.clone()));
+                    ui.close();
+                }
             }
         });
         resp.on_hover_ui(|ui| {
@@ -2428,6 +2454,7 @@ fn copy_target_menu(ui: &mut egui::Ui, entry: &Entry, action: &mut Option<TreeAc
 mod tests {
     use super::*;
 
+    #[cfg(feature = "python")]
     #[test]
     fn row_details_use_cached_kinds_and_path_spelling_without_populating_children() {
         let root = PathBuf::from("/cached-details-project");
@@ -2455,6 +2482,7 @@ mod tests {
             "descriptions must not enumerate any directory or file children"
         );
     }
+    #[cfg(feature = "python")]
     #[test]
     fn cached_project_row_toggle_changes_only_secondary_paint() {
         let mut tree = ProjectTree::new(PathBuf::from("/cached-details-project"));

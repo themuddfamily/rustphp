@@ -73,6 +73,7 @@ fn stopped(app: &mut IdeApp) {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_debugger_tab_focus_expands_unicode_value_and_retires_old_suspension_focus() {
     let Some(python) = ["python3", "python"]

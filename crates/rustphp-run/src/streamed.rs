@@ -58,7 +58,9 @@ impl PythonCommand {
     ) -> anyhow::Result<PythonCommand> {
         if matches!(
             cfg.kind,
-            RunConfigKind::ShellScript { .. } | RunConfigKind::Program { .. }
+            RunConfigKind::ShellScript { .. }
+                | RunConfigKind::Program { .. }
+                | RunConfigKind::ComposerScript { .. }
         ) {
             anyhow::bail!("{feature} is only available for Python run configurations");
         }

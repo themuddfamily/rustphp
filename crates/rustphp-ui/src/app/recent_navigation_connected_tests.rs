@@ -216,6 +216,7 @@ fn actual_ctrl_shift_e_shows_unsaved_unicode_snippet_and_changed_only_navigates(
     assert_eq!(std::fs::read_to_string(path).unwrap(), original);
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn recent_tool_enter_does_not_activate_the_python_gutter_run_menu() {
     let dir = tempfile::tempdir().unwrap();

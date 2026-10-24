@@ -193,6 +193,7 @@ impl Templates {
                 RunConfigKind::Unittest { .. } => "Unittests",
                 RunConfigKind::ShellScript { .. } => "Shell Script",
                 RunConfigKind::Program { .. } => "Program",
+                RunConfigKind::ComposerScript { .. } => "Composer Script",
             })
     }
     pub fn path(root: &Path) -> PathBuf {

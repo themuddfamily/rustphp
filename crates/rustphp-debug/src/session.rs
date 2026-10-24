@@ -243,6 +243,21 @@ pub struct DebugSession {
     _port_lease: DebugPortLease,
 }
 
+/// Collects runtime types in the debuggee (Settings › Debugger › "Collect run-time types").
+#[cfg(feature = "python")]
+const RUNTIME_TYPES_SOURCE: &str = include_str!("backend_runtime_types.py");
+#[cfg(not(feature = "python"))]
+const RUNTIME_TYPES_SOURCE: &str = "";
+
+/// The error of the debugpy / pydevd entry points in a build without the
+/// `python` feature (the PHP-only `rustphp` binary).
+pub const PYTHON_UNAVAILABLE: &str = "Python debugging (debugpy) is not available in this build";
+
+fn python_backend() -> anyhow::Result<()> {
+    anyhow::ensure!(cfg!(feature = "python"), PYTHON_UNAVAILABLE);
+    Ok(())
+}
+
 impl DebugSession {
     /// Connects to an already running console's debugpy adapter. The console
     /// retains process ownership; disconnecting this session never kills it.
@@ -252,6 +267,7 @@ impl DebugSession {
         options: DebugOptions,
         breakpoints: HashMap<PathBuf, Vec<Breakpoint>>,
     ) -> anyhow::Result<Self> {
+        python_backend()?;
         let address: std::net::IpAddr = host.parse()?;
         anyhow::ensure!(
             address.is_loopback() && port != 0,
@@ -278,6 +294,7 @@ impl DebugSession {
         options: DebugOptions,
         breakpoints: HashMap<PathBuf, Vec<Breakpoint>>,
     ) -> anyhow::Result<Self> {
+        python_backend()?;
         Self::attach_transport(
             host,
             port,
@@ -294,6 +311,7 @@ impl DebugSession {
         options: DebugOptions,
         breakpoints: HashMap<PathBuf, Vec<Breakpoint>>,
     ) -> anyhow::Result<Self> {
+        python_backend()?;
         Self::attach_transport(host, port, options, breakpoints, "pydevd", true, None)
     }
     fn attach_transport(
@@ -398,6 +416,7 @@ impl DebugSession {
         project_root: &Path,
         setup: LaunchSetup,
     ) -> anyhow::Result<DebugSession> {
+        python_backend()?;
         Self::launch_on_port(
             id,
             cfg,
@@ -428,7 +447,7 @@ impl DebugSession {
         let bootstrap_source = if setup.options.backend.collect_runtime_types {
             format!(
                 "{}\ninstall({}, {})\n{}",
-                include_str!("backend_runtime_types.py"),
+                RUNTIME_TYPES_SOURCE,
                 serde_json::to_string(&project_root.to_string_lossy()).unwrap(),
                 serde_json::to_string(
                     &rustphp_run::typecollect::output_path(project_root).to_string_lossy()

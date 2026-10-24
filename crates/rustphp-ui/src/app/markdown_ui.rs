@@ -1174,6 +1174,7 @@ mod tests {
         assert!(publish(&path, b"captured export", expected).is_err());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "external revision");
     }
+    #[cfg(feature = "python")]
     #[test]
     fn toolbar_edits_and_notebook_export_use_the_current_markdown_snapshot() {
         let directory = tempfile::tempdir().unwrap();

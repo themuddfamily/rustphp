@@ -284,6 +284,7 @@ mod tests {
         assert!(!app.completion.visible);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn actual_comment_lookup_inserts_names_and_keywords_without_callable_side_effects() {
         for (marked, label, expected) in [
@@ -309,6 +310,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn actual_docstring_lookup_completes_fields_and_only_own_parameters() {
         let marked = "def report(π_value, *items, **options):\n    \"\"\":pa⟂\"\"\"\n    pass\n";
@@ -346,6 +348,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn actual_docstring_names_remain_text_and_type_comments_preserve_suffixes() {
         for (marked, label, expected, replace) in [
@@ -376,6 +379,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn explicit_prose_lookup_refreshes_after_typing_without_starting_autoimport() {
         let (_directory, mut app, ctx, original) = lookup("target = 1\n# targ⟂\n");
@@ -399,6 +403,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn prose_acceptance_respects_readonly_and_ordinary_strings_keep_their_provider() {
         let (_directory, mut app, ctx, original) = lookup("target = 1\n# targ⟂\n");
@@ -423,6 +428,7 @@ mod tests {
         assert_eq!(app.tabs[0].state.doc.text(), source);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn first_bytes_expressions_are_not_docstrings_for_any_python_owner() {
         let directory = tempfile::tempdir().unwrap();

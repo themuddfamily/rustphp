@@ -37,6 +37,13 @@ fn main() -> ExitCode {
         eprintln!("rustphp: --headless forbids window-opening commands");
         return exit(2);
     }
+    if let Some(name) = python_only_command(&cli.command) {
+        // `lsp`, `format` and `inspect` run the inherited Python engines; the
+        // PHP-only build has no engine to serve them yet (PHP arrives in P4).
+        rustphp_cli::attach_parent_console();
+        eprintln!("rustphp {name}: not available in this build (Python support is not included)");
+        return exit(2);
+    }
     // Stdio belongs to the protocol; initialize logging only after global options.
     if let Command::RemoteServer { root, admit_client } = &cli.command {
         rustphp_cli::attach_parent_console();
@@ -87,6 +94,19 @@ fn main() -> ExitCode {
             eprintln!("rustphp: {e:#}");
             exit(2)
         }
+    }
+}
+
+/// The headless commands that only serve Python, when the `python` feature is off.
+fn python_only_command(command: &Command) -> Option<&'static str> {
+    if cfg!(feature = "python") {
+        return None;
+    }
+    match command {
+        Command::Lsp => Some("lsp"),
+        Command::Format(_) => Some("format"),
+        Command::Inspect(_) => Some("inspect"),
+        _ => None,
     }
 }
 
