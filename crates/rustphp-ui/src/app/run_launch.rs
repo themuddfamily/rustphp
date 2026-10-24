@@ -968,6 +968,9 @@ impl IdeApp {
             return;
         };
         let root = self.project_root();
+        if language == Language::Gherkin && self.behat_gutter_run(i, line, mode) {
+            return;
+        }
         if language == Language::Gherkin {
             if mode != RunMode::Run {
                 self.set_status(format!(

@@ -427,8 +427,11 @@ fn php_test_kind(
     text: &str,
 ) -> rustphp_project::configuration_types::ConfigurationType {
     use rustphp_project::configuration_types::ConfigurationType;
-    match rustphp_test::php::file_framework(root, path, text) {
+    match rustphp_test::php::framework_for_file(root, path, text) {
         rustphp_test::Framework::Pest => ConfigurationType::Pest,
+        rustphp_test::Framework::Codeception => ConfigurationType::Codeception,
+        rustphp_test::Framework::PhpSpec => ConfigurationType::PhpSpec,
+        rustphp_test::Framework::Behat => ConfigurationType::Behat,
         _ => ConfigurationType::PhpUnit,
     }
 }

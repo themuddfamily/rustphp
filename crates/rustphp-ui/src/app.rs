@@ -214,6 +214,7 @@ mod param_info;
 mod parameter_info_connected_tests;
 mod parameter_info_ui;
 mod path_variables_ui;
+mod php_bdd_ui;
 mod php_code_style_ui;
 mod php_debug_ui;
 mod php_docs;
@@ -3122,6 +3123,10 @@ impl IdeApp {
                 defs.extend(rustphp_gherkin::scan_step_definitions(&text, &p));
             }
         }
+        // Behat: step definitions of the PHP Context classes.
+        if self.behat_project() {
+            defs.extend(self.php_step_definitions());
+        }
         self.step_defs_cache = Some((now, defs.clone()));
         defs
     }
@@ -3175,7 +3180,7 @@ impl IdeApp {
     }
 
     /// Undefined steps of a `.feature` file as weak warnings with a create fix.
-    fn gherkin_diagnostics(&mut self, i: usize) {
+    pub(super) fn gherkin_diagnostics(&mut self, i: usize) {
         let text = self.tabs[i].state.doc.text();
         let feature = rustphp_gherkin::parse(&text);
         let defs = self.step_definitions();
@@ -3220,6 +3225,9 @@ impl IdeApp {
 
     /// Appends a behave stub for `step_line` ("Given I have 3 apples") to the steps module.
     fn create_step_definition(&mut self, step_line: &str) {
+        if self.create_behat_step_definition(step_line) {
+            return;
+        }
         let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
             return;
         };

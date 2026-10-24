@@ -52,6 +52,10 @@ pub enum ConfigurationType {
     PhpRemoteDebug,
     PhpUnit,
     Pest,
+    Codeception,
+    Behat,
+    PhpSpec,
+    Infection,
 }
 impl ConfigurationType {
     pub const ALL: &'static [Self] = &[
@@ -97,6 +101,10 @@ impl ConfigurationType {
         Self::PhpRemoteDebug,
         Self::PhpUnit,
         Self::Pest,
+        Self::Codeception,
+        Self::Behat,
+        Self::PhpSpec,
+        Self::Infection,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -142,6 +150,10 @@ impl ConfigurationType {
             Self::PhpRemoteDebug => "PHP Remote Debug",
             Self::PhpUnit => "PHPUnit",
             Self::Pest => "Pest",
+            Self::Codeception => "Codeception",
+            Self::Behat => "Behat",
+            Self::PhpSpec => "PHPSpec",
+            Self::Infection => "Infection",
         }
     }
     pub fn is_test(self) -> bool {
@@ -172,11 +184,23 @@ impl ConfigurationType {
                 | Self::PhpRemoteDebug
                 | Self::PhpUnit
                 | Self::Pest
+                | Self::Codeception
+                | Self::Behat
+                | Self::PhpSpec
+                | Self::Infection
         )
     }
-    /// PHPUnit / Pest (run in the Test Runner).
+    /// PHPUnit / Pest / Codeception / Behat / PHPSpec / Infection (run in the Test Runner).
     pub fn is_php_test(self) -> bool {
-        matches!(self, Self::PhpUnit | Self::Pest)
+        matches!(
+            self,
+            Self::PhpUnit
+                | Self::Pest
+                | Self::Codeception
+                | Self::Behat
+                | Self::PhpSpec
+                | Self::Infection
+        )
     }
     /// The PHP configuration types (their options live in [`ConfigurationSpec::php`]).
     pub fn is_php(self) -> bool {
@@ -189,6 +213,10 @@ impl ConfigurationType {
                 | Self::PhpRemoteDebug
                 | Self::PhpUnit
                 | Self::Pest
+                | Self::Codeception
+                | Self::Behat
+                | Self::PhpSpec
+                | Self::Infection
         )
     }
 }
@@ -446,6 +474,10 @@ impl ConfigurationSpec {
                 | ConfigurationType::PhpRemoteDebug
                 | ConfigurationType::PhpUnit
                 | ConfigurationType::Pest
+                | ConfigurationType::Codeception
+                | ConfigurationType::Behat
+                | ConfigurationType::PhpSpec
+                | ConfigurationType::Infection
                 | ConfigurationType::Pytest
                 | ConfigurationType::Unittest
                 | ConfigurationType::Nose
@@ -904,12 +936,11 @@ impl ConfigurationSpec {
                 }
             }
             Compound | PythonDebugServer | AttachProcess | JavaScriptDebug | HttpRequest
-            | PhpWebPage | PhpHttpRequest | PhpRemoteDebug | PhpUnit | Pest => {
-                RunConfigKind::Program {
-                    program: PathBuf::new(),
-                    args: Vec::new(),
-                }
-            }
+            | PhpWebPage | PhpHttpRequest | PhpRemoteDebug | PhpUnit | Pest | Codeception
+            | Behat | PhpSpec | Infection => RunConfigKind::Program {
+                program: PathBuf::new(),
+                args: Vec::new(),
+            },
         };
         if self.kind == ConsoleFile {
             result.run_with_console = true;

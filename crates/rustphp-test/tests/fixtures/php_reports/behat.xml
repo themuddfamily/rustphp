@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="default">
+  <testsuite name="Calculator" file="features/calc.feature" tests="5" skipped="0" failures="2" errors="1" time="0.004">
+    <testcase name="Adding two numbers" classname="Calculator" status="passed" time="0.002" file="features/calc.feature" line="9"></testcase>
+    <testcase name="A wrong expectation" classname="Calculator" status="failed" time="0.000" file="features/calc.feature" line="14">
+      <failure message="Then the result should be 5: Expected 5, got 4 (RuntimeException)"></failure>
+    </testcase>
+    <testcase name="Undefined step" classname="Calculator" status="undefined" time="0.000" file="features/calc.feature" line="18">
+      <error message="When I multiply by 3" type="undefined"></error>
+    </testcase>
+    <testcase name="Many sums #1" classname="Calculator" status="passed" time="0.000" file="features/calc.feature" line="23"></testcase>
+    <testcase name="Many sums #2" classname="Calculator" status="failed" time="0.000" file="features/calc.feature" line="23">
+      <failure message="Then the result should be 5: Expected 5, got 4 (RuntimeException)"></failure>
+    </testcase>
+  </testsuite>
+</testsuites>
