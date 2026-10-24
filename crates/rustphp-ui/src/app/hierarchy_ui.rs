@@ -12,6 +12,9 @@ impl IdeApp {
     }
 
     pub(super) fn show_hierarchy(&mut self, kind: HierarchyKind) {
+        if self.php_hierarchy(kind) {
+            return;
+        }
         if self.web_hierarchy(kind) {
             return;
         }
@@ -26,6 +29,11 @@ impl IdeApp {
 
     pub(super) fn refresh_hierarchy(&mut self, kind: HierarchyKind) {
         if let Some((path, range)) = self.hierarchy_panel.origin.clone() {
+            if Language::from_path(&path) == Language::Php
+                && self.php_hierarchy_at(kind, &path, range.start().into())
+            {
+                return;
+            }
             // Language-server hierarchies are requested again at the caret.
             if self.web_language(&path).is_some() && self.web_hierarchy(kind) {
                 return;
@@ -174,6 +182,9 @@ impl IdeApp {
 
     /// Navigate → Show Diagram: UML class diagram of the active file (plus direct bases from other files).
     pub(super) fn show_diagram(&mut self) {
+        if self.php_show_diagram() {
+            return;
+        }
         let Some(i) = self.active else { return };
         self.sync_hierarchy_buffers();
         let Some((analysis, file)) = self.analysis_file(i) else {

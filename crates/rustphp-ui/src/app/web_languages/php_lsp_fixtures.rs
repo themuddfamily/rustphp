@@ -317,6 +317,8 @@ fn scripted_stdio_server_drives_php_features_end_to_end() {
     let mut settings = Settings::default();
     settings.trust_project(&project);
     let php = &mut settings.php_language_server;
+    // These tests exercise the server's diagnostics, not the native ones.
+    php.native_inspections = false;
     php.intelephense_path = server.display().to_string();
     let storage = directory.path().join("storage").display().to_string();
     php.initialization = json!({"storagePath": storage, "globalStoragePath": storage});
@@ -438,6 +440,8 @@ fn real_intelephense_completion_auto_import_diagnostics_definition_and_rename() 
     let mut settings = Settings::default();
     settings.trust_project(&project);
     let php = &mut settings.php_language_server;
+    // These tests exercise the server's diagnostics, not the native ones.
+    php.native_inspections = false;
     php.intelephense_path = entry.display().to_string();
     php.node = node.display().to_string();
     let storage = directory.path().join("storage").display().to_string();

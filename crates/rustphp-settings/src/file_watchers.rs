@@ -49,7 +49,16 @@ impl Default for FileWatcher {
 }
 impl FileWatcher {
     pub const TEMPLATES: &[&str] = &[
-        "Black", "isort", "Babel", "SCSS", "Less", "Prettier", "Custom",
+        "Black",
+        "isort",
+        "PHP CS Fixer",
+        "Laravel Pint",
+        "Babel",
+        "TypeScript",
+        "SCSS",
+        "Less",
+        "Prettier",
+        "Custom",
     ];
     pub fn template(name: &str) -> Self {
         let mut w = Self {
@@ -70,6 +79,28 @@ impl FileWatcher {
                 "python3",
                 "-m isort $FilePath$",
                 "$FilePath$",
+            ),
+            // PHP presets run the project's Composer tools on the changed file.
+            "PHP CS Fixer" => (
+                "PHP",
+                "*.php",
+                "php",
+                "$ProjectFileDir$/vendor/bin/php-cs-fixer fix --using-cache=no --quiet --path-mode=override $FilePath$",
+                "$FilePath$",
+            ),
+            "Laravel Pint" => (
+                "PHP",
+                "*.php",
+                "php",
+                "$ProjectFileDir$/vendor/bin/pint --quiet $FilePath$",
+                "$FilePath$",
+            ),
+            "TypeScript" => (
+                "TypeScript",
+                "*.ts",
+                "tsc",
+                "--sourceMap $FilePath$",
+                "$FileDir$/$FileNameWithoutExtension$.js\n$FileDir$/$FileNameWithoutExtension$.js.map",
             ),
             "Babel" => (
                 "JavaScript",
@@ -114,8 +145,22 @@ mod tests {
         assert_eq!(w.level, Level::Global);
     }
     #[test]
+    fn php_presets_rewrite_the_changed_file_with_project_tools() {
+        for (name, tool) in [("PHP CS Fixer", "php-cs-fixer"), ("Laravel Pint", "pint")] {
+            let w = FileWatcher::template(name);
+            assert!(w.enabled);
+            assert_eq!((w.file_type.as_str(), w.pattern.as_str()), ("PHP", "*.php"));
+            assert_eq!(w.program, "php");
+            assert!(w
+                .arguments
+                .starts_with(&format!("$ProjectFileDir$/vendor/bin/{tool}")));
+            assert!(w.arguments.ends_with("$FilePath$"));
+            assert_eq!(w.output_paths, "$FilePath$");
+        }
+    }
+    #[test]
     fn compiler_templates_declare_distinct_outputs() {
-        for name in ["Babel", "SCSS", "Less"] {
+        for name in ["Babel", "TypeScript", "SCSS", "Less"] {
             let w = FileWatcher::template(name);
             assert!(w.arguments.contains("$FilePath$"));
             assert!(!w.output_paths.is_empty());

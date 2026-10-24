@@ -258,11 +258,25 @@ fn analyze_file_inner(
 /// corrupt the file); in Power Save Mode nothing recomputes them at all.
 pub(super) fn current_quick_fixes(
     state: &crate::editor::EditorState,
-) -> &[(TextRange, Vec<inspections::QuickFix>)] {
-    if state.semantic_version == Some(state.doc.version()) {
-        &state.quick_fixes
-    } else {
-        &[]
+) -> std::borrow::Cow<'_, [(TextRange, Vec<inspections::QuickFix>)]> {
+    let own: &[(TextRange, Vec<inspections::QuickFix>)] =
+        if state.semantic_version == Some(state.doc.version()) {
+            &state.quick_fixes
+        } else {
+            &[]
+        };
+    // External annotators (PHP quality tools) add fixes for the same text version.
+    match state
+        .external_fixes
+        .as_ref()
+        .filter(|(version, fixes)| *version == state.doc.version() && !fixes.is_empty())
+    {
+        Some((_, external)) => {
+            let mut all = own.to_vec();
+            all.extend(external.iter().cloned());
+            std::borrow::Cow::Owned(all)
+        }
+        None => std::borrow::Cow::Borrowed(own),
     }
 }
 
@@ -1510,7 +1524,7 @@ mod tests {
                 .find(|q| q.title == "Remove unused import 'os'")
                 .cloned()
         };
-        let fix = unused_os(current_quick_fixes(&state))
+        let fix = unused_os(&current_quick_fixes(&state))
             .expect("the fix is offered for the analysed text");
         // Applied to the text it was computed for, it removes the import.
         let mut fresh = EditorState::from_text(src, Language::Python);
@@ -1723,9 +1737,18 @@ mod tests {
         inputs.inspections.project_symbols = Arc::new(symbols);
         // The module-constant naming rule is opt-in; it supplies the problems.
         inputs.inspections.style.check_constants = true;
+        use super::typing_latency_tests::{other_thread_cpu_time, thread_cpu_time};
+        // Durations are the analysis threads' CPU time where the platform has
+        // a per-thread clock: a loaded machine delays when the remaining work
+        // runs, not how much of it a cancelled run still does.
         let started = Instant::now();
+        let cpu_started = thread_cpu_time();
         let full = analyze_file(&db, &file, &inputs, &CancellationToken::new()).unwrap();
-        let total = started.elapsed();
+        let total = match (cpu_started, thread_cpu_time()) {
+            (Some(before), Some(after)) => after.saturating_sub(before),
+            _ => started.elapsed(),
+        };
+        let wall_total = started.elapsed();
         assert!(full.diagnostics.len() > 5000, "{}", full.diagnostics.len());
         // Cancel at points spread over a run: each ends soon after.
         let bound = Duration::from_millis(100).max(total / 5);
@@ -1737,15 +1760,21 @@ mod tests {
                     (db.clone(), file.clone(), inputs.clone(), token.clone());
                 std::thread::spawn(move || {
                     let result = analyze_file(&db, &file, &inputs, &token);
-                    (result.is_err(), Instant::now())
+                    (result.is_err(), Instant::now(), thread_cpu_time())
                 })
             };
-            std::thread::sleep(total * step / 10);
+            std::thread::sleep(wall_total * step / 10);
             let cancelled = Instant::now();
+            let cpu_at_cancel = other_thread_cpu_time(&worker);
             token.cancel();
-            let (stopped, ended) = worker.join().unwrap();
+            let (stopped, ended, cpu_at_end) = worker.join().unwrap();
             if stopped {
-                worst = worst.max(ended.saturating_duration_since(cancelled));
+                worst = worst.max(match (cpu_at_cancel, cpu_at_end) {
+                    (Some(before), Some(after)) if cpu_started.is_some() => {
+                        after.saturating_sub(before)
+                    }
+                    _ => ended.saturating_duration_since(cancelled),
+                });
             }
         }
         assert!(

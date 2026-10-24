@@ -41,6 +41,8 @@ pub struct Workspace {
     indexed_root: PathBuf,
     history_path: Option<PathBuf>,
     query: Query,
+    /// The author filter was edited since the log last reloaded for it.
+    author_edited: bool,
     index: Option<Index>,
     tabs: Vec<LogTab>,
     active: usize,
@@ -93,6 +95,7 @@ impl Default for Workspace {
             indexed_root: PathBuf::new(),
             history_path: None,
             query: Query::default(),
+            author_edited: false,
             index: None,
             tabs: vec![LogTab {
                 name: "Log".into(),
@@ -970,11 +973,13 @@ impl GitPanel {
                     ui.close();
                 }
             });
-            if ui
+            let author = ui
                 .text_edit_singleline(&mut self.log_workspace.query.author)
-                .on_hover_text("Name, email, me, or empty for anyone")
-                .lost_focus()
-            {
+                .on_hover_text("Name, email, me, or empty for anyone");
+            self.log_workspace.author_edited |= author.changed();
+            // Leaving the field applies an edited filter; tabbing through
+            // it unchanged does not re-index the log.
+            if author.lost_focus() && std::mem::take(&mut self.log_workspace.author_edited) {
                 reload = true;
             }
             ui.menu_button("Date", |ui| {

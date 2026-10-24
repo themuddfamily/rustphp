@@ -1,0 +1,652 @@
+//! PHP Type Hierarchy (Ctrl+H, incl. interfaces and traits), Method
+//! Hierarchy, implementation/override gutter icons and class diagrams, all
+//! from the project's PHP index (Call Hierarchy stays with the language
+//! server until the semantic model lands).
+
+use super::*;
+use crate::diagram_panel::DiagramClass;
+use crate::hierarchy_panel::HierarchyKind;
+use rustphp_index::php::{hierarchy::parents, HierarchyItem, PhpSymbolKind, Relation};
+use rustphp_semantic::hierarchy::HierarchyNode;
+
+/// What the caret is on in a PHP file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PhpTarget {
+    Class(String),
+    /// `(class FQN, method name)`.
+    Method(String, String),
+}
+
+/// The class or method at `offset`: a class name under the caret (resolved
+/// through namespace and imports), else the method or class around it.
+pub(super) fn php_target_at(text: &str, offset: u32) -> Option<PhpTarget> {
+    let symbols = rustphp_index::php::scan(text).symbols;
+    let method = symbols.iter().find(|symbol| {
+        symbol.kind == PhpSymbolKind::Method
+            && symbol.start <= offset
+            && offset <= symbol.body_end.max(symbol.end)
+    });
+    if let Some(method) = method.filter(|m| m.start <= offset && offset <= m.end) {
+        let (class, name) = method.fqn.split_once("::")?;
+        return Some(PhpTarget::Method(class.to_owned(), name.to_owned()));
+    }
+    if let Some(name) = rustphp_index::php::extract::class_name_at(text, offset) {
+        return Some(PhpTarget::Class(name));
+    }
+    if let Some(method) = method {
+        let (class, name) = method.fqn.split_once("::")?;
+        return Some(PhpTarget::Method(class.to_owned(), name.to_owned()));
+    }
+    symbols
+        .iter()
+        .filter(|symbol| {
+            symbol.kind.is_class_like()
+                && symbol.start <= offset
+                && offset <= symbol.body_end.max(symbol.end)
+        })
+        .max_by_key(|symbol| symbol.start)
+        .map(|symbol| PhpTarget::Class(symbol.fqn.clone()))
+}
+
+fn short(fqn: &str) -> &str {
+    match fqn.rsplit_once("::") {
+        Some((class, member)) => {
+            let _ = class;
+            member
+        }
+        None => fqn.rsplit('\\').next().unwrap_or(fqn),
+    }
+}
+
+fn node(item: &HierarchyItem) -> HierarchyNode {
+    let relation = match item.relation {
+        Some(Relation::Extends) => "extends · ",
+        Some(Relation::Implements) => "implements · ",
+        Some(Relation::UsesTrait) => "uses trait · ",
+        None => "",
+    };
+    let kind = match item.kind {
+        PhpSymbolKind::Interface => "interface",
+        PhpSymbolKind::Trait => "trait",
+        PhpSymbolKind::Enum => "enum",
+        PhpSymbolKind::Method => "method",
+        _ => "class",
+    };
+    let (name, container) = match item.fqn.split_once("::") {
+        Some((class, method)) => (
+            format!("{}::{method}()", short(class)),
+            class.rsplit_once('\\').map_or("", |(ns, _)| ns).to_owned(),
+        ),
+        None => (
+            short(&item.fqn).to_owned(),
+            item.fqn
+                .rsplit_once('\\')
+                .map_or("", |(ns, _)| ns)
+                .to_owned(),
+        ),
+    };
+    HierarchyNode {
+        name,
+        path: item.path.clone(),
+        range: TextRange::new(TextSize::new(item.start), TextSize::new(item.end)),
+        detail: format!(
+            "{relation}{kind}{}",
+            if container.is_empty() {
+                String::new()
+            } else {
+                format!(" · {container}")
+            }
+        ),
+        children: item.children.iter().map(node).collect(),
+    }
+}
+
+impl IdeApp {
+    /// The current text of `path` (an open editor, else the file).
+    fn php_text(&self, path: &Path) -> Option<String> {
+        self.tabs
+            .iter()
+            .find(|tab| tab.state.path.as_deref() == Some(path))
+            .map(|tab| tab.state.doc.text())
+            .or_else(|| {
+                if crate::archive_path::is_phar_url(path) {
+                    crate::archive_path::read_entry(path).ok()
+                } else {
+                    std::fs::read_to_string(path).ok()
+                }
+            })
+    }
+
+    fn php_active(&self) -> Option<(PathBuf, u32)> {
+        let tab = self.tabs.get(self.active?)?;
+        (tab.state.language == Language::Php).then_some(())?;
+        Some((tab.state.path.clone()?, tab.state.primary().head().into()))
+    }
+
+    /// Ctrl+H / Method Hierarchy in a PHP file; false when not handled.
+    pub(super) fn php_hierarchy(&mut self, kind: HierarchyKind) -> bool {
+        let Some((path, offset)) = self.php_active() else {
+            return false;
+        };
+        self.php_hierarchy_at(kind, &path, offset)
+    }
+
+    pub(super) fn php_hierarchy_at(
+        &mut self,
+        kind: HierarchyKind,
+        path: &Path,
+        offset: u32,
+    ) -> bool {
+        if matches!(kind, HierarchyKind::Callers | HierarchyKind::Callees) {
+            return false;
+        }
+        let Some(build) = self.php_index.current() else {
+            self.set_status("The PHP index is being built; try again when indexing finishes");
+            return true;
+        };
+        let Some(text) = self.php_text(path) else {
+            return false;
+        };
+        let Some(target) = php_target_at(&text, offset) else {
+            self.set_status("Place the caret on a class, interface, trait, enum or method");
+            return true;
+        };
+        let index = &build.index;
+        let filter = &build.plan.filter;
+        let graph = build.graph();
+        let (title, roots) = match (&target, kind) {
+            (PhpTarget::Method(class, name), _) if kind == HierarchyKind::Method => (
+                format!("Method Hierarchy of {}::{name}()", short(class)),
+                graph
+                    .method_hierarchy(index, filter, class, name)
+                    .map(|item| vec![node(&item)])
+                    .unwrap_or_default(),
+            ),
+            (PhpTarget::Method(class, _), _) | (PhpTarget::Class(class), _) => {
+                let class = class.clone();
+                let roots = match kind {
+                    HierarchyKind::Supertypes => graph
+                        .supertypes(index, filter, &class)
+                        .map(|item| vec![node(&item)])
+                        .unwrap_or_default(),
+                    HierarchyKind::Subtypes => graph
+                        .subtypes(index, filter, &class)
+                        .map(|item| vec![node(&item)])
+                        .unwrap_or_default(),
+                    _ => {
+                        let mut roots = Vec::new();
+                        if let Some(item) = graph.supertypes(index, filter, &class) {
+                            let mut up = node(&item);
+                            up.detail = "Supertypes".into();
+                            roots.push(up);
+                        }
+                        if let Some(item) = graph.subtypes(index, filter, &class) {
+                            let mut down = node(&item);
+                            down.detail = "Subtypes".into();
+                            roots.push(down);
+                        }
+                        roots
+                    }
+                };
+                (format!("{} of {}", kind.title(), short(&class)), roots)
+            }
+        };
+        if roots.is_empty() {
+            self.set_status("Hierarchy: nothing found at this symbol (is it indexed?)");
+            return true;
+        }
+        self.hierarchy_panel.set(kind, title, roots);
+        self.hierarchy_panel.origin =
+            Some((path.to_path_buf(), TextRange::empty(TextSize::new(offset))));
+        self.bottom = Some(BottomTool::Hierarchy);
+        true
+    }
+
+    /// Go to Implementation(s) (Ctrl+Alt+B) in a PHP file: subtypes of the
+    /// class at the caret, or overrides of the method.
+    pub(super) fn php_goto_implementation(&mut self) -> bool {
+        let Some((path, offset)) = self.php_active() else {
+            return false;
+        };
+        let Some(build) = self.php_index.current() else {
+            return false;
+        };
+        let Some(target) = self
+            .php_text(&path)
+            .and_then(|text| php_target_at(&text, offset))
+        else {
+            return false;
+        };
+        let index = &build.index;
+        let filter = &build.plan.filter;
+        let graph = build.graph();
+        let hits: Vec<_> = match &target {
+            PhpTarget::Class(class) => graph
+                .all_subtypes(class)
+                .iter()
+                .filter_map(|sub| index.class(sub, filter))
+                .collect(),
+            PhpTarget::Method(class, name) => graph.overriding_methods(index, filter, class, name),
+        };
+        let locations = hits
+            .into_iter()
+            .map(|hit| features::Location {
+                path: hit.file.path.clone(),
+                range: TextRange::new(
+                    TextSize::new(hit.symbol.start),
+                    TextSize::new(hit.symbol.end),
+                ),
+                is_stub: false,
+            })
+            .collect();
+        self.navigate_locations(locations, "No implementations found");
+        true
+    }
+
+    /// Gutter icons for a PHP editor: ↑ on classes with parents and methods
+    /// that override/implement, ↓ on types with subtypes and overridden
+    /// methods. Recomputed when the text or the index changes.
+    pub(super) fn php_gutter_markers(
+        &mut self,
+        index: usize,
+    ) -> Vec<super::gutter_actions::Marker> {
+        let Some(build) = self.php_index.current() else {
+            return Vec::new();
+        };
+        let state = &self.tabs[index].state;
+        let key = (
+            state.doc.identity(),
+            state.doc.version(),
+            self.php_index.generation(),
+        );
+        if let Some((cached, markers)) = &self.php_gutter {
+            if *cached == key {
+                return markers.clone();
+            }
+        }
+        let text = state.doc.text();
+        let symbols = rustphp_index::php::scan(&text).symbols;
+        let index_ref = &build.index;
+        let filter = &build.plan.filter;
+        let graph = build.graph();
+        let location = |hit: rustphp_index::php::PhpHit| features::Location {
+            path: hit.file.path.clone(),
+            range: TextRange::new(
+                TextSize::new(hit.symbol.start),
+                TextSize::new(hit.symbol.end),
+            ),
+            is_stub: matches!(hit.file.origin, rustphp_index::php::PhpOrigin::Stub(_)),
+        };
+        let mut markers = Vec::new();
+        for symbol in &symbols {
+            let (supers, implementations) = if symbol.kind.is_class_like() {
+                let supers: Vec<_> = parents(symbol)
+                    .filter_map(|(parent, _)| index_ref.class(parent, filter))
+                    .map(location)
+                    .collect();
+                let subs: Vec<_> = graph
+                    .direct_subtypes(&symbol.fqn)
+                    .iter()
+                    .filter_map(|(child, _)| index_ref.class(child, filter))
+                    .map(location)
+                    .collect();
+                (supers, subs)
+            } else if symbol.kind == PhpSymbolKind::Method {
+                let Some((class, name)) = symbol.fqn.split_once("::") else {
+                    continue;
+                };
+                let supers: Vec<_> = graph
+                    .super_methods(index_ref, filter, class, name)
+                    .into_iter()
+                    .take(1)
+                    .map(location)
+                    .collect();
+                let overrides: Vec<_> = graph
+                    .overriding_methods(index_ref, filter, class, name)
+                    .into_iter()
+                    .take(200)
+                    .map(location)
+                    .collect();
+                (supers, overrides)
+            } else {
+                continue;
+            };
+            if !supers.is_empty() || !implementations.is_empty() {
+                markers.push(super::gutter_actions::Marker {
+                    offset: TextSize::new(symbol.start),
+                    supers,
+                    implementations,
+                });
+            }
+        }
+        self.php_gutter = Some((key, markers.clone()));
+        markers
+    }
+
+    /// Show Diagram in a PHP file: its classes with their supertypes
+    /// (inheritance, implementation, trait use) and members, from the index.
+    pub(super) fn php_show_diagram(&mut self) -> bool {
+        let Some((path, _)) = self.php_active() else {
+            return false;
+        };
+        let Some(build) = self.php_index.current() else {
+            self.set_status("The PHP index is being built; try again when indexing finishes");
+            return true;
+        };
+        let Some(text) = self.php_text(&path) else {
+            return true;
+        };
+        let file_classes: Vec<String> = rustphp_index::php::scan(&text)
+            .symbols
+            .into_iter()
+            .filter(|symbol| symbol.kind.is_class_like())
+            .map(|symbol| symbol.fqn)
+            .collect();
+        let (classes, implementations, dependencies, truncated) =
+            php_diagram(&build.index, &build.plan.filter, &file_classes, 60);
+        if classes.is_empty() {
+            self.set_status("No classes in this file");
+            return true;
+        }
+        let title = format!(
+            "Classes in {}{}",
+            path.file_name().unwrap_or_default().to_string_lossy(),
+            if truncated { " (first 60 classes)" } else { "" }
+        );
+        if let Some(project) = &self.project {
+            self.diagram_panel.project_context(&project.root);
+        }
+        self.diagram_panel.set(title, classes);
+        self.diagram_panel.implementations = implementations;
+        self.diagram_panel.dependencies = dependencies;
+        self.diagram_panel.show_dependencies = true;
+        self.diagram_panel.show_implementations = true;
+        self.bottom = Some(BottomTool::Diagram);
+        true
+    }
+}
+
+/// Diagram classes for `roots` and their supertypes (breadth first, at most
+/// `limit`): extends and implements are bases (implementations marked), trait
+/// use is a dependency edge.
+#[allow(clippy::type_complexity)]
+pub(super) fn php_diagram(
+    index: &rustphp_index::php::PhpIndex,
+    filter: &rustphp_index::php::PhpIndexFilter,
+    roots: &[String],
+    limit: usize,
+) -> (
+    Vec<DiagramClass>,
+    Vec<(String, String)>,
+    Vec<(String, String)>,
+    bool,
+) {
+    let id = |fqn: &str| fqn.trim_start_matches('\\').to_ascii_lowercase();
+    let mut queue: std::collections::VecDeque<String> = roots.iter().cloned().collect();
+    let mut seen = std::collections::HashSet::new();
+    let (mut classes, mut implementations, mut dependencies) = (Vec::new(), Vec::new(), Vec::new());
+    let mut truncated = false;
+    while let Some(fqn) = queue.pop_front() {
+        if !seen.insert(id(&fqn)) {
+            continue;
+        }
+        if classes.len() >= limit {
+            truncated = true;
+            break;
+        }
+        let Some(hit) = index.class(&fqn, filter) else {
+            continue;
+        };
+        let symbol = hit.symbol;
+        let mut bases = Vec::new();
+        for (parent, relation) in parents(symbol) {
+            match relation {
+                Relation::UsesTrait => dependencies.push((id(&symbol.fqn), id(parent))),
+                Relation::Implements => {
+                    bases.push(id(parent));
+                    implementations.push((id(&symbol.fqn), id(parent)));
+                }
+                Relation::Extends => bases.push(id(parent)),
+            }
+            queue.push_back(parent.to_owned());
+        }
+        let (mut fields, mut methods) = (Vec::new(), Vec::new());
+        for member in index.members(&symbol.fqn, filter) {
+            let name = member.symbol.name.clone();
+            match member.symbol.kind {
+                PhpSymbolKind::Method => methods.push(format!("{name}()")),
+                PhpSymbolKind::EnumCase => fields.push(format!("case {name}")),
+                PhpSymbolKind::ClassConstant => fields.push(format!("const {name}")),
+                _ => fields.push(name),
+            }
+        }
+        let stereotype = match symbol.kind {
+            PhpSymbolKind::Interface => " «interface»",
+            PhpSymbolKind::Trait => " «trait»",
+            PhpSymbolKind::Enum => " «enum»",
+            _ => "",
+        };
+        classes.push(DiagramClass {
+            id: id(&symbol.fqn),
+            name: format!("{}{stereotype}", short(&symbol.fqn)),
+            path: hit.file.path.clone(),
+            range: TextRange::new(TextSize::new(symbol.start), TextSize::new(symbol.end)),
+            bases,
+            fields,
+            methods,
+        });
+    }
+    // Edges only between classes on the diagram.
+    let present: std::collections::HashSet<String> = classes.iter().map(|c| c.id.clone()).collect();
+    for class in &mut classes {
+        class.bases.retain(|base| present.contains(base));
+    }
+    implementations.retain(|(a, b)| present.contains(a) && present.contains(b));
+    dependencies.retain(|(a, b)| present.contains(a) && present.contains(b));
+    (classes, implementations, dependencies, truncated)
+}
+
+impl IdeApp {
+    /// Settings › Tools › Shared Indexes › PHP: the bundles in use, and
+    /// local generation of stubs (per PHP version) and package bundles.
+    pub(super) fn php_shared_indexes_section(&mut self, ui: &mut egui::Ui) {
+        let dim = self.theme.text_dim;
+        ui.heading("PHP");
+        ui.label(
+            egui::RichText::new("Pre-scanned declarations of the bundled rustphp-stubs (one bundle per PHP version) and of Composer packages by name@version. A PHP index build takes a file's declarations from a bundle holding the same content instead of scanning it. Bundles are generated locally into the index directory (or shipped in shared-indexes/ next to RustPHP); nothing is uploaded.")
+                .color(dim),
+        );
+        let cache = crate::symbol_index::index_dir();
+        let bundles =
+            rustphp_index::php::shared::bundles_in(&[cache.join(crate::php_index::SHARED_DIR)]);
+        if let Some(build) = self.php_index.current() {
+            ui.label(format!(
+                "Project index: {} files, {} symbols; {} files from shared indexes in the last build",
+                build.stats.files, build.stats.symbols, build.stats.from_shared
+            ));
+            if let Some(shared) = &build.plan.input.shared {
+                ui.label(format!("In use: {}", shared.names.join(", ")));
+            }
+        }
+        for bundle in &bundles {
+            let size = std::fs::metadata(bundle).map(|m| m.len()).unwrap_or(0);
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} · {} KB",
+                    bundle.file_name().unwrap_or_default().to_string_lossy(),
+                    size / 1024
+                ))
+                .monospace(),
+            );
+        }
+        let level = self
+            .php_index
+            .current()
+            .and_then(|build| build.plan.filter.language_level)
+            .map(|(major, minor)| format!("{major}.{minor}"))
+            .unwrap_or_else(|| "8.4".into());
+        ui.horizontal_wrapped(|ui| {
+            let busy = self.php_index.exporting();
+            if ui
+                .add_enabled(
+                    !busy,
+                    egui::Button::new(format!("Generate for PHP {level} and popular packages")),
+                )
+                .on_hover_text(crate::php_index::POPULAR_PACKAGES.join(", "))
+                .clicked()
+            {
+                self.php_index
+                    .start_export(&cache, vec![level.clone()], false);
+            }
+            if ui
+                .add_enabled(
+                    !busy,
+                    egui::Button::new("Generate for every installed package"),
+                )
+                .clicked()
+            {
+                self.php_index
+                    .start_export(&cache, vec![level.clone()], true);
+            }
+            if !bundles.is_empty()
+                && ui
+                    .add_enabled(!busy, egui::Button::new("Delete PHP bundles"))
+                    .clicked()
+            {
+                for bundle in &bundles {
+                    let _ = std::fs::remove_file(bundle);
+                }
+                self.php_index.files_changed();
+            }
+        });
+        if let Some(message) = &self.php_index.export_message {
+            ui.label(egui::RichText::new(message).color(dim));
+        }
+        ui.separator();
+    }
+}
+
+/// [`php_diagram`] for the real-project test in `crate::php_index`.
+#[cfg(test)]
+#[allow(clippy::type_complexity)]
+pub(crate) fn php_diagram_for_tests(
+    index: &rustphp_index::php::PhpIndex,
+    filter: &rustphp_index::php::PhpIndexFilter,
+    roots: &[String],
+    limit: usize,
+) -> (
+    Vec<DiagramClass>,
+    Vec<(String, String)>,
+    Vec<(String, String)>,
+    bool,
+) {
+    php_diagram(index, filter, roots, limit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SRC: &str = "<?php\nnamespace App;\nuse Vendor\\Base;\ninterface Shape { public function area(): float; }\ntrait Named { public function name() {} }\nabstract class Polygon extends Base implements Shape {\n    use Named;\n    public const SIDES = 0;\n    protected $label;\n    public function area(): float { return 0; }\n}\nfinal class Square extends Polygon { public function area(): float { return 1; } }\n";
+
+    fn index() -> (
+        rustphp_index::php::PhpIndex,
+        rustphp_index::php::PhpIndexFilter,
+    ) {
+        let mut index = rustphp_index::php::PhpIndex::default();
+        index.insert(
+            "/p/src/model.php".into(),
+            rustphp_index::php::PhpOrigin::Project,
+            rustphp_index::php::scan(SRC),
+        );
+        index.insert(
+            "/p/vendor/base.php".into(),
+            rustphp_index::php::PhpOrigin::Vendor("vendor/base".into()),
+            rustphp_index::php::scan("<?php namespace Vendor; class Base {}"),
+        );
+        (index, Default::default())
+    }
+
+    #[test]
+    fn caret_targets_classes_by_name_and_methods_by_body() {
+        let at = |needle: &str| php_target_at(SRC, (SRC.find(needle).unwrap() + 1) as u32);
+        assert_eq!(
+            at("Base implements"),
+            Some(PhpTarget::Class("Vendor\\Base".into()))
+        );
+        assert_eq!(
+            at("Polygon extends"),
+            Some(PhpTarget::Class("App\\Polygon".into()))
+        );
+        assert_eq!(
+            at("return 1"),
+            Some(PhpTarget::Method("App\\Square".into(), "area".into()))
+        );
+        assert_eq!(
+            at("protected $label"),
+            Some(PhpTarget::Class("App\\Polygon".into()))
+        );
+    }
+
+    #[test]
+    fn diagram_has_inheritance_implementation_and_trait_edges_with_members() {
+        let (index, filter) = index();
+        let (classes, implementations, dependencies, truncated) = php_diagram(
+            &index,
+            &filter,
+            &["App\\Square".into(), "App\\Polygon".into()],
+            60,
+        );
+        assert!(!truncated);
+        let names: Vec<_> = classes.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Square",
+                "Polygon",
+                "Base",
+                "Shape «interface»",
+                "Named «trait»"
+            ]
+        );
+        let polygon = &classes[1];
+        assert_eq!(polygon.bases, ["vendor\\base", "app\\shape"]);
+        assert_eq!(polygon.fields, ["const SIDES", "$label"]);
+        assert_eq!(polygon.methods, ["area()"]);
+        assert_eq!(
+            implementations,
+            [("app\\polygon".to_string(), "app\\shape".to_string())]
+        );
+        assert_eq!(
+            dependencies,
+            [("app\\polygon".to_string(), "app\\named".to_string())]
+        );
+        let (classes, _, _, truncated) = php_diagram(&index, &filter, &["App\\Square".into()], 2);
+        assert!(truncated && classes.len() == 2);
+    }
+
+    #[test]
+    fn hierarchy_items_become_panel_nodes_with_relations() {
+        let (index, filter) = index();
+        let graph = rustphp_index::php::TypeGraph::build(&index, &filter);
+        let up = graph.supertypes(&index, &filter, "App\\Square").unwrap();
+        let tree = node(&up);
+        assert_eq!(tree.name, "Square");
+        assert_eq!(tree.detail, "class · App");
+        let polygon = &tree.children[0];
+        assert_eq!(polygon.detail, "extends · class · App");
+        let details: Vec<_> = polygon.children.iter().map(|c| c.detail.as_str()).collect();
+        assert_eq!(
+            details,
+            [
+                "extends · class · Vendor",
+                "implements · interface · App",
+                "uses trait · trait · App"
+            ]
+        );
+        let method = graph
+            .method_hierarchy(&index, &filter, "App\\Square", "area")
+            .unwrap();
+        assert_eq!(node(&method).name, "Shape::area()");
+    }
+}

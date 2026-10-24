@@ -267,10 +267,7 @@ pub fn render_doc(doc: &str) -> String {
             let rest = words.next().unwrap_or_default();
             if ty.starts_with('$') {
                 // `@param $name description` without a type.
-                return format!(
-                    "`{ty}` {}",
-                    inline_tags(format!("{var} {rest}").trim())
-                );
+                return format!("`{ty}` {}", inline_tags(format!("{var} {rest}").trim()));
             }
             format!("`{ty} {var}` {}", inline_tags(rest))
                 .trim()

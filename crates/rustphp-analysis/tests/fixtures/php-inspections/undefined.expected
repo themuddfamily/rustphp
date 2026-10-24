@@ -1,0 +1,10 @@
+14:16 PhpUndefinedMethodInspection: Method 'missingMethod' not found in 'User'
+16:21 PhpUndefinedFieldInspection: Property 'nickname' not found in 'User'
+17:9 PhpUnusedLocalVariableInspection: Local variable '$other' is assigned but never read
+17:22 PhpUndefinedClassInspection: Undefined class 'Missing\Thing'
+18:9 PhpUnusedLocalVariableInspection: Local variable '$case' is assigned but never read
+18:21 PhpClassNameCaseInspection: Class name 'user' differs in case from its declaration 'User' [fix: Change to 'User']
+20:9 PhpUndefinedFunctionInspection: Undefined function 'undefined_helper'
+23:14 PhpUndefinedConstantInspection: Undefined constant 'UNDEFINED_CONSTANT'
+30:25 PhpUndefinedVariableInspection: Undefined variable '$ghost'
+51:54 PhpUndefinedVariableInspection: Undefined variable '$undefinedVar'

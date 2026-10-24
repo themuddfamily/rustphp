@@ -420,3 +420,173 @@ impl Drop for ChildGuard {
         let _ = self.0.wait();
     }
 }
+
+fn extras() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/php_fixtures/extras.php")
+}
+
+#[test]
+fn method_breakpoints_on_call_and_return() {
+    let script = extras();
+    let Some(mut run) = start(&script, PathMapper::default(), DbgpOptions::default()) else {
+        return;
+    };
+    let b = &mut run.backend;
+    let results =
+        b.set_function_breakpoints(&["Billing::charge".into(), "vendor_double:return".into()]);
+    assert!(results.iter().all(|r| r.verified), "{results:?}");
+    b.configuration_done().unwrap();
+    wait_stop(b);
+    assert_eq!(top_line(b).0, "Billing->charge");
+    b.resume(Resume::Continue).unwrap();
+    wait_stop(b);
+    let (name, _) = top_line(b);
+    assert_eq!(name, "vendor_double");
+    assert_eq!(b.evaluate("$twice", Some(1), "watch").unwrap().value, "10");
+    b.disconnect(true);
+}
+
+#[test]
+fn exception_class_breakpoints_match_subclasses() {
+    let script = extras();
+    let Some(mut run) = start(&script, PathMapper::default(), DbgpOptions::default()) else {
+        return;
+    };
+    let b = &mut run.backend;
+    // The parent class matches the thrown subclass.
+    b.set_exception_breakpoints(&["RuntimeException".into()])
+        .unwrap();
+    b.configuration_done().unwrap();
+    assert_eq!(wait_stop(b), "exception");
+    assert_eq!(b.exception_info().unwrap().0, "PaymentFailed");
+    assert_eq!(top_line(b), ("risky".into(), 18));
+    b.disconnect(true);
+}
+
+#[test]
+fn step_filters_skip_vendor_code() {
+    let script = extras();
+    let vendor = script.parent().unwrap().join("vendor");
+    let options = DbgpOptions {
+        skipped_paths: vec![vendor],
+        ..Default::default()
+    };
+    let Some(mut run) = start(&script, PathMapper::default(), options) else {
+        return;
+    };
+    let b = &mut run.backend;
+    b.set_breakpoints(&script, &[bp(8)]);
+    b.configuration_done().unwrap();
+    wait_stop(b);
+    // Stepping into vendor_double() does not stop inside vendor/.
+    b.resume(Resume::StepInto).unwrap();
+    wait_stop(b);
+    let frames = b.stack().unwrap();
+    assert!(
+        !frames[0]
+            .path
+            .as_ref()
+            .unwrap()
+            .to_string_lossy()
+            .contains("/vendor/"),
+        "{frames:?}"
+    );
+    assert_eq!(frames[0].name, "Billing->charge");
+    b.disconnect(true);
+}
+
+#[test]
+fn pause_through_the_control_socket() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let script = extras();
+    let Some(php) = php() else {
+        return;
+    };
+    let listener = XdebugListener::start(&[0], true, 4).unwrap();
+    let env = debug_environment(
+        DebuggerKind::Xdebug3,
+        "127.0.0.1",
+        listener.port(),
+        "RUSTPHP-TEST",
+        xdebug_extension_to_load(&php).as_deref(),
+    );
+    let child = Command::new(&php)
+        .args(&env.php_args)
+        .arg(&script)
+        .env("RUSTPHP_SPIN", "1")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _guard = ChildGuard(child);
+    let incoming = listener.next_timeout(Duration::from_secs(20)).unwrap();
+    assert!(incoming.connection.init.ctrl_socket.is_some());
+    let mut b = DbgpBackend::new(
+        incoming.connection,
+        PathMapper::default(),
+        DbgpOptions::default(),
+    )
+    .unwrap();
+    b.configuration_done().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    b.pause().unwrap();
+    assert_eq!(wait_stop(&mut b), "pause");
+    assert_eq!(top_line(&mut b).0, "{main}");
+    b.disconnect(true);
+}
+
+#[test]
+fn console_completion_from_frame_variables_and_functions() {
+    let script = extras();
+    let Some(mut run) = start(&script, PathMapper::default(), DbgpOptions::default()) else {
+        return;
+    };
+    let b = &mut run.backend;
+    b.set_breakpoints(&script, &[bp(9)]);
+    b.configuration_done().unwrap();
+    wait_stop(b);
+    let vars = b.completions(Some(1), "$to");
+    assert_eq!(vars, vec!["$total".to_string()]);
+    assert!(b.completions(Some(1), "$").contains(&"$amount".to_string()));
+    let functions = b.completions(Some(1), "str_rep");
+    assert!(
+        functions.contains(&"str_repeat".to_string()),
+        "{functions:?}"
+    );
+    assert!(b
+        .completions(Some(1), "vendor_d")
+        .contains(&"vendor_double".to_string()));
+    b.disconnect(true);
+}
+
+#[test]
+fn evald_code_has_a_source() {
+    let Some(_) = php() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("eval.php");
+    std::fs::write(
+        &script,
+        "<?php\neval('$z = 41;' . \"\\n\" . 'xdebug_break();' . \"\\n\" . '$z++;');\n",
+    )
+    .unwrap();
+    let Some(mut run) = start(&script, PathMapper::default(), DbgpOptions::default()) else {
+        return;
+    };
+    let b = &mut run.backend;
+    b.configuration_done().unwrap();
+    wait_stop(b);
+    let frames = b.stack().unwrap();
+    let uri = frames[0]
+        .code_uri
+        .clone()
+        .expect("eval'd code has an engine URI");
+    assert!(uri.starts_with("dbgp://"), "{uri}");
+    assert_eq!(frames[0].path, None);
+    let code = b.source_uri(&uri).unwrap();
+    assert!(code.contains("xdebug_break()"), "{code}");
+    assert_eq!(frames[1].path.as_deref(), Some(script.as_path()));
+    b.disconnect(true);
+}

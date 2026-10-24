@@ -22,13 +22,43 @@ use rustphp_project::configuration_types::ConfigurationType;
 use rustphp_project::php::remote::PathMapping;
 use rustphp_project::php::{PhpProjectSettings, PhpServer};
 
+/// The path mappings of the deployment server (Settings › Deployment) that
+/// maps `remote_file` to an existing project file: `(server name, mappings)`.
+pub(super) fn deployment_mappings(
+    project_root: &Path,
+    remote_file: &str,
+) -> Option<(String, Vec<PathMapping>)> {
+    let config = rustphp_deploy::config::DeploymentConfig::load_or_default(project_root);
+    config.servers.iter().find_map(|server| {
+        let local = rustphp_deploy::paths::local_path(server, project_root, remote_file)?;
+        if !local.is_file() {
+            return None;
+        }
+        let mappings = server
+            .effective_mappings()
+            .iter()
+            .map(|m| {
+                PathMapping::new(
+                    rustphp_deploy::paths::mapping_local_root(project_root, m),
+                    rustphp_deploy::paths::mapping_remote_root(server, m),
+                )
+            })
+            .collect();
+        Some((server.name.clone(), mappings))
+    })
+}
+
 /// A debug launch waiting for its engine to connect.
 struct PhpLaunch {
     key: String,
     name: String,
     config: RunConfig,
     mappings: Vec<PathMapping>,
-    run_session: u64,
+    /// The Run session of the launched process; `None` for PHP Remote Debug
+    /// configurations, which wait until listening stops.
+    run_session: Option<u64>,
+    /// A PHPUnit / Pest run in the Test Runner: kept while tests run.
+    test_run: bool,
     connections: usize,
 }
 
@@ -49,6 +79,8 @@ pub(super) struct IncomingForm {
 #[derive(Default)]
 pub(super) struct PhpDebugState {
     listener: Option<XdebugListener>,
+    /// Zend Debugger listener (Settings › PHP › Debug › Zend Debugger port).
+    pub(super) zend: Option<rustphp_debug::php::zend::ZendListener>,
     launches: Vec<PhpLaunch>,
     incoming: Vec<IncomingForm>,
     /// PHP debug sessions: `(session id, has paused)`.
@@ -73,6 +105,9 @@ impl IdeApp {
     pub(super) fn toggle_php_listening(&mut self) {
         if self.php_debug.listener.take().is_some() {
             self.php_debug_listening = None;
+            self.php_debug.zend = None;
+            // Remote Debug configurations wait only while listening.
+            self.php_debug.launches.retain(|l| l.run_session.is_some());
             self.set_status(tr_static("Stopped listening for PHP debug connections"));
         } else if let Some(port) = self.ensure_php_listening() {
             self.set_status(format!(
@@ -96,6 +131,17 @@ impl IdeApp {
             Ok(listener) => {
                 let port = listener.port();
                 self.php_debug.listener = Some(listener);
+                if settings.zend_port != 0 {
+                    match rustphp_debug::php::zend::ZendListener::bind(
+                        settings.zend_port,
+                        !settings.accept_external,
+                    ) {
+                        Ok(zend) => self.php_debug.zend = Some(zend),
+                        Err(error) => {
+                            log::info!("Zend Debugger port {}: {error}", settings.zend_port)
+                        }
+                    }
+                }
                 self.php_debug_listening = Some(port);
                 Some(port)
             }
@@ -117,6 +163,15 @@ impl IdeApp {
         for connection in accepted {
             self.route_php_connection(connection);
         }
+        let zend: Vec<_> = self
+            .php_debug
+            .zend
+            .as_ref()
+            .map(|listener| std::iter::from_fn(|| listener.try_accept()).collect())
+            .unwrap_or_default();
+        for stream in zend {
+            self.start_zend_session(stream);
+        }
         // Launches whose process ended without a connection: Xdebug missing.
         let running: Vec<u64> = self
             .run_panel
@@ -126,8 +181,15 @@ impl IdeApp {
             .map(|s| s.id)
             .collect();
         let mut missing = Vec::new();
+        let tests_running = self.test_panel.is_running();
         self.php_debug.launches.retain(|launch| {
-            let alive = running.contains(&launch.run_session);
+            if launch.test_run {
+                return tests_running;
+            }
+            let Some(run_session) = launch.run_session else {
+                return true;
+            };
+            let alive = running.contains(&run_session);
             if !alive && launch.connections == 0 {
                 missing.push(launch.name.clone());
             }
@@ -226,7 +288,7 @@ impl IdeApp {
                     break_at_first_line(&settings.debug, mapper.is_mapped(&fileuri), inside);
                 let config = RunConfig {
                     name: server.name.clone(),
-                    ..RunConfig::default()
+                    ..Default::default()
                 };
                 self.start_php_session(
                     connection,
@@ -243,9 +305,34 @@ impl IdeApp {
                 let first = break_at_first_line(&settings.debug, true, inside);
                 let config = RunConfig {
                     name: name.clone(),
-                    ..RunConfig::default()
+                    ..Default::default()
                 };
                 self.start_php_session(connection, Vec::new(), first, name, config);
+            }
+            Route::Ask
+                if root
+                    .as_ref()
+                    .is_some_and(|r| deployment_mappings(r, &script).is_some()) =>
+            {
+                // A deployment server maps the file into the project.
+                let root = root.clone().unwrap_or_default();
+                let (server, mappings) = deployment_mappings(&root, &script).unwrap_or_default();
+                let mapper = PathMapper::new(mappings.clone());
+                let inside = mapper
+                    .to_local(&fileuri)
+                    .is_some_and(|local| local.starts_with(&root));
+                let first = break_at_first_line(&settings.debug, true, inside);
+                let config = RunConfig {
+                    name: server.clone(),
+                    ..Default::default()
+                };
+                self.start_php_session(
+                    connection,
+                    mappings,
+                    first,
+                    format!("{server} ({name})"),
+                    config,
+                );
             }
             Route::Ask => {
                 let remote_root = suggested_remote_root(&fileuri);
@@ -278,22 +365,82 @@ impl IdeApp {
         mappings: Vec<PathMapping>,
         first_line: bool,
         name: String,
-        mut config: RunConfig,
+        config: RunConfig,
     ) {
         let settings = self.settings_ui.php.project.debug.clone();
+        let root = self.project_root();
+        let expand = |path: &str| -> PathBuf {
+            match path.strip_prefix(rustphp_project::php::project_settings::PROJECT_DIR_MACRO) {
+                Some(rest) => root.join(rest.trim_start_matches(['/', '\\'])),
+                None if Path::new(path).is_absolute() => PathBuf::from(path),
+                None => root.join(path),
+            }
+        };
         let options = DbgpOptions {
             break_at_first_line: first_line,
             resolve_breakpoints: settings.resolve_breakpoints,
+            // The Debug window's Console shows the script's output.
+            redirect_output: true,
+            skipped_paths: if settings.step_filters {
+                settings.skipped_paths.iter().map(|p| expand(p)).collect()
+            } else {
+                Vec::new()
+            },
+            skipped_functions: if settings.step_filters {
+                settings.skipped_functions.clone()
+            } else {
+                Vec::new()
+            },
             ..Default::default()
         };
-        let backend = match DbgpBackend::new(connection, PathMapper::new(mappings), options) {
-            Ok(backend) => backend,
-            Err(error) => {
-                self.set_status(format!("PHP debug connection failed: {error}"));
-                return;
-            }
-        };
-        let port = match start_bridge(Box::new(backend), name.clone()) {
+        match DbgpBackend::new(connection, PathMapper::new(mappings), options) {
+            Ok(backend) => self.start_php_backend(Box::new(backend), name, config),
+            Err(error) => self.set_status(format!("PHP debug connection failed: {error}")),
+        }
+    }
+
+    /// A Zend Debugger connection: mapped through the server whose mappings
+    /// cover the script, else a deployment server, else as is.
+    fn start_zend_session(&mut self, stream: std::net::TcpStream) {
+        let mut backend =
+            match rustphp_debug::php::zend::ZendBackend::handshake(stream, PathMapper::default()) {
+                Ok(backend) => backend,
+                Err(error) => {
+                    self.set_status(format!("Zend Debugger connection failed: {error}"));
+                    return;
+                }
+            };
+        let settings = self.php_settings_snapshot();
+        let root = self.project_root();
+        let script = backend.script.clone();
+        let uri = rustphp_debug::php::mapping::path_to_uri(&script);
+        let mappings = settings
+            .servers
+            .iter()
+            .map(|s| s.path_mappings(&root))
+            .find(|m| {
+                PathMapper::new(m.clone())
+                    .to_local(&uri)
+                    .is_some_and(|p| p.is_file())
+            })
+            .or_else(|| deployment_mappings(&root, &script).map(|(_, m)| m))
+            .unwrap_or_default();
+        backend.set_mapper(PathMapper::new(mappings));
+        let name = Path::new(&script)
+            .file_name()
+            .map(|n| format!("Zend: {}", n.to_string_lossy()))
+            .unwrap_or_else(|| "Zend Debugger".into());
+        self.start_php_backend(Box::new(backend), name, RunConfig::default());
+    }
+
+    /// Serves `backend` through the DAP bridge to a new debug session.
+    fn start_php_backend(
+        &mut self,
+        backend: Box<dyn rustphp_debug::php::DebugBackend>,
+        name: String,
+        mut config: RunConfig,
+    ) {
+        let port = match start_bridge(backend, name.clone()) {
             Ok(port) => port,
             Err(error) => {
                 self.set_status(format!("Cannot start the PHP debugger: {error}"));
@@ -353,18 +500,50 @@ impl IdeApp {
         self.php_debug.next_key += 1;
         let key = format!("RUSTPHP-{}-{}", std::process::id(), self.php_debug.next_key);
         let mut debug_cfg = cfg.clone();
-        let php = cfg
+        // Remote interpreters (Docker, Compose, SSH, WSL, Vagrant) connect back
+        // through their host address and map their paths to the project.
+        let root = self.project_root();
+        let registry = self.php_registry();
+        let runtime = match cfg
             .type_options
             .as_ref()
-            .and_then(|spec| rustphp_run::php::select_runtime(spec, &self.php_registry()).ok())
-            .as_ref()
-            .and_then(rustphp_run::php::local_php)
-            .map(|(php, _)| php)
-            .unwrap_or_else(|| PathBuf::from("php"));
-        let load = xdebug_extension_to_load(&php);
+            .map(|spec| rustphp_run::php::select_runtime(spec, &registry))
+            .transpose()
+        {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                self.set_status(error);
+                return true;
+            }
+        };
+        let (php, client_host, mut mappings) = match &runtime {
+            Some(rustphp_run::php::PhpRuntime::Interpreter(interpreter))
+                if interpreter.target.is_remote() =>
+            {
+                (
+                    None,
+                    rustphp_debug::php::launch::client_host_for(&interpreter.target),
+                    interpreter.mappings(&root),
+                )
+            }
+            Some(runtime) => (
+                rustphp_run::php::local_php(runtime).map(|(php, _)| php),
+                "127.0.0.1",
+                Vec::new(),
+            ),
+            None => (Some(PathBuf::from("php")), "127.0.0.1", Vec::new()),
+        };
+        if let Some(spec) = &cfg.type_options {
+            mappings.extend(
+                spec.path_mappings
+                    .iter()
+                    .map(|(local, remote)| PathMapping::new(local, remote.as_str())),
+            );
+        }
+        let load = php.as_deref().and_then(xdebug_extension_to_load);
         let environment = debug_environment(
             DebuggerKind::Xdebug3,
-            "127.0.0.1",
+            client_host,
             port,
             &key,
             load.as_deref(),
@@ -404,12 +583,80 @@ impl IdeApp {
             key,
             name: cfg.name.clone(),
             config: cfg.clone(),
-            mappings: Vec::new(),
-            run_session,
+            mappings,
+            run_session: Some(run_session),
+            test_run: false,
             connections: 0,
         });
         self.launch_after_workflow(debug_cfg, crate::run_context::RunMode::Run, None);
         true
+    }
+
+    /// Registers a PHPUnit / Pest debug run: its Xdebug connections (by the
+    /// returned IDE key) open debug sessions while the tests run.
+    pub(super) fn register_php_test_debug(&mut self, name: &str) -> String {
+        self.php_debug.next_key += 1;
+        let key = format!(
+            "RUSTPHP-TEST-{}-{}",
+            std::process::id(),
+            self.php_debug.next_key
+        );
+        self.php_debug.launches.retain(|l| !l.test_run);
+        self.php_debug.launches.push(PhpLaunch {
+            key: key.clone(),
+            name: name.to_string(),
+            config: RunConfig {
+                name: name.to_string(),
+                ..RunConfig::default()
+            },
+            mappings: Vec::new(),
+            run_session: None,
+            test_run: true,
+            connections: 0,
+        });
+        key
+    }
+
+    /// PHP Remote Debug: listen and route connections with the configured
+    /// IDE key to a session with the configured server's path mappings.
+    pub(super) fn start_php_remote_debug(&mut self, cfg: &RunConfig) {
+        let Some(spec) = cfg.type_options.as_ref() else {
+            return;
+        };
+        let Some(port) = self.ensure_php_listening() else {
+            return;
+        };
+        let settings = self.php_settings_snapshot();
+        let root = self.project_root();
+        let server_name = spec.php.server_name.trim().to_string();
+        let mappings = settings
+            .servers
+            .iter()
+            .find(|s| s.name == server_name)
+            .map(|s| s.path_mappings(&root))
+            .unwrap_or_default();
+        let key = spec.php.ide_key.trim().to_string();
+        if spec.php.filter_by_ide_key {
+            self.php_debug.launches.retain(|l| l.key != key);
+            self.php_debug.launches.push(PhpLaunch {
+                key: key.clone(),
+                name: cfg.name.clone(),
+                config: cfg.clone(),
+                mappings,
+                run_session: None,
+                test_run: false,
+                connections: 0,
+            });
+            self.set_status(format!(
+                "{}: waiting for Xdebug connections with IDE key '{key}' on port {port}",
+                cfg.name
+            ));
+        } else {
+            self.set_status(format!(
+                "{}: listening for PHP debug connections on port {port}",
+                cfg.name
+            ));
+        }
     }
 
     /// Debug for a PHP Web Page / HTTP Request: make sure the IDE listens
@@ -547,7 +794,7 @@ impl IdeApp {
         let first = self.settings_ui.php.project.debug.break_at_first_line;
         let config = RunConfig {
             name: server.name.clone(),
-            ..RunConfig::default()
+            ..Default::default()
         };
         self.start_php_session(
             form.connection,
@@ -723,6 +970,91 @@ mod tests {
         }
         app.debug.as_mut().unwrap().stop();
         let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir.0);
+    }
+
+    /// PHP Remote Debug: connections with the configured IDE key get the
+    /// configured server's mappings without asking.
+    #[test]
+    fn remote_debug_configuration_routes_its_ide_key_through_the_server() {
+        let Some(php) = php_with_xdebug() else {
+            return;
+        };
+        let dir = crate::run_context::tests::ScratchDir::new("php-remote-debug");
+        std::fs::write(dir.0.join("job.php"), "<?php\n$n = 1;\necho $n;\n").unwrap();
+        let remote = tempfile::tempdir().unwrap();
+        let script = remote.path().join("job.php");
+        std::fs::copy(dir.0.join("job.php"), &script).unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(&dir.0);
+        app.settings_ui.php.ensure_loaded(Some(&dir.0));
+        app.settings_ui.php.project.debug.xdebug_ports = vec![0];
+        app.settings_ui.php.project.servers.push(PhpServer {
+            name: "box".into(),
+            host: "box".into(),
+            port: 80,
+            use_path_mappings: true,
+            mappings: vec![(
+                "$PROJECT_DIR$".into(),
+                remote.path().to_string_lossy().into_owned(),
+            )],
+            ..Default::default()
+        });
+        app.breakpoints.toggle(&dir.0.join("job.php"), 3);
+        let mut cfg = RunConfig {
+            name: "Remote".into(),
+            ..Default::default()
+        };
+        let mut spec = rustphp_project::configuration_types::ConfigurationSpec::new(
+            ConfigurationType::PhpRemoteDebug,
+        );
+        spec.php.server_name = "box".into();
+        spec.php.ide_key = "TEAM".into();
+        cfg.type_options = Some(spec);
+        app.start_php_remote_debug(&cfg);
+        let port = app.php_debug_listening.expect("listening");
+        let env = debug_environment(
+            DebuggerKind::Xdebug3,
+            "127.0.0.1",
+            port,
+            "TEAM",
+            xdebug_extension_to_load(&php).as_deref(),
+        );
+        let mut child = std::process::Command::new(&php)
+            .args(&env.php_args)
+            .arg(&script)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let ctx = egui::Context::default();
+        let start = std::time::Instant::now();
+        loop {
+            assert!(start.elapsed().as_secs() < 20, "no stop: {:?}", app.status);
+            app.poll_php_debug(&ctx);
+            assert!(
+                app.php_debug.incoming.is_empty(),
+                "the dialog was not needed"
+            );
+            if let Some(session) = app.debug.as_mut() {
+                session.poll();
+                if session.is_stopped() && !session.frames.is_empty() {
+                    assert_eq!(
+                        session.frames[0].path.as_deref(),
+                        Some(dir.0.join("job.php").as_path())
+                    );
+                    assert_eq!(session.frames[0].line, 3);
+                    assert!(session.is_php());
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        app.debug.as_mut().unwrap().stop();
+        let _ = child.wait();
+        app.toggle_php_listening();
+        assert!(
+            app.php_debug.launches.is_empty(),
+            "remote debug waits only while listening"
+        );
         let _ = std::fs::remove_dir_all(&dir.0);
     }
 }

@@ -139,10 +139,22 @@ fn line_of(source: &str, offset: usize) -> usize {
     source[..offset.min(source.len())].matches('\n').count() + 1
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClassFlavor {
+    PhpUnit,
+    /// Codeception Cest: every public method not starting with `_`.
+    Cest,
+    /// PHPSpec: `it_*` / `its_*` examples.
+    Spec,
+}
+
 /// Is `path` a PHP test file by name (`*Test.php`, `*.phpt`, files under `tests/`)?
 pub fn is_php_test_file(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    name.ends_with("Test.php") || name.ends_with("Tests.php") || name.ends_with("Cest.php")
+    name.ends_with("Test.php")
+        || name.ends_with("Tests.php")
+        || name.ends_with("Cest.php")
+        || name.ends_with("Spec.php")
 }
 
 /// One PHPUnit/Pest test location in a file.
@@ -192,6 +204,8 @@ pub fn discover_phpunit(source: &str, rel: &str) -> Vec<(PhpTest, Vec<PhpTest>)>
     let mut depth = 0usize;
     // (class index in `out`, depth inside its body)
     let mut current: Option<(usize, usize)> = None;
+    // Codeception Cests and PHPSpec specs take their methods by other rules.
+    let mut flavor = ClassFlavor::PhpUnit;
     // Attributes/doc seen since the last member.
     let mut pending_test = false;
     let mut pending_providers: Vec<String> = Vec::new();
@@ -276,10 +290,18 @@ pub fn discover_phpunit(source: &str, rel: &str) -> Vec<(PhpTest, Vec<PhpTest>)>
                     j += 1;
                 }
                 let base = extends.rsplit('\\').next().unwrap_or("");
+                let class_flavor = if name.ends_with("Cest") {
+                    ClassFlavor::Cest
+                } else if name.ends_with("Spec") || base == "ObjectBehavior" {
+                    ClassFlavor::Spec
+                } else {
+                    ClassFlavor::PhpUnit
+                };
                 let is_test = !abstract_class
                     && (name.ends_with("Test")
                         || name.ends_with("Tests")
-                        || base.ends_with("TestCase"));
+                        || base.ends_with("TestCase")
+                        || class_flavor != ClassFlavor::PhpUnit);
                 if is_test {
                     let fq = if namespace.is_empty() {
                         name.clone()
@@ -298,6 +320,7 @@ pub fn discover_phpunit(source: &str, rel: &str) -> Vec<(PhpTest, Vec<PhpTest>)>
                         Vec::new(),
                     ));
                     current = Some((out.len() - 1, depth + 1));
+                    flavor = class_flavor;
                 }
                 pending_test = false;
                 pending_providers.clear();
@@ -314,7 +337,14 @@ pub fn discover_phpunit(source: &str, rel: &str) -> Vec<(PhpTest, Vec<PhpTest>)>
                         });
                         let is_static = (i.saturating_sub(3)..i)
                             .any(|k| matches!(&tokens[k].0, Token::Word(w) if w == "static"));
-                        if !private && !is_static && (name.starts_with("test") || pending_test) {
+                        let accepted = match flavor {
+                            ClassFlavor::PhpUnit => name.starts_with("test") || pending_test,
+                            ClassFlavor::Cest => !name.starts_with('_'),
+                            ClassFlavor::Spec => {
+                                name.starts_with("it_") || name.starts_with("its_")
+                            }
+                        };
+                        if !private && !is_static && accepted {
                             let class_id = out[class].0.id.clone();
                             out[class].1.push(PhpTest {
                                 id: format!("{class_id}::{name}"),
@@ -531,7 +561,9 @@ pub fn discover_php_project(root: &Path) -> Vec<TestItem> {
             .strip_prefix(root)
             .ok()
             .and_then(|rel| rel.components().next())
-            .is_some_and(|first| matches!(first.as_os_str().to_str(), Some("tests" | "test")));
+            .is_some_and(|first| {
+                matches!(first.as_os_str().to_str(), Some("tests" | "test" | "spec"))
+            });
         if !in_tests && !is_php_test_file(path) {
             continue;
         }

@@ -2300,6 +2300,21 @@ impl EditorState {
     /// Ctrl+Shift+M: jump to the matching bracket.
     pub fn move_to_matching_brace(&mut self) {
         let head = self.primary().head();
+        if let Some((open, close)) = super::template_folding::matching_block(
+            self.language,
+            &self.doc.text(),
+            usize::from(head),
+        ) {
+            // A template block: the other directive or tag.
+            let target = if open.contains_inclusive(head) {
+                close.start()
+            } else {
+                open.start()
+            };
+            self.set_carets(vec![Caret::at(target)]);
+            self.last_op = LastOp::Other;
+            return;
+        }
         if let Some((open, close)) = super::syntax_support::matching_bracket(self.syntax(), head) {
             let target = if open.contains(head) || open.start() == head {
                 close.start()

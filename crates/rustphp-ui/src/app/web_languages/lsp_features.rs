@@ -897,6 +897,10 @@ impl IdeApp {
             &mut php.automatic,
             "Start automatically for PHP files in trusted projects",
         );
+        ui.checkbox(
+            &mut php.native_inspections,
+            "Use native PHP inspections for diagnostics (ignore the server's)",
+        );
         if php.engine.external() {
             ui.checkbox(
                 &mut php.lsp_code_insight,

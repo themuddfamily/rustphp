@@ -341,6 +341,7 @@ impl IdeApp {
                 .unwrap_or_default()
                 .into_iter(),
         );
+        self.php_index.poll_export();
         if self.php_index.maintain(&crate::symbol_index::index_dir()) {
             self.everywhere.set_php_index(self.php_index.current());
         }
@@ -586,6 +587,7 @@ impl IdeApp {
 
     /// Settings › Tools › Shared Indexes.
     pub(super) fn page_shared_indexes(&mut self, ui: &mut egui::Ui) {
+        self.php_shared_indexes_section(ui);
         let theme = self.theme.clone();
         let now = rustphp_index::build::now_unix();
         let dim = |t: &str| egui::RichText::new(t).color(theme.text_dim);

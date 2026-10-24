@@ -24,6 +24,7 @@ mod matching;
 mod model;
 mod outline;
 mod parser;
+pub mod php_steps;
 mod stepdefs;
 mod stubs;
 

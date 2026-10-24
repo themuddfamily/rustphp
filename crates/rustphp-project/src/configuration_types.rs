@@ -48,8 +48,14 @@ pub enum ConfigurationType {
     PhpBuiltInServer,
     PhpWebPage,
     PhpHttpRequest,
+    /// PHP Remote Debug: wait for Xdebug connections of a server / IDE key.
+    PhpRemoteDebug,
     PhpUnit,
     Pest,
+    Codeception,
+    Behat,
+    PhpSpec,
+    Infection,
 }
 impl ConfigurationType {
     pub const ALL: &'static [Self] = &[
@@ -92,8 +98,13 @@ impl ConfigurationType {
         Self::PhpBuiltInServer,
         Self::PhpWebPage,
         Self::PhpHttpRequest,
+        Self::PhpRemoteDebug,
         Self::PhpUnit,
         Self::Pest,
+        Self::Codeception,
+        Self::Behat,
+        Self::PhpSpec,
+        Self::Infection,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -136,8 +147,13 @@ impl ConfigurationType {
             Self::PhpBuiltInServer => "PHP Built-in Web Server",
             Self::PhpWebPage => "PHP Web Page",
             Self::PhpHttpRequest => "PHP HTTP Request (legacy)",
+            Self::PhpRemoteDebug => "PHP Remote Debug",
             Self::PhpUnit => "PHPUnit",
             Self::Pest => "Pest",
+            Self::Codeception => "Codeception",
+            Self::Behat => "Behat",
+            Self::PhpSpec => "PHPSpec",
+            Self::Infection => "Infection",
         }
     }
     pub fn is_test(self) -> bool {
@@ -165,13 +181,26 @@ impl ConfigurationType {
                 | Self::HttpRequest
                 | Self::PhpWebPage
                 | Self::PhpHttpRequest
+                | Self::PhpRemoteDebug
                 | Self::PhpUnit
                 | Self::Pest
+                | Self::Codeception
+                | Self::Behat
+                | Self::PhpSpec
+                | Self::Infection
         )
     }
-    /// PHPUnit / Pest (run in the Test Runner).
+    /// PHPUnit / Pest / Codeception / Behat / PHPSpec / Infection (run in the Test Runner).
     pub fn is_php_test(self) -> bool {
-        matches!(self, Self::PhpUnit | Self::Pest)
+        matches!(
+            self,
+            Self::PhpUnit
+                | Self::Pest
+                | Self::Codeception
+                | Self::Behat
+                | Self::PhpSpec
+                | Self::Infection
+        )
     }
     /// The PHP configuration types (their options live in [`ConfigurationSpec::php`]).
     pub fn is_php(self) -> bool {
@@ -181,8 +210,13 @@ impl ConfigurationType {
                 | Self::PhpBuiltInServer
                 | Self::PhpWebPage
                 | Self::PhpHttpRequest
+                | Self::PhpRemoteDebug
                 | Self::PhpUnit
                 | Self::Pest
+                | Self::Codeception
+                | Self::Behat
+                | Self::PhpSpec
+                | Self::Infection
         )
     }
 }
@@ -437,8 +471,13 @@ impl ConfigurationSpec {
             ConfigurationType::PhpBuiltInServer
                 | ConfigurationType::PhpWebPage
                 | ConfigurationType::PhpHttpRequest
+                | ConfigurationType::PhpRemoteDebug
                 | ConfigurationType::PhpUnit
                 | ConfigurationType::Pest
+                | ConfigurationType::Codeception
+                | ConfigurationType::Behat
+                | ConfigurationType::PhpSpec
+                | ConfigurationType::Infection
                 | ConfigurationType::Pytest
                 | ConfigurationType::Unittest
                 | ConfigurationType::Nose
@@ -524,6 +563,11 @@ impl ConfigurationSpec {
     fn validate_php(&self) -> Result<(), String> {
         self.php.validate()?;
         match self.kind {
+            ConfigurationType::PhpRemoteDebug => {
+                if self.php.filter_by_ide_key && self.php.ide_key.trim().is_empty() {
+                    return Err("Specify the IDE key to filter debug connections by".into());
+                }
+            }
             ConfigurationType::PhpBuiltInServer => {
                 let host = self.host.trim();
                 if host.is_empty() || host.contains(char::is_whitespace) || host.contains('/') {
@@ -892,7 +936,8 @@ impl ConfigurationSpec {
                 }
             }
             Compound | PythonDebugServer | AttachProcess | JavaScriptDebug | HttpRequest
-            | PhpWebPage | PhpHttpRequest | PhpUnit | Pest => RunConfigKind::Program {
+            | PhpWebPage | PhpHttpRequest | PhpRemoteDebug | PhpUnit | Pest | Codeception
+            | Behat | PhpSpec | Infection => RunConfigKind::Program {
                 program: PathBuf::new(),
                 args: Vec::new(),
             },
