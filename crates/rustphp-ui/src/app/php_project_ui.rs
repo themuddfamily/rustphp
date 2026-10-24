@@ -231,6 +231,7 @@ impl IdeApp {
                     ui.horizontal(|ui| {
                         let label = ui.label(egui::RichText::new(tr_static("Project type")).strong());
                         egui::ComboBox::from_id_salt("new_php_project_kind")
+                            .height(420.0)
                             .selected_text(tr_static(st.kind.label()))
                             .show_ui(ui, |ui| {
                                 for kind in PhpProjectType::ALL {
@@ -407,6 +408,30 @@ impl IdeApp {
             });
             return Ok(false);
         }
+        if plan.download_wordpress {
+            std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+            let (line_tx, lines) = crossbeam_channel::unbounded();
+            let (done_tx, done) = crossbeam_channel::bounded(1);
+            let target = root.clone();
+            std::thread::spawn(move || {
+                let progress = |line: String| {
+                    let _ = line_tx.send(line);
+                };
+                let result = rustphp_project::php::wordpress::download_latest(&target, &progress)
+                    .map(|_| ());
+                let _ = done_tx.send(result);
+            });
+            st.output = vec![format!("WordPress → {}", root.display())];
+            st.job = Some(CreateProjectJob {
+                lines,
+                done,
+                child: Arc::new(Mutex::new(None)),
+                root,
+                plan,
+                git_init: st.git_init,
+            });
+            return Ok(false);
+        }
         if !self.save_all() {
             return Err("Save or close the modified files first".into());
         }
@@ -466,6 +491,40 @@ impl IdeApp {
         git_init: bool,
     ) -> Result<(), String> {
         let root = root.canonicalize().map_err(|e| e.to_string())?;
+        if !plan.runs.is_empty() {
+            use rustphp_project::project_templates::TemplateProgram;
+            let mut store = RunConfigStore::load(&root);
+            for run in &plan.runs {
+                let program =
+                    match &run.program {
+                        TemplateProgram::Npm => super::project_setup::find_on_path("npm")
+                            .unwrap_or_else(|| "npm".into()),
+                        TemplateProgram::Node => super::project_setup::find_on_path("node")
+                            .unwrap_or_else(|| "node".into()),
+                        TemplateProgram::External(path) => path.clone(),
+                        TemplateProgram::Python => continue,
+                    };
+                let config = RunConfig {
+                    name: run.name.clone(),
+                    kind: RunConfigKind::Program {
+                        program,
+                        args: run.args.clone(),
+                    },
+                    working_dir: Some(root.clone()),
+                    env: run.environment.clone(),
+                    ..Default::default()
+                };
+                store.upsert(config);
+            }
+            // The development server is the configuration to start with.
+            store.selected = plan
+                .runs
+                .iter()
+                .find(|run| run.args == ["run", "dev"])
+                .or(plan.runs.first())
+                .map(|run| run.name.clone());
+            store.save(&root).map_err(|e| e.to_string())?;
+        }
         if git_init && !root.join(".git").exists() {
             let _ = std::process::Command::new(rustphp_vcs::git_program())
                 .args(["init", "-q"])
@@ -608,6 +667,31 @@ mod tests {
         let mut missing = NewPhpProjectState::new(folder.clone(), PhpProjectType::ExistingFiles);
         missing.browser.path_input = folder.join("nope").display().to_string();
         assert!(app.start_php_project(&mut missing).is_err());
+    }
+
+    #[test]
+    fn web_project_types_get_npm_run_configurations() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let mut app = IdeApp::new(
+            Settings {
+                reopen_last_project: false,
+                ..Default::default()
+            },
+            None,
+        );
+        let mut st = NewPhpProjectState::new(parent.clone(), PhpProjectType::Vue);
+        st.options.name = "front".into();
+        st.browser.path_input = parent.display().to_string();
+        assert_eq!(app.start_php_project(&mut st), Ok(true));
+        let root = parent.join("front");
+        assert!(root.join("src/App.vue").is_file());
+        let store = RunConfigStore::load(&root);
+        assert_eq!(
+            store.selected.as_deref(),
+            Some("Frontend development server")
+        );
+        assert!(store.configs.len() >= 3, "{:?}", store.configs.len());
     }
 
     #[test]

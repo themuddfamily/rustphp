@@ -19,6 +19,13 @@ pub enum PhpProjectType {
     /// "PHP Project from Existing Files": open a folder, optionally with
     /// its web server / deployment setup.
     ExistingFiles,
+    /// WordPress core, downloaded from wordpress.org.
+    WordPress,
+    /// The web project types inherited from RustPy.
+    Html5,
+    React,
+    Vue,
+    Angular,
 }
 
 /// Packagist project templates offered for [`PhpProjectType::ComposerProject`].
@@ -41,7 +48,7 @@ pub const COMPOSER_TEMPLATES: &[(&str, &str)] = &[
 ];
 
 impl PhpProjectType {
-    pub const ALL: [PhpProjectType; 8] = [
+    pub const ALL: [PhpProjectType; 13] = [
         PhpProjectType::Empty,
         PhpProjectType::ComposerPackage,
         PhpProjectType::ComposerProject,
@@ -49,7 +56,12 @@ impl PhpProjectType {
         PhpProjectType::Symfony,
         PhpProjectType::WordPressPlugin,
         PhpProjectType::DrupalModule,
+        PhpProjectType::WordPress,
         PhpProjectType::ExistingFiles,
+        PhpProjectType::Html5,
+        PhpProjectType::React,
+        PhpProjectType::Vue,
+        PhpProjectType::Angular,
     ];
 
     pub fn label(self) -> &'static str {
@@ -62,6 +74,11 @@ impl PhpProjectType {
             PhpProjectType::WordPressPlugin => "WordPress Plugin",
             PhpProjectType::DrupalModule => "Drupal Module",
             PhpProjectType::ExistingFiles => "PHP Project from Existing Files",
+            PhpProjectType::WordPress => "WordPress",
+            PhpProjectType::Html5 => "HTML5 Boilerplate",
+            PhpProjectType::React => "React",
+            PhpProjectType::Vue => "Vue.js",
+            PhpProjectType::Angular => "Angular",
         }
     }
 
@@ -79,6 +96,13 @@ impl PhpProjectType {
             PhpProjectType::ExistingFiles => {
                 "Open existing sources, optionally with their web server and deployment"
             }
+            PhpProjectType::WordPress => {
+                "The latest WordPress, downloaded from wordpress.org (checksum verified)"
+            }
+            PhpProjectType::Html5 => "A static HTML5 site with Vite",
+            PhpProjectType::React => "A React application with Vite",
+            PhpProjectType::Vue => "A Vue.js application with Vite",
+            PhpProjectType::Angular => "An Angular application",
         }
     }
 
@@ -88,7 +112,7 @@ impl PhpProjectType {
             "Composer Project" => PhpProjectType::ComposerPackage,
             "Laravel" => PhpProjectType::Laravel,
             "Symfony" => PhpProjectType::Symfony,
-            "WordPress" => PhpProjectType::WordPressPlugin,
+            "WordPress" => PhpProjectType::WordPress,
             "Drupal" => PhpProjectType::DrupalModule,
             _ => PhpProjectType::Empty,
         }
@@ -156,6 +180,10 @@ pub struct PhpProjectPlan {
     pub files: Vec<GeneratedFile>,
     /// Opened in the editor once the project is open.
     pub open: Option<PathBuf>,
+    /// Download WordPress core into the project directory first.
+    pub download_wordpress: bool,
+    /// Run configurations of the web project types (npm scripts).
+    pub runs: Vec<crate::project_templates::TemplateRun>,
 }
 
 fn slug(text: &str) -> String {
@@ -243,6 +271,8 @@ pub fn plan(
         create_project: None,
         files: Vec::new(),
         open: None,
+        download_wordpress: false,
+        runs: Vec::new(),
     };
     match kind {
         PhpProjectType::Empty => {
@@ -317,6 +347,43 @@ pub fn plan(
         }
         // The folder exists; only the server setup (UI) is written.
         PhpProjectType::ExistingFiles => {}
+        PhpProjectType::WordPress => {
+            plan.download_wordpress = true;
+            plan.open = Some("wp-config-sample.php".into());
+        }
+        PhpProjectType::Html5
+        | PhpProjectType::React
+        | PhpProjectType::Vue
+        | PhpProjectType::Angular => {
+            use crate::setup::ProjectKind;
+            let web = match kind {
+                PhpProjectType::Html5 => ProjectKind::Html5,
+                PhpProjectType::React => ProjectKind::React,
+                PhpProjectType::Vue => ProjectKind::Vue,
+                _ => ProjectKind::Angular,
+            };
+            let template = crate::project_templates::plan(
+                web,
+                &crate::project_templates::TemplateOptions {
+                    project_name: name.to_string(),
+                    ..Default::default()
+                },
+            )?;
+            plan.open = template
+                .entry_files
+                .first()
+                .cloned()
+                .or_else(|| Some("package.json".into()));
+            plan.files = template
+                .files
+                .into_iter()
+                .map(|f| GeneratedFile {
+                    path: f.path,
+                    contents: f.contents,
+                })
+                .collect();
+            plan.runs = template.runs;
+        }
         PhpProjectType::DrupalModule => {
             let machine = slug(name).replace('-', "_");
             let machine = if machine.is_empty() {
@@ -566,6 +633,33 @@ mod tests {
         assert!(ExistingFilesServer::from_index(2).validate().is_err());
         assert!(ExistingFilesServer::from_index(4).validate().is_err());
         assert_eq!(ExistingFilesServer::from_index(1).validate(), Ok(()));
+    }
+
+    #[test]
+    fn wordpress_and_web_project_types() {
+        let root = Path::new("/tmp/x");
+        let wp = plan(PhpProjectType::WordPress, &options("blog"), root).unwrap();
+        assert!(wp.download_wordpress && wp.files.is_empty());
+        assert_eq!(
+            PhpProjectType::from_welcome_name("WordPress"),
+            PhpProjectType::WordPress
+        );
+        for kind in [
+            PhpProjectType::Html5,
+            PhpProjectType::React,
+            PhpProjectType::Vue,
+            PhpProjectType::Angular,
+        ] {
+            let web = plan(kind, &options("My Site"), root).unwrap();
+            assert!(
+                web.files
+                    .iter()
+                    .any(|f| f.path == Path::new("package.json")),
+                "{kind:?}"
+            );
+            assert!(!web.runs.is_empty(), "{kind:?}");
+            assert!(web.open.is_some(), "{kind:?}");
+        }
     }
 
     #[test]
