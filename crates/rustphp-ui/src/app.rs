@@ -229,6 +229,7 @@ mod php_save_commit_ui;
 mod php_settings_ui;
 mod php_smart_keys_ui;
 mod php_status;
+mod php_symfony_ui;
 mod php_test_ui;
 mod plugin_runtime;
 mod plugin_scripting;
@@ -1171,6 +1172,8 @@ pub struct IdeApp {
     php_servers: Vec<rustphp_run::php::BuiltinServer>,
     /// The PHP built-in server behind "Open in browser" for `.php` files.
     php_preview: Option<rustphp_run::php::PreviewServer>,
+    /// Symfony: the application model, the command popup.
+    symfony: php_symfony_ui::Symfony,
     /// PHPUnit / Pest: pending coverage import, Create Test dialog, settings page.
     php_tests: php_test_ui::PhpTests,
     /// PHP quality tools: settings, on-the-fly analyses.
@@ -1447,6 +1450,7 @@ impl IdeApp {
             run_on_start: false,
             php_servers: Vec::new(),
             php_preview: None,
+            symfony: Default::default(),
             php_tests: Default::default(),
             php_quality: Default::default(),
             php_commit: Default::default(),
@@ -3280,6 +3284,9 @@ impl IdeApp {
     /// Re-scans the project's Python files for HTTP routes (Flask/FastAPI/Django;
     /// none in the PHP-only build).
     fn scan_endpoints(&mut self) {
+        if self.symfony_endpoints() {
+            return;
+        }
         if !crate::PYTHON {
             self.endpoints_panel.scanned = true;
             return;
@@ -3463,6 +3470,9 @@ impl IdeApp {
         if self.composer_navigation(offset) {
             return;
         }
+        if self.symfony_navigation(offset) {
+            return;
+        }
         if self.template_php_navigation(offset) {
             return;
         }
@@ -3524,6 +3534,9 @@ impl IdeApp {
             return;
         }
         if self.open_php_config_completion(explicit) {
+            return;
+        }
+        if self.open_symfony_completion(explicit) {
             return;
         }
         if self.open_composer_completion(explicit) {
@@ -7414,6 +7427,7 @@ impl IdeApp {
                     self.copy_source = Some(p);
                 }
             }
+            SymfonyConsole => self.open_symfony_console(),
             RunHttpRequest => {
                 if let Some(i) = self.active {
                     let line = self.tabs[i]
@@ -8602,7 +8616,7 @@ impl IdeApp {
                     ui.separator();
                     if ui.button(crate::i18n::tr_static("Import Ruff diagnostics")).clicked() { self.start_external_formatter("ruff", true); ui.close(); }
                 }); }
-                for a in [Action::ToggleTerminal, Action::OpenEditorTerminal, Action::SendSelectionToTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunDatabaseSql, Action::DatabaseResolutionScope, Action::RunHttpRequest] {
+                for a in [Action::ToggleTerminal, Action::OpenEditorTerminal, Action::SendSelectionToTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunDatabaseSql, Action::DatabaseResolutionScope, Action::RunHttpRequest, Action::SymfonyConsole] {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
@@ -13358,6 +13372,8 @@ impl eframe::App for IdeApp {
         self.poll_php_servers(&ctx);
         self.poll_php_quality();
         self.poll_php_commit();
+        self.poll_symfony();
+        self.symfony_console_ui(&ctx);
         self.poll_php_debug(&ctx);
         self.poll_php_test_coverage();
         self.php_create_test_ui(&ctx);
