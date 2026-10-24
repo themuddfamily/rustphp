@@ -250,6 +250,7 @@ pub fn context_at(language: &str, source: &str, offset: usize) -> TemplateContex
         "html" => return TemplateContext::Html,
         "javascript" | "typescript" => return TemplateContext::JavaScript,
         "django" | "jinja" | "jinja2" => return TemplateContext::Django,
+        "php" => return crate::php_context::php_scope_at(source, offset).context,
         "python" | "cython" => {}
         _ => return TemplateContext::Any,
     }

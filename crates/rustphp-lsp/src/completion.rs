@@ -538,6 +538,7 @@ fn template_items(
             .unwrap_or_else(|_| "user".into()),
         clipboard: None,
         line_number: line + 1,
+        namespace: None,
     };
     for t in live_templates()
         .iter()

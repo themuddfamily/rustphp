@@ -52,11 +52,87 @@ pub fn ssh_target_from_server(
     Some((target, mappings))
 }
 
+/// The deployment server "PHP Project from Existing Files" sets up for its
+/// web server scenario (`None` when no server is configured).
+pub fn server_for_existing_files(
+    setup: &rustphp_project::php::project_types::ExistingFilesServer,
+    project_root: &Path,
+) -> Option<Server> {
+    use rustphp_project::php::project_types::ExistingFilesServer as E;
+    let url = |url: &str| (!url.trim().is_empty()).then(|| url.trim().to_string());
+    let (mut server, web_url) = match setup {
+        E::None => return None,
+        E::LocalInPlace { url: web } => (Server::local("Local web server", project_root), url(web)),
+        E::LocalCopy { folder, url: web } => (Server::local("Local web server", folder), url(web)),
+        E::Mounted { folder, url: web } => (Server::local("Mounted web server", folder), url(web)),
+        E::Remote {
+            sftp,
+            host,
+            port,
+            user,
+            root_path,
+            url: web,
+        } => {
+            let kind = if *sftp {
+                ServerKind::Sftp {
+                    host: host.trim().into(),
+                    port: *port,
+                    user: user.trim().into(),
+                    key_file: None,
+                }
+            } else {
+                ServerKind::Ftp {
+                    host: host.trim().into(),
+                    port: *port,
+                    user: user.trim().into(),
+                    password: None,
+                    save_password: true,
+                }
+            };
+            (Server::new(host.trim(), kind, root_path.trim()), url(web))
+        }
+    };
+    server.web_url = web_url;
+    Some(server)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::Mapping;
     use std::path::PathBuf;
+
+    #[test]
+    fn existing_files_scenarios_become_deployment_servers() {
+        use rustphp_project::php::project_types::ExistingFilesServer as E;
+        let root = Path::new("/home/u/app");
+        assert!(server_for_existing_files(&E::None, root).is_none());
+        let in_place = server_for_existing_files(
+            &E::LocalInPlace {
+                url: "http://localhost/app".into(),
+            },
+            root,
+        )
+        .unwrap();
+        assert_eq!(in_place.kind, ServerKind::Local { root: root.into() });
+        assert_eq!(in_place.web_url.as_deref(), Some("http://localhost/app"));
+        let remote = server_for_existing_files(
+            &E::Remote {
+                sftp: true,
+                host: "web.example.com".into(),
+                port: 22,
+                user: "deploy".into(),
+                root_path: "/var/www".into(),
+                url: String::new(),
+            },
+            root,
+        )
+        .unwrap();
+        assert_eq!(remote.name, "web.example.com");
+        assert_eq!(remote.root_path, "/var/www");
+        assert!(matches!(remote.kind, ServerKind::Sftp { ref user, .. } if user == "deploy"));
+        assert_eq!(remote.web_url, None);
+    }
 
     #[test]
     fn sftp_servers_become_ssh_interpreter_targets() {

@@ -260,7 +260,7 @@ impl IdeApp {
         self.live_template_management = page;
     }
 }
-fn contexts() -> [(&'static str, TemplateContext); 10] {
+fn contexts() -> [(&'static str, TemplateContext); 17] {
     [
         ("Any", TemplateContext::Any),
         ("Python statement", TemplateContext::Statement),
@@ -272,6 +272,13 @@ fn contexts() -> [(&'static str, TemplateContext); 10] {
         ("HTML", TemplateContext::Html),
         ("JavaScript", TemplateContext::JavaScript),
         ("Django templates", TemplateContext::Django),
+        ("PHP", TemplateContext::Php),
+        ("PHP statement", TemplateContext::PhpStatement),
+        ("PHP expression", TemplateContext::PhpExpression),
+        ("PHP class member", TemplateContext::PhpClassMember),
+        ("PHP comment", TemplateContext::PhpComment),
+        ("PHP string", TemplateContext::PhpString),
+        ("PHPDoc", TemplateContext::PhpDoc),
     ]
 }
 fn read_import(path: &Path) -> Result<Vec<LiveTemplate>, String> {
@@ -684,6 +691,7 @@ impl IdeApp {
                 Language::Html => "html",
                 Language::JavaScript => "javascript",
                 Language::Template => "django",
+                Language::Php => "php",
                 _ => "other",
             };
             let contexts = templates::management::selection_contexts(
