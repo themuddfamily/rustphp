@@ -211,6 +211,17 @@ impl IdeApp {
 
     /// External Documentation (Shift+F1): the symbol's page in the browser.
     pub(super) fn external_documentation(&mut self) {
+        if let Some(i) = self
+            .active
+            .filter(|i| self.tabs[*i].state.language == Language::Php)
+        {
+            let offset = usize::from(self.tabs[i].state.primary().head());
+            match self.php_doc_url(i, offset) {
+                Some(url) => self.open_url(&url),
+                None => self.set_status("No external documentation for the symbol at the caret"),
+            }
+            return;
+        }
         match self.external_doc_url_at_caret() {
             Some(url) => self.open_url(&url),
             None => self.set_status("No external documentation for the symbol at the caret"),

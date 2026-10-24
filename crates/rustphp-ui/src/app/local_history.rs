@@ -63,7 +63,7 @@ impl IdeApp {
     /// Stores `text` as a Local History snapshot of `path` — also for files
     /// that are not open (before Replace in Files rewrites them on disk).
     pub(super) fn snapshot_text(&self, path: &Path, text: &str, label: &str) {
-        if path.starts_with("<typeshed>") {
+        if crate::archive_path::is_virtual(path) {
             return;
         }
         let root = self.history_root();

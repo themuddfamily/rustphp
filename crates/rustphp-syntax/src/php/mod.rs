@@ -1,13 +1,26 @@
-//! PHP lexing (roadmap §2.1): a native, lossless scanner for the PHP 5.6–8.5
-//! token set with the same token boundaries as PHP's `token_get_all()`.
+//! PHP lexing and parsing (roadmap §2.1): a native, lossless scanner for the
+//! PHP 5.6–8.5 token set with the same token boundaries as PHP's
+//! `token_get_all()`, and a recursive-descent parser building a lossless
+//! `rowan` CST ([`parser`]) with a typed AST layer ([`ast`]), incremental
+//! re-parsing ([`reparse`]) and query helpers ([`query`]).
 
+pub mod ast;
 pub mod lexer;
+pub mod parser;
+pub mod query;
+pub mod reparse;
+pub mod syntax_kind;
 pub mod token;
 
 #[cfg(test)]
 mod tests;
 
 pub use lexer::{lex, tokenize, LexOptions, PhpLexed};
+pub use parser::{parse, parse_expression, parse_with, PhpParse};
+pub use syntax_kind::{
+    PhpLanguage, PhpNodeExt, PhpNodeKind, PhpSyntaxElement, PhpSyntaxKind, PhpSyntaxNode,
+    PhpSyntaxToken, PhpTokenExt,
+};
 pub use token::{PhpToken, PhpTokenKind};
 
 /// File extensions (lower case, without the dot) treated as PHP source.

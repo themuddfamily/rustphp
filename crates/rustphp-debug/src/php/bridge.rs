@@ -149,6 +149,8 @@ fn run_loop(
     name: &str,
 ) {
     let mut terminated = false;
+    // Engine URIs of eval'd code, by DAP `sourceReference` (index + 1).
+    let mut sources: Vec<String> = Vec::new();
     loop {
         let request = match requests.recv_timeout(Duration::from_millis(15)) {
             Ok(r) => Some(r),
@@ -161,7 +163,7 @@ fn run_loop(
         if let Some(request) = request {
             if request["type"] == "request" {
                 let command = request["command"].as_str().unwrap_or("").to_string();
-                let result = handle(&command, &request["arguments"], backend, name);
+                let result = handle(&command, &request["arguments"], backend, name, &mut sources);
                 let done = matches!(command.as_str(), "disconnect");
                 writer.respond(&request, result);
                 if command == "initialize" {
@@ -227,6 +229,7 @@ fn handle(
     args: &Value,
     backend: &mut dyn DebugBackend,
     name: &str,
+    sources: &mut Vec<String>,
 ) -> anyhow::Result<Value> {
     let frame = args["frameId"].as_i64();
     Ok(match command {
@@ -239,6 +242,9 @@ fn handle(
             "supportsSetVariable": true,
             "supportsExceptionInfoRequest": true,
             "supportsTerminateRequest": true,
+            "supportsFunctionBreakpoints": true,
+            "supportsCompletionsRequest": true,
+            "completionTriggerCharacters": ["$", ">", ":"],
             "exceptionBreakpointFilters": backend
                 .exception_filters()
                 .into_iter()
@@ -271,7 +277,7 @@ fn handle(
             }).collect::<Vec<_>>()})
         }
         "setExceptionBreakpoints" => {
-            let filters: Vec<String> = args["filters"]
+            let mut filters: Vec<String> = args["filters"]
                 .as_array()
                 .map(|f| {
                     f.iter()
@@ -279,8 +285,59 @@ fn handle(
                         .collect()
                 })
                 .unwrap_or_default();
+            // Exception classes: `exceptionOptions` paths below the root category.
+            for option in args["exceptionOptions"].as_array().into_iter().flatten() {
+                let path = option["path"].as_array().cloned().unwrap_or_default();
+                for name in path
+                    .iter()
+                    .skip(1)
+                    .flat_map(|p| p["names"].as_array().cloned().unwrap_or_default())
+                    .filter_map(|n| n.as_str().map(str::to_string))
+                {
+                    if !filters.contains(&name) {
+                        filters.push(name);
+                    }
+                }
+            }
             backend.set_exception_breakpoints(&filters)?;
             json!({})
+        }
+        "setFunctionBreakpoints" => {
+            let names: Vec<String> = args["breakpoints"]
+                .as_array()
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|b| b["name"].as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let results = backend.set_function_breakpoints(&names);
+            json!({"breakpoints": results.iter().map(|r| {
+                let mut v = json!({"id": r.id, "verified": r.verified});
+                if let Some(m) = &r.message { v["message"] = json!(m); }
+                v
+            }).collect::<Vec<_>>()})
+        }
+        "completions" => {
+            let text = args["text"].as_str().unwrap_or_default();
+            let column = args["column"]
+                .as_u64()
+                .map_or(text.chars().count() + 1, |c| c as usize);
+            let before: String = text.chars().take(column.saturating_sub(1)).collect();
+            let start = before
+                .rfind(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$' || c == '\\'))
+                .map_or(0, |i| {
+                    i + before[i..].chars().next().map_or(1, char::len_utf8)
+                });
+            let prefix = &before[start..];
+            let items = backend.completions(frame, prefix);
+            json!({"targets": items.iter().map(|label| json!({
+                "label": label,
+                "text": label,
+                "start": before[..start].chars().count(),
+                "length": prefix.chars().count(),
+                "type": if label.starts_with('$') { "variable" } else { "function" },
+            })).collect::<Vec<_>>()})
         }
         "configurationDone" => {
             backend.configuration_done()?;
@@ -312,13 +369,22 @@ fn handle(
             let levels = args["levels"].as_u64().filter(|l| *l > 0).unwrap_or(10_000) as usize;
             let total = frames.len();
             json!({
-                "stackFrames": frames.iter().skip(start).take(levels).map(|f| json!({
-                    "id": f.id,
-                    "name": f.name,
-                    "line": f.line,
-                    "column": 1,
-                    "source": source(f.path.as_ref(), &f.name),
-                })).collect::<Vec<_>>(),
+                "stackFrames": frames.iter().skip(start).take(levels).map(|f| {
+                    let source = match (&f.path, &f.code_uri) {
+                        (None, Some(uri)) => {
+                            let reference = match sources.iter().position(|s| s == uri) {
+                                Some(i) => i + 1,
+                                None => {
+                                    sources.push(uri.clone());
+                                    sources.len()
+                                }
+                            };
+                            json!({"name": format!("eval'd code ({uri})"), "sourceReference": reference})
+                        }
+                        _ => source(f.path.as_ref(), &f.name),
+                    };
+                    json!({"id": f.id, "name": f.name, "line": f.line, "column": 1, "source": source})
+                }).collect::<Vec<_>>(),
                 "totalFrames": total,
             })
         }
@@ -365,8 +431,20 @@ fn handle(
             json!({"exceptionId": id, "description": description, "breakMode": "always"})
         }
         "source" => {
-            let path = PathBuf::from(args["source"]["path"].as_str().unwrap_or_default());
-            json!({"content": backend.source(&path)?})
+            let reference = args["sourceReference"]
+                .as_u64()
+                .or_else(|| args["source"]["sourceReference"].as_u64())
+                .unwrap_or(0) as usize;
+            if reference > 0 {
+                let uri = sources
+                    .get(reference - 1)
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("unknown source {reference}"))?;
+                json!({"content": backend.source_uri(&uri)?})
+            } else {
+                let path = PathBuf::from(args["source"]["path"].as_str().unwrap_or_default());
+                json!({"content": backend.source(&path)?})
+            }
         }
         "disconnect" => {
             // Stop in the IDE ends the PHP request (as in rustphp); the

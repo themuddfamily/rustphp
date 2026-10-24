@@ -81,7 +81,7 @@ impl IdeApp {
         if tab.image.is_some()
             || tab.notebook.is_some()
             || tab.state.doc.is_read_only()
-            || path.starts_with("<typeshed>")
+            || crate::archive_path::is_virtual(&path)
             || self.is_large_file_placeholder(i)
         {
             self.set_status("This editor cannot convert its file encoding");
@@ -184,7 +184,7 @@ impl IdeApp {
         let Some(path) = tab.state.path.clone() else {
             return;
         };
-        if tab.image.is_some() || tab.notebook.is_some() || path.starts_with("<typeshed>") {
+        if tab.image.is_some() || tab.notebook.is_some() || crate::archive_path::is_virtual(&path) {
             self.set_status("This editor cannot reload its file encoding");
             return;
         }
