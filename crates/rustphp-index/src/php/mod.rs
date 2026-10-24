@@ -3,15 +3,19 @@
 //! origin-aware symbol index, the bundled rustphp-stubs and Phar archives.
 
 pub mod extract;
+pub mod hierarchy;
 pub mod index;
 pub mod phar;
+pub mod shared;
 pub mod stubs;
 
 pub use extract::{
     scan, DeclarationScanner, PhpFileSymbols, PhpSymbol, PhpSymbolKind, TokenScanner,
 };
+pub use hierarchy::{HierarchyItem, Relation, TypeGraph};
 pub use index::{
     expected_class_paths, NamespaceRule, PhpFile, PhpHit, PhpIndex, PhpIndexFilter, PhpIndexInput,
     PhpIndexStats, PhpOrigin, PhpRoot,
 };
 pub use phar::{phar_url, split_phar_url, PharArchive, PharEntry, PharError, PharSignature};
+pub use shared::{PhpSharedIndex, PhpSharedSet};

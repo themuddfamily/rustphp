@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// `<index dir>/shared-php`: PHP shared index bundles generated locally.
+pub const SHARED_DIR: &str = "shared-php";
+
 /// A burst of file changes is indexed this long after its last change.
 const DEBOUNCE: Duration = Duration::from_millis(800);
 
@@ -174,11 +177,19 @@ pub fn plan(root: &Path, excluded: &[PathBuf], stub_cache: &Path) -> PhpIndexPla
         ),
         language_level: Some(version_of(settings.effective_level(root))),
     };
+    // Shared index bundles for this PHP version (stubs) and any packages.
+    let level = filter
+        .language_level
+        .map(|(major, minor)| format!("{major}.{minor}"));
+    let mut shared_dirs = vec![stub_cache.parent().unwrap_or(stub_cache).join(SHARED_DIR)];
+    shared_dirs.extend(crate::symbol_index::builtin_bundle_dirs());
+    let shared = rustphp_index::php::PhpSharedSet::load(&shared_dirs, level.as_deref());
     PhpIndexPlan {
         input: PhpIndexInput {
             roots,
             excluded,
             max_file_size: None,
+            shared: (!shared.is_empty()).then(|| Arc::new(shared)),
         },
         filter,
         rules,
@@ -191,6 +202,82 @@ pub struct PhpIndexBuild {
     pub stats: PhpIndexStats,
     pub plan: PhpIndexPlan,
     pub elapsed: Duration,
+    /// Subtype edges, built on first use (hierarchies, gutter icons).
+    graph: std::sync::OnceLock<rustphp_index::php::TypeGraph>,
+}
+
+impl PhpIndexBuild {
+    pub fn graph(&self) -> &rustphp_index::php::TypeGraph {
+        self.graph
+            .get_or_init(|| rustphp_index::php::TypeGraph::build(&self.index, &self.plan.filter))
+    }
+}
+
+/// Composer packages "Generate PHP shared indexes" bundles by default
+/// (`vendor/*` patterns allowed).
+pub const POPULAR_PACKAGES: &[&str] = &[
+    "laravel/framework",
+    "symfony/*",
+    "doctrine/*",
+    "phpunit/phpunit",
+    "nesbot/carbon",
+    "guzzlehttp/guzzle",
+    "monolog/monolog",
+];
+
+fn popular(name: &str) -> bool {
+    POPULAR_PACKAGES
+        .iter()
+        .any(|pattern| match pattern.strip_suffix('*') {
+            Some(prefix) => name.starts_with(prefix),
+            None => name == *pattern,
+        })
+}
+
+/// Generates PHP shared index bundles into `<cache>/shared-php`: the stubs
+/// for each of `php_versions` and the project's installed packages (only the
+/// popular ones unless `all_packages`). Returns `(file, files indexed)`.
+pub fn export_shared(
+    root: &Path,
+    cache_dir: &Path,
+    php_versions: &[String],
+    all_packages: bool,
+) -> Result<Vec<(PathBuf, usize)>, String> {
+    let out_dir = cache_dir.join(SHARED_DIR);
+    let mut written = Vec::new();
+    let stubs_dir = stubs::materialize(&cache_dir.join("stubs")).map_err(|e| e.to_string())?;
+    for version in php_versions {
+        let bundle = rustphp_index::php::PhpSharedIndex::export(
+            "rustphp-stubs",
+            &stubs::STUBS_COMMIT[..12],
+            Some(version),
+            &stubs_dir,
+            &TokenScanner,
+        );
+        let count = bundle.entries.len();
+        written.push((bundle.save(&out_dir).map_err(|e| e.to_string())?, count));
+    }
+    if let Some(autoload) = ProjectAutoload::load(root) {
+        for package in &autoload.packages {
+            if !all_packages && !popular(&package.name) {
+                continue;
+            }
+            let version = package.version.clone().unwrap_or_else(|| "unknown".into());
+            let bundle = rustphp_index::php::PhpSharedIndex::export(
+                &package.name,
+                &version,
+                None,
+                &package.dir,
+                &TokenScanner,
+            );
+            if bundle.entries.is_empty() {
+                continue;
+            }
+            let count = bundle.entries.len();
+            written.push((bundle.save(&out_dir).map_err(|e| e.to_string())?, count));
+        }
+    }
+    Ok(written)
 }
 
 /// Plans, refreshes (reusing `previous` or the persisted index) and saves.
@@ -220,6 +307,7 @@ pub fn build(
         stats,
         plan,
         elapsed: started.elapsed(),
+        graph: Default::default(),
     }
 }
 
@@ -233,6 +321,9 @@ pub fn cache_file(cache_dir: &Path, root: &Path) -> PathBuf {
         .join(format!("{:016x}.json.gz", hasher.finish()))
 }
 
+/// Bundles written by [`export_shared`] (`(file, files indexed)`) or an error.
+type ExportResult = Result<Vec<(PathBuf, usize)>, String>;
+
 /// The index for the open project, kept current in the background.
 #[derive(Default)]
 pub struct PhpIndexService {
@@ -245,6 +336,10 @@ pub struct PhpIndexService {
     /// Modification times of `.rustphp/php.xml` and `composer.json`: Settings ›
     /// PHP (include path, PHP Runtime, language level) and Composer changes.
     inputs: Vec<Option<std::time::SystemTime>>,
+    /// "Generate PHP shared indexes" running in the background.
+    export: Option<TaskHandle<ExportResult>>,
+    /// Outcome of the last export, for Settings › Tools › Shared Indexes.
+    pub export_message: Option<String>,
 }
 
 fn input_stamps(root: &Path) -> Vec<Option<std::time::SystemTime>> {
@@ -313,9 +408,10 @@ impl PhpIndexService {
                 if Some(&root) == self.root.as_ref() {
                     if let Ok(build) = result {
                         log::info!(
-                            "PHP index: {} files ({} scanned), {} symbols in {:?}",
+                            "PHP index: {} files ({} scanned, {} from shared indexes), {} symbols in {:?}",
                             build.stats.files,
                             build.stats.scanned,
+                            build.stats.from_shared,
                             build.stats.symbols,
                             build.elapsed
                         );
@@ -353,6 +449,54 @@ impl PhpIndexService {
             }
         }
         updated
+    }
+
+    /// Starts generating shared bundles (stubs for `php_versions`, the
+    /// project's popular or all packages) into `<cache>/shared-php`.
+    pub fn start_export(
+        &mut self,
+        cache_dir: &Path,
+        php_versions: Vec<String>,
+        all_packages: bool,
+    ) {
+        let Some(root) = self.root.clone() else {
+            self.export_message = Some("Open a PHP project first".into());
+            return;
+        };
+        if self.export.is_some() {
+            return;
+        }
+        let cache = cache_dir.to_path_buf();
+        self.export_message = Some("Generating PHP shared indexes…".into());
+        self.export = Some(
+            TaskManager::global()
+                .task("Generating PHP shared indexes")
+                .spawn(move |_| Ok(export_shared(&root, &cache, &php_versions, all_packages))),
+        );
+    }
+
+    pub fn exporting(&self) -> bool {
+        self.export.is_some()
+    }
+
+    /// Collects a finished export; the next build uses the new bundles.
+    pub fn poll_export(&mut self) {
+        let Some(result) = self.export.as_mut().and_then(|job| job.try_result()) else {
+            return;
+        };
+        self.export = None;
+        self.export_message = Some(match result {
+            Ok(Ok(written)) => {
+                self.dirty_since = Some(Instant::now() - DEBOUNCE);
+                format!(
+                    "Wrote {} PHP shared index bundle(s), {} files",
+                    written.len(),
+                    written.iter().map(|(_, files)| files).sum::<usize>()
+                )
+            }
+            Ok(Err(error)) => error,
+            Err(error) => format!("{error:?}"),
+        });
     }
 
     pub fn current(&self) -> Option<Arc<PhpIndexBuild>> {
@@ -507,5 +651,130 @@ mod tests {
             &cold.plan.rules,
         );
         assert!(expected.iter().any(|path| path.is_file()), "{expected:?}");
+    }
+
+    /// Hierarchies, diagrams and shared indexes on a real Laravel project:
+    /// `RUSTPHP_PHP_INDEX_PROJECT=<laravel app> cargo test -p rustphp-ui real_composer_hierarchies -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs a real Composer project (RUSTPHP_PHP_INDEX_PROJECT)"]
+    fn real_composer_hierarchies_diagrams_and_shared_indexes() {
+        let root = PathBuf::from(std::env::var_os("RUSTPHP_PHP_INDEX_PROJECT").unwrap());
+        let cache = tempfile::tempdir().unwrap();
+        let cold = build(&root, &[], cache.path(), None);
+        let (index, filter) = (&cold.index, &cold.plan.filter);
+        let started = Instant::now();
+        let graph = cold.graph();
+        eprintln!("type graph: {:?}", started.elapsed());
+        let model = graph
+            .subtypes(index, filter, "Illuminate\\Database\\Eloquent\\Model")
+            .unwrap();
+        fn contains(item: &rustphp_index::php::HierarchyItem, fqn: &str) -> bool {
+            item.fqn == fqn || item.children.iter().any(|child| contains(child, fqn))
+        }
+        assert!(
+            contains(&model, "App\\Models\\User"),
+            "User is an Eloquent model"
+        );
+        let up = graph
+            .supertypes(index, filter, "Illuminate\\Support\\Collection")
+            .unwrap();
+        for parent in [
+            "Illuminate\\Support\\Enumerable",
+            "Illuminate\\Support\\Traits\\Macroable",
+            "ArrayAccess",
+        ] {
+            assert!(contains(&up, parent), "{parent} above Collection");
+        }
+        let started = Instant::now();
+        let methods =
+            graph.method_hierarchy(index, filter, "Illuminate\\Support\\Collection", "map");
+        eprintln!(
+            "method hierarchy of Collection::map: {:?} in {:?}",
+            methods.as_ref().map(|m| &m.fqn),
+            started.elapsed()
+        );
+        assert!(methods.is_some());
+        let overrides =
+            graph.overriding_methods(index, filter, "Illuminate\\Support\\Collection", "map");
+        eprintln!("overrides of Collection::map: {}", overrides.len());
+        assert!(
+            !overrides.is_empty(),
+            "Eloquent\\Collection overrides map()"
+        );
+        let (classes, implementations, dependencies, _) = crate::app::php_diagram_for_tests(
+            index,
+            filter,
+            &["Illuminate\\Support\\Collection".to_string()],
+            60,
+        );
+        eprintln!(
+            "diagram: {} classes, {} implementation and {} trait edges",
+            classes.len(),
+            implementations.len(),
+            dependencies.len()
+        );
+        assert!(classes.len() > 3 && !implementations.is_empty() && !dependencies.is_empty());
+        // Shared indexes: stubs for this PHP version and laravel/framework.
+        let level = filter
+            .language_level
+            .map(|(a, b)| format!("{a}.{b}"))
+            .unwrap();
+        let started = Instant::now();
+        let written = export_shared(&root, cache.path(), &[level], false).unwrap();
+        eprintln!(
+            "exported {} bundles in {:?}",
+            written.len(),
+            started.elapsed()
+        );
+        for (path, files) in &written {
+            eprintln!(
+                "  {} ({files} files, {} KB)",
+                path.file_name().unwrap().to_string_lossy(),
+                std::fs::metadata(path).unwrap().len() / 1024
+            );
+        }
+        let fresh = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(fresh.path().join(SHARED_DIR)).unwrap();
+        for (path, _) in &written {
+            std::fs::copy(
+                path,
+                fresh
+                    .path()
+                    .join(SHARED_DIR)
+                    .join(path.file_name().unwrap()),
+            )
+            .unwrap();
+        }
+        let shared = build(&root, &[], fresh.path(), None);
+        eprintln!(
+            "cold with shared indexes: {} files, {} scanned, {} from shared, {:?} (without: {:?})",
+            shared.stats.files,
+            shared.stats.scanned,
+            shared.stats.from_shared,
+            shared.elapsed,
+            cold.elapsed
+        );
+        assert!(shared.stats.from_shared > 1000);
+        // The stubs bundle holds only what PHP {level} has; everything a
+        // lookup can see is the same as without bundles.
+        let visible = |build: &PhpIndexBuild| -> usize {
+            build
+                .index
+                .files()
+                .iter()
+                .map(|file| {
+                    file.symbols
+                        .iter()
+                        .filter(|symbol| {
+                            build
+                                .plan
+                                .filter
+                                .admits(&rustphp_index::php::PhpHit { symbol, file })
+                        })
+                        .count()
+                })
+                .sum()
+        };
+        assert_eq!(visible(&shared), visible(&cold));
     }
 }

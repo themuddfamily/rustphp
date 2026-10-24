@@ -30,6 +30,16 @@ impl Runtime {
 }
 impl IdeApp {
     pub(super) fn gutter_actions_tick(&mut self, ctx: &egui::Context) {
+        if let Some(index) = self.active.filter(|i| {
+            self.tabs
+                .get(*i)
+                .is_some_and(|t| t.state.language == Language::Php)
+        }) {
+            // PHP icons come from the PHP index (cached per version/generation).
+            if !self.safe_mode && !self.tabs[index].state.is_large_file() {
+                self.php_gutter_markers(index);
+            }
+        }
         let scope = self.project_scope();
         let buffers = self
             .tabs
@@ -142,6 +152,30 @@ impl IdeApp {
         if intent.offset > tab.state.doc.len() {
             return;
         }
+        if tab.state.language == Language::Php
+            && matches!(intent.kind, Kind::Super | Kind::Implementations)
+        {
+            let Some(marker) = self
+                .php_gutter
+                .as_ref()
+                .filter(|((document, version, _), _)| {
+                    *document == tab.state.doc.identity() && *version == tab.state.doc.version()
+                })
+                .and_then(|(_, markers)| markers.iter().find(|m| m.offset == intent.offset))
+            else {
+                return;
+            };
+            let locations = if intent.kind == Kind::Super {
+                marker.supers.clone()
+            } else {
+                marker.implementations.clone()
+            };
+            self.tabs[index]
+                .state
+                .set_carets(vec![crate::editor::Caret::at(intent.offset)]);
+            self.navigate_locations(locations, "No current gutter destination");
+            return;
+        }
         // Implementations need complete indexes; queued as Go to Implementation at the marker.
         if intent.kind == Kind::Implementations
             && !self.dumb_mode_admits_with(crate::actions::Action::GotoImplementation, |app| {
@@ -231,9 +265,17 @@ impl super::IdeApp {
         Vec<rustphp_core::TextSize>,
     ) {
         let state = &self.tabs[index].state;
-        let markers = self
-            .gutter_actions
-            .markers_for(state)
+        let php = self
+            .php_gutter
+            .as_ref()
+            .filter(|((document, version, _), _)| {
+                state.language == Language::Php
+                    && *document == state.doc.identity()
+                    && *version == state.doc.version()
+            })
+            .map(|(_, markers)| markers.as_slice());
+        let markers = php
+            .unwrap_or_else(|| self.gutter_actions.markers_for(state))
             .iter()
             .map(|m| crate::editor::view::GutterMarker {
                 offset: m.offset,

@@ -61,8 +61,20 @@ pub struct PhpSymbol {
     pub end: u32,
     /// 0-based line of the name.
     pub line: u32,
-    /// `extends` / `implements` (classes), resolved through `use` imports.
-    pub supertypes: Vec<String>,
+    /// `extends` (a class's parent, an interface's parents), resolved
+    /// through `use` imports.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extends: Vec<String>,
+    /// `implements` (classes, enums).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub implements: Vec<String>,
+    /// Traits the class body `use`s.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<String>,
+    /// End of the class body or function/method body (0 when there is none:
+    /// abstract and interface methods).
+    #[serde(default)]
+    pub body_end: u32,
     /// rustphp-stubs `#[rustphpStubsElementAvailable]`: first PHP version
     /// (`8.0`) and last PHP version (`7.4`) that have this declaration.
     pub available_from: Option<String>,
@@ -102,6 +114,16 @@ impl DeclarationScanner for TokenScanner {
 
 /// [`TokenScanner`] as a function.
 pub fn scan(src: &str) -> PhpFileSymbols {
+    scan_with_target(src, None).0
+}
+
+/// The class name at `offset` resolved like PHP resolves it there (namespace
+/// and `use` imports), for a name token under the caret.
+pub fn class_name_at(src: &str, offset: u32) -> Option<String> {
+    scan_with_target(src, Some(offset)).1
+}
+
+fn scan_with_target(src: &str, target: Option<u32>) -> (PhpFileSymbols, Option<String>) {
     let (tokens, _) = tokenize(src);
     let tokens: Vec<PhpToken> = tokens
         .into_iter()
@@ -127,11 +149,15 @@ pub fn scan(src: &str) -> PhpFileSymbols {
         classes: Vec::new(),
         available: None,
         doc: None,
+        pending_body: None,
+        bodies: Vec::new(),
         deprecated: false,
+        target,
+        resolved: None,
         out: PhpFileSymbols::default(),
     };
     scanner.run();
-    scanner.out
+    (scanner.out, scanner.resolved)
 }
 
 #[derive(Default)]
@@ -143,6 +169,8 @@ struct Imports {
 
 struct OpenClass {
     fqn: String,
+    /// Index of the class symbol (None: anonymous class).
+    symbol: Option<usize>,
     /// Brace depth inside the class body.
     depth: usize,
     is_enum: bool,
@@ -166,6 +194,13 @@ struct Scanner<'a> {
     doc: Option<&'a str>,
     /// Pending `#[Deprecated]`.
     deprecated: bool,
+    /// [`class_name_at`]: the offset and the name resolved there.
+    target: Option<u32>,
+    resolved: Option<String>,
+    /// A function/method whose body `{` comes next.
+    pending_body: Option<usize>,
+    /// Open function/method bodies: (symbol, brace depth inside).
+    bodies: Vec<(usize, usize)>,
     out: PhpFileSymbols,
 }
 
@@ -202,6 +237,14 @@ impl<'a> Scanner<'a> {
     fn line(&self, offset: u32) -> u32 {
         self.line_starts.partition_point(|start| *start <= offset) as u32 - 1
     }
+    /// Whether token `at` covers the [`class_name_at`] offset.
+    fn covers_target(&self, at: usize) -> bool {
+        self.target.is_some_and(|target| {
+            let range = self.tokens[at].range;
+            u32::from(range.start()) <= target && target <= u32::from(range.end())
+        })
+    }
+
     /// The named class whose body the scanner is directly in.
     fn class_body(&self) -> Option<&OpenClass> {
         self.classes
@@ -229,7 +272,10 @@ impl<'a> Scanner<'a> {
             start: token.range.start().into(),
             end: token.range.end().into(),
             line: self.line(token.range.start().into()),
-            supertypes: Vec::new(),
+            extends: Vec::new(),
+            implements: Vec::new(),
+            uses: Vec::new(),
+            body_end: 0,
             available_from: from,
             available_to: to,
             since,
@@ -279,18 +325,56 @@ impl<'a> Scanner<'a> {
 
     fn run(&mut self) {
         while let Some(kind) = self.kind(self.at) {
+            if let Some(target) = self.target {
+                let range = self.tokens[self.at].range;
+                if u32::from(range.start()) <= target
+                    && target <= u32::from(range.end())
+                    && kind.is_name()
+                {
+                    let previous = self.at.checked_sub(1).and_then(|at| self.kind(at));
+                    // A declaration's own name is its namespace's.
+                    let text = self.text(self.at);
+                    self.resolved = Some(
+                        if matches!(previous, Some(K::Class | K::Interface | K::Trait | K::Enum)) {
+                            qualify(&self.namespace, text)
+                        } else {
+                            self.resolve_class(text)
+                        },
+                    );
+                    return;
+                }
+                if u32::from(range.start()) > target {
+                    return;
+                }
+            }
             match kind {
                 K::HaltCompiler => break,
                 K::LBrace | K::CurlyOpen | K::DollarOpenCurlyBraces => {
                     self.doc = None;
                     self.depth += 1;
+                    if kind == K::LBrace && self.parens == 0 {
+                        if let Some(symbol) = self.pending_body.take() {
+                            self.bodies.push((symbol, self.depth));
+                        }
+                    }
                     self.at += 1;
                 }
                 K::RBrace => {
                     self.doc = None;
                     self.depth = self.depth.saturating_sub(1);
+                    let end: u32 = self.tokens[self.at].range.end().into();
                     while self.classes.last().is_some_and(|c| c.depth > self.depth) {
-                        self.classes.pop();
+                        if let Some(symbol) = self.classes.pop().and_then(|c| c.symbol) {
+                            self.out.symbols[symbol].body_end = end;
+                        }
+                    }
+                    while self
+                        .bodies
+                        .last()
+                        .is_some_and(|(_, depth)| *depth > self.depth)
+                    {
+                        let (symbol, _) = self.bodies.pop().unwrap();
+                        self.out.symbols[symbol].body_end = end;
                     }
                     if self.namespace_depth.is_some_and(|d| d > self.depth) {
                         self.namespace_depth = None;
@@ -308,6 +392,10 @@ impl<'a> Scanner<'a> {
                     self.at += 1;
                 }
                 K::Semicolon => {
+                    if self.parens == 0 {
+                        // `abstract function f();`
+                        self.pending_body = None;
+                    }
                     self.available = None;
                     self.doc = None;
                     self.deprecated = false;
@@ -330,6 +418,7 @@ impl<'a> Scanner<'a> {
                 {
                     self.use_decl()
                 }
+                K::Use if self.class_body().is_some() => self.trait_use(),
                 K::Class | K::Interface | K::Trait | K::Enum => self.class_decl(kind),
                 K::Function => self.function_decl(),
                 K::Const if self.parens == 0 => self.const_decl(),
@@ -555,6 +644,31 @@ impl<'a> Scanner<'a> {
             break;
         }
     }
+    /// `use A, B { … }` in a class body: the traits it uses.
+    fn trait_use(&mut self) {
+        self.at += 1;
+        let symbol = self.classes.last().and_then(|class| class.symbol);
+        let mut traits = Vec::new();
+        while let Some(kind) = self.kind(self.at) {
+            match kind {
+                K::Semicolon | K::LBrace => break,
+                _ if kind.is_name() => {
+                    let resolved = self.resolve_class(self.text(self.at));
+                    if self.covers_target(self.at) {
+                        self.resolved = Some(resolved);
+                        self.at = self.tokens.len();
+                        return;
+                    }
+                    traits.push(resolved);
+                }
+                _ => {}
+            }
+            self.at += 1;
+        }
+        if let Some(symbol) = symbol {
+            self.out.symbols[symbol].uses.extend(traits);
+        }
+    }
     fn import(&mut self, kind: u8, target: String) {
         let mut alias = target.rsplit('\\').next().unwrap_or(&target).to_owned();
         if self.kind(self.at) == Some(K::As) {
@@ -583,6 +697,7 @@ impl<'a> Scanner<'a> {
                         self.at += 1;
                         self.classes.push(OpenClass {
                             fqn: String::new(),
+                            symbol: None,
                             depth: self.depth,
                             is_enum: false,
                         });
@@ -607,6 +722,11 @@ impl<'a> Scanner<'a> {
             return;
         }
         let name = self.text(self.at).to_owned();
+        if self.covers_target(self.at) {
+            self.resolved = Some(qualify(&self.namespace, &name));
+            self.at = self.tokens.len();
+            return;
+        }
         let kind = match keyword {
             K::Interface => PhpSymbolKind::Interface,
             K::Trait => PhpSymbolKind::Trait,
@@ -616,29 +736,43 @@ impl<'a> Scanner<'a> {
         let fqn = qualify(&self.namespace, &name);
         let index = self.push(kind, self.at, name, fqn.clone());
         self.at += 1;
-        let mut supertypes = Vec::new();
+        let (mut extends, mut implements) = (Vec::new(), Vec::new());
         // A backed enum's `: string` is not a supertype.
         if keyword == K::Enum && self.kind(self.at) == Some(K::Colon) {
             self.at += 2;
         }
+        let mut in_implements = false;
         while let Some(token) = self.kind(self.at) {
             match token {
                 K::LBrace => break,
                 K::Semicolon => return,
+                K::Extends => in_implements = false,
+                K::Implements => in_implements = true,
                 _ if token.is_name() => {
                     let resolved = self.resolve_class(self.text(self.at));
-                    supertypes.push(resolved);
+                    if self.covers_target(self.at) {
+                        self.resolved = Some(resolved);
+                        self.at = self.tokens.len();
+                        return;
+                    }
+                    if in_implements {
+                        implements.push(resolved);
+                    } else {
+                        extends.push(resolved);
+                    }
                 }
                 _ => {}
             }
             self.at += 1;
         }
-        self.out.symbols[index].supertypes = supertypes;
+        self.out.symbols[index].extends = extends;
+        self.out.symbols[index].implements = implements;
         if self.kind(self.at) == Some(K::LBrace) {
             self.depth += 1;
             self.at += 1;
             self.classes.push(OpenClass {
                 fqn,
+                symbol: Some(index),
                 depth: self.depth,
                 is_enum: keyword == K::Enum,
             });
@@ -664,10 +798,10 @@ impl<'a> Scanner<'a> {
         let name = self.text(self.at).to_owned();
         if let Some(class) = self.class_body() {
             let fqn = format!("{}::{name}", class.fqn);
-            self.push(PhpSymbolKind::Method, self.at, name, fqn);
+            self.pending_body = Some(self.push(PhpSymbolKind::Method, self.at, name, fqn));
         } else if self.classes.is_empty() {
             let fqn = qualify(&self.namespace, &name);
-            self.push(PhpSymbolKind::Function, self.at, name, fqn);
+            self.pending_body = Some(self.push(PhpSymbolKind::Function, self.at, name, fqn));
         }
         self.at += 1;
     }
@@ -814,14 +948,32 @@ echo Request::class;
         let symbols = scan(src).symbols;
         let request = symbols.iter().find(|s| s.name == "Request").unwrap();
         assert_eq!(
-            request.supertypes,
+            request.extends,
+            ["Illuminate\\Foundation\\Http\\FormRequest"]
+        );
+        assert_eq!(
+            request.implements,
             [
-                "Illuminate\\Foundation\\Http\\FormRequest",
                 "Psr\\Log\\LoggerInterface",
                 "Countable",
                 "Psr\\Container\\ContainerInterface"
             ]
         );
+        assert_eq!(request.uses, ["App\\Http\\HasThings"]);
+        assert_eq!(
+            &src[request.body_end as usize - 1..request.body_end as usize],
+            "}"
+        );
+        let handle = symbols.iter().find(|s| s.name == "handle").unwrap();
+        assert!(src[handle.end as usize..handle.body_end as usize].ends_with("return $this; }"));
+        let run = symbols
+            .iter()
+            .find(|s| s.fqn == "App\\Http\\Contract::run")
+            .unwrap();
+        assert_eq!(run.body_end, 0, "interface methods have no body");
+        let suit = symbols.iter().find(|s| s.name == "Suit").unwrap();
+        assert_eq!(suit.implements, ["App\\Http\\Contract"]);
+        assert!(suit.extends.is_empty(), "the backing type is not a parent");
         assert_eq!(request.line, 11);
         assert_eq!(
             &src[request.start as usize..request.end as usize],
@@ -884,5 +1036,22 @@ class ArrayObject {
         assert_eq!(get("Lib").since.as_deref(), Some("1.2.3-beta"));
         assert!(get("old").deprecated);
         assert!(get("plain").since.is_none() && !get("plain").deprecated);
+    }
+
+    #[test]
+    fn names_at_an_offset_resolve_through_namespace_and_imports() {
+        let src = "<?php\nnamespace App\\Http;\nuse Illuminate\\Http\\Request as Base;\nclass Request extends Base implements \\Countable, Contracts\\Shape {}\n";
+        let at = |needle: &str| class_name_at(src, src.find(needle).unwrap() as u32 + 1);
+        assert_eq!(at("Request extends").as_deref(), Some("App\\Http\\Request"));
+        assert_eq!(
+            at("Base implements").as_deref(),
+            Some("Illuminate\\Http\\Request")
+        );
+        assert_eq!(at("Countable").as_deref(), Some("Countable"));
+        assert_eq!(
+            at("Contracts\\Shape").as_deref(),
+            Some("App\\Http\\Contracts\\Shape")
+        );
+        assert_eq!(class_name_at(src, 2), None);
     }
 }
