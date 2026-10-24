@@ -33,6 +33,7 @@ use rustphp_syntax::ast::AstNode;
 
 mod a11y_ui;
 mod composer_ui;
+mod php_config_ui;
 pub(crate) use composer_ui::composer_json_diagnostics;
 #[cfg(test)]
 mod accessibility_connected_tests;
@@ -3335,6 +3336,9 @@ impl IdeApp {
             return;
         }
         if self.open_markdown_completion(explicit) {
+            return;
+        }
+        if self.open_php_config_completion(explicit) {
             return;
         }
         if self.open_composer_completion(explicit) {
@@ -8877,6 +8881,7 @@ impl IdeApp {
         }
         let controls_available = self.non_text_controls_available(ui.ctx());
         self.composer_editor_banner(ui, i);
+        self.php_ini_toolbar(ui, i);
         self.data_files_toolbar(ui, i);
         if ui
             .add_enabled_ui(controls_available, |ui| self.csv_table_area(ui, i))

@@ -999,6 +999,19 @@ impl IdeApp {
         let title = section.title();
         ui.heading(tr_static(title.rsplit(" › ").next().unwrap_or(title)));
         ui.label(egui::RichText::new(tr_static(section.summary())).color(dim));
+        if section == PhpSection::Composer {
+            let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+                ui.label(
+                    egui::RichText::new(tr_static("Open a project to configure Composer."))
+                        .color(dim),
+                );
+                return;
+            };
+            self.composer_sync();
+            let theme = self.theme.clone();
+            ui.add_space(6.0);
+            self.composer_panel.settings_ui(ui, &theme, &root);
+        }
     }
 
     /// Applies composer.json PSR-4 autoload to the project structure (roots,

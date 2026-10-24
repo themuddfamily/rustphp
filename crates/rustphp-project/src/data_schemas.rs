@@ -32,6 +32,16 @@ pub fn resource(
                 .unwrap_or_else(|_| resolved.to_string_lossy().into_owned())
         });
     }
+    // PHP tool XML configurations (phpunit.xml, psalm.xml, phpcs.xml).
+    if let Some(schema) = crate::php_config::xml::schema_for(source, path) {
+        return Some(if schema.contains("://") {
+            schema
+        } else {
+            url::Url::from_file_path(&schema)
+                .map(|url| url.to_string())
+                .unwrap_or(schema)
+        });
+    }
     let parsed_schema = crate::data_formats::value(source, path)
         .ok()
         .and_then(|parsed| {

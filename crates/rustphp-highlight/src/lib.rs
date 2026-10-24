@@ -28,6 +28,7 @@ pub mod jinja;
 pub mod json;
 pub mod jsx;
 pub mod markdown;
+pub mod neon;
 pub mod php;
 pub mod python;
 pub mod requirements;
@@ -47,6 +48,7 @@ pub use jinja::highlight_jinja;
 pub use json::highlight_json;
 pub use jsx::highlight_jsx;
 pub use markdown::highlight_markdown;
+pub use neon::highlight_neon;
 pub use php::highlight_php;
 pub use python::{highlight_python, highlight_python_with_parse};
 pub use requirements::highlight_requirements;
@@ -193,6 +195,7 @@ pub fn highlight_for(language: &str, src: &str) -> Vec<Span> {
         "json" | "jsonc" | "json5" | "ipynb" => highlight_json(src),
         "yaml" | "yml" => highlight_yaml(src),
         "toml" => highlight_toml(src),
+        "neon" => highlight_neon(src),
         "ini" | "cfg" | "editorconfig" => highlight_ini(src),
         "properties" => highlight_properties(src),
         "dotenv" | "env" | ".env" => highlight_shell(src),

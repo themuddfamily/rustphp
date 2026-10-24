@@ -74,6 +74,8 @@ pub enum Language {
     Diff,
     Csv,
     Properties,
+    /// NEON (`phpstan.neon`, Nette configuration).
+    Neon,
     Other,
 }
 
@@ -103,6 +105,17 @@ impl Language {
         }
         if name == ".editorconfig" {
             return Language::Ini;
+        }
+        // php.ini-development / php.ini-production are php.ini files.
+        if name.to_ascii_lowercase().starts_with("php.ini") {
+            return Language::Ini;
+        }
+        // phpunit.xml.dist, phpcs.xml.dist, psalm.xml.dist.
+        if name.to_ascii_lowercase().ends_with(".xml.dist") {
+            return Language::Html;
+        }
+        if name.ends_with(".neon") || name.ends_with(".neon.dist") {
+            return Language::Neon;
         }
         if name.starts_with("Dockerfile") || name.ends_with(".dockerfile") {
             return Language::Dockerfile;
@@ -220,6 +233,7 @@ impl Language {
             Language::Diff => "Diff",
             Language::Csv => "CSV",
             Language::Properties => "Properties",
+            Language::Neon => "NEON",
             Language::Other => "Text",
         }
     }
@@ -240,6 +254,7 @@ impl Language {
             | Language::DockerIgnore
             | Language::DotEnv
             | Language::Makefile
+            | Language::Neon
             | Language::Properties => Some("#"),
             Language::JavaScript | Language::Php => Some("//"),
             Language::Sql => Some("--"),
@@ -1173,6 +1188,7 @@ impl EditorState {
                 Language::Toml => rustphp_highlight::highlight_for("toml", &self.doc.text()),
                 Language::Yaml => rustphp_highlight::highlight_for("yaml", &self.doc.text()),
                 Language::Ini => rustphp_highlight::highlight_for("ini", &self.doc.text()),
+                Language::Neon => rustphp_highlight::highlight_for("neon", &self.doc.text()),
                 Language::Shell => rustphp_highlight::highlight_for("shell", &self.doc.text()),
                 Language::Html => rustphp_highlight::highlight_for("html", &self.doc.text()),
                 Language::Css => rustphp_highlight::highlight_for("css", &self.doc.text()),
