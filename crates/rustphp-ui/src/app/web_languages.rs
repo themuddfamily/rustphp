@@ -359,7 +359,10 @@ impl IdeApp {
             Kind::Actions => {
                 let position = params["position"].clone();
                 params.as_object_mut().unwrap().remove("position");
-                params["range"] = json!({"start":position,"end":position});
+                // The selection (extract refactorings act on it), else the caret.
+                params["range"] = self
+                    .web_selection(&snapshot)
+                    .unwrap_or_else(|| json!({"start":position,"end":position}));
                 let diagnostics = self
                     .web_languages
                     .servers
@@ -1422,17 +1425,25 @@ impl IdeApp {
                     path.display()
                 ));
             }
+            // A version only identifies text the server was sent. Documents it
+            // never opened (other files of a rename) are checked against the
+            // captured source when the reviewed plan is applied.
             if let Some(version) = version {
-                let known = self
+                let mut opened = self
                     .web_languages
                     .servers
                     .values()
                     .filter_map(|server| server.open.get(&path))
-                    .any(|open| {
+                    .peekable();
+                if opened.peek().is_some()
+                    && !opened.any(|open| {
                         open.protocol == version && self.web_current(&open.snapshot, false)
-                    });
-                if !known {
-                    return Err("Language server edit has a stale document version".into());
+                    })
+                {
+                    return Err(format!(
+                        "Language server edit has a stale document version ({version}) for {}",
+                        path.display()
+                    ));
                 }
             }
             let source = self.web_source(&path)?;

@@ -18,11 +18,23 @@
 //!
 //! A group is announced only while its waitable leader pins the PGID, and is
 //! withdrawn as soon as the leader is reaped, so a recycled PGID is never hit.
+//!
+//! The leader itself also announces its group *provisionally* from the forked
+//! child, before it execs ([`announce_from_child`]): otherwise a child that
+//! starts descendants at once could outlive an IDE killed between `spawn` and
+//! [`register`]. The parent's [`register`] confirms the entry. An unconfirmed
+//! entry (the exec failed, so the parent never learned of the group) expires
+//! after [`PROVISIONAL_SECONDS`], long before its PID could be recycled into a
+//! new group leader in practice.
 
 #[cfg(unix)]
 pub use unix::{
-    install_exit_signal_handlers, register, set_parent_death_signal, start, unregister,
+    announce_from_child, install_exit_signal_handlers, register, set_parent_death_signal, start,
+    unregister,
 };
+
+/// How long the watchdog keeps a group announced only by its forked leader.
+pub const PROVISIONAL_SECONDS: i64 = 10;
 
 #[cfg(not(unix))]
 pub fn start() {}
@@ -34,6 +46,8 @@ pub fn unregister(_group: u32) {}
 pub fn install_exit_signal_handlers() {}
 #[cfg(not(unix))]
 pub fn set_parent_death_signal(_command: &mut std::process::Command) {}
+#[cfg(not(unix))]
+pub fn announce_from_child(_command: &mut std::process::Command) {}
 
 #[cfg(unix)]
 mod unix {
@@ -152,11 +166,27 @@ mod unix {
         for fd in 1..max_fd {
             libc::close(fd);
         }
-        let mut groups = [0i32; 4096];
+        // `(group, provisional deadline)`; a deadline of 0 is confirmed.
+        let mut groups = [(0i32, 0i64); 4096];
         let mut buffer = [0u8; 512];
         let mut value: i32 = 0;
         let mut sign = 0u8;
         loop {
+            let mut poll = libc::pollfd {
+                fd: 0,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ready = libc::poll(&mut poll, 1, 1000);
+            let now = monotonic_seconds();
+            for slot in groups.iter_mut() {
+                if slot.1 != 0 && slot.1 <= now {
+                    *slot = (0, 0);
+                }
+            }
+            if ready == 0 || (ready < 0 && *errno() == libc::EINTR) {
+                continue;
+            }
             let count = libc::read(0, buffer.as_mut_ptr().cast(), buffer.len());
             if count < 0 && *errno() == libc::EINTR {
                 continue;
@@ -166,7 +196,7 @@ mod unix {
             }
             for &byte in &buffer[..count as usize] {
                 match byte {
-                    b'+' | b'-' => {
+                    b'+' | b'-' | b'*' => {
                         sign = byte;
                         value = 0;
                     }
@@ -176,14 +206,26 @@ mod unix {
                             .saturating_add((byte - b'0') as i32)
                     }
                     b'\n' => {
-                        if sign == b'+' {
-                            if let Some(slot) = groups.iter_mut().find(|slot| **slot == 0) {
-                                *slot = value;
+                        let known = groups.iter().position(|slot| slot.0 == value);
+                        match (sign, known) {
+                            // The parent confirms what its child announced.
+                            (b'+', Some(index)) if groups[index].1 != 0 => groups[index].1 = 0,
+                            (b'+', _) => {
+                                if let Some(slot) = groups.iter_mut().find(|slot| slot.0 == 0) {
+                                    *slot = (value, 0);
+                                }
                             }
-                        } else if sign == b'-' {
-                            for slot in groups.iter_mut().filter(|slot| **slot == value) {
-                                *slot = 0;
+                            (b'*', None) => {
+                                if let Some(slot) = groups.iter_mut().find(|slot| slot.0 == 0) {
+                                    *slot = (value, now + super::PROVISIONAL_SECONDS);
+                                }
                             }
+                            (b'-', _) => {
+                                for slot in groups.iter_mut().filter(|slot| slot.0 == value) {
+                                    *slot = (0, 0);
+                                }
+                            }
+                            _ => {}
                         }
                         sign = 0;
                     }
@@ -193,7 +235,7 @@ mod unix {
         }
         // The IDE is gone: terminate, give a short grace, then kill.
         let mut alive = false;
-        for &group in groups.iter().filter(|group| **group > 1) {
+        for &(group, _) in groups.iter().filter(|slot| slot.0 > 1) {
             alive |= libc::kill(-group, libc::SIGTERM) == 0;
         }
         if alive {
@@ -202,11 +244,23 @@ mod unix {
                 tv_nsec: 0,
             };
             libc::nanosleep(&grace, std::ptr::null_mut());
-            for &group in groups.iter().filter(|group| **group > 1) {
+            for &(group, _) in groups.iter().filter(|slot| slot.0 > 1) {
                 libc::kill(-group, libc::SIGKILL);
             }
         }
         libc::_exit(0)
+    }
+    /// Async-signal-safe monotonic clock in whole seconds.
+    unsafe fn monotonic_seconds() -> i64 {
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now);
+        // `time_t` is narrower than i64 on some targets.
+        #[allow(clippy::unnecessary_cast)]
+        let seconds = now.tv_sec as i64;
+        seconds
     }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     unsafe fn errno() -> *mut i32 {
@@ -289,6 +343,60 @@ mod unix {
         let _ = command;
     }
 
+    /// The spawned leader announces its own group to the watchdog from the
+    /// forked child, before exec (see the module docs). Call before spawning,
+    /// together with `process_group(0)`.
+    pub fn announce_from_child(command: &mut std::process::Command) {
+        use std::os::unix::io::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        let fd = {
+            let mut watchdog = WATCHDOG.lock().unwrap_or_else(|error| error.into_inner());
+            if watchdog.is_none() {
+                *watchdog = Some(start_watchdog());
+            }
+            match watchdog.as_ref() {
+                Some(Some(pipe)) => pipe.as_raw_fd(),
+                _ => return,
+            }
+        };
+        // SAFETY: getpid/getpgrp/setpgid/write are async-signal-safe; the
+        // line is formatted on the stack. The descriptor lives in a static
+        // that is never dropped, and is close-on-exec.
+        unsafe {
+            command.pre_exec(move || {
+                let pid = libc::getpid();
+                if libc::getpgrp() != pid && libc::setpgid(0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let mut line = [0u8; 16];
+                let length = provisional_line(pid, &mut line);
+                // One write below PIPE_BUF is atomic.
+                let _ = libc::write(fd, line.as_ptr().cast(), length);
+                Ok(())
+            });
+        }
+    }
+    /// `*<pid>\n` into `line`; returns its length.
+    fn provisional_line(pid: i32, line: &mut [u8; 16]) -> usize {
+        let mut digits = [0u8; 10];
+        let mut count = 0;
+        let mut value = pid.max(0) as u32;
+        loop {
+            digits[count] = b'0' + (value % 10) as u8;
+            count += 1;
+            value /= 10;
+            if value == 0 {
+                break;
+            }
+        }
+        line[0] = b'*';
+        for index in 0..count {
+            line[1 + index] = digits[count - 1 - index];
+        }
+        line[1 + count] = b'\n';
+        count + 2
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -309,6 +417,15 @@ mod unix {
             register(i32::MAX as u32);
             unregister(i32::MAX as u32);
             assert_eq!(pipe_fd(), Some(first));
+        }
+
+        #[test]
+        fn provisional_announcement_is_formatted_without_allocation() {
+            let mut line = [0u8; 16];
+            let length = provisional_line(40321, &mut line);
+            assert_eq!(&line[..length], b"*40321\n");
+            let length = provisional_line(7, &mut line);
+            assert_eq!(&line[..length], b"*7\n");
         }
     }
 }

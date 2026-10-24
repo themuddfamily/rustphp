@@ -37,6 +37,8 @@ impl ProcessTree {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
             crate::orphan_guard::set_parent_death_signal(command);
+            // Known to the watchdog before the leader can start descendants.
+            crate::orphan_guard::announce_from_child(command);
         }
         #[cfg(windows)]
         {
