@@ -2065,6 +2065,21 @@ impl ProjectTree {
                     ));
                     ui.close();
                 }
+                // rustphp's top entries: the PHP file and class templates
+                // (when enabled), before the template groups.
+                for template in PINNED_NEW_TEMPLATES {
+                    let enabled = self
+                        .new_template_groups
+                        .iter()
+                        .any(|(_, names)| names.iter().any(|n| n == template));
+                    if enabled && ui.button(template).clicked() {
+                        *action = Some(TreeAction::NewFromTemplate(
+                            dir_for_new.clone(),
+                            template.to_string(),
+                        ));
+                        ui.close();
+                    }
+                }
                 for (group, templates) in &self.new_template_groups {
                     ui.menu_button(group, |ui| {
                         for template in templates {
@@ -2266,6 +2281,15 @@ impl ProjectTree {
         });
     }
 }
+
+/// File templates listed directly in Project view › New (rustphp order).
+pub(crate) const PINNED_NEW_TEMPLATES: [&str; 5] = [
+    "PHP File",
+    "PHP Class",
+    "PHP Interface",
+    "PHP Trait",
+    "PHP Enum",
+];
 
 /// Height of one tree row.
 const ROW_HEIGHT: f32 = 22.0;

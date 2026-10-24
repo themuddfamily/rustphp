@@ -1088,6 +1088,9 @@ pub struct Settings {
     pub web_browsers: web_browsers::Settings,
     /// External Documentation URL patterns that override the built-in ones.
     pub external_doc_urls: Vec<ExternalDocUrl>,
+    /// External documentation URL of PHP core functions (`%s` = function
+    /// name); empty = `https://www.php.net/manual/en/function.%s.php`.
+    pub php_external_doc_url: String,
     /// Semantic highlighting of local variables and parameters ("rainbow").
     pub semantic_highlighting: bool,
     /// Action ids shown by the Quick List popup.

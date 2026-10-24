@@ -208,6 +208,7 @@ mod parameter_info_connected_tests;
 mod parameter_info_ui;
 mod path_variables_ui;
 mod php_debug_ui;
+mod php_docs;
 mod php_new_class_ui;
 mod php_project_ui;
 mod php_run_ui;
@@ -6548,7 +6549,7 @@ impl IdeApp {
             GenerateNativeStub => self.generate_native_stub(),
             GenerateDocstring => self.generate_docstring(),
             QuickDocumentation => {
-                if !self.web_hover() {
+                if !self.php_keyword_documentation() && !self.web_hover() {
                     self.quick_documentation();
                 }
             }
@@ -9343,6 +9344,23 @@ impl IdeApp {
         self.draw_source_intentions(ui, i);
         if self.tabs[i].state.language != Language::Python || self.project.is_none() {
             self.document_completion_frame(ui, i, &typed, caret_rect, lookup_focused, now);
+            // Quick Documentation from a language server or the PHP keyword
+            // reference: closes when the caret moves, like the Python popup.
+            let here = Some((self.tabs[i].view.id, version, caret));
+            if self.active == Some(i) {
+                if self.quick_doc.is_some()
+                    && !self.documentation.pinned
+                    && self.quick_doc_at != here
+                {
+                    self.quick_doc = None;
+                }
+                self.draw_quick_documentation(
+                    ui,
+                    caret_rect.unwrap_or_else(|| {
+                        Rect::from_min_size(Pos2::new(200.0, 200.0), Vec2::ZERO)
+                    }),
+                );
+            }
             return;
         }
         self.import_workflow_frame(i, &typed, now, focused, ui.ctx());
