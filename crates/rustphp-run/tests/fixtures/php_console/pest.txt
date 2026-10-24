@@ -1,0 +1,36 @@
+PHPUnit 13.4.3 by Sebastian Bergmann and contributors.
+
+Runtime:       PHP 8.4.26
+
+F                                                                   1 / 1 (100%)
+   FAIL  Tests\PestTest
+  ⨯ it adds                                                              0.01s  
+  ────────────────────────────────────────────────────────────────────────────  
+   FAILED  Tests\PestTest > it adds                                             
+  Failed asserting that 2 is identical to 3.
+
+  at tests/PestTest.php:3
+      1▕ <?php
+      2▕ require_once __DIR__ . '/../src/Calc.php';
+  ➜   3▕ it('adds', function () { expect((new Calc)->add(1, 1))->toBe(3); });
+      4▕
+
+  1   tests/PestTest.php:3
+
+
+  Tests:    1 failed (1 assertions)
+  Duration: 0.07s
+
+
+
+Time: 00:00.024, Memory: 14.00 MB
+
+There was 1 failure:
+
+1) P\Tests\PestTest::__pest_evaluable_it_adds
+Failed asserting that 2 is identical to 3.
+
+/var/www/app/tests/PestTest.php:3
+
+FAILURES!
+Tests: 1, Assertions: 1, Failures: 1.

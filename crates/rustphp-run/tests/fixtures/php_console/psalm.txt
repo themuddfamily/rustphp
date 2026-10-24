@@ -1,0 +1,15 @@
+ERROR: UnusedClass - src/Calc.php:2:7 - Class Calc is never used (see https://psalm.dev/075)
+class Calc {
+--
+ERROR: ClassMustBeFinal - src/Calc.php:2:7 - Class Calc is never extended and is not part of the public API, and thus must be made final. (see https://psalm.dev/361)
+class Calc {
+--
+ERROR: InvalidReturnType - src/Calc.php:4:28 - The declared return type 'int' for Calc::bad is incorrect, got ''x'' (see https://psalm.dev/011)
+    public function bad(): int { return "x"; }
+--
+ERROR: InvalidReturnStatement - src/Calc.php:4:41 - The inferred type ''x'' does not match the declared return type 'int' for Calc::bad (see https://psalm.dev/128)
+    public function bad(): int { return "x"; }
+/var/www/app/src/Calc.php:2:7:error - UnusedClass: Class Calc is never used
+/var/www/app/src/Calc.php:2:7:error - ClassMustBeFinal: Class Calc is never extended and is not part of the public API, and thus must be made final.
+/var/www/app/src/Calc.php:4:28:error - InvalidReturnType: The declared return type 'int' for Calc::bad is incorrect, got ''x''
+/var/www/app/src/Calc.php:4:41:error - InvalidReturnStatement: The inferred type ''x'' does not match the declared return type 'int' for Calc::bad

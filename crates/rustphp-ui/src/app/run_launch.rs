@@ -383,6 +383,15 @@ impl IdeApp {
         } else {
             cfg
         };
+        // PHP configurations: bind the configured / project interpreter (local
+        // executable, or a remote target's wrapped command) for this launch.
+        let (cfg, php_links) = match self.bind_php_launch(cfg) {
+            Ok(bound) => bound,
+            Err(error) => {
+                self.set_status(error);
+                return;
+            }
+        };
         if let Some(id) = replaces {
             if let Some(old) = self
                 .run_panel
@@ -394,6 +403,12 @@ impl IdeApp {
             }
         }
         let new_session = self.next_session_id;
+        if mode == RunMode::Run {
+            self.watch_php_server(new_session, &original);
+        }
+        if let Some(mapper) = php_links {
+            self.run_panel.link_mappers.insert(new_session, mapper);
+        }
         match mode {
             RunMode::Run => self.start_run(cfg, replaces),
             RunMode::Debug => self.start_debug(cfg),
@@ -976,6 +991,10 @@ impl IdeApp {
         if self.deployment_document_run(&path, mode) {
             return;
         }
+        if rustphp_run::php::is_php_script(&path) {
+            self.launch_context(run_context::php_config(&root, &path), mode);
+            return;
+        }
         let text = self.tabs[i].state.doc.text();
         let Some(target) = run_context::target_at(&root, &path, &text, line) else {
             self.set_status("Run target changed; reopen the gutter menu");
@@ -991,9 +1010,11 @@ impl IdeApp {
         let tab = self.active.and_then(|i| self.tabs.get(i))?;
         let path = tab.state.path.clone().filter(|p| {
             !p.starts_with("<typeshed>")
-                && p.extension()
+                && (p
+                    .extension()
                     .and_then(|e| e.to_str())
                     .is_some_and(|extension| matches!(extension, "py" | "pyw"))
+                    || rustphp_run::php::is_php_script(p))
         })?;
         let (root, text) = (self.project_root(), tab.state.doc.text());
         Some(if caret {
@@ -1024,9 +1045,9 @@ impl IdeApp {
         }
         let Some(cfg) = self.context_cfg(context) else {
             self.set_status(if mode == RunMode::Debug {
-                "Nothing to debug: open a Python file or create a run configuration"
+                "Nothing to debug: open a PHP or Python file or create a run configuration"
             } else {
-                "Nothing to run: open a Python file or create a run configuration"
+                "Nothing to run: open a PHP or Python file or create a run configuration"
             });
             return;
         };
@@ -1740,11 +1761,23 @@ impl IdeApp {
         let Some(p) = &mut self.project else {
             return false;
         };
+        // Configured PHP interpreter names (re-read every few seconds while open).
+        let key = egui::Id::new(("php-interpreter-names", &p.root));
+        let now = ctx.input(|input| input.time);
+        let php_interpreters = match ctx.data(|data| data.get_temp::<(f64, Vec<String>)>(key)) {
+            Some((read, names)) if now - read < 3.0 => names,
+            _ => {
+                let names = rustphp_run::php::PhpInterpreterRegistry::load(&p.root).names();
+                ctx.data_mut(|data| data.insert_temp(key, (now, names.clone())));
+                names
+            }
+        };
         let events = {
             let input = DialogInput {
                 root: &p.root,
                 interpreters: &p.interpreters,
                 project_interpreter: p.interpreter.as_ref(),
+                php_interpreters: &php_interpreters,
             };
             crate::run_config_dialog::show(ctx, &theme, &mut p.run_configs, &input, &mut open)
         };

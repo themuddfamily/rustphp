@@ -1,0 +1,17 @@
+PHP Warning:  Undefined variable $undefined in /var/www/app/err.php on line 4
+PHP Warning:  custom notice in /var/www/app/err.php on line 5
+PHP Fatal error:  Uncaught RuntimeException: boom 42 in /var/www/app/err.php:2
+Stack trace:
+#0 /var/www/app/err.php(3): inner()
+#1 /var/www/app/err.php(6): outer()
+#2 {main}
+  thrown in /var/www/app/err.php on line 2
+PHP Fatal error:  Uncaught Error: Call to undefined function undefined_function_call() in /var/www/app/fatal.php:2
+Stack trace:
+#0 {main}
+  thrown in /var/www/app/fatal.php on line 2
+Fatal error: Uncaught Error: Call to undefined function undefined_function_call() in /var/www/app/fatal.php:2
+Stack trace:
+#0 {main}
+  thrown in /var/www/app/fatal.php on line 2
+PHP Parse error:  syntax error, unexpected token ";" in /var/www/app/parse.php on line 2
