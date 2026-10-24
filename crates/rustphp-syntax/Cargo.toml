@@ -21,5 +21,5 @@ yaml-rust2.workspace = true
 [dev-dependencies]
 pretty_assertions.workspace = true
 insta.workspace = true
-serde_json = { workspace = true, features = ["arbitrary_precision"] }
+serde_json = { workspace = true, features = ["arbitrary_precision", "unbounded_depth"] }
 unicode-normalization = "=0.1.22"

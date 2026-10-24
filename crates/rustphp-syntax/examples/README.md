@@ -60,3 +60,26 @@ fsynced report after every file. Exit 2, mismatches and process errors remain
 distinct. Success requires all 1,774 records, including all 9 primary rejections,
 to match. Scripts are reusable validation tools, not a claim that an unrun build
 passes the corpus. Keep failed reports for diagnosis.
+
+# PHP parser tools
+
+- `php_golden`: compares the native PHP parser with `nikic/php-parser`. The
+  oracle is written by `support/php/nikic_dump.php` (one JSON line per file:
+  the normalized nikic AST); `support/php_nikic.rs` lowers our CST to the
+  same form. The fixed in-repo goldens (`support/php/goldens/`) run with
+  `cargo test -p rustphp-syntax --example php_golden`. For a corpus:
+
+  ```sh
+  composer require nikic/php-parser          # in a scratch directory
+  find <corpus> -name '*.php' > files.list
+  php support/php/nikic_dump.php vendor/autoload.php files.list oracle.jsonl
+  cargo run --release -p rustphp-syntax --example php_golden -- oracle.jsonl --show 20
+  ```
+
+  Results 2026-10-24 (nikic 5.9.0): laravel/framework + symfony/symfony via
+  Composer, 10,115/10,115 files identical; php-src master `.phpt` `--FILE--`
+  sections, 23,189/23,189 nikic-accepted files identical.
+- `php_corpus`: syntax errors, round-trip and throughput over a corpus
+  (`--skip-invalid` takes the files `php -l` rejects).
+- `php_perf <dir> [lines]`: builds a 50 000-line file and times full and
+  incremental re-parses.
