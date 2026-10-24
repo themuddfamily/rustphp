@@ -133,7 +133,21 @@ impl Collector {
             start: range.start().into(),
             end: range.end().into(),
             line: self.line(range.start().into()),
-            supertypes: Vec::new(),
+            extends: Vec::new(),
+            implements: Vec::new(),
+            uses: Vec::new(),
+            body_end: decl
+                .children()
+                .find(|c| {
+                    matches!(
+                        c.kind().node(),
+                        Some(
+                            rustphp_syntax::php::PhpNodeKind::Block
+                                | rustphp_syntax::php::PhpNodeKind::MemberList
+                        )
+                    )
+                })
+                .map_or(0, |b| b.text_range().end().into()),
             available_from: from,
             available_to: to,
             since: version("@since"),
@@ -310,13 +324,18 @@ impl Collector {
         let name = token.text().to_owned();
         let fqn = scope.qualify(&name);
         let index = self.push(kind, &token, name, fqn.clone(), node);
-        let supertypes: Vec<String> = class
+        let extends: Vec<String> = class
             .extends()
             .iter()
-            .chain(class.implements().iter())
             .map(|n| scope.resolve_class(&n.text_name()))
             .collect();
-        self.out.symbols[index].supertypes = supertypes;
+        let implements: Vec<String> = class
+            .implements()
+            .iter()
+            .map(|n| scope.resolve_class(&n.text_name()))
+            .collect();
+        self.out.symbols[index].extends = extends;
+        self.out.symbols[index].implements = implements;
         for member in class.members() {
             match member {
                 Member::MethodDecl(m) => {
@@ -373,7 +392,14 @@ impl Collector {
                         );
                     }
                 }
-                Member::TraitUse(_) => {}
+                Member::TraitUse(u) => {
+                    let traits: Vec<String> = u
+                        .traits()
+                        .iter()
+                        .map(|n| scope.resolve_class(&n.text_name()))
+                        .collect();
+                    self.out.symbols[index].uses.extend(traits);
+                }
             }
         }
     }

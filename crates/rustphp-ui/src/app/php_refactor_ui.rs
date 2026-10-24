@@ -1,0 +1,783 @@
+//! Native PHP refactorings in PHP editors (roadmap §2.9 / P4): Rename
+//! (Shift+F6), Extract Variable / Constant / Field / Method, Inline, Move,
+//! Change Signature and Pull Members Up / Push Members Down. The plans come
+//! from `rustphp_refactor::php`; the dialog previews them in the shared
+//! refactoring preview or applies them as one undoable change. Native is the
+//! default PHP engine; the language server keeps its own panel.
+use super::*;
+use rustphp_refactor::php::{
+    self as php_refactor, change_signature::ParamSpec, extract::FieldInit, rename::RenameOptions,
+    PhpRefactoring, PhpWorkspace, Psr4Root,
+};
+use rustphp_semantic::php::{MemorySource, PhpDb, PhpSource};
+
+/// Declarations from the current PHP index build.
+struct BuildSource {
+    build: Arc<crate::php_index::PhpIndexBuild>,
+}
+
+impl PhpSource for BuildSource {
+    fn class_files(&self, fqn: &str) -> Vec<PathBuf> {
+        let filter = &self.build.plan.filter;
+        self.build
+            .index
+            .classes(fqn, filter)
+            .iter()
+            .map(|h| h.file.path.clone())
+            .collect()
+    }
+    fn function_files(&self, fqn: &str) -> Vec<PathBuf> {
+        let filter = &self.build.plan.filter;
+        self.build
+            .index
+            .functions(fqn, filter)
+            .iter()
+            .map(|h| h.file.path.clone())
+            .collect()
+    }
+    fn constant_files(&self, fqn: &str) -> Vec<PathBuf> {
+        let filter = &self.build.plan.filter;
+        self.build
+            .index
+            .constants(fqn, filter)
+            .iter()
+            .map(|h| h.file.path.clone())
+            .collect()
+    }
+    fn read(&self, path: &Path) -> Option<Arc<str>> {
+        std::fs::read_to_string(path).ok().map(Arc::from)
+    }
+}
+
+/// The semantic database, editable files and PSR-4 roots of the project.
+pub(super) struct PhpProjectModel {
+    db: PhpDb,
+    files: Vec<PathBuf>,
+    roots: Vec<Psr4Root>,
+}
+
+impl PhpProjectModel {
+    fn ws(&self) -> PhpWorkspace<'_> {
+        PhpWorkspace {
+            db: &self.db,
+            files: &self.files,
+            roots: &self.roots,
+        }
+    }
+}
+
+fn walk_php(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+    if depth > 24 || out.len() > 20_000 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for p in entries {
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if p.is_dir() {
+            if !matches!(
+                name.as_str(),
+                "vendor" | "node_modules" | ".git" | ".rustphp" | ".idea"
+            ) {
+                walk_php(&p, out, depth + 1);
+            }
+        } else if p.extension().is_some_and(|e| e == "php") {
+            out.push(p);
+        }
+    }
+}
+
+/// What the PHP refactoring dialog does.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum PhpRefactorKind {
+    Rename(Box<php_refactor::rename::RenameTarget>),
+    ExtractVariable,
+    ExtractConstant,
+    ExtractField(FieldInit),
+    ExtractMethod,
+    Move,
+    ChangeSignature,
+    PullUp,
+    PushDown,
+}
+
+pub(super) struct PhpRefactorState {
+    pub kind: PhpRefactorKind,
+    pub path: PathBuf,
+    pub offset: TextSize,
+    pub selection: TextRange,
+    pub name: String,
+    /// Change Signature: one parameter per line; Move: unused.
+    pub params: String,
+    pub return_type: String,
+    pub options: RenameOptions,
+    pub replace_all: bool,
+    pub flag: bool,
+    pub error: Option<String>,
+    pub focused: bool,
+}
+
+impl IdeApp {
+    /// The project model for PHP refactorings (index build or a scan of
+    /// the project, with open PHP editors as overlays).
+    pub(super) fn php_project_model(&self) -> Option<PhpProjectModel> {
+        let root = self.project.as_ref().map(|p| p.root.clone());
+        let (db, files, roots) = match self.php_index.current() {
+            Some(build) => {
+                let files: Vec<PathBuf> = build
+                    .index
+                    .files()
+                    .iter()
+                    .filter(|f| matches!(f.origin, rustphp_index::php::PhpOrigin::Project))
+                    .map(|f| f.path.clone())
+                    .collect();
+                let roots: Vec<Psr4Root> = build
+                    .plan
+                    .rules
+                    .iter()
+                    .filter(|r| {
+                        !r.psr0
+                            && root.as_ref().is_none_or(|root| {
+                                r.dir.starts_with(root)
+                                    && !r.dir.components().any(|c| c.as_os_str() == "vendor")
+                            })
+                    })
+                    .map(|r| Psr4Root {
+                        prefix: r.prefix.clone(),
+                        dir: r.dir.clone(),
+                    })
+                    .collect();
+                (PhpDb::new(Arc::new(BuildSource { build })), files, roots)
+            }
+            None => {
+                let root = root.clone()?;
+                let mut files = Vec::new();
+                walk_php(&root, &mut files, 0);
+                let source = MemorySource::new();
+                for f in &files {
+                    if let Ok(text) = std::fs::read_to_string(f) {
+                        source.insert(f.clone(), &text);
+                    }
+                }
+                let roots = rustphp_project::php::composer_autoload::ComposerAutoload::load(&root)
+                    .map(|a| {
+                        a.psr4
+                            .into_iter()
+                            .map(|r| Psr4Root {
+                                prefix: r.prefix,
+                                dir: r.path,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (PhpDb::new(Arc::new(source)), files, roots)
+            }
+        };
+        let mut files = files;
+        for tab in &self.tabs {
+            if tab.state.language != Language::Php {
+                continue;
+            }
+            let Some(path) = &tab.state.path else {
+                continue;
+            };
+            db.set_overlay(path.clone(), &tab.state.doc.text());
+            if !files.contains(path) && root.as_ref().is_some_and(|r| path.starts_with(r)) {
+                files.push(path.clone());
+            }
+        }
+        Some(PhpProjectModel { db, files, roots })
+    }
+
+    fn php_refactor_context(&mut self) -> Option<(usize, PathBuf, TextSize, TextRange)> {
+        let index = self.php_editor_tab()?;
+        let tab = &self.tabs[index];
+        let Some(path) = tab.state.path.clone() else {
+            self.set_status("Save the file before refactoring");
+            return None;
+        };
+        let caret = tab.state.primary();
+        Some((index, path, caret.head(), caret.range()))
+    }
+
+    /// Routes refactoring actions in PHP editors to the native engine.
+    /// Returns whether the action was handled.
+    pub(super) fn php_refactor_action(&mut self, action: Action) -> bool {
+        if !matches!(
+            action,
+            Action::Rename
+                | Action::ExtractVariable
+                | Action::ExtractConstant
+                | Action::ExtractField
+                | Action::ExtractMethod
+                | Action::Inline
+                | Action::MoveRefactoring
+                | Action::ChangeSignature
+                | Action::PullMembersUp
+                | Action::PushMembersDown
+        ) {
+            return false;
+        }
+        let Some((index, path, offset, selection)) = self.php_refactor_context() else {
+            return self.php_editor_tab().is_some();
+        };
+        let Some(model) = self.php_project_model() else {
+            self.set_status("Open a project to refactor PHP code");
+            return true;
+        };
+        let text = self.tabs[index].state.doc.text();
+        let base = PhpRefactorState {
+            kind: PhpRefactorKind::ExtractVariable,
+            path: path.clone(),
+            offset,
+            selection,
+            name: String::new(),
+            params: String::new(),
+            return_type: String::new(),
+            options: RenameOptions::default(),
+            replace_all: true,
+            flag: false,
+            error: None,
+            focused: false,
+        };
+        let state = match action {
+            Action::Rename => match php_refactor::rename::rename_target(&model.ws(), &path, offset)
+            {
+                Some(target) => PhpRefactorState {
+                    name: target.old_name.clone(),
+                    kind: PhpRefactorKind::Rename(Box::new(target)),
+                    ..base
+                },
+                None => {
+                    self.set_status("Nothing to rename here (library code or no symbol at the caret)");
+                    return true;
+                }
+            },
+            Action::ExtractVariable
+            | Action::ExtractConstant
+            | Action::ExtractField
+            | Action::ExtractMethod => {
+                let suggestion = suggest_name(&text, selection, action);
+                let kind = match action {
+                    Action::ExtractVariable => PhpRefactorKind::ExtractVariable,
+                    Action::ExtractConstant => PhpRefactorKind::ExtractConstant,
+                    Action::ExtractField => PhpRefactorKind::ExtractField(FieldInit::CurrentMethod),
+                    _ => PhpRefactorKind::ExtractMethod,
+                };
+                if action == Action::ExtractMethod && selection.is_empty() {
+                    self.set_status("Select the statements or the expression to extract");
+                    return true;
+                }
+                PhpRefactorState {
+                    kind,
+                    name: suggestion,
+                    replace_all: action != Action::ExtractMethod,
+                    ..base
+                }
+            }
+            Action::Inline => {
+                self.php_inline(&model, &path, &text, offset);
+                return true;
+            }
+            Action::MoveRefactoring => {
+                let current = model
+                    .db
+                    .file_model(&path)
+                    .and_then(|m| {
+                        m.classes.first().map(|c| {
+                            c.fqn
+                                .rsplit_once('\\')
+                                .map_or(String::new(), |(ns, _)| ns.to_string())
+                        })
+                    })
+                    .unwrap_or_default();
+                PhpRefactorState {
+                    kind: PhpRefactorKind::Move,
+                    name: current,
+                    ..base
+                }
+            }
+            Action::ChangeSignature => {
+                match php_refactor::change_signature::signature_at(&model.ws(), &path, offset) {
+                    Some(sig) => PhpRefactorState {
+                        kind: PhpRefactorKind::ChangeSignature,
+                        name: sig.name.clone(),
+                        params: sig
+                            .params
+                            .iter()
+                            .map(|p| {
+                                let mut s = String::new();
+                                if !p.ty.is_empty() {
+                                    s.push_str(&p.ty);
+                                    s.push(' ');
+                                }
+                                if p.by_ref {
+                                    s.push('&');
+                                }
+                                if p.variadic {
+                                    s.push_str("...");
+                                }
+                                s.push('$');
+                                s.push_str(&p.name);
+                                if !p.default.is_empty() {
+                                    s.push_str(" = ");
+                                    s.push_str(&p.default);
+                                }
+                                s
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                        return_type: sig.return_type.clone(),
+                        ..base
+                    },
+                    None => {
+                        self.set_status("Place the caret on a function or method");
+                        return true;
+                    }
+                }
+            }
+            Action::PullMembersUp => {
+                let parent = model
+                    .db
+                    .file_model(&path)
+                    .and_then(|m| {
+                        m.classes
+                            .iter()
+                            .find(|c| c.location.range.start() <= offset)
+                            .and_then(|c| {
+                                c.parent.clone().or_else(|| c.interfaces.first().cloned())
+                            })
+                    })
+                    .unwrap_or_default();
+                PhpRefactorState {
+                    kind: PhpRefactorKind::PullUp,
+                    name: parent,
+                    ..base
+                }
+            }
+            Action::PushMembersDown => PhpRefactorState {
+                kind: PhpRefactorKind::PushDown,
+                flag: false,
+                ..base
+            },
+            _ => return false,
+        };
+        self.dialog = Dialog::PhpRefactor(Box::new(state));
+        true
+    }
+
+    fn php_inline(&mut self, model: &PhpProjectModel, path: &Path, text: &str, offset: TextSize) {
+        let token_is_variable = rustphp_syntax::php::query::significant_token_at(
+            &rustphp_syntax::php::parse(text).syntax_node(),
+            offset,
+        )
+        .is_some_and(|t| t.kind() == rustphp_syntax::php::PhpTokenKind::Variable);
+        let plan = if token_is_variable {
+            php_refactor::inline::inline_variable(path, text, offset)
+        } else {
+            php_refactor::inline::inline_constant(&model.ws(), path, offset)
+                .or_else(|_| php_refactor::inline::inline_method(&model.ws(), path, offset, false))
+        };
+        match plan {
+            Ok(r) => self.php_show_plan(r, true),
+            Err(e) => self.set_status(format!("Cannot inline: {e}")),
+        }
+    }
+
+    fn php_show_plan(&mut self, r: PhpRefactoring, preview: bool) {
+        if !r.warnings.is_empty() {
+            self.set_status(r.warnings.join("; "));
+        }
+        if preview {
+            self.preview_file_ops(r.ops, &r.title);
+        } else {
+            let errors = self.apply_file_ops_atomically(r.ops, &r.title);
+            if errors.is_empty() && r.warnings.is_empty() {
+                self.set_status(r.title.clone());
+            }
+        }
+    }
+
+    fn php_plan(&self, st: &PhpRefactorState) -> Result<PhpRefactoring, String> {
+        let model = self.php_project_model().ok_or("No project")?;
+        let ws = model.ws();
+        let text = self
+            .tabs
+            .iter()
+            .find(|t| t.state.path.as_deref() == Some(st.path.as_path()))
+            .map(|t| t.state.doc.text())
+            .ok_or("The editor was closed")?;
+        match &st.kind {
+            PhpRefactorKind::Rename(_) => {
+                php_refactor::rename::rename(&ws, &st.path, st.offset, &st.name, st.options)
+            }
+            PhpRefactorKind::ExtractVariable => php_refactor::extract::extract_variable(
+                &st.path,
+                &text,
+                st.selection,
+                &st.name,
+                st.replace_all,
+            ),
+            PhpRefactorKind::ExtractConstant => php_refactor::extract::extract_constant(
+                &st.path,
+                &text,
+                st.selection,
+                &st.name,
+                st.replace_all,
+            ),
+            PhpRefactorKind::ExtractField(init) => {
+                php_refactor::extract::extract_field(&st.path, &text, st.selection, &st.name, *init)
+            }
+            PhpRefactorKind::ExtractMethod => {
+                php_refactor::extract::extract_method(&st.path, &text, st.selection, &st.name)
+            }
+            PhpRefactorKind::Move => {
+                php_refactor::movement::move_class(&ws, &st.path, st.offset, &st.name)
+            }
+            PhpRefactorKind::ChangeSignature => {
+                let current =
+                    php_refactor::change_signature::signature_at(&ws, &st.path, st.offset)
+                        .ok_or("The function was not found")?;
+                let params = parse_param_lines(&st.params, &current.params)?;
+                php_refactor::change_signature::change_signature(
+                    &ws,
+                    &st.path,
+                    st.offset,
+                    &st.name,
+                    &params,
+                    &st.return_type,
+                )
+            }
+            PhpRefactorKind::PullUp => php_refactor::members::pull_up(
+                &ws,
+                &st.path,
+                st.offset,
+                st.name.trim().trim_start_matches('\\'),
+                st.flag,
+            ),
+            PhpRefactorKind::PushDown => {
+                php_refactor::members::push_down(&ws, &st.path, st.offset, st.flag)
+            }
+        }
+    }
+
+    pub(super) fn php_refactor_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        mut st: Box<PhpRefactorState>,
+    ) {
+        let mut open = true;
+        let mut run: Option<bool> = None;
+        let mut cancel = false;
+        let title = match &st.kind {
+            PhpRefactorKind::Rename(t) => format!("Rename {}", t.what),
+            PhpRefactorKind::ExtractVariable => "Extract Variable".into(),
+            PhpRefactorKind::ExtractConstant => "Extract Constant".into(),
+            PhpRefactorKind::ExtractField(_) => "Extract Field".into(),
+            PhpRefactorKind::ExtractMethod => "Extract Method".into(),
+            PhpRefactorKind::Move => "Move Class".into(),
+            PhpRefactorKind::ChangeSignature => "Change Signature".into(),
+            PhpRefactorKind::PullUp => "Pull Members Up".into(),
+            PhpRefactorKind::PushDown => "Push Members Down".into(),
+        };
+        egui::Window::new(title)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .open(&mut open)
+            .show_modal(ctx, |ui| {
+                ui.set_min_width(420.0);
+                let label = match &st.kind {
+                    PhpRefactorKind::Rename(t) => format!("Rename {} '{}' and its usages to:", t.what, t.old_name),
+                    PhpRefactorKind::Move => "To namespace:".into(),
+                    PhpRefactorKind::ChangeSignature => "Name:".into(),
+                    PhpRefactorKind::PullUp => "To class / interface / trait:".into(),
+                    PhpRefactorKind::PushDown => "Push the member into every direct subclass.".into(),
+                    _ => "Name:".into(),
+                };
+                ui.label(label);
+                if st.kind != PhpRefactorKind::PushDown {
+                    let response = ui.text_edit_singleline(&mut st.name);
+                    if !st.focused {
+                        response.request_focus();
+                        st.focused = true;
+                    }
+                    if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        run = Some(false);
+                    }
+                }
+                match &mut st.kind {
+                    PhpRefactorKind::Rename(target) => {
+                        use rustphp_refactor::php::occurrences::Symbol;
+                        match &target.symbol {
+                            Symbol::Member { .. } => {
+                                ui.checkbox(&mut st.options.hierarchy, format!("Rename in the hierarchy ({} related class(es))", target.related.len()));
+                                if st.options.hierarchy && !target.related.is_empty() {
+                                    ui.label(egui::RichText::new(target.related.join(", ")).small().weak());
+                                }
+                            }
+                            Symbol::Class { .. } => {
+                                ui.checkbox(&mut st.options.in_comments, "Search in comments (PHPDoc)");
+                                ui.checkbox(&mut st.options.in_strings, "Search for text occurrences in strings");
+                                ui.checkbox(&mut st.options.rename_file, "Rename the file (PSR-4)");
+                            }
+                            Symbol::Function { .. } => {
+                                ui.checkbox(&mut st.options.in_strings, "Search for text occurrences in strings");
+                            }
+                            Symbol::Namespace { .. } => {
+                                ui.checkbox(&mut st.options.move_directory, "Move the directory (PSR-4)");
+                            }
+                            _ => {}
+                        }
+                    }
+                    PhpRefactorKind::ExtractVariable | PhpRefactorKind::ExtractConstant => {
+                        ui.checkbox(&mut st.replace_all, "Replace all occurrences");
+                    }
+                    PhpRefactorKind::ExtractField(init) => {
+                        ui.horizontal(|ui| {
+                            ui.label("Initialize in:");
+                            ui.radio_value(init, FieldInit::CurrentMethod, "current method");
+                            ui.radio_value(init, FieldInit::Declaration, "field declaration");
+                            ui.radio_value(init, FieldInit::Constructor, "constructor");
+                        });
+                    }
+                    PhpRefactorKind::ChangeSignature => {
+                        ui.label("Parameters, one per line ([type] $name [= default] [=> value for existing calls]):");
+                        ui.add(egui::TextEdit::multiline(&mut st.params).desired_rows(5).code_editor());
+                        ui.horizontal(|ui| {
+                            ui.label("Return type:");
+                            ui.text_edit_singleline(&mut st.return_type);
+                        });
+                    }
+                    PhpRefactorKind::PullUp => {
+                        ui.checkbox(&mut st.flag, "Make abstract (keep the implementation here)");
+                    }
+                    PhpRefactorKind::PushDown => {
+                        ui.checkbox(&mut st.flag, "Keep an abstract declaration");
+                    }
+                    _ => {}
+                }
+                if let Some(error) = &st.error {
+                    ui.colored_label(egui::Color32::from_rgb(220, 80, 80), error);
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("Refactor").clicked() {
+                        run = Some(false);
+                    }
+                    if ui.button("Preview").clicked() {
+                        run = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if let Some(preview) = run {
+            match self.php_plan(&st) {
+                Ok(plan) => {
+                    // Warnings are confirmed in the preview.
+                    let preview = preview || !plan.warnings.is_empty();
+                    self.php_show_plan(plan, preview);
+                    self.focus_editor = true;
+                    return;
+                }
+                Err(e) => st.error = Some(e),
+            }
+        }
+        if open && !cancel {
+            self.dialog = Dialog::PhpRefactor(st);
+        } else {
+            self.focus_editor = true;
+        }
+    }
+}
+
+/// Parses Change Signature parameter lines, matching old parameters by name.
+fn parse_param_lines(text: &str, old: &[ParamSpec]) -> Result<Vec<ParamSpec>, String> {
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (decl, call_value) = match line.split_once("=>") {
+            Some((d, v)) => (d.trim(), v.trim().to_string()),
+            None => (line, String::new()),
+        };
+        let (head, default) = match decl.split_once('=') {
+            Some((h, d)) => (h.trim(), d.trim().to_string()),
+            None => (decl, String::new()),
+        };
+        let dollar = head
+            .rfind('$')
+            .ok_or_else(|| format!("'{line}' has no $name"))?;
+        let name = head[dollar + 1..].trim().to_string();
+        let mut ty = head[..dollar].trim().to_string();
+        let variadic = ty.ends_with("...");
+        if variadic {
+            ty = ty.trim_end_matches("...").trim().to_string();
+        }
+        let by_ref = ty.ends_with('&');
+        if by_ref {
+            ty = ty.trim_end_matches('&').trim().to_string();
+        }
+        let old_index = old.iter().position(|p| p.name == name);
+        out.push(ParamSpec {
+            old_index,
+            name,
+            ty,
+            default,
+            call_value,
+            by_ref,
+            variadic,
+        });
+    }
+    // A renamed parameter keeps its position when exactly one name changed.
+    let unmatched_old: Vec<usize> = (0..old.len())
+        .filter(|i| !out.iter().any(|p| p.old_index == Some(*i)))
+        .collect();
+    let unmatched_new: Vec<usize> = (0..out.len())
+        .filter(|i| {
+            out[*i].old_index.is_none()
+                && out[*i].call_value.is_empty()
+                && out[*i].default.is_empty()
+        })
+        .collect();
+    if unmatched_old.len() == 1 && unmatched_new.len() == 1 {
+        out[unmatched_new[0]].old_index = Some(unmatched_old[0]);
+    }
+    Ok(out)
+}
+
+/// A name suggestion for Extract: the called method or function name, else
+/// a generic one.
+fn suggest_name(text: &str, selection: TextRange, action: Action) -> String {
+    let start = usize::from(selection.start()).min(text.len());
+    let end = usize::from(selection.end()).min(text.len());
+    let selected = &text[start..end];
+    let call = selected
+        .rsplit("->")
+        .next()
+        .and_then(|s| s.split('(').next())
+        .map(|s| s.trim().trim_start_matches('$'))
+        .filter(|s| php_refactor::is_identifier(s));
+    let base = call
+        .map(|c| {
+            c.strip_prefix("get")
+                .filter(|r| !r.is_empty())
+                .map_or(c.to_string(), |r| {
+                    let mut chars = r.chars();
+                    chars
+                        .next()
+                        .map(|f| f.to_ascii_lowercase().to_string() + chars.as_str())
+                        .unwrap_or_default()
+                })
+        })
+        .unwrap_or_else(|| "value".into());
+    match action {
+        Action::ExtractConstant => base.chars().map(|c| c.to_ascii_uppercase()).collect(),
+        Action::ExtractMethod => "extracted".into(),
+        _ => base,
+    }
+}
+
+impl IdeApp {
+    /// The active tab when it is a PHP editor.
+    pub(super) fn php_editor_tab(&self) -> Option<usize> {
+        self.active
+            .filter(|&i| i < self.tabs.len() && self.tabs[i].state.language == Language::Php)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn change_signature_lines_map_old_parameters() {
+        let old = vec![
+            ParamSpec {
+                old_index: Some(0),
+                name: "a".into(),
+                ..Default::default()
+            },
+            ParamSpec {
+                old_index: Some(1),
+                name: "b".into(),
+                ..Default::default()
+            },
+        ];
+        let params = parse_param_lines("int $b = 2\nstring $c = '' => 'x'\n$a", &old).unwrap();
+        assert_eq!(params[0].old_index, Some(1));
+        assert_eq!(
+            (params[0].ty.as_str(), params[0].default.as_str()),
+            ("int", "2")
+        );
+        assert_eq!(
+            (params[1].old_index, params[1].call_value.as_str()),
+            (None, "'x'")
+        );
+        assert_eq!(params[2].old_index, Some(0));
+        let renamed = parse_param_lines("$x\n$b", &old).unwrap();
+        assert_eq!(renamed[0].old_index, Some(0));
+    }
+
+    #[test]
+    fn extract_name_suggestions() {
+        let text = "$this->getUserName()";
+        assert_eq!(
+            suggest_name(
+                text,
+                TextRange::up_to(TextSize::of(text)),
+                Action::ExtractVariable
+            ),
+            "userName"
+        );
+        assert_eq!(
+            suggest_name(
+                "1 + 2",
+                TextRange::up_to(TextSize::from(5)),
+                Action::ExtractConstant
+            ),
+            "VALUE"
+        );
+    }
+
+    #[test]
+    fn rename_dialog_renames_a_php_variable() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().to_path_buf();
+        let file = dir.join("a.php");
+        std::fs::write(&file, "<?php\n$count = 1;\necho $count;\n").unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.project = Some(Project {
+            tree: ProjectTree::new(dir.clone()),
+            analysis: Arc::new(Analysis::for_project(&dir)),
+            root: dir.clone(),
+            run_configs: RunConfigStore::default(),
+            interpreters: vec![],
+            interpreter: None,
+            interpreter_rx: None,
+            git: None,
+            git_refreshed: -100.0,
+            git_branch: None,
+        });
+        let mut state = EditorState::from_text("<?php\n$count = 1;\necho $count;\n", Language::Php);
+        state.path = Some(file.clone());
+        app.push_tab(state);
+        app.active = Some(app.tabs.len() - 1);
+        let at = TextSize::from(8);
+        app.tabs[0].state.carets = vec![crate::editor::Caret::at(at)];
+        assert!(app.php_refactor_action(Action::Rename));
+        let Dialog::PhpRefactor(mut st) = std::mem::replace(&mut app.dialog, Dialog::None) else {
+            panic!("rename dialog");
+        };
+        assert_eq!(st.name, "$count");
+        st.name = "$total".into();
+        let plan = app.php_plan(&st).unwrap();
+        assert_eq!(plan.usages(), 2);
+    }
+}

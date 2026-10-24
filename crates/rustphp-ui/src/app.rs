@@ -219,6 +219,7 @@ mod php_docs;
 mod php_new_class_ui;
 mod php_project_ui;
 mod php_quality_ui;
+mod php_refactor_ui;
 mod php_run_ui;
 mod php_save_commit_ui;
 mod php_settings_ui;
@@ -678,6 +679,8 @@ enum LeftTool {
 }
 
 enum Dialog {
+    /// Native PHP refactoring dialogs (Rename, Extract, Move, …).
+    PhpRefactor(Box<php_refactor_ui::PhpRefactorState>),
     /// New › PHP Class / Interface / Trait / Enum.
     NewPhpClass(Box<php_new_class_ui::NewPhpClassState>),
     /// New Project › PHP project types.
@@ -6434,6 +6437,9 @@ impl IdeApp {
         if self.project_view_shortcut(action, ctx) {
             return;
         }
+        if self.php_refactor_action(action) {
+            return;
+        }
         if self.non_text_source_hidden() && hidden_source_actions::requires_visible_source(action) {
             self.set_status("Choose Source to use text editor actions");
             return;
@@ -10917,6 +10923,7 @@ impl IdeApp {
             Dialog::EncodingReload(request) => self.encoding_reload_dialog(ctx, request),
             Dialog::DataFiles => self.data_files_dialog(ctx),
             Dialog::Frameworks => self.frameworks_dialog(ctx),
+            Dialog::PhpRefactor(st) => self.php_refactor_dialog(ctx, st),
             Dialog::NewPhpClass(st) => self.new_php_class_dialog(ctx, st),
             Dialog::NewPhpProject(st) => self.new_php_project_dialog(ctx, st),
             Dialog::RootProperties(dir, prefix) => self.root_properties_dialog(ctx, dir, prefix),
