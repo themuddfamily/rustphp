@@ -53,6 +53,44 @@ pub struct Preferences {
     pub image_editor: String,
     /// Settings › Editor › General › Smart Keys › PHP.
     pub php_smart_keys: PhpSmartKeys,
+    /// Settings › Editor › General › Auto Import › PHP.
+    pub php_auto_import: PhpAutoImport,
+}
+
+/// What "Insert imports on paste" does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImportOnPaste {
+    #[default]
+    Ask,
+    Always,
+    Never,
+}
+
+/// Settings › Editor › General › Auto Import › PHP.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhpAutoImport {
+    /// Completing a class inside a namespace adds its `use` statement.
+    pub in_namespace_scope: bool,
+    /// Also in files without a namespace (otherwise `\Fqn` is inserted).
+    pub in_file_scope: bool,
+    pub on_paste: ImportOnPaste,
+    /// Global functions and constants are inserted as `\strlen` in a namespace.
+    pub prefer_fqn_global_functions: bool,
+    /// Namespaces and classes excluded from import and completion.
+    pub excluded: Vec<String>,
+}
+
+impl Default for PhpAutoImport {
+    fn default() -> Self {
+        Self {
+            in_namespace_scope: true,
+            in_file_scope: false,
+            on_paste: ImportOnPaste::Ask,
+            prefer_fqn_global_functions: false,
+            excluded: Vec::new(),
+        }
+    }
 }
 
 /// Settings › Editor › General › Smart Keys › PHP (and the PHP commenting
@@ -146,6 +184,7 @@ impl Default for Preferences {
             image_grid: false,
             image_zoom: 1.0,
             php_smart_keys: PhpSmartKeys::default(),
+            php_auto_import: PhpAutoImport::default(),
             image_editor: String::new(),
         }
     }

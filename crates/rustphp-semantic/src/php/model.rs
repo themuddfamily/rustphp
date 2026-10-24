@@ -50,6 +50,8 @@ pub struct ParamInfo {
     pub name: String,
     pub ty: PhpType,
     pub has_default: bool,
+    /// The default value's source text (whitespace collapsed).
+    pub default: Option<String>,
     pub variadic: bool,
     pub by_ref: bool,
     pub promoted: bool,
@@ -281,6 +283,14 @@ fn params(func: &FunctionLike, names: &NameContext, doc: Option<&DocBlock>) -> V
                 name,
                 ty,
                 has_default: p.default().is_some(),
+                default: p.default().map(|d| {
+                    d.syntax()
+                        .text()
+                        .to_string()
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                }),
                 variadic: p.is_variadic(),
                 by_ref: p.by_ref(),
                 promoted: p.is_promoted(),
@@ -512,6 +522,7 @@ fn class_info(path: &Path, class: &ClassLike, names: &NameContext) -> Option<Cla
                         name: name.clone(),
                         ty: ty.clone(),
                         has_default: false,
+                        default: None,
                         variadic: false,
                         by_ref: false,
                         promoted: false,
