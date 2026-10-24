@@ -120,7 +120,9 @@ fn split_key(text: &str) -> Option<(usize, usize)> {
                 '"' | '\'' => quote = Some(c),
                 '[' | '{' | '(' => depth += 1,
                 ']' | '}' | ')' => depth -= 1,
-                ':' if depth == 0 && (i + 1 == bytes.len() || matches!(bytes[i + 1], b' ' | b'\t')) => {
+                ':' if depth == 0
+                    && (i + 1 == bytes.len() || matches!(bytes[i + 1], b' ' | b'\t')) =>
+                {
                     return Some((i, i + 1));
                 }
                 _ => {}
@@ -132,7 +134,9 @@ fn split_key(text: &str) -> Option<(usize, usize)> {
 
 fn unquote(key: &str) -> String {
     let k = key.trim();
-    if k.len() >= 2 && ((k.starts_with('"') && k.ends_with('"')) || (k.starts_with('\'') && k.ends_with('\''))) {
+    if k.len() >= 2
+        && ((k.starts_with('"') && k.ends_with('"')) || (k.starts_with('\'') && k.ends_with('\'')))
+    {
         k[1..k.len() - 1].to_string()
     } else {
         k.to_string()
@@ -242,7 +246,13 @@ impl Parser<'_> {
         let value = inline.value();
         inline.skip_blank();
         if inline.pos < text.len() {
-            inline.errors.push((inline.pos, format!("Unexpected `{}`", &text[inline.pos..].chars().next().unwrap_or(' '))));
+            inline.errors.push((
+                inline.pos,
+                format!(
+                    "Unexpected `{}`",
+                    text[inline.pos..].chars().next().unwrap_or(' ')
+                ),
+            ));
         }
         for (at, message) in inline.errors {
             // Offsets in continued text are approximate past the first line.
@@ -269,7 +279,10 @@ impl Parser<'_> {
                 break;
             }
             if line.indent > indent {
-                self.error(line.start..line.start + line.text.len(), "Unexpected indentation");
+                self.error(
+                    line.start..line.start + line.text.len(),
+                    "Unexpected indentation",
+                );
                 self.i += 1;
                 continue;
             }
@@ -277,7 +290,10 @@ impl Parser<'_> {
                 break;
             }
             let Some((colon, after)) = split_key(&line.text) else {
-                self.error(line.start..line.start + line.text.len(), "Expected `key: value`");
+                self.error(
+                    line.start..line.start + line.text.len(),
+                    "Expected `key: value`",
+                );
                 self.i += 1;
                 continue;
             };
@@ -339,13 +355,20 @@ impl Parser<'_> {
         while let Some(line) = self.lines.get(self.i).cloned() {
             if line.indent != indent || !is_dash(&line.text) {
                 if line.indent > indent {
-                    self.error(line.start..line.start + line.text.len(), "Unexpected indentation");
+                    self.error(
+                        line.start..line.start + line.text.len(),
+                        "Unexpected indentation",
+                    );
                     self.i += 1;
                     continue;
                 }
                 break;
             }
-            let item_path: Vec<String> = path.iter().cloned().chain([items.len().to_string()]).collect();
+            let item_path: Vec<String> = path
+                .iter()
+                .cloned()
+                .chain([items.len().to_string()])
+                .collect();
             let rest = line.text[1..].trim_start();
             if rest.is_empty() {
                 self.i += 1;
@@ -486,7 +509,8 @@ impl Inline<'_> {
                     continue;
                 }
                 Some(c) if matches!(c, ']' | '}' | ')') => {
-                    self.errors.push((self.pos, format!("Expected `{close}`, found `{c}`")));
+                    self.errors
+                        .push((self.pos, format!("Expected `{close}`, found `{c}`")));
                     self.pos += 1;
                     break;
                 }
@@ -551,15 +575,14 @@ pub fn context_at(text: &str, offset: usize) -> (Vec<String>, String, bool, usiz
     let current = &text[line_start..offset];
     let indent = current.len() - current.trim_start().len();
     let typed = current.trim_start().trim_start_matches("- ");
-    let (in_key, prefix, prefix_start) = match split_key(typed).or_else(|| {
-        typed.find(": ").map(|i| (i, i + 1))
-    }) {
-        Some((_, after)) => {
-            let value = typed[after..].trim_start();
-            (false, value.to_string(), offset - value.len())
-        }
-        None => (true, typed.to_string(), offset - typed.len()),
-    };
+    let (in_key, prefix, prefix_start) =
+        match split_key(typed).or_else(|| typed.find(": ").map(|i| (i, i + 1))) {
+            Some((_, after)) => {
+                let value = typed[after..].trim_start();
+                (false, value.to_string(), offset - value.len())
+            }
+            None => (true, typed.to_string(), offset - typed.len()),
+        };
     // Enclosing keys: walk back over lines with smaller indentation.
     let mut path = Vec::new();
     let mut limit = indent;
@@ -584,7 +607,8 @@ pub fn context_at(text: &str, offset: usize) -> (Vec<String>, String, bool, usiz
     }
     path.reverse();
     if !in_key {
-        if let Some((colon, _)) = split_key(typed).or_else(|| typed.find(": ").map(|i| (i, i + 1))) {
+        if let Some((colon, _)) = split_key(typed).or_else(|| typed.find(": ").map(|i| (i, i + 1)))
+        {
             path.push(unquote(&typed[..colon]));
         }
     }
@@ -631,19 +655,46 @@ services:
         let doc = parse(PHPSTAN);
         assert!(doc.errors.is_empty(), "{:?}", doc.errors);
         assert_eq!(doc.get(&["parameters", "level"]), Some(&json!(8)));
-        assert_eq!(doc.get(&["parameters", "paths"]), Some(&json!(["src", "tests"])));
-        assert_eq!(doc.get(&["includes", "1"]), Some(&json!("phpstan-baseline.neon")));
-        assert_eq!(doc.get(&["parameters", "excludePaths", "analyse", "0"]), Some(&json!("src/Legacy/*")));
-        assert_eq!(doc.get(&["parameters", "tmpDir"]), Some(&json!("var/cache/phpstan")));
-        assert_eq!(doc.get(&["parameters", "reportUnmatchedIgnoredErrors"]), Some(&json!(false)));
+        assert_eq!(
+            doc.get(&["parameters", "paths"]),
+            Some(&json!(["src", "tests"]))
+        );
+        assert_eq!(
+            doc.get(&["includes", "1"]),
+            Some(&json!("phpstan-baseline.neon"))
+        );
+        assert_eq!(
+            doc.get(&["parameters", "excludePaths", "analyse", "0"]),
+            Some(&json!("src/Legacy/*"))
+        );
+        assert_eq!(
+            doc.get(&["parameters", "tmpDir"]),
+            Some(&json!("var/cache/phpstan"))
+        );
+        assert_eq!(
+            doc.get(&["parameters", "reportUnmatchedIgnoredErrors"]),
+            Some(&json!(false))
+        );
         assert_eq!(
             doc.get(&["parameters", "ignoreErrors", "0", "message"]),
             Some(&json!("#^Call to an undefined method#"))
         );
-        assert_eq!(doc.get(&["parameters", "ignoreErrors", "1"]), Some(&json!("#Unsafe usage of new static#")));
-        assert_eq!(doc.get(&["parameters", "inline"]), Some(&json!(["a", "b", {"c": 1, "d": "x"}])));
-        assert_eq!(doc.get(&["parameters", "parallel", "processTimeout"]), Some(&json!(300.0)));
-        assert_eq!(doc.get(&["services", "0", "tags"]), Some(&json!(["phpstan.rules.rule"])));
+        assert_eq!(
+            doc.get(&["parameters", "ignoreErrors", "1"]),
+            Some(&json!("#Unsafe usage of new static#"))
+        );
+        assert_eq!(
+            doc.get(&["parameters", "inline"]),
+            Some(&json!(["a", "b", {"c": 1, "d": "x"}]))
+        );
+        assert_eq!(
+            doc.get(&["parameters", "parallel", "processTimeout"]),
+            Some(&json!(300.0))
+        );
+        assert_eq!(
+            doc.get(&["services", "0", "tags"]),
+            Some(&json!(["phpstan.rules.rule"]))
+        );
         assert_eq!(
             doc.get(&["services", "1"]),
             Some(&json!({"entity": "App\\Other", "args": ["%currentWorkingDirectory%", true]}))
@@ -656,7 +707,8 @@ services:
 
     #[test]
     fn multi_line_inline_and_strings() {
-        let doc = parse("a: [\n  1,\n  2\n]\nb: '''\n  text\n  more\n'''\nc: \"esc\\n\"\nd: 'it''s'\n");
+        let doc =
+            parse("a: [\n  1,\n  2\n]\nb: '''\n  text\n  more\n'''\nc: \"esc\\n\"\nd: 'it''s'\n");
         assert!(doc.errors.is_empty(), "{:?}", doc.errors);
         assert_eq!(doc.get(&["a"]), Some(&json!([1, 2])));
         assert_eq!(doc.get(&["b"]), Some(&json!("text\nmore")));
@@ -669,13 +721,29 @@ services:
     #[test]
     fn reports_errors_without_panicking() {
         let doc = parse("a: [1, 2\nb: 1\n");
-        assert!(doc.errors.iter().any(|e| e.message.contains("Missing `]`")), "{:?}", doc.errors);
+        assert!(
+            doc.errors.iter().any(|e| e.message.contains("Missing `]`")),
+            "{:?}",
+            doc.errors
+        );
         let doc = parse("a: 1\n    b: 2\nc 3\na: 4\n");
         let messages: Vec<&str> = doc.errors.iter().map(|e| e.message.as_str()).collect();
         assert!(messages.contains(&"Unexpected indentation"), "{messages:?}");
         assert!(messages.contains(&"Expected `key: value`"), "{messages:?}");
-        assert!(messages.iter().any(|m| m.contains("Duplicate key")), "{messages:?}");
-        for junk in ["]", "{{{", "a: 'x", "- - -", ":", "a: (", "\"\n", "a:\n  - b: [\n"] {
+        assert!(
+            messages.iter().any(|m| m.contains("Duplicate key")),
+            "{messages:?}"
+        );
+        for junk in [
+            "]",
+            "{{{",
+            "a: 'x",
+            "- - -",
+            ":",
+            "a: (",
+            "\"\n",
+            "a:\n  - b: [\n",
+        ] {
             let _ = parse(junk);
         }
     }

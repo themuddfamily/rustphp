@@ -33,6 +33,7 @@ use rustphp_syntax::ast::AstNode;
 
 mod a11y_ui;
 mod composer_ui;
+mod php_config_ui;
 pub(crate) use composer_ui::composer_json_diagnostics;
 #[cfg(test)]
 mod accessibility_connected_tests;
@@ -206,6 +207,7 @@ mod parameter_info_connected_tests;
 mod parameter_info_ui;
 mod path_variables_ui;
 mod php_settings_ui;
+mod php_smart_keys_ui;
 mod php_status;
 mod plugin_runtime;
 mod plugin_scripting;
@@ -256,7 +258,6 @@ mod save_pipeline_tests;
 mod save_synchronization;
 mod save_ui;
 mod scheme_editor;
-mod php_smart_keys_ui;
 mod scheme_php_pages;
 mod scientific_ui;
 mod scope_ui;
@@ -3321,6 +3322,9 @@ impl IdeApp {
         if self.open_markdown_completion(explicit) {
             return;
         }
+        if self.open_php_config_completion(explicit) {
+            return;
+        }
         if self.open_composer_completion(explicit) {
             return;
         }
@@ -3678,7 +3682,10 @@ impl IdeApp {
             let before = &line_text[..usize::from(start - line_range.start()).min(line_text.len())];
             let after = &line_text[usize::from(end - line_range.start()).min(line_text.len())..];
             (insert, insert_caret) = crate::editor::php_editing::completion_insert(
-                matches!(item.kind, CompletionKind::Variable | CompletionKind::Parameter),
+                matches!(
+                    item.kind,
+                    CompletionKind::Variable | CompletionKind::Parameter
+                ),
                 matches!(item.kind, CompletionKind::Function | CompletionKind::Method),
                 insert,
                 insert_caret,
@@ -8858,6 +8865,7 @@ impl IdeApp {
         }
         let controls_available = self.non_text_controls_available(ui.ctx());
         self.composer_editor_banner(ui, i);
+        self.php_ini_toolbar(ui, i);
         self.data_files_toolbar(ui, i);
         if ui
             .add_enabled_ui(controls_available, |ui| self.csv_table_area(ui, i))

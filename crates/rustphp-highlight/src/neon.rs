@@ -59,13 +59,18 @@ fn value(sink: &mut Sink, src: &str, start: usize, end: usize) {
             }
             b'@' => {
                 let mut e = i + 1;
-                while e < end && !matches!(bytes[e], b' ' | b',' | b']' | b'}' | b')' | b'(' | b'\t') {
+                while e < end
+                    && !matches!(bytes[e], b' ' | b',' | b']' | b'}' | b')' | b'(' | b'\t')
+                {
                     e += 1;
                 }
                 sink.push(i, e, HighlightTag::Decorator);
                 i = e;
             }
-            b'-' | b'0'..=b'9' | b'.' if i + 1 <= end && (b.is_ascii_digit() || bytes.get(i + 1).is_some_and(u8::is_ascii_digit)) => {
+            b'-' | b'0'..=b'9' | b'.'
+                if i < end
+                    && (b.is_ascii_digit() || bytes.get(i + 1).is_some_and(u8::is_ascii_digit)) =>
+            {
                 let e = scan_number(bytes, i).min(end);
                 // A number followed by letters is a plain string (`1st`).
                 if e < end && bytes[e].is_ascii_alphabetic() {
@@ -79,7 +84,9 @@ fn value(sink: &mut Sink, src: &str, start: usize, end: usize) {
                 // A bare word up to a delimiter (stays a plain string),
                 // unless it is a keyword or an entity name.
                 let mut e = i;
-                while e < end && !matches!(bytes[e], b',' | b']' | b'}' | b')' | b'(' | b'=' | b'\n') {
+                while e < end
+                    && !matches!(bytes[e], b',' | b']' | b'}' | b')' | b'(' | b'=' | b'\n')
+                {
                     if bytes[e] == b':' && (e + 1 >= end || bytes[e + 1] == b' ') {
                         break;
                     }
@@ -107,7 +114,9 @@ pub fn highlight_neon(src: &str) -> Vec<Span> {
         let i = skip_blank(bytes, start);
         if let Some(q) = multiline {
             let fence = [q, q, q];
-            if bytes[i..end].starts_with(&fence) && src[i..end].trim() == std::str::from_utf8(&fence).unwrap_or("") {
+            if bytes[i..end].starts_with(&fence)
+                && src[i..end].trim() == std::str::from_utf8(&fence).unwrap_or("")
+            {
                 multiline = None;
             }
             sink.push(start, end, HighlightTag::String);
@@ -122,7 +131,8 @@ pub fn highlight_neon(src: &str) -> Vec<Span> {
         }
         let mut j = i;
         // `- ` list markers (also `- - x`).
-        while j < content_end && bytes[j] == b'-' && (j + 1 == content_end || bytes[j + 1] == b' ') {
+        while j < content_end && bytes[j] == b'-' && (j + 1 == content_end || bytes[j + 1] == b' ')
+        {
             sink.push(j, j + 1, HighlightTag::Operator);
             j = skip_blank(bytes, j + 1);
         }
@@ -143,7 +153,9 @@ pub fn highlight_neon(src: &str) -> Vec<Span> {
                     b'"' | b'\'' => quote = b,
                     b'[' | b'{' | b'(' => depth += 1,
                     b']' | b'}' | b')' => depth -= 1,
-                    b':' if depth == 0 && (k + 1 == rest.len() || rest.as_bytes()[k + 1] == b' ') => {
+                    b':' if depth == 0
+                        && (k + 1 == rest.len() || rest.as_bytes()[k + 1] == b' ') =>
+                    {
                         found = Some(k);
                         break;
                     }

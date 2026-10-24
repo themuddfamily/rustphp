@@ -54,7 +54,11 @@ impl Directive {
         }
         out.push_str(&format!(
             "\n\nDefault: `{}` · Changeable: {}",
-            if self.default.is_empty() { "\"\"" } else { &self.default },
+            if self.default.is_empty() {
+                "\"\""
+            } else {
+                &self.default
+            },
             match self.access.as_str() {
                 "system" => "php.ini only",
                 "perdir" => "php.ini, .user.ini, .htaccess",
@@ -92,7 +96,9 @@ struct GeneratedDirective {
 const GENERATED: &str = include_str!("../../data/php_ini_directives.json");
 
 /// `xdebug.mode` values.
-pub const XDEBUG_MODES: &[&str] = &["off", "develop", "coverage", "debug", "gcstats", "profile", "trace"];
+pub const XDEBUG_MODES: &[&str] = &[
+    "off", "develop", "coverage", "debug", "gcstats", "profile", "trace",
+];
 
 /// Xdebug 3 directives (the extension is usually not installed where the
 /// list is generated); summaries after the Xdebug manual.
@@ -154,14 +160,31 @@ const SIZE: &[&str] = &[
 ];
 
 const ENUMS: &[(&str, &[&str])] = &[
-    ("display_errors", &["On", "Off", "stderr", "stdout", "1", "0"]),
+    (
+        "display_errors",
+        &["On", "Off", "stderr", "stdout", "1", "0"],
+    ),
     ("zend.assertions", &["1", "0", "-1"]),
-    ("session.save_handler", &["files", "redis", "memcached", "user", "sqlite"]),
+    (
+        "session.save_handler",
+        &["files", "redis", "memcached", "user", "sqlite"],
+    ),
     ("session.cookie_samesite", &["", "Lax", "Strict", "None"]),
-    ("session.serialize_handler", &["php", "php_binary", "php_serialize", "igbinary"]),
-    ("xdebug.start_with_request", &["yes", "no", "trigger", "default"]),
+    (
+        "session.serialize_handler",
+        &["php", "php_binary", "php_serialize", "igbinary"],
+    ),
+    (
+        "xdebug.start_with_request",
+        &["yes", "no", "trigger", "default"],
+    ),
     ("xdebug.mode", XDEBUG_MODES),
-    ("opcache.jit", &["disable", "off", "on", "tracing", "function", "1205", "1255", "1254", "1235"]),
+    (
+        "opcache.jit",
+        &[
+            "disable", "off", "on", "tracing", "function", "1205", "1255", "1254", "1235",
+        ],
+    ),
     ("error_log_mode", &["0644", "0600", "0640", "0664", "0666"]),
     ("variables_order", &["EGPCS", "GPCS", "GPC", "EGPC"]),
     ("request_order", &["GP", "PG", "GPC"]),
@@ -171,17 +194,48 @@ const ENUMS: &[(&str, &[&str])] = &[
 fn looks_numeric(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     [
-        "max", "size", "limit", "time", "ttl", "port", "level", "depth", "precision", "len",
-        "count", "freq", "probability", "divisor", "lifetime", "num", "timeout", "interval",
-        "bits", "flags", "consumption", "strings", "files", "revalidate", "accelerated",
-        "_id", "children", "data", "backtrace", "lines", "stack", "check",
+        "max",
+        "size",
+        "limit",
+        "time",
+        "ttl",
+        "port",
+        "level",
+        "depth",
+        "precision",
+        "len",
+        "count",
+        "freq",
+        "probability",
+        "divisor",
+        "lifetime",
+        "num",
+        "timeout",
+        "interval",
+        "bits",
+        "flags",
+        "consumption",
+        "strings",
+        "files",
+        "revalidate",
+        "accelerated",
+        "_id",
+        "children",
+        "data",
+        "backtrace",
+        "lines",
+        "stack",
+        "check",
     ]
     .iter()
     .any(|hint| n.contains(hint))
 }
 
 fn kind_for(name: &str, default: &str) -> ValueKind {
-    if name == "error_reporting" || name.ends_with("halt_level") || name.ends_with("force_error_reporting") {
+    if name == "error_reporting"
+        || name.ends_with("halt_level")
+        || name.ends_with("force_error_reporting")
+    {
         return ValueKind::ErrorLevel;
     }
     if let Some((_, values)) = ENUMS.iter().find(|(n, _)| *n == name) {
@@ -191,17 +245,48 @@ fn kind_for(name: &str, default: &str) -> ValueKind {
         return ValueKind::Size;
     }
     let d = default.trim();
-    if matches!(d, "0" | "1" | "") && !looks_numeric(name) && !name.contains("dir") && !name.contains("file") && !name.contains("path") && !name.contains("name") && !name.contains("encoding") && !name.contains("charset") {
+    if matches!(d, "0" | "1" | "")
+        && !looks_numeric(name)
+        && !name.contains("dir")
+        && !name.contains("file")
+        && !name.contains("path")
+        && !name.contains("name")
+        && !name.contains("encoding")
+        && !name.contains("charset")
+    {
         if d.is_empty() {
             // Unset strings are also empty: only known switch-like names.
-            let switches = ["display_", "log_errors", "html_errors", "enable", "allow_", "use_", "ignore_", "implicit_", "short_open_tag", "expose_php", "file_uploads", "report_", "assert", "strict", "auto_", "track_", "register_"];
+            let switches = [
+                "display_",
+                "log_errors",
+                "html_errors",
+                "enable",
+                "allow_",
+                "use_",
+                "ignore_",
+                "implicit_",
+                "short_open_tag",
+                "expose_php",
+                "file_uploads",
+                "report_",
+                "assert",
+                "strict",
+                "auto_",
+                "track_",
+                "register_",
+            ];
             if !switches.iter().any(|s| name.contains(s)) {
                 return ValueKind::Text;
             }
         }
         return ValueKind::Bool;
     }
-    if !d.is_empty() && d.trim_start_matches('-').bytes().all(|b| b.is_ascii_digit()) && looks_numeric(name) {
+    if !d.is_empty()
+        && d.trim_start_matches('-')
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+        && looks_numeric(name)
+    {
         return ValueKind::Integer;
     }
     ValueKind::Text
@@ -264,7 +349,9 @@ pub fn directives() -> &'static [Directive] {
 /// A directive by name (case-insensitive, as PHP reads them).
 pub fn directive(name: &str) -> Option<&'static Directive> {
     let name = name.trim();
-    directives().iter().find(|d| d.name.eq_ignore_ascii_case(name))
+    directives()
+        .iter()
+        .find(|d| d.name.eq_ignore_ascii_case(name))
 }
 
 /// Whether `path` is a PHP configuration file: `php.ini`, `php.ini-*`,
@@ -385,7 +472,11 @@ pub fn parse(text: &str) -> (Vec<IniEntry>, Vec<IniProblem>) {
         let value = raw_value
             .strip_prefix('"')
             .and_then(|v| v.strip_suffix('"'))
-            .or_else(|| raw_value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+            .or_else(|| {
+                raw_value
+                    .strip_prefix('\'')
+                    .and_then(|v| v.strip_suffix('\''))
+            })
             .unwrap_or(raw_value);
         entries.push(IniEntry {
             name: name.to_string(),
@@ -433,8 +524,12 @@ pub fn check_value(d: &Directive, value: &str) -> Option<String> {
             "" | "0" | "1" | "on" | "off" | "yes" | "no" | "true" | "false" | "none"
         ))
         .then(|| format!("`{}` expects On or Off, not `{v}`", d.name)),
-        ValueKind::Integer => (!v.trim_start_matches(['-', '+']).bytes().all(|b| b.is_ascii_digit()) || v.is_empty())
-            .then(|| format!("`{}` expects an integer, not `{v}`", d.name)),
+        ValueKind::Integer => (!v
+            .trim_start_matches(['-', '+'])
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+            || v.is_empty())
+        .then(|| format!("`{}` expects an integer, not `{v}`", d.name)),
         ValueKind::Size => {
             let digits = v.strip_suffix(['k', 'K', 'm', 'M', 'g', 'G']).unwrap_or(v);
             let ok = !digits.is_empty() && digits.trim_start_matches('-').bytes().all(|b| b.is_ascii_digit())
@@ -451,7 +546,8 @@ pub fn check_value(d: &Directive, value: &str) -> Option<String> {
                     continue;
                 }
                 if !word.is_empty() {
-                    let ok = word.bytes().all(|b| b.is_ascii_digit()) || ERROR_CONSTANTS.contains(&word.as_str());
+                    let ok = word.bytes().all(|b| b.is_ascii_digit())
+                        || ERROR_CONSTANTS.contains(&word.as_str());
                     if !ok && bad.is_none() {
                         bad = Some(word.clone());
                     }
@@ -472,7 +568,18 @@ pub fn check_value(d: &Directive, value: &str) -> Option<String> {
             parts
                 .iter()
                 .find(|p| !values.iter().any(|x| x.eq_ignore_ascii_case(p)))
-                .map(|p| format!("`{p}` is not a valid value for `{}` ({})", d.name, values.iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(", ")))
+                .map(|p| {
+                    format!(
+                        "`{p}` is not a valid value for `{}` ({})",
+                        d.name,
+                        values
+                            .iter()
+                            .filter(|x| !x.is_empty())
+                            .copied()
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                })
         }
         ValueKind::Text => None,
     }
@@ -501,7 +608,9 @@ pub fn validate(text: &str) -> Vec<IniProblem> {
                 let prefix = name.split('.').next().unwrap_or("");
                 let known_prefix = name.contains('.')
                     && (extensions.iter().any(|x| x.eq_ignore_ascii_case(prefix))
-                        || directives().iter().any(|d| d.name.starts_with(&format!("{prefix}."))));
+                        || directives()
+                            .iter()
+                            .any(|d| d.name.starts_with(&format!("{prefix}."))));
                 if !name.contains('.') || known_prefix {
                     problems.push(IniProblem {
                         range: e.name_range.clone(),
@@ -570,22 +679,57 @@ pub fn complete(text: &str, offset: usize) -> Vec<IniCompletion> {
             let values: Vec<String> = match d.kind {
                 ValueKind::Bool => BOOL_VALUES.iter().map(|s| s.to_string()).collect(),
                 ValueKind::ErrorLevel => ERROR_CONSTANTS.iter().map(|s| s.to_string()).collect(),
-                ValueKind::Enum(values) => values.iter().filter(|v| !v.is_empty()).map(|s| s.to_string()).collect(),
-                ValueKind::Size => ["128M", "256M", "512M", "1G", "-1"].iter().map(|s| s.to_string()).collect(),
+                ValueKind::Enum(values) => values
+                    .iter()
+                    .filter(|v| !v.is_empty())
+                    .map(|s| s.to_string())
+                    .collect(),
+                ValueKind::Size => ["128M", "256M", "512M", "1G", "-1"]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect(),
                 _ if d.name == "extension" || d.name == "zend_extension" => {
-                    let mut names: Vec<String> = directives().iter().map(|x| x.extension.to_ascii_lowercase()).filter(|x| x != "core").collect();
-                    names.extend(["mbstring", "intl", "pdo_mysql", "pdo_pgsql", "sodium", "zip", "gd", "curl", "openssl", "xdebug", "opcache", "redis", "apcu"].map(String::from));
+                    let mut names: Vec<String> = directives()
+                        .iter()
+                        .map(|x| x.extension.to_ascii_lowercase())
+                        .filter(|x| x != "core")
+                        .collect();
+                    names.extend(
+                        [
+                            "mbstring",
+                            "intl",
+                            "pdo_mysql",
+                            "pdo_pgsql",
+                            "sodium",
+                            "zip",
+                            "gd",
+                            "curl",
+                            "openssl",
+                            "xdebug",
+                            "opcache",
+                            "redis",
+                            "apcu",
+                        ]
+                        .map(String::from),
+                    );
                     names.sort();
                     names.dedup();
                     names
                 }
-                _ => vec![d.default.clone()].into_iter().filter(|v| !v.is_empty()).collect(),
+                _ => vec![d.default.clone()]
+                    .into_iter()
+                    .filter(|v| !v.is_empty())
+                    .collect(),
             };
             values
                 .into_iter()
                 .filter(|v| v.to_ascii_lowercase().starts_with(&prefix))
                 .map(|v| IniCompletion {
-                    detail: if v == d.default { "default".into() } else { String::new() },
+                    detail: if v == d.default {
+                        "default".into()
+                    } else {
+                        String::new()
+                    },
                     insert: v.clone(),
                     label: v,
                     start,
@@ -607,9 +751,7 @@ pub fn directive_at(text: &str, offset: usize) -> Option<&'static Directive> {
 /// Xdebug 3 section templates: `(title, text)`.
 pub fn xdebug_templates() -> Vec<(&'static str, String)> {
     let section = |mode: &str, extra: &str| {
-        format!(
-            "[xdebug]\nzend_extension=xdebug\nxdebug.mode={mode}\n{extra}"
-        )
+        format!("[xdebug]\nzend_extension=xdebug\nxdebug.mode={mode}\n{extra}")
     };
     vec![
         (
@@ -654,9 +796,18 @@ mod tests {
         assert_eq!(memory.default, "128M");
         assert_eq!(memory.kind, ValueKind::Size);
         assert!(memory.doc.contains("memory"));
-        assert_eq!(directive("display_errors").unwrap().kind, ValueKind::Enum(ENUMS[0].1));
-        assert_eq!(directive("error_reporting").unwrap().kind, ValueKind::ErrorLevel);
-        assert_eq!(directive("max_execution_time").unwrap().kind, ValueKind::Integer);
+        assert_eq!(
+            directive("display_errors").unwrap().kind,
+            ValueKind::Enum(ENUMS[0].1)
+        );
+        assert_eq!(
+            directive("error_reporting").unwrap().kind,
+            ValueKind::ErrorLevel
+        );
+        assert_eq!(
+            directive("max_execution_time").unwrap().kind,
+            ValueKind::Integer
+        );
         assert_eq!(directive("short_open_tag").unwrap().kind, ValueKind::Bool);
         assert_eq!(directive("opcache.enable").unwrap().extension, "opcache");
         assert_eq!(directive("xdebug.mode").unwrap().extension, "xdebug");
@@ -667,7 +818,14 @@ mod tests {
 
     #[test]
     fn recognizes_php_ini_files() {
-        for yes in ["/etc/php/8.4/cli/php.ini", "php.ini-development", "/www/.user.ini", "/etc/php/8.4/cli/conf.d/20-xdebug.ini", "/etc/php.d/redis.ini", "php-cli.ini"] {
+        for yes in [
+            "/etc/php/8.4/cli/php.ini",
+            "php.ini-development",
+            "/www/.user.ini",
+            "/etc/php/8.4/cli/conf.d/20-xdebug.ini",
+            "/etc/php.d/redis.ini",
+            "php-cli.ini",
+        ] {
             assert!(is_php_ini(Path::new(yes)), "{yes}");
         }
         for no in ["setup.cfg", "tox.ini", "/p/config.ini", "pytest.ini"] {
@@ -718,7 +876,10 @@ mod tests {
         assert_eq!(names[0].start, 0);
         let text = "[x]\ndisplay_errors = O";
         let values = complete(text, text.len());
-        assert_eq!(values.iter().map(|v| v.label.as_str()).collect::<Vec<_>>(), ["On", "Off"]);
+        assert_eq!(
+            values.iter().map(|v| v.label.as_str()).collect::<Vec<_>>(),
+            ["On", "Off"]
+        );
         assert_eq!(values[0].start, text.len() - 1);
         let text = "error_reporting = E_ALL & ~E_DEP";
         let values = complete(text, text.len());
@@ -728,7 +889,10 @@ mod tests {
         assert!(complete("; memory", 8).is_empty());
         let text = "extension=mbst";
         assert_eq!(complete(text, text.len())[0].label, "mbstring");
-        assert_eq!(directive_at("memory_limit = 1M", 3).unwrap().name, "memory_limit");
+        assert_eq!(
+            directive_at("memory_limit = 1M", 3).unwrap().name,
+            "memory_limit"
+        );
     }
 
     #[test]

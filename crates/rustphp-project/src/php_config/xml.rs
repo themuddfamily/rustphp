@@ -72,17 +72,30 @@ mod tests {
         let src = r#"<?xml version="1.0"?>
 <phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd" bootstrap="vendor/autoload.php">"#;
-        assert_eq!(declared_schema(src).as_deref(), Some("vendor/phpunit/phpunit/phpunit.xsd"));
+        assert_eq!(
+            declared_schema(src).as_deref(),
+            Some("vendor/phpunit/phpunit/phpunit.xsd")
+        );
         assert_eq!(
             schema_for(src, Path::new("/p/phpunit.xml")).as_deref(),
             Some("/p/vendor/phpunit/phpunit/phpunit.xsd")
         );
         let url = r#"<psalm xsi:noNamespaceSchemaLocation='https://getpsalm.org/schema/config'>"#;
-        assert_eq!(schema_for(url, Path::new("/p/psalm.xml")).as_deref(), Some("https://getpsalm.org/schema/config"));
+        assert_eq!(
+            schema_for(url, Path::new("/p/psalm.xml")).as_deref(),
+            Some("https://getpsalm.org/schema/config")
+        );
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("vendor/squizlabs/php_codesniffer")).unwrap();
-        std::fs::write(dir.path().join("vendor/squizlabs/php_codesniffer/phpcs.xsd"), "<xs:schema/>").unwrap();
-        assert!(schema_for("<ruleset>", &dir.path().join("phpcs.xml.dist")).unwrap().ends_with("phpcs.xsd"));
+        std::fs::write(
+            dir.path()
+                .join("vendor/squizlabs/php_codesniffer/phpcs.xsd"),
+            "<xs:schema/>",
+        )
+        .unwrap();
+        assert!(schema_for("<ruleset>", &dir.path().join("phpcs.xml.dist"))
+            .unwrap()
+            .ends_with("phpcs.xsd"));
         assert_eq!(schema_for("<ruleset>", &dir.path().join("psalm.xml")), None);
     }
 }

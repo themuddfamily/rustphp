@@ -11,25 +11,35 @@ use super::neon::{self, NeonDocument};
 
 /// Whether `path` is a NEON file, and whether it is PHPStan's.
 pub fn is_neon(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("neon"))
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("neon"))
         || path
             .file_name()
             .is_some_and(|n| n.to_string_lossy().ends_with(".neon.dist"))
 }
 
 pub fn is_phpstan_config(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.starts_with("phpstan") && (n.ends_with(".neon") || n.ends_with(".neon.dist")))
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+        n.starts_with("phpstan") && (n.ends_with(".neon") || n.ends_with(".neon.dist"))
+    })
 }
 
 /// Top-level sections.
 pub const SECTIONS: &[(&str, &str)] = &[
-    ("includes", "Other configuration files to include (extensions, baseline)."),
-    ("parameters", "PHPStan parameters: level, paths, ignored errors, …"),
+    (
+        "includes",
+        "Other configuration files to include (extensions, baseline).",
+    ),
+    (
+        "parameters",
+        "PHPStan parameters: level, paths, ignored errors, …",
+    ),
     ("services", "Custom rules, extensions and services."),
     ("rules", "Rule classes to register."),
-    ("parametersSchema", "Schema of custom parameters (for extensions)."),
+    (
+        "parametersSchema",
+        "Schema of custom parameters (for extensions).",
+    ),
     ("conditionalTags", "Tags applied when a parameter is set."),
 ];
 
@@ -37,49 +47,141 @@ pub const SECTIONS: &[(&str, &str)] = &[
 pub const PARAMETERS: &[(&str, &str)] = &[
     ("level", "Rule level 0 (loosest) to 10 (strictest), or max."),
     ("paths", "Files and directories to analyse."),
-    ("excludePaths", "Paths excluded from analysis (list, or analyse / analyseAndScan)."),
-    ("bootstrapFiles", "PHP files run before the analysis (autoloaders, constants)."),
+    (
+        "excludePaths",
+        "Paths excluded from analysis (list, or analyse / analyseAndScan).",
+    ),
+    (
+        "bootstrapFiles",
+        "PHP files run before the analysis (autoloaders, constants).",
+    ),
     ("scanFiles", "Files scanned for symbols but not analysed."),
-    ("scanDirectories", "Directories scanned for symbols but not analysed."),
+    (
+        "scanDirectories",
+        "Directories scanned for symbols but not analysed.",
+    ),
     ("stubFiles", "Stub files overriding PHPDoc of vendor code."),
-    ("ignoreErrors", "Errors to ignore: messages/patterns with optional path, count, identifier."),
-    ("reportUnmatchedIgnoredErrors", "Report ignoreErrors entries that matched nothing."),
+    (
+        "ignoreErrors",
+        "Errors to ignore: messages/patterns with optional path, count, identifier.",
+    ),
+    (
+        "reportUnmatchedIgnoredErrors",
+        "Report ignoreErrors entries that matched nothing.",
+    ),
     ("tmpDir", "Directory for the result cache."),
-    ("phpVersion", "PHP version to analyse for (e.g. 80300, or {min, max})."),
-    ("treatPhpDocTypesAsCertain", "Whether PHPDoc types are trusted like native types."),
-    ("checkMissingCallableSignature", "Require callable signatures in PHPDoc."),
-    ("checkUninitializedProperties", "Report typed properties not initialized in the constructor."),
-    ("checkImplicitMixed", "Treat values without a type as mixed (strict)."),
+    (
+        "phpVersion",
+        "PHP version to analyse for (e.g. 80300, or {min, max}).",
+    ),
+    (
+        "treatPhpDocTypesAsCertain",
+        "Whether PHPDoc types are trusted like native types.",
+    ),
+    (
+        "checkMissingCallableSignature",
+        "Require callable signatures in PHPDoc.",
+    ),
+    (
+        "checkUninitializedProperties",
+        "Report typed properties not initialized in the constructor.",
+    ),
+    (
+        "checkImplicitMixed",
+        "Treat values without a type as mixed (strict).",
+    ),
     ("checkExplicitMixed", "Report operations on explicit mixed."),
-    ("checkBenevolentUnionTypes", "Check benevolent union types strictly."),
-    ("checkTooWideReturnTypesInProtectedAndPublicMethods", "Report too wide return types of non-private methods."),
-    ("rememberPossiblyImpureFunctionValues", "Remember return values of possibly impure functions."),
-    ("polluteScopeWithLoopInitialAssignments", "Keep loop variables in scope after the loop."),
-    ("polluteScopeWithAlwaysIterableForeach", "Keep foreach variables in scope after the loop."),
-    ("inferPrivatePropertyTypeFromConstructor", "Infer private property types from the constructor."),
-    ("universalObjectCratesClasses", "Classes allowing any property access."),
-    ("dynamicConstantNames", "Constants whose value differs between environments."),
-    ("earlyTerminatingMethodCalls", "Methods that never return (by class)."),
-    ("earlyTerminatingFunctionCalls", "Functions that never return."),
+    (
+        "checkBenevolentUnionTypes",
+        "Check benevolent union types strictly.",
+    ),
+    (
+        "checkTooWideReturnTypesInProtectedAndPublicMethods",
+        "Report too wide return types of non-private methods.",
+    ),
+    (
+        "rememberPossiblyImpureFunctionValues",
+        "Remember return values of possibly impure functions.",
+    ),
+    (
+        "polluteScopeWithLoopInitialAssignments",
+        "Keep loop variables in scope after the loop.",
+    ),
+    (
+        "polluteScopeWithAlwaysIterableForeach",
+        "Keep foreach variables in scope after the loop.",
+    ),
+    (
+        "inferPrivatePropertyTypeFromConstructor",
+        "Infer private property types from the constructor.",
+    ),
+    (
+        "universalObjectCratesClasses",
+        "Classes allowing any property access.",
+    ),
+    (
+        "dynamicConstantNames",
+        "Constants whose value differs between environments.",
+    ),
+    (
+        "earlyTerminatingMethodCalls",
+        "Methods that never return (by class).",
+    ),
+    (
+        "earlyTerminatingFunctionCalls",
+        "Functions that never return.",
+    ),
     ("exceptions", "Checked exceptions configuration."),
-    ("parallel", "Parallel processing (maximumNumberOfProcesses, processTimeout, …)."),
-    ("editorUrl", "Editor URL for clickable error output (%%file%%, %%line%%)."),
+    (
+        "parallel",
+        "Parallel processing (maximumNumberOfProcesses, processTimeout, …).",
+    ),
+    (
+        "editorUrl",
+        "Editor URL for clickable error output (%%file%%, %%line%%).",
+    ),
     ("editorUrlTitle", "Title of editor links."),
-    ("errorFormat", "Default error formatter (table, raw, json, github, …)."),
+    (
+        "errorFormat",
+        "Default error formatter (table, raw, json, github, …).",
+    ),
     ("tipsOfTheDay", "Show tips in the output."),
     ("featureToggles", "Opt-in to upcoming behavior."),
     ("strictRules", "Configuration of phpstan-strict-rules."),
     ("additionalConstructors", "Methods treated as constructors."),
-    ("reportMaybesInMethodSignatures", "Report partial signature compatibility."),
-    ("reportStaticMethodSignatures", "Check static method signatures against parents."),
-    ("reportWrongPhpDocTypeInVarTag", "Report @var types not matching the native type."),
-    ("reportAlwaysTrueInLastCondition", "Report always-true last conditions."),
-    ("reportPossiblyNonexistentGeneralArrayOffset", "Report possibly missing array offsets."),
-    ("checkFunctionNameCase", "Report wrong case in function names."),
-    ("checkInternalClassCaseSensitivity", "Report wrong case in internal class names."),
+    (
+        "reportMaybesInMethodSignatures",
+        "Report partial signature compatibility.",
+    ),
+    (
+        "reportStaticMethodSignatures",
+        "Check static method signatures against parents.",
+    ),
+    (
+        "reportWrongPhpDocTypeInVarTag",
+        "Report @var types not matching the native type.",
+    ),
+    (
+        "reportAlwaysTrueInLastCondition",
+        "Report always-true last conditions.",
+    ),
+    (
+        "reportPossiblyNonexistentGeneralArrayOffset",
+        "Report possibly missing array offsets.",
+    ),
+    (
+        "checkFunctionNameCase",
+        "Report wrong case in function names.",
+    ),
+    (
+        "checkInternalClassCaseSensitivity",
+        "Report wrong case in internal class names.",
+    ),
 ];
 
-const LEVELS: [&str; 12] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "max"];
+const LEVELS: [&str; 12] = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "max",
+];
 
 /// A completion proposal.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,7 +211,11 @@ pub fn complete(text: &str, offset: usize) -> Vec<NeonCompletion> {
                 })
                 .collect();
         }
-        (false, [p, b]) if p == "parameters" && PARAMETERS.iter().any(|(k, _)| k == b) && is_bool_parameter(b) => {
+        (false, [p, b])
+            if p == "parameters"
+                && PARAMETERS.iter().any(|(k, _)| k == b)
+                && is_bool_parameter(b) =>
+        {
             return ["true", "false"]
                 .iter()
                 .filter(|v| v.starts_with(&lower))
@@ -198,7 +304,10 @@ pub fn validate(text: &str, path: &Path) -> Vec<NeonProblem> {
         return problems;
     }
     let dir = path.parent().unwrap_or(Path::new("."));
-    if let (Some(level), Some(member)) = (doc.get(&["parameters", "level"]), doc.member(&["parameters", "level"])) {
+    if let (Some(level), Some(member)) = (
+        doc.get(&["parameters", "level"]),
+        doc.member(&["parameters", "level"]),
+    ) {
         let ok = match level {
             Value::Number(n) => n.as_u64().is_some_and(|l| l <= 10),
             Value::String(s) => s == "max" || s.starts_with('%'),
@@ -213,7 +322,10 @@ pub fn validate(text: &str, path: &Path) -> Vec<NeonProblem> {
         }
     }
     for (key, _) in PARAMETERS.iter().filter(|(k, _)| is_bool_parameter(k)) {
-        if let (Some(v), Some(m)) = (doc.get(&["parameters", key]), doc.member(&["parameters", key])) {
+        if let (Some(v), Some(m)) = (
+            doc.get(&["parameters", key]),
+            doc.member(&["parameters", key]),
+        ) {
             if !v.is_boolean() && !v.as_str().is_some_and(|s| s.starts_with('%')) {
                 problems.push(NeonProblem {
                     range: m.value_range.clone(),
@@ -233,7 +345,11 @@ pub fn validate(text: &str, path: &Path) -> Vec<NeonProblem> {
                 continue;
             }
             let target = dir.join(p);
-            let exists = if is_file { target.is_file() } else { target.exists() };
+            let exists = if is_file {
+                target.is_file()
+            } else {
+                target.exists()
+            };
             if !exists {
                 let range = value_range_of_item(text, &doc, path_keys, p);
                 problems.push(NeonProblem {
@@ -255,7 +371,12 @@ pub fn validate(text: &str, path: &Path) -> Vec<NeonProblem> {
 }
 
 /// The range of a list item's text, found after its parent key.
-fn value_range_of_item(text: &str, doc: &NeonDocument, parent: &[&str], item: &str) -> Range<usize> {
+fn value_range_of_item(
+    text: &str,
+    doc: &NeonDocument,
+    parent: &[&str],
+    item: &str,
+) -> Range<usize> {
     let from = doc.member(parent).map_or(0, |m| m.key_range.end);
     match text[from..].find(item) {
         Some(i) => from + i..from + i + item.len(),
@@ -281,17 +402,28 @@ mod tests {
     #[test]
     fn completes_sections_parameters_and_values() {
         let labels = |text: &str| -> Vec<String> {
-            complete(text, text.len()).into_iter().map(|c| c.label).collect()
+            complete(text, text.len())
+                .into_iter()
+                .map(|c| c.label)
+                .collect()
         };
         assert_eq!(labels("par"), ["parameters", "parametersSchema"]);
-        assert_eq!(labels("parameters:\n    level: 5\n    lev"), Vec::<String>::new());
+        assert_eq!(
+            labels("parameters:\n    level: 5\n    lev"),
+            Vec::<String>::new()
+        );
         assert_eq!(labels("parameters:\n    excl"), ["excludePaths"]);
         assert_eq!(labels("parameters:\n    level: m"), ["max"]);
-        assert_eq!(labels("parameters:\n    reportUnmatchedIgnoredErrors: f"), ["false"]);
+        assert_eq!(
+            labels("parameters:\n    reportUnmatchedIgnoredErrors: f"),
+            ["false"]
+        );
         let c = complete("parameters:\n    tmp", 19);
         assert_eq!(c[0].insert, "tmpDir: ");
         assert_eq!(c[0].start, 16);
-        assert!(documentation_at("parameters:\n    level: 5\n", 18).unwrap().contains("Rule level"));
+        assert!(documentation_at("parameters:\n    level: 5\n", 18)
+            .unwrap()
+            .contains("Rule level"));
     }
 
     #[test]
@@ -302,7 +434,10 @@ mod tests {
         let file = dir.path().join("phpstan.neon");
         let text = "includes:\n    - baseline.neon\n    - missing.neon\nparameters:\n    level: 11\n    paths:\n        - src\n        - tests\n        - %rootDir%/x\n    checkMissingCallableSignature: sometimes\n";
         let problems = validate(text, &file);
-        let found: Vec<(&str, &str)> = problems.iter().map(|p| (&text[p.range.clone()], p.message.as_str())).collect();
+        let found: Vec<(&str, &str)> = problems
+            .iter()
+            .map(|p| (&text[p.range.clone()], p.message.as_str()))
+            .collect();
         assert_eq!(found.len(), 4, "{found:#?}");
         assert_eq!(found[0], ("missing.neon", "`missing.neon` does not exist"));
         assert_eq!(found[1].0, "11");
