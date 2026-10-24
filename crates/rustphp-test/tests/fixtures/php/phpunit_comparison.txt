@@ -1,0 +1,61 @@
+PHPUnit 13.4.3 by Sebastian Bergmann and contributors.
+
+Runtime:       PHP 8.4.27
+
+##teamcity[testCount count='5' flowId='44']
+##teamcity[testSuiteStarted name='EqTest' locationHint='php_qn:///project/tests/EqTest.php::\EqTest' flowId='44']
+##teamcity[testStarted name='testEq' locationHint='php_qn:///project/tests/EqTest.php::\EqTest::testEq' flowId='44']
+##teamcity[testFailed name='testEq' message='Failed asserting that two arrays are equal.' details='/project/tests/EqTest.php:4|n' duration='1' type='comparisonFailure' actual='Array (|n    |'a|' => 2|n    |'b|' => |'x|'|n)' expected='Array (|n    |'a|' => 1|n    |'b|' => |'it|'s|'|n)' flowId='44']
+##teamcity[testFinished name='testEq' duration='1' flowId='44']
+##teamcity[testStarted name='testStr' locationHint='php_qn:///project/tests/EqTest.php::\EqTest::testStr' flowId='44']
+##teamcity[testFailed name='testStr' message='Failed asserting that two strings are identical.' details='/project/tests/EqTest.php:5|n' duration='0' type='comparisonFailure' actual='|'line1|nline3|'' expected='|'line1|nline2|'' flowId='44']
+##teamcity[testFinished name='testStr' duration='0' flowId='44']
+##teamcity[testStarted name='testIncomplete' locationHint='php_qn:///project/tests/EqTest.php::\EqTest::testIncomplete' flowId='44']
+##teamcity[testIgnored name='testIncomplete' message='todo' details='/project/tests/EqTest.php:6|n' duration='0' flowId='44']
+##teamcity[testFinished name='testIncomplete' duration='0' flowId='44']
+##teamcity[testStarted name='testRisky' locationHint='php_qn:///project/tests/EqTest.php::\EqTest::testRisky' flowId='44']
+##teamcity[testFailed name='testRisky' message='This test did not perform any assertions' details='' duration='0' flowId='44']
+##teamcity[testFinished name='testRisky' duration='0' flowId='44']
+##teamcity[testStarted name='testWarn' locationHint='php_qn:///project/tests/EqTest.php::\EqTest::testWarn' flowId='44']
+##teamcity[testFinished name='testWarn' duration='0' flowId='44']
+##teamcity[testSuiteFinished name='EqTest' flowId='44']
+Time: 00:00.002, Memory: 20.00 MB
+
+There were 2 failures:
+
+1) EqTest::testEq
+Failed asserting that two arrays are equal.
+--- Expected
++++ Actual
+@@ @@
+ Array (
+-    'a' => 1
+-    'b' => 'it's'
++    'a' => 2
++    'b' => 'x'
+ )
+
+/project/tests/EqTest.php:4
+
+2) EqTest::testStr
+Failed asserting that two strings are identical.
+--- Expected
++++ Actual
+@@ @@
+ 'line1
+-line2'
++line3'
+
+/project/tests/EqTest.php:5
+
+--
+
+There was 1 risky test:
+
+1) EqTest::testRisky
+This test did not perform any assertions
+
+/project/tests/EqTest.php:7
+
+FAILURES!
+Tests: 5, Assertions: 3, Failures: 2, Deprecations: 1, Incomplete: 1, Risky: 1.

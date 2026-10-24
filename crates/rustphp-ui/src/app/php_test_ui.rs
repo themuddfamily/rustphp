@@ -1,0 +1,618 @@
+//! PHPUnit and Pest in the IDE (roadmap §3.4): launching PHPUnit/Pest
+//! configurations in the Test Runner (Run, Run with Coverage, the Debug
+//! seam), Clover coverage import, Go to Test for PHP, the Create Test dialog
+//! and Settings › PHP › Test Frameworks.
+use super::navigation::NavChoice;
+use super::*;
+use crate::a11y::AccessibleCombo;
+use rustphp_project::configuration_types::ConfigurationType;
+use rustphp_test::php::related::{self as php_related, NewTest, TestFlavour};
+use rustphp_test::php::settings::{PhpTestFrameworks, PhpUnitSource};
+use rustphp_test::php::CoverageDriver;
+use rustphp_test::{Framework, TestRunOptions};
+
+/// Default Xdebug client port and IDE key of the test Debug seam.
+const DEBUG_PORT: u16 = 9003;
+const DEBUG_IDE_KEY: &str = "RUSTPHP";
+
+/// State of PHP test features kept on the app.
+#[derive(Default)]
+pub(crate) struct PhpTests {
+    /// Clover file of a running "Run with Coverage" and its suite name.
+    coverage: Option<(PathBuf, String)>,
+    create: Option<CreateTest>,
+    /// Settings › PHP › Test Frameworks being edited, per project root.
+    settings: Option<(PathBuf, PhpTestFrameworks)>,
+    sequence: u64,
+}
+
+struct CreateTest {
+    test: NewTest,
+    directory: String,
+    methods: Vec<(String, bool)>,
+}
+
+impl IdeApp {
+    /// PHPUnit / Pest configurations run in the Test Runner. Returns true when consumed.
+    pub(super) fn launch_php_tests(
+        &mut self,
+        cfg: &RunConfig,
+        mode: crate::run_context::RunMode,
+    ) -> bool {
+        use crate::run_context::RunMode;
+        let Some(spec) = cfg
+            .type_options
+            .clone()
+            .filter(|spec| spec.kind.is_php_test())
+        else {
+            return false;
+        };
+        if !matches!(mode, RunMode::Run | RunMode::Debug | RunMode::Coverage) {
+            self.set_status(format!("{} is not available for PHP tests", mode.label()));
+            return true;
+        }
+        if !self.save_all() {
+            return true;
+        }
+        let root = self.project_root();
+        let framework = if spec.kind == ConfigurationType::Pest {
+            Framework::Pest
+        } else {
+            Framework::PhpUnit
+        };
+        let frameworks = PhpTestFrameworks::load(&root);
+        let mut php = frameworks.options(
+            framework == Framework::Pest,
+            &spec.php.test_configuration,
+            &spec.php.test_bootstrap,
+            &spec.php.test_groups,
+            &spec.php.test_suite,
+        );
+        php.interpreter = spec.php.interpreter_id.clone();
+        php.directives = spec
+            .php
+            .directives
+            .iter()
+            .map(|d| (d.name.clone(), d.value.clone()))
+            .collect();
+        if mode == RunMode::Coverage {
+            self.php_tests.sequence += 1;
+            let file = Settings::system_dir().join("php-coverage").join(format!(
+                "{}-{}.xml",
+                std::process::id(),
+                self.php_tests.sequence
+            ));
+            if let Some(parent) = file.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::remove_file(&file);
+            php.coverage = Some(frameworks.coverage_driver);
+            php.coverage_file = Some(file.clone());
+            self.php_tests.coverage = Some((file, cfg.name.clone()));
+        }
+        if mode == RunMode::Debug {
+            php.debug = Some((DEBUG_PORT, DEBUG_IDE_KEY.into()));
+            self.php_test_debug_started(DEBUG_PORT);
+        }
+        let launch = self.launch_cfg(cfg);
+        let (env, errors) = launch.load_env(&root);
+        if let Some(error) = errors.into_iter().next() {
+            self.set_status(error);
+        }
+        let options = TestRunOptions {
+            inherit_environment: cfg.workflow.inherit_environment,
+            env: env.into_iter().collect(),
+            cwd: launch.working_dir.clone(),
+            interpreter_options: RunConfig::split_args(&launch.interpreter_options),
+            collect_runtime_types: false,
+            php: Some(php),
+        };
+        let targets: Vec<String> = Some(spec.target.trim())
+            .filter(|t| !t.is_empty())
+            .map(|t| vec![t.to_string()])
+            .unwrap_or_default();
+        let mut args = spec.arguments.clone();
+        args.extend(RunConfig::split_args(&launch.parameters));
+        let interpreter = if spec.executable.as_os_str().is_empty() {
+            PathBuf::from("php")
+        } else {
+            spec.executable.clone()
+        };
+        self.bottom = Some(BottomTool::Tests);
+        if let Err(error) =
+            self.test_panel
+                .start_with(framework, &interpreter, &root, targets, args, options)
+        {
+            self.php_tests.coverage = None;
+            self.set_status(error);
+        }
+        true
+    }
+
+    /// The Debug seam for PHP tests: the run carries the Xdebug debug
+    /// directives (client 127.0.0.1:`port`, IDE key `RUSTPHP`); the PHP
+    /// debugger accepts the connection when it is listening.
+    pub(super) fn php_test_debug_started(&mut self, port: u16) {
+        self.set_status(format!(
+            "Debugging PHP tests: Xdebug connects to 127.0.0.1:{port} (IDE key {DEBUG_IDE_KEY}); start listening for PHP debug connections"
+        ));
+    }
+
+    /// Debug one node of the Tests tool window (PHPUnit / Pest).
+    pub(super) fn debug_php_test_node(&mut self, id: String) {
+        let Some(last) = self.test_panel.last_run().cloned() else {
+            return;
+        };
+        let mut options = last.options.clone();
+        let mut php = options.php.clone().unwrap_or_default();
+        php.debug = Some((DEBUG_PORT, DEBUG_IDE_KEY.into()));
+        php.coverage = None;
+        options.php = Some(php);
+        self.php_test_debug_started(DEBUG_PORT);
+        if let Err(error) = self.test_panel.start_with(
+            last.framework,
+            &last.interpreter,
+            &last.root,
+            vec![id],
+            last.args.clone(),
+            options,
+        ) {
+            self.set_status(error);
+        }
+    }
+
+    /// Per frame: import the Clover report once a "Run with Coverage" test run ends.
+    pub(super) fn poll_php_test_coverage(&mut self) {
+        if self.test_panel.is_running() {
+            return;
+        }
+        let Some((file, name)) = self.php_tests.coverage.take() else {
+            return;
+        };
+        let root = self.project_root();
+        match std::fs::read_to_string(&file)
+            .map_err(|error| error.to_string())
+            .and_then(|text| {
+                rustphp_run::coverage_clover::load_clover_xml(&text, &root)
+                    .map_err(|error| error.to_string())
+            }) {
+            Ok(report) => {
+                self.coverage_panel.accept_external(name, report);
+                self.set_status("Coverage of the PHP test run is shown in the editor gutter and the Coverage tool window");
+            }
+            Err(error) => self.set_status(format!(
+                "No coverage report from the PHP test run ({error}); check that the coverage driver is installed"
+            )),
+        }
+        let _ = std::fs::remove_file(&file);
+    }
+
+    /// Go to Test (Ctrl+Shift+T) on a PHP file: class ↔ PHPUnit/Pest test by
+    /// PSR-4 mirroring; offers Create New Test… when there is none.
+    pub(super) fn php_go_to_test(&mut self, path: PathBuf) {
+        let root = self.project_root();
+        let is_test = php_related::is_php_test(&root, &path);
+        let targets = if is_test {
+            php_related::subject_candidates(&root, &path)
+        } else {
+            php_related::test_candidates(&root, &path)
+        };
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        match targets.as_slice() {
+            [] if is_test => self.set_status(format!("No test subject found for {name}")),
+            [] => self.open_php_create_test(path),
+            [one] => {
+                let one = one.clone();
+                self.mark_nav_jump();
+                self.open_file(&one);
+            }
+            _ => {
+                let mut items: Vec<(String, String)> = Vec::new();
+                let mut choices: Vec<NavChoice> = Vec::new();
+                for target in &targets {
+                    let file = target
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    items.push((file, self.display_path(target)));
+                    choices.push(NavChoice::GoLine(target.clone(), 0, 0));
+                }
+                if !is_test {
+                    items.push(("Create New Test…".into(), String::new()));
+                    choices.push(NavChoice::CreateTest);
+                    self.nav.create_test = Some((path.clone(), Vec::new()));
+                }
+                self.nav.choices = choices;
+                let title = if is_test {
+                    format!("Choose Test Subject for {name}")
+                } else {
+                    format!("Choose Test for {name}")
+                };
+                self.choice = Some(ChoicePopup::new(ChoiceKind::Nav, title, items));
+            }
+        }
+    }
+
+    /// Opens the Create Test dialog for a PHP class file.
+    pub(super) fn open_php_create_test(&mut self, subject: PathBuf) {
+        let root = self.project_root();
+        let source = self
+            .tabs
+            .iter()
+            .find(|tab| tab.state.path.as_deref() == Some(subject.as_path()))
+            .map(|tab| tab.state.doc.text())
+            .or_else(|| std::fs::read_to_string(&subject).ok())
+            .unwrap_or_default();
+        let flavour = if rustphp_test::php::detect_php_framework(&root) == Some(Framework::Pest) {
+            TestFlavour::Pest
+        } else {
+            TestFlavour::PhpUnit
+        };
+        let test = NewTest::for_subject(&root, &subject, &source, flavour);
+        self.php_tests.create = Some(CreateTest {
+            directory: test.directory.display().to_string(),
+            methods: test.methods.iter().map(|m| (m.clone(), false)).collect(),
+            test,
+        });
+    }
+
+    /// Per frame: the Create Test dialog.
+    pub(super) fn php_create_test_ui(&mut self, ctx: &egui::Context) {
+        let Some(state) = &mut self.php_tests.create else {
+            return;
+        };
+        let mut open = true;
+        let mut create = false;
+        let mut cancel = false;
+        egui::Window::new("Create Test")
+            .collapsible(false)
+            .resizable(true)
+            .default_width(520.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                egui::Grid::new("php_create_test")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("Test framework");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(
+                                &mut state.test.flavour,
+                                TestFlavour::PhpUnit,
+                                "PHPUnit",
+                            );
+                            ui.radio_value(&mut state.test.flavour, TestFlavour::Pest, "Pest");
+                        });
+                        ui.end_row();
+                        ui.label("Test class / file name");
+                        ui.text_edit_singleline(&mut state.test.class);
+                        ui.end_row();
+                        ui.label("Directory");
+                        ui.text_edit_singleline(&mut state.directory);
+                        ui.end_row();
+                        if state.test.flavour == TestFlavour::PhpUnit {
+                            ui.label("Namespace");
+                            ui.text_edit_singleline(&mut state.test.namespace);
+                            ui.end_row();
+                            ui.label("Superclass");
+                            ui.text_edit_singleline(&mut state.test.superclass);
+                            ui.end_row();
+                        }
+                        ui.label("Generate");
+                        ui.horizontal(|ui| {
+                            let (set_up, tear_down) = if state.test.flavour == TestFlavour::Pest {
+                                ("beforeEach", "afterEach")
+                            } else {
+                                ("setUp/@before", "tearDown/@after")
+                            };
+                            ui.checkbox(&mut state.test.set_up, set_up);
+                            ui.checkbox(&mut state.test.tear_down, tear_down);
+                        });
+                        ui.end_row();
+                    });
+                ui.separator();
+                ui.label(format!("Test methods for {}", state.test.subject));
+                egui::ScrollArea::vertical()
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        for (method, checked) in &mut state.methods {
+                            ui.checkbox(checked, format!("{method}()"));
+                        }
+                    });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    create = ui.button("OK").clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+        if cancel || !open {
+            self.php_tests.create = None;
+            return;
+        }
+        if !create {
+            return;
+        }
+        let Some(mut state) = self.php_tests.create.take() else {
+            return;
+        };
+        state.test.directory = PathBuf::from(state.directory.trim());
+        state.test.methods = state
+            .methods
+            .iter()
+            .filter(|(_, checked)| *checked)
+            .map(|(method, _)| method.clone())
+            .collect();
+        let file = state.test.file();
+        if file.exists() {
+            self.open_file(&file);
+            self.set_status(format!("{} already exists", file.display()));
+            return;
+        }
+        let written = std::fs::create_dir_all(&state.test.directory)
+            .and_then(|_| std::fs::write(&file, state.test.source()));
+        match written {
+            Ok(()) => {
+                self.open_file(&file);
+                self.set_status(format!("Created {}", file.display()));
+            }
+            Err(error) => self.set_status(format!("Cannot create {}: {error}", file.display())),
+        }
+    }
+
+    /// Settings › PHP › Test Frameworks.
+    pub(super) fn page_php_test_frameworks(&mut self, ui: &mut egui::Ui) {
+        let dim = self.theme.text_dim;
+        ui.heading("Test Frameworks");
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+            ui.label("Open a project to configure its PHP test frameworks.");
+            return;
+        };
+        if self
+            .php_tests
+            .settings
+            .as_ref()
+            .is_none_or(|(owner, _)| owner != &root)
+        {
+            self.php_tests.settings = Some((root.clone(), PhpTestFrameworks::load(&root)));
+        }
+        let detected = rustphp_test::php::detect_php_framework(&root);
+        let Some((_, settings)) = &mut self.php_tests.settings else {
+            return;
+        };
+        let before = settings.clone();
+        ui.label(
+            egui::RichText::new(format!(
+                "Detected: {}. Stored in .rustphp/php-test-frameworks.json; run configurations can override the configuration file, bootstrap, groups and suite.",
+                detected.map(|f| f.label()).unwrap_or("no PHPUnit or Pest")
+            ))
+            .color(dim)
+            .small(),
+        );
+        ui.add_space(6.0);
+        ui.strong("PHPUnit library");
+        ui.horizontal(|ui| {
+            ui.radio_value(
+                &mut settings.phpunit_source,
+                PhpUnitSource::Composer,
+                "Use Composer autoloader (vendor/bin/phpunit)",
+            );
+            ui.radio_value(
+                &mut settings.phpunit_source,
+                PhpUnitSource::Phar,
+                "Path to phpunit.phar",
+            );
+            ui.radio_value(
+                &mut settings.phpunit_source,
+                PhpUnitSource::Path,
+                "Executable / include path",
+            );
+        });
+        if settings.phpunit_source != PhpUnitSource::Composer {
+            ui.horizontal(|ui| {
+                ui.label("Path:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut settings.phpunit_path)
+                        .desired_width(380.0)
+                        .hint_text("tools/phpunit.phar"),
+                );
+            });
+        }
+        egui::Grid::new("php_test_framework_defaults")
+            .num_columns(2)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                ui.label("Default configuration file");
+                ui.add(
+                    egui::TextEdit::singleline(&mut settings.default_configuration)
+                        .desired_width(380.0)
+                        .hint_text("blank: phpunit.xml / phpunit.xml.dist"),
+                );
+                ui.end_row();
+                ui.label("Default bootstrap file");
+                ui.add(
+                    egui::TextEdit::singleline(&mut settings.default_bootstrap)
+                        .desired_width(380.0)
+                        .hint_text("vendor/autoload.php"),
+                );
+                ui.end_row();
+                ui.label("Pest executable");
+                ui.add(
+                    egui::TextEdit::singleline(&mut settings.pest_path)
+                        .desired_width(380.0)
+                        .hint_text("blank: vendor/bin/pest"),
+                );
+                ui.end_row();
+                let label = ui.label("Coverage driver");
+                egui::ComboBox::from_id_salt("php_coverage_driver")
+                    .selected_text(settings.coverage_driver.label())
+                    .show_ui(ui, |ui| {
+                        for driver in CoverageDriver::ALL {
+                            ui.selectable_value(
+                                &mut settings.coverage_driver,
+                                driver,
+                                driver.label(),
+                            );
+                        }
+                    })
+                    .combo_labelled(&label);
+                ui.end_row();
+                ui.label("Parallel");
+                ui.checkbox(
+                    &mut settings.parallel,
+                    "Run in parallel (ParaTest / pest --parallel)",
+                );
+                ui.end_row();
+            });
+        if *settings != before {
+            if let Err(error) = settings.save(&root) {
+                self.set_status(format!("Cannot save the test framework settings: {error}"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::run_context::{self, GutterTarget, RunMode};
+
+    /// The PHPUnit/Pest fixture project (`rustphp-test/tests/fixtures/php/project`
+    /// with Composer dependencies installed).
+    fn fixture() -> Option<PathBuf> {
+        let dir = std::env::var_os("RUSTPHP_PHP_TEST_PROJECT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp/rustpy-work/tmp/p3fx"));
+        dir.join("vendor/bin/phpunit").is_file().then_some(dir)
+    }
+
+    fn wait(app: &mut IdeApp) {
+        let start = std::time::Instant::now();
+        while app.test_panel.is_running() && start.elapsed().as_secs() < 120 {
+            app.test_panel.poll();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        app.test_panel.poll();
+    }
+
+    #[test]
+    fn gutter_tests_run_phpunit_with_coverage_in_the_test_runner() {
+        let Some(root) = fixture() else { return };
+        let test_file = root.join("tests/Unit/CalcTest.php");
+        let text = std::fs::read_to_string(&test_file).unwrap();
+        let targets = run_context::php_gutter_targets(&root, &test_file, &text);
+        let class = "tests/Unit/CalcTest.php::Tests\\Unit\\CalcTest";
+        let ids: Vec<(usize, String)> = targets
+            .iter()
+            .filter_map(|(line, target)| match target {
+                GutterTarget::Test { id, .. } => Some((*line, id.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids[0], (8, class.to_string()));
+        assert!(ids.contains(&(10, format!("{class}::testAddPasses"))));
+        assert!(ids.contains(&(37, format!("{class}::testSums"))));
+        let mut app = super::super::php_run_ui::tests::app_with_project(&root);
+        // ▶ on testAddFails: one failed test, in the Tests tool window.
+        let cfg = run_context::config_for_target(
+            &root,
+            &test_file,
+            &GutterTarget::Test {
+                id: format!("{class}::testAddFails"),
+                name: "testAddFails".into(),
+                kind: rustphp_test::TestKind::Function,
+            },
+        );
+        assert_eq!(cfg.name, "CalcTest::testAddFails (PHPUnit)");
+        app.launch_context(cfg, RunMode::Run);
+        assert_eq!(app.bottom, Some(BottomTool::Tests));
+        wait(&mut app);
+        assert_eq!(
+            app.test_panel.last_run().map(|run| run.framework),
+            Some(Framework::PhpUnit)
+        );
+        let check = app.test_panel.commit_check_result().unwrap();
+        assert!(check.is_err_and(|e| e.contains("1 failures")));
+        // Run with Coverage on the passing test: Clover → Coverage view and gutter.
+        let cfg = run_context::config_for_target(
+            &root,
+            &test_file,
+            &GutterTarget::Test {
+                id: format!("{class}::testAddPasses"),
+                name: "testAddPasses".into(),
+                kind: rustphp_test::TestKind::Function,
+            },
+        );
+        app.launch_context(cfg, RunMode::Coverage);
+        wait(&mut app);
+        assert_eq!(app.test_panel.commit_check_result(), Some(Ok(())));
+        app.poll_php_test_coverage();
+        let report = app
+            .coverage_panel
+            .report
+            .clone()
+            .expect("coverage imported");
+        let calc = root.join("src/Calc.php");
+        assert!(report.file(&calc).is_some_and(|f| f.executed == [8]));
+        assert!(
+            !app.coverage_panel.lines_for(&calc).is_empty(),
+            "gutter marks"
+        );
+        // Debug seam: the run carries the Xdebug debug directives.
+        app.debug_php_test_node(format!("{class}::testAddPasses"));
+        let php = app
+            .test_panel
+            .last_run()
+            .unwrap()
+            .options
+            .php
+            .clone()
+            .unwrap();
+        assert_eq!(php.debug, Some((9003, "RUSTPHP".into())));
+        wait(&mut app);
+    }
+
+    #[test]
+    fn go_to_test_and_create_test_for_php_classes() {
+        let dir = crate::run_context::tests::ScratchDir::new("php-create-test");
+        let root = dir.0.clone();
+        std::fs::write(
+            root.join("composer.json"),
+            r#"{"autoload":{"psr-4":{"App\\":"src/"}},"autoload-dev":{"psr-4":{"Tests\\":"tests/"}}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("src/Shop")).unwrap();
+        let subject = root.join("src/Shop/Cart.php");
+        std::fs::write(
+            &subject,
+            "<?php\nnamespace App\\Shop;\n\nclass Cart\n{\n    public function add(): void {}\n}\n",
+        )
+        .unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(&root);
+        app.php_go_to_test(subject.clone());
+        let state = app.php_tests.create.as_mut().expect("Create Test offered");
+        assert_eq!(state.test.namespace, "Tests\\Shop");
+        state.methods[0].1 = true;
+        // OK: write the file through the dialog's own code path.
+        let mut state = app.php_tests.create.take().unwrap();
+        state.test.directory = PathBuf::from(&state.directory);
+        state.test.methods = vec!["add".into()];
+        let file = state.test.file();
+        std::fs::create_dir_all(&state.test.directory).unwrap();
+        std::fs::write(&file, state.test.source()).unwrap();
+        assert_eq!(file, root.join("tests/Shop/CartTest.php"));
+        app.php_go_to_test(subject.clone());
+        assert!(app
+            .tabs
+            .iter()
+            .any(|tab| tab.state.path.as_deref() == Some(file.as_path())));
+        app.php_go_to_test(file.clone());
+        assert!(app
+            .tabs
+            .iter()
+            .any(|tab| tab.state.path.as_deref() == Some(subject.as_path())));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

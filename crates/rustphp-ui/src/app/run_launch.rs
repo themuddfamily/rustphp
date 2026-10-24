@@ -604,6 +604,7 @@ impl IdeApp {
             cwd: launch.working_dir.clone(),
             interpreter_options: RunConfig::split_args(&launch.interpreter_options),
             collect_runtime_types: self.settings.collect_runtime_types,
+            php: None,
         };
         self.configure_test_tools(framework, &targets, &mut args, &mut options);
         self.apply_test_preferences(framework, &mut args, &mut options);
@@ -982,10 +983,6 @@ impl IdeApp {
         if self.deployment_document_run(&path, mode) {
             return;
         }
-        if rustphp_run::php::is_php_script(&path) {
-            self.launch_context(run_context::php_config(&root, &path), mode);
-            return;
-        }
         let text = self.tabs[i].state.doc.text();
         let Some(target) = run_context::target_at(&root, &path, &text, line) else {
             self.set_status("Run target changed; reopen the gutter menu");
@@ -1065,6 +1062,10 @@ impl IdeApp {
         let Some(last) = self.test_panel.last_run().cloned() else {
             return;
         };
+        if last.framework.is_php() {
+            self.debug_php_test_node(id);
+            return;
+        }
         let kind = match last.framework {
             Framework::Pytest => RunConfigKind::Pytest {
                 target: id.clone(),

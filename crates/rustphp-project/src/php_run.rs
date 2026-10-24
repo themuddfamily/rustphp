@@ -49,6 +49,14 @@ pub struct PhpOptions {
     pub method: String,
     pub query: String,
     pub body: String,
+    /// PHPUnit / Pest: `--configuration` (blank: the Test Frameworks default / auto).
+    pub test_configuration: String,
+    /// PHPUnit / Pest: `--bootstrap`.
+    pub test_bootstrap: String,
+    /// PHPUnit / Pest: `--group` (comma separated).
+    pub test_groups: String,
+    /// PHPUnit: `--testsuite`.
+    pub test_suite: String,
 }
 
 impl Default for PhpOptions {
@@ -68,6 +76,10 @@ impl Default for PhpOptions {
             method: "GET".into(),
             query: String::new(),
             body: String::new(),
+            test_configuration: String::new(),
+            test_bootstrap: String::new(),
+            test_groups: String::new(),
+            test_suite: String::new(),
         }
     }
 }

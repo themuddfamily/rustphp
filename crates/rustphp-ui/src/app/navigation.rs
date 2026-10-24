@@ -81,13 +81,13 @@ pub(super) struct NavState {
     switcher: SwitcherPopup,
     recent_locations: RecentLocationsPopup,
     /// Rows of the open `ChoiceKind::Nav` popup.
-    choices: Vec<NavChoice>,
+    pub(super) choices: Vec<NavChoice>,
     /// Show Usages results for "Open in Find Window": `(title, usages)`.
     popup_usages: Option<(String, Vec<Usage>)>,
     popup_usage_target: Option<super::usage_results_ui::Target>,
     popup_usage_hits: Option<Vec<rustphp_search::usages::results::Hit>>,
     /// Source file and symbols at the caret for *Create New Test…*.
-    create_test: Option<(PathBuf, Vec<String>)>,
+    pub(super) create_test: Option<(PathBuf, Vec<String>)>,
     /// Find in Files results pinned to the Find tool window: `(title, matches)`.
     pinned: Option<(String, Vec<SearchMatch>)>,
     find_tab: FindTab,
@@ -760,6 +760,15 @@ impl IdeApp {
     /// its subject; with no test, offers *Create New Test…*.
     pub(super) fn go_to_test(&mut self) {
         let Some(i) = self.active else { return };
+        if let Some(path) = self.tabs[i]
+            .state
+            .path
+            .clone()
+            .filter(|p| rustphp_run::php::is_php_script(p))
+        {
+            self.php_go_to_test(path);
+            return;
+        }
         let Some(path) =
             self.tabs[i].state.path.clone().filter(|p| {
                 p.extension().is_some_and(|e| e == "py") && !p.starts_with("<typeshed>")
@@ -850,6 +859,10 @@ impl IdeApp {
         let Some((src, _symbols)) = self.nav.create_test.take() else {
             return;
         };
+        if rustphp_run::php::is_php_script(&src) {
+            self.open_php_create_test(src);
+            return;
+        }
         let root = self
             .project
             .as_ref()

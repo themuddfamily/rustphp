@@ -111,6 +111,7 @@ pub(super) enum SettingsPage {
     PathVariables,
     PhpInterpreters,
     PhpLanguageLevel,
+    PhpTestFrameworks,
 }
 
 impl SettingsPage {
@@ -247,6 +248,7 @@ impl SettingsPage {
             SettingsPage::PathVariables => "Appearance & Behavior › Path Variables",
             SettingsPage::PhpInterpreters => "PHP › CLI Interpreters",
             SettingsPage::PhpLanguageLevel => "PHP › Language Level",
+            SettingsPage::PhpTestFrameworks => "PHP › Test Frameworks",
         })
     }
 }
@@ -349,6 +351,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
         &[
             ("CLI Interpreters", SettingsPage::PhpInterpreters),
             ("Language Level", SettingsPage::PhpLanguageLevel),
+            ("Test Frameworks", SettingsPage::PhpTestFrameworks),
         ],
     ),
     (
@@ -883,6 +886,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         | SettingsPage::Interpreter
         | SettingsPage::PhpInterpreters
         | SettingsPage::PhpLanguageLevel
+        | SettingsPage::PhpTestFrameworks
         | SettingsPage::ProjectStructure
         | SettingsPage::FileTemplates => false,
     }
@@ -1768,6 +1772,7 @@ impl IdeApp {
                     SettingsPage::PathVariables => self.page_path_variables(ui),
                     SettingsPage::PhpInterpreters => self.page_php_interpreters(ui),
                     SettingsPage::PhpLanguageLevel => self.page_php_language_level(ui),
+                    SettingsPage::PhpTestFrameworks => self.page_php_test_frameworks(ui),
                 }
             });
         });

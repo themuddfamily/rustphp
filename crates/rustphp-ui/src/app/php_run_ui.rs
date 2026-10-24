@@ -123,6 +123,9 @@ impl IdeApp {
         let Some(spec) = cfg.type_options.as_ref().filter(|spec| spec.kind.is_php()) else {
             return false;
         };
+        if spec.kind.is_php_test() {
+            return self.launch_php_tests(cfg, mode);
+        }
         let debug = mode == crate::run_context::RunMode::Debug;
         match spec.kind {
             ConfigurationType::PhpWebPage => {
@@ -226,11 +229,11 @@ impl IdeApp {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::run_context::RunMode;
 
-    fn app_with_project(root: &Path) -> IdeApp {
+    pub(in crate::app) fn app_with_project(root: &Path) -> IdeApp {
         let mut settings = Settings::default();
         settings.trust_project(root);
         let mut app = IdeApp::new(settings, None);
