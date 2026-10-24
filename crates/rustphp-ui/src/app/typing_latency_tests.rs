@@ -41,7 +41,7 @@ fn frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Eve
 /// UI thread itself, independent of how often a loaded machine preempts it
 /// (wall time measures the machine, not the frame). `None` where the
 /// platform has no per-thread clock.
-fn thread_cpu_time() -> Option<Duration> {
+pub(super) fn thread_cpu_time() -> Option<Duration> {
     #[cfg(unix)]
     {
         let mut ts = libc::timespec {
@@ -76,6 +76,31 @@ fn thread_cpu_time() -> Option<Duration> {
     }
     #[cfg(not(any(unix, windows)))]
     {
+        None
+    }
+}
+
+/// The CPU time `thread` has used so far (Linux: its per-thread clock).
+pub(super) fn other_thread_cpu_time<T>(thread: &std::thread::JoinHandle<T>) -> Option<Duration> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::thread::JoinHandleExt;
+        let mut clock: libc::clockid_t = 0;
+        // SAFETY: a live (not yet joined) thread's handle and a writable clock id.
+        if unsafe { libc::pthread_getcpuclockid(thread.as_pthread_t(), &mut clock) } != 0 {
+            return None;
+        }
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: a valid clock id and a writable timespec.
+        let ok = unsafe { libc::clock_gettime(clock, &mut ts) } == 0;
+        ok.then(|| Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = thread;
         None
     }
 }
@@ -285,14 +310,21 @@ fn an_edit_cancels_the_obsolete_analysis_of_a_five_thousand_line_file_promptly()
             (db.clone(), file.clone(), inputs.clone(), token.clone());
         let worker = std::thread::spawn(move || {
             let result = analyze_file(&db, &file, &inputs, &worker_token);
-            (result.is_err(), Instant::now())
+            (result.is_err(), Instant::now(), thread_cpu_time())
         });
         std::thread::sleep(Duration::from_millis(delay_ms));
         let cancelled_at = Instant::now();
+        let cpu_at_cancel = other_thread_cpu_time(&worker);
         token.cancel();
-        let (stopped, ended) = worker.join().unwrap();
+        let (stopped, ended, cpu_at_end) = worker.join().unwrap();
         if stopped {
-            latencies.push(ended.saturating_duration_since(cancelled_at));
+            // The work the analysis did after the request: its CPU time
+            // (a loaded machine delays when that work runs, not how much of
+            // it there is), else the wall-clock latency.
+            latencies.push(match (cpu_at_cancel, cpu_at_end) {
+                (Some(before), Some(after)) => after.saturating_sub(before),
+                _ => ended.saturating_duration_since(cancelled_at),
+            });
         }
     }
     assert!(
@@ -305,7 +337,8 @@ fn an_edit_cancels_the_obsolete_analysis_of_a_five_thousand_line_file_promptly()
         latencies.len(),
         latencies.last().unwrap()
     );
-    // Release target: p95 < 100 ms.
+    // Release target: p95 < 100 ms (measured as the analysis thread's CPU
+    // time after the cancellation where the platform has a per-thread clock).
     assert!(p95 < Duration::from_millis(250), "cancellation p95 {p95:?}");
 }
 
