@@ -243,7 +243,7 @@ impl super::IdeApp {
             .collect();
         let mut fixes = super::gutter_actions::quick_fix_offsets(
             &state.doc,
-            super::analysis_jobs::current_quick_fixes(state),
+            &super::analysis_jobs::current_quick_fixes(state),
         );
         if crate::editor::doc_render::reader_mode(state)
             && !self.settings.editor.reader_mode.show_warnings

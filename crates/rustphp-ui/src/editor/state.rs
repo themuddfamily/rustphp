@@ -433,6 +433,9 @@ pub enum LastOp {
 }
 
 /// A single open editor (one document, many carets).
+/// Quick-fixes of external annotators by text range.
+pub type ExternalFixes = Vec<(TextRange, Vec<rustphp_analysis::inspections::QuickFix>)>;
+
 #[derive(Debug)]
 pub struct EditorState {
     pub(crate) preferences: rustphp_settings::editor_pages::Preferences,
@@ -506,6 +509,8 @@ pub struct EditorState {
     pub inspection_level: rustphp_settings::inspection_profiles::HighlightingLevel,
     /// Ruff results belong to this exact immutable document version.
     pub external_diagnostics: Option<(u64, Vec<Diagnostic>)>,
+    /// Quick-fixes of external annotators (PHP quality tools) for a text version.
+    pub external_fixes: Option<(u64, ExternalFixes)>,
     pub plugin_diagnostics: Option<(u64, Vec<Diagnostic>)>,
     /// Language-server results (see [`ExternalInsight`]).
     pub external: ExternalInsight,
@@ -602,6 +607,7 @@ impl EditorState {
             extra_diagnostics: Vec::new(),
             inspection_level: Default::default(),
             external_diagnostics: None,
+            external_fixes: None,
             plugin_diagnostics: None,
             external: ExternalInsight::default(),
             inlay_hints: Vec::new(),
@@ -1979,6 +1985,15 @@ impl EditorState {
                 self.path.as_deref(),
                 &self.framework_inputs,
             )
+    }
+
+    /// External annotators' findings (quality tools, language servers) for the current text.
+    pub fn current_external_diagnostics(&self) -> Vec<Diagnostic> {
+        self.external_diagnostics
+            .as_ref()
+            .filter(|(version, _)| *version == self.doc.version())
+            .map(|(_, diagnostics)| diagnostics.clone())
+            .unwrap_or_default()
     }
 
     pub fn diagnostics(&mut self) -> Vec<Diagnostic> {

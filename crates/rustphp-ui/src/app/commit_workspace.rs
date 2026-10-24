@@ -63,11 +63,55 @@ impl IdeApp {
                 let mut paths: Vec<_> = self.git_panel.checked.iter().cloned().collect();
                 paths.sort();
                 if matches!(kind, CheckKind::Optimize) {
+                    let php = self.optimize_checked_php_imports();
+                    if php > 0 {
+                        self.git_panel
+                            .commit_workspace
+                            .results
+                            .push(format!("Optimize imports changed {php} PHP file(s)"));
+                    }
                     let message = match self.optimize_checked_commit_imports() {
                         Ok(()) => "Optimize imports completed for checked files".into(),
                         Err(error) => error,
                     };
                     self.report_git_status(message);
+                    return;
+                }
+                if matches!(kind, CheckKind::Analyze)
+                    && paths.iter().any(|p| rustphp_run::php::is_php_script(p))
+                    && !paths
+                        .iter()
+                        .any(|p| p.extension().is_some_and(|e| e == "py"))
+                {
+                    // PHP: the quality tools analyse the checked files.
+                    let files: Vec<PathBuf> = paths
+                        .iter()
+                        .filter(|p| rustphp_run::php::is_php_script(p))
+                        .cloned()
+                        .collect();
+                    let signature = self.commit_preparation_signature();
+                    self.start_php_commit_quality(files, signature);
+                    return;
+                }
+                if matches!(kind, CheckKind::Tests)
+                    && paths.iter().any(|p| rustphp_run::php::is_php_script(p))
+                    && !paths
+                        .iter()
+                        .any(|p| p.extension().is_some_and(|e| e == "py"))
+                {
+                    let root = self.project_root();
+                    let epoch = self.test_panel.next_id;
+                    self.git_panel.commit_workspace.preparation =
+                        Some((root, CheckKind::Tests, std::collections::VecDeque::new()));
+                    if self.run_php_commit_tests() && self.test_panel.next_id != epoch {
+                        self.git_panel.commit_workspace.preparation_test =
+                            Some((self.test_panel.next_id, self.commit_preparation_signature()));
+                    } else {
+                        self.git_panel.commit_workspace.preparation = None;
+                        self.report_git_status(
+                            "Commit test check failed: no PHPUnit or Pest run started".into(),
+                        );
+                    }
                     return;
                 }
                 if matches!(kind, CheckKind::Tests) {
@@ -115,7 +159,7 @@ impl IdeApp {
             }
         }
     }
-    fn commit_preparation_signature(&self) -> u64 {
+    pub(super) fn commit_preparation_signature(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.active_test_owner().hash(&mut hasher);
@@ -144,6 +188,10 @@ impl IdeApp {
         hasher.finish()
     }
     pub(super) fn prepare_commit_workspace_submission(&mut self) -> bool {
+        // PHP quality tools on the checked PHP files (Commit dialog option).
+        if !self.php_commit_quality_ready() {
+            return false;
+        }
         let option = self.git_panel.commit_workspace.prepare_before_commit;
         if option == 0 {
             return true;
