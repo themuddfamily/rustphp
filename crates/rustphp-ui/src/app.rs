@@ -147,6 +147,9 @@ mod gutter_actions_ui;
 mod gutter_context;
 mod hidden_source_actions;
 mod hierarchy_ui;
+mod php_hierarchy_ui;
+#[cfg(test)]
+pub(crate) use php_hierarchy_ui::php_diagram_for_tests;
 mod http_workspace;
 mod i18n_workspace;
 #[cfg(test)]
@@ -1099,6 +1102,11 @@ pub struct IdeApp {
     php_index: crate::php_index::PhpIndexService,
     /// Phar Info window: (archive, manifest summary, loader stub).
     phar_info: Option<(PathBuf, String, String)>,
+    /// PHP gutter icons of one editor version and PHP index generation.
+    php_gutter: Option<(
+        (rustphp_text::DocumentId, u64, u64),
+        Vec<gutter_actions::Marker>,
+    )>,
     /// Actions refused or queued while the indexes are built (dumb mode).
     dumb_mode: crate::dumb_mode::DumbMode,
     learn_seen_version: Option<u64>,
@@ -1449,6 +1457,7 @@ impl IdeApp {
             symbol_indexes: Default::default(),
             php_index: Default::default(),
             phar_info: None,
+            php_gutter: None,
             dumb_mode: Default::default(),
             updates: Default::default(),
             help_workspace: Default::default(),
@@ -7420,6 +7429,7 @@ impl IdeApp {
             TypeHierarchy => self.show_hierarchy(HierarchyKind::Subtypes),
             MethodHierarchy => self.show_hierarchy(HierarchyKind::Method),
             CallHierarchy => self.show_hierarchy(HierarchyKind::Callers),
+            GotoImplementation if self.php_goto_implementation() => {}
             GotoImplementation if self.web_implementation() => {}
             GotoImplementation => {
                 self.sync_analysis_now();
