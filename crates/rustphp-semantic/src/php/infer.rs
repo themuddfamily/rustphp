@@ -27,7 +27,7 @@ use rustphp_syntax::php::ast::{self, FunctionLike, PhpAstNode, Type};
 use rustphp_syntax::php::query::doc_comment;
 use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpSyntaxToken, PhpTokenKind as T};
 
-use super::db::{MemberKind, PhpDb};
+use super::db::{Callee, MemberKind, PhpDb};
 use super::model::{declared_type, ClassInfo};
 use super::names::{NameContext, NameRole};
 use super::phpdoc;
@@ -1093,7 +1093,19 @@ impl<'a> Analyzer<'a> {
                 let ty = match member.as_ref().filter(|m| kind(m) == Some(N::Identifier)) {
                     Some(m) => {
                         let name = m.text().to_string();
-                        self.call_member(&obj_ty.without_null(), name.trim(), &arg_types)
+                        let receiver = obj_ty.without_null();
+                        let literal = first_arg_literal(node);
+                        match self.db.extension_call_type(
+                            &Callee::Method {
+                                receiver: &receiver,
+                                name: name.trim(),
+                            },
+                            literal.as_deref(),
+                            &arg_types,
+                        ) {
+                            Some(t) => t,
+                            None => self.call_member(&receiver, name.trim(), &arg_types),
+                        }
                     }
                     None => {
                         if let Some(m) = &member {
@@ -1119,7 +1131,18 @@ impl<'a> Analyzer<'a> {
                 match member.as_ref().filter(|m| kind(m) == Some(N::Identifier)) {
                     Some(m) => {
                         let name = m.text().to_string();
-                        self.call_member(&class_ty, name.trim(), &arg_types)
+                        let literal = first_arg_literal(node);
+                        match self.db.extension_call_type(
+                            &Callee::Method {
+                                receiver: &class_ty,
+                                name: name.trim(),
+                            },
+                            literal.as_deref(),
+                            &arg_types,
+                        ) {
+                            Some(t) => t,
+                            None => self.call_member(&class_ty, name.trim(), &arg_types),
+                        }
                     }
                     None => PhpType::Mixed,
                 }
@@ -1544,9 +1567,27 @@ impl<'a> Analyzer<'a> {
         let candidates = self
             .names
             .resolve_function_or_constant(&text, NameRole::Function);
+        let literal = first_arg_literal(node);
         let Some(func) = self.db.first_function(&candidates) else {
-            return PhpType::Mixed;
+            // Functions the extensions know without a declaration.
+            return candidates
+                .iter()
+                .find_map(|c| {
+                    self.db.extension_call_type(
+                        &Callee::Function(c.trim_start_matches('\\')),
+                        literal.as_deref(),
+                        &arg_types,
+                    )
+                })
+                .unwrap_or(PhpType::Mixed);
         };
+        if let Some(t) = self.db.extension_call_type(
+            &Callee::Function(func.fqn.trim_start_matches('\\')),
+            literal.as_deref(),
+            &arg_types,
+        ) {
+            return t;
+        }
         let bindings = bind_templates(
             &func.templates,
             func.params.iter().map(|p| &p.ty),
@@ -1714,6 +1755,14 @@ fn const_literal(n: &PhpSyntaxNode) -> Option<String> {
         .trim_start_matches('\\')
         .to_ascii_lowercase();
     matches!(text.as_str(), "true" | "false" | "null").then_some(text)
+}
+
+/// The string literal value of a call's first argument.
+fn first_arg_literal(call: &PhpSyntaxNode) -> Option<String> {
+    let list = call.children().find(|c| kind(c) == Some(N::ArgList))?;
+    let arg = list.children().find(|c| kind(c) == Some(N::Arg))?;
+    let expr = exprs(&arg).into_iter().next()?;
+    string_literal_value(&expr)
 }
 
 /// The value of a quoted string literal without escapes.

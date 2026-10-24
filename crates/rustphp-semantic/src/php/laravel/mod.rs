@@ -7,8 +7,10 @@
 pub mod arrays;
 pub mod artisan;
 pub mod context;
+pub mod eloquent;
 pub mod facades;
 pub mod keys;
+pub mod meta;
 pub mod routes;
 pub mod settings;
 
@@ -219,9 +221,12 @@ impl<'a> Toks<'a> {
         let mut depth = 0i32;
         for i in open..self.toks.len() {
             match self.toks[i].kind {
-                T::LParen | T::LBracket | T::LBrace | T::CurlyOpen | T::DollarOpenCurlyBraces => {
-                    depth += 1
-                }
+                T::LParen
+                | T::LBracket
+                | T::LBrace
+                | T::CurlyOpen
+                | T::DollarOpenCurlyBraces
+                | T::Attribute => depth += 1,
                 T::RParen | T::RBracket | T::RBrace => {
                     depth -= 1;
                     if depth == 0 {
@@ -274,9 +279,12 @@ impl<'a> Toks<'a> {
         let mut depth = 0i32;
         for i in open + 1..close {
             match self.toks[i].kind {
-                T::LParen | T::LBracket | T::LBrace | T::CurlyOpen | T::DollarOpenCurlyBraces => {
-                    depth += 1
-                }
+                T::LParen
+                | T::LBracket
+                | T::LBrace
+                | T::CurlyOpen
+                | T::DollarOpenCurlyBraces
+                | T::Attribute => depth += 1,
                 T::RParen | T::RBracket | T::RBrace => depth -= 1,
                 T::Comma if depth == 0 => {
                     out.push((start, i));
