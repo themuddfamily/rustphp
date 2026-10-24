@@ -6108,6 +6108,7 @@ dependencies = [
  "regex",
  "rustphp-core",
  "rustphp-project",
+ "rustphp-settings",
  "serde",
  "serde_json",
  "sha2 0.10.9",

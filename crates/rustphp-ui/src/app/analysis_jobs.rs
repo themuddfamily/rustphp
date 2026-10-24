@@ -258,11 +258,25 @@ fn analyze_file_inner(
 /// corrupt the file); in Power Save Mode nothing recomputes them at all.
 pub(super) fn current_quick_fixes(
     state: &crate::editor::EditorState,
-) -> &[(TextRange, Vec<inspections::QuickFix>)] {
-    if state.semantic_version == Some(state.doc.version()) {
-        &state.quick_fixes
-    } else {
-        &[]
+) -> std::borrow::Cow<'_, [(TextRange, Vec<inspections::QuickFix>)]> {
+    let own: &[(TextRange, Vec<inspections::QuickFix>)] =
+        if state.semantic_version == Some(state.doc.version()) {
+            &state.quick_fixes
+        } else {
+            &[]
+        };
+    // External annotators (PHP quality tools) add fixes for the same text version.
+    match state
+        .external_fixes
+        .as_ref()
+        .filter(|(version, fixes)| *version == state.doc.version() && !fixes.is_empty())
+    {
+        Some((_, external)) => {
+            let mut all = own.to_vec();
+            all.extend(external.iter().cloned());
+            std::borrow::Cow::Owned(all)
+        }
+        None => std::borrow::Cow::Borrowed(own),
     }
 }
 
@@ -1510,7 +1524,7 @@ mod tests {
                 .find(|q| q.title == "Remove unused import 'os'")
                 .cloned()
         };
-        let fix = unused_os(current_quick_fixes(&state))
+        let fix = unused_os(&current_quick_fixes(&state))
             .expect("the fix is offered for the analysed text");
         // Applied to the text it was computed for, it removes the import.
         let mut fresh = EditorState::from_text(src, Language::Python);

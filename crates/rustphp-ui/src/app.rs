@@ -214,7 +214,9 @@ mod php_debug_ui;
 mod php_docs;
 mod php_new_class_ui;
 mod php_project_ui;
+mod php_quality_ui;
 mod php_run_ui;
+mod php_save_commit_ui;
 mod php_settings_ui;
 mod php_smart_keys_ui;
 mod php_status;
@@ -1154,6 +1156,10 @@ pub struct IdeApp {
     php_preview: Option<rustphp_run::php::PreviewServer>,
     /// PHPUnit / Pest: pending coverage import, Create Test dialog, settings page.
     php_tests: php_test_ui::PhpTests,
+    /// PHP quality tools: settings, on-the-fly analyses.
+    php_quality: php_quality_ui::PhpQuality,
+    /// PHP commit checks (quality tools on the checked files).
+    php_commit: php_save_commit_ui::PhpCommit,
     /// Smoke test: open the terminal and type this command.
     pub terminal_on_start: Option<String>,
     startup_terminal_session: Option<u64>,
@@ -1424,6 +1430,8 @@ impl IdeApp {
             php_servers: Vec::new(),
             php_preview: None,
             php_tests: Default::default(),
+            php_quality: Default::default(),
+            php_commit: Default::default(),
             terminal_on_start: None,
             startup_terminal_session: None,
             tool_on_start: None,
@@ -4712,6 +4720,10 @@ impl IdeApp {
             return;
         }
         let tab = &self.tabs[index];
+        if tab.state.language == Language::Php && self.php_external_format(index) {
+            return;
+        }
+        let tab = &self.tabs[index];
         if tab.state.language != Language::Python {
             self.data_format_active();
             return;
@@ -5571,7 +5583,7 @@ impl IdeApp {
         let at_caret = quick_fixes
             .iter()
             .any(|(range, _)| range.contains_inclusive(caret));
-        for (range, fx) in quick_fixes {
+        for (range, fx) in quick_fixes.iter() {
             let same_line = tab.state.doc.line_of(range.start()) == line;
             if range.contains_inclusive(caret) || (!at_caret && same_line) {
                 for f in fx {
@@ -6101,6 +6113,7 @@ impl IdeApp {
         if disk_changed {
             self.framework_model_saved(&path);
             self.web_preview_saved(&path);
+            self.php_quality_saved(&path);
             self.web_language_saved(&path);
             let deployment_root = self.project.as_ref().map(|project| project.root.clone());
             self.deploy.note_local_save(&path);
@@ -13304,6 +13317,8 @@ impl eframe::App for IdeApp {
         self.debug_log_settings_ui(&ctx);
         self.frame_count += 1;
         self.poll_php_servers(&ctx);
+        self.poll_php_quality();
+        self.poll_php_commit();
         self.poll_php_debug(&ctx);
         self.poll_php_test_coverage();
         self.php_create_test_ui(&ctx);

@@ -895,6 +895,8 @@ pub fn show(
             if state.semantic_version == Some(state.doc.version()) {
                 found.extend(state.extra_diagnostics.iter().cloned());
             }
+            // External annotators (quality tools, language servers).
+            found.extend(state.current_external_diagnostics());
             found
         }
         // Prose files only carry grammar findings once analysed.
@@ -938,9 +940,20 @@ pub fn show(
             | super::Language::Markdown
             | super::Language::PlainText
             | super::Language::Gherkin
+            | super::Language::Php
     ) || state.has_data_syntax();
     let readiness = if !inspected_language || state.is_large_file() {
         inspection_widget::Readiness::Unavailable
+    } else if state.language == super::Language::Php {
+        if state
+            .external_diagnostics
+            .as_ref()
+            .is_some_and(|(version, _)| *version == state.doc.version())
+        {
+            inspection_widget::Readiness::Complete
+        } else {
+            inspection_widget::Readiness::CurrentFindings
+        }
     } else if state.has_data_syntax() {
         if state.data_syntax_current() {
             inspection_widget::Readiness::Complete

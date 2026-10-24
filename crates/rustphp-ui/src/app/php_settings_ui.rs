@@ -1082,6 +1082,7 @@ impl IdeApp {
         match section {
             PhpSection::Debug => return self.page_php_debug(ui),
             PhpSection::Servers => return self.page_php_servers(ui),
+            PhpSection::QualityTools => return self.page_php_quality_tools(ui),
             _ => {}
         }
         let dim = self.theme.text_dim;
