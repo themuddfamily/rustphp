@@ -895,6 +895,8 @@ pub fn show(
             if state.semantic_version == Some(state.doc.version()) {
                 found.extend(state.extra_diagnostics.iter().cloned());
             }
+            // External annotators (quality tools, language servers).
+            found.extend(state.current_external_diagnostics());
             found
         }
         // Prose files only carry grammar findings once analysed.
@@ -938,9 +940,20 @@ pub fn show(
             | super::Language::Markdown
             | super::Language::PlainText
             | super::Language::Gherkin
+            | super::Language::Php
     ) || state.has_data_syntax();
     let readiness = if !inspected_language || state.is_large_file() {
         inspection_widget::Readiness::Unavailable
+    } else if state.language == super::Language::Php {
+        if state
+            .external_diagnostics
+            .as_ref()
+            .is_some_and(|(version, _)| *version == state.doc.version())
+        {
+            inspection_widget::Readiness::Complete
+        } else {
+            inspection_widget::Readiness::CurrentFindings
+        }
     } else if state.has_data_syntax() {
         if state.data_syntax_current() {
             inspection_widget::Readiness::Complete
@@ -1409,6 +1422,19 @@ pub fn show(
         }
 
         // ---- matching brace ---------------------------------------------
+        if cfg.settings.highlight_matching_brace
+            && !state.has_selection()
+            && matches!(state.language, crate::editor::Language::Blade | crate::editor::Language::Twig)
+            && !state.is_large_file()
+        {
+            // Template blocks: `@foreach` … `@endforeach`, `{% if %}` … `{% endif %}`.
+            let head = usize::from(state.primary().head());
+            if let Some((a, b)) = crate::editor::template_folding::matching_block(state.language, &state.doc.text(), head) {
+                for r in [a, b] {
+                    paint_text_range(&painter, state, &layouts, r, rgb(cfg.scheme.editor.matched_brace_bg), tab_size, char_w, line_h);
+                }
+            }
+        }
         if cfg.settings.highlight_matching_brace && !state.has_selection() {
             if let Some((a, b)) = matching_brace(state, state.primary().head()) {
                 for off in [a, b] {

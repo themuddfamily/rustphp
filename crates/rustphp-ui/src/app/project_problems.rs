@@ -314,6 +314,8 @@ impl IdeApp {
             .collect();
         self.bg.problems.inspection = None;
         self.bg.problems.cancel();
+        // PHP quality tools (PHPStan, Psalm, PHPCS, …) over the project's PHP files.
+        let php_batch = self.php_quality_batch();
         let handle = TaskManager::global()
             .task("Inspecting project")
             .spawn(move |progress| {
@@ -395,6 +397,10 @@ impl IdeApp {
                     .collect();
                 let mut errors = errors;
                 errors.extend(php_errors);
+                // Quality-tool findings are for the same PHP files counted above.
+                if let Some(batch) = php_batch {
+                    errors.extend(batch(progress));
+                }
                 Ok((errors, files.len() + php_files.len(), fix_titles))
             });
         self.bg.problems.job = Some(handle);

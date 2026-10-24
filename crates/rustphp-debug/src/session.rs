@@ -610,6 +610,14 @@ impl DebugSession {
         }
     }
 
+    /// The session debugs PHP (through the DBGp bridge).
+    pub fn is_php(&self) -> bool {
+        self.protocol
+            .endpoint
+            .as_ref()
+            .is_some_and(|(_, _, adapter)| adapter == "php")
+    }
+
     pub fn is_active(&self) -> bool {
         !matches!(
             self.state,

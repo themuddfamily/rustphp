@@ -37,6 +37,88 @@ fn frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Eve
     .drop_without_applying_deltas();
 }
 
+/// CPU time the calling thread has used so far: what a UI frame costs the
+/// UI thread itself, independent of how often a loaded machine preempts it
+/// (wall time measures the machine, not the frame). `None` where the
+/// platform has no per-thread clock.
+pub(super) fn thread_cpu_time() -> Option<Duration> {
+    #[cfg(unix)]
+    {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `ts` is a valid, writable timespec.
+        let ok = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } == 0;
+        ok.then(|| Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32))
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut creation, mut exit, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: the pseudo handle of the current thread and four writable FILETIMEs.
+        let ok = unsafe {
+            GetThreadTimes(
+                GetCurrentThread(),
+                &mut creation,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            )
+        } != 0;
+        let ticks = |t: FILETIME| ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64;
+        ok.then(|| Duration::from_nanos((ticks(kernel) + ticks(user)) * 100))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        None
+    }
+}
+
+/// The CPU time `thread` has used so far (Linux: its per-thread clock).
+pub(super) fn other_thread_cpu_time<T>(thread: &std::thread::JoinHandle<T>) -> Option<Duration> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::thread::JoinHandleExt;
+        let mut clock: libc::clockid_t = 0;
+        // SAFETY: a live (not yet joined) thread's handle and a writable clock id.
+        if unsafe { libc::pthread_getcpuclockid(thread.as_pthread_t(), &mut clock) } != 0 {
+            return None;
+        }
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: a valid clock id and a writable timespec.
+        let ok = unsafe { libc::clock_gettime(clock, &mut ts) } == 0;
+        ok.then(|| Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = thread;
+        None
+    }
+}
+
+/// Measures one frame: `(UI-thread CPU time, wall time)`. The CPU time
+/// falls back to wall time without a per-thread clock.
+fn measure(run: impl FnOnce()) -> (Duration, Duration) {
+    let cpu = thread_cpu_time();
+    let started = Instant::now();
+    run();
+    let wall = started.elapsed();
+    let cpu = match (cpu, thread_cpu_time()) {
+        (Some(before), Some(after)) => after.saturating_sub(before),
+        _ => wall,
+    };
+    (cpu, wall)
+}
+
 fn percentile(samples: &mut [Duration], p: f64) -> Duration {
     samples.sort_unstable();
     samples[((samples.len() - 1) as f64 * p).round() as usize]
@@ -86,12 +168,17 @@ fn typing_into_a_five_thousand_line_file_keeps_ui_frames_short() {
     // Types `keys` (one per frame, 40 ms apart, so the analysis debounce
     // never elapses), pausing after every fifth long enough for the
     // background analysis to start, so the next keystroke has to cancel it.
+    // Samples are the UI thread's CPU time per keystroke frame (wall time
+    // is recorded for the report): the frame's own cost, also on a loaded
+    // machine. Waits on background work stay bounded by the completion
+    // grace and are checked by `blocking_reparses` below.
     let typing = |app: &mut IdeApp, time: &mut f64, keys: Vec<egui::Event>| {
         let mut samples = Vec::new();
+        let mut walls = Vec::new();
         for (i, key) in keys.into_iter().enumerate() {
-            let started = Instant::now();
-            frame(app, &ctx, *time, vec![key]);
-            samples.push(started.elapsed());
+            let (cpu, wall) = measure(|| frame(app, &ctx, *time, vec![key]));
+            samples.push(cpu);
+            walls.push(wall);
             *time += 0.04;
             if i % 5 == 4 {
                 *time += 0.5;
@@ -99,15 +186,24 @@ fn typing_into_a_five_thousand_line_file_keeps_ui_frames_short() {
                 *time += 0.01;
             }
         }
-        samples
+        (samples, walls)
     };
     let text = |s: &str| {
         s.chars()
             .map(|c| egui::Event::Text(c.to_string()))
             .collect::<Vec<_>>()
     };
+    // Idle frames (no input) are the yardstick: measured before and after
+    // the typing, in the same process, on the same thread.
+    let mut idle = Vec::new();
+    for _ in 0..10 {
+        time += 0.04;
+        let (cpu, _) = measure(|| frame(&mut app, &ctx, time, vec![]));
+        idle.push(cpu);
+    }
     // Production's wait for a fast lookup (tests otherwise wait for every result).
     app.completion_worker.grace = Duration::from_millis(30);
+    app.completion_worker.inference_budget = super::completion_worker::INFERENCE_BUDGET;
     let reparses_before = app.tabs[index].state.blocking_reparses;
     // Comment lines: the editor's own work (edit, highlighting, analysis
     // bookkeeping), no completion lookup.
@@ -116,19 +212,18 @@ fn typing_into_a_five_thousand_line_file_keeps_ui_frames_short() {
     keys.push(enter());
     keys.extend(text("# frame time of every key"));
     keys.push(enter());
-    let samples = typing(&mut app, &mut time, keys);
+    let (samples, mut walls) = typing(&mut app, &mut time, keys);
     // A statement in code: the completion lookup opens and follows the typing.
     let mut code_keys = text("total = len(self.name) + index");
     code_keys.push(enter());
-    let code = typing(&mut app, &mut time, code_keys);
+    let (code, code_walls) = typing(&mut app, &mut time, code_keys);
+    walls.extend(code_walls);
     let blocking_reparses = app.tabs[index].state.blocking_reparses - reparses_before;
     // For comparison: frames without input (the rest of the IDE's frame cost).
-    let mut idle = Vec::new();
     for _ in 0..10 {
         time += 0.04;
-        let started = Instant::now();
-        frame(&mut app, &ctx, time, vec![]);
-        idle.push(started.elapsed());
+        let (cpu, _) = measure(|| frame(&mut app, &ctx, time, vec![]));
+        idle.push(cpu);
     }
     let idle_p50 = percentile(&mut idle, 0.5);
     let text = app.tabs[index].state.doc.text();
@@ -156,25 +251,32 @@ fn typing_into_a_five_thousand_line_file_keeps_ui_frames_short() {
     let mut code_sorted = code.clone();
     let code_p50 = percentile(&mut code_sorted, 0.5);
     let code_p95 = percentile(&mut code_sorted, 0.95);
+    let wall_p95 = percentile(&mut walls, 0.95);
     eprintln!(
-        "typing latency in a {}-line file: comments ({} keys) p50 {p50:?}, p95 {p95:?}; \
-         code with the completion lookup ({} keys) p50 {code_p50:?}, p95 {code_p95:?}; \
-         idle frame p50 {idle_p50:?}",
+        "typing latency (UI-thread CPU time) in a {}-line file: comments ({} keys) p50 {p50:?}, \
+         p95 {p95:?}; code with the completion lookup ({} keys) p50 {code_p50:?}, p95 {code_p95:?}; \
+         idle frame p50 {idle_p50:?}; all keystrokes wall-clock p95 {wall_p95:?}",
         app.tabs[index].state.doc.line_count(),
         samples.len(),
         code.len(),
     );
-    // Release target: p95 < 16 ms. This crate's tests build unoptimised (an
-    // idle IDE frame alone takes about 6 ms; keystrokes measured p50 13 ms,
-    // p95 16 ms in comments and 26 ms in code there), so the bounds leave
-    // headroom for load.
+    // Release target: p95 < 16 ms. This crate's tests build unoptimised: an
+    // idle IDE frame alone takes about 6 ms on an idle machine; keystrokes
+    // measured p50 13 ms, p95 16 ms in comments and 26 ms in code there.
+    // Even CPU time grows when the machine is busy (a hyper-threading
+    // sibling or parallel tests share the core), so the bound is in units
+    // of the idle frame measured alongside: a keystroke may cost at most six
+    // idle frames (36 ms on the idle machine, stricter than the former
+    // absolute 60 ms), which load slows down alike.
+    let budget = idle_p50 * 6;
     assert!(
-        p95 < Duration::from_millis(60),
-        "keystroke frame p95 {p95:?} (p50 {p50:?})"
+        p95 < budget,
+        "keystroke frame p95 {p95:?} (p50 {p50:?}) exceeds six idle frames ({idle_p50:?} each)"
     );
     assert!(
-        code_p95 < Duration::from_millis(60),
-        "keystroke frame in code p95 {code_p95:?} (p50 {code_p50:?})"
+        code_p95 < budget,
+        "keystroke frame in code p95 {code_p95:?} (p50 {code_p50:?}) exceeds six idle frames \
+         ({idle_p50:?} each)"
     );
     // The per-frame consumers (view, breadcrumbs, completion checks, run
     // markers) wait for no reparse of the large file.
@@ -208,14 +310,21 @@ fn an_edit_cancels_the_obsolete_analysis_of_a_five_thousand_line_file_promptly()
             (db.clone(), file.clone(), inputs.clone(), token.clone());
         let worker = std::thread::spawn(move || {
             let result = analyze_file(&db, &file, &inputs, &worker_token);
-            (result.is_err(), Instant::now())
+            (result.is_err(), Instant::now(), thread_cpu_time())
         });
         std::thread::sleep(Duration::from_millis(delay_ms));
         let cancelled_at = Instant::now();
+        let cpu_at_cancel = other_thread_cpu_time(&worker);
         token.cancel();
-        let (stopped, ended) = worker.join().unwrap();
+        let (stopped, ended, cpu_at_end) = worker.join().unwrap();
         if stopped {
-            latencies.push(ended.saturating_duration_since(cancelled_at));
+            // The work the analysis did after the request: its CPU time
+            // (a loaded machine delays when that work runs, not how much of
+            // it there is), else the wall-clock latency.
+            latencies.push(match (cpu_at_cancel, cpu_at_end) {
+                (Some(before), Some(after)) => after.saturating_sub(before),
+                _ => ended.saturating_duration_since(cancelled_at),
+            });
         }
     }
     assert!(
@@ -228,7 +337,8 @@ fn an_edit_cancels_the_obsolete_analysis_of_a_five_thousand_line_file_promptly()
         latencies.len(),
         latencies.last().unwrap()
     );
-    // Release target: p95 < 100 ms.
+    // Release target: p95 < 100 ms (measured as the analysis thread's CPU
+    // time after the cancellation where the platform has a per-thread clock).
     assert!(p95 < Duration::from_millis(250), "cancellation p95 {p95:?}");
 }
 

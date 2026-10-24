@@ -49,6 +49,8 @@ pub struct PhpOptions {
     pub method: String,
     pub query: String,
     pub body: String,
+    /// PHP Remote Debug: accept only connections carrying `ide_key`.
+    pub filter_by_ide_key: bool,
     /// PHPUnit / Pest: `--configuration` (blank: the Test Frameworks default / auto).
     pub test_configuration: String,
     /// PHPUnit / Pest: `--bootstrap`.
@@ -76,6 +78,7 @@ impl Default for PhpOptions {
             method: "GET".into(),
             query: String::new(),
             body: String::new(),
+            filter_by_ide_key: true,
             test_configuration: String::new(),
             test_bootstrap: String::new(),
             test_groups: String::new(),

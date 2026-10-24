@@ -319,6 +319,7 @@ impl DebugPanel {
         mono: egui::FontId,
     ) -> Vec<DebugEvent> {
         let mut events = Vec::new();
+        let python_ui = cfg!(feature = "python") && !session.as_ref().is_some_and(|s| s.is_php());
         if let Some(result) = self.setup_task.as_ref().and_then(|task| task.poll()) {
             self.setup_task = None;
             match result {
@@ -331,65 +332,71 @@ impl DebugPanel {
                 Err(error) => self.setup_message = error,
             }
         }
-        ui.collapsing("Debugger setup and attach", |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Interpreter");
-                ui.text_edit_singleline(&mut self.setup_interpreter);
-                if ui
-                    .add_enabled(
-                        self.setup_task.is_none() && !self.setup_interpreter.trim().is_empty(),
-                        egui::Button::new("Install debugpy"),
-                    )
-                    .clicked()
-                {
-                    events.push(DebugEvent::InstallDebugger(
-                        self.setup_interpreter.trim().into(),
-                    ));
-                }
-                if ui
-                    .add_enabled(
-                        self.setup_task.is_none(),
-                        egui::Button::new("Refresh Python processes"),
-                    )
-                    .clicked()
-                {
-                    self.setup_task = Some(rustphp_debug::backend_tasks::BackendTask::processes());
+        // Python-only (debugpy) setup; hidden in PHP sessions and the PHP build.
+        if python_ui {
+            ui.collapsing("Debugger setup and attach", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Interpreter");
+                    ui.text_edit_singleline(&mut self.setup_interpreter);
+                    if ui
+                        .add_enabled(
+                            self.setup_task.is_none() && !self.setup_interpreter.trim().is_empty(),
+                            egui::Button::new("Install debugpy"),
+                        )
+                        .clicked()
+                    {
+                        events.push(DebugEvent::InstallDebugger(
+                            self.setup_interpreter.trim().into(),
+                        ));
+                    }
+                    if ui
+                        .add_enabled(
+                            self.setup_task.is_none(),
+                            egui::Button::new("Refresh Python processes"),
+                        )
+                        .clicked()
+                    {
+                        self.setup_task =
+                            Some(rustphp_debug::backend_tasks::BackendTask::processes());
+                    }
+                    if self.setup_task.is_some() {
+                        crate::a11y::spinner(ui);
+                        if ui.button("Cancel").clicked() {
+                            self.setup_task = None;
+                        }
+                    }
+                });
+                ui.label(&self.setup_message);
+                if !self.setup_processes.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label("Filter");
+                        ui.text_edit_singleline(&mut self.setup_filter);
+                    });
+                    egui::ScrollArea::vertical()
+                        .max_height(180.0)
+                        .show(ui, |ui| {
+                            for process in &self.setup_processes {
+                                let text = format!("{} {}", process.pid, process.command);
+                                if !self.setup_filter.is_empty()
+                                    && !text.contains(&self.setup_filter)
+                                {
+                                    continue;
+                                }
+                                if ui.button(text).clicked() {
+                                    events.push(DebugEvent::AttachProcess(
+                                        process.pid,
+                                        Some(self.setup_interpreter.trim().into()),
+                                    ));
+                                }
+                            }
+                        });
                 }
                 if self.setup_task.is_some() {
-                    crate::a11y::spinner(ui);
-                    if ui.button("Cancel").clicked() {
-                        self.setup_task = None;
-                    }
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(100));
                 }
             });
-            ui.label(&self.setup_message);
-            if !self.setup_processes.is_empty() {
-                ui.horizontal(|ui| {
-                    ui.label("Filter");
-                    ui.text_edit_singleline(&mut self.setup_filter);
-                });
-                egui::ScrollArea::vertical()
-                    .max_height(180.0)
-                    .show(ui, |ui| {
-                        for process in &self.setup_processes {
-                            let text = format!("{} {}", process.pid, process.command);
-                            if !self.setup_filter.is_empty() && !text.contains(&self.setup_filter) {
-                                continue;
-                            }
-                            if ui.button(text).clicked() {
-                                events.push(DebugEvent::AttachProcess(
-                                    process.pid,
-                                    Some(self.setup_interpreter.trim().into()),
-                                ));
-                            }
-                        }
-                    });
-            }
-            if self.setup_task.is_some() {
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(100));
-            }
-        });
+        }
         let Some(session) = session else {
             ui.label(
                 egui::RichText::new(
@@ -418,17 +425,19 @@ impl DebugPanel {
         if let Some(path) = crate::debug_protocol_workspace::show(ui, session) {
             events.push(DebugEvent::Navigate(path, 1, 1));
         }
-        if ui
-            .add_enabled(
-                session.is_stopped(),
-                egui::Button::new("Force Run to Cursor"),
-            )
-            .clicked()
-        {
-            events.push(DebugEvent::ForceRunToCursor);
-        }
-        if let Some((path, line)) = crate::debug_backend_workspace::show(ui, session) {
-            events.push(DebugEvent::Navigate(path, line, 1));
+        if python_ui {
+            if ui
+                .add_enabled(
+                    session.is_stopped(),
+                    egui::Button::new("Force Run to Cursor"),
+                )
+                .clicked()
+            {
+                events.push(DebugEvent::ForceRunToCursor);
+            }
+            if let Some((path, line)) = crate::debug_backend_workspace::show(ui, session) {
+                events.push(DebugEvent::Navigate(path, line, 1));
+            }
         }
         ui.separator();
         match self.tab {

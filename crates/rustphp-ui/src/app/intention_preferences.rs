@@ -104,7 +104,7 @@ impl IdeApp {
         let mut available = Vec::new();
         let source = self.active.map(|index| {
             let state = &self.tabs[index].state;
-            for (_, fixes) in analysis_jobs::current_quick_fixes(state) {
+            for (_, fixes) in analysis_jobs::current_quick_fixes(state).iter() {
                 for fix in fixes {
                     if !available
                         .iter()

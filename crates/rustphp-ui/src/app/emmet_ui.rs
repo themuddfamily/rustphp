@@ -118,7 +118,18 @@ fn language(state: &EditorState) -> Option<&str> {
             Some("sass") => "sass",
             _ => "css",
         }),
-        Language::Template => Some("jinja"),
+        Language::Template | Language::Twig => Some("jinja"),
+        // HTML abbreviations in the markup of PHP and Blade files (not in
+        // PHP code, echoes or directives).
+        Language::Php | Language::Blade
+            if crate::editor::template_folding::caret_in_markup(
+                state.language,
+                &state.doc.text(),
+                usize::from(state.primary().head()),
+            ) =>
+        {
+            Some("html")
+        }
         Language::JavaScript if matches!(extension, Some("jsx" | "tsx")) => Some("jsx"),
         _ => None,
     }

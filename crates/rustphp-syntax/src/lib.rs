@@ -1,6 +1,7 @@
 //! RustPHP IDE — Python lexer, parser and lossless syntax tree (roadmap §2.1).
 
 pub mod ast;
+pub mod blade;
 pub mod doctest;
 pub mod exports;
 pub mod ini;
@@ -17,6 +18,7 @@ pub mod template_builtin;
 pub mod template_expression;
 pub mod template_final_tags;
 pub mod template_statement;
+pub mod twig;
 pub mod yaml;
 
 pub use lexer::{tokenize, Token};

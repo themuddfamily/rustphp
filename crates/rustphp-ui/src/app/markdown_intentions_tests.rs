@@ -190,7 +190,10 @@ fn php_comment_typos_are_underlined_with_suggestions() {
     // PHP inspections and spelling run as one background job.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while app.tabs[i].state.semantic_version != Some(app.tabs[i].state.doc.version()) {
-        assert!(std::time::Instant::now() < deadline, "PHP inspections did not finish");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "PHP inspections did not finish"
+        );
         app.sync_analysis(1.0);
         std::thread::sleep(std::time::Duration::from_millis(10));
     }

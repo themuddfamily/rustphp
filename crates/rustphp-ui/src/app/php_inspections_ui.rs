@@ -53,6 +53,8 @@ type Job = (
     PathBuf,
     rustphp_text::DocumentId,
     u64,
+    // The PHP index generation inspected against (`None`: no index yet).
+    Option<u64>,
     rustphp_core::TaskHandle<Found>,
 );
 
@@ -61,6 +63,9 @@ pub(super) struct PhpInspections {
     /// The semantic database for one PHP index generation.
     db: Option<(u64, Arc<PhpDb>)>,
     job: Option<Job>,
+    /// The (file, document version, index generation) shown in the editor:
+    /// a newer index re-inspects an unchanged document.
+    shown: Option<(PathBuf, u64, Option<u64>)>,
 }
 
 /// Inspects `path` (the overlay text is set by the caller) with parser errors.
@@ -152,12 +157,15 @@ impl IdeApp {
         }
         let version = tab.state.doc.version();
         let document = tab.state.doc.identity();
-        if let Some((job_path, job_document, job_version, handle)) =
+        let generation =
+            (native && self.php_index.current().is_some()).then(|| self.php_index.generation());
+        if let Some((job_path, job_document, job_version, job_generation, handle)) =
             self.php_inspections.job.as_mut()
         {
             if let Some(result) = handle.try_result() {
                 let current =
                     *job_path == path && *job_document == document && *job_version == version;
+                let shown = (job_path.clone(), *job_version, *job_generation);
                 self.php_inspections.job = None;
                 if let (true, Ok((problems, typos))) = (current, result) {
                     let (mut diagnostics, mut fixes) = spelling_diagnostics(&typos);
@@ -169,13 +177,16 @@ impl IdeApp {
                     );
                     diagnostics.extend(problems.into_iter().map(|p| p.diagnostic));
                     self.tabs[i].state.set_prose_diagnostics(diagnostics, fixes);
+                    self.php_inspections.shown = Some(shown);
                 }
                 return;
             }
             return;
         }
         let delay = self.settings.editor.preferences.reparse_delay_ms.min(5000) as f64 / 1000.0;
-        if self.tabs[i].state.semantic_version == Some(version)
+        let up_to_date =
+            self.php_inspections.shown.as_ref() == Some(&(path.clone(), version, generation));
+        if (self.tabs[i].state.semantic_version == Some(version) && up_to_date)
             || now - self.last_edit_time <= delay
         {
             return;
@@ -208,6 +219,6 @@ impl IdeApp {
                 progress.check()?;
                 Ok((problems, typos))
             });
-        self.php_inspections.job = Some((path, document, version, handle));
+        self.php_inspections.job = Some((path, document, version, generation, handle));
     }
 }

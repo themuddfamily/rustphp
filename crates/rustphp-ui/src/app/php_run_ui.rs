@@ -124,6 +124,10 @@ impl IdeApp {
         }
         let debug = mode == crate::run_context::RunMode::Debug;
         match spec.kind {
+            ConfigurationType::PhpRemoteDebug => {
+                self.start_php_remote_debug(cfg);
+                true
+            }
             ConfigurationType::PhpWebPage => {
                 match rustphp_run::php::web_page_url(spec, debug) {
                     Ok(url) => {

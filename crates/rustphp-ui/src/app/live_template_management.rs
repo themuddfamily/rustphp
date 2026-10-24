@@ -480,7 +480,7 @@ impl IdeApp {
             &analysis,
             &file,
             at,
-            super::completion_worker::INFERENCE_BUDGET,
+            self.completion_worker.inference_budget,
             None,
         );
         let iterable_variables: Vec<String> = items

@@ -118,6 +118,12 @@ pub(super) struct CompletionWorker {
     /// How long a request waits for its result before handing control back
     /// to the UI (which then shows the lookup's loading row).
     pub grace: Duration,
+    /// The inference time budget of one lookup ([`INFERENCE_BUDGET`] in the
+    /// IDE). It is wall-clock time, so a loaded machine (a cold typeshed
+    /// world, parallel test threads) can exhaust it and yield fewer typed
+    /// candidates; unit tests use a generous budget like `grace` so they
+    /// check the candidates, not the machine's speed.
+    pub inference_budget: Duration,
     /// Test hook: a slow provider (the worker sleeps this long first).
     #[cfg(test)]
     pub delay: Duration,
@@ -139,6 +145,11 @@ impl Default for CompletionWorker {
                 Duration::from_secs(60)
             } else {
                 Duration::from_millis(30)
+            },
+            inference_budget: if cfg!(test) {
+                Duration::from_secs(60)
+            } else {
+                INFERENCE_BUDGET
             },
             #[cfg(test)]
             delay: Duration::ZERO,
@@ -237,18 +248,15 @@ impl IdeApp {
             return found;
         }
         let (db, source) = (analysis.clone(), file.clone());
+        let budget = self.completion_worker.inference_budget;
         self.python_request(origin, explicit, second_press, move |token| {
             let token = Some(token.clone());
             if smart {
                 rustphp_semantic::completion2::smart_complete_bounded(
-                    &db,
-                    &source,
-                    caret,
-                    INFERENCE_BUDGET,
-                    token,
+                    &db, &source, caret, budget, token,
                 )
             } else {
-                features::complete_bounded(&db, &source, caret, INFERENCE_BUDGET, token)
+                features::complete_bounded(&db, &source, caret, budget, token)
             }
         })
     }
@@ -278,8 +286,9 @@ impl IdeApp {
             return found;
         }
         let (query, target, at) = build(self)?;
+        let budget = self.completion_worker.inference_budget;
         self.python_request(origin, explicit, false, move |token| {
-            features::complete_bounded(&query, &target, at, INFERENCE_BUDGET, Some(token.clone()))
+            features::complete_bounded(&query, &target, at, budget, Some(token.clone()))
         })
     }
 
@@ -355,6 +364,7 @@ impl IdeApp {
         // pushed in the background) gives the semantic context.
         let base = analysis.file_for_path(&path);
         let offset = TextSize::new(caret as u32);
+        let budget = worker.inference_budget;
         let mut handle = worker.spawn("Completing", move |token| {
             let Some(base) = base else {
                 return Arc::new(LargeLookup {
@@ -381,7 +391,7 @@ impl IdeApp {
                         &analysis,
                         &file,
                         offset,
-                        INFERENCE_BUDGET,
+                        budget,
                         Some(token.clone()),
                     ))
                 }
@@ -519,6 +529,7 @@ impl IdeApp {
         };
         let target = path.to_path_buf();
         let worker = &mut self.completion_worker;
+        let budget = worker.inference_budget;
         let mut handle = worker.spawn("Completing template", move |token| match query {
             TemplateQuery::Names => rustphp_semantic::template_context::names(&db, &files, &target)
                 .into_iter()
@@ -538,7 +549,7 @@ impl IdeApp {
                     &target,
                     &root,
                     &steps,
-                    INFERENCE_BUDGET,
+                    budget,
                     Some(token.clone()),
                 )
             }
