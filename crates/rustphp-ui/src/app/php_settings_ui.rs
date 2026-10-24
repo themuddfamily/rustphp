@@ -995,6 +995,11 @@ impl IdeApp {
 
     /// Placeholder for a PHP settings page a later phase fills.
     pub(super) fn page_php_section(&mut self, ui: &mut egui::Ui, section: PhpSection) {
+        match section {
+            PhpSection::Debug => return self.page_php_debug(ui),
+            PhpSection::Servers => return self.page_php_servers(ui),
+            _ => {}
+        }
         let dim = self.theme.text_dim;
         let title = section.title();
         ui.heading(tr_static(title.rsplit(" › ").next().unwrap_or(title)));
@@ -1041,6 +1046,199 @@ impl IdeApp {
     }
 }
 
+impl IdeApp {
+    /// Settings › PHP › Debug.
+    fn page_php_debug(&mut self, ui: &mut egui::Ui) {
+        let root = self.php_page_root();
+        let dim = self.theme.text_dim;
+        let page = &mut self.settings_ui.php;
+        page.ensure_loaded(root.as_deref());
+        ui.heading(tr_static("Debug"));
+        let Some(root) = root else {
+            ui.label(
+                egui::RichText::new(tr_static("Open a project to configure PHP debugging."))
+                    .color(dim),
+            );
+            return;
+        };
+        let before = page.project.debug.clone();
+        let d = &mut page.project.debug;
+        ui.label(egui::RichText::new("Xdebug").strong());
+        ui.horizontal(|ui| {
+            ui.label(tr_static("Debug ports"));
+            let mut ports = d
+                .xdebug_ports
+                .iter()
+                .map(u16::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            if ui
+                .add(egui::TextEdit::singleline(&mut ports).desired_width(120.0))
+                .on_hover_text(tr_static(
+                    "Comma-separated: 9003 (Xdebug 3), 9000 (Xdebug 2)",
+                ))
+                .changed()
+            {
+                let parsed: Vec<u16> = ports
+                    .split(',')
+                    .filter_map(|p| p.trim().parse().ok())
+                    .filter(|p| *p != 0)
+                    .collect();
+                if !parsed.is_empty() {
+                    d.xdebug_ports = parsed;
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(tr_static("Max. simultaneous connections"));
+            ui.add(egui::DragValue::new(&mut d.max_connections).range(1..=100));
+        });
+        ui.checkbox(
+            &mut d.accept_external,
+            tr_static("Can accept external connections"),
+        );
+        ui.checkbox(
+            &mut d.break_at_first_line,
+            tr_static("Break at first line in PHP scripts"),
+        );
+        ui.checkbox(
+            &mut d.force_break_no_mapping,
+            tr_static("Force break at first line when no path mapping specified"),
+        );
+        ui.checkbox(
+            &mut d.force_break_outside_project,
+            tr_static("Force break at first line when a script is outside the project"),
+        );
+        ui.label(egui::RichText::new(tr_static("External connections")).strong());
+        ui.checkbox(
+            &mut d.ignore_unregistered,
+            tr_static("Ignore external connections through unregistered server configurations"),
+        );
+        ui.checkbox(
+            &mut d.notify_not_paused,
+            tr_static("Notify if debug session was finished without being paused"),
+        );
+        ui.checkbox(
+            &mut d.resolve_breakpoints,
+            tr_static("Resolve breakpoints if unavailable on current line"),
+        );
+        let changed = page.project.debug != before;
+        if changed {
+            page.save_project(&root);
+        }
+        if let Some(message) = &page.message {
+            ui.label(egui::RichText::new(message).color(dim));
+        }
+        if changed && self.php_debug.is_listening() {
+            ui.label(
+                egui::RichText::new(tr_static("Restart listening to apply port changes."))
+                    .color(dim),
+            );
+        }
+    }
+
+    /// Settings › PHP › Servers.
+    fn page_php_servers(&mut self, ui: &mut egui::Ui) {
+        let root = self.php_page_root();
+        let dim = self.theme.text_dim;
+        let page = &mut self.settings_ui.php;
+        page.ensure_loaded(root.as_deref());
+        ui.heading(tr_static("Servers"));
+        let Some(root) = root else {
+            ui.label(
+                egui::RichText::new(tr_static("Open a project to configure PHP servers."))
+                    .color(dim),
+            );
+            return;
+        };
+        ui.label(
+            egui::RichText::new(tr_static(
+                "The server name is matched against the serverName of the PHP_IDE_CONFIG environment variable (PHP_IDE_CONFIG=\"serverName=name\"), else against the request's host and port. Path mappings translate the paths the server runs to project files; $PROJECT_DIR$ is the project root.",
+            ))
+            .color(dim),
+        );
+        let before = page.project.servers.clone();
+        let servers = &mut page.project.servers;
+        if ui.button(tr_static("Add server")).clicked() {
+            servers.push(rustphp_project::php::PhpServer {
+                name: format!("server{}", servers.len() + 1),
+                host: "localhost".into(),
+                port: 80,
+                ..Default::default()
+            });
+        }
+        let mut remove = None;
+        for (i, server) in servers.iter_mut().enumerate() {
+            ui.separator();
+            egui::Grid::new(("php-server", i))
+                .num_columns(2)
+                .show(ui, |ui| {
+                    ui.label(tr_static("Name"));
+                    ui.text_edit_singleline(&mut server.name);
+                    ui.end_row();
+                    ui.label(tr_static("Host"));
+                    ui.text_edit_singleline(&mut server.host);
+                    ui.end_row();
+                    ui.label(tr_static("Port"));
+                    ui.add(egui::DragValue::new(&mut server.port).range(0..=65535));
+                    ui.end_row();
+                    ui.label(tr_static("Debugger"));
+                    ui.horizontal(|ui| {
+                        use rustphp_project::php::PhpServerDebugger as D;
+                        ui.radio_value(&mut server.debugger, D::Xdebug, "Xdebug");
+                        ui.radio_value(&mut server.debugger, D::ZendDebugger, "Zend Debugger");
+                    });
+                    ui.end_row();
+                });
+            ui.checkbox(
+                &mut server.use_path_mappings,
+                tr_static("Use path mappings"),
+            );
+            if server.use_path_mappings {
+                let mut drop_mapping = None;
+                egui::Grid::new(("php-server-mappings", i))
+                    .num_columns(3)
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new(tr_static("File/Directory")).strong());
+                        ui.label(
+                            egui::RichText::new(tr_static("Absolute path on the server")).strong(),
+                        );
+                        ui.end_row();
+                        for (m, (local, remote)) in server.mappings.iter_mut().enumerate() {
+                            ui.text_edit_singleline(local);
+                            ui.text_edit_singleline(remote);
+                            if ui.small_button("✕").clicked() {
+                                drop_mapping = Some(m);
+                            }
+                            ui.end_row();
+                        }
+                    });
+                if let Some(m) = drop_mapping {
+                    server.mappings.remove(m);
+                }
+                if ui.small_button(tr_static("Add mapping")).clicked() {
+                    server.mappings.push((
+                        rustphp_project::php::project_settings::PROJECT_DIR_MACRO.into(),
+                        "/var/www/html".into(),
+                    ));
+                }
+            }
+            if ui.button(tr_static("Remove server")).clicked() {
+                remove = Some(i);
+            }
+        }
+        if let Some(i) = remove {
+            servers.remove(i);
+        }
+        if page.project.servers != before {
+            page.save_project(&root);
+        }
+        if let Some(message) = &page.message {
+            ui.label(egui::RichText::new(message).color(dim));
+        }
+    }
+}
+
 /// Tabs of the PHP page.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(super) enum PhpTab {
@@ -1083,8 +1281,8 @@ impl PhpSection {
     fn summary(self) -> &'static str {
         match self {
             PhpSection::Composer => "Composer executable, \"Synchronize IDE settings with composer.json\" and package libraries.",
-            PhpSection::Debug => "Xdebug and Zend Debugger ports and options, DBGp proxy, debug templates and step filters (phase 3).",
-            PhpSection::Servers => "Web servers with host, port, debugger and path mappings for web debugging (phase 3).",
+            PhpSection::Debug => "Xdebug ports and debugging options.",
+            PhpSection::Servers => "Web servers with host, port, debugger and path mappings for web debugging.",
             PhpSection::TestFrameworks => "PHPUnit, Pest, Codeception and Behat configurations per interpreter (phase 3).",
             PhpSection::QualityTools => "PHP_CodeSniffer, PHP CS Fixer, PHPStan, Psalm, PHP Mess Detector and Laravel Pint.",
             PhpSection::Frameworks => "Laravel, Symfony, WordPress, Drupal and Joomla support.",

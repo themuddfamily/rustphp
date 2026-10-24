@@ -713,6 +713,10 @@ impl IdeApp {
 
     /// Starts a debug session for a configuration (without saving it).
     pub(super) fn start_debug(&mut self, cfg: RunConfig) {
+        // PHP (Composer scripts): Xdebug through the PHP debug listener.
+        if self.launch_php_debug(&cfg) {
+            return;
+        }
         if self.project_safe_mode() {
             self.set_status("Trust the project before launching or probing execution backends");
             return;

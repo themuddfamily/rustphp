@@ -259,6 +259,7 @@ mod save_pipeline_tests;
 mod save_synchronization;
 mod save_ui;
 mod scheme_editor;
+mod php_debug_ui;
 mod scheme_php_pages;
 mod scientific_ui;
 mod scope_ui;
@@ -947,6 +948,8 @@ pub struct IdeApp {
     /// DBGp port while the IDE listens for PHP debug connections (phase 3);
     /// shown by the "php-debug" status widget.
     php_debug_listening: Option<u16>,
+    /// Xdebug listener, pending PHP debug launches and incoming connections.
+    php_debug: php_debug_ui::PhpDebugState,
     dialog_workspace: dialog_workspace::State,
     shortcuts_applied: bool,
     /// Remembered active tab (view id) per editor group.
@@ -1271,6 +1274,7 @@ impl IdeApp {
             group_active: [None, None],
             settings_ui: settings_ui::SettingsUi::default(),
             php_debug_listening: None,
+            php_debug: Default::default(),
             dialog_workspace: Default::default(),
             shortcuts_applied: false,
             exec_point: None,
@@ -8555,6 +8559,22 @@ impl IdeApp {
                 let ctx2 = ui.ctx().clone();
                 self.handle_action(Action::Stop, &ctx2);
             }
+            let listening = self.php_debug.is_listening();
+            if ui
+                .button(egui::RichText::new("📞").color(if listening {
+                    theme.success
+                } else {
+                    theme.text_disabled
+                }))
+                .icon_hint(if listening {
+                    "Stop Listening for PHP Debug Connections"
+                } else {
+                    "Start Listening for PHP Debug Connections"
+                })
+                .clicked()
+            {
+                self.toggle_php_listening();
+            }
             if ui
                 .button(egui::RichText::new("🐞").color(theme.success))
                 .icon_hint("Debug (Shift+F9)")
@@ -10679,6 +10699,7 @@ impl IdeApp {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
+        self.php_incoming_dialog(ctx);
         self.test_main_choice_dialog(ctx);
         self.collect_refactoring_undo_request();
         if self.bg.problems.infrastructure.dialog {
@@ -13107,6 +13128,7 @@ impl eframe::App for IdeApp {
         self.debug_log_settings_ui(&ctx);
         self.frame_count += 1;
         self.poll_php_servers(&ctx);
+        self.poll_php_debug(&ctx);
         if self.run_on_start && self.frame_count == 3 {
             self.run_on_start = false;
             self.run_action(true);

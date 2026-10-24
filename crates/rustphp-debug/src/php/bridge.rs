@@ -1,0 +1,400 @@
+//! A Debug Adapter Protocol server in front of a [`DebugBackend`]: the IDE's
+//! debugger (breakpoints, frames, variables, watches, stepping, the Debug
+//! tool window — all built on [`crate::DebugSession`]'s DAP client) drives
+//! PHP engines through it, so no debugger UI is duplicated for PHP.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError};
+use serde_json::{json, Value};
+
+use super::backend::{BackendEvent, BreakpointRequest, DebugBackend, Resume};
+
+/// The thread id the bridge reports (PHP requests are single-threaded).
+pub const THREAD_ID: i64 = 1;
+
+/// Starts the bridge on an ephemeral loopback port and returns the port.
+/// The bridge serves one DAP client and ends with the debug session.
+pub fn start_bridge(backend: Box<dyn DebugBackend>, name: String) -> anyhow::Result<u16> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    std::thread::Builder::new()
+        .name("php-dap-bridge".into())
+        .spawn(move || {
+            if let Err(error) = serve(listener, backend, &name) {
+                log::warn!("PHP debug bridge: {error}");
+            }
+        })?;
+    Ok(port)
+}
+
+/// Reads `Content-Length` framed DAP messages.
+fn read_message(reader: &mut impl BufRead) -> Option<Value> {
+    let mut length = None;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        let line = line.trim_end();
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse::<usize>().ok();
+            }
+        }
+    }
+    let mut body = vec![0; length?];
+    reader.read_exact(&mut body).ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
+struct Writer {
+    stream: TcpStream,
+    seq: i64,
+}
+
+impl Writer {
+    fn send(&mut self, mut message: Value) {
+        self.seq += 1;
+        message["seq"] = json!(self.seq);
+        let body = message.to_string();
+        let _ = self
+            .stream
+            .write_all(format!("Content-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
+    }
+
+    fn respond(&mut self, request: &Value, result: anyhow::Result<Value>) {
+        let mut response = json!({
+            "type": "response",
+            "request_seq": request["seq"],
+            "command": request["command"],
+        });
+        match result {
+            Ok(body) => {
+                response["success"] = json!(true);
+                response["body"] = body;
+            }
+            Err(error) => {
+                response["success"] = json!(false);
+                response["message"] = json!(error.to_string());
+            }
+        }
+        self.send(response);
+    }
+
+    fn event(&mut self, event: &str, body: Value) {
+        self.send(json!({"type": "event", "event": event, "body": body}));
+    }
+}
+
+fn source(path: Option<&PathBuf>, fallback: &str) -> Value {
+    match path {
+        Some(path) => json!({
+            "path": path,
+            "name": path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        }),
+        None => json!({ "name": fallback }),
+    }
+}
+
+fn serve(
+    listener: TcpListener,
+    mut backend: Box<dyn DebugBackend>,
+    name: &str,
+) -> anyhow::Result<()> {
+    listener.set_nonblocking(true)?;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if Instant::now() > deadline {
+                    backend.disconnect(false);
+                    anyhow::bail!("no DAP client connected");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    };
+    stream.set_nonblocking(false)?;
+    let _ = stream.set_nodelay(true);
+    let mut writer = Writer {
+        stream: stream.try_clone()?,
+        seq: 0,
+    };
+    let (tx, requests) = unbounded::<Value>();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stream);
+        while let Some(message) = read_message(&mut reader) {
+            if tx.send(message).is_err() {
+                break;
+            }
+        }
+    });
+    run_loop(&mut writer, &requests, backend.as_mut(), name);
+    Ok(())
+}
+
+fn run_loop(
+    writer: &mut Writer,
+    requests: &Receiver<Value>,
+    backend: &mut dyn DebugBackend,
+    name: &str,
+) {
+    let mut terminated = false;
+    loop {
+        let request = match requests.recv_timeout(Duration::from_millis(15)) {
+            Ok(r) => Some(r),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => {
+                backend.disconnect(true);
+                return;
+            }
+        };
+        if let Some(request) = request {
+            if request["type"] == "request" {
+                let command = request["command"].as_str().unwrap_or("").to_string();
+                let result = handle(&command, &request["arguments"], backend, name);
+                let done = matches!(command.as_str(), "disconnect");
+                writer.respond(&request, result);
+                if command == "initialize" {
+                    writer.event("initialized", json!({}));
+                }
+                if command == "terminate" && !terminated {
+                    terminated = true;
+                    writer.event("terminated", json!({}));
+                }
+                if done {
+                    return;
+                }
+            }
+        }
+        for event in backend.poll_events(Duration::ZERO) {
+            match event {
+                BackendEvent::Stopped {
+                    reason,
+                    description,
+                    text,
+                } => {
+                    let mut body = json!({
+                        "reason": reason,
+                        "threadId": THREAD_ID,
+                        "allThreadsStopped": true,
+                    });
+                    if let Some(d) = description {
+                        body["description"] = json!(d);
+                    }
+                    if let Some(t) = text {
+                        body["text"] = json!(t);
+                    }
+                    writer.event("stopped", body);
+                }
+                BackendEvent::Output { category, text } => {
+                    writer.event("output", json!({"category": category, "output": text}))
+                }
+                BackendEvent::BreakpointChanged(result, path) => writer.event(
+                    "breakpoint",
+                    json!({
+                        "reason": "changed",
+                        "breakpoint": {
+                            "id": result.id,
+                            "verified": result.verified,
+                            "line": result.line,
+                            "source": {"path": path},
+                        }
+                    }),
+                ),
+                BackendEvent::Terminated => {
+                    if !terminated {
+                        terminated = true;
+                        writer.event("terminated", json!({}));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn handle(
+    command: &str,
+    args: &Value,
+    backend: &mut dyn DebugBackend,
+    name: &str,
+) -> anyhow::Result<Value> {
+    let frame = args["frameId"].as_i64();
+    Ok(match command {
+        "initialize" => json!({
+            "supportsConfigurationDoneRequest": true,
+            "supportsConditionalBreakpoints": true,
+            "supportsHitConditionalBreakpoints": true,
+            "supportsLogPoints": true,
+            "supportsEvaluateForHovers": true,
+            "supportsSetVariable": true,
+            "supportsExceptionInfoRequest": true,
+            "supportsTerminateRequest": true,
+            "exceptionBreakpointFilters": backend
+                .exception_filters()
+                .into_iter()
+                .map(|(filter, label)| json!({"filter": filter, "label": label, "default": false}))
+                .collect::<Vec<_>>(),
+        }),
+        "attach" | "launch" => json!({}),
+        "threads" => json!({"threads": [{"id": THREAD_ID, "name": name}]}),
+        "setBreakpoints" => {
+            let path = PathBuf::from(args["source"]["path"].as_str().unwrap_or_default());
+            let text = |v: &Value| v.as_str().map(str::to_string);
+            let requested: Vec<BreakpointRequest> = args["breakpoints"]
+                .as_array()
+                .map(|list| {
+                    list.iter()
+                        .map(|b| BreakpointRequest {
+                            line: b["line"].as_u64().unwrap_or(0) as usize,
+                            condition: text(&b["condition"]),
+                            hit_condition: text(&b["hitCondition"]),
+                            log_message: text(&b["logMessage"]),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let results = backend.set_breakpoints(&path, &requested);
+            json!({"breakpoints": results.iter().map(|r| {
+                let mut v = json!({"id": r.id, "verified": r.verified, "line": r.line, "source": {"path": path}});
+                if let Some(m) = &r.message { v["message"] = json!(m); }
+                v
+            }).collect::<Vec<_>>()})
+        }
+        "setExceptionBreakpoints" => {
+            let filters: Vec<String> = args["filters"]
+                .as_array()
+                .map(|f| {
+                    f.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            backend.set_exception_breakpoints(&filters)?;
+            json!({})
+        }
+        "configurationDone" => {
+            backend.configuration_done()?;
+            json!({})
+        }
+        "continue" => {
+            backend.resume(Resume::Continue)?;
+            json!({"allThreadsContinued": true})
+        }
+        "next" => {
+            backend.resume(Resume::StepOver)?;
+            json!({})
+        }
+        "stepIn" => {
+            backend.resume(Resume::StepInto)?;
+            json!({})
+        }
+        "stepOut" => {
+            backend.resume(Resume::StepOut)?;
+            json!({})
+        }
+        "pause" => {
+            backend.pause()?;
+            json!({})
+        }
+        "stackTrace" => {
+            let frames = backend.stack()?;
+            let start = args["startFrame"].as_u64().unwrap_or(0) as usize;
+            let levels = args["levels"].as_u64().filter(|l| *l > 0).unwrap_or(10_000) as usize;
+            let total = frames.len();
+            json!({
+                "stackFrames": frames.iter().skip(start).take(levels).map(|f| json!({
+                    "id": f.id,
+                    "name": f.name,
+                    "line": f.line,
+                    "column": 1,
+                    "source": source(f.path.as_ref(), &f.name),
+                })).collect::<Vec<_>>(),
+                "totalFrames": total,
+            })
+        }
+        "scopes" => {
+            let scopes = backend.scopes(frame.unwrap_or(1))?;
+            json!({"scopes": scopes.iter().map(|s| json!({
+                "name": s.name,
+                "variablesReference": s.reference,
+                "expensive": s.expensive,
+            })).collect::<Vec<_>>()})
+        }
+        "variables" => {
+            let reference = args["variablesReference"].as_i64().unwrap_or(0);
+            let variables = backend.variables(reference)?;
+            let start = args["start"].as_u64().unwrap_or(0) as usize;
+            let count = args["count"]
+                .as_u64()
+                .filter(|c| *c > 0)
+                .unwrap_or(u64::MAX) as usize;
+            json!({"variables": variables.iter().skip(start).take(count).map(|v| v.to_dap()).collect::<Vec<_>>()})
+        }
+        "evaluate" => {
+            let expression = args["expression"].as_str().unwrap_or_default();
+            let context = args["context"].as_str().unwrap_or("repl");
+            let result = backend.evaluate(expression, frame, context)?;
+            json!({
+                "result": result.value,
+                "type": result.kind,
+                "variablesReference": result.reference,
+            })
+        }
+        "setVariable" => {
+            let result = backend.set_variable(
+                args["variablesReference"].as_i64().unwrap_or(0),
+                args["name"].as_str().unwrap_or_default(),
+                args["value"].as_str().unwrap_or_default(),
+            )?;
+            json!({"value": result.value, "type": result.kind, "variablesReference": result.reference})
+        }
+        "exceptionInfo" => {
+            let (id, description) = backend
+                .exception_info()
+                .ok_or_else(|| anyhow::anyhow!("not stopped on an exception"))?;
+            json!({"exceptionId": id, "description": description, "breakMode": "always"})
+        }
+        "source" => {
+            let path = PathBuf::from(args["source"]["path"].as_str().unwrap_or_default());
+            json!({"content": backend.source(&path)?})
+        }
+        "disconnect" => {
+            // Stop in the IDE ends the PHP request (as in rustphp); the
+            // DAP client asks to keep attach-mode debuggees running, but a
+            // PHP script left without its debugger would only run to its end.
+            let _ = args["terminateDebuggee"].as_bool();
+            backend.disconnect(true);
+            json!({})
+        }
+        "terminate" => {
+            backend.disconnect(true);
+            json!({})
+        }
+        other => anyhow::bail!("{other} is not supported by the PHP debugger"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_framed_messages() {
+        let body = r#"{"seq":1,"type":"request","command":"threads"}"#;
+        let text = format!("Content-Length: {}\r\nX: y\r\n\r\n{body}", body.len());
+        let mut reader = BufReader::new(text.as_bytes());
+        let message = read_message(&mut reader).unwrap();
+        assert_eq!(message["command"], "threads");
+        assert!(read_message(&mut reader).is_none());
+    }
+}
