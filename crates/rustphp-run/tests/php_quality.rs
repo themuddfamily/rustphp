@@ -181,3 +181,70 @@ fn baselines_for_phpstan_and_psalm() {
         .unwrap()
         .contains("InvalidReturnStatement"));
 }
+
+#[test]
+fn phpmd_suppression_and_phpstan_level_override() {
+    let Some((_dir, root)) = project() else {
+        return;
+    };
+    let file = root.join("src/Sample.php");
+    let config = ToolConfig::for_tool(QualityTool::Phpmd);
+    let before = run(QualityTool::Phpmd, &root, &config);
+    let unused = before
+        .iter()
+        .find(|f| f.rule == "UnusedLocalVariable")
+        .expect("PHPMD reports the unused variable");
+    let fix = suppression_fix(unused, SAMPLE).unwrap();
+    let mut suppressed = SAMPLE.to_string();
+    suppressed.insert_str(fix.offset, &fix.insert);
+    std::fs::write(&file, &suppressed).unwrap();
+    let after = run(QualityTool::Phpmd, &root, &config);
+    assert!(
+        !after.iter().any(|f| f.rule == "UnusedLocalVariable"),
+        "{after:?}"
+    );
+    // A phpstan.neon level wins unless the configured level overrides it.
+    std::fs::write(&file, SAMPLE).unwrap();
+    std::fs::write(root.join("phpstan.neon"), "parameters:\n    level: 0\n").unwrap();
+    let mut stan = ToolConfig::for_tool(QualityTool::Phpstan);
+    stan.level = "8".into();
+    let level0 = run(QualityTool::Phpstan, &root, &stan);
+    assert!(
+        !level0.iter().any(|f| f.rule == "return.type"),
+        "{level0:?}"
+    );
+    stan.override_level = true;
+    let level8 = run(QualityTool::Phpstan, &root, &stan);
+    assert!(level8.iter().any(|f| f.rule == "return.type"), "{level8:?}");
+}
+
+#[test]
+fn file_watcher_presets_fix_the_file() {
+    let Some((_dir, root)) = project() else {
+        return;
+    };
+    let file = root.join("src/Sample.php");
+    for name in ["PHP CS Fixer", "Laravel Pint"] {
+        std::fs::write(&file, SAMPLE).unwrap();
+        let watcher = rustphp_settings::file_watchers::FileWatcher::template(name);
+        let expand = |text: &str| {
+            text.replace("$ProjectFileDir$", &root.to_string_lossy())
+                .replace("$FilePath$", &file.to_string_lossy())
+        };
+        let args: Vec<String> = expand(&watcher.arguments)
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        let status = std::process::Command::new(&watcher.program)
+            .args(&args)
+            .current_dir(&root)
+            .status()
+            .unwrap();
+        assert!(
+            status.success() || name == "Laravel Pint",
+            "{name}: {status}"
+        );
+        let fixed = std::fs::read_to_string(&file).unwrap();
+        assert!(fixed.contains("class Sample\n{"), "{name}: {fixed}");
+    }
+}

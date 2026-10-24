@@ -387,6 +387,22 @@ impl IdeApp {
                     stage(&mut candidate, &mut carets, &mut stages, edits)?;
                 }
             }
+            // PHP actions on save: Optimize Imports and the quality-tool fixer.
+            if transforms_allowed
+                && rustphp_run::php::is_php_script(&path)
+                && (self.settings.save_actions.php_optimize_imports
+                    || !self.settings.save_actions.php_fixer.trim().is_empty())
+            {
+                let source = candidate.text();
+                let output = self.prepare_php_save_candidate(&path, &source)?;
+                if output != source {
+                    let edits = document_markers::refine_formatter_edits(
+                        &candidate,
+                        &[(TextRange::new(TextSize::new(0), candidate.len()), output)],
+                    );
+                    stage(&mut candidate, &mut carets, &mut stages, edits)?;
+                }
+            }
         }
         let policy = crate::editor::save_actions::SavePolicy::resolve(
             settings.strip_trailing_spaces_on_save,

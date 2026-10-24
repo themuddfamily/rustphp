@@ -211,6 +211,26 @@ impl IdeApp {
                     ui.horizontal(|ui| { ui.label("File masks"); ui.text_edit_singleline(&mut tool.masks); });
                 });
             }
+            ui.group(|ui| {
+                ui.label("PHP files");
+                ui.checkbox(&mut actions.php_optimize_imports, "Optimize imports (remove unused, sort)");
+                ui.horizontal(|ui| {
+                    ui.label("Run quality-tool fixer:");
+                    let current = super::php_save_commit_ui::SAVE_FIXERS
+                        .iter()
+                        .find(|(id, _)| *id == actions.php_fixer)
+                        .map(|(_, label)| *label)
+                        .unwrap_or("None");
+                    egui::ComboBox::from_id_salt("php_save_fixer")
+                        .selected_text(current)
+                        .show_ui(ui, |ui| {
+                            for (id, label) in super::php_save_commit_ui::SAVE_FIXERS {
+                                ui.selectable_value(&mut actions.php_fixer, id.to_string(), label);
+                            }
+                        });
+                });
+                ui.label("The fixer uses its Settings › PHP › Quality Tools configuration and interpreter. Upload to the deployment server is the general option above.");
+            });
             ui.label("Reformat / Optimize imports / Rearrange / Cleanup use the code-style controls above. Black, Ruff and isort use the selected formatter's save trigger and masks. Auto-save timing is configured in Saving and Synchronization.");
         });
     }

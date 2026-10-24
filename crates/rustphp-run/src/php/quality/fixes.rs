@@ -35,6 +35,9 @@ pub fn suppression_fix(finding: &Finding, text: &str) -> Option<Suppression> {
                 format!("Suppress with phpcs:ignore {}", finding.rule),
             )
         }
+        QualityTool::Phpmd if !finding.rule.is_empty() => {
+            return phpmd_suppression(finding, text);
+        }
         _ => return None,
     };
     let line = finding.line.max(1);
@@ -54,6 +57,62 @@ pub fn suppression_fix(finding: &Finding, text: &str) -> Option<Suppression> {
         offset += row.len();
     }
     None
+}
+
+/// PHPMD: `@SuppressWarnings(PHPMD.Rule)` in the docblock of the method or
+/// class around the finding (a new docblock when there is none).
+fn phpmd_suppression(finding: &Finding, text: &str) -> Option<Suppression> {
+    let annotation = format!("@SuppressWarnings(PHPMD.{})", finding.rule);
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let starts: Vec<usize> = lines
+        .iter()
+        .scan(0usize, |offset, line| {
+            let start = *offset;
+            *offset += line.len();
+            Some(start)
+        })
+        .collect();
+    let declaration = (0..finding.line.min(lines.len())).rev().find(|&index| {
+        let code = lines[index].trim_start();
+        !code.starts_with("//")
+            && !code.starts_with('*')
+            && code
+                .split_whitespace()
+                .any(|word| matches!(word, "function" | "class" | "trait" | "interface" | "enum"))
+    })?;
+    let indent: String = lines[declaration]
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
+    let title = format!("Suppress with {annotation}");
+    // Attributes between the docblock and the declaration stay where they are.
+    let mut above = declaration;
+    while above > 0 && lines[above - 1].trim_start().starts_with("#[") {
+        above -= 1;
+    }
+    if above > 0 && lines[above - 1].trim_end().ends_with("*/") {
+        let close = above - 1;
+        let row = lines[close];
+        if row.trim_start().starts_with("/**") {
+            // One-line docblock `/** … */`: insert before its `*/`.
+            let at = starts[close] + row.rfind("*/")?;
+            return Some(Suppression {
+                title,
+                offset: at,
+                insert: format!("{annotation} "),
+            });
+        }
+        return Some(Suppression {
+            title,
+            offset: starts[close],
+            insert: format!("{indent} * {annotation}\n"),
+        });
+    }
+    Some(Suppression {
+        title,
+        offset: starts[above],
+        insert: format!("{indent}/**\n{indent} * {annotation}\n{indent} */\n"),
+    })
 }
 
 /// The baseline file a tool writes (`phpstan-baseline.neon`, `psalm-baseline.xml`).

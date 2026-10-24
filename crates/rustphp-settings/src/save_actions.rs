@@ -29,6 +29,11 @@ pub struct Settings {
     pub upload: bool,
     pub prettier: WebTool,
     pub eslint: WebTool,
+    /// PHP files: the quality-tool fixer run on save (`php-cs-fixer`,
+    /// `phpcs` for phpcbf, `pint`); empty runs none.
+    pub php_fixer: String,
+    /// PHP files: remove unused and sort `use` imports on save.
+    pub php_optimize_imports: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -37,6 +42,8 @@ impl Default for Settings {
             run_file_watchers: true, upload: true,
             prettier: WebTool { masks: "*.js;*.jsx;*.mjs;*.cjs;*.ts;*.tsx;*.vue;*.svelte;*.html;*.css;*.scss;*.less;*.json;*.yaml;*.yml;*.md;*.markdown".into(), ..WebTool::default() },
             eslint: WebTool::default(),
+            php_fixer: String::new(),
+            php_optimize_imports: false,
         }
     }
 }

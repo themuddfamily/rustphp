@@ -211,6 +211,7 @@ mod php_new_class_ui;
 mod php_project_ui;
 mod php_quality_ui;
 mod php_run_ui;
+mod php_save_commit_ui;
 mod php_settings_ui;
 mod php_smart_keys_ui;
 mod php_status;
@@ -1148,6 +1149,8 @@ pub struct IdeApp {
     php_tests: php_test_ui::PhpTests,
     /// PHP quality tools: settings, on-the-fly analyses.
     php_quality: php_quality_ui::PhpQuality,
+    /// PHP commit checks (quality tools on the checked files).
+    php_commit: php_save_commit_ui::PhpCommit,
     /// Smoke test: open the terminal and type this command.
     pub terminal_on_start: Option<String>,
     startup_terminal_session: Option<u64>,
@@ -1419,6 +1422,7 @@ impl IdeApp {
             php_preview: None,
             php_tests: Default::default(),
             php_quality: Default::default(),
+            php_commit: Default::default(),
             terminal_on_start: None,
             startup_terminal_session: None,
             tool_on_start: None,
@@ -13187,6 +13191,7 @@ impl eframe::App for IdeApp {
         self.frame_count += 1;
         self.poll_php_servers(&ctx);
         self.poll_php_quality();
+        self.poll_php_commit();
         self.poll_php_debug(&ctx);
         self.poll_php_test_coverage();
         self.php_create_test_ui(&ctx);

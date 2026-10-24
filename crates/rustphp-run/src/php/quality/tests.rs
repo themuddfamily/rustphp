@@ -114,8 +114,34 @@ fn suppression_comments() {
         suppression_fix(unused, &text).unwrap().insert,
         "        /** @psalm-suppress UnusedVariable */\n"
     );
+    // PHPMD: a docblock on the method around the finding.
     let md = parse(QualityTool::Phpmd, "phpmd.json");
-    assert_eq!(suppression_fix(&md[0], &text), None);
+    let unused = md.iter().find(|f| f.rule == "UnusedLocalVariable").unwrap();
+    let fix = suppression_fix(unused, &text).unwrap();
+    assert_eq!(
+        fix.title,
+        "Suppress with @SuppressWarnings(PHPMD.UnusedLocalVariable)"
+    );
+    assert_eq!(
+        fix.insert,
+        "    /**\n     * @SuppressWarnings(PHPMD.UnusedLocalVariable)\n     */\n"
+    );
+    assert!(text[fix.offset..].starts_with("    public function bad("));
+    // Into an existing docblock.
+    let documented = text.replace(
+        "    public function bad(",
+        "    /**\n     * Bad.\n     */\n    public function bad(",
+    );
+    let shifted = Finding {
+        line: unused.line + 3,
+        ..unused.clone()
+    };
+    let fix = suppression_fix(&shifted, &documented).unwrap();
+    assert_eq!(
+        fix.insert,
+        "     * @SuppressWarnings(PHPMD.UnusedLocalVariable)\n"
+    );
+    assert!(documented[fix.offset..].starts_with("     */"));
 }
 
 #[test]

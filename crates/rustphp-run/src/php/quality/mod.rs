@@ -153,8 +153,10 @@ pub struct ToolConfig {
     /// PHPCS standard (`PSR12`), PHP CS Fixer rules (`@PSR12`), PHPMD
     /// rulesets (`cleancode,codesize,…`), Pint preset (`laravel`).
     pub ruleset: String,
-    /// PHPStan level (`0`–`10`, `max`).
+    /// PHPStan level (`0`–`10`, `max`); used without a `phpstan.neon`.
     pub level: String,
+    /// PHPStan: pass `level` even when a `phpstan.neon(.dist)` sets one.
+    pub override_level: bool,
     /// PHPStan `--autoload-file`.
     pub autoload: String,
     /// PHPCS `installed_paths`.
@@ -195,6 +197,7 @@ impl ToolConfig {
             } else {
                 String::new()
             },
+            override_level: false,
             autoload: String::new(),
             installed_paths: String::new(),
             warnings_as_weak: true,

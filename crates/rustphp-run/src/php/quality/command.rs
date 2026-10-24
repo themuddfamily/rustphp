@@ -150,7 +150,7 @@ pub fn tool_args(
             if !custom.is_empty() {
                 args.push(format!("--configuration={custom}"));
             }
-            if !config.level.trim().is_empty() && !has_config {
+            if !config.level.trim().is_empty() && (!has_config || config.override_level) {
                 args.push(format!("--level={}", config.level.trim()));
             }
             if !config.memory_limit.trim().is_empty() {
