@@ -151,6 +151,9 @@ impl IdeApp {
             self.cancel_run_workflows();
             self.cancel_native_skeletons();
             self.cancel_interpreter_management();
+            self.cancel_php_quality();
+            self.cancel_php_inspections_on_trust_loss();
+            self.php_native.reset();
             self.http_panel.stop_all();
             self.py_console.stop_quit_process();
             self.packages_panel.stop_quit_process();

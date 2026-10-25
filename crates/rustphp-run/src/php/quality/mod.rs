@@ -288,19 +288,22 @@ impl QualityToolsSettings {
 /// ([`rustphp_project::php::trust::quality_tool`]: nothing from an untrusted
 /// project), else `<name>` on PATH.
 pub fn tool_executable(root: &Path, name: &str, explicit: &str, trusted: bool) -> Option<PathBuf> {
+    let allowed =
+        |path: &Path| trusted || !rustphp_project::php::trust::is_project_local(path, root);
     let explicit = explicit.trim();
     if !explicit.is_empty() {
         let path = PathBuf::from(explicit);
-        return Some(if path.is_absolute() {
+        let path = if path.is_absolute() {
             path
         } else {
             root.join(path)
-        });
+        };
+        return allowed(&path).then_some(path);
     }
     if let Some(vendor) = rustphp_project::php::trust::quality_tool(root, name, trusted) {
         return Some(vendor);
     }
-    which::which(name).ok()
+    which::which(name).ok().filter(|path| allowed(path))
 }
 
 /// Is the tool installed in the project (`vendor/bin`)?

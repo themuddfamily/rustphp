@@ -124,6 +124,18 @@ pub(super) fn finding_range(text: &str, finding: &Finding) -> TextRange {
 }
 
 impl IdeApp {
+    /// Discard queued quality work when project trust is revoked. A worker
+    /// already inside a tool exits through its bounded process timeout; no
+    /// later tool from that job may start or publish stale findings.
+    pub(super) fn cancel_php_quality(&mut self) {
+        for job in self.php_quality.jobs.drain(..) {
+            job.handle.cancel();
+        }
+        self.php_quality.analysed.clear();
+        self.php_quality.seen = None;
+        self.php_quality.last_errors.clear();
+    }
+
     /// The project's quality-tool settings (cached per root, re-read after a save).
     pub(super) fn php_quality_settings(&mut self) -> Option<(PathBuf, QualityToolsSettings)> {
         let root = self.project.as_ref().map(|p| p.root.clone())?;
@@ -236,6 +248,10 @@ impl IdeApp {
 
     /// Per frame: idle runs for the active clean PHP editor, and finished analyses.
     pub(super) fn poll_php_quality(&mut self) {
+        if self.project_safe_mode() {
+            self.cancel_php_quality();
+            return;
+        }
         if let Some(index) = self.active.filter(|&i| i < self.tabs.len()) {
             let state = &self.tabs[index].state;
             if state.language == Language::Php && !state.doc.is_modified() {
@@ -765,6 +781,63 @@ mod tests {
         assert_eq!(slice(finding_range(text, &finding(9, None, None))), "");
         assert!(code_is_quality("phpstan:return.type"));
         assert!(!code_is_quality("intelephense:P1013"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn safe_mode_blocks_vendor_quality_tools_until_trust_and_after_revocation() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let file = root.join("src/Sample.php");
+        std::fs::write(&file, "<?php echo 'safe';\n").unwrap();
+        let marker = root.join("quality.marker");
+        let executable = root.join("vendor/bin/phpcs");
+        std::fs::write(
+            &executable,
+            format!(
+                "#!/bin/sh\nprintf ran > '{}'\nprintf '{{\"files\":{{}}}}\\n'\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut settings = QualityToolsSettings::default();
+        settings.tool_mut(QualityTool::Phpcs).enabled = true;
+        settings.save(&root).unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(&root);
+        app.open_file(&file);
+        let index = app.active.unwrap();
+        app.settings.trusted_projects.clear();
+        app.safe_mode = true;
+        assert!(!app.start_php_quality(index));
+        assert!(app.php_quality_batch().is_none());
+        assert!(!marker.exists());
+
+        app.settings.trust_project(&root);
+        app.safe_mode = false;
+        assert!(app.start_php_quality(index));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.php_quality.jobs.is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "quality worker did not finish"
+            );
+            app.poll_php_quality();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "ran");
+        std::fs::remove_file(&marker).unwrap();
+        app.settings.trusted_projects.clear();
+        app.refresh_project_trust();
+        assert!(app.safe_mode);
+        assert!(!app.start_php_quality(index));
+        assert!(app.php_quality.jobs.is_empty());
+        assert!(app.php_quality.analysed.is_empty());
+        assert!(!marker.exists());
     }
 
     #[test]

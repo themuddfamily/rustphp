@@ -460,7 +460,7 @@ pub fn is_meta_file(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::php::db::MemorySource;
+    use crate::php::db::{MemorySource, PhpSource, WithoutMeta};
     use std::sync::Arc;
 
     const META: &str = r#"<?php
@@ -589,18 +589,22 @@ namespace rustphp_META {
         );
         let code = "<?php\nfunction f(\\Psr\\Container\\ContainerInterface $c) {\n  $m = $c->get(\\App\\Mailer::class);\n  $n = $c->get('App\\Mailer');\n  $m; $n;\n}\n";
         source.insert("/p/use.php", code);
-        let db = PhpDb::new(Arc::new(source));
-        let ty = |needle: &str| {
+        let source: Arc<dyn PhpSource> = Arc::new(source);
+        let db = PhpDb::new(source.clone());
+        let untrusted = PhpDb::new(Arc::new(WithoutMeta(source)));
+        let ty = |db: &PhpDb, needle: &str| {
             let at = code.rfind(needle).unwrap() + 1;
             crate::php::type_at(
-                &db,
+                db,
                 Path::new("/p/use.php"),
                 rustphp_core::TextSize::new(at as u32),
             )
             .map(|t| t.to_string())
         };
-        assert_eq!(ty("$m;").as_deref(), Some("\\App\\Mailer"));
-        assert_eq!(ty("$n;").as_deref(), Some("\\App\\Mailer"));
+        assert_eq!(ty(&db, "$m;").as_deref(), Some("\\App\\Mailer"));
+        assert_eq!(ty(&db, "$n;").as_deref(), Some("\\App\\Mailer"));
+        assert_ne!(ty(&untrusted, "$m;").as_deref(), Some("\\App\\Mailer"));
+        assert_ne!(ty(&untrusted, "$n;").as_deref(), Some("\\App\\Mailer"));
     }
 
     #[test]
