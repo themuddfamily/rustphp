@@ -95,6 +95,15 @@ pub struct PhpFileSymbols {
     pub symbols: Vec<PhpSymbol>,
     /// Namespaces declared in the file, in order (`` for the global one).
     pub namespaces: Vec<String>,
+    /// Lower-case short names the file mentions: class/function/constant
+    /// names in code, member names after `->`/`::`, PHPDoc type words and
+    /// class names in string literals (sorted, unique). Find Usages and the
+    /// refactorings read only the files that mention a name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<String>,
+    /// `TODO` / `FIXME` comments: (0-based line, text).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub todos: Vec<(u32, String)>,
 }
 
 /// Produces the declarations of a PHP source file.

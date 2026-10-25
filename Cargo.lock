@@ -5656,7 +5656,9 @@ dependencies = [
 name = "rustphp-analysis"
 version = "0.1.0"
 dependencies = [
+ "dirs 6.0.0",
  "jsonschema",
+ "log",
  "once_cell",
  "pretty_assertions",
  "rayon",
@@ -5701,6 +5703,7 @@ dependencies = [
  "rustphp-format",
  "rustphp-grammar",
  "rustphp-http",
+ "rustphp-index",
  "rustphp-net",
  "rustphp-project",
  "rustphp-regex",
@@ -5709,6 +5712,7 @@ dependencies = [
  "rustphp-semantic",
  "rustphp-settings",
  "rustphp-spell",
+ "rustphp-syntax",
  "rustphp-test",
  "rustphp-text",
  "rustphp-updates",

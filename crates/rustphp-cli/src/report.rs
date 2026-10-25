@@ -49,6 +49,8 @@ fn sarif_level(s: Severity) -> &'static str {
 fn language_of(rel: &str) -> &'static str {
     if rel.ends_with(".md") || rel.ends_with(".markdown") {
         "Markdown"
+    } else if rustphp_syntax::php::is_php_file(rel) {
+        "PHP"
     } else {
         "Python"
     }

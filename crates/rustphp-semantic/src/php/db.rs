@@ -29,6 +29,11 @@ pub trait PhpSource: Send + Sync {
     fn constant_files(&self, fqn: &str) -> Vec<PathBuf>;
     /// The text of a file.
     fn read(&self, path: &Path) -> Option<Arc<str>>;
+    /// Whether [`PhpSource::read`] reads the file system (texts are then
+    /// cached by file stamp).
+    fn reads_disk(&self) -> bool {
+        false
+    }
     /// Global declarations (class-likes, functions, constants) whose short
     /// name starts with `first` (case-insensitive; every one when empty),
     /// one per FQN, best scope first, at most `limit`: completion candidates.
@@ -337,8 +342,18 @@ pub struct PhpDb {
     overlay: RwLock<FxHashMap<PathBuf, Arc<str>>>,
     models: RwLock<FxHashMap<PathBuf, (u64, Arc<FileModel>)>>,
     parses: RwLock<FxHashMap<PathBuf, (u64, PhpParse)>>,
+    /// File texts of disk-backed sources by (modification time, length).
+    disk: RwLock<FxHashMap<PathBuf, DiskText>>,
     meta: once_cell::sync::OnceCell<Arc<super::meta::PhpMeta>>,
 }
+
+/// A file text with the stamp it was read at (modification time, length).
+type DiskText = (std::time::SystemTime, u64, Arc<str>);
+
+/// Cache bounds (entries): models are what other files need, texts are
+/// re-read cheaply when evicted.
+const MAX_MODELS: usize = 200_000;
+const MAX_TEXTS: usize = 20_000;
 
 /// How deep the hierarchy walk goes (cycles and pathological chains).
 const MAX_HIERARCHY: usize = 24;
@@ -350,6 +365,7 @@ impl PhpDb {
             overlay: RwLock::new(FxHashMap::default()),
             models: RwLock::new(FxHashMap::default()),
             parses: RwLock::new(FxHashMap::default()),
+            disk: RwLock::new(FxHashMap::default()),
             meta: once_cell::sync::OnceCell::new(),
         }
     }
@@ -388,7 +404,29 @@ impl PhpDb {
         if let Some(t) = self.overlay.read().get(path) {
             return Some(t.clone());
         }
-        self.source.read(path)
+        if !self.source.reads_disk() {
+            return self.source.read(path);
+        }
+        // Disk-backed sources: re-read only when the file's stamp changed.
+        let stamp = std::fs::metadata(path)
+            .ok()
+            .and_then(|m| Some((m.modified().ok()?, m.len())));
+        if let Some((modified, len)) = stamp {
+            if let Some((m, l, text)) = self.disk.read().get(path) {
+                if *m == modified && *l == len {
+                    return Some(text.clone());
+                }
+            }
+        }
+        let text = self.source.read(path)?;
+        if let Some((modified, len)) = stamp {
+            let mut disk = self.disk.write();
+            if disk.len() >= MAX_TEXTS {
+                disk.clear();
+            }
+            disk.insert(path.to_path_buf(), (modified, len, text.clone()));
+        }
+        Some(text)
     }
 
     /// The parse of a file (cached by content).
@@ -422,9 +460,16 @@ impl PhpDb {
         }
         let parse = parse(&text);
         let model = Arc::new(model::build(path, &parse.syntax_node()));
-        self.models
-            .write()
-            .insert(path.to_path_buf(), (h, model.clone()));
+        let mut models = self.models.write();
+        if models.len() >= MAX_MODELS {
+            // Bounded memory: drop every other entry (cheap, no LRU bookkeeping).
+            let mut keep = false;
+            models.retain(|_, _| {
+                keep = !keep;
+                keep
+            });
+        }
+        models.insert(path.to_path_buf(), (h, model.clone()));
         Some(model)
     }
 
@@ -784,6 +829,9 @@ impl PhpSource for IndexSource {
             .iter()
             .map(|h| h.file.path.clone())
             .collect()
+    }
+    fn reads_disk(&self) -> bool {
+        true
     }
     fn read(&self, path: &Path) -> Option<Arc<str>> {
         std::fs::read_to_string(path).ok().map(Arc::from)
