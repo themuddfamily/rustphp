@@ -9,8 +9,9 @@ description = "RustPHP IDE: Debug Adapter Protocol client for debugpy"
 [features]
 default = ["python"]
 # debugpy/pydevd launch, attach and listen plus the embedded Python bootstrap,
-# value and scientific helpers. Without it (the default `rustphp` binary) those
-# entry points fail with "not available"; the DAP client stays (JS adapters).
+# value and scientific helpers. Without it (the default `rustphp` binary),
+# legacy pydevd translation and its socket bridge are not compiled and Python
+# entry points report "not available"; DAP remains for non-Python adapters.
 python = []
 
 [dependencies]

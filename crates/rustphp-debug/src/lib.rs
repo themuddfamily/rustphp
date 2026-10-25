@@ -19,7 +19,40 @@ pub use session::{
     Variable, Watch,
 };
 
+#[cfg(feature = "python")]
 mod legacy_pydevd;
+#[cfg(feature = "python")]
 mod legacy_wire;
 
 pub mod scientific;
+
+#[cfg(test)]
+mod feature_gate_tests {
+    #[cfg(feature = "python")]
+    #[test]
+    fn python_build_includes_the_legacy_pydevd_translator() {
+        let state = crate::legacy_pydevd::State::default();
+        assert!(!state.finished);
+        assert!(state.wire.is_empty());
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_build_rejects_legacy_pydevd_without_binding_a_socket() {
+        let result = crate::dap::DapClient::listen_legacy(
+            "127.0.0.1:0",
+            std::time::Duration::from_secs(1),
+        );
+        assert!(result.is_err());
+        assert!(result.err().unwrap().to_string().contains("requires the python feature"));
+    }
+
+    #[test]
+    fn php_dbgp_codec_stays_available_in_both_modes() {
+        let encoded = crate::php::dbgp::base64_encode(b"<?php echo 'ready';");
+        assert_eq!(
+            crate::php::dbgp::base64_decode(&encoded).as_deref(),
+            Some(b"<?php echo 'ready';".as_slice())
+        );
+    }
+}

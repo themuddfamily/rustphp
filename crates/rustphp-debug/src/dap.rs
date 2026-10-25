@@ -37,6 +37,7 @@ pub enum Message {
 /// A connection to a debug adapter. It is made in the background: requests
 /// sent before it is up wait in a queue and go out once it is.
 pub struct DapClient {
+    #[cfg(feature = "python")]
     _legacy: Option<crate::legacy_wire::LegacyBridge>,
     workers: Arc<Workers>,
     permit: Option<TransportPermit>,
@@ -151,11 +152,16 @@ impl DapClient {
         listener.set_nonblocking(true)?;
         Self::transport(addr, timeout, Some(listener))
     }
+    #[cfg(feature = "python")]
     pub fn listen_legacy(addr: &str, timeout: Duration) -> anyhow::Result<Self> {
         let (address, bridge) = crate::legacy_wire::start(addr)?;
         let mut client = Self::connect(&address, timeout)?;
         client._legacy = Some(bridge);
         Ok(client)
+    }
+    #[cfg(not(feature = "python"))]
+    pub fn listen_legacy(_addr: &str, _timeout: Duration) -> anyhow::Result<Self> {
+        anyhow::bail!("The pydevd legacy bridge requires the python feature")
     }
     fn transport(
         addr: &str,
@@ -267,6 +273,7 @@ impl DapClient {
         Ok(DapClient {
             workers,
             permit: Some(permit),
+            #[cfg(feature = "python")]
             _legacy: None,
             seq: 0,
             queued_bytes,
