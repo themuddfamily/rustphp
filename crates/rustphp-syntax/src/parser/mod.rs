@@ -316,11 +316,13 @@ const MAX_DEPTH: u32 = 8_000;
 
 /// A recursive expression rule: unary operators, `not`, `**`, lambda bodies,
 /// conditional branches, patterns.
+#[cfg(feature = "python")]
 pub(crate) const EXPR_COST: u32 = 1;
 /// A nested format spec or an indented block.
 pub(crate) const BLOCK_COST: u32 = 2;
 /// Brackets, strings and calls/subscripts: the recursion re-enters the whole
 /// operator-precedence chain, which costs about eight times more stack.
+#[cfg(feature = "python")]
 pub(crate) const BRACKET_COST: u32 = 8;
 
 impl<'a> Parser<'a> {
