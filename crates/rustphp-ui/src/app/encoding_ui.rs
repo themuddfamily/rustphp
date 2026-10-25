@@ -327,8 +327,19 @@ mod tests {
             let (_, node) = update
                 .nodes
                 .iter()
-                .find(|(_, node)| node.label() == Some(label))
-                .unwrap_or_else(|| panic!("{label} is absent from the encoding menu"));
+                .find(|(_, node)| {
+                    node.label().is_some_and(|text| {
+                        text == label || text.starts_with(&format!("{label} ⏵"))
+                    })
+                })
+                .unwrap_or_else(|| {
+                    let labels: Vec<_> = update
+                        .nodes
+                        .iter()
+                        .filter_map(|(_, node)| node.label())
+                        .collect();
+                    panic!("{label} is absent from the encoding menu; nodes: {labels:?}")
+                });
             let bounds = node.bounds().expect("encoding control has bounds");
             Pos2::new(
                 ((bounds.x0 + bounds.x1) / 2.0) as f32,
@@ -355,7 +366,16 @@ mod tests {
         let update = paint(vec![]);
         let update = paint(click(center(&update, "UTF-8")));
         let legacy = center(&update, "Legacy code pages");
-        let update = paint(click(legacy));
+        let updates = [paint(click(legacy)), paint(vec![])];
+        let labels: Vec<_> = updates
+            .iter()
+            .flat_map(|update| {
+                update
+                    .nodes
+                    .iter()
+                    .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            })
+            .collect();
         for codec in [
             rustphp_text::LegacyCodec::Windows1252,
             rustphp_text::LegacyCodec::Iso8859_15,
@@ -363,11 +383,8 @@ mod tests {
         ] {
             let label = Encoding::Legacy(codec).label();
             assert!(
-                update
-                    .nodes
-                    .iter()
-                    .any(|(_, node)| node.label() == Some(label)),
-                "{label} is available for PHP in the status-bar submenu"
+                labels.contains(&label),
+                "{label} is available for PHP in the status-bar submenu; nodes: {labels:?}"
             );
         }
     }
