@@ -8,6 +8,7 @@ claim that every platform or optional integration has passed final verification.
 | Task | Guide |
 |---|---|
 | Open a project, choose Python, understand trust | [Getting started](help/getting-started.md) |
+| PHP interpreters, Composer, debugging, testing, frameworks and front end | [PHP development](help/php.md) |
 | Edit, navigate, inspect, refactor and configure the editor | [Editor and code insight](help/editor.md) |
 | Run, debug, test and inspect live processes | [Run and tools](help/run-and-tools.md) |
 | Commit, review history and collaborate | [Version control and collaboration](help/vcs-and-collaboration.md) |

@@ -2104,5 +2104,19 @@
   "Parent class:": "Classe parente :",
   "Interface": "Interface",
   "Trait": "Trait",
-  "Enum": "Énumération"
+  "Enum": "Énumération",
+  "**Search Everywhere**: press `Shift` twice to find files, classes, functions, actions and settings from one popup.": "**Rechercher partout** : appuyez deux fois sur `Shift` pour trouver fichiers, classes, fonctions, actions et paramètres dans une seule fenêtre.",
+  "**Alt+Enter** on a problem shows quick fixes: *Import class*, *Add return type*, *Remove unused import*, *Create method*.": "**Alt+Entrée** sur un problème propose des corrections rapides : *Importer la classe*, *Ajouter le type de retour*, *Supprimer l’import inutilisé*, *Créer la méthode*.",
+  "**Composer**: `composer.json` gets package and version completion; the ▶ in the gutter runs a script, Ctrl+Click opens the installed package.": "**Composer** : `composer.json` bénéficie de la complétion des paquets et versions ; le ▶ de la marge lance un script, Ctrl+clic ouvre le paquet installé.",
+  "**Run a PHP file** with the ▶ next to `<?php` or `Ctrl+Shift+F10`; set the interpreter in Settings › PHP (local, Docker or SSH).": "**Exécutez un fichier PHP** avec le ▶ à côté de `<?php` ou `Ctrl+Shift+F10` ; choisissez l’interpréteur dans Paramètres › PHP (local, Docker ou SSH).",
+  "**Xdebug**: click the gutter to add a breakpoint and press `Shift+F9`; start listening for web sessions with the phone icon in the toolbar.": "**Xdebug** : cliquez dans la marge pour ajouter un point d’arrêt et appuyez sur `Shift+F9` ; écoutez les sessions web avec l’icône du téléphone de la barre d’outils.",
+  "**PHPUnit and Pest**: run a test, a class or a directory from the gutter; failed tests are one click away from their assertion.": "**PHPUnit et Pest** : lancez un test, une classe ou un dossier depuis la marge ; les tests en échec sont à un clic de leur assertion.",
+  "**Quality tools**: PHPStan, Psalm, PHP_CodeSniffer, PHP CS Fixer and Pint report on the fly; configure them in Settings › PHP › Quality Tools.": "**Outils qualité** : PHPStan, Psalm, PHP_CodeSniffer, PHP CS Fixer et Pint signalent les problèmes à la volée ; configurez-les dans Paramètres › PHP › Quality Tools.",
+  "**Refactorings**: `Shift+F6` renames classes, methods and variables everywhere; `Ctrl+Alt+M` extracts a method, `Ctrl+Alt+V` a variable.": "**Refactorisations** : `Shift+F6` renomme classes, méthodes et variables partout ; `Ctrl+Alt+M` extrait une méthode, `Ctrl+Alt+V` une variable.",
+  "**Laravel and Symfony**: route names, config keys, views, services and templates complete and navigate with Ctrl+Click.": "**Laravel et Symfony** : noms de routes, clés de configuration, vues, services et templates se complètent et se suivent par Ctrl+clic.",
+  "**WordPress hooks**: Ctrl+Click a hook name in `add_action()` to jump to its `do_action()` — or the other way round.": "**Hooks WordPress** : Ctrl+clic sur un nom de hook dans `add_action()` mène à son `do_action()`, et inversement.",
+  "**Blade and Twig** get directive / tag completion, Emmet in the markup and Ctrl+Click on `@include` / `{% include %}`.": "**Blade et Twig** offrent la complétion des directives et balises, Emmet dans le balisage et Ctrl+clic sur `@include` / `{% include %}`.",
+  "**PHP code style**: Settings › Editor › Code Style › PHP › *Set from…* applies PSR-12, PER, Symfony, Laravel, WordPress or Drupal presets.": "**Style de code PHP** : Paramètres › Éditeur › Style de code › PHP › *Set from…* applique les préréglages PSR-12, PER, Symfony, Laravel, WordPress ou Drupal.",
+  "**npm**: the npm tool window runs `package.json` scripts with npm, Yarn, pnpm or Bun; dependency versions complete from the registry.": "**npm** : la fenêtre npm lance les scripts de `package.json` avec npm, Yarn, pnpm ou Bun ; les versions des dépendances se complètent depuis le registre.",
+  "**Learn IDE Features** (Help menu) walks through completion, refactorings, Xdebug and PHPUnit in PHP practice files.": "**Découvrir les fonctions de l’IDE** (menu Aide) parcourt la complétion, les refactorisations, Xdebug et PHPUnit dans des fichiers d’exercice PHP."
 }

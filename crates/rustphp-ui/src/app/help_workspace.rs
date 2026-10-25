@@ -228,8 +228,8 @@ impl IdeApp {
                 self.help_workspace.startup = true;
                 if self.settings.show_tips_on_startup {
                     let preferences = self.help_workspace.preferences.as_mut().unwrap();
-                    self.dialog = Dialog::TipOfTheDay(preferences.next_tip % TIPS.len());
-                    preferences.next_tip = (preferences.next_tip + 1) % TIPS.len();
+                    self.dialog = Dialog::TipOfTheDay(preferences.next_tip % tips().len());
+                    preferences.next_tip = (preferences.next_tip + 1) % tips().len();
                     self.help_workspace.dirty = true;
                 } else if self.project.is_none()
                     && !self

@@ -1083,6 +1083,34 @@ mod tests {
             .set_carets(vec![crate::editor::Caret::at(TextSize::new(offset as u32))]);
     }
 
+    /// Ctrl+Space through the whole completion chain: the Laravel keys win
+    /// over the native PHP engine inside key strings.
+    #[test]
+    fn key_completion_comes_before_native_php_completion() {
+        let dir = laravel_app();
+        let root = dir.path();
+        let src = "<?php\nreturn redirect()->route('us');\n$n = config('app.');\n";
+        let mut app = app_with(root, "app/Http/Controllers/HomeController.php", src);
+        caret_at(&mut app, src.find("'us").unwrap() + 3);
+        app.open_completion(true);
+        let labels: Vec<_> = app
+            .completion
+            .items
+            .iter()
+            .map(|i| i.label.to_string())
+            .collect();
+        assert_eq!(labels, ["users.show"]);
+        caret_at(&mut app, src.find("'app.").unwrap() + 5);
+        app.open_completion(true);
+        let labels: Vec<_> = app
+            .completion
+            .items
+            .iter()
+            .map(|i| i.label.to_string())
+            .collect();
+        assert_eq!(labels, ["app.name", "app.locale"]);
+    }
+
     #[test]
     fn completes_navigates_and_inspects_keys_in_php_and_blade() {
         let dir = laravel_app();

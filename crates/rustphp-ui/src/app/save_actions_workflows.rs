@@ -40,6 +40,10 @@ fn tool_command(
     if name == "prettier" {
         // https://prettier.io/docs/cli#--stdin-filepath
         command.arg("--stdin-filepath").arg(path);
+    } else if name == "stylelint" {
+        // https://stylelint.io/user-guide/cli: with --fix, stdin input is
+        // printed fixed on stdout.
+        command.args(["--fix", "--stdin-filename"]).arg(path);
     } else {
         // https://eslint.org/docs/latest/use/command-line-interface#--fix-dry-run
         command
@@ -54,6 +58,74 @@ fn tool_command(
     }
     Ok(command)
 }
+/// Templates whose `<script>` blocks the web tools format on save.
+fn is_template_file(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    name.ends_with(".blade.php")
+        || name.ends_with(".twig")
+        || name.ends_with(".php")
+        || name.ends_with(".phtml")
+        || name.ends_with(".html")
+        || name.ends_with(".htm")
+        || name.ends_with(".tpl")
+        || name.ends_with(".latte")
+}
+
+/// The inline `<script>` blocks of a template: the code range between
+/// `<script…>` and `</script>`, for blocks without `src`, a non-JavaScript
+/// `type`, or template code (`{{`, `{%`, `<?`, `@` directives).
+pub(super) fn template_scripts(source: &str) -> Vec<std::ops::Range<usize>> {
+    let lower = source.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(open) = lower[from..].find("<script").map(|i| from + i) {
+        let Some(tag_end) = lower[open..].find('>').map(|i| open + i + 1) else {
+            break;
+        };
+        let Some(close) = lower[tag_end..].find("</script").map(|i| tag_end + i) else {
+            break;
+        };
+        let tag = &lower[open..tag_end];
+        let code = &source[tag_end..close];
+        let js_type =
+            !tag.contains("type=") || tag.contains("module") || tag.contains("javascript");
+        let templated = ["{{", "{%", "{!!", "<?", "{$", "@php", "@json", "@if"]
+            .iter()
+            .any(|t| code.contains(t));
+        if !tag.contains("src=") && js_type && !templated && !code.trim().is_empty() {
+            out.push(tag_end..close);
+        }
+        from = close + 1;
+    }
+    out
+}
+
+/// `code` re-indented to `indent` (its common indentation removed first).
+fn reindent(code: &str, indent: &str) -> String {
+    let common = code
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.len() - l.trim_start().len())
+        .min()
+        .unwrap_or(0);
+    code.lines()
+        .map(|l| {
+            if l.trim().is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "{indent}{}",
+                    &l[common.min(l.len() - l.trim_start().len())..]
+                )
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn eslint_candidate(source: &str, bytes: &[u8]) -> anyhow::Result<String> {
     let rows: Vec<serde_json::Value> = serde_json::from_slice(bytes)?;
     if rows.len() != 1 {
@@ -100,9 +172,16 @@ impl IdeApp {
             .unwrap_or(Path::new("."));
         let mut candidate = source.to_owned();
         let token = rustphp_core::CancellationToken::new();
+        if self.settings.save_actions.web_tools_in_templates && is_template_file(path) {
+            if project_safe_mode {
+                anyhow::bail!("Trust the project before running web tools on save");
+            }
+            return self.prepare_template_scripts(path, root, &candidate, &token);
+        }
         for (name, options) in [
             ("prettier", &self.settings.save_actions.prettier),
             ("eslint", &self.settings.save_actions.eslint),
+            ("stylelint", &self.settings.save_actions.stylelint),
         ] {
             if !options.enabled
                 || !super::formatter_tools::matches_masks(&options.masks, path, Some(root))
@@ -117,7 +196,7 @@ impl IdeApp {
                 &candidate,
                 command,
                 rustphp_format::candidate::FormatterLimits::default(),
-                name == "eslint",
+                name != "prettier",
                 &token,
             )?;
             candidate = if name == "eslint" {
@@ -125,13 +204,62 @@ impl IdeApp {
             } else {
                 let output = String::from_utf8(output)?;
                 if !candidate.is_empty() && output.is_empty() {
-                    anyhow::bail!("Prettier returned empty output");
+                    anyhow::bail!("{name} returned empty output");
                 }
                 output
             };
             candidate = rustphp_text::LineEnding::normalize_to_lf(&candidate).into_owned();
         }
         Ok(candidate)
+    }
+    /// Prettier / ESLint over the `<script>` blocks of a template (each block
+    /// as a virtual `.js` file next to the template).
+    fn prepare_template_scripts(
+        &self,
+        path: &Path,
+        root: &Path,
+        source: &str,
+        token: &rustphp_core::CancellationToken,
+    ) -> anyhow::Result<String> {
+        let blocks = template_scripts(source);
+        let mut out = source.to_owned();
+        for block in blocks.into_iter().rev() {
+            let code = &source[block.clone()];
+            let line_start = source[..block.start].rfind('\n').map_or(0, |i| i + 1);
+            let tag_line = &source[line_start..block.start];
+            let base = &tag_line[..tag_line.len() - tag_line.trim_start().len()];
+            let virtual_path = path.with_file_name(format!(
+                "{}.script.js",
+                path.file_name()
+                    .map(|n| n.to_string_lossy())
+                    .unwrap_or_default()
+            ));
+            let mut formatted = reindent(code, "");
+            for (name, options) in [
+                ("prettier", &self.settings.save_actions.prettier),
+                ("eslint", &self.settings.save_actions.eslint),
+            ] {
+                if !options.enabled {
+                    continue;
+                }
+                let command = tool_command(name, options, &virtual_path, root)?;
+                let output = rustphp_format::candidate::external_command_output(
+                    &formatted,
+                    command,
+                    rustphp_format::candidate::FormatterLimits::default(),
+                    name != "prettier",
+                    token,
+                )?;
+                formatted = if name == "eslint" {
+                    eslint_candidate(&formatted, &output)?
+                } else {
+                    String::from_utf8(output)?
+                };
+            }
+            let indented = reindent(formatted.trim_end(), &format!("{base}    "));
+            out.replace_range(block, &format!("\n{indented}\n{base}"));
+        }
+        Ok(rustphp_text::LineEnding::normalize_to_lf(&out).into_owned())
     }
     pub(super) fn prepare_save_copyright(
         &self,
@@ -204,7 +332,7 @@ impl IdeApp {
             ui.checkbox(&mut actions.update_copyright, "Update copyright using configured profiles");
             ui.checkbox(&mut actions.run_file_watchers, "Run enabled File Watchers after changes are saved");
             ui.checkbox(&mut actions.upload, "Upload to default deployment server when automatic upload is enabled");
-            for (name, tool) in [("Prettier", &mut actions.prettier), ("ESLint fix", &mut actions.eslint)] {
+            for (name, tool) in [("Prettier", &mut actions.prettier), ("ESLint fix", &mut actions.eslint), ("Stylelint fix", &mut actions.stylelint)] {
                 ui.group(|ui| {
                     ui.checkbox(&mut tool.enabled, format!("Run {name} on save"));
                     ui.horizontal(|ui| { ui.label("Executable (empty: project tool or PATH)"); ui.text_edit_singleline(&mut tool.executable); });
@@ -212,6 +340,7 @@ impl IdeApp {
                     ui.horizontal(|ui| { ui.label("File masks"); ui.text_edit_singleline(&mut tool.masks); });
                 });
             }
+            ui.checkbox(&mut actions.web_tools_in_templates, "Run Prettier / ESLint on <script> blocks of Blade, Twig, PHP and HTML templates");
             ui.group(|ui| {
                 ui.label("PHP files");
                 ui.checkbox(&mut actions.php_optimize_imports, "Optimize imports (remove unused, sort)");

@@ -1091,6 +1091,7 @@ impl IdeApp {
                 return self.page_php_frameworks_all(ui);
             }
             PhpSection::Smarty => return self.page_php_smarty(ui),
+            PhpSection::TemplateDataLanguages => return self.page_template_data_languages(ui),
             _ => {}
         }
         let dim = self.theme.text_dim;
@@ -1521,6 +1522,7 @@ pub(super) enum PhpSection {
     Twig,
     Smarty,
     Phing,
+    TemplateDataLanguages,
 }
 
 impl PhpSection {
@@ -1536,6 +1538,7 @@ impl PhpSection {
             PhpSection::Twig => "Languages & Frameworks › PHP › Twig",
             PhpSection::Smarty => "Languages & Frameworks › PHP › Smarty",
             PhpSection::Phing => "Languages & Frameworks › PHP › Phing",
+            PhpSection::TemplateDataLanguages => "Languages & Frameworks › Template Data Languages",
         }
     }
     fn summary(self) -> &'static str {
@@ -1550,6 +1553,7 @@ impl PhpSection {
             PhpSection::Twig => "Twig template delimiters and namespaces (phase 5).",
             PhpSection::Smarty => "Smarty template delimiters and plugin directories (phase 5).",
             PhpSection::Phing => "Phing build files and executable (optional).",
+            PhpSection::TemplateDataLanguages => "The language of the template text in PHP files, per directory.",
         }
     }
 }

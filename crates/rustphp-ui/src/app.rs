@@ -153,6 +153,7 @@ mod hierarchy_ui;
 mod php_hierarchy_ui;
 #[cfg(test)]
 pub(crate) use php_hierarchy_ui::php_diagram_for_tests;
+mod frontend_ui;
 mod http_workspace;
 mod i18n_workspace;
 #[cfg(test)]
@@ -621,6 +622,7 @@ enum BottomTool {
     Tests,
     Packages,
     Composer,
+    Npm,
     Hierarchy,
     Services,
     Coverage,
@@ -682,6 +684,7 @@ impl BottomTool {
             BottomTool::Tests => "Tests",
             BottomTool::Packages => "Python Packages",
             BottomTool::Composer => "Composer",
+            BottomTool::Npm => "npm",
             BottomTool::Hierarchy => "Hierarchy",
             BottomTool::Services => "Services",
             BottomTool::Coverage => "Coverage",
@@ -1208,6 +1211,7 @@ pub struct IdeApp {
     /// Symfony: the application model, the command popup.
     symfony: php_symfony_ui::Symfony,
     cms: php_cms_ui::Cms,
+    frontend: frontend_ui::Frontend,
     /// PHPUnit / Pest: pending coverage import, Create Test dialog, settings page.
     php_tests: php_test_ui::PhpTests,
     /// PHP quality tools: settings, on-the-fly analyses.
@@ -1491,6 +1495,7 @@ impl IdeApp {
             php_preview: None,
             symfony: Default::default(),
             cms: Default::default(),
+            frontend: Default::default(),
             php_tests: Default::default(),
             php_quality: Default::default(),
             php_commit: Default::default(),
@@ -2455,6 +2460,9 @@ impl IdeApp {
     /// Lines of the active editor that show a ▶ gutter icon.
     fn run_lines(&mut self, i: usize) -> Vec<usize> {
         if let Some(lines) = self.composer_run_lines(i) {
+            return lines;
+        }
+        if let Some(lines) = self.npm_run_lines(i) {
             return lines;
         }
         let tab = &mut self.tabs[i];
@@ -3533,6 +3541,9 @@ impl IdeApp {
         if self.cms_navigation(offset) {
             return;
         }
+        if self.frontend_navigation(offset) {
+            return;
+        }
         if self.template_php_navigation(offset) {
             return;
         }
@@ -3586,26 +3597,17 @@ impl IdeApp {
         {
             return;
         }
-        // Framework references (route names, hooks, services, templates) in
-        // PHP strings, YAML and templates come before the PHP engine.
-        if self.open_laravel_completion(explicit) {
-            return;
-        }
-        if self.open_symfony_completion(explicit) {
-            return;
-        }
-        if self.open_cms_completion(explicit) {
-            return;
-        }
-        // PHP: the native engine unless the language server is chosen for completion.
-        // Framework strings (Laravel keys, ORM columns, Symfony references)
-        // before the native PHP engine, which owns every other PHP position.
+        // Framework references in PHP strings, YAML and templates take precedence
+        // over native PHP identifiers; ask each contributor exactly once.
         if self.open_laravel_completion(explicit)
             || self.open_orm_completion(explicit)
             || self.open_symfony_completion(explicit)
+            || self.open_cms_completion(explicit)
+            || self.open_frontend_completion(explicit)
         {
             return;
         }
+        // PHP: the native engine unless the language server is chosen for completion.
         if self.open_php_completion(explicit, false) {
             return;
         }
@@ -3619,9 +3621,6 @@ impl IdeApp {
             return;
         }
         if self.open_markdown_completion(explicit) {
-            return;
-        }
-        if self.open_laravel_completion(explicit) {
             return;
         }
         if self.open_template_php_completion(explicit) {
@@ -7690,6 +7689,7 @@ impl IdeApp {
             }
             ToggleConcurrencyView => self.toggle_bottom(BottomTool::Concurrency),
             ToggleComposerView => self.toggle_bottom(BottomTool::Composer),
+            ToggleNpmView => self.toggle_bottom(BottomTool::Npm),
             RunArtisanCommand => self.open_artisan_popup(),
             LaravelTinker => self.open_laravel_tinker(),
             ComposerInstall => {
@@ -8975,7 +8975,12 @@ impl IdeApp {
         };
         let dir = Settings::config_dir().join("learn");
         let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join(format!("{}.py", id.replace('-', "_")));
+        let extension = if code.starts_with("<?php") {
+            "php"
+        } else {
+            "py"
+        };
+        let path = dir.join(format!("{}.{extension}", id.replace('-', "_")));
         if let Some(i) = self
             .tabs
             .iter()
@@ -9377,6 +9382,7 @@ impl IdeApp {
         }
         let controls_available = self.non_text_controls_available(ui.ctx());
         self.composer_editor_banner(ui, i);
+        self.npm_editor_banner(ui, i);
         self.php_ini_toolbar(ui, i);
         self.data_files_toolbar(ui, i);
         if ui
@@ -11050,6 +11056,7 @@ impl IdeApp {
                 }
             }
             BottomTool::Composer => self.composer_tool_ui(ui),
+            BottomTool::Npm => self.npm_tool_ui(ui),
             BottomTool::Packages => {
                 self.configure_package_context();
                 let mono = egui::FontId::new(
@@ -12708,7 +12715,7 @@ impl IdeApp {
             Dialog::TipOfTheDay(mut idx) => {
                 let mut open = true;
                 let theme = self.theme.clone();
-                let tips = TIPS;
+                let tips = tips();
                 idx %= tips.len();
                 egui::Window::new(crate::i18n::tr_static("Tip of the Day"))
                     .collapsible(false)
@@ -13651,6 +13658,7 @@ impl eframe::App for IdeApp {
         self.poll_symfony();
         self.symfony_console_ui(&ctx);
         self.poll_cms();
+        self.poll_frontend();
         self.cms_popups_ui(&ctx);
         self.poll_php_debug(&ctx);
         self.poll_php_test_coverage();
@@ -13794,6 +13802,7 @@ impl eframe::App for IdeApp {
                 "tests" => Some(BottomTool::Tests),
                 "packages" => Some(BottomTool::Packages),
                 "composer" => Some(BottomTool::Composer),
+                "npm" => Some(BottomTool::Npm),
                 "composer-vuln" => {
                     self.composer_panel.audit_pending = true;
                     Some(BottomTool::Composer)
@@ -14139,7 +14148,35 @@ RustPHP is a rustphp-style IDE written in Rust. The workspace is organized as in
 See `roadmap.md` in the repository for the complete feature list and status.
 "#;
 
-const TIPS: &[&str] = &[
+/// The Tip of the Day texts of this build (PHP tips in RustPHP).
+fn tips() -> &'static [&'static str] {
+    if crate::PYTHON {
+        PYTHON_TIPS
+    } else {
+        PHP_TIPS
+    }
+}
+
+/// PHP tips of the day (roadmap "PHP onboarding content").
+const PHP_TIPS: &[&str] = &[
+    "**Search Everywhere**: press `Shift` twice to find files, classes, functions, actions and settings from one popup.",
+    "**Alt+Enter** on a problem shows quick fixes: *Import class*, *Add return type*, *Remove unused import*, *Create method*.",
+    "**Composer**: `composer.json` gets package and version completion; the ▶ in the gutter runs a script, Ctrl+Click opens the installed package.",
+    "**Run a PHP file** with the ▶ next to `<?php` or `Ctrl+Shift+F10`; set the interpreter in Settings › PHP (local, Docker or SSH).",
+    "**Xdebug**: click the gutter to add a breakpoint and press `Shift+F9`; start listening for web sessions with the phone icon in the toolbar.",
+    "**PHPUnit and Pest**: run a test, a class or a directory from the gutter; failed tests are one click away from their assertion.",
+    "**Quality tools**: PHPStan, Psalm, PHP_CodeSniffer, PHP CS Fixer and Pint report on the fly; configure them in Settings › PHP › Quality Tools.",
+    "**Refactorings**: `Shift+F6` renames classes, methods and variables everywhere; `Ctrl+Alt+M` extracts a method, `Ctrl+Alt+V` a variable.",
+    "**Laravel and Symfony**: route names, config keys, views, services and templates complete and navigate with Ctrl+Click.",
+    "**WordPress hooks**: Ctrl+Click a hook name in `add_action()` to jump to its `do_action()` — or the other way round.",
+    "**Blade and Twig** get directive / tag completion, Emmet in the markup and Ctrl+Click on `@include` / `{% include %}`.",
+    "**PHP code style**: Settings › Editor › Code Style › PHP › *Set from…* applies PSR-12, PER, Symfony, Laravel, WordPress or Drupal presets.",
+    "**Local History** keeps snapshots of every save, reformat and refactoring — Edit → Show Local History to revert.",
+    "**npm**: the npm tool window runs `package.json` scripts with npm, Yarn, pnpm or Bun; dependency versions complete from the registry.",
+    "**Learn IDE Features** (Help menu) walks through completion, refactorings, Xdebug and PHPUnit in PHP practice files.",
+];
+
+const PYTHON_TIPS: &[&str] = &[
     "**Search Everywhere**: press `Shift` twice to find files, classes, symbols, actions and settings from one popup.",
     "**Alt+Enter** shows intentions and quick fixes for the problem at the caret — including *Create function*, *Add import* and *Convert to f-string*.",
     "**Live templates**: type `main` or `iter` and press `Tab`. Surround a selection with `Ctrl+Alt+T`.",

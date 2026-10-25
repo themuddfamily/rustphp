@@ -2076,5 +2076,19 @@
   "Parent class:": "親クラス:",
   "Interface": "インターフェース",
   "Trait": "トレイト",
-  "Enum": "列挙型"
+  "Enum": "列挙型",
+  "**Search Everywhere**: press `Shift` twice to find files, classes, functions, actions and settings from one popup.": "**どこでも検索**: `Shift` を 2 回押すと、ファイル、クラス、関数、アクション、設定を 1 つのポップアップで検索できます。",
+  "**Alt+Enter** on a problem shows quick fixes: *Import class*, *Add return type*, *Remove unused import*, *Create method*.": "問題箇所で **Alt+Enter** を押すとクイックフィックスが表示されます: *クラスをインポート*、*戻り値の型を追加*、*未使用の import を削除*、*メソッドを作成*。",
+  "**Composer**: `composer.json` gets package and version completion; the ▶ in the gutter runs a script, Ctrl+Click opens the installed package.": "**Composer**: `composer.json` ではパッケージとバージョンを補完できます。ガターの ▶ でスクリプトを実行し、Ctrl+クリックでインストール済みパッケージを開きます。",
+  "**Run a PHP file** with the ▶ next to `<?php` or `Ctrl+Shift+F10`; set the interpreter in Settings › PHP (local, Docker or SSH).": "**PHP ファイルの実行**: `<?php` の横の ▶ または `Ctrl+Shift+F10` で実行します。インタープリターは 設定 › PHP で指定します (ローカル、Docker、SSH)。",
+  "**Xdebug**: click the gutter to add a breakpoint and press `Shift+F9`; start listening for web sessions with the phone icon in the toolbar.": "**Xdebug**: ガターをクリックしてブレークポイントを追加し、`Shift+F9` を押します。Web セッションはツールバーの電話アイコンで待ち受けます。",
+  "**PHPUnit and Pest**: run a test, a class or a directory from the gutter; failed tests are one click away from their assertion.": "**PHPUnit と Pest**: ガターからテスト、クラス、ディレクトリを実行できます。失敗したテストからはワンクリックでアサーションに移動できます。",
+  "**Quality tools**: PHPStan, Psalm, PHP_CodeSniffer, PHP CS Fixer and Pint report on the fly; configure them in Settings › PHP › Quality Tools.": "**品質ツール**: PHPStan、Psalm、PHP_CodeSniffer、PHP CS Fixer、Pint が即座に問題を報告します。設定 › PHP › Quality Tools で構成します。",
+  "**Refactorings**: `Shift+F6` renames classes, methods and variables everywhere; `Ctrl+Alt+M` extracts a method, `Ctrl+Alt+V` a variable.": "**リファクタリング**: `Shift+F6` でクラス、メソッド、変数をすべての箇所で名前変更し、`Ctrl+Alt+M` でメソッド、`Ctrl+Alt+V` で変数を抽出します。",
+  "**Laravel and Symfony**: route names, config keys, views, services and templates complete and navigate with Ctrl+Click.": "**Laravel と Symfony**: ルート名、設定キー、ビュー、サービス、テンプレートを補完し、Ctrl+クリックで移動できます。",
+  "**WordPress hooks**: Ctrl+Click a hook name in `add_action()` to jump to its `do_action()` — or the other way round.": "**WordPress フック**: `add_action()` のフック名を Ctrl+クリックすると対応する `do_action()` に移動します。逆方向も可能です。",
+  "**Blade and Twig** get directive / tag completion, Emmet in the markup and Ctrl+Click on `@include` / `{% include %}`.": "**Blade と Twig** ではディレクティブ / タグの補完、マークアップでの Emmet、`@include` / `{% include %}` の Ctrl+クリックが使えます。",
+  "**PHP code style**: Settings › Editor › Code Style › PHP › *Set from…* applies PSR-12, PER, Symfony, Laravel, WordPress or Drupal presets.": "**PHP コードスタイル**: 設定 › エディター › コードスタイル › PHP › *Set from…* で PSR-12、PER、Symfony、Laravel、WordPress、Drupal のプリセットを適用できます。",
+  "**npm**: the npm tool window runs `package.json` scripts with npm, Yarn, pnpm or Bun; dependency versions complete from the registry.": "**npm**: npm ツールウィンドウで `package.json` のスクリプトを npm、Yarn、pnpm、Bun で実行できます。依存関係のバージョンはレジストリから補完されます。",
+  "**Learn IDE Features** (Help menu) walks through completion, refactorings, Xdebug and PHPUnit in PHP practice files.": "**IDE の機能を学ぶ** (ヘルプメニュー) では、PHP の練習ファイルで補完、リファクタリング、Xdebug、PHPUnit を順に学べます。"
 }

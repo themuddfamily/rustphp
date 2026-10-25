@@ -337,7 +337,7 @@ mod tests {
             for &action in Action::ALL {
                 assert!(!rustphp_i18n::tr_in(locale, action.english_text()).is_empty());
             }
-            for &tip in TIPS {
+            for &tip in PHP_TIPS.iter().chain(PYTHON_TIPS) {
                 let text = rustphp_i18n::tr_in(locale, tip);
                 assert!(!text.is_empty());
                 if locale != "en" {

@@ -50,7 +50,7 @@ pub use json::highlight_json;
 pub use jsx::highlight_jsx;
 pub use markdown::highlight_markdown;
 pub use neon::highlight_neon;
-pub use php::highlight_php;
+pub use php::{highlight_php, highlight_php_with_outer};
 pub use python::{highlight_python, highlight_python_with_parse};
 pub use requirements::highlight_requirements;
 pub use rst::highlight_rst;

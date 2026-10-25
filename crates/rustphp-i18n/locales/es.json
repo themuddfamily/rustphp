@@ -2104,5 +2104,19 @@
   "Parent class:": "Clase padre:",
   "Interface": "Interfaz",
   "Trait": "Trait",
-  "Enum": "Enumeración"
+  "Enum": "Enumeración",
+  "**Search Everywhere**: press `Shift` twice to find files, classes, functions, actions and settings from one popup.": "**Buscar en todas partes**: pulse `Shift` dos veces para encontrar archivos, clases, funciones, acciones y ajustes desde una ventana.",
+  "**Alt+Enter** on a problem shows quick fixes: *Import class*, *Add return type*, *Remove unused import*, *Create method*.": "**Alt+Enter** sobre un problema muestra correcciones rápidas: *Importar clase*, *Añadir tipo de retorno*, *Eliminar import sin usar*, *Crear método*.",
+  "**Composer**: `composer.json` gets package and version completion; the ▶ in the gutter runs a script, Ctrl+Click opens the installed package.": "**Composer**: `composer.json` tiene completado de paquetes y versiones; el ▶ del margen ejecuta un script y Ctrl+clic abre el paquete instalado.",
+  "**Run a PHP file** with the ▶ next to `<?php` or `Ctrl+Shift+F10`; set the interpreter in Settings › PHP (local, Docker or SSH).": "**Ejecute un archivo PHP** con el ▶ junto a `<?php` o `Ctrl+Shift+F10`; configure el intérprete en Ajustes › PHP (local, Docker o SSH).",
+  "**Xdebug**: click the gutter to add a breakpoint and press `Shift+F9`; start listening for web sessions with the phone icon in the toolbar.": "**Xdebug**: haga clic en el margen para añadir un punto de interrupción y pulse `Shift+F9`; escuche sesiones web con el icono del teléfono de la barra de herramientas.",
+  "**PHPUnit and Pest**: run a test, a class or a directory from the gutter; failed tests are one click away from their assertion.": "**PHPUnit y Pest**: ejecute una prueba, una clase o un directorio desde el margen; las pruebas fallidas están a un clic de su aserción.",
+  "**Quality tools**: PHPStan, Psalm, PHP_CodeSniffer, PHP CS Fixer and Pint report on the fly; configure them in Settings › PHP › Quality Tools.": "**Herramientas de calidad**: PHPStan, Psalm, PHP_CodeSniffer, PHP CS Fixer y Pint informan al instante; configúrelas en Ajustes › PHP › Quality Tools.",
+  "**Refactorings**: `Shift+F6` renames classes, methods and variables everywhere; `Ctrl+Alt+M` extracts a method, `Ctrl+Alt+V` a variable.": "**Refactorizaciones**: `Shift+F6` renombra clases, métodos y variables en todas partes; `Ctrl+Alt+M` extrae un método y `Ctrl+Alt+V` una variable.",
+  "**Laravel and Symfony**: route names, config keys, views, services and templates complete and navigate with Ctrl+Click.": "**Laravel y Symfony**: nombres de rutas, claves de configuración, vistas, servicios y plantillas se completan y se navegan con Ctrl+clic.",
+  "**WordPress hooks**: Ctrl+Click a hook name in `add_action()` to jump to its `do_action()` — or the other way round.": "**Hooks de WordPress**: Ctrl+clic en un nombre de hook en `add_action()` salta a su `do_action()`, y viceversa.",
+  "**Blade and Twig** get directive / tag completion, Emmet in the markup and Ctrl+Click on `@include` / `{% include %}`.": "**Blade y Twig** tienen completado de directivas y etiquetas, Emmet en el marcado y Ctrl+clic en `@include` / `{% include %}`.",
+  "**PHP code style**: Settings › Editor › Code Style › PHP › *Set from…* applies PSR-12, PER, Symfony, Laravel, WordPress or Drupal presets.": "**Estilo de código PHP**: Ajustes › Editor › Estilo de código › PHP › *Set from…* aplica los preajustes PSR-12, PER, Symfony, Laravel, WordPress o Drupal.",
+  "**npm**: the npm tool window runs `package.json` scripts with npm, Yarn, pnpm or Bun; dependency versions complete from the registry.": "**npm**: la ventana de npm ejecuta los scripts de `package.json` con npm, Yarn, pnpm o Bun; las versiones de las dependencias se completan desde el registro.",
+  "**Learn IDE Features** (Help menu) walks through completion, refactorings, Xdebug and PHPUnit in PHP practice files.": "**Aprender funciones del IDE** (menú Ayuda) recorre el completado, las refactorizaciones, Xdebug y PHPUnit en archivos de práctica PHP."
 }

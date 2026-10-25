@@ -384,6 +384,10 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
             ("PHP/Twig", SettingsPage::PhpSection(PhpSection::Twig)),
             ("PHP/Smarty", SettingsPage::PhpSection(PhpSection::Smarty)),
             ("PHP/Phing", SettingsPage::PhpSection(PhpSection::Phing)),
+            (
+                "Template Data Languages",
+                SettingsPage::PhpSection(PhpSection::TemplateDataLanguages),
+            ),
         ],
     ),
     (
