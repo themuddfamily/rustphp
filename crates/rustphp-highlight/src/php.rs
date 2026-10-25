@@ -179,6 +179,7 @@ impl Highlighter<'_> {
                 self.pending_params = true;
                 T::PhpKeyword
             }
+            K::Class if self.kind(self.prev(i)) == Some(K::DoubleColon) => T::PhpPredefined,
             k if CLASS_KEYWORDS.contains(&k) => T::PhpKeyword,
             k if k.is_keyword() || k.is_cast() => T::PhpKeyword,
             // Strings.
@@ -323,7 +324,8 @@ impl Highlighter<'_> {
     fn name(&self, i: usize) -> T {
         let text = self.text(i);
         let lower = text.to_ascii_lowercase();
-        let prev = self.kind(self.prev(i));
+        let previous = self.prev(i);
+        let prev = self.kind(previous);
         let next = self.kind(self.next(i));
         let in_attribute = matches!(prev, Some(K::Attribute | K::Comma))
             && self.attribute_depths.last().map(|d| d + 1) == Some(self.bracket_depth);
@@ -346,6 +348,11 @@ impl Highlighter<'_> {
                 };
             }
             Some(K::Function) => return T::PhpFunction,
+            Some(K::AmpersandFollowedByVarOrVararg | K::AmpersandNotFollowedByVarOrVararg)
+                if self.kind(previous.and_then(|p| self.prev(p))) == Some(K::Function) =>
+            {
+                return T::PhpFunction;
+            }
             // `const NAME`, but `const int NAME` (typed, PHP 8.3) starts with a type.
             Some(K::Const) if next == Some(K::Eq) => return T::PhpConstant,
             _ if next == Some(K::Eq) && self.after_typed_const(i) => return T::PhpConstant,
