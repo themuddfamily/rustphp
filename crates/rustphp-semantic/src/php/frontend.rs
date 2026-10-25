@@ -282,9 +282,17 @@ pub fn alpine_attribute_at(text: &str, offset: usize) -> Option<Range<usize>> {
     if before[tag_open..].contains('>') {
         return None;
     }
-    // Not inside an attribute value.
-    let quotes = before[tag_open..].bytes().filter(|&b| b == b'"').count();
-    if quotes % 2 == 1 {
+    // Ignore both quote styles inside attribute values, including JavaScript
+    // quotes nested within the other delimiter.
+    let mut quote = None;
+    for ch in before[tag_open..].chars() {
+        match (quote, ch) {
+            (None, '\'' | '"') => quote = Some(ch),
+            (Some(delimiter), current) if delimiter == current => quote = None,
+            _ => {}
+        }
+    }
+    if quote.is_some() {
         return None;
     }
     let start = before
@@ -783,6 +791,14 @@ mod tests {
         assert_eq!(&html[r], "x-sh");
         let inside = "<div x-data=\"{ x";
         assert!(alpine_attribute_at(inside, inside.len()).is_none());
+        let single_quoted = "<div x-data='{ hint: x-sh";
+        assert!(alpine_attribute_at(single_quoted, single_quoted.len()).is_none());
+        let mixed = "<?php $open = true; ?><div x-data='{ open: true }' x-sh @cli :cla";
+        for (prefix, expected) in [("x-sh", "x-sh"), ("@cli", "@cli"), (":cla", ":cla")] {
+            let offset = mixed.rfind(prefix).unwrap() + prefix.len();
+            let range = alpine_attribute_at(mixed, offset).unwrap();
+            assert_eq!(&mixed[range], expected);
+        }
         let html = "<p class=\"text-sm md:hover:bg-sk";
         let r = class_at(html, html.len()).unwrap();
         assert_eq!(&html[r], "bg-sk");
