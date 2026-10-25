@@ -48,6 +48,49 @@ fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
     ]
 }
 #[test]
+fn php_ctrl_q_renders_inherited_phpdoc_in_the_editor_popup() {
+    let root = tempfile::tempdir().unwrap();
+    let source = "<?php\nnamespace App;\nclass Base {\n /** Finds a record.\n  * @param int $id Positive id.\n  * @return string\n  * @throws \\RuntimeException on failure\n  * @deprecated use lookup()\n  * @see https://example.test/guide Guide\n  */\n public function find(int $id): string { return ''; }\n}\nclass Child extends Base {\n /** {@inheritDoc} */\n public function find(int $id): string { return ''; }\n}\n(new Child)->find(1);\n";
+    let path = root.path().join("main.php");
+    std::fs::write(&path, source).unwrap();
+    let mut settings = Settings::default();
+    settings.trust_project(root.path());
+    settings.php_language_server.automatic = false;
+    settings.php_language_server.engine = rustphp_settings::php_language_server::Engine::Native;
+    let mut app = IdeApp::new(settings, Some(root.path().into()));
+    app.open_file(&path);
+    let index = app.active.unwrap();
+    let caret = source.rfind("find(1)").unwrap() + 2;
+    app.tabs[index].state.set_carets(vec![Caret::at(TextSize::new(caret as u32))]);
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx);
+    app.focus_editor = true;
+    frame(&mut app, &ctx, 0.0, vec![]);
+    frame(&mut app, &ctx, 0.02, vec![]);
+    frame(&mut app, &ctx, 0.1, key(egui::Key::Q, egui::Modifiers::CTRL));
+    let doc = app.quick_doc.as_ref().expect("PHP Ctrl+Q documentation");
+    assert!(doc.signature.contains("function find(int $id): string"));
+    let markdown = doc.docstring.as_deref().unwrap_or_default();
+    for fragment in ["Finds a record.", "**Parameters:**", "**Returns:**", "**Throws:**", "**Deprecated**", "[Guide](https://example.test/guide)"] {
+        assert!(markdown.contains(fragment), "{fragment} missing: {markdown}");
+    }
+    assert!(!markdown.contains("inheritDoc"));
+    let output = ctx.run_ui(egui::RawInput {
+        time: Some(0.12), focused: true,
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 650.0))),
+        ..Default::default()
+    }, |ui| {
+        app.global_shortcuts(ui);
+        egui::CentralPanel::default().show(ui, |ui| app.editor_area(ui));
+    });
+    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Text(text) if text.galley.text() == "Documentation")),
+        "Ctrl+Q draws the PHP popup, not just state");
+    output.drop_without_applying_deltas();
+    assert_eq!(app.tabs[index].state.doc.text(), source);
+}
+
+#[test]
 fn actual_ctrl_q_escape_pin_and_dock_action_preserve_document_and_keyboard_ownership() {
     let (_root, mut app, ctx, source) = fixture();
     let i = app.active.unwrap();

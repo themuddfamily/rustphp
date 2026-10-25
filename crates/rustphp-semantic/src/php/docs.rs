@@ -444,6 +444,29 @@ pub fn render_doc(doc: &str) -> String {
     out.trim().to_string()
 }
 
+/// The class's own documentation or the nearest documented parent class.
+fn class_doc(db: &PhpDb, class: &ClassInfo) -> Option<String> {
+    let own = doc_comment_at(db, &class.location);
+    if own.as_deref().is_some_and(|doc| !inherits(doc)) {
+        return own;
+    }
+    let mut parent = class.parent.clone();
+    let mut seen = HashSet::new();
+    while let Some(fqn) = parent {
+        if !seen.insert(fqn.to_ascii_lowercase()) || seen.len() > 24 {
+            break;
+        }
+        let Some(ancestor) = db.class(&fqn) else { break };
+        if let Some(doc) = doc_comment_at(db, &ancestor.location) {
+            if !inherits(&doc) {
+                return Some(doc);
+            }
+        }
+        parent = ancestor.parent.clone();
+    }
+    own
+}
+
 /// The doc comment of `m`, or of the nearest documented declaration of
 /// the same member up the hierarchy (`{@inheritDoc}`, no doc comment).
 fn member_doc(db: &PhpDb, m: &MemberRef) -> Option<String> {
@@ -619,7 +642,7 @@ pub fn documentation(db: &PhpDb, path: &Path, offset: TextSize) -> Option<PhpDoc
     let (signature, doc, origin, location) = match &resolved {
         Resolved::Class { fqn, class } => {
             let class = class.as_ref()?;
-            let doc = doc_comment_at(db, &class.location);
+            let doc = class_doc(db, class);
             let ns = fqn.rsplit_once('\\').map_or("", |(n, _)| n).to_string();
             (
                 class_signature(class, &names),
@@ -781,6 +804,36 @@ mod tests {
             package_of(&vendor.join("other/pkg/src/B.php")).as_deref(),
             Some("Composer package other/pkg")
         );
+    }
+
+    #[test]
+    fn quick_documentation_inherits_class_docs_and_shows_installed_vendor_metadata() {
+        let source = MemorySource::new();
+        source.insert(
+            "/p/vendor/acme/tool/src/Base.php",
+            "<?php namespace Acme;\n/** Base summary. See {@link https://example.test/api the API}.\n * @see https://example.test/guide Guide\n */\nclass Base {}\n",
+        );
+        source.insert(
+            "/p/vendor/composer/installed.json",
+            r#"{"packages":[{"name":"acme/tool","pretty_version":"v2.1.0","description":"Tools for models."}]}"#,
+        );
+        source.insert(
+            "/p/src/Child.php",
+            "<?php namespace App;\n/** {@inheritDoc} */\nclass Child extends \\Acme\\Base {}\n",
+        );
+        let db = PhpDb::new(Arc::new(source));
+        let main = "<?php namespace App;\nnew Child();\nnew \\Acme\\Base();\n";
+        let path = Path::new("/p/src/main.php");
+        db.set_overlay(path, main);
+        let child = documentation(&db, path, TextSize::new((main.find("Child").unwrap() + 1) as u32)).unwrap();
+        assert!(child.contents.starts_with("```php\nclass Child extends \\Acme\\Base\n```"), "{}", child.contents);
+        assert!(child.contents.contains("Base summary."), "{}", child.contents);
+        assert!(child.contents.contains("[the API](https://example.test/api)"));
+        assert!(!child.contents.contains("inheritDoc"));
+        let base = documentation(&db, path, TextSize::new((main.rfind("Base").unwrap() + 1) as u32)).unwrap();
+        assert!(base.origin.contains("Composer package acme/tool v2.1.0"), "{}", base.origin);
+        assert_eq!(base.contents.matches("*Tools for models.*").count(), 1);
+        assert!(base.contents.contains("[Guide](https://example.test/guide)"));
     }
 
     #[test]
