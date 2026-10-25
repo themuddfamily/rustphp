@@ -6,12 +6,12 @@
 
 #[cfg(feature = "python")]
 mod expr;
+#[cfg(not(feature = "python"))]
+mod grammar_disabled;
 #[cfg(feature = "python")]
 mod pattern;
 #[cfg(feature = "python")]
 mod stmt;
-#[cfg(not(feature = "python"))]
-mod grammar_disabled;
 #[cfg(not(feature = "python"))]
 use grammar_disabled::{expr, stmt};
 #[cfg(all(test, feature = "python"))]

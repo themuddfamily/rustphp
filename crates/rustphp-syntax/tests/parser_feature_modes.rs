@@ -12,10 +12,15 @@ fn python_grammar_remains_available_when_opted_in() {
 #[test]
 fn python_grammar_rejects_source_but_php_cst_still_round_trips() {
     let source = "def greet(name):\n    return name\n";
-    for parse in [rustphp_syntax::parse(source), rustphp_syntax::parse_expression(source)] {
+    for parse in [
+        rustphp_syntax::parse(source),
+        rustphp_syntax::parse_expression(source),
+    ] {
         assert_eq!(parse.syntax_node().text().to_string(), source);
         assert!(parse.errors().iter().any(|error| {
-            error.message.contains("Python tokenization requires the python feature")
+            error
+                .message
+                .contains("Python tokenization requires the python feature")
         }));
     }
 
