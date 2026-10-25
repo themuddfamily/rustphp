@@ -87,12 +87,16 @@ fn magic_class_constant_and_by_reference_declarations_use_php_attributes() {
     let src = "<?php $name = Foo::class; $object = new class {}; function &getValue(): object { return $object; }";
     let got = tags(src);
     assert_eq!(
-        got.iter().filter(|(text, tag)| *text == "class" && *tag == T::PhpPredefined).count(),
+        got.iter()
+            .filter(|(text, tag)| *text == "class" && *tag == T::PhpPredefined)
+            .count(),
         1,
         "::class is a predefined PHP symbol: {got:?}"
     );
     assert_eq!(
-        got.iter().filter(|(text, tag)| *text == "class" && *tag == T::PhpKeyword).count(),
+        got.iter()
+            .filter(|(text, tag)| *text == "class" && *tag == T::PhpKeyword)
+            .count(),
         1,
         "anonymous class retains keyword highlighting: {got:?}"
     );
