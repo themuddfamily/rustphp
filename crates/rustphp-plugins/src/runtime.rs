@@ -351,6 +351,9 @@ pub fn invoke(
     if !manifest.capabilities.contains(&Capability::DocumentRead) {
         request.document = None;
     }
+    if !manifest.capabilities.contains(&Capability::PhpSemantic) {
+        request.php = None;
+    }
     let payload = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
     if payload.len() > MAX_MESSAGE {
         return Err("Plugin request exceeds 1 MiB".into());
@@ -714,5 +717,50 @@ mod fixtures {
         assert_ne!(grant, digest(directory.path(), &manifest).unwrap());
         std::fs::write(directory.path().join("plugin.json"),serde_json::json!({"runtime":{"api_version":1,"module":"plugin.wasm","capabilities":["document_write"]}}).to_string()).unwrap();
         assert!(digest(directory.path(), &manifest).is_err());
+    }
+
+    #[test]
+    fn php_semantic_context_reaches_a_real_guest_only_with_the_capability() {
+        let wasm = include_bytes!("../tests/fixtures/php_context_guest.wasm");
+        for (capabilities, expected) in [
+            (BTreeSet::from([Capability::PhpSemantic]), "php"),
+            (BTreeSet::new(), "no php"),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let manifest = RuntimeManifest {
+                api_version: 1,
+                module: "plugin.wasm".into(),
+                capabilities,
+            };
+            std::fs::write(
+                directory.path().join("plugin.json"),
+                serde_json::json!({"runtime": manifest}).to_string(),
+            )
+            .unwrap();
+            std::fs::write(directory.path().join("plugin.wasm"), wasm).unwrap();
+            let grant = digest(directory.path(), &manifest).unwrap();
+            let request = Request {
+                api_version: 1,
+                event: "document".into(),
+                action: None,
+                document: None,
+                php: Some(PhpContext {
+                    namespace: "App".into(),
+                    class: Some("App\\User".into()),
+                    symbol_kind: Some("method".into()),
+                    symbol: Some("App\\User::save".into()),
+                    ..Default::default()
+                }),
+            };
+            let response = invoke(
+                directory.path(),
+                &manifest,
+                &grant,
+                request,
+                &Default::default(),
+            )
+            .unwrap();
+            assert_eq!(response.status, expected);
+        }
     }
 }

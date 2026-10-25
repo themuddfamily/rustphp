@@ -258,6 +258,56 @@ pub fn export_shared(
         written.push((bundle.save(&out_dir).map_err(|e| e.to_string())?, count));
     }
     if let Some(autoload) = ProjectAutoload::load(root) {
+        // The project's own sources (its PSR-4/PSR-0 directories), so a
+        // fresh checkout or another machine can start from them.
+        let project_name = std::fs::read_to_string(root.join("composer.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|j| j["name"].as_str().map(str::to_string))
+            .unwrap_or_else(|| {
+                root.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "project".into())
+            });
+        let mut dirs: Vec<PathBuf> = autoload
+            .project
+            .psr4
+            .iter()
+            .chain(&autoload.project.psr0)
+            .map(|rule| rule.path.clone())
+            .filter(|dir| {
+                dir.is_dir()
+                    && dir.starts_with(root)
+                    && !dir.starts_with(&autoload.project.vendor_dir)
+            })
+            .collect();
+        dirs.sort();
+        dirs.dedup();
+        for dir in dirs {
+            let relative = dir
+                .strip_prefix(root)
+                .map(|r| r.to_string_lossy().replace('/', "-"))
+                .unwrap_or_default();
+            let bundle = rustphp_index::php::PhpSharedIndex::export(
+                &format!(
+                    "{project_name}/{}",
+                    if relative.is_empty() {
+                        "root"
+                    } else {
+                        &relative
+                    }
+                ),
+                "local",
+                None,
+                &dir,
+                &ParserScanner,
+            );
+            if bundle.entries.is_empty() {
+                continue;
+            }
+            let count = bundle.entries.len();
+            written.push((bundle.save(&out_dir).map_err(|e| e.to_string())?, count));
+        }
         for package in &autoload.packages {
             if !all_packages && !popular(&package.name) {
                 continue;
@@ -592,6 +642,31 @@ mod tests {
         let again = super::build(&root, &[root.join("legacy")], &cache, None);
         assert_eq!(again.stats.scanned, 0);
         assert_eq!(again.stats.symbols, build.stats.symbols);
+    }
+
+    #[test]
+    fn shared_index_export_includes_the_project_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("app");
+        write(
+            &root.join("composer.json"),
+            r#"{"name": "demo/app", "autoload": {"psr-4": {"App\\": "src/"}}}"#,
+        );
+        write(
+            &root.join("src/User.php"),
+            "<?php\nnamespace App;\nclass User {}\n",
+        );
+        let cache = tempfile::tempdir().unwrap();
+        let written = export_shared(&root, cache.path(), &[], false).unwrap();
+        let names: Vec<String> = written
+            .iter()
+            .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            written.iter().any(|(p, files)| *files == 1
+                && p.file_name().unwrap().to_string_lossy().contains("src")),
+            "{names:?}"
+        );
     }
 
     /// Indexes a real Composer project and reports the timing:
