@@ -178,7 +178,7 @@ fn literal_of(node: &PhpSyntaxNode, source: &str) -> Option<Literal> {
             let content_start = start.text_range().end();
             let end_line_start = {
                 let at = usize::from(end.text_range().start());
-                source[..at].rfind('\n').map_or(at, |i| i)
+                source[..at].rfind('\n').unwrap_or(at)
             };
             let indent = end.text().len() - end.text().trim_start().len();
             let content_end = TextSize::from(end_line_start.max(usize::from(content_start)) as u32);
