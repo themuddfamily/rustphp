@@ -230,6 +230,7 @@ fn php_corpus_counts() {
     let options = Options {
         level: Some((8, 4)),
         composer: None,
+        ..Default::default()
     };
     for path in &targets {
         let laravel = path.to_string_lossy().contains("laravel");
@@ -473,6 +474,7 @@ fn composer_dependencies_of_php_code() {
     let options = Options {
         level: None,
         composer: Some(Arc::new(facts)),
+        ..Default::default()
     };
     let problems: Vec<String> = inspect_with(&db, &path, &options)
         .into_iter()
@@ -486,6 +488,26 @@ fn composer_dependencies_of_php_code() {
             "'trans/thing' is not required in composer.json (it is installed only as a dependency of another package)",
             "The 'mbstring' extension is used but 'ext-mbstring' is not required in composer.json",
         ]
+    );
+}
+
+#[test]
+fn psr4_checks_use_source_root_prefixes_without_composer() {
+    let source = "<?php\nnamespace Shop\\Wrong;\n\nfinal class Cart\n{\n}\n";
+    let path = PathBuf::from("/project/lib/Billing/Cart.php");
+    let db = db_with(&[(path.clone(), source.to_string())]);
+    let options = Options {
+        root_prefixes: vec![("Shop".into(), PathBuf::from("/project/lib"))],
+        ..Default::default()
+    };
+    let messages: Vec<String> = inspect_with(&db, &path, &options)
+        .into_iter()
+        .filter(|p| p.diagnostic.code == PSR4_MISMATCH)
+        .map(|p| p.diagnostic.message)
+        .collect();
+    assert_eq!(
+        messages,
+        ["Namespace 'Shop\\Wrong' does not match the directory: PSR-4 expects 'Shop\\Billing'"]
     );
 }
 

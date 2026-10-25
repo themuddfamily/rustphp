@@ -611,6 +611,17 @@ pub fn candidates(db: &PhpDb, facts: &ClassFacts, implement: bool) -> Vec<Candid
 
 /// The method stubs for `chosen`.
 pub fn method_stubs(facts: &ClassFacts, chosen: &[Candidate], options: &GenerateOptions) -> String {
+    method_stubs_with(facts, chosen, options, &|_, _| None)
+}
+
+/// Implement/override method bodies from PHP code templates; without a
+/// matching template the built-in parent call or TODO body is used.
+pub fn method_stubs_with(
+    facts: &ClassFacts,
+    chosen: &[Candidate],
+    options: &GenerateOptions,
+    render: TemplateRenderer,
+) -> String {
     let u = &facts.unit;
     let names = &facts.names;
     let mut out = String::new();
@@ -634,17 +645,46 @@ pub fn method_stubs(facts: &ClassFacts, chosen: &[Candidate], options: &Generate
         if options.override_attribute && !c.abstract_() {
             out.push_str("\n#[\\Override]");
         }
-        let body = if c.abstract_() {
+        let args: Vec<String> = m
+            .params
+            .iter()
+            .map(|p| format!("{}${}", if p.variadic { "..." } else { "" }, p.name))
+            .collect();
+        let void = matches!(m.declared_return, Some(PhpType::Void | PhpType::Never))
+            || m.name == "__construct";
+        let vars = [
+            ("NAME", m.name.clone()),
+            ("PARAM_LIST", args.join(", ")),
+            (
+                "RETURN",
+                if void {
+                    String::new()
+                } else {
+                    "return ".into()
+                },
+            ),
+        ];
+        let template = if c.abstract_() {
+            render("PHP Implemented Method Body", &vars)
+        } else {
+            render("PHP Overridden Method Body", &vars)
+        };
+        let body = if let Some(template) = template {
+            unit_indent(template.trim_end(), u)
+                .lines()
+                .map(|line| {
+                    if line.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{u}{line}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else if c.abstract_() {
             format!("{u}// TODO: Implement {}() method.", m.name)
         } else {
-            let args: Vec<String> = m
-                .params
-                .iter()
-                .map(|p| format!("{}${}", if p.variadic { "..." } else { "" }, p.name))
-                .collect();
             let call = format!("parent::{}({})", m.name, args.join(", "));
-            let void = matches!(m.declared_return, Some(PhpType::Void | PhpType::Never))
-                || m.name == "__construct";
             if void {
                 format!("{u}{call};")
             } else {
@@ -959,6 +999,14 @@ mod tests {
         let code = method_stubs(&f, &implement, &options);
         assert!(code.contains("    protected function table(): string\n    {\n        // TODO: Implement table() method.\n    }"), "{code}");
         assert!(!code.contains("Override"));
+        let custom = method_stubs_with(&f, &implement, &options, &|name, vars| {
+            (name == "PHP Implemented Method Body")
+                .then(|| format!("// custom implementation of {}", vars[0].1))
+        });
+        assert!(
+            custom.contains("        // custom implementation of table"),
+            "{custom}"
+        );
     }
 
     #[test]

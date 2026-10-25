@@ -176,6 +176,43 @@ pub fn overloads_of(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Vec<Callee
         return Vec::new();
     };
     let mut out = vec![first];
+    // Runtime stubs can declare a function more than once (`strtr` has
+    // signatures with two and three arguments). Preserve both in Parameter Info.
+    if call.kind().node() == Some(N::FuncCall) {
+        if let Some(location) = out[0].location.clone() {
+            if let Some(model) = db.file_model(&location.path) {
+                let name = out[0].name.clone();
+                let display = out[0].display.clone();
+                for function in model
+                    .functions
+                    .iter()
+                    .filter(|f| f.name.eq_ignore_ascii_case(&name))
+                {
+                    let same = out.iter().any(|c| {
+                        c.params.len() == function.params.len()
+                            && c.params
+                                .iter()
+                                .zip(&function.params)
+                                .all(|(a, b)| a.name == b.name && a.ty == b.ty)
+                    });
+                    if !same {
+                        out.push(Callee {
+                            display: display.clone(),
+                            name: function.name.clone(),
+                            params: function.params.clone(),
+                            return_type: function.return_type.clone(),
+                            location: Some(function.location.clone()),
+                            description: function.description.clone(),
+                            deprecated: function.deprecated,
+                            constructor: false,
+                            throws: function.throws.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        return out;
+    }
     if !matches!(
         call.kind().node(),
         Some(N::MethodCall | N::NullsafeMethodCall | N::StaticCall)
@@ -230,6 +267,52 @@ pub fn overloads_of(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Vec<Callee
                 constructor: false,
                 throws: method.throws.clone(),
             });
+        }
+        // A declared method wins name resolution, but class PHPDoc can still
+        // document additional signatures of that same method.
+        if let Some(doc) = super::docs::doc_comment_at(db, &class.location) {
+            if let Some(parse) = db.parse(&class.location.path) {
+                let names = NameContext::at(&parse.syntax_node(), class.location.range.start());
+                for method in super::phpdoc::parse(&doc, &names)
+                    .methods
+                    .into_iter()
+                    .filter(|m| m.name.eq_ignore_ascii_case(&name))
+                {
+                    let params: Vec<ParamInfo> = method
+                        .params
+                        .iter()
+                        .map(|(name, ty)| ParamInfo {
+                            name: name.clone(),
+                            ty: ty.substitute(Some(&receiver_ty), &bindings),
+                            has_default: false,
+                            default: None,
+                            variadic: false,
+                            by_ref: false,
+                            promoted: false,
+                        })
+                        .collect();
+                    if out.iter().any(|c| {
+                        c.params.len() == params.len()
+                            && c.params
+                                .iter()
+                                .zip(&params)
+                                .all(|(a, b)| a.name == b.name && a.ty == b.ty)
+                    }) {
+                        continue;
+                    }
+                    out.push(Callee {
+                        display: format!("{}::{}", class.name, method.name),
+                        name: method.name,
+                        params,
+                        return_type: method.return_type.substitute(Some(&receiver_ty), &bindings),
+                        location: Some(class.location.clone()),
+                        description: String::new(),
+                        deprecated: class.deprecated,
+                        constructor: false,
+                        throws: Vec::new(),
+                    });
+                }
+            }
         }
     }
     out
@@ -467,6 +550,32 @@ mod tests {
         let text = text.replace('|', "");
         db.set_overlay(path, &text);
         signature_help(db, Path::new(path), TextSize::new(offset as u32))
+    }
+
+    #[test]
+    fn global_function_overloads_and_real_method_doc_overloads() {
+        let db = db(&[
+            (
+                "/p/stubs.php",
+                "<?php\nfunction strtr(string $string, string $from, string $to): string {}\nfunction strtr(string $string, array $replace_pairs): string {}\n",
+            ),
+            (
+                "/p/Repo.php",
+                "<?php namespace App;\n/**\n * @method static find(int $id, string $by)\n */\nclass Repo {\n public function find(int $id) {}\n}\n",
+            ),
+        ]);
+        let h = help_at(&db, "/p/main.php", "<?php\nstrtr('a', |);\n").unwrap();
+        assert_eq!(h.overloads, 2);
+        let h = help_at(&db, "/p/main.php", "<?php\nstrtr('a', 'b', |);\n").unwrap();
+        assert_eq!(h.active, Some(2));
+        let h = help_at(
+            &db,
+            "/p/main.php",
+            "<?php namespace App;\n(new Repo)->find(1, |);\n",
+        )
+        .unwrap();
+        assert_eq!(h.overloads, 2, "{:?}", h.signatures);
+        assert!(h.label.contains("string $by"), "{}", h.label);
     }
 
     #[test]

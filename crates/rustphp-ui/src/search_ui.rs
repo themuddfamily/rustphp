@@ -1541,13 +1541,40 @@ impl SearchEverywhere {
             return Vec::new();
         };
         let include_non_project = self.include_non_project;
+        // `Class::method`, `Class::CONST` and `Class->prop` queries: the
+        // member part searched, kept where the class part matches.
+        let member_query = query
+            .split_once("::")
+            .map(|(c, m)| (c, m, false))
+            .or_else(|| query.split_once("->").map(|(c, m)| (c, m, true)))
+            .filter(|_| !classes_only);
+        let (needle, class_part, properties) = match member_query {
+            Some((class, member, props)) => (
+                member,
+                Some(class.trim_start_matches('\\').to_ascii_lowercase()),
+                props,
+            ),
+            None => (query, None, false),
+        };
+        if needle.trim().is_empty() && class_part.is_some() {
+            return Vec::new();
+        }
         build
             .index
             .search(
-                query,
+                needle,
                 |kind| {
                     if classes_only {
                         kind.is_class_like()
+                    } else if class_part.is_some() {
+                        if properties {
+                            matches!(kind, K::Property)
+                        } else {
+                            matches!(
+                                kind,
+                                K::Method | K::ClassConstant | K::EnumCase | K::Property
+                            )
+                        }
                     } else {
                         !matches!(kind, K::Property)
                     }
@@ -1557,6 +1584,14 @@ impl SearchEverywhere {
             )
             .into_iter()
             .filter(|hit| include_non_project || hit.file.origin == PhpOrigin::Project)
+            .filter(|hit| match &class_part {
+                Some(class) => hit.symbol.fqn.rsplit_once("::").is_some_and(|(owner, _)| {
+                    let owner = owner.trim_start_matches('\\').to_ascii_lowercase();
+                    let short = owner.rsplit('\\').next().unwrap_or(&owner).to_string();
+                    short.starts_with(class.as_str()) || owner.ends_with(class.as_str())
+                }),
+                None => true,
+            })
             .map(|hit| {
                 let symbol = hit.symbol;
                 let kind = match symbol.kind {
@@ -1584,7 +1619,7 @@ impl SearchEverywhere {
                         .unwrap_or_default(),
                     PhpOrigin::Stub(extension) => format!("PHP runtime · {extension}"),
                 };
-                let score = everywhere_features::match_score(&symbol.name, query).unwrap_or(0)
+                let score = everywhere_features::match_score(&symbol.name, needle).unwrap_or(0)
                     + if hit.file.origin == PhpOrigin::Project {
                         20
                     } else {

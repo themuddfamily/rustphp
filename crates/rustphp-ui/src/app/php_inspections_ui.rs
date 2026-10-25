@@ -134,13 +134,20 @@ impl IdeApp {
     /// first index is being built).
     pub(super) fn php_index_db(&mut self) -> Option<Arc<PhpDb>> {
         let build = self.php_index.current()?;
-        let generation = self.php_index.generation();
+        let trusted = !self.project_safe_mode();
+        let generation = self.php_index.generation() * 2 + u64::from(trusted);
         if let Some((cached, db)) = &self.php_inspections.db {
             if *cached == generation {
                 return Some(db.clone());
             }
         }
-        let db = Arc::new(PhpDb::new(Arc::new(BuildSource(build))));
+        let source: Arc<dyn PhpSource> = Arc::new(BuildSource(build));
+        let source: Arc<dyn PhpSource> = if trusted {
+            source
+        } else {
+            Arc::new(rustphp_semantic::php::WithoutMeta(source))
+        };
+        let db = Arc::new(PhpDb::new(source));
         self.php_inspections.db = Some((generation, db.clone()));
         Some(db)
     }
@@ -163,6 +170,18 @@ impl IdeApp {
                     level: Some((major as u8, minor as u8)),
                     composer: rustphp_analysis::php::composer::ComposerFacts::load(root)
                         .map(Arc::new),
+                    root_prefixes: self
+                        .project
+                        .as_ref()
+                        .map(|p| {
+                            p.tree
+                                .model()
+                                .package_prefixes
+                                .iter()
+                                .map(|(dir, prefix)| (prefix.clone(), dir.clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                 }
             }
             None => Default::default(),

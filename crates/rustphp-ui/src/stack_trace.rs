@@ -235,7 +235,88 @@ fn thread_header(line: &str) -> Option<Thread> {
         },
     })
 }
+/// Whether pasted text is an HTML page (a PHP / Symfony / Laravel error
+/// page copied with its markup).
+fn looks_like_html(text: &str) -> bool {
+    let mut end = text.len().min(4096);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let head = text[..end].to_ascii_lowercase();
+    head.contains("<html")
+        || head.contains("<!doctype html")
+        || head.contains("<br />")
+        || head.contains("<b>fatal error</b>")
+        || (head.matches("</div>").count()
+            + head.matches("</span>").count()
+            + head.matches("</td>").count())
+            >= 3
+}
+
+/// The text of an HTML page: block tags and `<br>` become line breaks,
+/// other tags disappear, scripts and styles are dropped and common entities
+/// are decoded.
+fn html_to_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let Some(end) = rest[start..].find('>') else {
+            out.push_str(&rest[start..]);
+            rest = "";
+            break;
+        };
+        let tag = rest[start + 1..start + end].trim().to_ascii_lowercase();
+        let name: String = tag
+            .trim_start_matches('/')
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .collect();
+        rest = &rest[start + end + 1..];
+        if !tag.starts_with('/') && matches!(name.as_str(), "script" | "style") {
+            // Skip to the closing tag.
+            let close = format!("</{name}");
+            match rest.to_ascii_lowercase().find(&close) {
+                Some(i) => rest = &rest[i..],
+                None => rest = "",
+            }
+            continue;
+        }
+        if matches!(
+            name.as_str(),
+            "br" | "p"
+                | "div"
+                | "li"
+                | "tr"
+                | "pre"
+                | "h1"
+                | "h2"
+                | "h3"
+                | "table"
+                | "section"
+                | "header"
+        ) {
+            out.push('\n');
+        }
+    }
+    out.push_str(rest);
+    out.replace("&gt;", ">")
+        .replace("&lt;", "<")
+        .replace("&quot;", "\"")
+        .replace("&#039;", "'")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+}
+
 pub fn parse(text: &str) -> Analysis {
+    let html;
+    let text = if looks_like_html(text) {
+        html = html_to_text(text);
+        html.as_str()
+    } else {
+        text
+    };
     let (text, truncated) = bounded_text(text);
     let mut result = Analysis {
         truncated,
@@ -551,6 +632,34 @@ mod tests {
         };
         assert_eq!(resolve(&unc, &[], &[], None), Resolution::Unavailable);
     }
+    #[test]
+    fn html_detection_does_not_split_a_utf8_character() {
+        let text = format!("{}é", " ".repeat(4095));
+        assert!(!super::looks_like_html(&text));
+    }
+
+    #[test]
+    fn php_html_error_pages_become_frames() {
+        let page = "<br />\n<b>Fatal error</b>:  Uncaught Exception: boom in /var/www/app/boom.php:7\nStack trace:\n#0 /var/www/app/index.php(12): Repo-&gt;find()\n#1 {main}\n  thrown in <b>/var/www/app/boom.php</b> on line <b>7</b><br />\n<div class=\"trace\"><span>at Foo-&gt;bar()</span> in <a>/srv/src/Foo.php</a> (line 31)</div><div></div><div></div>";
+        let a = parse(page);
+        let at = |path_end: &str, line: usize| {
+            a.frames.iter().any(|f| {
+                f.language == Language::Php
+                    && f.source
+                        .as_ref()
+                        .is_some_and(|s| s.path.ends_with(path_end) && s.line == line)
+            })
+        };
+        assert!(at("app/index.php", 12), "{:?}", a.frames);
+        assert!(at("app/boom.php", 7), "{:?}", a.frames);
+        assert!(
+            a.frames.iter().any(|f| f.symbol == "Repo->find()"),
+            "{:?}",
+            a.frames
+        );
+        assert!(!a.lines.iter().any(|l| l.contains("<b>")));
+    }
+
     #[test]
     fn php_fatal_errors_traces_laravel_and_symfony_pages_become_frames() {
         let a = parse(PHP);

@@ -2277,6 +2277,9 @@ impl EditorState {
             if usize::from(self.doc.len()) > 2 * 1024 * 1024 || self.is_large_file() {
                 return Vec::new();
             }
+            if self.language == Language::Php {
+                return super::php_structure::outline(&self.doc.text());
+            }
             if let Some(path) = &self.path {
                 return super::data_documents::outline(&self.doc.text(), path);
             }

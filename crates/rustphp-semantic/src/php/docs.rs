@@ -147,7 +147,43 @@ fn member_signature(m: &MemberRef, names: &NameContext) -> String {
     }
 }
 
-/// `vendor/acme/tool` → `acme/tool`; runtime stubs → their extension.
+/// The version and description of an installed Composer package, from
+/// `vendor/composer/installed.json` (Composer 1 and 2 layouts).
+fn installed_package(db: &PhpDb, path: &Path) -> Option<(String, String)> {
+    let parts: Vec<_> = path.components().collect();
+    let i = parts.iter().rposition(|c| c.as_os_str() == "vendor")?;
+    let vendor: std::path::PathBuf = parts[..=i].iter().collect();
+    let name = format!(
+        "{}/{}",
+        parts.get(i + 1)?.as_os_str().to_string_lossy(),
+        parts.get(i + 2)?.as_os_str().to_string_lossy()
+    );
+    let text = db.source().read(&vendor.join("composer/installed.json"))?;
+    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let packages = json
+        .get("packages")
+        .and_then(|p| p.as_array())
+        .or_else(|| json.as_array())?;
+    let package = packages.iter().find(|p| {
+        p.get("name")
+            .and_then(|n| n.as_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(&name))
+    })?;
+    let version = package
+        .get("pretty_version")
+        .or_else(|| package.get("version"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let description = package
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    Some((version, description))
+}
+
+/// `vendor/acme/tool` → `Composer package acme/tool`; runtime stubs → their extension.
 fn package_of(path: &Path) -> Option<String> {
     let parts: Vec<String> = path
         .components()
@@ -156,15 +192,7 @@ fn package_of(path: &Path) -> Option<String> {
     if let Some(i) = parts.iter().rposition(|p| p == "vendor") {
         if let (Some(a), Some(b)) = (parts.get(i + 1), parts.get(i + 2)) {
             if parts.len() > i + 3 {
-                let name = format!("{a}/{b}");
-                let vendor: std::path::PathBuf = path.components().take(i + 1).collect();
-                return Some(match installed_package(&vendor, &name) {
-                    Some((version, description)) if !description.is_empty() => {
-                        format!("Composer package {name} {version} — {description}")
-                    }
-                    Some((version, _)) => format!("Composer package {name} {version}"),
-                    None => format!("Composer package {name}"),
-                });
+                return Some(format!("Composer package {a}/{b}"));
             }
         }
     }
@@ -216,33 +244,6 @@ fn split_type(body: &str) -> (&str, &str) {
         i += 1;
     }
     (body, "")
-}
-
-/// `(version, description)` of `name` in `<vendor>/composer/installed.json`
-/// (Composer 1 and 2 layouts).
-fn installed_package(vendor: &Path, name: &str) -> Option<(String, String)> {
-    let text = std::fs::read_to_string(vendor.join("composer/installed.json")).ok()?;
-    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let packages = json
-        .get("packages")
-        .and_then(|p| p.as_array())
-        .or_else(|| json.as_array())?;
-    let package = packages
-        .iter()
-        .find(|p| p.get("name").and_then(|n| n.as_str()) == Some(name))?;
-    let field = |key: &str| {
-        package
-            .get(key)
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string()
-    };
-    let version = package
-        .get("pretty_version")
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
-        .unwrap_or_else(|| field("version"));
-    Some((version, field("description")))
 }
 
 /// Strips the comment markers of a doc comment.
@@ -573,7 +574,22 @@ pub fn documentation(db: &PhpDb, path: &Path, offset: TextSize) -> Option<PhpDoc
     }
     let mut origin_parts = vec![origin];
     if let Some(package) = location.as_ref().and_then(|l| package_of(&l.path)) {
-        origin_parts.push(package);
+        match location
+            .as_ref()
+            .and_then(|l| installed_package(db, &l.path))
+        {
+            Some((version, description)) => {
+                origin_parts.push(if version.is_empty() {
+                    package
+                } else {
+                    format!("{package} {version}")
+                });
+                if !description.is_empty() {
+                    contents.push_str(&format!("\n*{}*\n", description.trim()));
+                }
+            }
+            None => origin_parts.push(package),
+        }
     }
     let origin = origin_parts
         .into_iter()
@@ -609,16 +625,20 @@ mod tests {
     fn library_declarations_name_their_composer_package_version_and_description() {
         let dir = tempfile::tempdir().unwrap();
         let vendor = dir.path().join("vendor");
-        std::fs::create_dir_all(vendor.join("composer")).unwrap();
-        std::fs::write(
+        let source = MemorySource::new();
+        source.insert(
             vendor.join("composer/installed.json"),
             r#"{"packages": [{"name": "acme/tool", "version": "v2.1.0.0", "pretty_version": "v2.1.0", "description": "Tools for acme"}]}"#,
-        )
-        .unwrap();
+        );
+        let db = PhpDb::new(Arc::new(source));
         let path = vendor.join("acme/tool/src/A.php");
         assert_eq!(
             package_of(&path).as_deref(),
-            Some("Composer package acme/tool v2.1.0 — Tools for acme")
+            Some("Composer package acme/tool")
+        );
+        assert_eq!(
+            installed_package(&db, &path),
+            Some(("v2.1.0".into(), "Tools for acme".into()))
         );
         assert_eq!(
             package_of(&vendor.join("other/pkg/src/B.php")).as_deref(),
@@ -654,6 +674,10 @@ mod tests {
         source.insert(
             "/p/src/User.php",
             "<?php namespace App;\nuse Acme\\Base;\n/** A user. */\nfinal class User extends Base implements \\JsonSerializable {\n /** {@inheritDoc} */\n public function save(array $options = []): bool {}\n}\n",
+        );
+        source.insert(
+            "/p/vendor/composer/installed.json",
+            r#"{"packages": [{"name": "acme/repo", "pretty_version": "v2.1.0", "description": "Repositories for Acme."}]}"#,
         );
         let db = PhpDb::new(Arc::new(source));
         let text = "<?php namespace App;\n$u = new User();\n$u->save();\n";
@@ -697,7 +721,12 @@ mod tests {
             TextSize::new(base.find("Base::").unwrap() as u32 + 1),
         )
         .unwrap();
-        assert_eq!(d.origin, "Acme · Composer package acme/repo");
+        assert_eq!(d.origin, "Acme · Composer package acme/repo v2.1.0");
+        assert!(
+            d.contents.contains("*Repositories for Acme.*"),
+            "{}",
+            d.contents
+        );
         assert!(
             d.contents.starts_with("```php\nabstract class Base\n```"),
             "{}",
