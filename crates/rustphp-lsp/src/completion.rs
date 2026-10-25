@@ -539,6 +539,7 @@ fn template_items(
         clipboard: None,
         line_number: line + 1,
         namespace: None,
+        php_variables: Vec::new(),
     };
     for t in live_templates()
         .iter()

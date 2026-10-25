@@ -918,6 +918,23 @@ pub fn validate(text: &str, project: Option<&Path>) -> Vec<ManifestProblem> {
             }
         }
     }
+    // Composer's JSON schema: everything the checks above do not cover
+    // (`$ref`'d definitions such as `repositories`, `config`, `extra`
+    // shapes), reported once per member.
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
+        for (range, message) in schema_problems(&value, &members) {
+            let covered = problems.iter().any(|p: &ManifestProblem| {
+                p.range.start <= range.start && range.end <= p.range.end.max(p.range.start + 1)
+            });
+            if !covered {
+                problems.push(ManifestProblem {
+                    range,
+                    message,
+                    severity: Severity::Error,
+                });
+            }
+        }
+    }
     problems
 }
 
@@ -998,6 +1015,76 @@ fn line_col_offset(text: &str, line: usize, column: usize) -> usize {
         offset += l.len();
     }
     text.len()
+}
+
+/// Composer's schema (`res/composer-schema.json`, MIT; see
+/// `data/NOTICE-composer-schema.txt`).
+const COMPOSER_SCHEMA: &str = include_str!("../../data/composer-schema.json");
+
+/// Schema violations as (member range, message).
+fn schema_problems(
+    value: &serde_json::Value,
+    members: &[super::manifest::JsonMember],
+) -> Vec<(Range<usize>, String)> {
+    static VALIDATOR: std::sync::OnceLock<Option<jsonschema::Validator>> =
+        std::sync::OnceLock::new();
+    let Some(validator) = VALIDATOR
+        .get_or_init(|| {
+            let mut schema: serde_json::Value = serde_json::from_str(COMPOSER_SCHEMA).ok()?;
+            // The bundled meta-schema (the `https` URL would be fetched).
+            schema.as_object_mut()?.insert(
+                "$schema".into(),
+                "http://json-schema.org/draft-04/schema#".into(),
+            );
+            jsonschema::options()
+                .with_draft(jsonschema::Draft::Draft4)
+                .build(&schema)
+                .ok()
+        })
+        .as_ref()
+    else {
+        return Vec::new();
+    };
+    let mut out: Vec<(Range<usize>, String)> = Vec::new();
+    for error in validator.iter_errors(value).take(64) {
+        let pointer = error.instance_path.to_string();
+        let path: Vec<String> = pointer
+            .split('/')
+            .skip(1)
+            .map(|p| p.replace("~1", "/").replace("~0", "~"))
+            .collect();
+        // The deepest member on the path (array indices have no member).
+        let mut range = 0..0;
+        for len in (1..=path.len()).rev() {
+            if let Some(m) = members.iter().find(|m| {
+                m.path
+                    .iter()
+                    .map(String::as_str)
+                    .eq(path[..len].iter().map(String::as_str))
+            }) {
+                range = if len == path.len() {
+                    m.value_range.clone()
+                } else {
+                    m.key_range.clone()
+                };
+                break;
+            }
+        }
+        // Unknown top-level keys are reported by the key check above.
+        if pointer.is_empty() && error.to_string().contains("Additional properties") {
+            continue;
+        }
+        let field = if pointer.is_empty() {
+            "composer.json".to_string()
+        } else {
+            format!("`{}`", path.join("."))
+        };
+        let message = format!("{field}: {error}");
+        if !out.iter().any(|(r, _)| *r == range) {
+            out.push((range, message));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1182,6 +1269,35 @@ mod tests {
             None
         )
         .is_empty());
+    }
+
+    #[test]
+    fn validates_against_the_composer_schema() {
+        let text = r#"{
+  "require": {"php": "^8.2"},
+  "config": {"process-timeout": "soon"},
+  "repositories": [{"type": "vcs"}]
+}"#;
+        let found = validate(text, None);
+        let at = |p: &ManifestProblem| &text[p.range.clone()];
+        assert!(
+            found
+                .iter()
+                .any(|p| at(p) == "\"soon\"" && p.message.contains("config.process-timeout")),
+            "{found:#?}"
+        );
+        assert!(
+            found
+                .iter()
+                .any(|p| at(p) == "\"repositories\"" && p.severity == Severity::Error),
+            "{found:#?}"
+        ); // A real project manifest (the laravel/laravel skeleton) is clean.
+        let laravel = include_str!("../../tests/fixtures/laravel-composer.json");
+        let errors: Vec<_> = validate(laravel, None)
+            .into_iter()
+            .filter(|p| p.severity == Severity::Error)
+            .collect();
+        assert!(errors.is_empty(), "{errors:#?}");
     }
 
     #[test]

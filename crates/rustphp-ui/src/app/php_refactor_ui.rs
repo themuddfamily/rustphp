@@ -22,7 +22,7 @@ pub(super) struct PhpProjectModel {
 }
 
 impl PhpProjectModel {
-    fn ws(&self) -> PhpWorkspace<'_> {
+    pub(super) fn ws(&self) -> PhpWorkspace<'_> {
         PhpWorkspace {
             db: &self.db,
             files: &self.files,
@@ -153,6 +153,18 @@ impl IdeApp {
                 (Arc::new(PhpDb::new(Arc::new(source))), files, roots)
             }
         };
+        // Sources/Test Sources roots with a namespace prefix ("Edit Properties").
+        let mut roots = roots;
+        if let Some(project) = &self.project {
+            for (dir, prefix) in &project.tree.model().package_prefixes {
+                if !roots.iter().any(|r| &r.dir == dir) {
+                    roots.push(Psr4Root {
+                        prefix: prefix.clone(),
+                        dir: dir.clone(),
+                    });
+                }
+            }
+        }
         let mut files = files;
         for tab in &self.tabs {
             if tab.state.language != Language::Php {

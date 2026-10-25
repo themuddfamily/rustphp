@@ -40,6 +40,8 @@ SOURCES = [
      'crates/rustphp-index/rustphp-stubs/LICENSE'),
     ('php.ini directive documentation (php.ini-development, PHP License 3.01)',
      'crates/rustphp-project/data/NOTICE-php-ini.txt'),
+    ('Composer JSON schema (MIT)',
+     'crates/rustphp-packages/data/NOTICE-composer-schema.txt'),
     ('Spelling vocabulary provenance and notice',
      'crates/rustphp-spell/NOTICE.md'),
     ('rustphp/rustphp-stubs license (spelling vocabulary)',

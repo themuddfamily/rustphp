@@ -252,17 +252,26 @@ impl Cx<'_> {
     }
 
     fn psr4(&mut self, class: &ClassLike) {
-        let Some(facts) = self.options.composer.clone() else {
-            return;
-        };
+        let mut roots: Vec<(String, std::path::PathBuf)> = self
+            .options
+            .composer
+            .as_ref()
+            .map(|facts| {
+                facts
+                    .psr4
+                    .iter()
+                    .map(|(p, d, _)| (p.clone(), d.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        roots.extend(self.options.root_prefixes.iter().cloned());
         let Some(name) = class.name() else { return };
         let path = self.path.to_path_buf();
-        let Some((prefix, dir)) = facts
-            .psr4
+        let Some((prefix, dir)) = roots
             .iter()
-            .filter(|(_, dir, _)| path.starts_with(dir))
-            .max_by_key(|(_, dir, _)| dir.components().count())
-            .map(|(p, d, _)| (p.clone(), d.clone()))
+            .filter(|(_, dir)| path.starts_with(dir))
+            .max_by_key(|(_, dir)| dir.components().count())
+            .map(|(p, d)| (p.clone(), d.clone()))
         else {
             return;
         };
