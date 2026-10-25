@@ -153,6 +153,9 @@ impl IdeApp {
         let Some(index) = self.active.filter(|index| *index < self.tabs.len()) else {
             return;
         };
+        if self.php_complete_statement(index) {
+            return;
+        }
         let options = self.edit_options_for(index);
         let state = &mut self.tabs[index].state;
         if state.language != Language::Python || state.is_large_file() {

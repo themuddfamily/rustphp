@@ -55,6 +55,20 @@ pub struct Preferences {
     pub php_smart_keys: PhpSmartKeys,
     /// Settings › Editor › General › Auto Import › PHP.
     pub php_auto_import: PhpAutoImport,
+    /// Code › Generate (PHP) choices remembered between runs.
+    pub php_generate: PhpGenerate,
+}
+
+/// Code › Generate options for PHP.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhpGenerate {
+    /// Field-name prefixes stripped for accessor and parameter names (`m_`, `_`).
+    pub field_prefixes: Vec<String>,
+    /// Setters return `static` (`return $this;`).
+    pub fluent_setters: bool,
+    /// Overrides get `#[\Override]`.
+    pub override_attribute: bool,
 }
 
 /// What "Insert imports on paste" does.
@@ -185,6 +199,7 @@ impl Default for Preferences {
             image_zoom: 1.0,
             php_smart_keys: PhpSmartKeys::default(),
             php_auto_import: PhpAutoImport::default(),
+            php_generate: PhpGenerate::default(),
             image_editor: String::new(),
         }
     }

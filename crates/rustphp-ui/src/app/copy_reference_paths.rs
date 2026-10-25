@@ -196,6 +196,13 @@ impl IdeApp {
         ));
     }
     pub(super) fn copy_reference(&mut self, ctx: &egui::Context) {
+        if !ProjectTree::has_focus(ctx) {
+            if let Some(i) = self.active {
+                if self.php_copy_reference(i) {
+                    return;
+                }
+            }
+        }
         if let Some(target) = self.copy_target_in_context(ctx) {
             self.copy_reference_target(target);
         }
