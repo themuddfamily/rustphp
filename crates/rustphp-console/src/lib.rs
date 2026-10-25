@@ -200,6 +200,7 @@ pub enum ConsoleEvent {
     Failed(String),
 }
 
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
 #[derive(Debug)]
 enum Raw {
     Stdout(String),
@@ -208,6 +209,7 @@ enum Raw {
     StdoutClosed,
 }
 
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
 #[derive(Clone, Debug)]
 struct StartParams {
     interpreter: PathBuf,
@@ -580,6 +582,7 @@ impl ConsoleSession {
 }
 
 /// The process id of a `rustphp-console-<pid>-<seq>` helper directory name.
+#[cfg(feature = "python")]
 fn helper_dir_pid(name: &str) -> Option<u32> {
     let (pid, seq) = name.strip_prefix("rustphp-console-")?.split_once('-')?;
     seq.parse::<u64>().ok()?;
@@ -587,6 +590,7 @@ fn helper_dir_pid(name: &str) -> Option<u32> {
 }
 
 /// Whether process `pid` still exists (unknown counts as alive).
+#[cfg(feature = "python")]
 fn process_alive(pid: u32) -> bool {
     if pid == std::process::id() {
         return true;
@@ -607,7 +611,7 @@ fn process_alive(pid: u32) -> bool {
     }
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(all(feature = "python", unix, not(target_os = "linux")))]
 unsafe fn libc_kill_check(pid: i32) -> bool {
     extern "C" {
         fn kill(pid: i32, sig: i32) -> i32;
@@ -617,6 +621,7 @@ unsafe fn libc_kill_check(pid: i32) -> bool {
 
 /// Removes helper directories left in `temp` by consoles of processes that
 /// died without cleaning up (crash, kill).
+#[cfg(feature = "python")]
 fn remove_dead_helper_dirs(temp: &Path) {
     let Ok(entries) = std::fs::read_dir(temp) else {
         return;
@@ -867,6 +872,7 @@ mod tests {
         assert_eq!(protocol_event(&v), None);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn helper_dirs_of_dead_processes_are_swept() {
         assert_eq!(helper_dir_pid("rustphp-console-42-0"), Some(42));
