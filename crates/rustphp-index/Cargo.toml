@@ -6,6 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: persistent symbol indexes for interpreter libraries and projects, shared index bundles"
 
+[features]
+default = ["python"]
+python = ["rustphp-syntax/python"]
+
 [dependencies]
 rustphp-syntax.workspace = true
 rustphp-text.workspace = true
