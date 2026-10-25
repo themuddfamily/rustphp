@@ -7,6 +7,10 @@ pub mod doctest;
 #[cfg(not(feature = "python"))]
 #[path = "doctest_disabled.rs"]
 pub mod doctest;
+#[cfg(feature = "python")]
+pub mod exports;
+#[cfg(not(feature = "python"))]
+#[path = "exports_disabled.rs"]
 pub mod exports;
 pub mod ini;
 pub mod lexer;

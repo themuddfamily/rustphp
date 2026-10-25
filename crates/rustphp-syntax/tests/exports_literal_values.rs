@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 use rustphp_syntax::{exports, parse};
 #[test]
 fn exact_python_literal_export_values_share_the_golden_decoder() {

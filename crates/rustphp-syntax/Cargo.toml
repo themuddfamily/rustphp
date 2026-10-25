@@ -7,8 +7,9 @@ rust-version.workspace = true
 description = "RustPHP IDE: syntax"
 
 [features]
-# The shared Python CST types remain in platform APIs; the feature currently
-# removes doctest scanning and lets semantic adapters opt in to Python work.
+# The shared Python CST types remain in platform APIs; the PHP-only build
+# excludes doctest discovery and the Python __all__ evaluator. Semantic clients
+# can still compile against the inert export API without pulling in its scanner.
 default = ["python"]
 python = []
 

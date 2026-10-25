@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 use rustphp_syntax::{exports, parse};
 fn exact(source: &str) -> bool {
     exports::evaluate(&parse(source).syntax_node())
