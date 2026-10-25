@@ -35,6 +35,9 @@ fn an_idle_app_with_no_pending_work_waits_for_the_caret_blink() {
     )
     .unwrap();
     let mut settings = Settings::default();
+    // This measures an idle editor's caret timer, not an optional framework
+    // detection balloon that may arrive after the first idle-looking frames.
+    settings.testing.notify_detection = false;
     settings.trust_project(root.path());
     let mut app = IdeApp::new(settings, Some(root.path().to_path_buf()));
     app.open_file(&path);
