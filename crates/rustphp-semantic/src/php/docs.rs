@@ -456,7 +456,9 @@ fn class_doc(db: &PhpDb, class: &ClassInfo) -> Option<String> {
         if !seen.insert(fqn.to_ascii_lowercase()) || seen.len() > 24 {
             break;
         }
-        let Some(ancestor) = db.class(&fqn) else { break };
+        let Some(ancestor) = db.class(&fqn) else {
+            break;
+        };
         if let Some(doc) = doc_comment_at(db, &ancestor.location) {
             if !inherits(&doc) {
                 return Some(doc);
@@ -825,15 +827,43 @@ mod tests {
         let main = "<?php namespace App;\nnew Child();\nnew \\Acme\\Base();\n";
         let path = Path::new("/p/src/main.php");
         db.set_overlay(path, main);
-        let child = documentation(&db, path, TextSize::new((main.find("Child").unwrap() + 1) as u32)).unwrap();
-        assert!(child.contents.starts_with("```php\nclass Child extends \\Acme\\Base\n```"), "{}", child.contents);
-        assert!(child.contents.contains("Base summary."), "{}", child.contents);
-        assert!(child.contents.contains("[the API](https://example.test/api)"));
+        let child = documentation(
+            &db,
+            path,
+            TextSize::new((main.find("Child").unwrap() + 1) as u32),
+        )
+        .unwrap();
+        assert!(
+            child
+                .contents
+                .starts_with("```php\nclass Child extends \\Acme\\Base\n```"),
+            "{}",
+            child.contents
+        );
+        assert!(
+            child.contents.contains("Base summary."),
+            "{}",
+            child.contents
+        );
+        assert!(child
+            .contents
+            .contains("[the API](https://example.test/api)"));
         assert!(!child.contents.contains("inheritDoc"));
-        let base = documentation(&db, path, TextSize::new((main.rfind("Base").unwrap() + 1) as u32)).unwrap();
-        assert!(base.origin.contains("Composer package acme/tool v2.1.0"), "{}", base.origin);
+        let base = documentation(
+            &db,
+            path,
+            TextSize::new((main.rfind("Base").unwrap() + 1) as u32),
+        )
+        .unwrap();
+        assert!(
+            base.origin.contains("Composer package acme/tool v2.1.0"),
+            "{}",
+            base.origin
+        );
         assert_eq!(base.contents.matches("*Tools for models.*").count(), 1);
-        assert!(base.contents.contains("[Guide](https://example.test/guide)"));
+        assert!(base
+            .contents
+            .contains("[Guide](https://example.test/guide)"));
     }
 
     #[test]
