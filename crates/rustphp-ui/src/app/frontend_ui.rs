@@ -8,6 +8,7 @@ use super::*;
 use crate::a11y::AccessibleCombo;
 use rustphp_core::{TaskError, TaskHandle, TaskManager};
 use rustphp_packages::npm::{self, InstallState, PackageManager};
+use rustphp_project::php::remote::{PhpTarget, WslTarget};
 use rustphp_semantic::php::frontend::{self, AssetKind};
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +20,57 @@ pub(crate) struct NodeSettings {
     pub package_manager: String,
     /// The npm registry for version completion (blank: registry.npmjs.org).
     pub registry: String,
+    /// Package-manager execution target; existing project settings stay local.
+    pub target: NodeTarget,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum NodeTarget {
+    #[default]
+    Local,
+    Wsl {
+        distribution: String,
+    },
+}
+
+/// Bind a materialized package-manager command to the project's Node target.
+/// Keep the editable Npm configuration separate so reruns lower it only once.
+pub(super) fn bind_node_package_launch(
+    mut config: RunConfig,
+    target: &NodeTarget,
+    root: &Path,
+) -> Result<RunConfig, String> {
+    let NodeTarget::Wsl { distribution } = target else {
+        return Ok(config);
+    };
+    let RunConfigKind::Program { program, args } = &config.kind else {
+        return Err("The Node package manager must be a program configuration".into());
+    };
+    let cwd = config.working_dir_in(root);
+    if program.is_absolute() {
+        return Err("Choose a package manager on the WSL PATH, not a local executable".into());
+    }
+    let manager = program.to_string_lossy();
+    let manager = manager
+        .strip_suffix(".cmd")
+        .filter(|id| PackageManager::from_id(id).is_some())
+        .unwrap_or(&manager);
+    let mut argv = vec![manager.to_string()];
+    argv.extend(args.iter().cloned());
+    argv.extend(RunConfig::split_args(&config.parameters));
+    let command = PhpTarget::Wsl(WslTarget {
+        distribution: distribution.clone(),
+        user: None,
+    })
+    .command_line(root, argv, &cwd)?;
+    config.kind = RunConfigKind::Program {
+        program: command.program,
+        args: command.args,
+    };
+    config.working_dir = command.cwd;
+    config.parameters.clear();
+    Ok(config)
 }
 
 /// Settings › Languages & Frameworks › Template Data Languages
@@ -166,6 +218,14 @@ impl IdeApp {
                 program: pm.id().into(),
                 args,
             };
+            match bind_node_package_launch(cfg, &self.node_settings().target, &self.project_root())
+            {
+                Ok(bound) => cfg = bound,
+                Err(error) => {
+                    self.set_status(error);
+                    return;
+                }
+            }
         }
         self.launch_config(cfg, crate::run_context::RunMode::Run);
     }
@@ -320,6 +380,38 @@ impl IdeApp {
     pub(super) fn npm_tool_ui(&mut self, ui: &mut egui::Ui) {
         let packages = self.npm_packages();
         let root = self.project_root();
+        let mut node = self.node_settings();
+        let mut target = usize::from(matches!(node.target, NodeTarget::Wsl { .. }));
+        let previous = target;
+        ui.horizontal(|ui| {
+            ui.label("Node interpreter:");
+            egui::ComboBox::from_id_salt("npm_node_target")
+                .selected_text(if target == 0 { "Local" } else { "WSL" })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut target, 0, "Local");
+                    ui.selectable_value(&mut target, 1, "WSL");
+                })
+                .combo_named("Node interpreter");
+        });
+        if target != previous {
+            node.target = if target == 0 {
+                NodeTarget::Local
+            } else {
+                NodeTarget::Wsl {
+                    distribution: String::new(),
+                }
+            };
+        }
+        let mut changed = target != previous;
+        if let NodeTarget::Wsl { distribution } = &mut node.target {
+            ui.horizontal(|ui| {
+                ui.label("WSL distribution (blank: default):");
+                changed |= ui.text_edit_singleline(distribution).changed();
+            });
+        }
+        if changed {
+            self.save_node_settings(node);
+        }
         let mut run: Option<(PathBuf, Vec<String>)> = None;
         let mut open: Option<PathBuf> = None;
         let mut refresh = false;
@@ -793,6 +885,97 @@ mod tests {
             .iter()
             .map(|i| i.label.to_string())
             .collect()
+    }
+
+    #[test]
+    fn wsl_package_manager_commands_map_project_and_preserve_arguments() {
+        use rustphp_project::configuration_types::{ConfigurationSpec, ConfigurationType};
+
+        let root = Path::new(r"C:\projects\shop");
+        let target = NodeTarget::Wsl {
+            distribution: "Ubuntu".into(),
+        };
+        for manager in PackageManager::ALL {
+            let config = RunConfig {
+                name: manager.id().into(),
+                kind: RunConfigKind::Program {
+                    program: manager.id().into(),
+                    args: manager.update_args(Some("my-package")),
+                },
+                ..Default::default()
+            };
+            let bound = bind_node_package_launch(config, &target, root).unwrap();
+            let RunConfigKind::Program { program, args } = bound.kind else {
+                panic!("package manager must remain a program");
+            };
+            assert_eq!(program, PathBuf::from("wsl.exe"));
+            let mut expected = vec![
+                "--distribution".to_string(),
+                "Ubuntu".to_string(),
+                "--cd".to_string(),
+                "/mnt/c/projects/shop".to_string(),
+                "--exec".to_string(),
+                manager.id().to_string(),
+            ];
+            expected.extend(manager.update_args(Some("my-package")));
+            assert_eq!(args, expected);
+        }
+        let mut spec = ConfigurationSpec::new(ConfigurationType::Npm);
+        spec.target = "dev".into();
+        spec.executable = "pnpm".into();
+        let config = RunConfig {
+            name: "dev".into(),
+            type_options: Some(spec.clone()),
+            parameters: "-- --host 0.0.0.0".into(),
+            ..Default::default()
+        };
+        let lowered = spec.materialize(&config).unwrap();
+        let bound = bind_node_package_launch(lowered, &target, root).unwrap();
+        let RunConfigKind::Program { args, .. } = bound.kind else {
+            panic!("npm configuration must materialize to a program");
+        };
+        assert_eq!(args[5..], ["pnpm", "run", "dev", "--", "--host", "0.0.0.0"]);
+        assert!(
+            bound.parameters.is_empty(),
+            "arguments belong inside the WSL command"
+        );
+        assert_eq!(NodeSettings::default().target, NodeTarget::Local);
+        let windows_launcher = RunConfig {
+            kind: RunConfigKind::Program {
+                program: "npm.cmd".into(),
+                args: vec!["install".into()],
+            },
+            ..Default::default()
+        };
+        let bound = bind_node_package_launch(windows_launcher, &target, root).unwrap();
+        let RunConfigKind::Program { args, .. } = bound.kind else {
+            panic!("npm must remain a program");
+        };
+        assert_eq!(args[5..], ["npm", "install"]);
+        assert!(bind_node_package_launch(
+            RunConfig {
+                kind: RunConfigKind::Program {
+                    program: "/usr/bin/npm".into(),
+                    args: vec!["install".into()],
+                },
+                ..Default::default()
+            },
+            &target,
+            root
+        )
+        .is_err());
+        assert!(bind_node_package_launch(
+            RunConfig {
+                kind: RunConfigKind::Program {
+                    program: "npm".into(),
+                    args: vec!["install".into()],
+                },
+                ..Default::default()
+            },
+            &target,
+            Path::new("/unmapped-linux-project")
+        )
+        .is_err());
     }
 
     #[test]

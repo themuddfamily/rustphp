@@ -383,6 +383,23 @@ impl IdeApp {
         } else {
             cfg
         };
+        let cfg = if original.type_options.as_ref().is_some_and(|spec| {
+            spec.kind == rustphp_project::configuration_types::ConfigurationType::Npm
+        }) {
+            match super::frontend_ui::bind_node_package_launch(
+                cfg,
+                &self.node_settings().target,
+                &self.project_root(),
+            ) {
+                Ok(bound) => bound,
+                Err(error) => {
+                    self.set_status(error);
+                    return;
+                }
+            }
+        } else {
+            cfg
+        };
         // PHP configurations: bind the configured / project interpreter (local
         // executable, or a remote target's wrapped command) for this launch.
         let (cfg, php_links) = match self.bind_php_launch(cfg) {

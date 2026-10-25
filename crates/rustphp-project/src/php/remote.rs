@@ -263,6 +263,34 @@ impl PhpTarget {
         }
     }
 
+    /// Run an arbitrary tool on a target using its project mount and working
+    /// directory mapping (for example a Node package manager in WSL).
+    pub fn command_line(
+        &self,
+        project_root: &Path,
+        argv: Vec<String>,
+        cwd: &Path,
+    ) -> Result<CommandLine, String> {
+        let remote_cwd = if self.is_remote() {
+            Some(
+                map_to_remote(&self.implicit_mappings(project_root), cwd).ok_or_else(|| {
+                    format!("{} is not mapped into {}", cwd.display(), self.kind_label())
+                })?,
+            )
+        } else {
+            None
+        };
+        remote_command_line(
+            self,
+            RemoteLaunch {
+                php_argv: argv,
+                remote_cwd,
+                project_root,
+                local_cwd: Some(cwd),
+            },
+        )
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         let single_line = |value: &str, what: &str| {
             if value.chars().any(char::is_control) {
