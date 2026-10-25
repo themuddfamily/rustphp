@@ -268,7 +268,11 @@ pub fn classify(
 /// required package missing from the lock).
 pub fn lock_out_of_date(manifest: &ComposerJson, lock: Option<&[LockedPackage]>) -> bool {
     let Some(lock) = lock else {
-        return !manifest.require.is_empty() || !manifest.require_dev.is_empty();
+        return manifest
+            .require
+            .iter()
+            .chain(&manifest.require_dev)
+            .any(|(name, _)| !super::manifest::is_platform_package(name));
     };
     manifest
         .require
@@ -360,5 +364,10 @@ mod tests {
         let in_sync =
             ComposerJson::parse(r#"{"require": {"php": "^8", "monolog/monolog": "^3"}}"#).unwrap();
         assert!(!lock_out_of_date(&in_sync, Some(&lock)));
+        let platform_only = ComposerJson::parse(
+            r#"{"require": {"php": "^8.1", "ext-json": "*"}, "require-dev": {"composer-runtime-api": "^2"}}"#,
+        )
+        .unwrap();
+        assert!(!lock_out_of_date(&platform_only, None));
     }
 }

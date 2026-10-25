@@ -327,6 +327,9 @@ impl IdeApp {
                 }
             }
         }
+        if self.tabs[index].state.language == Language::Php && inherited && rows.len() < 16384 {
+            self.php_inherited_structure_rows(index, &path, &mut rows);
+        }
         self.structure_ui.cache_owner = self
             .project
             .as_ref()
@@ -334,6 +337,84 @@ impl IdeApp {
         self.structure_ui.cache = Some((identity, version, revision, inherited, rows.clone()));
         rows
     }
+    /// Inherited members of the PHP classes in `rows` (methods,
+    /// properties, constants from parents, interfaces and traits).
+    fn php_inherited_structure_rows(&mut self, index: usize, path: &Path, rows: &mut Vec<Row>) {
+        use rustphp_semantic::php::PhpType;
+        let db = self.php_db();
+        db.set_overlay(path.to_path_buf(), &self.tabs[index].state.doc.text());
+        let Some(model) = db.file_model(path) else {
+            return;
+        };
+        let own = rows.len();
+        for parent in 0..own {
+            if rows[parent].item.kind != K::Class {
+                continue;
+            }
+            let Some(class) = model
+                .classes
+                .iter()
+                .find(|c| c.location.range == rows[parent].item.name_range)
+            else {
+                continue;
+            };
+            let mut seen: HashSet<String> = rows
+                .iter()
+                .filter(|row| row.parent == Some(parent))
+                .map(|row| {
+                    row.item
+                        .name
+                        .split('(')
+                        .next()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                })
+                .collect();
+            for (info, _) in db.hierarchy(&PhpType::named(class.fqn.clone())) {
+                if info.fqn == class.fqn {
+                    continue;
+                }
+                let text = db.text(&info.location.path).unwrap_or_default();
+                let line = |range: TextRange| {
+                    text[..usize::from(range.start()).min(text.len())]
+                        .bytes()
+                        .filter(|b| *b == b'\n')
+                        .count()
+                };
+                let mut add = |rows: &mut Vec<Row>, name: String, kind: K, range: TextRange| {
+                    if rows.len() >= 16384
+                        || !seen.insert(name.split('(').next().unwrap_or("").to_ascii_lowercase())
+                    {
+                        return;
+                    }
+                    rows.push(Row {
+                        item: StructureItem {
+                            detail: format!(" (inherited from {})", info.name),
+                            kind,
+                            range,
+                            name_range: range,
+                            depth: rows[parent].item.depth + 1,
+                            line: line(range),
+                            name,
+                        },
+                        path: info.location.path.clone(),
+                        inherited: true,
+                        parent: Some(parent),
+                    });
+                };
+                for m in info.methods.iter().filter(|m| !m.magic) {
+                    add(rows, format!("{}()", m.name), K::Method, m.location.range);
+                }
+                for p in info.properties.iter().filter(|p| !p.magic) {
+                    add(rows, format!("${}", p.name), K::Variable, p.location.range);
+                }
+                for c in &info.constants {
+                    add(rows, c.name.clone(), K::Variable, c.location.range);
+                }
+            }
+        }
+    }
+
     pub(super) fn jump_to_selected_structure(&mut self) -> bool {
         if self.left_tool != LeftTool::Structure || !self.layout.left_visible {
             return false;

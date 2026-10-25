@@ -772,6 +772,36 @@ mod tests {
 #[cfg(test)]
 mod selected_inspection_tests {
     use super::*;
+
+    /// Code › Inspect Code with the whole profile covers PHP files and
+    /// their spelling (comments, PHPDoc, strings) with the Typo inspection on.
+    #[test]
+    fn whole_profile_inspection_includes_php_spelling() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("index.php"),
+            "<?php\n// Recieve the request\necho 'Helo';\n",
+        )
+        .unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        settings.inspections.spelling = true;
+        let mut app = IdeApp::new(settings, Some(root.path().to_owned()));
+        app.run_selected_inspection("*".into(), true);
+        wait(&mut app);
+        let typos: Vec<String> = app
+            .bg
+            .problems
+            .results
+            .iter()
+            .flat_map(|(_, rows)| rows.iter())
+            .filter(|(_, _, d)| d.code == "SpellCheckingInspection")
+            .map(|(_, _, d)| d.message.to_string())
+            .collect();
+        assert!(typos.iter().any(|m| m.contains("Recieve")), "{typos:?}");
+        assert!(typos.iter().any(|m| m.contains("Helo")), "{typos:?}");
+    }
+
     fn wait(app: &mut IdeApp) {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while app.bg.problems.job.is_some() {

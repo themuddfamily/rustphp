@@ -24,6 +24,7 @@ mod signature;
 mod smells;
 mod style;
 mod type_check;
+pub mod unwrap;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -51,6 +52,9 @@ pub struct Options {
     pub level: Option<(u8, u8)>,
     /// The `composer.json` the file belongs to.
     pub composer: Option<Arc<composer::ComposerFacts>>,
+    /// PSR-4 prefixes of the project's Sources/Test Sources roots ("Edit
+    /// Properties"), used with Composer's: (namespace prefix, directory).
+    pub root_prefixes: Vec<(String, std::path::PathBuf)>,
 }
 
 impl Options {

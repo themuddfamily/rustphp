@@ -567,12 +567,51 @@ and `rustphp-ui/python` turns the feature back on.
 | Crate | Gated by `python` | Default build |
 |---|---|---|
 | `rustphp-notebook` | whole crate (optional dependency of `ui`) | not compiled |
-| `rustphp-semantic` | `typeshed` (bundled stubs) | stub tables empty |
+| `rustphp-syntax` | `doctest` discovery (with a disabled API shim); `python` forwards to semantic adapters | no Python doctest scanner; shared Python CST types remain |
+| `rustphp-semantic` | `python` enables typeshed, Cython and pytest-fixture adapters | no Cython/pytest modules or embedded typeshed; shared Python `Analysis` types remain |
+| `rustphp-project` | `python` enables the Django `manage_py` adapter | no manage.py command parser; shared interpreter/configuration types remain |
 | `rustphp-console` | embedded helper / value engine | `""`; `ConsoleSession::start` fails with "not available" |
 | `rustphp-debug` | debugpy bootstrap, runtime-type, value and scientific helpers; `launch`, `attach_endpoint`, `listen_pydevd*` | payloads `""`; those entry points fail with `PYTHON_UNAVAILABLE`. The DAP client and `attach_adapter` stay (JS adapters) |
 | `rustphp-packages` | pip / uv / conda / Poetry runs (`run_capture`, `PipTask::spawn`, `CommandPlan::start`, `conda_installed`, probes) | fail with `UNAVAILABLE` (probes answer false). `PipTask::spawn_command`, manifest parsing and data types stay |
-| `rustphp-ui` | Python UI (first pass), plus the reachability guards below | — |
-| `rustphp` | `lsp`, `format`, `inspect` | exit 2: "not available in this build" |
+| `rustphp-ui` | Python UI and optional syntax/semantic/project adapters | Python actions, widgets, project setup and manage.py console hidden; a no-op UI shim preserves the language-neutral shell |
+| `rustphp-cli` | Python format and inspection engines, Python file masks | Native PHP `lsp`, `format` and `inspect` remain available; explicit `.py` files are skipped before decoding |
+| `rustphp` | forwards `python` to the UI and CLI | PHP-only launcher and native headless PHP commands |
+
+### Feature-unified workspace builds
+
+The workspace sets `default-members = ["crates/rustphp"]`, so ordinary
+`cargo build` and `cargo test` from the repository root select the PHP-only
+binary package. Explicit `--workspace` is the separate compatibility graph.
+Cargo unifies features of each package across a single build graph. `cargo test --workspace`
+selects `rustphp-ui` and `rustphp-cli` as workspace members, which turns on their
+crate-level default `python` features even though the `rustphp` package's own
+`python` feature is off. The resulting test binary can run Python engines;
+`cfg!(feature = "python")` in `rustphp` does **not** reveal dependency feature
+unification. Disabling default features in `[workspace.dependencies]` cannot
+turn off defaults of packages selected as workspace members.
+
+Keep these checks separate and report them honestly. The commands below
+are portable Cargo invocations; on the shared RustPHP PC run the same arguments
+through `/tmp/rustpy-work/bin/cg` (the locked, priority- and affinity-capped
+wrapper), not an independent Cargo build:
+
+- PHP-only binary: plain `cargo build --locked` selects the default member; for
+  a regression check use `cargo build --locked -p rustphp --no-default-features` and
+  `cargo test --locked -p rustphp --test python_gating --no-default-features -- --test-threads=2`.
+  The test checks the effective CLI feature so the hybrid workspace run can
+  exercise its other tests without pretending to verify PHP-only gating.
+- Python compatibility and language-neutral tests: `cargo test --locked --workspace`;
+  this is a **hybrid** graph, not evidence that the shipped PHP-only binary has
+  Python gated off.
+- Python opt-in: `cargo check --locked -p rustphp --features python` and scoped
+  Python tests. The release build uses `-p rustphp` without that feature.
+
+The root Python CST/AST, scope/inference model, interpreter and environment-manager
+configuration types, Django/Flask/FastAPI framework scanners and Python inspections
+remain compiled in the PHP-only graph because the inherited editor/platform still
+refers to their public types. They are unreachable for `.py` files in that build,
+but must be retargeted or split into an optional platform layer before P1 gating
+can become `[x]`. A green hybrid workspace suite does not close that item.
 
 Reachability guards in `rustphp-ui` (all `crate::PYTHON`):
 

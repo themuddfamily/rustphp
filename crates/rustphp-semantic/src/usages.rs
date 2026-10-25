@@ -98,6 +98,7 @@ impl Symbol {
 /// Identifies the symbol at `offset`.
 pub fn symbol_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option<Symbol> {
     let offset = crate::clamp_offset(file, offset);
+    #[cfg(feature = "python")]
     if let Some(definition) = crate::pytest_fixtures::resolve(db, file, offset) {
         return Some(Symbol::Name {
             name: definition.binding().name.to_string(),
@@ -844,6 +845,7 @@ fn usages_of_in_file(db: &Analysis, sym: &Symbol, file: &Arc<FileInfo>) -> Vec<U
                 }
             }
             out.extend(reaching_usages(&inf, file, &origin, name));
+            #[cfg(feature = "python")]
             out.extend(crate::pytest_fixtures::usages_for(db, file, &origin));
             // A parameter: keyword arguments naming it at call sites, and its docstring entries.
             if let Some(kp) = keyword_param(def) {
@@ -1101,6 +1103,7 @@ impl UsageQuery {
                 }
             }
         }
+        #[cfg(feature = "python")]
         let fixture_names = origin
             .as_ref()
             .filter(|definition| {
@@ -1122,6 +1125,8 @@ impl UsageQuery {
                 .collect()
             })
             .unwrap_or_default();
+        #[cfg(not(feature = "python"))]
+        let fixture_names = Vec::new();
         Some(Self {
             fixture_names,
             symbol: sym,

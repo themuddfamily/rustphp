@@ -368,6 +368,29 @@ mod tests {
     }
 
     #[test]
+    fn php_variables_in_scope_fill_php_var_functions() {
+        let ctx = ExpandContext {
+            php_variables: vec![
+                crate::live::PhpVariable {
+                    name: "total".into(),
+                    ty: "int".into(),
+                    element: None,
+                },
+                crate::live::PhpVariable {
+                    name: "orders".into(),
+                    ty: "array".into(),
+                    element: Some("Order".into()),
+                },
+            ],
+            ..ctx()
+        };
+        let fore = expand(find("fore").unwrap(), &ctx).text;
+        assert_eq!(fore, "foreach ($orders as $order) {\n    \n}");
+        let var = expand(find("@var").unwrap(), &ctx).text;
+        assert!(var.contains("Order"), "{var}");
+    }
+
+    #[test]
     fn surround_templates_wrap_the_selection() {
         let ctx = ExpandContext {
             selection: Some("$total++;".into()),
