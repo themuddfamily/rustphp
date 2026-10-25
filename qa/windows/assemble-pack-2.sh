@@ -23,7 +23,8 @@ cp "$bin/rustphp.exe" "$out/"
 if [ -n "${INCLUDE_PDB:-}" ]; then cp "$bin/rustphp.pdb" "$out/"; fi
 cp "$bin/examples/windows_browser_acceptance.exe" "$bin/examples/windows_interpreter_acceptance.exe" \
     "$bin/examples/windows_chromium_diagnostic.exe" "$out/"
-cp qa/windows/run-windows-acceptance-2.ps1 qa/windows/run-chromium-diagnostic.ps1 qa/windows/README.md "$out/"
+cp qa/windows/run-windows-acceptance-2.ps1 qa/windows/run-chromium-diagnostic.ps1 \
+    qa/windows/check-native-icon.ps1 qa/windows/README.md "$out/"
 cp packaging/windows/rustphp.wxs THIRD-PARTY-NOTICES.txt "$out/"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
 {
