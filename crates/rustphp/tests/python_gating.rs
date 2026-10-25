@@ -1,13 +1,18 @@
 //! The PHP-only default build serves the headless commands (`lsp`, `format`,
 //! `inspect`) with the native PHP engine; the inherited Python engines stay
-//! out of it, so Python files are never reformatted.
+//! out of it, so Python files are never reformatted. Workspace-wide test
+//! builds also exercise the hybrid configuration created by Cargo feature unification.
 
 #![cfg(not(feature = "python"))]
 
 use std::process::{Command, Stdio};
 
 #[test]
-fn format_leaves_python_files_alone_without_the_python_feature() {
+fn format_respects_the_effective_cli_python_feature() {
+    // Cargo workspace-wide tests unify the library crates' default `python`
+    // features into this binary even though rustphp's own feature is off.
+    // The isolated `-p rustphp --no-default-features` run exercises PHP-only.
+    let cli_python = rustphp_cli::format::DEFAULT_MASKS.contains(&"*.py");
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("a.py");
     std::fs::write(&file, "x=1\n").unwrap();
@@ -18,7 +23,13 @@ fn format_leaves_python_files_alone_without_the_python_feature() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "x=1\n");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        if cli_python { "x = 1\n" } else { "x=1\n" }
+    );
+    if cli_python {
+        return;
+    }
 
     // A non-PHP file is skipped before decoding, even when its bytes are invalid UTF-8.
     let invalid = dir.path().join("invalid.py");
