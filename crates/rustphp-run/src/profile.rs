@@ -41,6 +41,11 @@ pub struct FunctionStats {
     pub tottime: f64,
     /// Time including sub-calls (seconds).
     pub cumtime: f64,
+    /// Signed memory delta in bytes recorded by Xdebug (not available for cProfile).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_memory_bytes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_memory_bytes: Option<i64>,
     pub callers: Vec<CallerRef>,
 }
 
@@ -247,6 +252,8 @@ pub fn load_json_lines(text: &str) -> anyhow::Result<ProfileReport> {
             primitive_calls: v["primitive_calls"].as_u64().unwrap_or(0),
             tottime: v["tottime"].as_f64().unwrap_or(0.0),
             cumtime: v["cumtime"].as_f64().unwrap_or(0.0),
+            own_memory_bytes: None,
+            total_memory_bytes: None,
             callers,
         };
         let key = (f.file.clone(), f.line, f.name.clone());

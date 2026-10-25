@@ -203,26 +203,36 @@ fn name(table: &mut HashMap<String, String>, value: &str) -> String {
 }
 
 #[derive(Default)]
+struct EdgeCost {
+    calls: u64,
+    time: u64,
+    memory: Option<i64>,
+}
+
+#[derive(Default)]
 struct Acc {
     file: String,
     name: String,
     line: usize,
     self_cost: u64,
+    self_memory: Option<i64>,
     invocations: u64,
-    /// Outgoing edges: callee key → (calls, inclusive cost).
-    callees: HashMap<(String, String), (u64, u64)>,
+    /// Outgoing edges: callee key → cost of that call.
+    callees: HashMap<(String, String), EdgeCost>,
 }
 
 /// Parses the cachegrind format Xdebug writes (one block per invocation:
 /// `fl=`/`fn=`, self cost lines, then `cfl=`/`cfn=`/`calls=` followed by the
 /// call's inclusive cost), with name compression. Times become seconds;
-/// memory is not kept. Built-in functions (`php:internal`) get the file `~`.
+/// signed memory deltas remain bytes when the event is recorded. Built-in
+/// functions (`php:internal`) get the file `~`.
 /// A recursive function's total time counts its recursion once.
 pub fn parse_cachegrind(text: &str) -> Result<ProfileReport> {
     let mut files: HashMap<String, String> = HashMap::new();
     let mut fns: HashMap<String, String> = HashMap::new();
     let mut scale = None;
     let mut time_index = 0usize;
+    let mut memory_index = None;
     let mut summary: Option<f64> = None;
     let mut acc: HashMap<(String, String), Acc> = HashMap::new();
     let mut order: Vec<(String, String)> = Vec::new();
@@ -242,6 +252,7 @@ pub fn parse_cachegrind(text: &str) -> Result<ProfileReport> {
                 .iter()
                 .position(|e| e.starts_with("Time"))
                 .unwrap_or(0);
+            memory_index = events.iter().position(|e| e.starts_with("Memory"));
             scale = Some(time_scale(
                 events.get(time_index).copied().unwrap_or("Time"),
             ));
@@ -316,11 +327,17 @@ pub fn parse_cachegrind(text: &str) -> Result<ProfileReport> {
             // Header lines (`version:`, `cmd:`, `positions:` …).
             continue;
         }
-        // A cost line: `<line> <time> [<memory>]`.
+        // A cost line: `<line> <time> [<memory>]`, in `events:` order.
         let mut parts = line.split_whitespace();
         let position = parts.next().unwrap_or("0");
-        let costs: Vec<u64> = parts.map(|p| p.parse().unwrap_or(0)).collect();
-        let time = costs.get(time_index).copied().unwrap_or(0);
+        let costs: Vec<&str> = parts.collect();
+        let time = costs
+            .get(time_index)
+            .and_then(|cost| cost.parse::<u64>().ok())
+            .unwrap_or(0);
+        let memory = memory_index
+            .and_then(|index| costs.get(index))
+            .and_then(|cost| cost.parse::<i64>().ok());
         let Some(key) = current.clone() else { continue };
         let Some(entry) = acc.get_mut(&key) else {
             continue;
@@ -328,11 +345,17 @@ pub fn parse_cachegrind(text: &str) -> Result<ProfileReport> {
         match pending_call.take() {
             Some((callee, calls)) => {
                 let edge = entry.callees.entry(callee).or_default();
-                edge.0 += calls.max(1);
-                edge.1 += time;
+                edge.calls += calls.max(1);
+                edge.time += time;
+                if let Some(memory) = memory {
+                    *edge.memory.get_or_insert(0) += memory;
+                }
             }
             None => {
                 entry.self_cost += time;
+                if let Some(memory) = memory {
+                    *entry.self_memory.get_or_insert(0) += memory;
+                }
                 let line_no = position
                     .trim_start_matches(['+', '-'])
                     .parse::<usize>()
@@ -354,16 +377,16 @@ pub fn parse_cachegrind(text: &str) -> Result<ProfileReport> {
     let mut incoming_calls: HashMap<(String, String), u64> = HashMap::new();
     for key in &order {
         let a = &acc[key];
-        for (callee, (calls, inclusive)) in &a.callees {
-            *incoming_calls.entry(callee.clone()).or_default() += calls;
+        for (callee, edge) in &a.callees {
+            *incoming_calls.entry(callee.clone()).or_default() += edge.calls;
             callers.entry(callee.clone()).or_default().push(CallerRef {
                 file: display_file(&a.file),
                 line: a.line,
                 name: a.name.clone(),
-                ncalls: *calls,
-                primitive_calls: *calls,
+                ncalls: edge.calls,
+                primitive_calls: edge.calls,
                 tottime: 0.0,
-                cumtime: *inclusive as f64 * scale,
+                cumtime: edge.time as f64 * scale,
             });
         }
     }
@@ -374,15 +397,25 @@ pub fn parse_cachegrind(text: &str) -> Result<ProfileReport> {
             .callees
             .iter()
             .filter(|(callee, _)| *callee != key)
-            .map(|(_, (_, inclusive))| *inclusive)
+            .map(|(_, edge)| edge.time)
             .sum();
+        let outgoing_memory = a
+            .callees
+            .iter()
+            .filter(|(callee, _)| *callee != key)
+            .filter_map(|(_, edge)| edge.memory)
+            .reduce(|a, b| a + b);
+        let total_memory = match (a.self_memory, outgoing_memory) {
+            (Some(own), Some(outgoing)) => Some(own + outgoing),
+            (own, outgoing) => own.or(outgoing),
+        };
         let calls = incoming_calls
             .get(key)
             .copied()
             .unwrap_or(0)
             .max(a.invocations)
             .max(1);
-        let recursive_calls = a.callees.get(key).map_or(0, |(c, _)| *c);
+        let recursive_calls = a.callees.get(key).map_or(0, |edge| edge.calls);
         let mut caller_refs = callers.remove(key).unwrap_or_default();
         caller_refs.sort_by(|x, y| y.cumtime.total_cmp(&x.cumtime));
         functions.push(FunctionStats {
@@ -393,6 +426,8 @@ pub fn parse_cachegrind(text: &str) -> Result<ProfileReport> {
             primitive_calls: calls.saturating_sub(recursive_calls).max(1),
             tottime: a.self_cost as f64 * scale,
             cumtime: (a.self_cost + outgoing) as f64 * scale,
+            own_memory_bytes: a.self_memory,
+            total_memory_bytes: total_memory,
             callers: caller_refs,
         });
     }
@@ -451,6 +486,51 @@ mod tests {
             2
         );
         assert!(parse_cachegrind("hello").is_err());
+    }
+
+    #[test]
+    fn memory_event_order_and_signed_deltas_preserve_time_and_calls() {
+        let text = "events: Memory_(bytes) Time_(10ns)\nfl=/p/app.php\nfn=leaf\n2 -24 20\n3 0 30\nfl=/p/app.php\nfn=root\n1 100 100\ncfl=/p/app.php\ncfn=leaf\ncalls=2 0 0\n4 40 50\n";
+        let report = parse_cachegrind(text).unwrap();
+        let leaf = report.functions.iter().find(|f| f.name == "leaf").unwrap();
+        assert_eq!(
+            (leaf.own_memory_bytes, leaf.total_memory_bytes),
+            (Some(-24), Some(-24))
+        );
+        assert_eq!(leaf.ncalls, 2);
+        assert!((leaf.tottime - 50e-8).abs() < 1e-12);
+        let root = report.functions.iter().find(|f| f.name == "root").unwrap();
+        assert_eq!(
+            (root.own_memory_bytes, root.total_memory_bytes),
+            (Some(100), Some(140))
+        );
+        assert_eq!(root.ncalls, 1);
+        assert!((root.cumtime - 150e-8).abs() < 1e-12);
+        assert!((report.total_time - 150e-8).abs() < 1e-12);
+    }
+
+    #[test]
+    fn missing_and_partial_memory_events_remain_unknown_not_zero() {
+        let only_time = parse_cachegrind("events: Time_(10ns)\nfl=/p/a.php\nfn=a\n1 25\n").unwrap();
+        assert_eq!(only_time.functions[0].own_memory_bytes, None);
+        assert_eq!(only_time.functions[0].total_memory_bytes, None);
+        assert_eq!(only_time.functions[0].ncalls, 1);
+        assert!((only_time.total_time - 25e-8).abs() < 1e-12);
+
+        let partial = parse_cachegrind("events: Time_(10ns) Memory_(bytes)\nfl=/p/a.php\nfn=a\n1 25\nfl=/p/a.php\nfn=b\n2 30 -8\n").unwrap();
+        let a = partial.functions.iter().find(|f| f.name == "a").unwrap();
+        let b = partial.functions.iter().find(|f| f.name == "b").unwrap();
+        assert_eq!((a.own_memory_bytes, a.total_memory_bytes), (None, None));
+        assert_eq!(
+            (b.own_memory_bytes, b.total_memory_bytes),
+            (Some(-8), Some(-8))
+        );
+        assert_eq!((a.ncalls, b.ncalls), (1, 1));
+        assert!((partial.total_time - 55e-8).abs() < 1e-12);
+        let serialized = serde_json::to_value(a).unwrap();
+        assert!(serialized.get("own_memory_bytes").is_none());
+        let restored: FunctionStats = serde_json::from_value(serialized).unwrap();
+        assert_eq!(restored.own_memory_bytes, None);
     }
 
     #[test]
