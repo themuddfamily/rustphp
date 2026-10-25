@@ -571,18 +571,29 @@ impl<'a> Cx<'a> {
         (!out.is_empty()).then_some(out)
     }
 
-    /// Whether every ancestor of `class` (parents, traits, interfaces,
-    /// transitively) is declared. A missing one (an uninstalled dev
-    /// dependency such as PHPUnit's `TestCase`) may declare any member.
+    /// Whether every ancestor of `class` (parents, traits, interfaces and
+    /// PHPDoc mixins, transitively) is declared. A missing dependency may
+    /// declare any member, so an undefined-member diagnostic is premature.
     fn hierarchy_complete(&self, class: &ClassInfo) -> bool {
         let mut seen: HashSet<String> = HashSet::new();
         let mut stack: Vec<String> = Vec::new();
-        let push = |c: &ClassInfo, stack: &mut Vec<String>| {
+        let push = |c: &ClassInfo, stack: &mut Vec<String>| -> bool {
             stack.extend(c.parent.iter().cloned());
             stack.extend(c.traits.iter().cloned());
             stack.extend(c.interfaces.iter().cloned());
+            for mixin in &c.mixins {
+                for member in mixin.members() {
+                    let PhpType::Named { fqn, .. } = member else {
+                        return false;
+                    };
+                    stack.push(fqn.clone());
+                }
+            }
+            true
         };
-        push(class, &mut stack);
+        if !push(class, &mut stack) {
+            return false;
+        }
         while let Some(fqn) = stack.pop() {
             if !seen.insert(fqn.to_ascii_lowercase()) {
                 continue;
@@ -593,8 +604,8 @@ impl<'a> Cx<'a> {
                 return false;
             }
             match self.db.class(&fqn) {
-                Some(ancestor) => push(&ancestor, &mut stack),
-                None => return false,
+                Some(ancestor) if push(&ancestor, &mut stack) => {}
+                _ => return false,
             }
         }
         true

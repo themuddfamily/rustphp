@@ -748,3 +748,55 @@ class ViaInterface implements \Optional\MissingInterface {
         render(text, &problems)
     );
 }
+
+#[test]
+fn unresolved_mixins_do_not_report_undefined_members() {
+    let path = PathBuf::from("/p/src/Mixins.php");
+    let text = r#"<?php
+namespace App;
+/** @mixin \Optional\Extension */
+class WithMixin {
+    public function run(): void {
+        $this->providedByExtension();
+        $this->providedProperty->run();
+    }
+}
+/** @mixin \Optional\Extension */
+class ParentWithMixin {}
+class ChildWithMixin extends ParentWithMixin {
+    public function run(): void { $this->inheritedExtensionMethod(); }
+}
+class KnownMixin {
+    public function provided(): void {}
+}
+/** @mixin KnownMixin */
+class WithKnownMixin {
+    public function run(): void {
+        $this->provided();
+        $this->missingFromKnownMixin();
+    }
+}
+class Complete {
+    public function run(): void { $this->missing(); }
+}
+"#;
+    let db = db_with(&[(path.clone(), text.to_string())]);
+    let problems = super::inspect(&db, &path);
+    let members: Vec<String> = problems
+        .iter()
+        .filter(|p| {
+            p.diagnostic.code.as_str() == UNDEFINED_METHOD
+                || p.diagnostic.code.as_str() == UNDEFINED_FIELD
+        })
+        .map(|p| p.diagnostic.message.clone())
+        .collect();
+    assert_eq!(
+        members,
+        [
+            "Method 'missingFromKnownMixin' not found in 'WithKnownMixin'",
+            "Method 'missing' not found in 'Complete'",
+        ],
+        "{}",
+        render(text, &problems)
+    );
+}
