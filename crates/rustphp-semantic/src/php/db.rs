@@ -336,6 +336,59 @@ fn hash(text: &str) -> u64 {
     h.finish()
 }
 
+/// A called function or method, for [`PhpExtension::call_type`].
+#[derive(Clone, Copy, Debug)]
+pub enum Callee<'a> {
+    /// A global function (FQN without `\`).
+    Function(&'a str),
+    /// A method `name` called on `receiver` (`X::name()` passes the class type).
+    Method {
+        receiver: &'a PhpType,
+        name: &'a str,
+    },
+}
+
+/// Framework knowledge plugged into the model (Eloquent attributes and
+/// relations, Doctrine repositories, `.rustphp.meta.php` overrides, …).
+pub trait PhpExtension: Send + Sync {
+    /// Extra members (magic properties/methods, mixins) of `class`, as an
+    /// augmented copy; `None` leaves it unchanged. Lookups of `class` itself
+    /// from here see the unaugmented declaration.
+    fn augment_class(&self, _db: &PhpDb, _class: &ClassInfo) -> Option<ClassInfo> {
+        None
+    }
+    /// The return type of a call whose first argument is the string
+    /// `literal` (or with argument types `args`), overriding the declared one.
+    fn call_type(
+        &self,
+        _db: &PhpDb,
+        _callee: &Callee,
+        _literal: Option<&str>,
+        _args: &[PhpType],
+    ) -> Option<PhpType> {
+        None
+    }
+    /// Changes when the extension's knowledge changes (drops cached
+    /// augmentations).
+    fn stamp(&self) -> u64 {
+        0
+    }
+    /// A class alias (`Route` → `Illuminate\Support\Facades\Route`) for a
+    /// name that declares nothing itself.
+    fn class_alias(&self, _fqn: &str) -> Option<String> {
+        None
+    }
+}
+
+thread_local! {
+    /// Classes being augmented on this thread (their own lookups see the
+    /// plain declaration).
+    static AUGMENTING: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A cached augmented class: (declaration identity, extension stamp, class).
+type Augmented = (usize, u64, Arc<ClassInfo>);
+
 /// The PHP semantic database.
 pub struct PhpDb {
     source: Arc<dyn PhpSource>,
@@ -344,6 +397,9 @@ pub struct PhpDb {
     parses: RwLock<FxHashMap<PathBuf, (u64, PhpParse)>>,
     /// File texts of disk-backed sources by (modification time, length).
     disk: RwLock<FxHashMap<PathBuf, DiskText>>,
+    extensions: RwLock<Vec<Arc<dyn PhpExtension>>>,
+    /// Augmented classes: lower-case FQN → (declaration identity, stamp, class).
+    augmented: RwLock<FxHashMap<String, Augmented>>,
     meta: once_cell::sync::OnceCell<Arc<super::meta::PhpMeta>>,
 }
 
@@ -366,8 +422,29 @@ impl PhpDb {
             models: RwLock::new(FxHashMap::default()),
             parses: RwLock::new(FxHashMap::default()),
             disk: RwLock::new(FxHashMap::default()),
+            extensions: RwLock::new(Vec::new()),
+            augmented: RwLock::new(FxHashMap::default()),
             meta: once_cell::sync::OnceCell::new(),
         }
+    }
+
+    /// Plugs framework knowledge into the model.
+    pub fn add_extension(&self, extension: Arc<dyn PhpExtension>) {
+        self.extensions.write().push(extension);
+        self.augmented.write().clear();
+    }
+
+    /// The extensions' return type for a call (the first that knows it).
+    pub fn extension_call_type(
+        &self,
+        callee: &Callee,
+        literal: Option<&str>,
+        args: &[PhpType],
+    ) -> Option<PhpType> {
+        let extensions = self.extensions.read().clone();
+        extensions
+            .iter()
+            .find_map(|e| e.call_type(self, callee, literal, args))
     }
 
     pub fn source(&self) -> &Arc<dyn PhpSource> {
@@ -473,8 +550,47 @@ impl PhpDb {
         Some(model)
     }
 
-    /// The class, interface, trait or enum `fqn` (case-insensitive).
+    /// The class, interface, trait or enum `fqn` (case-insensitive), with
+    /// the members extensions add.
     pub fn class(&self, fqn: &str) -> Option<Arc<ClassInfo>> {
+        let base = self.declared_class(fqn)?;
+        let extensions = self.extensions.read().clone();
+        if extensions.is_empty() {
+            return Some(base);
+        }
+        let key = base.fqn.to_ascii_lowercase();
+        if AUGMENTING.with(|a| a.borrow().contains(&key)) {
+            return Some(base);
+        }
+        let identity = Arc::as_ptr(&base) as usize;
+        let stamp = extensions
+            .iter()
+            .fold(0u64, |acc, e| acc.wrapping_mul(31).wrapping_add(e.stamp()));
+        if let Some((id, st, class)) = self.augmented.read().get(&key) {
+            if *id == identity && *st == stamp {
+                return Some(class.clone());
+            }
+        }
+        AUGMENTING.with(|a| a.borrow_mut().push(key.clone()));
+        let mut current = base.clone();
+        for extension in &extensions {
+            if let Some(class) = extension.augment_class(self, &current) {
+                current = Arc::new(class);
+            }
+        }
+        AUGMENTING.with(|a| {
+            a.borrow_mut().retain(|k| *k != key);
+        });
+        let mut cache = self.augmented.write();
+        if cache.len() > 4096 {
+            cache.clear();
+        }
+        cache.insert(key, (identity, stamp, current.clone()));
+        Some(current)
+    }
+
+    /// The class `fqn` as declared (no extension members).
+    pub fn declared_class(&self, fqn: &str) -> Option<Arc<ClassInfo>> {
         let fqn = fqn.trim_start_matches('\\');
         for path in self.source.class_files(fqn) {
             if let Some(model) = self.file_model(&path) {
@@ -488,12 +604,22 @@ impl PhpDb {
             }
         }
         // Open editors' declarations not in the source (unsaved files).
-        self.overlay_models().into_iter().find_map(|m| {
+        let found = self.overlay_models().into_iter().find_map(|m| {
             m.classes
                 .iter()
                 .find(|c| c.fqn.eq_ignore_ascii_case(fqn))
                 .cloned()
-        })
+        });
+        if found.is_some() {
+            return found;
+        }
+        // Class aliases (`class_alias()` registries such as Laravel's facades).
+        let extensions = self.extensions.read().clone();
+        extensions
+            .iter()
+            .filter_map(|e| e.class_alias(fqn))
+            .filter(|target| !target.eq_ignore_ascii_case(fqn))
+            .find_map(|target| self.declared_class(&target))
     }
 
     fn overlay_models(&self) -> Vec<Arc<FileModel>> {

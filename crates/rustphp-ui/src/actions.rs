@@ -264,6 +264,7 @@ actions! {
     ToggleConcurrencyView => ("ActivateConcurrencyToolWindow", "Concurrency Diagram", []),
     ToggleComposerView => ("ActivateComposerToolWindow", "Composer", []),
     RunArtisanCommand => ("Laravel.RunArtisanCommand", "Run Artisan Command…", []),
+    LaravelTinker => ("Laravel.Tinker", "Laravel Tinker", []),
     ComposerInstall => ("Composer.Install", "Composer Install", []),
     ComposerUpdate => ("Composer.Update", "Composer Update", []),
     ComposerDumpAutoload => ("Composer.DumpAutoload", "Composer Dump Autoload", []),
