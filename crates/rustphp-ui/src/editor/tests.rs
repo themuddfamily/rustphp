@@ -651,7 +651,8 @@ fn imports_and_docstrings_collapse_by_default_once() {
 
 #[test]
 fn php_imports_and_phpdoc_follow_collapse_defaults() {
-    let src = "<?php\nuse A\\B;\nuse C\\D;\n\n/**\n * Summary.\n */\nfunction f() {\n    return 1;\n}\n";
+    let src =
+        "<?php\nuse A\\B;\nuse C\\D;\n\n/**\n * Summary.\n */\nfunction f() {\n    return 1;\n}\n";
     let mut e = EditorState::from_text(src, Language::Php);
     e.apply_default_folds(true, true);
     assert_eq!(folded_lines(&mut e), vec![(2, 2), (5, 6)]);
