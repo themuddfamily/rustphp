@@ -302,6 +302,63 @@ mod tests {
         assert_eq!(app.tabs[0].state.path.as_deref(), Some(path.as_path()));
         (directory, app, path)
     }
+    #[test]
+    fn php_status_encoding_menu_exposes_legacy_code_pages() {
+        let (_directory, mut app, _) = fixture("legacy.php", b"<?php echo 'hello';\n");
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut paint = |events: Vec<egui::Event>| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    focused: true,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| app.encoding_widget(ui));
+                },
+            );
+            let update = output.platform_output.accesskit_update.clone().unwrap();
+            output.drop_without_applying_deltas();
+            update
+        };
+        let center = |update: &egui::accesskit::TreeUpdate, label: &str| {
+            let (_, node) = update.nodes.iter().find(|(_, node)| node.label() == Some(label))
+                .unwrap_or_else(|| panic!("{label} is absent from the encoding menu"));
+            let bounds = node.bounds().expect("encoding control has bounds");
+            Pos2::new(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32)
+        };
+        let click = |pos| vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let update = paint(vec![]);
+        let update = paint(click(center(&update, "UTF-8")));
+        let legacy = center(&update, "Legacy code pages");
+        let update = paint(click(legacy));
+        for codec in [
+            rustphp_text::LegacyCodec::Windows1252,
+            rustphp_text::LegacyCodec::Iso8859_15,
+            rustphp_text::LegacyCodec::Koi8R,
+        ] {
+            let label = Encoding::Legacy(codec).label();
+            assert!(update.nodes.iter().any(|(_, node)| node.label() == Some(label)),
+                "{label} is available for PHP in the status-bar submenu");
+        }
+    }
+
     fn reload_request(app: &mut IdeApp, encoding: Encoding) -> EncodingReloadRequest {
         let end = app.tabs[0].state.doc.len();
         app.tabs[0].state.apply_text_edits(

@@ -1119,6 +1119,9 @@ impl EditorState {
 
     pub fn toggle_line_comment_with_style(&mut self, first_column: bool, space: bool) {
         let php = self.language == Language::Php;
+        if php && self.toggle_mixed_php_line_comments(first_column, space) {
+            return;
+        }
         let line_comment = if php {
             self.php_line_comment_prefix()
         } else {
