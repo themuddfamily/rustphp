@@ -99,7 +99,9 @@ impl IdeApp {
 
     /// Shows an Xdebug snapshot in the Profiler tool window.
     pub(super) fn open_xdebug_snapshot(&mut self, path: &Path) {
-        match xdebug_profile::load_snapshot_for_project(path, &self.project_root()) {
+        let root = self.project_root();
+        let server = self.profiler_panel.php_snapshot_server(&root);
+        match xdebug_profile::load_snapshot_for_project_server(path, &root, server) {
             Ok(report) => {
                 self.profiler_panel
                     .show_report(report, format!("Xdebug snapshot {}", path.display()));
