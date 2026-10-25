@@ -1,0 +1,1221 @@
+//! Laravel in the IDE (roadmap §8.1): completion and Ctrl+Click navigation
+//! of route names, config keys, `.env` variables, views, translation keys
+//! and container bindings in PHP files and Blade templates; unresolved-key
+//! and route-parameter inspections; facade method navigation (`Cache::get`
+//! → the cache manager); Tools › Run Artisan Command with command/option
+//! completion and history; Laravel routes in the Endpoints tool window.
+//! The model lives in `rustphp_semantic::php::laravel`.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use rustphp_semantic::php::laravel::{
+    self, artisan, context, KeyKind, LaravelIndex, LaravelProject, LaravelSettings,
+};
+
+use super::*;
+use crate::a11y::{AccessibleCombo, DialogWindow};
+use crate::i18n::tr_static;
+
+/// How often the files behind the index are checked for changes.
+const RESCAN: Duration = Duration::from_secs(2);
+
+/// Laravel state of the open project.
+#[derive(Default)]
+pub(super) struct LaravelUi {
+    /// `(root, project)` from the last detection, and when.
+    project: Option<(PathBuf, Option<LaravelProject>)>,
+    detected: Option<Instant>,
+    /// The index and the file stamp it was built from.
+    index: Option<(u64, Arc<LaravelIndex>)>,
+    checked: Option<Instant>,
+    generation: u64,
+    /// `(document identity, version, index generation)` the inspections ran for.
+    inspected: Option<(rustphp_text::DocumentId, u64, u64)>,
+    artisan: ArtisanPopup,
+}
+
+/// Tools › Run Artisan Command.
+#[derive(Default)]
+struct ArtisanPopup {
+    open: bool,
+    input: String,
+    selected: usize,
+    /// Frames left to (re)take the keyboard focus: the action that opens
+    /// the popup may hand the focus back to the editor on the next frame.
+    focus: u8,
+    commands: Option<(PathBuf, Vec<artisan::ArtisanCommand>)>,
+    loading: Option<crossbeam_channel::Receiver<Result<Vec<artisan::ArtisanCommand>, String>>>,
+    error: Option<String>,
+    /// A `make:*` generator waiting for its name (dialog mode).
+    generator: Option<Generator>,
+}
+
+struct Generator {
+    command: artisan::ArtisanCommand,
+    name: String,
+    /// Flag options (`--model`…) with their state.
+    flags: Vec<(String, String, bool)>,
+}
+
+/// A stamp of the files the index reads (paths, sizes and times).
+fn files_stamp(root: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut stack: Vec<PathBuf> = [
+        "config",
+        "routes",
+        "lang",
+        "resources/lang",
+        "resources/views",
+        "app/Providers",
+    ]
+    .iter()
+    .map(|d| root.join(d))
+    .collect();
+    let mut files: Vec<PathBuf> = [".env", ".env.example", "composer.json", "composer.lock"]
+        .iter()
+        .map(|f| root.join(f))
+        .collect();
+    let mut budget = 20_000usize;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            budget = budget.saturating_sub(1);
+            if budget == 0 {
+                break;
+            }
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    for file in files {
+        if let Ok(meta) = std::fs::metadata(&file) {
+            file.hash(&mut hasher);
+            meta.len().hash(&mut hasher);
+            meta.modified().ok().hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+/// Completion proposals for a key: prefix matches first, then substrings.
+fn key_proposals(index: &LaravelIndex, kind: KeyKind, typed: &str) -> Vec<CompletionItem> {
+    let lower = typed.to_lowercase();
+    let mut prefix = Vec::new();
+    let mut substring = Vec::new();
+    for key in index.of_kind(kind) {
+        let candidate = key.key.to_lowercase();
+        let item = CompletionItem {
+            label: key.key.as_str().into(),
+            insert: key.key.clone(),
+            detail: key.detail.clone(),
+            kind: match kind {
+                KeyKind::Route => CompletionKind::Function,
+                KeyKind::Config | KeyKind::Env => CompletionKind::Constant,
+                KeyKind::View => CompletionKind::Module,
+                KeyKind::Translation => CompletionKind::Property,
+                KeyKind::Container => CompletionKind::Class,
+            },
+            caret_offset: None,
+            priority: 0,
+        };
+        if candidate.starts_with(&lower) {
+            prefix.push(item);
+        } else if candidate.contains(&lower) {
+            substring.push(item);
+        }
+    }
+    prefix.extend(substring);
+    prefix
+}
+
+impl IdeApp {
+    /// The Laravel application of the open project (re-detected every few
+    /// seconds: composer.json and the Laravel settings may change).
+    pub(super) fn laravel_project(&mut self) -> Option<LaravelProject> {
+        let root = self.project.as_ref()?.root.clone();
+        let stale = self
+            .laravel_ui
+            .detected
+            .is_none_or(|t| t.elapsed() > RESCAN * 3)
+            || self.laravel_ui.project.as_ref().map(|(r, _)| r) != Some(&root);
+        if stale {
+            self.laravel_ui.project = Some((root.clone(), laravel::detect(&root)));
+            self.laravel_ui.detected = Some(Instant::now());
+        }
+        self.laravel_ui
+            .project
+            .as_ref()
+            .and_then(|(_, p)| p.clone())
+    }
+
+    /// The Laravel index, rebuilt when its files change.
+    pub(super) fn laravel_index(&mut self) -> Option<Arc<LaravelIndex>> {
+        let project = self.laravel_project()?;
+        let due = self.laravel_ui.checked.is_none_or(|t| t.elapsed() > RESCAN)
+            || self
+                .laravel_ui
+                .index
+                .as_ref()
+                .is_none_or(|(_, index)| index.root != project.root);
+        if due {
+            self.laravel_ui.checked = Some(Instant::now());
+            let stamp = files_stamp(&project.root);
+            let current = self
+                .laravel_ui
+                .index
+                .as_ref()
+                .is_some_and(|(s, index)| *s == stamp && index.root == project.root);
+            if !current {
+                let index = Arc::new(LaravelIndex::build(&project.root));
+                self.laravel_ui.index = Some((stamp, index));
+                self.laravel_ui.generation += 1;
+            }
+        }
+        self.laravel_ui
+            .index
+            .as_ref()
+            .map(|(_, index)| index.clone())
+    }
+
+    /// The key string at `offset` of the active PHP file or Blade template.
+    fn laravel_key_at(&self, offset: usize) -> Option<context::KeyContext> {
+        let tab = self.tabs.get(self.active?)?;
+        if usize::from(tab.state.doc.len()) > 2 * 1024 * 1024 {
+            return None;
+        }
+        let text = tab.state.doc.text();
+        match tab.state.language {
+            Language::Php => context::key_context(&text, offset),
+            Language::Blade => context::blade_key_context(&text, offset),
+            _ => None,
+        }
+    }
+
+    /// Completion of route names, config keys, `.env` variables, views,
+    /// translation keys and container bindings inside their strings.
+    pub(super) fn open_laravel_completion(&mut self, explicit: bool) -> bool {
+        let Some(index) = self.active else {
+            return false;
+        };
+        if !matches!(
+            self.tabs[index].state.language,
+            Language::Php | Language::Blade
+        ) {
+            return false;
+        }
+        let caret = usize::from(self.tabs[index].state.primary().head());
+        let Some(ctx) = self.laravel_key_at(caret) else {
+            return false;
+        };
+        let Some(laravel) = self.laravel_index() else {
+            return false;
+        };
+        let start = usize::from(ctx.range.start());
+        let typed = &self.tabs[index].state.doc.text()[start..caret.max(start)];
+        let items = key_proposals(&laravel, ctx.kind, typed);
+        if items.is_empty() {
+            return explicit;
+        }
+        let tab = &self.tabs[index];
+        self.completion = CompletionPopup {
+            visible: true,
+            imports: vec![None; items.len()],
+            items,
+            selected: if self.settings.completion.preselect_first {
+                0
+            } else {
+                usize::MAX
+            },
+            prefix_start: TextSize::new(start as u32),
+            doc_version: tab.state.doc.version(),
+            caret: tab.state.primary().head(),
+            rect: None,
+            explicit,
+        };
+        self.completion_ui.paths = true;
+        self.import_completion = None;
+        self.completion_ui.due = None;
+        true
+    }
+
+    /// Ctrl+Click / Go to Declaration on a key string, a container binding
+    /// or a facade method.
+    pub(super) fn laravel_navigation(&mut self, offset: TextSize) -> bool {
+        let offset = usize::from(offset);
+        if let Some(ctx) = self.laravel_key_at(offset) {
+            let Some(laravel) = self.laravel_index() else {
+                return false;
+            };
+            if ctx.kind == KeyKind::Container {
+                let classes = laravel.container.resolve(&ctx.value);
+                if self.navigate_to_php_class(&classes) {
+                    return true;
+                }
+            }
+            let mut found = laravel.find(ctx.kind, &ctx.value);
+            // The application's locale (`config/app.php`) first.
+            let locale = laravel
+                .find(KeyKind::Config, "app.locale")
+                .first()
+                .map(|k| k.detail.trim_matches(|c| c == '\'' || c == '"').to_string())
+                .filter(|l| !l.is_empty() && !l.contains('('))
+                .unwrap_or_else(|| "en".into());
+            found.sort_by_key(|k| !k.detail.starts_with(&format!("{locale}:")));
+            match found.first() {
+                Some(key) if !key.file.as_os_str().is_empty() => {
+                    let (file, range) = (key.file.clone(), key.range);
+                    self.navigate_to(&file, range);
+                }
+                _ => self.set_status(format!(
+                    "Cannot find the declaration of {} '{}'",
+                    ctx.kind.label(),
+                    ctx.value
+                )),
+            }
+            return true;
+        }
+        self.facade_navigation(offset)
+    }
+
+    /// Opens the first of `classes` the PHP index knows.
+    fn navigate_to_php_class(&mut self, classes: &[String]) -> bool {
+        let Some(build) = self.php_index.current() else {
+            return false;
+        };
+        for class in classes {
+            if let Some(hit) = build.index.class(class, &build.plan.filter) {
+                let path = hit.file.path.clone();
+                let range = TextRange::new(
+                    TextSize::new(hit.symbol.start),
+                    TextSize::new(hit.symbol.end),
+                );
+                self.navigate_to(&path, range);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `Facade::method` → the method of the service behind the facade
+    /// (accessor binding, then `@see` classes, through their supertypes).
+    fn facade_navigation(&mut self, offset: usize) -> bool {
+        let Some(i) = self.active else { return false };
+        if self.tabs[i].state.language != Language::Php {
+            return false;
+        }
+        let text = self.tabs[i].state.doc.text();
+        let (tokens, _) = rustphp_syntax::php::tokenize(&text);
+        use rustphp_syntax::php::PhpTokenKind as T;
+        let significant: Vec<_> = tokens.iter().filter(|t| !t.kind.is_trivia()).collect();
+        let Some(at) = significant.iter().position(|t| {
+            usize::from(t.range.start()) <= offset
+                && offset <= usize::from(t.range.end())
+                && t.kind.is_name()
+        }) else {
+            return false;
+        };
+        if at < 2
+            || significant[at - 1].kind != T::DoubleColon
+            || !significant[at - 2].kind.is_name()
+        {
+            return false;
+        }
+        let method = &text[significant[at].range];
+        let written = &text[significant[at - 2].range];
+        let Some(laravel) = self.laravel_index() else {
+            return false;
+        };
+        let Some(build) = self.php_index.current() else {
+            return false;
+        };
+        let filter = &build.plan.filter;
+        let imports = laravel::Imports::parse(&text);
+        let mut class = imports.resolve(written);
+        if build.index.class(&class, filter).is_none() {
+            match laravel
+                .container
+                .class_aliases
+                .get(written.trim_start_matches('\\'))
+            {
+                Some(target) => class = target.clone(),
+                None => return false,
+            }
+        }
+        let Some(facade) = build.index.class(&class, filter) else {
+            return false;
+        };
+        let Ok(source) = std::fs::read_to_string(&facade.file.path) else {
+            return false;
+        };
+        let targets = laravel.container.facade_targets(&source);
+        if targets.is_empty() {
+            return false;
+        }
+        // Breadth-first through each target's supertypes.
+        let mut queue: std::collections::VecDeque<String> = targets.into_iter().collect();
+        let mut seen = std::collections::HashSet::new();
+        while let Some(class) = queue.pop_front() {
+            if !seen.insert(class.to_ascii_lowercase()) || seen.len() > 64 {
+                continue;
+            }
+            let suffix = format!("::{}", method.to_ascii_lowercase());
+            if let Some(hit) = build
+                .index
+                .members(&class, filter)
+                .into_iter()
+                .find(|m| m.symbol.fqn.to_ascii_lowercase().ends_with(&suffix))
+            {
+                let path = hit.file.path.clone();
+                let range = TextRange::new(
+                    TextSize::new(hit.symbol.start),
+                    TextSize::new(hit.symbol.end),
+                );
+                self.navigate_to(&path, range);
+                return true;
+            }
+            if let Some(hit) = build.index.class(&class, filter) {
+                queue.extend(
+                    hit.symbol
+                        .extends
+                        .iter()
+                        .chain(&hit.symbol.implements)
+                        .chain(&hit.symbol.uses)
+                        .cloned(),
+                );
+            }
+        }
+        false
+    }
+
+    /// Per frame: inspections of the active PHP file / Blade template and
+    /// the Run Artisan Command popup.
+    pub(super) fn poll_laravel(&mut self, ctx: &egui::Context) {
+        self.laravel_inspections();
+        self.artisan_popup(ctx);
+    }
+
+    fn laravel_inspections(&mut self) {
+        let Some(i) = self.active else { return };
+        let Some(tab) = self.tabs.get(i) else { return };
+        if !matches!(tab.state.language, Language::Php | Language::Blade)
+            || usize::from(tab.state.doc.len()) > 2 * 1024 * 1024
+        {
+            return;
+        }
+        let root = self.project_root();
+        if !tab
+            .state
+            .path
+            .as_deref()
+            .is_some_and(|p| p.starts_with(&root))
+        {
+            return;
+        }
+        let Some(laravel) = self.laravel_index() else {
+            return;
+        };
+        let tab = &mut self.tabs[i];
+        let key = (
+            tab.state.doc.identity(),
+            tab.state.doc.version(),
+            self.laravel_ui.generation,
+        );
+        if self.laravel_ui.inspected == Some(key) {
+            return;
+        }
+        self.laravel_ui.inspected = Some(key);
+        let text = tab.state.doc.text();
+        let keys = if tab.state.language == Language::Blade {
+            context::blade_key_strings(&text)
+        } else {
+            context::key_strings(&text)
+        };
+        let diagnostics = laravel::problems(&laravel, &keys)
+            .into_iter()
+            .map(|p| {
+                let severity = if p.message.starts_with("Route") || p.message.starts_with("View") {
+                    rustphp_core::Severity::Warning
+                } else {
+                    rustphp_core::Severity::WeakWarning
+                };
+                let code = if p.message.starts_with("Missing required") {
+                    "LaravelRouteParameters"
+                } else {
+                    "LaravelUnresolvedKey"
+                };
+                rustphp_core::Diagnostic::new(p.range, severity, code, p.message)
+            })
+            .collect();
+        tab.state.framework_diagnostics = Some((tab.state.doc.version(), diagnostics));
+    }
+
+    /// Laravel routes for the Endpoints tool window.
+    pub(super) fn laravel_endpoints(&mut self) -> Vec<rustphp_semantic::endpoints::Endpoint> {
+        use rustphp_semantic::endpoints::{Endpoint, EndpointParam, ParamLocation};
+        let Some(laravel) = self.laravel_index() else {
+            return Vec::new();
+        };
+        laravel
+            .routes
+            .iter()
+            .map(|r| Endpoint {
+                framework: "Laravel",
+                methods: r.methods.iter().filter(|m| *m != "HEAD").cloned().collect(),
+                path: if r.uri == "/" {
+                    "/".into()
+                } else {
+                    format!("/{}", r.uri)
+                },
+                handler: match &r.name {
+                    Some(name) => format!("{} ({name})", r.action),
+                    None => r.action.clone(),
+                },
+                file: r.file.clone(),
+                line: r.line,
+                params: r
+                    .parameters()
+                    .into_iter()
+                    .map(|(name, optional)| EndpointParam {
+                        name,
+                        location: ParamLocation::Path,
+                        annotation: if optional {
+                            "optional".into()
+                        } else {
+                            String::new()
+                        },
+                    })
+                    .collect(),
+                body: None,
+            })
+            .collect()
+    }
+
+    /// How many route files the routes come from.
+    pub(super) fn laravel_route_files(&mut self) -> usize {
+        self.laravel_index()
+            .map(|index| {
+                index
+                    .routes
+                    .iter()
+                    .map(|r| r.file.clone())
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+            })
+            .unwrap_or(0)
+    }
+
+    /// Settings › PHP › Frameworks: Laravel detection, Artisan and helpers.
+    pub(super) fn page_php_frameworks(&mut self, ui: &mut egui::Ui) {
+        let dim = self.theme.text_dim;
+        ui.heading(tr_static("Frameworks"));
+        ui.label(
+            egui::RichText::new(tr_static(
+                "Laravel, Symfony, WordPress, Drupal and Joomla support.",
+            ))
+            .color(dim),
+        );
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+            ui.label(
+                egui::RichText::new(tr_static("Open a project to configure frameworks."))
+                    .color(dim),
+            );
+            return;
+        };
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("Laravel").strong());
+        let mut settings = LaravelSettings::load(&root);
+        let before = settings.clone();
+        // Detection without the override.
+        let detected = {
+            root.join("vendor/laravel/framework").is_dir()
+                || std::fs::read_to_string(root.join("composer.json"))
+                    .is_ok_and(|t| t.contains("\"laravel/framework\""))
+        };
+        egui::Grid::new("laravel-settings")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label(tr_static("Support:"));
+                let mut mode = match settings.enabled {
+                    None => 0,
+                    Some(true) => 1,
+                    Some(false) => 2,
+                };
+                egui::ComboBox::from_id_salt("laravel-enabled")
+                    .selected_text(match mode {
+                        0 => {
+                            if detected {
+                                tr_static("Detect (detected)")
+                            } else {
+                                tr_static("Detect (not detected)")
+                            }
+                        }
+                        1 => tr_static("Enabled"),
+                        _ => tr_static("Disabled"),
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut mode, 0, tr_static("Detect from composer.json"));
+                        ui.selectable_value(&mut mode, 1, tr_static("Enabled"));
+                        ui.selectable_value(&mut mode, 2, tr_static("Disabled"));
+                    })
+                    .response
+                    .combo_named(tr_static("Laravel support"));
+                settings.enabled = match mode {
+                    0 => None,
+                    1 => Some(true),
+                    _ => Some(false),
+                };
+                ui.end_row();
+                ui.label(tr_static("Artisan script:"));
+                ui.add(egui::TextEdit::singleline(&mut settings.artisan).desired_width(260.0));
+                ui.end_row();
+            });
+        ui.checkbox(
+            &mut settings.generator_dialogs,
+            tr_static("make:* generators ask for the class name in a dialog"),
+        );
+        ui.checkbox(
+            &mut settings.use_ide_helpers,
+            tr_static("Use _ide_helper.php / .rustphp.meta.php when present"),
+        );
+        if settings != before {
+            if let Err(e) = settings.save(&root) {
+                self.set_status(format!("Cannot save the Laravel settings: {e}"));
+            }
+            self.laravel_ui.detected = None;
+            self.laravel_ui.checked = None;
+        }
+        match self.laravel_project() {
+            Some(project) => {
+                let index = self.laravel_index();
+                let (routes, configs, views) = index
+                    .map(|i| {
+                        (
+                            i.routes.len(),
+                            i.of_kind(KeyKind::Config).count(),
+                            i.of_kind(KeyKind::View).count(),
+                        )
+                    })
+                    .unwrap_or_default();
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Laravel {} · {routes} routes · {configs} config keys · {views} views",
+                        project.version.as_deref().unwrap_or("(version unknown)")
+                    ))
+                    .color(dim),
+                );
+                if ui.button(Action::RunArtisanCommand.text()).clicked() {
+                    self.open_artisan_popup();
+                }
+            }
+            None => {
+                ui.label(
+                    egui::RichText::new(tr_static("Laravel support is off for this project."))
+                        .color(dim),
+                );
+            }
+        }
+    }
+
+    // ===== Artisan ==========================================================
+
+    /// Tools › Run Artisan Command.
+    pub(super) fn open_artisan_popup(&mut self) {
+        let Some(project) = self.laravel_project() else {
+            self.set_status("Run Artisan Command: the project is not a Laravel application");
+            return;
+        };
+        let popup = &mut self.laravel_ui.artisan;
+        popup.open = true;
+        popup.focus = 5;
+        popup.input.clear();
+        popup.selected = 0;
+        popup.generator = None;
+        if popup
+            .commands
+            .as_ref()
+            .is_none_or(|(root, _)| *root != project.root)
+            && popup.loading.is_none()
+        {
+            self.load_artisan_commands(&project.root);
+        }
+    }
+
+    /// `php artisan` through the project interpreter (local or remote).
+    fn artisan_command(&mut self, root: &Path, args: &[String]) -> std::process::Command {
+        let settings = LaravelSettings::load(root);
+        let artisan = settings.artisan_path(root);
+        let mut argv = vec![artisan.display().to_string()];
+        argv.extend(args.iter().cloned());
+        match self.composer_launcher(root) {
+            Some(launcher) => {
+                let mapped: Vec<String> = std::iter::once(launcher.map_path(&artisan))
+                    .chain(args.iter().cloned())
+                    .collect();
+                launcher.command(&launcher.php(), &mapped, root)
+            }
+            None => {
+                let mut command = std::process::Command::new("php");
+                command.args(&argv).current_dir(root);
+                command
+            }
+        }
+    }
+
+    /// Lists the commands in the background (`artisan list --format=json`).
+    fn load_artisan_commands(&mut self, root: &Path) {
+        // Artisan boots the application: never in safe mode.
+        if self.project_safe_mode() {
+            self.laravel_ui.artisan.error =
+                Some("The project is not trusted: Artisan is not run in safe mode".into());
+            return;
+        }
+        let mut command = self.artisan_command(root, &["list".into(), "--format=json".into()]);
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let root = root.to_path_buf();
+        std::thread::spawn(move || {
+            let result = command
+                .stdin(std::process::Stdio::null())
+                .output()
+                .map_err(|e| format!("Cannot run Artisan: {e}"))
+                .and_then(|output| {
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    artisan::parse_list_json(&stdout).map_err(|e| {
+                        let stderr = String::from_utf8_lossy(&output.stderr);
+                        format!("artisan list failed: {e} {}", stderr.trim())
+                    })
+                });
+            let _ = tx.send(result);
+            drop(root);
+        });
+        self.laravel_ui.artisan.loading = Some(rx);
+        self.laravel_ui.artisan.error = None;
+        self.laravel_ui.artisan.commands = Some((self.project_root(), Vec::new()));
+    }
+
+    /// Runs a command line in the Run tool window and remembers it.
+    fn run_artisan(&mut self, line: &str) {
+        if self.project_safe_mode() {
+            self.set_status("The project is not trusted: Artisan is not run in safe mode");
+            return;
+        }
+        let root = self.project_root();
+        let words = artisan::split_command_line(line);
+        if words.is_empty() {
+            return;
+        }
+        let mut settings = LaravelSettings::load(&root);
+        settings.remember(line);
+        let _ = settings.save(&root);
+        let command = self.artisan_command(&root, &words);
+        let spec = crate::run_anything::CommandSpec {
+            program: PathBuf::from(command.get_program()),
+            args: command
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect(),
+            cwd: command
+                .get_current_dir()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| root.clone()),
+            env: command
+                .get_envs()
+                .filter_map(|(k, v)| {
+                    Some((
+                        k.to_string_lossy().into_owned(),
+                        v?.to_string_lossy().into_owned(),
+                    ))
+                })
+                .collect(),
+        };
+        self.spawn_command_session(&format!("artisan {line}"), spec);
+        // Generators and migrations change the files the index reads.
+        self.laravel_ui.checked = None;
+    }
+
+    fn artisan_popup(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.laravel_ui.artisan.loading {
+            if let Ok(result) = rx.try_recv() {
+                self.laravel_ui.artisan.loading = None;
+                match result {
+                    Ok(commands) => {
+                        let root = self.project_root();
+                        self.laravel_ui.artisan.commands = Some((root, commands));
+                    }
+                    Err(e) => {
+                        self.laravel_ui.artisan.commands = None;
+                        self.laravel_ui.artisan.error = Some(e);
+                    }
+                }
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+        if !self.laravel_ui.artisan.open {
+            return;
+        }
+        let root = self.project_root();
+        let history = LaravelSettings::load(&root).history;
+        let theme = self.theme.clone();
+        let mut run: Option<String> = None;
+        let mut close = false;
+        let mut start_generator: Option<artisan::ArtisanCommand> = None;
+        let popup = &mut self.laravel_ui.artisan;
+        let commands: &[artisan::ArtisanCommand] = popup
+            .commands
+            .as_ref()
+            .map(|(_, c)| c.as_slice())
+            .unwrap_or(&[]);
+        let screen = ctx.content_rect();
+        egui::Window::new(tr_static("Run Artisan Command"))
+            .id(egui::Id::new("laravel-artisan-popup"))
+            .collapsible(false)
+            .resizable(false)
+            .fixed_pos(egui::pos2(screen.center().x - 260.0, screen.top() + 80.0))
+            .fixed_size(egui::vec2(520.0, 320.0))
+            .show_modal(ctx, |ui| {
+                if let Some(generator) = &mut popup.generator {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} — {}",
+                            generator.command.name, generator.command.description
+                        ))
+                        .strong(),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label(tr_static("Name:"));
+                        let response = ui.add(
+                            egui::TextEdit::singleline(&mut generator.name)
+                                .desired_width(360.0)
+                                .hint_text("e.g. Blog/PostController"),
+                        );
+                        if popup.focus > 0 {
+                            response.request_focus();
+                            popup.focus -= 1;
+                        }
+                    });
+                    egui::ScrollArea::vertical()
+                        .max_height(180.0)
+                        .show(ui, |ui| {
+                            for (name, description, on) in &mut generator.flags {
+                                ui.checkbox(on, name.as_str())
+                                    .on_hover_text(description.as_str());
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        let ready = !generator.name.trim().is_empty();
+                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if ui
+                            .add_enabled(ready, egui::Button::new(tr_static("Run")))
+                            .clicked()
+                            || (ready && enter)
+                        {
+                            let mut line = format!(
+                                "{} {}",
+                                generator.command.name,
+                                quote_word(generator.name.trim())
+                            );
+                            for (name, _, on) in &generator.flags {
+                                if *on {
+                                    line.push(' ');
+                                    line.push_str(name);
+                                }
+                            }
+                            run = Some(line);
+                        }
+                        if ui.button(tr_static("Cancel")).clicked() {
+                            close = true;
+                        }
+                    });
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        close = true;
+                    }
+                    return;
+                }
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut popup.input)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("command [arguments] [--options]"),
+                );
+                if popup.focus > 0 {
+                    response.request_focus();
+                    popup.focus -= 1;
+                }
+                if response.changed() {
+                    popup.selected = 0;
+                }
+                let proposals: Vec<(String, String, bool)> = if popup.input.trim().is_empty() {
+                    history
+                        .iter()
+                        .map(|h| (h.clone(), tr_static("recent").to_string(), true))
+                        .chain(
+                            artisan::complete(commands, "")
+                                .into_iter()
+                                .map(|p| (p.insert, p.description, false)),
+                        )
+                        .collect()
+                } else {
+                    artisan::complete(commands, &popup.input)
+                        .into_iter()
+                        .map(|p| (p.insert, p.description, false))
+                        .collect()
+                };
+                if popup.loading.is_some() {
+                    ui.horizontal(|ui| {
+                        crate::a11y::spinner(ui);
+                        ui.label(tr_static("Loading commands (artisan list)…"));
+                    });
+                }
+                if let Some(error) = &popup.error {
+                    ui.colored_label(theme.error, error);
+                }
+                let (up, down, tab, enter, escape) = ui.input(|i| {
+                    (
+                        i.key_pressed(egui::Key::ArrowUp),
+                        i.key_pressed(egui::Key::ArrowDown),
+                        i.key_pressed(egui::Key::Tab),
+                        i.key_pressed(egui::Key::Enter),
+                        i.key_pressed(egui::Key::Escape),
+                    )
+                });
+                if !proposals.is_empty() {
+                    if down {
+                        popup.selected = (popup.selected + 1) % proposals.len();
+                    }
+                    if up {
+                        popup.selected = (popup.selected + proposals.len() - 1) % proposals.len();
+                    }
+                    popup.selected = popup.selected.min(proposals.len() - 1);
+                }
+                let accept = |input: &mut String, insert: &str, history: bool| {
+                    if history {
+                        *input = insert.to_string();
+                        return;
+                    }
+                    // Replace the last word (or append after a space).
+                    if !input.ends_with(char::is_whitespace) {
+                        let cut = input.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+                        input.truncate(cut);
+                    }
+                    input.push_str(insert);
+                    if !insert.ends_with('=') {
+                        input.push(' ');
+                    }
+                };
+                let mut picked: Option<usize> = None;
+                egui::ScrollArea::vertical()
+                    .max_height(220.0)
+                    .show(ui, |ui| {
+                        for (n, (insert, description, recent)) in proposals.iter().enumerate() {
+                            let selected = n == popup.selected;
+                            let text = if *recent {
+                                format!("⟲ {insert}")
+                            } else {
+                                insert.clone()
+                            };
+                            let row = ui
+                                .horizontal(|ui| {
+                                    let r = ui.selectable_label(selected, text);
+                                    ui.label(
+                                        egui::RichText::new(description)
+                                            .color(theme.text_dim)
+                                            .small(),
+                                    );
+                                    r
+                                })
+                                .inner;
+                            if selected && (up || down) {
+                                row.scroll_to_me(None);
+                            }
+                            if row.clicked() {
+                                picked = Some(n);
+                            }
+                        }
+                    });
+                if tab {
+                    if let Some((insert, _, recent)) = proposals.get(popup.selected) {
+                        accept(&mut popup.input, insert, *recent);
+                        popup.selected = 0;
+                    }
+                    response.request_focus();
+                }
+                if let Some(n) = picked {
+                    let (insert, _, recent) = &proposals[n];
+                    accept(&mut popup.input, insert, *recent);
+                    popup.selected = 0;
+                    response.request_focus();
+                }
+                if enter {
+                    let words = artisan::split_command_line(&popup.input);
+                    // A bare `make:*`: ask for the name in a dialog.
+                    let generator = words
+                        .first()
+                        .filter(|_| words.len() == 1)
+                        .and_then(|w| commands.iter().find(|c| &c.name == w))
+                        .filter(|c| {
+                            c.name.starts_with("make:")
+                                && c.arguments.iter().any(|a| a.required && a.name == "name")
+                        });
+                    if let Some(command) = generator {
+                        start_generator = Some(command.clone());
+                    } else if !popup.input.trim().is_empty() {
+                        run = Some(popup.input.trim().to_string());
+                    } else if let Some((insert, _, true)) = proposals.get(popup.selected) {
+                        run = Some(insert.clone());
+                    }
+                }
+                if escape {
+                    close = true;
+                }
+            });
+        let generator_dialogs = LaravelSettings::load(&root).generator_dialogs;
+        if let Some(command) = start_generator {
+            if generator_dialogs {
+                let flags = command
+                    .options
+                    .iter()
+                    .filter(|o| {
+                        !o.accepts_value
+                            && ![
+                                "--help",
+                                "--quiet",
+                                "--verbose",
+                                "--version",
+                                "--ansi",
+                                "--no-ansi",
+                                "--no-interaction",
+                                "--env",
+                            ]
+                            .contains(&o.name.as_str())
+                    })
+                    .map(|o| (o.name.clone(), o.description.clone(), false))
+                    .collect();
+                self.laravel_ui.artisan.generator = Some(Generator {
+                    command,
+                    name: String::new(),
+                    flags,
+                });
+                self.laravel_ui.artisan.focus = 5;
+            } else {
+                run = Some(command.name);
+            }
+        }
+        if let Some(line) = run {
+            self.laravel_ui.artisan.open = false;
+            self.laravel_ui.artisan.generator = None;
+            self.run_artisan(&line);
+        } else if close {
+            self.laravel_ui.artisan.open = false;
+            self.laravel_ui.artisan.generator = None;
+        }
+    }
+}
+
+/// Quotes a command-line word containing spaces.
+fn quote_word(word: &str) -> String {
+    if word.contains(char::is_whitespace) {
+        format!("\"{}\"", word.replace('"', "\\\""))
+    } else {
+        word.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn laravel_app() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "composer.json",
+            r#"{"require": {"laravel/framework": "^11.0"}}"#,
+        );
+        write(
+            "config/app.php",
+            "<?php\nreturn [\n    'name' => env('APP_NAME', 'Laravel'),\n    'locale' => 'en',\n];\n",
+        );
+        write(".env.example", "APP_NAME=Laravel\n");
+        write(
+            "routes/web.php",
+            "<?php\nuse Illuminate\\Support\\Facades\\Route;\nRoute::get('/', fn () => view('welcome'))->name('home');\nRoute::get('/users/{user}', fn () => 1)->name('users.show');\n",
+        );
+        write(
+            "resources/views/welcome.blade.php",
+            "<p>{{ route('home') }}</p>\n",
+        );
+        write(
+            "lang/en/messages.php",
+            "<?php\nreturn ['welcome' => 'Welcome!'];\n",
+        );
+        dir
+    }
+
+    fn app_with(root: &Path, file: &str, text: &str) -> IdeApp {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root);
+        let mut app = IdeApp::new(settings, Some(root.to_path_buf()));
+        app.open_file(&path);
+        app
+    }
+
+    fn caret_at(app: &mut IdeApp, offset: usize) {
+        let i = app.active.unwrap();
+        app.tabs[i]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(offset as u32))]);
+    }
+
+    #[test]
+    fn completes_navigates_and_inspects_keys_in_php_and_blade() {
+        let dir = laravel_app();
+        let root = dir.path();
+        let src = "<?php\nreturn redirect()->route('us');\n$n = config('app.');\n$v = view('welcome');\n__('messages.nope');\n";
+        let mut app = app_with(root, "app/Http/Controllers/HomeController.php", src);
+        let at = src.find("'us").unwrap() + 3;
+        caret_at(&mut app, at);
+        assert!(app.open_laravel_completion(true));
+        let labels: Vec<_> = app
+            .completion
+            .items
+            .iter()
+            .map(|i| i.label.to_string())
+            .collect();
+        assert_eq!(labels, ["users.show"]);
+        assert_eq!(usize::from(app.completion.prefix_start), at - 2);
+        assert_eq!(app.completion.items[0].detail, "GET|HEAD /users/{user}");
+        let at = src.find("'app.").unwrap() + 5;
+        caret_at(&mut app, at);
+        assert!(app.open_laravel_completion(false));
+        let labels: Vec<_> = app
+            .completion
+            .items
+            .iter()
+            .map(|i| i.label.to_string())
+            .collect();
+        assert_eq!(labels, ["app.name", "app.locale"]);
+        // Outside key strings: no Laravel completion.
+        caret_at(&mut app, 3);
+        assert!(!app.open_laravel_completion(true));
+        // Ctrl+Click on a view opens it.
+        let at = src.find("welcome").unwrap() + 2;
+        assert!(app.laravel_navigation(TextSize::new(at as u32)));
+        let active = app.tabs[app.active.unwrap()].state.path.clone().unwrap();
+        assert!(active.ends_with("resources/views/welcome.blade.php"));
+        // Back in the controller: inspections.
+        app.open_file(&root.join("app/Http/Controllers/HomeController.php"));
+        let ctx = egui::Context::default();
+        app.poll_laravel(&ctx);
+        let i = app.active.unwrap();
+        let messages: Vec<String> = app.tabs[i]
+            .state
+            .framework_diagnostics
+            .as_ref()
+            .unwrap()
+            .1
+            .iter()
+            .map(|d| d.message.clone())
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                "Route 'us' is not defined",
+                "Config key 'app.' is not defined",
+                "Translation key 'messages.nope' not found"
+            ]
+        );
+        assert!(app.tabs[i]
+            .state
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == "LaravelUnresolvedKey"));
+        // A route name navigates to its declaration in routes/web.php.
+        let blade = root.join("resources/views/welcome.blade.php");
+        app.open_file(&blade);
+        let text = std::fs::read_to_string(&blade).unwrap();
+        let at = text.find("home").unwrap() + 1;
+        caret_at(&mut app, at);
+        assert!(app.open_laravel_completion(true));
+        assert_eq!(app.completion.items[0].label.as_str(), "home");
+        assert!(app.laravel_navigation(TextSize::new(at as u32)));
+        let i = app.active.unwrap();
+        assert!(app.tabs[i]
+            .state
+            .path
+            .as_ref()
+            .unwrap()
+            .ends_with("routes/web.php"));
+        let head = usize::from(app.tabs[i].state.primary().head());
+        let routes = std::fs::read_to_string(root.join("routes/web.php")).unwrap();
+        // The name is selected.
+        assert_eq!(head, routes.find("'home'").unwrap() + 1 + "home".len());
+    }
+
+    #[test]
+    fn routes_feed_the_endpoints_tool_window() {
+        let dir = laravel_app();
+        let mut app = app_with(dir.path(), "routes/api.php", "<?php\n");
+        let endpoints = app.laravel_endpoints();
+        let summary: Vec<_> = endpoints
+            .iter()
+            .map(|e| format!("{} {} {}", e.methods.join("|"), e.path, e.handler))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                "GET / Closure (home)",
+                "GET /users/{user} Closure (users.show)"
+            ]
+        );
+        assert_eq!(endpoints[1].params[0].name, "user");
+        // Not a Laravel project: no routes, no completion.
+        let other = tempfile::tempdir().unwrap();
+        let mut app = app_with(other.path(), "index.php", "<?php\nroute('x');\n");
+        assert!(app.laravel_endpoints().is_empty());
+        caret_at(&mut app, 14);
+        assert!(!app.open_laravel_completion(true));
+    }
+
+    #[test]
+    fn untrusted_projects_never_run_artisan() {
+        let dir = laravel_app();
+        let mut app = IdeApp::new(Settings::default(), Some(dir.path().to_path_buf()));
+        app.safe_mode = true;
+        app.open_artisan_popup();
+        assert!(app.laravel_ui.artisan.open);
+        assert!(app.laravel_ui.artisan.loading.is_none());
+        assert!(app
+            .laravel_ui
+            .artisan
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("not trusted")));
+        app.run_artisan("migrate");
+        assert!(app
+            .status
+            .as_ref()
+            .is_some_and(|(message, _)| message.contains("not trusted")));
+    }
+
+    #[test]
+    fn quotes_generator_names_with_spaces() {
+        assert_eq!(quote_word("Blog Post"), "\"Blog Post\"");
+        assert_eq!(quote_word("Post"), "Post");
+    }
+}

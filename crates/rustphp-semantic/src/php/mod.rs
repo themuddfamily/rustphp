@@ -11,6 +11,7 @@ pub mod editing;
 pub mod generate;
 pub mod hints;
 pub mod infer;
+pub mod laravel;
 pub mod model;
 pub mod names;
 pub mod phpdoc;
