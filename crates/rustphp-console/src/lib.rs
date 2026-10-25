@@ -16,13 +16,20 @@
 
 mod history;
 
-use std::io::{BufRead, BufReader, Write};
+#[cfg(feature = "python")]
+use std::io::{BufRead, BufReader};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Stdio};
+use std::process::{Child, ChildStdin};
+#[cfg(feature = "python")]
+use std::process::Stdio;
+#[cfg(feature = "python")]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender};
+use crossbeam_channel::Receiver;
+#[cfg(feature = "python")]
+use crossbeam_channel::Sender;
 use serde::{Deserialize, Serialize};
 
 pub use history::History;
@@ -46,6 +53,7 @@ pub mod debugger;
 /// Prefix of protocol lines on the helper's stdout.
 pub const PROTOCOL_PREFIX: &str = "##rustphp-console## ";
 
+#[cfg(feature = "python")]
 static HELPER_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// A completion candidate.
@@ -259,10 +267,13 @@ impl ConsoleSession {
             && self.params.inherit_environment == inherit
     }
 
+    #[cfg(not(feature = "python"))]
+    fn spawn(_params: StartParams) -> anyhow::Result<ConsoleSession> {
+        anyhow::bail!(UNAVAILABLE)
+    }
+
+    #[cfg(feature = "python")]
     fn spawn(params: StartParams) -> anyhow::Result<ConsoleSession> {
-        if !cfg!(feature = "python") {
-            anyhow::bail!(UNAVAILABLE);
-        }
         let seq = HELPER_SEQ.fetch_add(1, Ordering::Relaxed);
         if seq == 0 {
             remove_dead_helper_dirs(&std::env::temp_dir());
@@ -486,9 +497,12 @@ impl ConsoleSession {
                 Raw::Stderr(t) => events.push(ConsoleEvent::Stderr(t)),
                 Raw::StdoutClosed => self.stdout_closed = true,
                 Raw::Protocol(v) => {
+                    #[cfg(feature = "python")]
                     if let Some(ev) = protocol_event(&v) {
                         events.push(ev);
                     }
+                    #[cfg(not(feature = "python"))]
+                    let _ = v;
                 }
             }
         }
@@ -632,6 +646,7 @@ unsafe fn libc_kill(pid: i32, sig: i32) {
     unsafe { kill(pid, sig) };
 }
 
+#[cfg(feature = "python")]
 fn spawn_stdout_reader<R: std::io::Read + Send + 'static>(reader: R, tx: Sender<Raw>) {
     std::thread::spawn(move || {
         let mut reader = BufReader::new(reader);
@@ -664,6 +679,7 @@ fn spawn_stdout_reader<R: std::io::Read + Send + 'static>(reader: R, tx: Sender<
     });
 }
 
+#[cfg(feature = "python")]
 fn spawn_stderr_reader<R: std::io::Read + Send + 'static>(reader: R, tx: Sender<Raw>) {
     std::thread::spawn(move || {
         let mut reader = BufReader::new(reader);
@@ -680,6 +696,7 @@ fn spawn_stderr_reader<R: std::io::Read + Send + 'static>(reader: R, tx: Sender<
     });
 }
 
+#[cfg(feature = "python")]
 fn protocol_event(v: &serde_json::Value) -> Option<ConsoleEvent> {
     let id = v.get("id").and_then(|i| i.as_u64()).unwrap_or(0);
     let text = |key: &str| v.get(key).and_then(|t| t.as_str()).map(str::to_owned);
@@ -813,6 +830,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn parses_protocol_events() {
         let v: serde_json::Value = serde_json::from_str(
@@ -871,6 +889,7 @@ mod tests {
         assert!(other.exists());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn a_failed_start_leaves_no_helper_behind() {
         // No other test in this binary starts a session, so the next helper directory is known.
@@ -891,6 +910,27 @@ mod tests {
             "{err}"
         );
         assert!(!dir.exists(), "{} was left behind", dir.display());
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_build_rejects_python_console_before_launch() {
+        assert!(HELPER_SOURCE.is_empty());
+        assert!(VALUE_ENGINE_SOURCE.is_empty());
+        let result = ConsoleSession::start(
+            Path::new("/nonexistent/python-xyz"),
+            &std::env::temp_dir(),
+            &[],
+            "raise RuntimeError('must not execute')",
+        );
+        assert_eq!(result.err().unwrap().to_string(), UNAVAILABLE);
+    }
+
+    #[cfg(feature = "python")]
+    #[test]
+    fn opted_in_build_includes_the_real_console_helper() {
+        assert!(HELPER_SOURCE.contains("##rustphp-console##"));
+        assert!(VALUE_ENGINE_SOURCE.contains("def execute("));
     }
 }
 
