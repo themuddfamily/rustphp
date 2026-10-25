@@ -576,7 +576,10 @@ mod tests {
         .unwrap();
         assert_eq!(h.overloads, 2, "{:?}", h.signatures);
         assert!(h.label.contains("string $by"), "{}", h.label);
-        assert_eq!(h.active_signature, 1, "the extra argument selects the PHPDoc overload");
+        assert_eq!(
+            h.active_signature, 1,
+            "the extra argument selects the PHPDoc overload"
+        );
         assert_eq!(h.active, Some(1));
         let named = help_at(
             &db,
@@ -585,7 +588,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(named.active_signature, 1);
-        assert_eq!(named.active, Some(1), "named argument picks $by, not its call position");
+        assert_eq!(
+            named.active,
+            Some(1),
+            "named argument picks $by, not its call position"
+        );
         assert_eq!(
             &named.label[named.params[1].0..named.params[1].1],
             "string $by"
@@ -596,7 +603,10 @@ mod tests {
             "<?php namespace App;\n(new Repo)->find(id: |1);\n",
         )
         .unwrap();
-        assert_eq!(declared.active_signature, 0, "the real declaration remains first");
+        assert_eq!(
+            declared.active_signature, 0,
+            "the real declaration remains first"
+        );
         assert_eq!(declared.active, Some(0));
     }
 
