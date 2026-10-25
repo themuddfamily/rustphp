@@ -11,6 +11,7 @@ pub mod php;
 pub mod printer;
 pub mod reparse;
 pub mod rst;
+pub mod smarty;
 pub mod string_literal;
 pub mod syntax_kind;
 pub mod template;

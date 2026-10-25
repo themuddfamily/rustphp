@@ -1424,7 +1424,7 @@ pub fn show(
         // ---- matching brace ---------------------------------------------
         if cfg.settings.highlight_matching_brace
             && !state.has_selection()
-            && matches!(state.language, crate::editor::Language::Blade | crate::editor::Language::Twig)
+            && matches!(state.language, crate::editor::Language::Blade | crate::editor::Language::Twig | crate::editor::Language::Smarty | crate::editor::Language::Latte)
             && !state.is_large_file()
         {
             // Template blocks: `@foreach` … `@endforeach`, `{% if %}` … `{% endif %}`.
