@@ -83,6 +83,26 @@ fn identifiers_from_context() {
 }
 
 #[test]
+fn magic_class_constant_and_by_reference_declarations_use_php_attributes() {
+    let src = "<?php $name = Foo::class; $object = new class {}; function &getValue(): object { return $object; }";
+    let got = tags(src);
+    assert_eq!(
+        got.iter().filter(|(text, tag)| *text == "class" && *tag == T::PhpPredefined).count(),
+        1,
+        "::class is a predefined PHP symbol: {got:?}"
+    );
+    assert_eq!(
+        got.iter().filter(|(text, tag)| *text == "class" && *tag == T::PhpKeyword).count(),
+        1,
+        "anonymous class retains keyword highlighting: {got:?}"
+    );
+    has(src, "getValue", T::PhpFunction);
+    let scheme = crate::ColorScheme::darcula();
+    assert!(scheme.style(T::PhpPredefined).italic);
+    assert_ne!(scheme.style(T::PhpPredefined), scheme.style(T::PhpKeyword));
+}
+
+#[test]
 fn strings_escapes_heredoc() {
     let src = "<?php 'a\\'b\\n'; \"x\\n\\u{1F600}\\u{zz}\\q $v {$w}\"; <<<EOT\n  t\\t $v\n  EOT;\n<<<'N'\n\\n\nN;\n`ls $d`;";
     has(src, "'a", T::PhpString);
