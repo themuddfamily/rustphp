@@ -80,7 +80,31 @@ pub enum Language {
     Blade,
     /// Twig templates (`.twig`, `.html.twig`).
     Twig,
+    /// Smarty templates (`.tpl`).
+    Smarty,
+    /// Latte templates (`.latte`).
+    Latte,
     Other,
+}
+
+/// The Smarty delimiters of the open project (Settings › PHP › Smarty).
+static SMARTY_OPTIONS: std::sync::RwLock<Option<rustphp_syntax::smarty::Options>> =
+    std::sync::RwLock::new(None);
+
+/// Sets the Smarty lexer options used for highlighting `.tpl` files.
+pub fn set_smarty_options(options: rustphp_syntax::smarty::Options) {
+    if let Ok(mut current) = SMARTY_OPTIONS.write() {
+        *current = Some(options);
+    }
+}
+
+/// The Smarty lexer options (default delimiters until a project sets them).
+pub fn smarty_options() -> rustphp_syntax::smarty::Options {
+    SMARTY_OPTIONS
+        .read()
+        .ok()
+        .and_then(|o| o.clone())
+        .unwrap_or_default()
 }
 
 impl Language {
@@ -159,6 +183,12 @@ impl Language {
         }
         if ext == "twig" {
             return Language::Twig;
+        }
+        if ext == "tpl" {
+            return Language::Smarty;
+        }
+        if ext == "latte" {
+            return Language::Latte;
         }
         if rustphp_syntax::php::PHP_FILE_EXTENSIONS.contains(&ext.as_str()) {
             return Language::Php;
@@ -242,6 +272,8 @@ impl Language {
             Language::Neon => "NEON",
             Language::Blade => "Blade",
             Language::Twig => "Twig",
+            Language::Smarty => "Smarty",
+            Language::Latte => "Latte",
             Language::Other => "Text",
         }
     }
@@ -280,6 +312,7 @@ impl Language {
             }
             Language::Template | Language::Twig => Some(("{#", "#}")),
             Language::Blade => Some(("{{--", "--}}")),
+            Language::Smarty | Language::Latte => Some(("{*", "*}")),
             _ => None,
         }
     }
@@ -445,6 +478,18 @@ pub enum LastOp {
 /// Quick-fixes of external annotators by text range.
 pub type ExternalFixes = Vec<(TextRange, Vec<rustphp_analysis::inspections::QuickFix>)>;
 
+/// See [`EditorState::phpdoc_tags`]: `(text, declaration offset) → tags`.
+pub type PhpDocTagsFn = dyn Fn(&str, usize) -> Option<Vec<String>> + Send + Sync;
+
+#[derive(Clone)]
+pub struct PhpDocTagsProvider(pub std::sync::Arc<PhpDocTagsFn>);
+
+impl std::fmt::Debug for PhpDocTagsProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PhpDocTagsProvider")
+    }
+}
+
 #[derive(Debug)]
 pub struct EditorState {
     pub(crate) preferences: rustphp_settings::editor_pages::Preferences,
@@ -536,6 +581,10 @@ pub struct EditorState {
     pub usage_highlight_caret: Option<(u64, TextSize)>,
     /// PHP: where the last paste went and its text (for imports on paste).
     pub last_paste: Option<(TextSize, String)>,
+    /// PHP: the PHPDoc tags of the declaration at an offset of a text, from
+    /// the semantic model (set by the IDE; the `/**` stub falls back to the
+    /// declaration's own text without it).
+    pub phpdoc_tags: Option<PhpDocTagsProvider>,
     /// Document version the semantic diagnostics were computed for.
     pub semantic_version: Option<u64>,
     /// Document version last pushed to the analysis database.
@@ -630,6 +679,7 @@ impl EditorState {
             usage_highlights: Vec::new(),
             usage_highlight_caret: None,
             last_paste: None,
+            phpdoc_tags: None,
             semantic_version: None,
             synced_version: None,
             selection_history: Vec::new(),
@@ -1212,6 +1262,10 @@ impl EditorState {
                 Language::Neon => rustphp_highlight::highlight_for("neon", &self.doc.text()),
                 Language::Blade => rustphp_highlight::highlight_blade(&self.doc.text()),
                 Language::Twig => rustphp_highlight::highlight_twig(&self.doc.text()),
+                Language::Smarty => {
+                    rustphp_highlight::highlight_smarty(&self.doc.text(), &smarty_options())
+                }
+                Language::Latte => rustphp_highlight::highlight_latte(&self.doc.text()),
                 Language::Shell => rustphp_highlight::highlight_for("shell", &self.doc.text()),
                 Language::Html => rustphp_highlight::highlight_for("html", &self.doc.text()),
                 Language::Css => rustphp_highlight::highlight_for("css", &self.doc.text()),
@@ -1601,8 +1655,10 @@ impl EditorState {
                 syntax_support::fold_regions(&parse, &|off| doc.line_of(off))
             } else if self.language == Language::Php && !self.is_large_file() {
                 super::php_folding::fold_regions(&doc.text(), &|off| doc.line_of(off))
-            } else if matches!(self.language, Language::Blade | Language::Twig)
-                && !self.is_large_file()
+            } else if matches!(
+                self.language,
+                Language::Blade | Language::Twig | Language::Smarty | Language::Latte
+            ) && !self.is_large_file()
             {
                 super::template_folding::fold_regions(self.language, &doc.text(), &|off| {
                     doc.line_of(off)

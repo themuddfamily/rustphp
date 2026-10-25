@@ -280,6 +280,10 @@ impl IdeApp {
             runtime.cancel();
             return;
         };
+        if self.tabs[index].state.language == Language::Php {
+            self.php_code_vision_tick(runtime, index, options, ctx);
+            return;
+        }
         if !(options.returns || options.usages || options.authors)
             || self.safe_mode
             || self.settings.power_save_mode
@@ -410,6 +414,57 @@ impl IdeApp {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
     }
+    /// PHP: usage counts from the native engine (the other lenses are Python's).
+    fn php_code_vision_tick(
+        &mut self,
+        runtime: &mut Runtime,
+        index: usize,
+        options: Options,
+        ctx: &egui::Context,
+    ) {
+        if !options.usages
+            || self.safe_mode
+            || self.settings.power_save_mode
+            || self.tabs[index].state.is_large_file()
+            || !self.settings.php_language_server.native_code_insight()
+        {
+            runtime.cancel();
+            return;
+        }
+        let Some(path) = self.tabs[index].state.path.clone() else {
+            runtime.cancel();
+            return;
+        };
+        match self.php_code_vision_usages(index) {
+            Some(usages) => {
+                let state = &self.tabs[index].state;
+                if runtime
+                    .display
+                    .as_ref()
+                    .is_some_and(|d| d.matches(state) && d.usages == usages)
+                {
+                    return;
+                }
+                let display = Display {
+                    document: state.doc.identity(),
+                    version: state.doc.version(),
+                    path,
+                    source: Arc::from(state.doc.text()),
+                    returns: Vec::new(),
+                    usages,
+                    authors: Vec::new(),
+                    repo_head: None,
+                };
+                if runtime.display.as_ref() != Some(&display) {
+                    runtime.display = Some(display);
+                    self.tabs[index].view.wrap_cache = None;
+                    ctx.request_repaint();
+                }
+            }
+            None => ctx.request_repaint_after(Duration::from_millis(150)),
+        }
+    }
+
     /// An actual header event chooses the definition offset, not the current
     /// caret. The ordinary Find tool receives resolver-backed search results.
     pub(super) fn code_vision_find_usages(

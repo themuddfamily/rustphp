@@ -44,6 +44,10 @@ pub trait PhpSource: Send + Sync {
     fn direct_subtypes(&self, _fqn: &str) -> Vec<String> {
         Vec::new()
     }
+    /// The `.rustphp.meta.php` files (see [`super::meta`]).
+    fn meta_files(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
 }
 
 /// A kind of global declaration.
@@ -197,6 +201,17 @@ impl PhpSource for MemorySource {
     fn read(&self, path: &Path) -> Option<Arc<str>> {
         self.files.read().get(path).cloned()
     }
+    fn meta_files(&self) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = self
+            .files
+            .read()
+            .keys()
+            .filter(|p| super::meta::is_meta_file(p))
+            .cloned()
+            .collect();
+        files.sort();
+        files
+    }
     fn symbols(&self, first: &str, limit: usize) -> Vec<SymbolEntry> {
         let mut out: Vec<SymbolEntry> = Vec::new();
         let mut files: Vec<(PathBuf, Arc<str>)> = self
@@ -329,6 +344,7 @@ pub struct PhpDb {
     parses: RwLock<FxHashMap<PathBuf, (u64, PhpParse)>>,
     /// File texts of disk-backed sources by (modification time, length).
     disk: RwLock<FxHashMap<PathBuf, DiskText>>,
+    meta: once_cell::sync::OnceCell<Arc<super::meta::PhpMeta>>,
 }
 
 /// A file text with the stamp it was read at (modification time, length).
@@ -350,11 +366,29 @@ impl PhpDb {
             models: RwLock::new(FxHashMap::default()),
             parses: RwLock::new(FxHashMap::default()),
             disk: RwLock::new(FxHashMap::default()),
+            meta: once_cell::sync::OnceCell::new(),
         }
     }
 
     pub fn source(&self) -> &Arc<dyn PhpSource> {
         &self.source
+    }
+
+    /// The project's `.rustphp.meta.php` metadata (read once).
+    pub fn meta(&self) -> Arc<super::meta::PhpMeta> {
+        self.meta
+            .get_or_init(|| {
+                let texts: Vec<Arc<str>> = self
+                    .source
+                    .meta_files()
+                    .iter()
+                    .filter_map(|p| self.source.read(p))
+                    .collect();
+                Arc::new(super::meta::PhpMeta::from_files(
+                    texts.iter().map(|t| t.as_ref()),
+                ))
+            })
+            .clone()
     }
 
     /// Uses `text` for `path` instead of the source (an open editor buffer).
@@ -801,6 +835,16 @@ impl PhpSource for IndexSource {
     }
     fn read(&self, path: &Path) -> Option<Arc<str>> {
         std::fs::read_to_string(path).ok().map(Arc::from)
+    }
+    fn meta_files(&self) -> Vec<PathBuf> {
+        self.index
+            .php_index()
+            .files()
+            .iter()
+            .map(|f| &f.path)
+            .filter(|p| super::meta::is_meta_file(p))
+            .cloned()
+            .collect()
     }
     fn symbols(&self, first: &str, limit: usize) -> Vec<SymbolEntry> {
         use rustphp_index::php::{PhpHit, PhpOrigin, PhpSymbolKind as K};

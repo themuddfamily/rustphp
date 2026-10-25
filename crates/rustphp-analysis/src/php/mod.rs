@@ -12,8 +12,17 @@
 //! fully known, a function using `extract()`/`$$var`/`include`, a call with
 //! spread or named arguments, are not judged.
 
+pub mod composer;
+mod doc;
+pub mod intentions;
+mod level;
 pub mod project;
 pub mod registry;
+mod security;
+mod signature;
+mod smells;
+mod style;
+mod type_check;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -32,9 +41,32 @@ use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpSyntaxToken, PhpTo
 use crate::inspections::{Problem, QuickFix};
 use registry::*;
 
+pub use level::{SWITCH_LEVEL_PREFIX, SWITCH_LEVEL_SUFFIX};
+
+/// Project facts the inspections depend on.
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// The project's PHP language level (`(8, 1)`); `None`: the newest.
+    pub level: Option<(u8, u8)>,
+    /// The `composer.json` the file belongs to.
+    pub composer: Option<Arc<composer::ComposerFacts>>,
+}
+
+impl Options {
+    /// The language level to judge features against.
+    pub fn level(&self) -> (u8, u8) {
+        self.level.unwrap_or(level::NEWEST)
+    }
+}
+
 /// Inspects `path` (its text comes from the database: the open editor's
 /// buffer through [`PhpDb::set_overlay`], else the file).
 pub fn inspect(db: &PhpDb, path: &Path) -> Vec<Problem> {
+    inspect_with(db, path, &Options::default())
+}
+
+/// [`inspect`] with the project's language level and Composer facts.
+pub fn inspect_with(db: &PhpDb, path: &Path, options: &Options) -> Vec<Problem> {
     let Some(parse) = db.parse(path) else {
         return Vec::new();
     };
@@ -48,6 +80,8 @@ pub fn inspect(db: &PhpDb, path: &Path) -> Vec<Problem> {
         problems: Vec::new(),
         names: HashMap::new(),
         units: HashMap::new(),
+        options,
+        signatures: HashMap::new(),
     };
     cx.run();
     let mut problems = cx.problems;
@@ -68,6 +102,9 @@ struct Cx<'a> {
     names: HashMap<TextSize, Arc<NameContext>>,
     /// Inferred types by analysed unit (outermost function-like, or the file).
     units: HashMap<TextRange, Arc<BodyTypes>>,
+    options: &'a Options,
+    /// Declared signatures by declaration location (see [`signature`]).
+    signatures: HashMap<(std::path::PathBuf, TextRange), Option<Arc<signature::Signature>>>,
 }
 
 fn kind(node: &PhpSyntaxNode) -> Option<N> {
@@ -89,6 +126,41 @@ fn short_name(fqn: &str) -> &str {
 
 /// Whether any ancestor `if`/ternary condition calls `guard` (e.g.
 /// `function_exists`) — code meant to run only when the symbol exists.
+/// `$this` inside a closure or arrow function, which `Closure::bind()` /
+/// `->call()` may rebind to another object.
+fn rebound_this(object: &PhpSyntaxNode) -> bool {
+    object.text().to_string().trim() == "$this"
+        && object
+            .ancestors()
+            .take_while(|a| !matches!(kind(a), Some(N::MethodDecl | N::FunctionDecl)))
+            .any(|a| matches!(kind(&a), Some(N::Closure | N::ArrowFunction)))
+}
+
+/// A variable assigned an anonymous class instance in its function (its
+/// inferred type is only the parent class).
+fn anonymous_instance(object: &PhpSyntaxNode) -> bool {
+    let name = object.text().to_string();
+    let name = name.trim();
+    if !name.starts_with('$') || name == "$this" {
+        return false;
+    }
+    let scope = object.ancestors().find(|a| {
+        matches!(
+            kind(a),
+            Some(N::MethodDecl | N::FunctionDecl | N::Closure | N::SourceFile)
+        )
+    });
+    scope.is_some_and(|s| {
+        s.descendants().filter_map(ast::AssignExpr::cast).any(|a| {
+            a.target()
+                .is_some_and(|t| t.syntax().text().to_string().trim() == name)
+                && a.value().is_some_and(
+                    |v| matches!(v, Expr::NewExpr(ref n) if n.anonymous_class().is_some()),
+                )
+        })
+    })
+}
+
 fn guarded(node: &PhpSyntaxNode, guards: &[&str]) -> bool {
     node.ancestors().any(|a| {
         matches!(
@@ -291,8 +363,16 @@ impl<'a> Cx<'a> {
                 Some(N::ExprStmt) => self.expr_stmt(node),
                 _ => {}
             }
+            self.type_checks(node);
+            self.smells(node);
+            self.language_level(node);
+            self.doc_checks(node);
+            self.style(node);
+            self.security(node);
         }
         self.unused_imports();
+        self.file_style();
+        self.composer_checks();
     }
 
     // ----- undefined symbols -----------------------------------------------------------
@@ -511,6 +591,9 @@ impl<'a> Cx<'a> {
         let (Some(object), Some(name)) = (call.object(), call.name()) else {
             return;
         };
+        if rebound_this(object.syntax()) || anonymous_instance(object.syntax()) {
+            return;
+        }
         let Some(ty) = self.type_of(object.syntax()) else {
             return;
         };
@@ -642,6 +725,12 @@ impl<'a> Cx<'a> {
         if node
             .ancestors()
             .any(|a| matches!(kind(&a), Some(N::IssetExpr | N::EmptyExpr | N::UnsetStmt)))
+        {
+            return;
+        }
+        if node
+            .first_child()
+            .is_some_and(|o| rebound_this(&o) || anonymous_instance(&o))
         {
             return;
         }
@@ -2071,16 +2160,13 @@ fn variable_role(node: &PhpSyntaxNode) -> Role {
                 };
             }
             // Element/property paths of an assignment target: `$a[] = 1`, `$a->b = 1`.
-            Some(
-                N::ArrayDimFetch
-                | N::PropertyFetch
-                | N::NullsafePropertyFetch
-                | N::StaticPropertyFetch,
-            ) => {
+            Some(N::ArrayDimFetch | N::StaticPropertyFetch) => {
                 if parent.first_child().as_ref() != Some(&child) {
                     return Role::Read;
                 }
             }
+            // `$object->property = …` uses the object.
+            Some(N::PropertyFetch | N::NullsafePropertyFetch) => return Role::Read,
             Some(N::ListExpr | N::ArrayExpr | N::ArrayItem) => {}
             Some(N::ForeachStmt) => {
                 let is_iterable = parent

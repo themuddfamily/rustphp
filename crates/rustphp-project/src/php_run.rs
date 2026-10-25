@@ -59,6 +59,12 @@ pub struct PhpOptions {
     pub test_groups: String,
     /// PHPUnit: `--testsuite`.
     pub test_suite: String,
+    /// PHP Console Command: the framework console (`artisan`, `symfony`,
+    /// `wp-cli`, `drush`, `magento`; blank: `console_script` as given).
+    pub console_tool: String,
+    /// PHP Console Command: the console script or program (blank: the
+    /// tool's default, see [`console_default`]).
+    pub console_script: String,
 }
 
 impl Default for PhpOptions {
@@ -83,8 +89,50 @@ impl Default for PhpOptions {
             test_bootstrap: String::new(),
             test_groups: String::new(),
             test_suite: String::new(),
+            console_tool: String::new(),
+            console_script: String::new(),
         }
     }
+}
+
+/// The framework consoles of the PHP Console Command configuration:
+/// `(id, display name, default script)`.
+pub const CONSOLE_TOOLS: &[(&str, &str, &str)] = &[
+    ("artisan", "Laravel Artisan", "artisan"),
+    ("symfony", "Symfony Console", "bin/console"),
+    ("wp-cli", "WP-CLI", "wp"),
+    ("drush", "Drush", "vendor/bin/drush"),
+    ("magento", "Magento CLI", "bin/magento"),
+];
+
+/// The default console script of tool `id` (blank for unknown tools).
+pub fn console_default(id: &str) -> &'static str {
+    CONSOLE_TOOLS
+        .iter()
+        .find(|(tool, _, _)| *tool == id)
+        .map_or("", |(_, _, script)| script)
+}
+
+/// How a console script runs: through `php` (a PHP file, a Phar or a
+/// `#!…php` script) or as a program (`wp` / `drush` on `PATH`).
+pub fn console_runs_with_php(script: &std::path::Path) -> bool {
+    if !script.is_file() {
+        return false;
+    }
+    if script
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("php") || e.eq_ignore_ascii_case("phar"))
+    {
+        return true;
+    }
+    let mut head = [0u8; 128];
+    let n = std::fs::File::open(script)
+        .and_then(|mut f| std::io::Read::read(&mut f, &mut head))
+        .unwrap_or(0);
+    let head = String::from_utf8_lossy(&head[..n]);
+    let first = head.lines().next().unwrap_or("");
+    // `#!/usr/bin/env php`, or a PHP file without a shebang (`artisan`).
+    first.contains("php") || head.contains("<?php")
 }
 
 /// How Xdebug starts a session for the launched process.
@@ -270,6 +318,45 @@ mod tests {
             RunConfigKind::Program { program, args } => (program.clone(), args.clone()),
             other => panic!("not a program: {other:?}"),
         }
+    }
+
+    #[test]
+    fn php_console_command_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("bin")).unwrap();
+        std::fs::write(
+            dir.path().join("bin/console"),
+            "#!/usr/bin/env php\n<?php\n",
+        )
+        .unwrap();
+        let cfg = RunConfig {
+            working_dir: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        };
+        let mut spec = ConfigurationSpec::new(ConfigurationType::PhpConsole);
+        spec.target = "cache:clear".into();
+        spec.arguments = vec!["--env=prod".into()];
+        match spec.materialize(&cfg).unwrap().kind {
+            RunConfigKind::Program { program, args } => {
+                assert_eq!(program, PathBuf::from("php"));
+                assert_eq!(args, ["bin/console", "cache:clear", "--env=prod"]);
+            }
+            other => panic!("{other:?}"),
+        }
+        // WP-CLI from PATH.
+        spec.php.console_tool = "wp-cli".into();
+        spec.target = "plugin list".into();
+        spec.arguments.clear();
+        match spec.materialize(&cfg).unwrap().kind {
+            RunConfigKind::Program { program, args } => {
+                assert_eq!(program, PathBuf::from("wp"));
+                assert_eq!(args, ["plugin", "list"]);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(console_runs_with_php(&dir.path().join("bin/console")));
+        assert!(!console_runs_with_php(&dir.path().join("missing")));
+        assert_eq!(console_default("drush"), "vendor/bin/drush");
     }
 
     #[test]

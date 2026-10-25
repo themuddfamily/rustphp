@@ -299,11 +299,42 @@ fn complete_inner(
         Ctx::Variable => variable_completion(&file, true, word.ident, &mut out),
         Ctx::ParamName(ty) => param_name_completion(&file, ty.as_ref(), &mut out),
         Ctx::Override(method) => override_completion(&file, &method, &mut out),
-        Ctx::Names(role) => names_completion(&file, role, &word, &token, &mut out),
+        Ctx::Names(role) => {
+            if matches!(role, Names::Expression { .. }) {
+                expected_argument_completion(&file, &mut out);
+            }
+            names_completion(&file, role, &word, &token, &mut out)
+        }
         Ctx::Nothing => {}
     }
     filter(&mut out, word.ident, word.dollar);
     out
+}
+
+/// The `.rustphp.meta.php` `expectedArguments()` values of the call
+/// argument at the caret (listed first).
+fn expected_argument_completion(file: &File, out: &mut PhpCompletion) {
+    let meta = file.db.meta();
+    if meta.expected_arguments.is_empty() {
+        return;
+    }
+    let Some((call, index, _)) = call_at(file.root, TextSize::new(file.offset as u32)) else {
+        return;
+    };
+    let Some(called) = super::meta::called(file.db, file.unit, &call) else {
+        return;
+    };
+    for value in meta.expected_arguments(file.db, &called, index) {
+        let insert = value.insert();
+        let mut it = item(
+            insert.trim_start_matches('\\'),
+            CompletionKind::Constant,
+            "expected argument".into(),
+            insert.clone(),
+        );
+        it.priority = 5;
+        out.push(it, None);
+    }
 }
 
 /// A string or comment token running to the end of the text.

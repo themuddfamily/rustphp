@@ -31,16 +31,18 @@ pub struct Callee {
     pub deprecated: bool,
     /// A constructor (`new`, attributes): no return type is shown.
     pub constructor: bool,
+    /// `@throws` classes of the callee.
+    pub throws: Vec<String>,
 }
 
-fn first_name_text(node: &PhpSyntaxNode) -> Option<String> {
+pub(crate) fn first_name_text(node: &PhpSyntaxNode) -> Option<String> {
     let name = node.children().find(|c| c.kind().node() == Some(N::Name))?;
     rustphp_syntax::php::ast::significant_tokens(&name)
         .next()
         .map(|t| t.text().to_string())
 }
 
-fn identifier_text(node: &PhpSyntaxNode) -> Option<String> {
+pub(crate) fn identifier_text(node: &PhpSyntaxNode) -> Option<String> {
     let ident = node
         .children()
         .find(|c| c.kind().node() == Some(N::Identifier))?;
@@ -83,13 +85,20 @@ fn constructor(db: &PhpDb, fqn: &str) -> Option<Callee> {
     let class = db.class(fqn)?;
     let ty = PhpType::named(class.fqn.clone());
     let ctor = db.member(&ty, MemberKind::Method, "__construct");
-    let (params, location, description, deprecated) = match ctor.and_then(|m| m.method) {
-        Some(m) => (m.params, Some(m.location), m.description, m.deprecated),
+    let (params, location, description, deprecated, throws) = match ctor.and_then(|m| m.method) {
+        Some(m) => (
+            m.params,
+            Some(m.location),
+            m.description,
+            m.deprecated,
+            m.throws,
+        ),
         None => (
             Vec::new(),
             Some(class.location.clone()),
             class.description.clone(),
             class.deprecated,
+            Vec::new(),
         ),
     };
     Some(Callee {
@@ -101,6 +110,7 @@ fn constructor(db: &PhpDb, fqn: &str) -> Option<Callee> {
         description,
         deprecated,
         constructor: true,
+        throws,
     })
 }
 
@@ -123,6 +133,7 @@ pub fn callee_of(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Option<Callee
                 description: f.description.clone(),
                 deprecated: f.deprecated,
                 constructor: false,
+                throws: f.throws.clone(),
             })
         }
         N::MethodCall | N::NullsafeMethodCall | N::StaticCall => {
@@ -144,6 +155,7 @@ pub fn callee_of(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Option<Callee
                 description: method.description.clone(),
                 deprecated: method.deprecated,
                 constructor: false,
+                throws: method.throws.clone(),
             })
         }
         N::NewExpr | N::Attribute => {

@@ -118,7 +118,7 @@ fn language(state: &EditorState) -> Option<&str> {
             Some("sass") => "sass",
             _ => "css",
         }),
-        Language::Template | Language::Twig => Some("jinja"),
+        Language::Template | Language::Twig | Language::Smarty | Language::Latte => Some("jinja"),
         // HTML abbreviations in the markup of PHP and Blade files (not in
         // PHP code, echoes or directives).
         Language::Php | Language::Blade

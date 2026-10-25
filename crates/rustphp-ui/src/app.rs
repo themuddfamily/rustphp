@@ -216,8 +216,10 @@ mod parameter_info_connected_tests;
 mod parameter_info_ui;
 mod path_variables_ui;
 mod php_bdd_ui;
+mod php_cms_ui;
 mod php_code_style_ui;
 mod php_debug_ui;
+mod php_doc_ui;
 mod php_docs;
 mod php_editor_ui;
 mod php_format_ui;
@@ -595,6 +597,12 @@ struct ChoicePopup {
     filter: String,
 }
 
+/// PHP Code Vision usage counts: `(document, version, index generation)` and the job.
+type PhpVisionJob = (
+    (rustphp_text::DocumentId, u64, u64),
+    rustphp_core::TaskHandle<Vec<rustphp_search::code_vision::UsageLens>>,
+);
+
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 enum BottomTool {
     WebPreview,
@@ -906,6 +914,8 @@ pub struct IdeApp {
     basic_completion_ui: basic_completion_ui::BasicCompletionUi,
     php_native: php_native_ui::PhpNativeUi,
     php_editor: php_editor_ui::PhpEditorUi,
+    /// PHP Code Vision usage counts: `(document, version, index generation)` and the job.
+    php_editor_vision: Option<PhpVisionJob>,
     import_completion: Option<index_ui::ImportCompletionJob>,
     completion_worker: completion_worker::CompletionWorker,
     import_workflows: import_workflows::State,
@@ -1183,6 +1193,7 @@ pub struct IdeApp {
     php_preview: Option<rustphp_run::php::PreviewServer>,
     /// Symfony: the application model, the command popup.
     symfony: php_symfony_ui::Symfony,
+    cms: php_cms_ui::Cms,
     /// PHPUnit / Pest: pending coverage import, Create Test dialog, settings page.
     php_tests: php_test_ui::PhpTests,
     /// PHP quality tools: settings, on-the-fly analyses.
@@ -1264,6 +1275,7 @@ impl IdeApp {
             basic_completion_ui: Default::default(),
             php_native: Default::default(),
             php_editor: Default::default(),
+            php_editor_vision: None,
             import_completion: None,
             completion_worker: Default::default(),
             import_workflows: Default::default(),
@@ -1462,6 +1474,7 @@ impl IdeApp {
             php_servers: Vec::new(),
             php_preview: None,
             symfony: Default::default(),
+            cms: Default::default(),
             php_tests: Default::default(),
             php_quality: Default::default(),
             php_commit: Default::default(),
@@ -3296,7 +3309,7 @@ impl IdeApp {
     /// Re-scans the project's Python files for HTTP routes (Flask/FastAPI/Django;
     /// none in the PHP-only build).
     fn scan_endpoints(&mut self) {
-        if self.symfony_endpoints() {
+        if self.symfony_endpoints() || self.cms_endpoints() {
             return;
         }
         if !crate::PYTHON {
@@ -3482,6 +3495,9 @@ impl IdeApp {
     }
 
     fn go_to_declaration(&mut self, offset: TextSize) {
+        if self.php_doc_navigation(offset) {
+            return;
+        }
         if self.composer_navigation(offset) {
             return;
         }
@@ -3489,6 +3505,9 @@ impl IdeApp {
             return;
         }
         if self.laravel_navigation(offset) {
+            return;
+        }
+        if self.cms_navigation(offset) {
             return;
         }
         if self.template_php_navigation(offset) {
@@ -3532,6 +3551,14 @@ impl IdeApp {
         if self.open_remote_completion(explicit) {
             return;
         }
+        // Framework references (route names, hooks, services, templates) in
+        // PHP strings, YAML and templates come before the PHP engine.
+        if self.open_symfony_completion(explicit) {
+            return;
+        }
+        if self.open_cms_completion(explicit) {
+            return;
+        }
         // PHP: the native engine unless the language server is chosen for completion.
         if self.open_php_completion(explicit, false) {
             return;
@@ -3555,9 +3582,6 @@ impl IdeApp {
             return;
         }
         if self.open_php_config_completion(explicit) {
-            return;
-        }
-        if self.open_symfony_completion(explicit) {
             return;
         }
         if self.open_composer_completion(explicit) {
@@ -5740,6 +5764,11 @@ impl IdeApp {
                 fixes.push(QuickFix { title, edits });
             }
         }
+        for fix in self.php_native_intentions(i) {
+            if !fixes.iter().any(|f| f.title == fix.title) {
+                fixes.push(fix);
+            }
+        }
         fixes.extend(self.injected_intentions());
         fixes.retain(|f| !self.settings.disabled_intentions.contains(&f.title));
         self.append_fix_all_intentions(&mut fixes);
@@ -5779,6 +5808,10 @@ impl IdeApp {
             return;
         }
         if self.injected_intention_action(&fix.title) {
+            return;
+        }
+        if fix.edits.is_empty() && self.apply_php_intention(&fix.title) {
+            self.focus_editor = true;
             return;
         }
         if let Some(word) = fix
@@ -6790,7 +6823,7 @@ impl IdeApp {
             }
             ParameterInfo => self.update_param_info(true),
             FindUsages => {
-                if !self.web_references() {
+                if !self.cms_find_usages() && !self.web_references() {
                     self.find_usages();
                 }
             }
@@ -7498,6 +7531,8 @@ impl IdeApp {
                 }
             }
             SymfonyConsole => self.open_symfony_console(),
+            FrameworkConsole => self.open_framework_console(),
+            DrupalImplementHook => self.open_drupal_implement_hook(),
             RunHttpRequest => {
                 if let Some(i) = self.active {
                     let line = self.tabs[i]
@@ -8688,7 +8723,7 @@ impl IdeApp {
                     ui.separator();
                     if ui.button(crate::i18n::tr_static("Import Ruff diagnostics")).clicked() { self.start_external_formatter("ruff", true); ui.close(); }
                 }); }
-                for a in [Action::ToggleTerminal, Action::OpenEditorTerminal, Action::SendSelectionToTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunDatabaseSql, Action::DatabaseResolutionScope, Action::RunHttpRequest, Action::SymfonyConsole] {
+                for a in [Action::ToggleTerminal, Action::OpenEditorTerminal, Action::SendSelectionToTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunDatabaseSql, Action::DatabaseResolutionScope, Action::RunHttpRequest, Action::SymfonyConsole, Action::FrameworkConsole, Action::DrupalImplementHook] {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
@@ -13466,6 +13501,8 @@ impl eframe::App for IdeApp {
         self.poll_php_commit();
         self.poll_symfony();
         self.symfony_console_ui(&ctx);
+        self.poll_cms();
+        self.cms_popups_ui(&ctx);
         self.poll_php_debug(&ctx);
         self.poll_php_test_coverage();
         self.poll_laravel(&ctx);

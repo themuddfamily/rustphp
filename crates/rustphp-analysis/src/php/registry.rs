@@ -57,6 +57,57 @@ pub const UNUSED_LOCAL: &str = "PhpUnusedLocalVariableInspection";
 pub const UNUSED_PARAMETER: &str = "PhpUnusedParameterInspection";
 pub const UNUSED_CLOSURE_USE: &str = "PhpUnusedClosureUseInspection";
 
+pub const ARGUMENT_TYPE: &str = "PhpArgumentTypeMismatchInspection";
+pub const RETURN_TYPE: &str = "PhpIncompatibleReturnTypeInspection";
+pub const PROPERTY_TYPE: &str = "PhpFieldAssignmentTypeMismatchInspection";
+pub const ARRAY_KEY_TYPE: &str = "PhpIllegalArrayKeyTypeInspection";
+pub const SIGNATURE_MISMATCH: &str = "PhpSignatureMismatchDuringInheritanceInspection";
+pub const REDUNDANT_CAST: &str = "PhpRedundantCastInspection";
+pub const REDUNDANT_NULL_COALESCE: &str = "PhpRedundantNullCoalescingInspection";
+pub const UNNECESSARY_FQN: &str = "PhpUnnecessaryFullyQualifiedNameInspection";
+pub const UNNECESSARY_PARENTHESES: &str = "PhpUnnecessaryParenthesesInspection";
+pub const REDUNDANT_ELSE: &str = "PhpRedundantElseInspection";
+pub const ISSET_CHAIN: &str = "PhpIssetCanBeMergedInspection";
+pub const ARRAY_PUSH_SINGLE: &str = "PhpArrayPushWithOneElementInspection";
+pub const COUNT_IN_LOOP: &str = "PhpCountInLoopConditionInspection";
+pub const IN_ARRAY_STRICT: &str = "PhpInArrayWithoutStrictInspection";
+pub const NESTED_TERNARY: &str = "PhpNestedTernaryInspection";
+pub const LANGUAGE_LEVEL: &str = "PhpLanguageLevelInspection";
+pub const IMPLICIT_NULLABLE: &str = "PhpImplicitlyNullableParameterInspection";
+pub const DOLLAR_BRACE_INTERPOLATION: &str = "PhpDeprecatedStringInterpolationInspection";
+pub const DYNAMIC_PROPERTY: &str = "PhpDynamicPropertyInspection";
+pub const REMOVED_ELEMENT: &str = "PhpRemovedFunctionInspection";
+pub const UNAVAILABLE_ELEMENT: &str = "PhpElementNotAvailableInLanguageLevelInspection";
+pub const DEPRECATED: &str = "PhpDeprecationInspection";
+pub const INTERNAL_USAGE: &str = "PhpInternalEntityUsedInspection";
+pub const MISSING_DOC: &str = "PhpMissingDocCommentInspection";
+pub const DOC_SIGNATURE_MISMATCH: &str = "PhpDocSignatureInspection";
+pub const DOC_UNRESOLVED_TYPE: &str = "PhpUndefinedClassInPhpDocInspection";
+pub const DOC_INVALID_TAG: &str = "PhpDocInvalidTagInspection";
+pub const UNHANDLED_EXCEPTION: &str = "PhpUnhandledExceptionInspection";
+pub const NAMING_CONVENTION: &str = "PhpPsrNamingConventionInspection";
+pub const LONG_ARRAY_SYNTAX: &str = "PhpLongArraySyntaxInspection";
+pub const MISSING_STRICT_TYPES: &str = "PhpMissingStrictTypesDeclarationInspection";
+pub const UNNECESSARY_SEMICOLON: &str = "PhpUnnecessarySemicolonInspection";
+pub const CLOSING_TAG: &str = "PhpClosingTagAtEndOfFileInspection";
+pub const YODA_CONDITION: &str = "PhpYodaConditionInspection";
+pub const MULTIPLE_CLASSES_IN_FILE: &str = "PhpMultipleClassesInFileInspection";
+pub const PSR4_MISMATCH: &str = "PhpPsr4MismatchInspection";
+pub const COMPOSER_EXTENSION: &str = "PhpComposerExtensionStubsInspection";
+pub const COMPOSER_DEV_DEPENDENCY: &str = "PhpComposerDevDependencyUsageInspection";
+pub const COMPOSER_UNDECLARED: &str = "PhpComposerUndeclaredDependencyInspection";
+pub const COMPOSER_LOCK_SYNC: &str = "ComposerLockOutOfSyncInspection";
+pub const COMPOSER_NOT_INSTALLED: &str = "ComposerPackageNotInstalledInspection";
+pub const SECURITY_EVAL: &str = "PhpSecurityEvalInspection";
+pub const SECURITY_UNSERIALIZE: &str = "PhpSecurityUnserializeInspection";
+pub const SECURITY_SHELL: &str = "PhpSecurityShellInjectionInspection";
+pub const SECURITY_EXTRACT: &str = "PhpSecurityExtractInspection";
+pub const SECURITY_SQL: &str = "PhpSecuritySqlInjectionInspection";
+pub const SECURITY_WEAK_HASH: &str = "PhpSecurityWeakPasswordHashInspection";
+pub const SECURITY_RANDOM: &str = "PhpSecurityInsecureRandomInspection";
+pub const SECURITY_TLS: &str = "PhpSecurityTlsVerificationInspection";
+pub const SECURITY_SECRET: &str = "PhpSecurityHardcodedSecretInspection";
+
 const UNDEFINED: &str = "PHP|Undefined symbols";
 const TYPES: &str = "PHP|Type compatibility";
 const OOP: &str = "PHP|Declaration and OOP";
@@ -136,13 +187,134 @@ pub static PHP_REGISTRY: &[Inspection] = &[
         "<p>Reports a parameter of a function, closure or private method that the body never reads. Methods that may implement a contract (public and protected ones) are not reported.</p>"),
     php!("PhpUnusedClosureUseInspection", "Unused closure 'use' variable", "PHP|Unused code", WeakWarning,
         "<p>Reports a variable imported with <code>use (…)</code> that the closure never reads.</p>"),
+    php!("PhpArgumentTypeMismatchInspection", "Argument type mismatch", "PHP|Type compatibility", Warning,
+        "<p>Reports an argument whose type can never match the declared (native) parameter type, for example an <code>array</code> passed to a <code>string</code> parameter or an object of an unrelated final class. Scalars coerce to each other unless the file declares <code>strict_types=1</code>.</p>"),
+    php!("PhpIncompatibleReturnTypeInspection", "Incompatible return type", "PHP|Type compatibility", Warning,
+        "<p>Reports a returned value whose type can never match the declared return type, and a value returned from a <code>void</code> function (quick-fix for <code>return null;</code>).</p>"),
+    php!("PhpFieldAssignmentTypeMismatchInspection", "Property assignment type mismatch", "PHP|Type compatibility", Warning,
+        "<p>Reports assigning a value to a typed property when the value's type can never match the declared property type.</p>"),
+    php!("PhpIllegalArrayKeyTypeInspection", "Illegal array key type", "PHP|Type compatibility", Warning,
+        "<p>Reports an array key of an array or object type; PHP keys are integers or strings.</p>"),
+    php!("PhpSignatureMismatchDuringInheritanceInspection", "Incompatible signature of an overriding method", "PHP|Type compatibility", Error,
+        "<p>Reports a method whose signature is incompatible with the method it overrides or implements: more required parameters, a narrower parameter type (parameters are contravariant), a wider or missing return type (returns are covariant), or a different <code>static</code> modifier.</p>"),
+    php!("PhpRedundantCastInspection", "Redundant cast", "PHP|Redundant and code smells", WeakWarning,
+        "<p>Reports a cast of a value that already has the target type. Quick-fix: remove the cast.</p>"),
+    php!("PhpRedundantNullCoalescingInspection", "Redundant '?? null'", "PHP|Redundant and code smells", WeakWarning,
+        "<p>Reports <code>call() ?? null</code>: a call result is never undefined, so <code>?? null</code> changes nothing.</p>"),
+    php!("PhpUnnecessaryFullyQualifiedNameInspection", "Unnecessary fully qualified name", "PHP|Redundant and code smells", WeakWarning,
+        "<p>Reports a fully qualified class name whose short name already refers to the same class through an import or the current namespace. Quick-fix: use the short name.</p>"),
+    php!("PhpUnnecessaryParenthesesInspection", "Unnecessary parentheses", "PHP|Redundant and code smells", WeakWarning,
+        "<p>Reports parentheses around a returned value.</p>"),
+    php!("PhpRedundantElseInspection", "Redundant 'else'", "PHP|Redundant and code smells", WeakWarning,
+        "<p>Reports an <code>else</code> after an <code>if</code> branch that always returns, throws, breaks or continues. Quick-fix: unwrap the <code>else</code> block.</p>"),
+    php!("PhpIssetCanBeMergedInspection", "'isset()' calls can be merged", "PHP|Redundant and code smells", WeakWarning,
+        "<p>Reports <code>isset($a) &amp;&amp; isset($b)</code>, which is <code>isset($a, $b)</code>.</p>"),
+    php!("PhpArrayPushWithOneElementInspection", "'array_push()' with one element", "PHP|Redundant and code smells", WeakWarning,
+        "<p>Reports <code>array_push($a, $x);</code>; <code>$a[] = $x;</code> is simpler and avoids a function call.</p>"),
+    php!("PhpCountInLoopConditionInspection", "'count()' in a loop condition", "PHP|Redundant and code smells", WeakWarning,
+        "<p>Reports <code>count()</code> in a <code>for</code> condition over an array the loop does not change; it is evaluated on every iteration.</p>"),
+    php!("PhpInArrayWithoutStrictInspection", "'in_array()' without the strict flag", "PHP|Redundant and code smells", WeakWarning,
+        "<p>Reports <code>in_array()</code>/<code>array_search()</code> without <code>true</code> as the third argument (loose comparison). Off in the \"rustphp default\" preset.</p>"),
+    php!("PhpNestedTernaryInspection", "Nested ternary without parentheses", "PHP|Redundant and code smells", Error,
+        "<p>Reports an unparenthesized ternary nested in the condition or the else branch of another ternary; a fatal error since PHP 8.0.</p>"),
+    php!("PhpLanguageLevelInspection", "Feature not available at the language level", "PHP|Language level and deprecations", Error,
+        "<p>Reports syntax the project's PHP language level does not support (for example enums before 8.1, <code>match</code> before 8.0, property hooks before 8.4). Quick-fix: switch the project language level.</p>"),
+    php!("PhpImplicitlyNullableParameterInspection", "Implicitly nullable parameter", "PHP|Language level and deprecations", Warning,
+        "<p>Reports <code>Type $x = null</code> without <code>?</code>; deprecated since PHP 8.4. Quick-fix: make the type explicitly nullable.</p>"),
+    php!("PhpDeprecatedStringInterpolationInspection", "'${}' string interpolation", "PHP|Language level and deprecations", Warning,
+        "<p>Reports <code>\"${var}\"</code> interpolation, deprecated since PHP 8.2. Quick-fix: use <code>{$var}</code>.</p>"),
+    php!("PhpDynamicPropertyInspection", "Dynamic property creation", "PHP|Language level and deprecations", Warning,
+        "<p>Reports assigning an undeclared property on an object of a class without <code>__set()</code> or <code>#[AllowDynamicProperties]</code>; deprecated since PHP 8.2.</p>"),
+    php!("PhpRemovedFunctionInspection", "Removed function or class", "PHP|Language level and deprecations", Error,
+        "<p>Reports a function or class the runtime stubs mark as removed at or before the project's language level (for example <code>each()</code> and <code>create_function()</code> in 8.0).</p>"),
+    php!("PhpElementNotAvailableInLanguageLevelInspection", "Function or class not available at the language level", "PHP|Language level and deprecations", Error,
+        "<p>Reports a runtime function or class introduced after the project's language level (for example <code>str_contains()</code> before 8.0).</p>"),
+    php!("PhpDeprecationInspection", "Deprecated element", "PHP|Language level and deprecations", WeakWarning,
+        "<p>Reports uses of functions, methods and classes marked <code>@deprecated</code> or <code>#[Deprecated]</code> (for runtime functions: deprecated at the project's language level). Quick-fix: the stubs' replacement, when given.</p>"),
+    php!("PhpInternalEntityUsedInspection", "'@internal' element used outside its package", "PHP|Language level and deprecations", Warning,
+        "<p>Reports a use of a Composer package's <code>@internal</code> function, method or class outside that package.</p>"),
+    php!("PhpMissingDocCommentInspection", "Missing PHPDoc", "PHP|PHPDoc", WeakWarning,
+        "<p>Reports a class-like, function or public method without a PHPDoc comment. Quick-fix: generate one. Off in the \"rustphp default\" preset.</p>"),
+    php!("PhpDocSignatureInspection", "PHPDoc does not match the signature", "PHP|PHPDoc", Warning,
+        "<p>Reports a <code>@param</code> tag naming no parameter of the function. Quick-fix: rename it when exactly one parameter is undocumented.</p>"),
+    php!("PhpUndefinedClassInPhpDocInspection", "Undefined class in PHPDoc", "PHP|PHPDoc", Warning,
+        "<p>Reports a class name in a PHPDoc type (<code>@param</code>, <code>@return</code>, <code>@var</code>, <code>@throws</code>, …) that resolves to no class. Template names and pseudo types are not reported.</p>"),
+    php!("PhpDocInvalidTagInspection", "Invalid PHPDoc tag", "PHP|PHPDoc", WeakWarning,
+        "<p>Reports <code>@param</code>, <code>@return</code>, <code>@var</code> or <code>@throws</code> without a type.</p>"),
+    php!("PhpUnhandledExceptionInspection", "Unhandled exception", "PHP|PHPDoc", WeakWarning,
+        "<p>Reports <code>throw new X</code> of a checked exception that neither a surrounding <code>catch</code> nor the function's <code>@throws</code> covers. <code>Error</code>, <code>LogicException</code> and <code>RuntimeException</code> and their subclasses are unchecked. Quick-fix: add <code>@throws</code>.</p>"),
+    php!("PhpPsrNamingConventionInspection", "PSR naming conventions", "PHP|Code style", WeakWarning,
+        "<p>Reports class names not in StudlyCaps, method names not in camelCase and class constants not in UPPER_CASE (PSR-1). Off in the \"rustphp default\" preset.</p>"),
+    php!("PhpLongArraySyntaxInspection", "Traditional 'array()' syntax", "PHP|Code style", WeakWarning,
+        "<p>Reports <code>array(…)</code>. Quick-fix: convert to <code>[…]</code>.</p>"),
+    php!("PhpMissingStrictTypesDeclarationInspection", "Missing 'declare(strict_types=1)'", "PHP|Code style", WeakWarning,
+        "<p>Reports a PHP file without <code>declare(strict_types=1);</code>. Quick-fix: add it. Off in the \"rustphp default\" preset.</p>"),
+    php!("PhpUnnecessarySemicolonInspection", "Unnecessary semicolon", "PHP|Code style", WeakWarning,
+        "<p>Reports an empty statement (a lone <code>;</code>). Quick-fix: remove it.</p>"),
+    php!("PhpClosingTagAtEndOfFileInspection", "Closing tag at the end of the file", "PHP|Code style", WeakWarning,
+        "<p>Reports <code>?&gt;</code> at the end of a file containing only PHP; whitespace after it is sent as output. Quick-fix: remove it.</p>"),
+    php!("PhpYodaConditionInspection", "Yoda condition", "PHP|Code style", WeakWarning,
+        "<p>Reports a comparison with the constant on the left (<code>null === $x</code>). Quick-fix: flip it. Off in the \"rustphp default\" preset.</p>"),
+    php!("PhpMultipleClassesInFileInspection", "Several class-likes in one file", "PHP|Code style", WeakWarning,
+        "<p>Reports a second class, interface, trait or enum in one file (PSR-1: one per file, needed for autoloading). Off in the \"rustphp default\" preset.</p>"),
+    php!("PhpPsr4MismatchInspection", "PSR-4 file name or namespace mismatch", "PHP|Code style", Warning,
+        "<p>Reports a class whose name differs from its file name, or whose namespace does not match its directory under a <code>composer.json</code> PSR-4 root. Quick-fixes: rename the class, change the namespace.</p>"),
+    php!("PhpComposerExtensionStubsInspection", "Extension not required in composer.json", "PHP|Composer", Warning,
+        "<p>Reports a function or class of a PHP extension (not one every build has) whose <code>ext-*</code> package <code>composer.json</code> does not require.</p>"),
+    php!("PhpComposerDevDependencyUsageInspection", "'require-dev' package used in production code", "PHP|Composer", Warning,
+        "<p>Reports a class of a package listed only in <code>require-dev</code> used outside <code>autoload-dev</code> and test directories.</p>"),
+    php!("PhpComposerUndeclaredDependencyInspection", "Undeclared Composer dependency", "PHP|Composer", WeakWarning,
+        "<p>Reports a class of an installed package that <code>composer.json</code> does not require (it is only a dependency of another package).</p>"),
+    php!("ComposerLockOutOfSyncInspection", "composer.lock out of date", "PHP|Composer", Warning,
+        "<p>Reports a package <code>composer.json</code> requires that <code>composer.lock</code> does not contain. Quick-fix: run <code>composer update</code> for it.</p>"),
+    php!("ComposerPackageNotInstalledInspection", "Composer package not installed", "PHP|Composer", Warning,
+        "<p>Reports a locked package missing from <code>vendor/</code>. Quick-fix: run <code>composer install</code>.</p>"),
+    php!("PhpSecurityEvalInspection", "'eval()' / 'assert()' with code strings", "PHP|Security", Warning,
+        "<p>Reports <code>eval()</code> of a non-literal and <code>assert()</code> with a string, which run code.</p>"),
+    php!("PhpSecurityUnserializeInspection", "'unserialize()' without 'allowed_classes'", "PHP|Security", Warning,
+        "<p>Reports <code>unserialize()</code> without the <code>allowed_classes</code> option; untrusted data can instantiate arbitrary objects. Quick-fix: pass <code>['allowed_classes' =&gt; false]</code>.</p>"),
+    php!("PhpSecurityShellInjectionInspection", "Shell command built from variables", "PHP|Security", Warning,
+        "<p>Reports <code>exec()</code>, <code>system()</code>, backticks and similar with a command interpolating or concatenating variables not escaped with <code>escapeshellarg()</code>.</p>"),
+    php!("PhpSecurityExtractInspection", "'extract()' of request data", "PHP|Security", Warning,
+        "<p>Reports <code>extract($_GET)</code> (and other superglobals), which lets the client overwrite variables.</p>"),
+    php!("PhpSecuritySqlInjectionInspection", "SQL built from request data", "PHP|Security", Warning,
+        "<p>Reports an SQL statement string concatenating or interpolating <code>$_GET</code>, <code>$_POST</code>, <code>$_REQUEST</code> or <code>$_COOKIE</code> directly.</p>"),
+    php!("PhpSecurityWeakPasswordHashInspection", "'md5()'/'sha1()' for passwords", "PHP|Security", Warning,
+        "<p>Reports <code>md5()</code>, <code>sha1()</code> or <code>crc32()</code> of a password; use <code>password_hash()</code>.</p>"),
+    php!("PhpSecurityInsecureRandomInspection", "Predictable randomness for secrets", "PHP|Security", Warning,
+        "<p>Reports <code>rand()</code>, <code>mt_rand()</code>, <code>uniqid()</code> and similar used for tokens, salts, nonces or passwords; use <code>random_bytes()</code>/<code>random_int()</code>.</p>"),
+    php!("PhpSecurityTlsVerificationInspection", "TLS verification disabled", "PHP|Security", Warning,
+        "<p>Reports <code>CURLOPT_SSL_VERIFYPEER</code>/<code>VERIFYHOST</code> set to false, Guzzle's <code>'verify' =&gt; false</code> and stream contexts with <code>verify_peer</code> off.</p>"),
+    php!("PhpSecurityHardcodedSecretInspection", "Hardcoded secret", "PHP|Security", WeakWarning,
+        "<p>Reports a string literal assigned to a variable, property, constant or array key named like a secret (<code>password</code>, <code>api_key</code>, <code>token</code>, …).</p>"),
 ];
 
 /// The group names, for profile presets.
-pub const GROUPS: [&str; 5] = [UNDEFINED, TYPES, OOP, FLOW, UNUSED];
+pub const GROUPS: [&str; 11] = [
+    UNDEFINED,
+    TYPES,
+    OOP,
+    FLOW,
+    UNUSED,
+    "PHP|Redundant and code smells",
+    "PHP|Language level and deprecations",
+    "PHP|PHPDoc",
+    "PHP|Code style",
+    "PHP|Composer",
+    "PHP|Security",
+];
 
 /// Inspections the "rustphp default" preset disables (noisy on purpose).
-const OFF_BY_DEFAULT: &[&str] = &[LOOSE_COMPARISON, ASSIGNMENT_IN_CONDITION];
+const OFF_BY_DEFAULT: &[&str] = &[
+    LOOSE_COMPARISON,
+    ASSIGNMENT_IN_CONDITION,
+    IN_ARRAY_STRICT,
+    MISSING_DOC,
+    NAMING_CONVENTION,
+    MISSING_STRICT_TYPES,
+    YODA_CONDITION,
+    MULTIPLE_CLASSES_IN_FILE,
+];
 
 /// Whether an inspection runs when no profile rule mentions it.
 pub fn enabled_by_default(id: &str) -> bool {
