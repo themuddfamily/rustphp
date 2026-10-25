@@ -48,7 +48,7 @@ rustphp-textmate = { path = "crates/rustphp-textmate", version = "0.1.0" }
 rustphp-index = { path = "crates/rustphp-index", version = "0.1.0" }
 rustphp-net = { path = "crates/rustphp-net", version = "0.1.0" }
 rustphp-secrets = { path = "crates/rustphp-secrets", version = "0.1.0" }
-rustphp-cli = { path = "crates/rustphp-cli", version = "0.1.0" }
+rustphp-cli = { path = "crates/rustphp-cli", version = "0.1.0", default-features = false }
 rustphp-ui = { path = "crates/rustphp-ui", version = "0.1.0", default-features = false }
 rustphp-lsp = { path = "crates/rustphp-lsp", version = "0.1.0" }
 

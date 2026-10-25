@@ -435,7 +435,11 @@ fn collect_files_in(
     } else {
         rustphp_project::files::project_files_in(scope)
     };
-    files.retain(|p| is_python(p) || is_markdown(p) || crate::php_format::is_php(p));
+    // Python (and its Markdown code blocks) only with the `python` feature.
+    files.retain(|p| {
+        (cfg!(feature = "python") && (is_python(p) || is_markdown(p)))
+            || crate::php_format::is_php(p)
+    });
     files.sort();
     files.dedup();
     Ok(files)
