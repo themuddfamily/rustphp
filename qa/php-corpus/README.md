@@ -23,5 +23,10 @@ cg run -p rustphp-analysis --example php_corpus -- \
   --cache <tmp dir> --out qa/php-corpus/REPORT.md --limit 3000
 ```
 
+Set `RUSTPHP_CORPUS_SHOW=PhpUndefinedMethodInspection` to print up to 60
+sample locations for that inspection while checking a corpus. Regenerate
+`REPORT.md` after changing inspection behavior; the current report is not
+verification evidence for newer code until regenerated.
+
 This is not the million-line performance project (that stays deferred to final
 verification).

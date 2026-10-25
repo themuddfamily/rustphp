@@ -40,6 +40,8 @@ struct Stats {
     format_unsafe: usize,
     format_unstable: usize,
     unsafe_examples: Vec<String>,
+    /// Problems printed for `RUSTPHP_CORPUS_SHOW`.
+    shown: usize,
     parse_time: Duration,
     infer_time: Duration,
     inspect_time: Duration,
@@ -149,8 +151,19 @@ fn run_file(
     s.parse_errors += usize::from(!ok);
     s.receivers += total;
     s.receivers_typed += typed;
+    let show = std::env::var("RUSTPHP_CORPUS_SHOW").ok();
     for p in &problems {
         *s.problems.entry(p.diagnostic.code.to_string()).or_default() += 1;
+        if show.as_deref() == Some(p.diagnostic.code.as_str()) && s.shown < 60 {
+            s.shown += 1;
+            let end = usize::from(p.diagnostic.range.start()).min(text.len());
+            let line = text.as_bytes()[..end]
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count()
+                + 1;
+            eprintln!("{}:{line}: {}", path.display(), p.diagnostic.message);
+        }
     }
     match formatted {
         Ok(once) => {
@@ -285,7 +298,7 @@ fn report(corpora: &[Corpus], threads: usize) -> String {
         let mut top: Vec<(&String, &usize)> = s.problems.iter().collect();
         top.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
         out.push_str("\nInspection problems by inspection:\n\n| Inspection | Count |\n|---|---|\n");
-        for (code, count) in top.iter().take(15) {
+        for (code, count) in top.iter().take(40) {
             out.push_str(&format!("| {code} | {count} |\n"));
         }
     }
