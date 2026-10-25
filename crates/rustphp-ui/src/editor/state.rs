@@ -2211,6 +2211,7 @@ impl EditorState {
             }
             return Vec::new();
         }
+        #[cfg(feature = "python")]
         if self.language == Language::Cython {
             return rustphp_semantic::cython::diagnostics(&self.doc.text());
         }
@@ -2307,6 +2308,9 @@ impl EditorState {
         if self.language != Language::Python && self.language != Language::Cython {
             if usize::from(self.doc.len()) > 2 * 1024 * 1024 || self.is_large_file() {
                 return Vec::new();
+            }
+            if self.language == Language::Php {
+                return super::php_structure::outline(&self.doc.text());
             }
             if let Some(path) = &self.path {
                 return super::data_documents::outline(&self.doc.text(), path);
@@ -3623,7 +3627,7 @@ mod background_highlight_tests {
 #[path = "fold_marker_tests.rs"]
 mod fold_marker_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod doctest_injection_tests {
     use super::*;
     #[test]

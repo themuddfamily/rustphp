@@ -6015,6 +6015,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
+ "jsonschema",
  "log",
  "pep508_rs",
  "rustphp-core",

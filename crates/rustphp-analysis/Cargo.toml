@@ -34,7 +34,7 @@ rustphp-index.workspace = true
 
 [dev-dependencies]
 # Python fixtures resolve builtins through the bundled typeshed stubs.
-rustphp-semantic = { workspace = true, features = ["typeshed"] }
+rustphp-semantic = { workspace = true, features = ["python"] }
 rustphp-packages = { workspace = true, features = ["python"] }
 pretty_assertions.workspace = true
 rustphp-index.workspace = true

@@ -28,6 +28,8 @@ pub mod structural;
 pub mod types;
 pub mod usages;
 
-pub use db::{Callee, MemberKind, MemberRef, MemorySource, PhpDb, PhpExtension, PhpSource};
+pub use db::{
+    Callee, MemberKind, MemberRef, MemorySource, PhpDb, PhpExtension, PhpSource, WithoutMeta,
+};
 pub use query::{members_of, resolve_at, type_at, variables_at, Resolved};
 pub use types::PhpType;

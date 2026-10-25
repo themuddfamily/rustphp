@@ -590,3 +590,24 @@ fn evald_code_has_a_source() {
     assert_eq!(frames[1].path.as_deref(), Some(script.as_path()));
     b.disconnect(true);
 }
+
+/// `typemap_get` lists the engine's types (Xdebug 3: bool, int, float,
+/// string, null, array, object, resource).
+#[test]
+fn typemap_lists_the_engine_types() {
+    let script = fixture();
+    let Some(mut run) = start(&script, PathMapper::default(), DbgpOptions::default()) else {
+        return;
+    };
+    let map = run.backend.typemap().unwrap();
+    let names: Vec<&str> = map.iter().map(|(name, _, _)| name.as_str()).collect();
+    for expected in ["bool", "int", "float", "string", "array", "object"] {
+        assert!(names.contains(&expected), "{map:?}");
+    }
+    assert!(
+        map.iter()
+            .any(|(name, common, _)| name == "int" && common == "int"),
+        "{map:?}"
+    );
+    run.backend.disconnect(true);
+}

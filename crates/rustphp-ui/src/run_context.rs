@@ -637,7 +637,7 @@ pub(crate) mod tests {
         let cfg = config_for_target(root, &scratch, &GutterTarget::Script);
         assert_eq!(cfg.working_dir.as_deref(), Some(root));
         assert_eq!(cfg.name, "scratch_7.php");
-        assert_eq!(ContextAction::for_path(&path).len(), 4);
+        assert_eq!(ContextAction::for_path(&path).len(), 5);
         assert_eq!(ContextAction::for_path(Path::new("/p/a.py")).len(), 7);
     }
 
@@ -730,6 +730,7 @@ if __name__ == "__main__":
         assert!(cfg.temporary);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn outside_test_files_only_test_cases_are_marked() {
         let root = Path::new("/proj");
@@ -904,7 +905,7 @@ if __name__ == "__main__":
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod doctest_gutter_ownership_tests {
     use super::*;
     #[test]
@@ -944,18 +945,20 @@ impl ContextAction {
         Self::Modify,
         Self::Create,
     ];
-    /// The P2 PHP Script actions (coverage and profiling arrive with Xdebug, P3).
-    pub const PHP: [Self; 4] = [
+    /// PHP Script actions: Run, Debug, Profile (Xdebug profiler), Modify, Create.
+    pub const PHP: [Self; 5] = [
         Self::Launch(RunMode::Run),
         Self::Launch(RunMode::Debug),
+        Self::Launch(RunMode::Profile),
         Self::Modify,
         Self::Create,
     ];
-    /// PHPUnit / Pest tests: Run, Debug, Run with Coverage, Modify and Create.
-    pub const PHP_TEST: [Self; 5] = [
+    /// PHPUnit / Pest tests: Run, Debug, Run with Coverage, Profile, Modify and Create.
+    pub const PHP_TEST: [Self; 6] = [
         Self::Launch(RunMode::Run),
         Self::Launch(RunMode::Debug),
         Self::Launch(RunMode::Coverage),
+        Self::Launch(RunMode::Profile),
         Self::Modify,
         Self::Create,
     ];
@@ -1201,6 +1204,7 @@ mod context_action_tests {
         std::fs::remove_file(&path).unwrap();
         assert!(!request.is_current(&owner));
     }
+    #[cfg(feature = "python")]
     #[test]
     fn caret_inside_owned_doctest_targets_that_symbol_and_false_main_strings_do_not_mark() {
         let root = Path::new("/project");

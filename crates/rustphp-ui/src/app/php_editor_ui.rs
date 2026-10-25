@@ -608,6 +608,25 @@ impl IdeApp {
             .map(|(f, _)| f.clone())
             .collect();
         let facts = &dialog.facts;
+        // The code templates (Settings › Editor › File and Code Templates ›
+        // Code: "PHP Getter Method", "PHP Implemented Method Body", …).
+        let template_set = {
+            use rustphp_templates::file as ft;
+            let ide = ft::load_store(&ft::ide_store_path(&Settings::config_dir()));
+            let project = self
+                .project
+                .as_ref()
+                .map(|p| ft::load_store(&ft::project_store_path(&p.root)));
+            ft::TemplateSet::merged(&ide, project.as_ref())
+        };
+        let render = |name: &str, vars: &[(&str, String)]| {
+            let template = template_set.include(name)?;
+            let vars = vars
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect();
+            Some(template_set.render(template, &vars))
+        };
         let edits: Vec<(TextRange, String)> = match dialog.mode {
             GenerateMode::Constructor => {
                 generate::constructor(facts, &fields, dialog.parent_params.as_deref(), &options)
@@ -615,26 +634,6 @@ impl IdeApp {
             GenerateMode::Getters | GenerateMode::Setters | GenerateMode::GettersSetters => {
                 let getters = dialog.mode != GenerateMode::Setters;
                 let setters = dialog.mode != GenerateMode::Getters;
-                // The "PHP Getter Method" / "PHP Setter Method" code
-                // templates (Settings › Editor › File and Code Templates).
-                let root = self.project.as_ref().map(|p| p.root.clone());
-                let ide = rustphp_templates::file::load_store(
-                    &rustphp_templates::file::ide_store_path(&Settings::config_dir()),
-                );
-                let project = root.as_deref().map(|r| {
-                    rustphp_templates::file::load_store(
-                        &rustphp_templates::file::project_store_path(r),
-                    )
-                });
-                let set = rustphp_templates::file::TemplateSet::merged(&ide, project.as_ref());
-                let render = |name: &str, vars: &[(&str, String)]| {
-                    let template = set.include(name)?;
-                    let vars = vars
-                        .iter()
-                        .map(|(k, v)| (k.to_string(), v.clone()))
-                        .collect();
-                    Some(set.render(template, &vars))
-                };
                 vec![(
                     TextRange::empty(facts.end),
                     generate::accessors_with(facts, &fields, getters, setters, &options, &render),
@@ -656,7 +655,7 @@ impl IdeApp {
                 }
                 vec![(
                     TextRange::empty(facts.end),
-                    generate::method_stubs(facts, &chosen, &options),
+                    generate::method_stubs_with(facts, &chosen, &options, &render),
                 )]
             }
         };

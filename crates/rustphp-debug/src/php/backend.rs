@@ -382,6 +382,12 @@ impl DbgpBackend {
         &self.connection.init
     }
 
+    /// `typemap_get`: the engine's language types and their common DBGp
+    /// types, as `(language type, common type, schema type)`.
+    pub fn typemap(&mut self) -> anyhow::Result<Vec<(String, String, String)>> {
+        Ok(self.call(Command::new("typemap_get"))?.typemap)
+    }
+
     fn call(&mut self, command: Command) -> anyhow::Result<Response> {
         let response = self.connection.call(&command, CALL_TIMEOUT)?;
         if let Some((code, message)) = &response.error {

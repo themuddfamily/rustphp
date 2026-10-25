@@ -180,6 +180,18 @@ pub struct ExpandContext {
     pub line_number: usize,
     /// Enclosing PHP namespace (`phpNamespace()`).
     pub namespace: Option<String>,
+    /// PHP variables in scope at the caret (`phpVar()`,
+    /// `phpCollectionVar()`, `phpElementType()`), from the code model.
+    pub php_variables: Vec<PhpVariable>,
+}
+
+/// A PHP variable in scope: its name (without `$`), type and, for arrays
+/// and iterables, the element type.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PhpVariable {
+    pub name: String,
+    pub ty: String,
+    pub element: Option<String>,
 }
 
 /// Result of expanding a template.
@@ -321,9 +333,20 @@ pub(crate) fn eval_expression(
             ctx.function_name.clone()?
         }
         "phpNamespace" => ctx.namespace.clone()?,
-        // Variables in scope and element types need code insight (phase 4):
-        // the template variable's default applies.
-        "phpVar" | "phpCollectionVar" | "phpElementType" => return None,
+        // Variables in scope from the code model; without one the template
+        // variable's default applies.
+        "phpVar" => ctx.php_variables.first()?.name.clone(),
+        "phpCollectionVar" => ctx
+            .php_variables
+            .iter()
+            .find(|v| v.element.is_some())?
+            .name
+            .clone(),
+        "phpElementType" => ctx
+            .php_variables
+            .iter()
+            .find_map(|v| v.element.clone())
+            .filter(|t| !t.is_empty() && t != "mixed")?,
         "phpSuggestVariableName" => crate::php_live::singular_variable_name(&arg(0)?),
         "clipboard" => ctx.clipboard.clone()?,
         "lineNumber" => ctx.line_number.to_string(),
@@ -1035,6 +1058,7 @@ mod tests {
             clipboard: Some("clip".into()),
             line_number: 7,
             namespace: None,
+            php_variables: Vec::new(),
         }
     }
 
