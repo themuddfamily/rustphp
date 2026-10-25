@@ -1324,24 +1324,35 @@ mod tests {
             .into_iter()
             .filter(|p| p.severity == Severity::Error || p.message.contains("Unknown property"))
             .collect();
-        assert!(errors.is_empty(), "schema-valid referenced definitions: {errors:#?}");
+        assert!(
+            errors.is_empty(),
+            "schema-valid referenced definitions: {errors:#?}"
+        );
 
         let missing_name = r#"{"authors":[{"email":"ada@example.test"}]}"#;
         let found = messages(missing_name, None);
-        assert!(found.iter().any(|(range, severity, message)| {
-            range == "[{\"email\":\"ada@example.test\"}]"
-                && *severity == Severity::Error
-                && message.contains("authors.0")
-        }), "authors $ref required name: {found:#?}");
+        assert!(
+            found.iter().any(|(range, severity, message)| {
+                range == "[{\"email\":\"ada@example.test\"}]"
+                    && *severity == Severity::Error
+                    && message.contains("authors.0")
+            }),
+            "authors $ref required name: {found:#?}"
+        );
 
         let invalid_path = r#"{"autoload":{"psr-4":{"App\\":["src/",42]}}}"#;
         let found = messages(invalid_path, None);
-        assert!(found.iter().any(|(range, severity, message)| {
-            range == "[\"src/\",42]" && *severity == Severity::Error
-                && message.contains("autoload.psr-4.App\\.1")
-        }), "autoload $ref validates array element types: {found:#?}");
+        assert!(
+            found.iter().any(|(range, severity, message)| {
+                range == "[\"src/\",42]"
+                    && *severity == Severity::Error
+                    && message.contains("autoload.psr-4.App\\.1")
+            }),
+            "autoload $ref validates array element types: {found:#?}"
+        );
         assert!(messages(r#"{"nmae":"a/b"}"#, None)
-            .iter().any(|(_, _, message)| message.contains("Unknown property")));
+            .iter()
+            .any(|(_, _, message)| message.contains("Unknown property")));
     }
 
     #[test]
