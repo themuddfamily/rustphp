@@ -36,6 +36,13 @@ use super::registry::UNUSED_IMPORT;
 use super::smells::{line_indent, trimmed};
 use super::{kind, name_text, own_descendants, Cx, Options, N};
 
+/// A class declaration and the text of its file.
+struct ClassSite {
+    path: PathBuf,
+    node: PhpSyntaxNode,
+    text: String,
+}
+
 /// One intention: edits of the current file and/or a file to create.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhpIntention {
@@ -43,6 +50,9 @@ pub struct PhpIntention {
     pub edits: Vec<(TextRange, String)>,
     /// `(path, content)` of a new file (create class in its PSR-4 location).
     pub new_file: Option<(PathBuf, String)>,
+    /// Edits of another project file (create a member in a class declared
+    /// there); `edits` is then empty.
+    pub other_file: Option<(PathBuf, Vec<(TextRange, String)>)>,
 }
 
 fn edit(title: impl Into<String>, edits: Vec<(TextRange, String)>) -> PhpIntention {
@@ -50,6 +60,7 @@ fn edit(title: impl Into<String>, edits: Vec<(TextRange, String)>) -> PhpIntenti
         title: title.into(),
         edits,
         new_file: None,
+        other_file: None,
     }
 }
 
@@ -480,9 +491,29 @@ impl Cx<'_> {
                         .unwrap_or(&candidate)
                         .to_string();
                     if declared != short {
-                        edits.push((name.text_range(), declared));
+                        edits.push((name.text_range(), declared.clone()));
                     }
                     out.push(edit(format!("Import class '{candidate}'"), edits));
+                    // With an alias (`use Vendor\Http\Client as HttpClient;`).
+                    let segments: Vec<&str> = candidate.split('\\').collect();
+                    if segments.len() >= 2 {
+                        let prev = segments[segments.len() - 2];
+                        let alias = if prev.eq_ignore_ascii_case(&declared) {
+                            format!("{declared}Alias")
+                        } else {
+                            format!("{prev}{declared}")
+                        };
+                        let (range, text) = use_edit(
+                            &self.root,
+                            &name,
+                            self.text,
+                            &format!("{candidate} as {alias}"),
+                        );
+                        out.push(edit(
+                            format!("Import class '{candidate}' as '{alias}'"),
+                            vec![(range, text), (name.text_range(), alias)],
+                        ));
+                    }
                 }
             }
             Some(class) if written.contains('\\') => {
@@ -554,6 +585,67 @@ impl Cx<'_> {
                         lines.join(&format!("\n{indent}")),
                     )],
                 ));
+            }
+        }
+        // Group single `use` statements of the same namespace.
+        if decl.groups().next().is_none() && decl.clauses().count() == 1 {
+            let kind_of = |d: &ast::UseDecl| match d.kind() {
+                ast::UseKind::Function => "function ",
+                ast::UseKind::Const => "const ",
+                _ => "",
+            };
+            let clause_of = |d: &ast::UseDecl| -> Option<(String, String)> {
+                let c = d.clauses().next()?;
+                let fqn = name_text(c.name()?.syntax())
+                    .trim_start_matches('\\')
+                    .to_string();
+                let alias = c
+                    .alias()
+                    .map(|a| format!(" as {}", a.name()))
+                    .unwrap_or_default();
+                Some((fqn, alias))
+            };
+            if let (Some((fqn, _)), Some(scope)) = (clause_of(decl), decl.syntax().parent()) {
+                if let Some((prefix, _)) = fqn.rsplit_once('\\') {
+                    let keyword = kind_of(decl);
+                    let members: Vec<(ast::UseDecl, String)> = scope
+                        .children()
+                        .filter_map(ast::UseDecl::cast)
+                        .filter(|d| {
+                            d.groups().next().is_none()
+                                && d.clauses().count() == 1
+                                && kind_of(d) == keyword
+                        })
+                        .filter_map(|d| {
+                            let (f, alias) = clause_of(&d)?;
+                            let (p, rest) = f.rsplit_once('\\')?;
+                            p.eq_ignore_ascii_case(prefix)
+                                .then(|| (d.clone(), format!("{rest}{alias}")))
+                        })
+                        .collect();
+                    if members.len() >= 2 {
+                        let names: Vec<String> = members.iter().map(|(_, n)| n.clone()).collect();
+                        let grouped = format!("use {keyword}{prefix}\\{{{}}};", names.join(", "));
+                        let mut edits = Vec::new();
+                        for (i, (d, _)) in members.iter().enumerate() {
+                            if i == 0 {
+                                edits.push((d.syntax().text_range(), grouped.clone()));
+                            } else {
+                                // The whole line of the statement.
+                                let start = usize::from(d.syntax().text_range().start());
+                                let line_start = self.text[..start].rfind('\n').unwrap_or(start);
+                                edits.push((
+                                    TextRange::new(
+                                        TextSize::from(line_start as u32),
+                                        d.syntax().text_range().end(),
+                                    ),
+                                    String::new(),
+                                ));
+                            }
+                        }
+                        out.push(edit(format!("Group 'use' statements of '{prefix}'"), edits));
+                    }
+                }
             }
         }
         // Optimize imports: remove unused, sort the single-clause class imports.
@@ -705,13 +797,14 @@ impl Cx<'_> {
                 {
                     return;
                 }
-                let Some(class_node) = self.class_node_in_file(&ty) else {
+                let Some(site) = self.class_site(&ty) else {
                     return;
                 };
                 let on_this = matches!(&object, Expr::Variable(v) if v.name() == "this");
                 let visibility = if on_this { "private" } else { "public" };
-                if let Some((at, indent)) = class_body_start(&class_node, self.text) {
-                    out.push(edit(
+                if let Some((at, indent)) = class_body_start(&site.node, &site.text) {
+                    out.push(self.site_edit(
+                        &site,
                         format!("Create property '${}'", name.name()),
                         vec![(
                             TextRange::empty(at),
@@ -752,11 +845,11 @@ impl Cx<'_> {
                 {
                     return;
                 }
-                let Some(class_node) = self.class_node_in_file(&ty) else {
+                let Some(site) = self.class_site(&ty) else {
                     return;
                 };
-                let is_enum = kind(&class_node) == Some(N::EnumDecl);
-                if let Some((at, indent)) = class_body_start(&class_node, self.text) {
+                let is_enum = kind(&site.node) == Some(N::EnumDecl);
+                if let Some((at, indent)) = class_body_start(&site.node, &site.text) {
                     let (title, line) = if is_enum {
                         (
                             format!("Create enum case '{constant}'"),
@@ -768,7 +861,8 @@ impl Cx<'_> {
                             format!("public const {constant} = null;"),
                         )
                     };
-                    out.push(edit(
+                    out.push(self.site_edit(
+                        &site,
                         title,
                         vec![(TextRange::empty(at), format!("\n{indent}{line}\n"))],
                     ));
@@ -832,14 +926,63 @@ impl Cx<'_> {
 
     /// The class-like declaration node of `ty` when it is declared in this file.
     fn class_node_in_file(&self, ty: &PhpType) -> Option<PhpSyntaxNode> {
+        let site = self.class_site(ty)?;
+        (site.path == self.path).then_some(site.node)
+    }
+
+    /// Where the project class `ty` is declared (this file or another
+    /// project file; never vendor code or stubs).
+    fn class_site(&self, ty: &PhpType) -> Option<ClassSite> {
         let classes = self.known_classes(ty)?;
         let [class] = classes.as_slice() else {
             return None;
         };
-        if class.location.path != self.path {
+        if class.location.path == self.path {
+            return Some(ClassSite {
+                path: self.path.to_path_buf(),
+                node: super::signature::declaration_at(&self.root, class.location.range)?,
+                text: self.text.to_string(),
+            });
+        }
+        let path = &class.location.path;
+        if path.components().any(|c| {
+            matches!(
+                c.as_os_str().to_str(),
+                Some("vendor" | "stubs" | "rustphp-stubs")
+            )
+        }) {
             return None;
         }
-        super::signature::declaration_at(&self.root, class.location.range)
+        let parse = self.db.parse(path)?;
+        let root = parse.syntax_node();
+        Some(ClassSite {
+            path: path.clone(),
+            node: super::signature::declaration_at(&root, class.location.range)?,
+            text: self.db.text(path)?.to_string(),
+        })
+    }
+
+    /// An intention editing `site` (here, or the other file).
+    fn site_edit(
+        &self,
+        site: &ClassSite,
+        title: String,
+        edits: Vec<(TextRange, String)>,
+    ) -> PhpIntention {
+        if site.path == self.path {
+            return edit(title, edits);
+        }
+        let file = site
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        PhpIntention {
+            title: format!("{title} in {file}"),
+            edits: Vec::new(),
+            new_file: None,
+            other_file: Some((site.path.clone(), edits)),
+        }
     }
 
     fn create_method(
@@ -854,16 +997,16 @@ impl Cx<'_> {
         if self.db.member(ty, MemberKind::Method, method).is_some() {
             return;
         }
-        let Some(class_node) = self.class_node_in_file(ty) else {
+        let Some(site) = self.class_site(ty) else {
             return;
         };
         let visibility = if own { "private" } else { "public" };
         let modifier = if is_static { " static" } else { "" };
         let params = param_names(args).join(", ");
         let body = format!("{visibility}{modifier} function {method}({params})\n{{\n}}");
-        if let Some(e) = member_insertion(&class_node, self.text, &body) {
+        if let Some(e) = member_insertion(&site.node, &site.text, &body) {
             let what = if is_static { "static method" } else { "method" };
-            out.push(edit(format!("Create {what} '{method}'"), vec![e]));
+            out.push(self.site_edit(&site, format!("Create {what} '{method}'"), vec![e]));
         }
         if !is_static {
             self.add_magic_doc(
@@ -945,6 +1088,7 @@ impl Cx<'_> {
             ),
             edits: Vec::new(),
             new_file: Some((path, content)),
+            other_file: None,
         })
     }
 
@@ -1021,6 +1165,36 @@ impl Cx<'_> {
                     out.push(edit(
                         format!("Import '${name}' into the closure with 'use'"),
                         vec![e],
+                    ));
+                }
+            }
+        }
+        // Add it as a parameter of the enclosing function.
+        if let Some(func) = node
+            .ancestors()
+            .filter_map(FunctionLike::cast)
+            .find(|f| !matches!(f, FunctionLike::ArrowFunction(_)))
+        {
+            if let Some(list) = func
+                .syntax()
+                .children()
+                .find(|c| kind(c) == Some(N::ParamList))
+            {
+                if let Some(close) = ast::significant_tokens(&list)
+                    .filter(|t| t.kind().token() == Some(T::RParen))
+                    .last()
+                {
+                    let sep = if func.params().next().is_some() {
+                        ", "
+                    } else {
+                        ""
+                    };
+                    out.push(edit(
+                        format!("Add parameter '${name}'"),
+                        vec![(
+                            TextRange::empty(close.text_range().start()),
+                            format!("{sep}${name}"),
+                        )],
                     ));
                 }
             }
@@ -1148,6 +1322,9 @@ impl Cx<'_> {
             self.promote(param, out);
         }
         if param.is_promoted() {
+            self.demote(param, out);
+        }
+        if param.is_promoted() {
             if let Some(m) = param.modifiers() {
                 if !m.has(ast::Modifier::Readonly) && param.ty().is_some() {
                     out.push(edit(
@@ -1160,6 +1337,60 @@ impl Cx<'_> {
                 }
             }
         }
+    }
+
+    /// A promoted constructor parameter → a declared property assigned in the constructor.
+    fn demote(&mut self, param: &ast::Param, out: &mut Vec<PhpIntention>) {
+        let Some(method) = param.syntax().ancestors().find_map(ast::MethodDecl::cast) else {
+            return;
+        };
+        let Some(name) = param.name() else { return };
+        let Some(modifiers) = param.modifiers() else {
+            return;
+        };
+        let Some(body) = method.body() else { return };
+        let (mod_range, mod_text) = trimmed(modifiers.syntax());
+        let ty = param.ty().map(|t| trimmed(t.syntax()).1);
+        let method_start = super::first_token(method.syntax())
+            .map(|t| t.text_range().start())
+            .unwrap_or_else(|| method.syntax().text_range().start());
+        let indent = line_indent(self.text, method_start);
+        let line_start = TextSize::from(
+            self.text[..usize::from(method_start)]
+                .rfind('\n')
+                .map_or(0, |i| i + 1) as u32,
+        );
+        let property = match &ty {
+            Some(t) => format!("{indent}{mod_text} {t} ${name};\n\n"),
+            None => format!("{indent}{mod_text} ${name};\n\n"),
+        };
+        let Some(open) =
+            ast::significant_tokens(body.syntax()).find(|t| t.kind().token() == Some(T::LBrace))
+        else {
+            return;
+        };
+        // Remove the modifiers (and the space after them).
+        let after = usize::from(mod_range.end());
+        let space = self.text[after..].chars().take_while(|c| *c == ' ').count();
+        let mut edits = vec![
+            (TextRange::empty(line_start), property),
+            (
+                TextRange::new(
+                    mod_range.start(),
+                    mod_range.end() + TextSize::from(space as u32),
+                ),
+                String::new(),
+            ),
+            (
+                TextRange::empty(open.text_range().end()),
+                format!("\n{indent}    $this->{name} = ${name};"),
+            ),
+        ];
+        edits.sort_by_key(|(r, _)| r.start());
+        out.push(edit(
+            format!("Convert promoted '${name}' to a regular property"),
+            edits,
+        ));
     }
 
     /// `__construct(T $x) { $this->x = $x; }` with a declared `$x` property → promoted parameter.
@@ -1259,14 +1490,29 @@ impl Cx<'_> {
                         vec![(TextRange::empty(at), ": void".into())],
                     ));
                 }
-                if let Some(ty) = doc_comment(func.syntax())
+                let from_doc = doc_comment(func.syntax())
                     .and_then(|d| doc_tag_type(d.text(), "@return", None))
-                    .and_then(|t| native_doc_type(&t))
-                {
+                    .and_then(|t| native_doc_type(&t));
+                if let Some(ty) = &from_doc {
                     out.push(edit(
                         format!("Add declared return type '{ty}' from PHPDoc"),
                         vec![(TextRange::empty(at), format!(": {ty}"))],
                     ));
+                }
+                // The type the `return` statements give (when it is native).
+                if returns_value && !generator && from_doc.is_none() {
+                    let types = self.types(body.syntax());
+                    let ty = PhpType::union(types.returns.iter().cloned());
+                    if ty.is_known() && !types.returns.iter().any(|t| !t.is_known()) {
+                        let names = self.names(func.syntax());
+                        let written = rustphp_semantic::php::signature::short_type(&ty, &names);
+                        if let Some(native) = native_doc_type(&written) {
+                            out.push(edit(
+                                format!("Add declared return type '{native}' (inferred)"),
+                                vec![(TextRange::empty(at), format!(": {native}"))],
+                            ));
+                        }
+                    }
                 }
             }
         } else if let Some(ret) = func.return_type() {
@@ -1573,7 +1819,26 @@ impl Cx<'_> {
     ) {
         for node in start.ancestors().take(12) {
             match kind(&node) {
-                Some(N::ArrayExpr) => self.array_syntax(&node, out),
+                Some(N::ArrayExpr) => {
+                    self.array_syntax(&node, out);
+                    // `[$a, $b] = …` → `list($a, $b) = …`.
+                    let target = node.parent().is_some_and(|p| {
+                        kind(&p) == Some(N::AssignExpr) && p.first_child().as_ref() == Some(&node)
+                    });
+                    let tokens: Vec<_> = ast::significant_tokens(&node).collect();
+                    if let (true, Some(open), Some(close)) = (target, tokens.first(), tokens.last())
+                    {
+                        if open.kind().token() == Some(T::LBracket) {
+                            out.push(edit(
+                                "Convert '[]' to 'list()'",
+                                vec![
+                                    (open.text_range(), "list(".into()),
+                                    (close.text_range(), ")".into()),
+                                ],
+                            ));
+                        }
+                    }
+                }
                 Some(N::ListExpr) => {
                     let tokens: Vec<_> = ast::significant_tokens(&node).collect();
                     if let (Some(first), Some(open), Some(close)) =
@@ -1610,6 +1875,7 @@ impl Cx<'_> {
                 _ => {}
             }
         }
+        self.string_conversions(start, token, out);
         if token.kind().token() == Some(T::ConstantEncapsedString) && token.text().starts_with('"')
         {
             let inner = &token.text()[1..token.text().len() - 1];
@@ -1617,6 +1883,101 @@ impl Cx<'_> {
                 out.push(edit(
                     "Convert to single-quoted string",
                     vec![(token.text_range(), format!("'{inner}'"))],
+                ));
+            }
+        }
+    }
+
+    /// Interpolation → concatenation, string → heredoc / nowdoc.
+    fn string_conversions(
+        &self,
+        start: &PhpSyntaxNode,
+        token: &PhpSyntaxToken,
+        out: &mut Vec<PhpIntention>,
+    ) {
+        let indent = line_indent(self.text, token.text_range().start());
+        let doc = |marker: &str, body: &str| -> String {
+            let lines: Vec<String> = body
+                .split('\n')
+                .map(|l| {
+                    if l.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{indent}    {l}")
+                    }
+                })
+                .collect();
+            format!("{marker}\n{}\n{indent}    TEXT", lines.join("\n"))
+        };
+        if let Some(interp) = start
+            .ancestors()
+            .find(|a| kind(a) == Some(N::InterpolatedString))
+        {
+            // Parts: literal text and embedded expressions.
+            let mut parts: Vec<String> = Vec::new();
+            let mut literal = String::new();
+            let flush = |literal: &mut String, parts: &mut Vec<String>| {
+                if !literal.is_empty() {
+                    if literal.contains('\\') {
+                        parts.push(format!("\"{literal}\""));
+                    } else {
+                        parts.push(format!("'{}'", literal.replace('\'', "\\'")));
+                    }
+                    literal.clear();
+                }
+            };
+            for element in interp.children_with_tokens() {
+                match element {
+                    rustphp_syntax::rowan::NodeOrToken::Token(t) => match t.kind().token() {
+                        Some(T::EncapsedAndWhitespace) => literal.push_str(t.text()),
+                        Some(T::DoubleQuote | T::CurlyOpen | T::RBrace) => {}
+                        _ => {}
+                    },
+                    rustphp_syntax::rowan::NodeOrToken::Node(n) => {
+                        flush(&mut literal, &mut parts);
+                        let text = trimmed(&n).1;
+                        let text = text
+                            .trim_start_matches('{')
+                            .trim_end_matches('}')
+                            .to_string();
+                        parts.push(text);
+                    }
+                }
+            }
+            flush(&mut literal, &mut parts);
+            if parts.len() > 1 {
+                out.push(edit(
+                    "Convert interpolation to concatenation",
+                    vec![(interp.text_range(), parts.join(" . "))],
+                ));
+            }
+            let inner = &self.text[interp.text_range()];
+            if inner.len() >= 2 && !inner.contains('\n') {
+                let body = inner[1..inner.len() - 1].replace("\\\"", "\"");
+                out.push(edit(
+                    "Convert to heredoc",
+                    vec![(interp.text_range(), doc("<<<TEXT", &body))],
+                ));
+            }
+            return;
+        }
+        if token.kind().token() == Some(T::ConstantEncapsedString) && token.text().len() >= 2 {
+            let text = token.text();
+            let inner = &text[1..text.len() - 1];
+            if inner.contains('\n') {
+                return;
+            }
+            if text.starts_with('\'') {
+                let body = inner.replace("\\'", "'").replace("\\\\", "\\");
+                out.push(edit(
+                    "Convert to nowdoc",
+                    vec![(token.text_range(), doc("<<<'TEXT'", &body))],
+                ));
+            } else {
+                let body = inner.replace("\\\"", "\"");
+                out.push(edit(
+                    "Convert to heredoc",
+                    vec![(token.text_range(), doc("<<<TEXT", &body))],
                 ));
             }
         }
@@ -1980,7 +2341,80 @@ impl Cx<'_> {
                 .and_then(|a| a.value())
                 .map(|v| trimmed(v.syntax()).1)
         };
+        // First-class callable `f(...)` → a closure.
+        if call.args().is_some_and(|a| {
+            a.syntax()
+                .children()
+                .any(|c| kind(&c) == Some(N::VariadicPlaceholder))
+        }) {
+            let callee = name_text(name.syntax());
+            out.push(edit(
+                "Convert first-class callable to a closure",
+                vec![(
+                    node.text_range(),
+                    format!("fn(...$args) => {callee}(...$args)"),
+                )],
+            ));
+            return;
+        }
         match lower.as_str() {
+            "sprintf" if !args.is_empty() => {
+                // `sprintf('a %s b', $x)` with only %s/%d → interpolation.
+                if let Some(Expr::Literal(lit)) = args[0].value() {
+                    let raw = trimmed(lit.syntax()).1;
+                    if raw.len() >= 2 && raw.starts_with('\'') {
+                        let format = &raw[1..raw.len() - 1];
+                        let mut result = String::new();
+                        let mut rest = format;
+                        let mut i = 1;
+                        let mut ok = true;
+                        while let Some(at) = rest.find('%') {
+                            result.push_str(&rest[..at].replace('"', "\\\"").replace('$', "\\$"));
+                            let spec = rest[at + 1..].chars().next();
+                            match spec {
+                                Some(spec @ ('s' | 'd')) => match value(i) {
+                                    Some(v) => {
+                                        // PHP's {…} string interpolation does not accept
+                                        // arbitrary expressions or function calls. `%d` also
+                                        // truncates non-integers, unlike interpolation.
+                                        let simple_variable =
+                                            v.strip_prefix('$').is_some_and(|name| {
+                                                !name.is_empty()
+                                                    && name.chars().all(|c| {
+                                                        c.is_ascii_alphanumeric() || c == '_'
+                                                    })
+                                                    && !name.as_bytes()[0].is_ascii_digit()
+                                            });
+                                        if !simple_variable
+                                            || (spec == 'd'
+                                                && args
+                                                    .get(i)
+                                                    .and_then(|a| a.value())
+                                                    .and_then(|expr| self.type_of(expr.syntax()))
+                                                    != Some(PhpType::Int))
+                                        {
+                                            ok = false;
+                                        }
+                                        result.push_str(&format!("{{{v}}}"));
+                                        i += 1;
+                                    }
+                                    None => ok = false,
+                                },
+                                Some('%') => result.push('%'),
+                                _ => ok = false,
+                            }
+                            rest = &rest[at + 2.min(rest.len() - at)..];
+                        }
+                        result.push_str(&rest.replace('"', "\\\"").replace('$', "\\$"));
+                        if ok && i == args.len() && !format.contains('\\') {
+                            out.push(edit(
+                                "Convert 'sprintf()' to interpolation",
+                                vec![(node.text_range(), format!("\"{result}\""))],
+                            ));
+                        }
+                    }
+                }
+            }
             "get_class" if args.len() == 1 && self.options.level() >= (8, 0) => {
                 if let Some(v) = value(0) {
                     out.push(edit(
@@ -2218,6 +2652,42 @@ impl Cx<'_> {
                 }
             }
             None => {
+                // Introduce `else`: the then-block leaves (return/throw/…),
+                // the statements after the `if` move into an `else` block.
+                let exits = then.statements().last().is_some_and(|s| match &s {
+                    Stmt::ReturnStmt(_) | Stmt::BreakStmt(_) | Stmt::ContinueStmt(_) => true,
+                    Stmt::ExprStmt(e) => matches!(e.expr(), Some(Expr::ThrowExpr(_))),
+                    _ => false,
+                });
+                if exits {
+                    let following: Vec<PhpSyntaxNode> = node
+                        .siblings(rustphp_syntax::rowan::Direction::Next)
+                        .skip(1)
+                        .filter(|n| Stmt::can_cast(n.kind()))
+                        .collect();
+                    if let (Some(first), Some(last)) = (following.first(), following.last()) {
+                        let start = usize::from(first.text_range().start());
+                        let first_line = self.text[..start].rfind('\n').map_or(0, |i| i + 1);
+                        let moved = &self.text[first_line..usize::from(last.text_range().end())];
+                        let body: Vec<String> = moved
+                            .lines()
+                            .map(|l| {
+                                if l.trim().is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("    {l}")
+                                }
+                            })
+                            .collect();
+                        out.push(edit(
+                            "Introduce 'else'",
+                            vec![(
+                                TextRange::new(node.text_range().end(), last.text_range().end()),
+                                format!(" else {{\n{}\n{indent}}}", body.join("\n")),
+                            )],
+                        ));
+                    }
+                }
                 // Split `&&`.
                 if let Expr::BinaryExpr(b) = &cond {
                     if b.op().map(|o| o.kind().token()) == Some(Some(T::BooleanAnd)) {
@@ -2290,6 +2760,44 @@ impl Cx<'_> {
             return;
         };
         let list: Vec<ast::Arg> = args.args().collect();
+        // All named, in an order the signature can take positionally.
+        if !list.is_empty() && list.iter().all(|a| a.name().is_some() && !a.is_spread()) {
+            if let Some(call) = node.parent() {
+                if let Some(sig) = self.callee(&call).and_then(|c| self.signature(&c.location)) {
+                    let mut values: Vec<String> = Vec::new();
+                    let mut ok = true;
+                    for p in sig.params.iter().take(list.len()) {
+                        match list
+                            .iter()
+                            .find(|a| a.name().is_some_and(|n| n.name() == p.name))
+                        {
+                            Some(a) => values
+                                .push(a.value().map(|v| trimmed(v.syntax()).1).unwrap_or_default()),
+                            None => {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if ok && values.len() == list.len() {
+                        let (Some(first), Some(last)) = (list.first(), list.last()) else {
+                            return;
+                        };
+                        out.push(edit(
+                            "Use positional arguments",
+                            vec![(
+                                TextRange::new(
+                                    first.syntax().text_range().start(),
+                                    last.syntax().text_range().end(),
+                                ),
+                                values.join(", "),
+                            )],
+                        ));
+                    }
+                }
+            }
+            return;
+        }
         if list.is_empty() || list.iter().any(|a| a.is_spread() || a.name().is_some()) {
             return;
         }

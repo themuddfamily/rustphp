@@ -492,6 +492,149 @@ fn composer_dependencies_of_php_code() {
 }
 
 #[test]
+fn php_intentions_sweep_additions() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "<?php\nnamespace App;\n\nuse Foo\\Bar;\n\nfunction f() { return new Car<|>bon(); }\n",
+            "Import class 'Carbon\\Carbon' as 'CarbonAlias'",
+            "<?php\nnamespace App;\n\nuse Foo\\Bar;\nuse Carbon\\Carbon as CarbonAlias;\n\nfunction f() { return new CarbonAlias(); }\n",
+        ),
+        (
+            "<?php\nnamespace App;\n\nuse App\\Models\\U<|>ser;\nuse App\\Models\\Post as P;\nuse Other\\Thing;\n\nnew User(); new P(); new Thing();\n",
+            "Group 'use' statements of 'App\\Models'",
+            "<?php\nnamespace App;\n\nuse App\\Models\\{User, Post as P};\nuse Other\\Thing;\n\nnew User(); new P(); new Thing();\n",
+        ),
+        (
+            "<?php\nfunction f($a) {\n    i<|>f ($a) {\n        return 1;\n    }\n    $b = 2;\n    return $b;\n}\n",
+            "Introduce 'else'",
+            "<?php\nfunction f($a) {\n    if ($a) {\n        return 1;\n    } else {\n        $b = 2;\n        return $b;\n    }\n}\n",
+        ),
+        (
+            "<?php\n$s = \"Hello <|>$name, {$user->title}!\";\n",
+            "Convert interpolation to concatenation",
+            "<?php\n$s = 'Hello ' . $name . ', ' . $user->title . '!';\n",
+        ),
+        (
+            "<?php\n$s = 'it\\'s <|>fine';\n",
+            "Convert to nowdoc",
+            "<?php\n$s = <<<'TEXT'\n    it's fine\n    TEXT;\n",
+        ),
+        (
+            "<?php\nfunction f() {\n    return $<|>missing;\n}\n",
+            "Add parameter '$missing'",
+            "<?php\nfunction f($missing) {\n    return $missing;\n}\n",
+        ),
+        (
+            "<?php\nfunction t<|>wice(int $a) {\n    return $a * 2;\n}\n",
+            "Add declared return type 'int' (inferred)",
+            "<?php\nfunction twice(int $a): int {\n    return $a * 2;\n}\n",
+        ),
+        (
+            "<?php\nclass P {\n    public function __construct(private int $<|>x)\n    {\n    }\n}\n",
+            "Convert promoted '$x' to a regular property",
+            "<?php\nclass P {\n    private int $x;\n\n    public function __construct(int $x)\n    {\n        $this->x = $x;\n    }\n}\n",
+        ),
+        (
+            "<?php\n/**\n * @param int|string $id\n */\nfunction f($<|>id) {}\n",
+            "Add declared type 'int|string' from PHPDoc",
+            "<?php\n/**\n * @param int|string $id\n */\nfunction f(int|string $id) {}\n",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (source, title, expected) in cases {
+        match intention(source, title, Some((8, 3))) {
+            Some(actual) if actual == *expected => {}
+            Some(actual) => failures.push(format!(
+                "{title}:\n--- expected\n{expected}--- actual\n{actual}"
+            )),
+            None => failures.push(format!("{title}: not offered for {source:?}")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn php_intentions_reverse_conversions() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "<?php\nfunction g(int $a, int $b) {}\ng(b: 2, a<|>: 1);\n",
+            "Use positional arguments",
+            "<?php\nfunction g(int $a, int $b) {}\ng(1, 2);\n",
+        ),
+        (
+            "<?php\n$f = str<|>len(...);\n",
+            "Convert first-class callable to a closure",
+            "<?php\n$f = fn(...$args) => strlen(...$args);\n",
+        ),
+        (
+            "<?php\nfunction greeting(string $name, int $age): string {\n    $s = spr<|>intf('Hi %s, you are %d', $name, $age);\n    return $s;\n}\n",
+            "Convert 'sprintf()' to interpolation",
+            "<?php\nfunction greeting(string $name, int $age): string {\n    $s = \"Hi {$name}, you are {$age}\";\n    return $s;\n}\n",
+        ),
+        (
+            "<?php\n[$a, $<|>b] = f();\n",
+            "Convert '[]' to 'list()'",
+            "<?php\nlist($a, $b) = f();\n",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (source, title, expected) in cases {
+        match intention(source, title, Some((8, 3))) {
+            Some(actual) if actual == *expected => {}
+            Some(actual) => failures.push(format!(
+                "{title}:\n--- expected\n{expected}--- actual\n{actual}"
+            )),
+            None => failures.push(format!("{title}: not offered for {source:?}")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn sprintf_conversion_rejects_unknown_integers_and_complex_expressions() {
+    for source in [
+        "<?php\n$s = spr<|>intf('%d', $age);\n",
+        "<?php\n$s = spr<|>intf('%s', $a + $b);\n",
+        "<?php\n$s = spr<|>intf('%s', strtoupper($name));\n",
+    ] {
+        assert!(
+            intention(source, "Convert 'sprintf()' to interpolation", Some((8, 3))).is_none(),
+            "unsafe conversion offered for {source:?}"
+        );
+    }
+}
+
+#[test]
+fn create_member_in_another_project_file() {
+    let main = PathBuf::from("/project/src/Main.php");
+    let user = PathBuf::from("/project/src/User.php");
+    let user_text = "<?php\nnamespace App;\n\nclass User\n{\n    public function name(): string { return ''; }\n}\n";
+    let code = "<?php\nnamespace App;\n\nfunction f(User $u) {\n    $u->ac<|>tivate();\n}\n";
+    let at = code.find("<|>").unwrap();
+    let text = code.replace("<|>", "");
+    let db = db_with(&[(main.clone(), text), (user.clone(), user_text.to_string())]);
+    let found = intentions::intentions_at(
+        &db,
+        &main,
+        rustphp_core::TextSize::from(at as u32),
+        &Options::default(),
+        &|_: &str| Vec::new(),
+    );
+    let create = found
+        .iter()
+        .find(|i| i.title == "Create method 'activate' in User.php")
+        .unwrap_or_else(|| panic!("{:?}", found.iter().map(|i| &i.title).collect::<Vec<_>>()));
+    let (path, edits) = create.other_file.clone().unwrap();
+    assert_eq!(path, user);
+    assert!(create.edits.is_empty());
+    let applied = apply(user_text, &edits);
+    assert!(
+        applied.contains("    public function activate()\n    {\n    }\n}\n"),
+        "{applied}"
+    );
+}
+
+#[test]
 fn psr4_checks_use_source_root_prefixes_without_composer() {
     let source = "<?php\nnamespace Shop\\Wrong;\n\nfinal class Cart\n{\n}\n";
     let path = PathBuf::from("/project/lib/Billing/Cart.php");

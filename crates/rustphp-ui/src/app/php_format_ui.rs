@@ -98,11 +98,70 @@ impl IdeApp {
         }
         let tab = &self.tabs[index];
         let text = tab.state.doc.text();
-        let style = self.php_style_for(tab.state.path.as_deref());
-        match php_format::arrange::php_rearrange_edits(&text, &style) {
+        let path = tab.state.path.clone();
+        let style = self.php_style_for(path.as_deref());
+        let orders = self.php_supertype_method_orders(path.as_deref(), &text);
+        let overridden = |decl: &rustphp_syntax::php::PhpSyntaxNode, name: &str| {
+            orders
+                .get(&decl.text_range().start())
+                .and_then(|names| names.iter().position(|n| n.eq_ignore_ascii_case(name)))
+        };
+        match php_format::arrange::php_rearrange_edits_with(&text, &style, &overridden) {
             Ok(edits) => self.php_apply(index, edits, "Rearrange Code", "Code rearranged"),
             Err(error) => self.set_status(format!("Cannot rearrange: {error}")),
         }
+    }
+
+    /// For each class-like declaration of `text` (by start offset): the
+    /// method names of its supertypes in declaration order (semantic model).
+    pub(super) fn php_supertype_method_orders(
+        &mut self,
+        path: Option<&Path>,
+        text: &str,
+    ) -> std::collections::HashMap<TextSize, Vec<String>> {
+        use rustphp_syntax::php::PhpNodeKind as N;
+        let mut out = std::collections::HashMap::new();
+        let path = path
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("untitled.php"));
+        let db = self.php_db();
+        db.set_overlay(path.clone(), text);
+        let Some(model) = db.file_model(&path) else {
+            return out;
+        };
+        let root = rustphp_syntax::php::parse(text).syntax_node();
+        for decl in root.descendants().filter(|n| {
+            matches!(
+                n.kind().node(),
+                Some(N::ClassDecl | N::EnumDecl | N::TraitDecl | N::InterfaceDecl)
+            )
+        }) {
+            let Some(ident) = decl
+                .children()
+                .find(|c| c.kind().node() == Some(N::Identifier))
+            else {
+                continue;
+            };
+            let Some(class) = model
+                .classes
+                .iter()
+                .find(|c| c.location.range == ident.text_range())
+            else {
+                continue;
+            };
+            let mut names: Vec<String> = Vec::new();
+            for (super_class, _) in db.hierarchy(&class.self_type()).iter().skip(1) {
+                for m in &super_class.methods {
+                    if !m.magic && !names.iter().any(|n| n.eq_ignore_ascii_case(&m.name)) {
+                        names.push(m.name.clone());
+                    }
+                }
+            }
+            if !names.is_empty() {
+                out.insert(decl.text_range().start(), names);
+            }
+        }
+        out
     }
 
     /// The active tab when it is a PHP editor.

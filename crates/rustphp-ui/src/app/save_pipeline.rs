@@ -391,6 +391,7 @@ impl IdeApp {
             if transforms_allowed
                 && rustphp_run::php::is_php_script(&path)
                 && (self.settings.save_actions.php_optimize_imports
+                    || self.settings.code_style.rearrange_on_save
                     || !self.settings.save_actions.php_fixer.trim().is_empty())
             {
                 let source = candidate.text();

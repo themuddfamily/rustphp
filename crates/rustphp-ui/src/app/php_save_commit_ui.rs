@@ -41,6 +41,13 @@ impl IdeApp {
         if self.settings.save_actions.php_optimize_imports {
             candidate = rustphp_run::php::imports::optimize_imports(&candidate);
         }
+        if self.settings.code_style.rearrange_on_save {
+            let style = self.php_style_for(Some(path));
+            if let Ok(edits) = rustphp_format::php::arrange::php_rearrange_edits(&candidate, &style)
+            {
+                candidate = rustphp_format::php::apply(&candidate, &edits);
+            }
+        }
         let fixer = self.settings.save_actions.php_fixer.trim().to_string();
         if let Some(tool) = QualityTool::from_id(&fixer).filter(|tool| tool.fixes()) {
             if self.project_safe_mode() {
@@ -343,6 +350,31 @@ mod tests {
             saved.contains("class Sample\n{") && !saved.contains("use Foo\\Unused;"),
             "{saved}"
         );
+    }
+
+    #[test]
+    fn arrange_on_save_runs_without_a_fixer_or_import_optimization() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let file = root.join("Sample.php");
+        std::fs::write(
+            &file,
+            "<?php\nclass Sample {\n    private function z() {}\n    public function a() {}\n}\n",
+        )
+        .unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(root);
+        app.settings.code_style.rearrange_on_save = true;
+        app.open_file(&file);
+        let i = app.active.unwrap();
+        let end = app.tabs[i].state.doc.len();
+        app.tabs[i]
+            .state
+            .apply_text_edits(vec![(TextRange::new(end, end), "\n".into())], "edit");
+        assert!(app.save_tab_prepared(i));
+        let text = std::fs::read_to_string(file).unwrap();
+        let a = text.find("function a(").unwrap();
+        let z = text.find("function z(").unwrap();
+        assert!(a < z, "{text}");
     }
 
     #[test]

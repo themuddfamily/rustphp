@@ -80,6 +80,8 @@ pub(super) struct PhpInspections {
     options: Option<(u64, Arc<rustphp_analysis::php::Options>)>,
     /// Intentions that create a file, by title (from the last Alt+Enter).
     pub(super) new_files: Vec<(String, PathBuf, String)>,
+    /// Intentions that edit another file (create a member there), by title.
+    pub(super) other_files: Vec<(String, PathBuf, Vec<(TextRange, String)>)>,
 }
 
 /// Inspects `path` (the overlay text is set by the caller) with parser errors.
@@ -354,6 +356,10 @@ impl IdeApp {
             .iter()
             .filter_map(|i| i.new_file.clone().map(|(p, c)| (i.title.clone(), p, c)))
             .collect();
+        self.php_inspections.other_files = found
+            .iter()
+            .filter_map(|i| i.other_file.clone().map(|(p, e)| (i.title.clone(), p, e)))
+            .collect();
         found
             .into_iter()
             .map(|i| QuickFix {
@@ -368,6 +374,30 @@ impl IdeApp {
     /// extension. Returns whether `title` was one of them.
     pub(super) fn apply_php_intention(&mut self, title: &str) -> bool {
         use rustphp_analysis::php::composer::{RUN_COMPOSER_INSTALL, RUN_COMPOSER_UPDATE};
+        if let Some((_, path, edits)) = self
+            .php_inspections
+            .other_files
+            .iter()
+            .find(|(t, _, _)| t == title)
+            .cloned()
+        {
+            // Open the class's file and edit it there (one undo step).
+            self.open_file(&path);
+            if let Some(i) = self
+                .tabs
+                .iter()
+                .position(|t| t.state.path.as_deref() == Some(path.as_path()))
+            {
+                if let Some((range, _)) = edits.first() {
+                    let caret = range.start();
+                    self.tabs[i].state.apply_text_edits(edits, title);
+                    self.tabs[i]
+                        .state
+                        .set_carets(vec![crate::editor::Caret::at(caret)]);
+                }
+            }
+            return true;
+        }
         if let Some((_, path, content)) = self
             .php_inspections
             .new_files

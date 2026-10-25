@@ -148,8 +148,23 @@ fn sort_members(members: &mut [usize], all: &[Member], arrangement: &Arrangement
     }
 }
 
+/// The position of a method in its parent's declaration order when it
+/// overrides (or implements) a supertype method: `(class declaration node,
+/// method name)` → order. Supplied by the semantic model.
+pub type OverriddenOrder<'a> = &'a dyn Fn(&PhpSyntaxNode, &str) -> Option<usize>;
+
 /// Edits rearranging the members of every class-like body.
 pub fn php_rearrange_edits(text: &str, style: &PhpStyle) -> Result<Vec<PhpEdit>, PhpFormatError> {
+    php_rearrange_edits_with(text, style, &|_, _| None)
+}
+
+/// [`php_rearrange_edits`] keeping overriding methods together in their
+/// parent's order ("keep overridden methods together").
+pub fn php_rearrange_edits_with(
+    text: &str,
+    style: &PhpStyle,
+    overridden: OverriddenOrder,
+) -> Result<Vec<PhpEdit>, PhpFormatError> {
     let root = check_syntax(text)?;
     let mut edits = Vec::new();
     for list in root.descendants().filter(|n| n.kind() == N::MemberList) {
@@ -225,6 +240,36 @@ pub fn php_rearrange_edits(text: &str, style: &PhpStyle) -> Result<Vec<PhpEdit>,
         }
         let mut order: Vec<usize> = (0..members.len()).collect();
         sort_members(&mut order, &members, &style.arrangement);
+        if style.arrangement.keep_overridden_together {
+            if let Some(decl) = list.parent() {
+                let ranks: Vec<Option<usize>> = members
+                    .iter()
+                    .map(|m| {
+                        (m.kind == MemberKind::Method)
+                            .then(|| overridden(&decl, &m.name))
+                            .flatten()
+                    })
+                    .collect();
+                let mut group: Vec<usize> = order
+                    .iter()
+                    .copied()
+                    .filter(|&i| ranks[i].is_some())
+                    .collect();
+                if group.len() >= 2 {
+                    let at = order.iter().position(|i| ranks[*i].is_some()).unwrap_or(0);
+                    group.sort_by_key(|&i| ranks[i]);
+                    let mut rest: Vec<usize> = order
+                        .iter()
+                        .copied()
+                        .filter(|&i| ranks[i].is_none())
+                        .collect();
+                    for (k, i) in group.into_iter().enumerate() {
+                        rest.insert(at + k, i);
+                    }
+                    order = rest;
+                }
+            }
+        }
         if order.iter().enumerate().all(|(i, &j)| i == j) {
             continue;
         }
@@ -249,6 +294,32 @@ pub fn php_rearrange_edits(text: &str, style: &PhpStyle) -> Result<Vec<PhpEdit>,
         result.push(edit);
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod overridden_tests {
+    use super::*;
+
+    #[test]
+    fn overriding_methods_stay_together_in_parent_order() {
+        let text = "<?php\nclass B extends A {\n    public function z() {}\n    public function second() {}\n    public function a() {}\n    public function first() {}\n}\n";
+        let mut style = PhpStyle::default();
+        style.arrangement.keep_overridden_together = true;
+        let order = |_: &PhpSyntaxNode, name: &str| match name {
+            "first" => Some(0),
+            "second" => Some(1),
+            _ => None,
+        };
+        let edits = php_rearrange_edits_with(text, &style, &order).unwrap();
+        let out = apply(text, &edits);
+        let pos = |n: &str| out.find(&format!("function {n}(")).unwrap();
+        assert!(pos("first") < pos("second"), "{out}");
+        assert_eq!(
+            pos("second") - pos("first"),
+            "first() {}\n    public function ".len(),
+            "{out}"
+        );
+    }
 }
 
 /// Rearrange Code on a whole file.
