@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+# Plain `cargo build` builds the PHP-only product; `--workspace` opts into
+# the Python-compatible library graph (which unifies its optional features).
+default-members = ["crates/rustphp"]
 exclude = ["vendor/eframe", "vendor/egui_glow", "vendor/accesskit_atspi_common"]
 
 [workspace.package]
