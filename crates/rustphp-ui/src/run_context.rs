@@ -637,6 +637,14 @@ pub(crate) mod tests {
         let cfg = config_for_target(root, &scratch, &GutterTarget::Script);
         assert_eq!(cfg.working_dir.as_deref(), Some(root));
         assert_eq!(cfg.name, "scratch_7.php");
+        assert_eq!(
+            cfg.type_options.as_ref().map(|spec| spec.kind),
+            Some(rustphp_project::configuration_types::ConfigurationType::PhpScript),
+            "the Debug gutter action must reach the native Xdebug launcher"
+        );
+        assert_eq!(cfg.type_options.as_ref().unwrap().target, scratch.to_string_lossy().as_ref());
+        assert!(ContextAction::for_path(&scratch)
+            .contains(&ContextAction::Launch(RunMode::Debug)));
         assert_eq!(ContextAction::for_path(&path).len(), 5);
         assert_eq!(ContextAction::for_path(Path::new("/p/a.py")).len(), 7);
     }

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 /// Languages offered by New Scratch File: (display name, file extension).
 pub const LANGUAGES: &[(&str, &str)] = &[
     ("Python", "py"),
+    ("PHP", "php"),
     ("Plain text", "txt"),
     ("Markdown", "md"),
     ("JSON", "json"),
@@ -389,6 +390,16 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn php_scratch_is_offered_and_reopens_as_php_without_python() {
+        use crate::editor::Language;
+        assert!(offered_languages().any(|(name, ext)| *name == "PHP" && *ext == "php"));
+        let root = tempfile::tempdir().unwrap();
+        let path = create(root.path(), "php").unwrap();
+        assert_eq!(Language::from_path(&path), Language::Php);
+        assert_eq!(language_of(&path), "PHP");
+    }
+
     #[cfg(feature = "python")]
     #[test]
     fn picker_files_reopen_as_every_builtin_language() {
@@ -396,6 +407,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let expected = [
             Language::Python,
+            Language::Php,
             Language::PlainText,
             Language::Markdown,
             Language::Json,
