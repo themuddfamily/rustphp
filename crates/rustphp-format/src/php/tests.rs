@@ -104,6 +104,68 @@ fn chop_down_argument_and_parameter_lists() {
 }
 
 #[test]
+fn normal_wrap_fills_long_calls_parameters_and_arrays() {
+    let style = with(&[
+        ("RIGHT_MARGIN", "22"),
+        ("CALL_PARAMETERS_WRAP", "normal"),
+        ("METHOD_PARAMETERS_WRAP", "normal"),
+        ("ARRAY_INITIALIZER_WRAP", "normal"),
+    ]);
+    let input = "<?php\nfoo($alpha, $beta, $gamma, $delta);\nfunction build($alpha, $beta, $gamma, $delta) {}\n$values = [$alpha, $beta, $gamma, $delta];\n";
+    let output = format_php(input, &style).unwrap();
+    assert!(
+        output.contains("foo($alpha, $beta,\n    $gamma, $delta)"),
+        "{output}"
+    );
+    assert!(
+        output.contains("function build($alpha,\n    $beta, $gamma,\n    $delta)"),
+        "{output}"
+    );
+    assert!(
+        output.contains("[$alpha,\n    $beta, $gamma,\n    $delta]"),
+        "{output}"
+    );
+    assert_eq!(format_php(&output, &style).unwrap(), output);
+}
+
+#[test]
+fn normal_wrap_keeps_comments_control_regions_ranges_and_html() {
+    let style = with(&[("RIGHT_MARGIN", "22"), ("CALL_PARAMETERS_WRAP", "normal")]);
+    let input = "<?php\n// @formatter:off\nfoo($alpha,  $beta, $gamma, $delta);\n// @formatter:on\nfoo($alpha, /* note */ $beta, $gamma);\nfoo($alpha, $beta, $gamma, $delta);\n";
+    let output = format_php(input, &style).unwrap();
+    assert!(
+        output.contains("foo($alpha,  $beta, $gamma, $delta);"),
+        "{output}"
+    );
+    assert!(
+        output.contains("foo($alpha, /* note */ $beta, $gamma);"),
+        "{output}"
+    );
+    assert!(
+        output.contains("foo($alpha, $beta,\n    $gamma, $delta);"),
+        "{output}"
+    );
+    assert_eq!(format_php(&output, &style).unwrap(), output);
+
+    let input = "<?php\n$before=1;\nfoo($alpha, $beta, $gamma, $delta);\n$after=2;\n";
+    let start = input.find("$gamma").unwrap() as u32;
+    let end = input.find("$delta").unwrap() as u32 + "$delta".len() as u32;
+    let range = TextRange::new(start.into(), end.into());
+    let output = format_php_range(input, &style, range).unwrap();
+    assert!(output.contains("$before=1;"), "{output}");
+    assert!(output.contains("$after=2;"), "{output}");
+    assert!(output.contains("$beta,\n    $gamma, $delta"), "{output}");
+
+    let mixed = "<div  class = 'x'><?php foo($alpha, $beta, $gamma, $delta); ?></div>";
+    let output = format_php(mixed, &style).unwrap();
+    assert!(output.contains("<div class='x'>"), "{output}");
+    assert!(
+        output.contains("foo($alpha, $beta, $gamma, $delta)"),
+        "{output}"
+    );
+}
+
+#[test]
 fn new_line_after_opening_tag() {
     assert_eq!(fmt("<?php return [1];\n"), "<?php\n\nreturn [1];\n");
 }

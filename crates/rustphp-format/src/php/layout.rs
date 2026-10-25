@@ -46,6 +46,8 @@ pub(crate) struct Layout<'a> {
     /// Openers of argument / parameter / array lists placed one item per
     /// line (chop down), decided by an earlier pass.
     pub(crate) chop: HashSet<usize>,
+    /// Item indexes whose preceding gap wraps a normal-mode list at a comma.
+    pub(crate) fill: HashSet<usize>,
     /// The closing bracket of each opening bracket.
     partner: Vec<Option<usize>>,
     /// Output column each item starts at.
@@ -277,6 +279,7 @@ impl<'a> Layout<'a> {
             column: vec![0; n],
             partner,
             chop: HashSet::new(),
+            fill: HashSet::new(),
             stack: Vec::new(),
             conservative,
             disabled,
@@ -541,6 +544,7 @@ impl<'a> Layout<'a> {
             original_newlines
         } else {
             self.newlines(a, b, original_newlines)
+                .max(usize::from(self.fill.contains(&b)))
         };
         if newlines == 0 {
             self.line_indent[b] = self.line_indent[a];
@@ -923,6 +927,69 @@ impl<'a> Layout<'a> {
             };
             if chop {
                 out.insert(opener);
+            }
+        }
+        out
+    }
+
+    /// Fill a long single-line list at its top-level commas without forcing
+    /// every item onto its own line. Already multiline lists and lists with
+    /// comments retain their existing grouping and comment attachment.
+    pub(crate) fn lists_to_fill(&self) -> HashSet<usize> {
+        let mut out = HashSet::new();
+        if self.conservative {
+            return out;
+        }
+        let margin = self.style.number("RIGHT_MARGIN");
+        for opener in 0..self.items.len() {
+            let Some((list, prefix)) = self.list_of(opener) else {
+                continue;
+            };
+            if list != opener || self.style.choice(&format!("{prefix}_WRAP")) != "normal" {
+                continue;
+            }
+            let Some(close) = self.partner[opener] else {
+                continue;
+            };
+            if self.end_column(close) <= margin
+                || self.disabled[opener..=close].contains(&true)
+                || self.gaps[opener + 1..=close]
+                    .iter()
+                    .any(|gap| gap.contains('\n'))
+                || (opener..=close).any(|i| self.is_comment(i))
+            {
+                continue;
+            }
+            let commas: Vec<usize> = (opener + 1..close)
+                .filter(|&i| {
+                    self.kind(i) == T::Comma && self.list_of(i).map(|l| l.0) == Some(opener)
+                })
+                .collect();
+            if commas.is_empty() {
+                continue;
+            }
+            let mut previous = opener;
+            let mut column = self.end_column(opener);
+            for boundary in commas.into_iter().chain(std::iter::once(close)) {
+                let start = previous + 1;
+                let end = if boundary == close {
+                    close - 1
+                } else {
+                    boundary
+                };
+                if start > end {
+                    break;
+                }
+                let width = self.end_column(end).saturating_sub(self.column[start]);
+                let next_column =
+                    column + self.width(&self.gaps[start]) + width + usize::from(boundary == close);
+                if next_column > margin && start > opener + 1 {
+                    out.insert(start);
+                    column = self.line_indent[opener] + self.continuation + width;
+                } else {
+                    column = next_column;
+                }
+                previous = boundary;
             }
         }
         out

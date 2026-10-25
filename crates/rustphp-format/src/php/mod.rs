@@ -96,18 +96,22 @@ pub fn php_format_edits(
     let root = check_syntax(text)?;
     let crlf = text.contains("\r\n");
     // Wrapping decisions need the line widths of a pass: re-run until the
-    // set of chopped lists is stable.
+    // chopped and fill-wrapped list boundaries are stable.
     let mut chop = std::collections::HashSet::new();
+    let mut fill = std::collections::HashSet::new();
     let mut layout = layout::Layout::new(&root, text, style);
     for _ in 0..4 {
         layout = layout::Layout::new(&root, text, style);
         layout.chop = chop.clone();
+        layout.fill = fill.clone();
         layout.run();
-        let more = layout.lists_to_chop();
-        if more.is_subset(&chop) {
+        let more_chop = layout.lists_to_chop();
+        let more_fill = layout.lists_to_fill();
+        if more_chop.is_subset(&chop) && more_fill.is_subset(&fill) {
             break;
         }
-        chop.extend(more);
+        chop.extend(more_chop);
+        fill.extend(more_fill);
     }
     let newline = |s: String| if crlf { s.replace('\n', "\r\n") } else { s };
     let mut edits = Vec::new();
