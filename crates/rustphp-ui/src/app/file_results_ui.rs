@@ -487,6 +487,15 @@ mod tests {
         let root = directory.path().canonicalize().unwrap();
         std::fs::write(root.join("main.py"), "x = 1\n").unwrap();
         let mut app = IdeApp::new(Settings::default(), Some(root.clone()));
+        // The project file list is built in the background; it is one of the
+        // inputs, so let it land first (on a loaded machine it can arrive
+        // between the two refreshes below and correctly trigger a recapture).
+        assert!(
+            app.project_index
+                .files
+                .wait_idle(std::time::Duration::from_secs(60)),
+            "the project file list never finished"
+        );
         app.refresh_find_scope_filters();
         let revision = app.find_in_files.features.scope_revision;
         assert!(!app.find_in_files.features.scope_filters.is_empty());

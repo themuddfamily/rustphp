@@ -76,6 +76,7 @@ pub(crate) fn requires_visible_source(action: Action) -> bool {
             | ExtractSuperclass
             | MakeAbstract
             | ImplementAbstractMethods
+            | OverrideMethods
             | ConvertToDataclass
             | AddTypeHints
             | IntroduceTypeAlias
