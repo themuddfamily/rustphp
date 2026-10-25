@@ -21,7 +21,7 @@ rustphp-highlight = { path = "crates/rustphp-highlight", version = "0.1.0" }
 rustphp-settings = { path = "crates/rustphp-settings", version = "0.1.0" }
 rustphp-semantic = { path = "crates/rustphp-semantic", version = "0.1.0", default-features = false }
 rustphp-project = { path = "crates/rustphp-project", version = "0.1.0", default-features = false }
-rustphp-analysis = { path = "crates/rustphp-analysis", version = "0.1.0" }
+rustphp-analysis = { path = "crates/rustphp-analysis", version = "0.1.0", default-features = false }
 rustphp-refactor = { path = "crates/rustphp-refactor", version = "0.1.0" }
 rustphp-run = { path = "crates/rustphp-run", version = "0.1.0" }
 rustphp-terminal = { path = "crates/rustphp-terminal", version = "0.1.0" }
