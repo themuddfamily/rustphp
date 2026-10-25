@@ -58,7 +58,7 @@ pub use rustphp_core::TextRange;
 pub use scheme::{ColorScheme, Rgb, TextStyle};
 pub use shell::highlight_shell;
 pub use sql::highlight_sql;
-pub use template_php::{highlight_blade, highlight_twig};
+pub use template_php::{highlight_blade, highlight_latte, highlight_smarty, highlight_twig};
 pub use toml::highlight_toml;
 pub use yaml::highlight_yaml;
 
@@ -208,14 +208,15 @@ pub struct Span {
 pub fn highlight_for(language: &str, src: &str) -> Vec<Span> {
     match language.trim().to_ascii_lowercase().as_str() {
         "python" | "py" | "pyi" => highlight_python(src),
-        "php" | "phtml" | "php3" | "php4" | "php5" | "php7" | "php8" | "phps" | "inc" => {
-            highlight_php(src)
-        }
+        "php" | "phtml" | "php3" | "php4" | "php5" | "php7" | "php8" | "phps" | "inc"
+        | "module" | "install" | "theme" | "profile" | "engine" => highlight_php(src),
         "json" | "jsonc" | "json5" | "ipynb" => highlight_json(src),
         "yaml" | "yml" => highlight_yaml(src),
         "toml" => highlight_toml(src),
         "blade" | "blade.php" => highlight_blade(src),
         "twig" | "html.twig" => highlight_twig(src),
+        "smarty" | "tpl" => highlight_smarty(src, &rustphp_syntax::smarty::Options::default()),
+        "latte" => highlight_latte(src),
         "neon" => highlight_neon(src),
         "ini" | "cfg" | "editorconfig" => highlight_ini(src),
         "properties" => highlight_properties(src),

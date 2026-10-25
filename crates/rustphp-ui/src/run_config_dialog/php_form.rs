@@ -1,6 +1,7 @@
-//! Editors of the PHP configuration types: PHP Script, PHP Built-in Web
-//! Server, PHP Web Page and the legacy PHP HTTP Request.
+//! Editors of the PHP configuration types: PHP Script, PHP Console Command,
+//! PHP Built-in Web Server, PHP Web Page and the legacy PHP HTTP Request.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustphp_project::configuration_types::ConfigurationSpec;
 use rustphp_project::php_run::PhpDirective;
 
@@ -191,6 +192,46 @@ pub(super) fn fields(
                     &mut spec.target,
                     "index.php or an absolute path",
                 );
+                changed |= arguments_row(ui, spec, "Arguments");
+                changed |= interpreter_rows(ui, spec, interpreters);
+                changed |= xdebug_rows(ui, spec);
+            }
+            ConfigurationType::PhpConsole => {
+                ui.label("Console");
+                let current = rustphp_project::php_run::CONSOLE_TOOLS
+                    .iter()
+                    .find(|(id, _, _)| *id == spec.php.console_tool)
+                    .map_or("Custom script", |(_, name, _)| *name);
+                egui::ComboBox::from_id_salt("php_console_tool")
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        for (id, name, _) in rustphp_project::php_run::CONSOLE_TOOLS {
+                            if ui
+                                .selectable_label(spec.php.console_tool == *id, *name)
+                                .clicked()
+                            {
+                                spec.php.console_tool = (*id).into();
+                                changed = true;
+                            }
+                        }
+                        if ui
+                            .selectable_label(spec.php.console_tool.is_empty(), "Custom script")
+                            .clicked()
+                        {
+                            spec.php.console_tool.clear();
+                            changed = true;
+                        }
+                    })
+                    .combo_named("Console");
+                ui.end_row();
+                let default = rustphp_project::php_run::console_default(&spec.php.console_tool);
+                changed |= text_row(
+                    ui,
+                    "Script",
+                    &mut spec.php.console_script,
+                    if default.is_empty() { "path to the console" } else { default },
+                );
+                changed |= text_row(ui, "Command", &mut spec.target, "cache:clear, plugin list, cr");
                 changed |= arguments_row(ui, spec, "Arguments");
                 changed |= interpreter_rows(ui, spec, interpreters);
                 changed |= xdebug_rows(ui, spec);
