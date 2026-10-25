@@ -577,6 +577,9 @@ and `rustphp-ui/python` turns the feature back on.
 
 ### Feature-unified workspace builds
 
+The workspace sets `default-members = ["crates/rustphp"]`, so ordinary
+`cargo build` and `cargo test` from the repository root select the PHP-only
+binary package. Explicit `--workspace` is the separate compatibility graph.
 Cargo unifies features of each package across a single build graph. `cargo test --workspace`
 selects `rustphp-ui` and `rustphp-cli` as workspace members, which turns on their
 crate-level default `python` features even though the `rustphp` package's own
@@ -590,7 +593,8 @@ are portable Cargo invocations; on the shared RustPHP PC run the same arguments
 through `/tmp/rustpy-work/bin/cg` (the locked, priority- and affinity-capped
 wrapper), not an independent Cargo build:
 
-- PHP-only binary: `cargo build --locked -p rustphp --no-default-features` and
+- PHP-only binary: plain `cargo build --locked` selects the default member; for
+  a regression check use `cargo build --locked -p rustphp --no-default-features` and
   `cargo test --locked -p rustphp --test python_gating --no-default-features -- --test-threads=2`.
   The test checks the effective CLI feature so the hybrid workspace run can
   exercise its other tests without pretending to verify PHP-only gating.
