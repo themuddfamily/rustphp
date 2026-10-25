@@ -249,6 +249,11 @@ fn elseif_style_converts_only_regular_if_chains() {
     assert_eq!(format_php(&split, &separate).unwrap(), split);
     assert_eq!(fmt(&split), combined);
 
+    let tight = with(&[("SPACE_BEFORE_IF_PARENTHESES", "false")]);
+    let tight_output = format_php(source, &tight).unwrap();
+    assert!(tight_output.contains("elseif($b)"), "{tight_output}");
+    assert_eq!(format_php(&tight_output, &tight).unwrap(), tight_output);
+
     let unchanged = with(&[("ELSE_IF_STYLE", "as_is")]);
     assert!(format_php(source, &unchanged)
         .unwrap()

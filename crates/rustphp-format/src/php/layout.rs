@@ -645,8 +645,18 @@ impl<'a> Layout<'a> {
                 .map_or(self.line_indent[a], |(_, indent)| self.width(indent));
             return original;
         }
-        // `array` converted to `[`: nothing between it and `(`.
+        // A removed `if` becomes part of `elseif`, which still follows the
+        // configured control-keyword spacing before its condition.
         if self.replace[a].as_deref() == Some("") {
+            if self.kind(a) == T::If && self.kind(b) == T::LParen {
+                self.line_indent[b] = self.line_indent[a];
+                return if self.flag("SPACE_BEFORE_IF_PARENTHESES") {
+                    " ".into()
+                } else {
+                    String::new()
+                };
+            }
+            // `array` converted to `[`: nothing between it and `(`.
             return String::new();
         }
         if self.items[b].in_string {
