@@ -226,6 +226,7 @@ mod php_editor_ui;
 mod php_format_ui;
 mod php_inspections_ui;
 mod php_native_ui;
+mod php_navigation_ui;
 mod php_new_class_ui;
 mod php_project_ui;
 mod php_quality_ui;
@@ -3526,6 +3527,9 @@ impl IdeApp {
         if self.template_link_navigation(offset) {
             return;
         }
+        if self.php_native_declaration(offset) {
+            return;
+        }
         if self.web_navigation(offset) {
             return;
         }
@@ -4163,7 +4167,67 @@ impl IdeApp {
             clipboard,
             line_number: line + 1,
             namespace: php.and_then(|scope| scope.namespace),
+            php_variables: self.php_template_variables(i, at),
         }
+    }
+
+    /// Variables in scope at `at` of PHP editor `i` for `phpVar()`,
+    /// `phpCollectionVar()` and `phpElementType()`: the most recently
+    /// assigned first.
+    fn php_template_variables(
+        &mut self,
+        i: usize,
+        at: TextSize,
+    ) -> Vec<rustphp_templates::live::PhpVariable> {
+        if self
+            .tabs
+            .get(i)
+            .is_none_or(|t| t.state.language != Language::Php)
+        {
+            return Vec::new();
+        }
+        let Some(db) = self.php_index_db() else {
+            return Vec::new();
+        };
+        let tab = &self.tabs[i];
+        let path = tab
+            .state
+            .path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(format!("untitled-{}.php", tab.view.id.value())));
+        let text = tab.state.doc.text();
+        db.set_overlay(path.clone(), &text);
+        let short = |t: &rustphp_semantic::php::PhpType| {
+            let full = t.to_string();
+            if full.contains(['|', '<', '{']) {
+                full
+            } else {
+                full.rsplit('\\').next().unwrap_or(&full).to_string()
+            }
+        };
+        let mut vars: Vec<rustphp_templates::live::PhpVariable> =
+            rustphp_semantic::php::query::variables_at(&db, &path, at)
+                .into_iter()
+                .filter(|(name, _)| name != "this")
+                .map(|(name, ty)| {
+                    let collection = matches!(
+                        ty.without_null(),
+                        rustphp_semantic::php::PhpType::Array { .. }
+                            | rustphp_semantic::php::PhpType::Iterable { .. }
+                            | rustphp_semantic::php::PhpType::Shape(_)
+                    );
+                    let element = collection.then(|| short(&ty.without_null().iteration().1));
+                    rustphp_templates::live::PhpVariable {
+                        name: name.trim_start_matches('$').to_string(),
+                        ty: short(&ty),
+                        element,
+                    }
+                })
+                .collect();
+        // Most recently assigned first: the last `$name` before the caret.
+        let before = &text[..usize::from(at).min(text.len())];
+        vars.sort_by_key(|v| std::cmp::Reverse(before.rfind(&format!("${}", v.name))));
+        vars
     }
 
     /// Replaces `replace` with the expanded template and starts a tab-stop session.
@@ -5363,6 +5427,21 @@ impl IdeApp {
         let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
             return;
         };
+        if tab.state.language == Language::Php {
+            let text = tab.state.doc.text();
+            let parse = rustphp_syntax::php::parse(&text);
+            let caret = tab.state.primary().head();
+            match rustphp_analysis::php::unwrap::unwrap_at(&text, &parse.syntax_node(), caret) {
+                Some((title, range, replacement)) => {
+                    tab.state
+                        .apply_text_edits(vec![(range, replacement)], &title);
+                    self.set_status(title);
+                }
+                None => self
+                    .set_status("No enclosing if/else/while/for/foreach/try or braces to unwrap"),
+            }
+            return;
+        }
         let caret = tab.state.primary().head();
         let root = tab.state.syntax().syntax_node();
         let at = crate::editor::syntax_support::token_at(&root, caret);
@@ -6836,7 +6915,10 @@ impl IdeApp {
             }
             ParameterInfo => self.update_param_info(true),
             FindUsages => {
-                if !self.cms_find_usages() && !self.web_references() {
+                if !self.cms_find_usages()
+                    && !self.php_native_find_usages()
+                    && !self.web_references()
+                {
                     self.find_usages();
                 }
             }
@@ -7606,6 +7688,9 @@ impl IdeApp {
                 self.navigate_locations(locs, "No implementations found");
             }
             GotoSuperMethod => {
+                if self.php_native_super_method() {
+                    return;
+                }
                 self.sync_analysis_now();
                 let Some(i) = self.active else { return };
                 let Some((analysis, file)) = self.analysis_file(i) else {

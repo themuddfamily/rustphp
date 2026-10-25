@@ -21,6 +21,15 @@ pub fn look(d: &Diagnostic) -> Look {
     match d.code.as_str() {
         "PyUnusedImports" | "PyUnusedLocal" => Look::Unused,
         "PyDeprecation" => Look::StrikeOut,
+        // PHP (rustphp: unused symbols grayed, deprecated struck through).
+        "PhpUnusedAliasInspection"
+        | "PhpUnusedLocalVariableInspection"
+        | "PhpUnusedParameterInspection"
+        | "PhpUnusedPrivateMethodInspection"
+        | "PhpUnusedPrivateFieldInspection"
+        | "PhpUnusedPrivateConstantInspection"
+        | "PhpUnusedClosureUseInspection" => Look::Unused,
+        "PhpDeprecationInspection" | "PhpRemovedFunctionInspection" => Look::StrikeOut,
         _ => Look::Wave,
     }
 }
@@ -179,6 +188,14 @@ mod tests {
         );
         assert_eq!(look(&other), Look::Wave);
         assert_eq!(look(&diag(src, "os", 2, "PyDeprecation")), Look::StrikeOut);
+        assert_eq!(
+            look(&diag(src, "os", 2, "PhpUnusedAliasInspection")),
+            Look::Unused
+        );
+        assert_eq!(
+            look(&diag(src, "os", 2, "PhpDeprecationInspection")),
+            Look::StrikeOut
+        );
         assert_eq!(look(&os), Look::Unused);
     }
 

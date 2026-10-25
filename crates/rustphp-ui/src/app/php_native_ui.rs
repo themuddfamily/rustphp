@@ -49,7 +49,10 @@ impl IdeApp {
     /// The database for the current index, with the open PHP editors'
     /// unsaved text over the files on disk.
     pub(super) fn php_db(&mut self) -> Arc<PhpDb> {
-        let generation = self.php_index.generation();
+        // The trust state is part of the key: an untrusted project's
+        // `.rustphp.meta.php` does not reach code insight.
+        let trusted = !self.project_safe_mode();
+        let generation = self.php_index.generation() * 2 + u64::from(trusted);
         let db = match &self.php_native.db {
             Some((g, db)) if *g == generation => db.clone(),
             _ => {
@@ -64,6 +67,11 @@ impl IdeApp {
                         }
                         None => Arc::new(MemorySource::new()),
                     };
+                let source: Arc<dyn rustphp_semantic::php::PhpSource> = if trusted {
+                    source
+                } else {
+                    Arc::new(rustphp_semantic::php::WithoutMeta(source))
+                };
                 let db = Arc::new(PhpDb::new(source));
                 self.php_native.db = Some((generation, db.clone()));
                 db

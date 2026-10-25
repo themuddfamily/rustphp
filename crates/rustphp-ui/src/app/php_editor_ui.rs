@@ -596,6 +596,22 @@ impl IdeApp {
             .map(|(f, _)| f.clone())
             .collect();
         let facts = &dialog.facts;
+        // The code templates (Settings › Editor › File and Code Templates ›
+        // Code: "PHP Getter Method", "PHP Implemented Method Body", …).
+        let template_set = {
+            use rustphp_templates::file as ft;
+            let ide = ft::load_store(&ft::ide_store_path(&Settings::config_dir()));
+            let project = self
+                .project
+                .as_ref()
+                .map(|p| ft::load_store(&ft::project_store_path(&p.root)));
+            ft::TemplateSet::merged(&ide, project.as_ref())
+        };
+        let templates = |name: &str, vars: &std::collections::BTreeMap<String, String>| {
+            template_set
+                .include(name)
+                .map(|t| template_set.render(t, vars))
+        };
         let edits: Vec<(TextRange, String)> = match dialog.mode {
             GenerateMode::Constructor => {
                 generate::constructor(facts, &fields, dialog.parent_params.as_deref(), &options)
@@ -605,7 +621,9 @@ impl IdeApp {
                 let setters = dialog.mode != GenerateMode::Getters;
                 vec![(
                     TextRange::empty(facts.end),
-                    generate::accessors(facts, &fields, getters, setters, &options),
+                    generate::accessors_with(
+                        facts, &fields, getters, setters, &options, &templates,
+                    ),
                 )]
             }
             GenerateMode::ToString => vec![(
@@ -624,7 +642,7 @@ impl IdeApp {
                 }
                 vec![(
                     TextRange::empty(facts.end),
-                    generate::method_stubs(facts, &chosen, &options),
+                    generate::method_stubs_with(facts, &chosen, &options, &templates),
                 )]
             }
         };
