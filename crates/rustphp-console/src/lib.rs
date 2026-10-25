@@ -16,13 +16,13 @@
 
 mod history;
 
+use std::io::Write;
 #[cfg(feature = "python")]
 use std::io::{BufRead, BufReader};
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin};
 #[cfg(feature = "python")]
 use std::process::Stdio;
+use std::process::{Child, ChildStdin};
 #[cfg(feature = "python")]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
