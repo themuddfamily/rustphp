@@ -496,12 +496,57 @@ pub fn resolve(
     }
 }
 
+/// Configured PHP server mappings are tried per server, so a remote path
+/// shared by two servers stays ambiguous rather than silently using the first.
+/// An explicit mapping entered in the dialog takes precedence over them.
+pub fn resolve_with_php_mappings(
+    frame: &Frame,
+    roots: &[PathBuf],
+    files: &[PathBuf],
+    explicit: Option<(&str, &Path)>,
+    servers: &[Vec<rustphp_project::php::remote::PathMapping>],
+) -> Resolution {
+    if frame.language == Language::Php {
+        if let Some(source) = &frame.source {
+            let remote = source.path.replace('\\', "/");
+            let explicit_match = explicit.is_some_and(|(prefix, _)| {
+                let prefix = prefix.trim_end_matches('/').replace('\\', "/");
+                remote == prefix
+                    || remote
+                        .strip_prefix(&prefix)
+                        .is_some_and(|tail| tail.starts_with('/'))
+            });
+            if absolute(&remote) && !explicit_match && !Path::new(&source.path).is_file() {
+                let mut paths: Vec<_> = servers
+                    .iter()
+                    .filter_map(|mappings| {
+                        rustphp_project::php::remote::map_to_local(mappings, &remote)
+                    })
+                    .filter(|path| path.is_file())
+                    .collect();
+                paths.sort();
+                let mut canonical = std::collections::BTreeSet::new();
+                paths.retain(|path| {
+                    canonical.insert(path.canonicalize().unwrap_or_else(|_| path.clone()))
+                });
+                match paths.len() {
+                    1 => return Resolution::Exact(paths.remove(0)),
+                    2.. => return Resolution::Ambiguous(paths),
+                    _ => {}
+                }
+            }
+        }
+    }
+    resolve(frame, roots, files, explicit)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     const PYTHON: &str = include_str!("fixtures/stack_trace/python.txt");
     const JAVA: &str = include_str!("fixtures/stack_trace/java.txt");
     const PHP: &str = include_str!("fixtures/stack_trace/php.txt");
+    const PHP_FRAMEWORK_HTML: &str = include_str!("fixtures/stack_trace/php_framework_html.html");
     const NATIVE: &str = include_str!("fixtures/stack_trace/native.txt");
     #[test]
     fn python_chains_windows_paths_and_faulthandler_threads_keep_source_lines() {
@@ -636,6 +681,82 @@ mod tests {
     fn html_detection_does_not_split_a_utf8_character() {
         let text = format!("{}é", " ".repeat(4095));
         assert!(!super::looks_like_html(&text));
+    }
+
+    #[test]
+    fn html_framework_frames_resolve_through_configured_servers_without_guessing() {
+        use rustphp_project::php::remote::PathMapping;
+
+        let analysis = parse(PHP_FRAMEWORK_HTML);
+        assert!(looks_like_dump(PHP_FRAMEWORK_HTML));
+        assert_eq!(analysis.frames.len(), 4, "{:?}", analysis.frames);
+        assert!(!analysis.lines.iter().any(|line| line.contains("fake.php")));
+        let frame = analysis
+            .frames
+            .iter()
+            .find(|frame| {
+                frame
+                    .source
+                    .as_ref()
+                    .is_some_and(|s| s.path.ends_with("HomeController.php"))
+            })
+            .unwrap();
+        assert_eq!(frame.language, Language::Php);
+        assert_eq!(frame.source.as_ref().unwrap().line, 31);
+        assert!(frame.symbol.contains("HomeController->index()"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let primary = dir.path().join("primary");
+        let secondary = dir.path().join("secondary");
+        let source = primary.join("src/Controller/HomeController.php");
+        let alternative = secondary.join("src/Controller/HomeController.php");
+        for path in [&source, &alternative] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "<?php\n").unwrap();
+        }
+        let first = vec![PathMapping::new(&primary, "/srv/site")];
+        let second = vec![PathMapping::new(&secondary, "/srv/site")];
+        assert_eq!(
+            resolve_with_php_mappings(frame, &[], &[], None, &[first.clone()]),
+            Resolution::Exact(source.clone())
+        );
+        assert!(matches!(
+            resolve_with_php_mappings(frame, &[], &[], None, &[first.clone(), second]),
+            Resolution::Ambiguous(paths) if paths == vec![source.clone(), alternative.clone()]
+        ));
+        assert_eq!(
+            resolve_with_php_mappings(
+                frame,
+                &[],
+                &[],
+                Some(("/srv/site", secondary.as_path())),
+                &[first.clone()]
+            ),
+            Resolution::Exact(alternative)
+        );
+        let laravel = analysis
+            .frames
+            .iter()
+            .find(|frame| {
+                frame
+                    .source
+                    .as_ref()
+                    .is_some_and(|s| s.path.ends_with("UserController.php"))
+            })
+            .unwrap();
+        let controller = primary.join("app/Http/Controllers/UserController.php");
+        std::fs::create_dir_all(controller.parent().unwrap()).unwrap();
+        std::fs::write(&controller, "<?php\n").unwrap();
+        assert_eq!(
+            resolve_with_php_mappings(
+                laravel,
+                &[],
+                &[],
+                Some(("/other", secondary.as_path())),
+                &[first]
+            ),
+            Resolution::Exact(controller)
+        );
     }
 
     #[test]

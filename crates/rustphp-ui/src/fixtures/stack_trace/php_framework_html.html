@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><title>Fixture exception</title><style>.frame { color: red; }</style></head>
+<body>
+  <header><h1>Unhandled exception</h1><p>RuntimeException: fixture failure</p></header>
+  <section class="symfony-exception">
+    <ol class="trace">
+      <li class="frame"><span>at App\Controller\HomeController-&gt;index()</span> in <code>/srv/site/src/Controller/HomeController.php</code> (line 31)</li>
+      <li class="frame"><span>at Framework\Http\Kernel-&gt;handle()</span> in <code>/srv/site/vendor/framework/Kernel.php</code> (line 86)</li>
+    </ol>
+  </section>
+  <section class="laravel-ignition">
+    <div class="frame"><span>at /srv/site/app/Http/Controllers/UserController.php:23</span></div>
+    <div class="frame"><span>at /srv/site/vendor/framework/Routing/Router.php:41</span></div>
+  </section>
+  <script>const ignored = 'at /srv/site/fake.php:900';</script>
+</body>
+</html>
