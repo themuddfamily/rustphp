@@ -273,6 +273,10 @@ impl IdeApp {
         let targets = target
             .map(|target| vec![target])
             .unwrap_or_else(|| last.targets.clone());
+        if last.framework.is_php() {
+            self.measure_php_tests(last, targets, profile);
+            return;
+        }
         let module = if last.framework.label() == "trial" {
             "twisted.trial"
         } else {
