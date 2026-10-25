@@ -27,6 +27,7 @@ pub mod narrow;
 pub mod native_skeletons;
 pub mod native_state;
 pub mod php;
+#[cfg(feature = "python")]
 pub mod pytest_fixtures;
 pub mod return_hints;
 pub mod runtime_docs;
@@ -59,4 +60,26 @@ pub mod framework_templates;
 
 pub mod framework_names;
 
+#[cfg(feature = "python")]
 pub mod cython;
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    #[test]
+    fn native_php_semantics_work_without_cython_or_pytest() {
+        let source = crate::php::MemorySource::new();
+        source.insert(
+            "/p/Greeter.php",
+            "<?php class Greeter { public function hello(): string { return 'hello'; } }",
+        );
+        let db = crate::php::PhpDb::new(std::sync::Arc::new(source));
+        assert!(db.class("Greeter").is_some());
+        assert!(db
+            .member(
+                &crate::php::PhpType::named("Greeter"),
+                crate::php::MemberKind::Method,
+                "hello",
+            )
+            .is_some());
+    }
+}

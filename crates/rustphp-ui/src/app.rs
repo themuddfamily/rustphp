@@ -188,6 +188,10 @@ mod layout;
 mod local_history;
 mod local_history_workflows;
 mod macro_ui;
+#[cfg(feature = "python")]
+mod manage_py_console;
+#[cfg(not(feature = "python"))]
+#[path = "app/manage_py_console_disabled.rs"]
 mod manage_py_console;
 #[cfg(test)]
 mod markdown_preview_connected_tests;

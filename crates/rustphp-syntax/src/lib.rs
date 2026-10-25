@@ -2,6 +2,10 @@
 
 pub mod ast;
 pub mod blade;
+#[cfg(feature = "python")]
+pub mod doctest;
+#[cfg(not(feature = "python"))]
+#[path = "doctest_disabled.rs"]
 pub mod doctest;
 pub mod exports;
 pub mod ini;
