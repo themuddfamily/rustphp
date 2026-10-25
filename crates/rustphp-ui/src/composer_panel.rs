@@ -1051,19 +1051,28 @@ mod tests {
     #[test]
     fn package_links_and_install_button_emit_correct_ui_events_offline() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("composer.json"),
-            r#"{"require":{"acme/tool":"^2"}}"#).unwrap();
-        std::fs::write(dir.path().join("composer.lock"), r#"{"packages":[{
+        std::fs::write(
+            dir.path().join("composer.json"),
+            r#"{"require":{"acme/tool":"^2"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("composer.lock"),
+            r#"{"packages":[{
             "name":"acme/tool","version":"2.1.0","description":"Local fixture",
             "homepage":"https://example.test/home",
             "source":{"type":"git","url":"https://example.test/source.git"}
-        }]}"#).unwrap();
+        }]}"#,
+        )
+        .unwrap();
         let mut panel = ComposerPanel {
             project: Some(dir.path().into()),
             selected: Some("acme/tool".into()),
             packages: composer::project_packages(dir.path()).unwrap(),
             settings: ComposerSettings {
-                executable: ComposerChoice::Executable { path: dir.path().join("fake-composer") },
+                executable: ComposerChoice::Executable {
+                    path: dir.path().join("fake-composer"),
+                },
                 ..Default::default()
             },
             trusted: true,
@@ -1073,17 +1082,38 @@ mod tests {
         let theme = UiTheme::dark();
         let frame = |panel: &mut ComposerPanel, events| {
             let mut emitted = Vec::new();
-            let output = ctx.run_ui(egui::RawInput {
-                events,
-                focused: true,
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 750.0))),
-                ..Default::default()
-            }, |ui| { emitted = panel.ui(ui, &theme); });
-            let links: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if matches!(text.galley.text(), "Packagist" | "Homepage" | "Source" | "Install") =>
-                    Some((text.galley.text().to_string(), text.pos + text.galley.size() * 0.5)),
-                _ => None,
-            }).collect();
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(1200.0, 750.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    emitted = panel.ui(ui, &theme);
+                },
+            );
+            let links: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text)
+                        if matches!(
+                            text.galley.text(),
+                            "Packagist" | "Homepage" | "Source" | "Install"
+                        ) =>
+                    {
+                        Some((
+                            text.galley.text().to_string(),
+                            text.pos + text.galley.size() * 0.5,
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect();
             output.drop_without_applying_deltas();
             (emitted, links)
         };
@@ -1091,8 +1121,18 @@ mod tests {
             let mut emitted = Vec::new();
             for event in [
                 egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
-                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
             ] {
                 emitted.extend(frame(panel, vec![event]).0);
             }
@@ -1101,16 +1141,31 @@ mod tests {
         frame(&mut panel, vec![]);
         let (_, links) = frame(&mut panel, vec![]);
         for (label, event) in [
-            ("Packagist", ComposerEvent::OpenUrl("https://packagist.org/packages/acme/tool".into())),
-            ("Homepage", ComposerEvent::OpenUrl("https://example.test/home".into())),
-            ("Source", ComposerEvent::OpenUrl("https://example.test/source".into())),
+            (
+                "Packagist",
+                ComposerEvent::OpenUrl("https://packagist.org/packages/acme/tool".into()),
+            ),
+            (
+                "Homepage",
+                ComposerEvent::OpenUrl("https://example.test/home".into()),
+            ),
+            (
+                "Source",
+                ComposerEvent::OpenUrl("https://example.test/source".into()),
+            ),
             ("Install", ComposerEvent::Run(ComposerAction::Install)),
         ] {
-            let point = links.iter().find(|(text, _)| text == label)
-                .unwrap_or_else(|| panic!("{label} is not a rendered control: {links:?}")).1;
+            let point = links
+                .iter()
+                .find(|(text, _)| text == label)
+                .unwrap_or_else(|| panic!("{label} is not a rendered control: {links:?}"))
+                .1;
             assert_eq!(click(&mut panel, point), [event], "{label} action");
         }
-        assert!(!dir.path().join("vendor").exists(), "the UI fixture never runs Composer");
+        assert!(
+            !dir.path().join("vendor").exists(),
+            "the UI fixture never runs Composer"
+        );
     }
 
     #[test]
@@ -1124,8 +1179,11 @@ mod tests {
         panel.select("php");
         assert!(panel.details_rx.is_none());
         assert!(panel.details.is_none());
-        assert!(tx.send(Ok((PackagistPackage::default(), Freshness::Offline))).is_err(),
-            "a superseded lookup cannot publish stale links for php");
+        assert!(
+            tx.send(Ok((PackagistPackage::default(), Freshness::Offline)))
+                .is_err(),
+            "a superseded lookup cannot publish stale links for php"
+        );
     }
 
     #[test]
