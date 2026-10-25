@@ -29,6 +29,19 @@ type CaretLookupJob = (
     rustphp_core::TaskHandle<Lookup>,
 );
 impl ParameterInfoUi {
+    pub(super) fn update_php(
+        &mut self,
+        document: DocumentId,
+        start: TextSize,
+        help: &mut SignatureHelp,
+        explicit: bool,
+    ) {
+        let name = help.signatures.first().map_or(String::new(), |signature| {
+            signature.label.split('(').next().unwrap_or_default().to_string()
+        });
+        self.update(CallKey { document, start, name }, help, explicit);
+    }
+
     fn update(&mut self, key: CallKey, help: &mut SignatureHelp, explicit: bool) {
         let same = self.key.as_ref() == Some(&key);
         if !same {
@@ -228,7 +241,7 @@ impl IdeApp {
             self.tabs[i].state.primary().head(),
         ));
         if self.param_info_at != here {
-            self.update_parameter_info(false);
+            self.update_param_info(false);
         }
         let Some(help) = self.param_info.as_mut() else {
             return;

@@ -419,7 +419,7 @@ pub fn signature_label(callee: &Callee, names: &NameContext) -> SignatureLabel {
 
 /// The call whose argument list contains `offset` and the argument index
 /// (commas before the offset) or the named argument at it.
-pub(crate) fn call_at(
+pub fn call_at(
     root: &PhpSyntaxNode,
     offset: TextSize,
 ) -> Option<(PhpSyntaxNode, usize, Option<String>)> {
@@ -576,6 +576,28 @@ mod tests {
         .unwrap();
         assert_eq!(h.overloads, 2, "{:?}", h.signatures);
         assert!(h.label.contains("string $by"), "{}", h.label);
+        assert_eq!(h.active_signature, 1, "the extra argument selects the PHPDoc overload");
+        assert_eq!(h.active, Some(1));
+        let named = help_at(
+            &db,
+            "/p/main.php",
+            "<?php namespace App;\n(new Repo)->find(by: |'name', id: 1);\n",
+        )
+        .unwrap();
+        assert_eq!(named.active_signature, 1);
+        assert_eq!(named.active, Some(1), "named argument picks $by, not its call position");
+        assert_eq!(
+            &named.label[named.params[1].0..named.params[1].1],
+            "string $by"
+        );
+        let declared = help_at(
+            &db,
+            "/p/main.php",
+            "<?php namespace App;\n(new Repo)->find(id: |1);\n",
+        )
+        .unwrap();
+        assert_eq!(declared.active_signature, 0, "the real declaration remains first");
+        assert_eq!(declared.active, Some(0));
     }
 
     #[test]
