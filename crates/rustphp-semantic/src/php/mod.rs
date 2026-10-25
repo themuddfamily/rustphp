@@ -12,6 +12,7 @@ pub mod infer;
 pub mod laravel;
 pub mod model;
 pub mod names;
+pub mod orm_context;
 pub mod phpdoc;
 pub mod query;
 pub mod signature;

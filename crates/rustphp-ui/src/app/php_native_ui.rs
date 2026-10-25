@@ -24,6 +24,14 @@ pub(super) struct PhpNativeUi {
     db: Option<(u64, Arc<PhpDb>)>,
 }
 
+impl PhpNativeUi {
+    /// Drops the database (the next one is built with the current
+    /// framework extensions).
+    pub(super) fn reset(&mut self) {
+        self.db = None;
+    }
+}
+
 impl IdeApp {
     /// The active PHP editor when the native engine answers code insight.
     pub(super) fn php_native_tab(&self) -> Option<usize> {
@@ -65,6 +73,10 @@ impl IdeApp {
                         None => Arc::new(MemorySource::new()),
                     };
                 let db = Arc::new(PhpDb::new(source));
+                // Eloquent, Doctrine, container and `.rustphp.meta.php` typing.
+                for extension in self.php_framework_extensions() {
+                    db.add_extension(extension);
+                }
                 self.php_native.db = Some((generation, db.clone()));
                 db
             }

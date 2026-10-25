@@ -1085,6 +1085,7 @@ impl IdeApp {
             PhpSection::QualityTools => return self.page_php_quality_tools(ui),
             PhpSection::Frameworks => {
                 self.page_php_frameworks(ui);
+                self.page_php_dev_environments(ui);
                 ui.separator();
                 return self.page_php_symfony(ui);
             }

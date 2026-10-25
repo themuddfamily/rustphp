@@ -89,7 +89,7 @@ pub fn problems(index: &LaravelIndex, keys: &[KeyContext]) -> Vec<Problem> {
             continue;
         }
         let missing = match ctx.kind {
-            KeyKind::Container => false,
+            KeyKind::Container | KeyKind::InertiaPage => false,
             KeyKind::Env => has_env && !index.has(KeyKind::Env, &ctx.value),
             kind => !index.has(kind, &ctx.value),
         };
@@ -103,7 +103,8 @@ pub fn problems(index: &LaravelIndex, keys: &[KeyContext]) -> Vec<Problem> {
                 ),
                 KeyKind::View => format!("View '{}' not found", ctx.value),
                 KeyKind::Translation => format!("Translation key '{}' not found", ctx.value),
-                KeyKind::Container => continue,
+                KeyKind::Livewire => format!("Livewire component '{}' not found", ctx.value),
+                KeyKind::Container | KeyKind::InertiaPage => continue,
             };
             out.push(Problem {
                 range: ctx.range,
