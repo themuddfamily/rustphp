@@ -550,7 +550,8 @@ impl<'a> Cx<'a> {
     }
 
     /// The classes of a fully known object type (None when any part of it
-    /// is unknown, not a class, or not declared).
+    /// is unknown, not a class, not declared, or extends / uses / implements
+    /// a type that is not declared: its members are then not fully known).
     fn known_classes(&self, ty: &PhpType) -> Option<Vec<Arc<ClassInfo>>> {
         let ty = ty.without_null();
         if !ty.is_known() || ty.is_mixed() {
@@ -561,9 +562,42 @@ impl<'a> Cx<'a> {
             let PhpType::Named { fqn, .. } = member else {
                 return None;
             };
-            out.push(self.db.class(fqn)?);
+            let class = self.db.class(fqn)?;
+            if !self.hierarchy_complete(&class) {
+                return None;
+            }
+            out.push(class);
         }
         (!out.is_empty()).then_some(out)
+    }
+
+    /// Whether every ancestor of `class` (parents, traits, interfaces,
+    /// transitively) is declared. A missing one (an uninstalled dev
+    /// dependency such as PHPUnit's `TestCase`) may declare any member.
+    fn hierarchy_complete(&self, class: &ClassInfo) -> bool {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut stack: Vec<String> = Vec::new();
+        let push = |c: &ClassInfo, stack: &mut Vec<String>| {
+            stack.extend(c.parent.iter().cloned());
+            stack.extend(c.traits.iter().cloned());
+            stack.extend(c.interfaces.iter().cloned());
+        };
+        push(class, &mut stack);
+        while let Some(fqn) = stack.pop() {
+            if !seen.insert(fqn.to_ascii_lowercase()) {
+                continue;
+            }
+            // A pathological hierarchy is unknown, not complete; otherwise
+            // truncation could turn missing members into false positives.
+            if seen.len() > 64 {
+                return false;
+            }
+            match self.db.class(&fqn) {
+                Some(ancestor) => push(&ancestor, &mut stack),
+                None => return false,
+            }
+        }
+        true
     }
 
     /// Whether the class hierarchy of `ty` declares the magic method `name`.
@@ -680,6 +714,9 @@ impl<'a> Cx<'a> {
             return;
         };
         if info.kind != ClassKind::Class && info.kind != ClassKind::Enum {
+            return;
+        }
+        if !self.hierarchy_complete(&info) {
             return;
         }
         let ty = PhpType::named(fqn);
