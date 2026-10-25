@@ -453,3 +453,175 @@ mod native_url_authority_tests {
         assert_eq!(source.port, 27017);
     }
 }
+
+/// A data source a PHP project declares: Laravel `.env` `DB_*` keys,
+/// Doctrine/Symfony `DATABASE_URL`, or Laravel's default SQLite file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetectedSource {
+    /// Where it was found (`.env DB_*`, `.env.local DATABASE_URL`, …).
+    pub origin: String,
+    pub source: Source,
+    /// Password (kept out of the saved source; goes to the credential store).
+    pub secret: String,
+}
+
+/// `KEY=value` pairs of a dotenv file (quotes removed, `${VAR}` expanded
+/// from earlier keys).
+fn dotenv(text: &str) -> BTreeMap<String, String> {
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('#') || line.is_empty() {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let mut value = value.trim().to_string();
+        if (value.starts_with('"') && value.ends_with('"') && value.len() >= 2)
+            || (value.starts_with('\'') && value.ends_with('\'') && value.len() >= 2)
+        {
+            value = value[1..value.len() - 1].to_string();
+        } else if let Some(at) = value.find(" #") {
+            value.truncate(at);
+        }
+        for (k, v) in out.clone() {
+            value = value.replace(&format!("${{{k}}}"), &v);
+        }
+        out.insert(key.trim().to_string(), value);
+    }
+    out
+}
+
+/// Data sources declared by the PHP project at `root`.
+pub fn php_data_sources(root: &std::path::Path) -> Vec<DetectedSource> {
+    let mut found = Vec::new();
+    let mut env: BTreeMap<String, String> = BTreeMap::new();
+    let mut origin_of: BTreeMap<String, String> = BTreeMap::new();
+    for name in [".env", ".env.local"] {
+        if let Ok(text) = std::fs::read_to_string(root.join(name)) {
+            for (k, v) in dotenv(&text) {
+                origin_of.insert(k.clone(), name.to_string());
+                env.insert(k, v);
+            }
+        }
+    }
+    // Doctrine / Symfony.
+    if let Some(url) = env.get("DATABASE_URL").filter(|u| !u.is_empty()) {
+        if let Ok((mut source, secret)) = source_from_url(url, 0) {
+            if source.dialect == Dialect::Sqlite {
+                let path = url
+                    .split_once(":///")
+                    .map(|(_, p)| p.replace("%kernel.project_dir%", &root.display().to_string()))
+                    .unwrap_or_default();
+                source.file = std::path::PathBuf::from(path);
+            }
+            source.name = format!("{} (DATABASE_URL)", source.name);
+            found.push(DetectedSource {
+                origin: format!("{} DATABASE_URL", origin_of["DATABASE_URL"]),
+                source,
+                secret,
+            });
+        }
+    }
+    // Laravel.
+    let laravel = root.join("artisan").is_file() || root.join("config/database.php").is_file();
+    if laravel {
+        let connection = env
+            .get("DB_CONNECTION")
+            .cloned()
+            .unwrap_or_else(|| "sqlite".into())
+            .to_ascii_lowercase();
+        let dialect = match connection.as_str() {
+            "mysql" | "mariadb" => Some(Dialect::Mysql),
+            "pgsql" | "postgres" | "postgresql" => Some(Dialect::Postgres),
+            "sqlsrv" => Some(Dialect::SqlServer),
+            "sqlite" => Some(Dialect::Sqlite),
+            _ => None,
+        };
+        if let Some(dialect) = dialect {
+            let get = |k: &str| env.get(k).cloned().unwrap_or_default();
+            let database = get("DB_DATABASE");
+            let mut source = Source {
+                id: 0,
+                name: format!("Laravel ({connection})"),
+                dialect,
+                ..Default::default()
+            };
+            if dialect == Dialect::Sqlite {
+                let file = if database.is_empty() {
+                    root.join("database/database.sqlite")
+                } else if std::path::Path::new(&database).is_absolute() {
+                    std::path::PathBuf::from(&database)
+                } else {
+                    root.join(&database)
+                };
+                source.file = file;
+            } else {
+                source.host = get("DB_HOST");
+                source.port = get("DB_PORT").parse().unwrap_or(match dialect {
+                    Dialect::Mysql => 3306,
+                    Dialect::Postgres => 5432,
+                    Dialect::SqlServer => 1433,
+                    _ => 0,
+                });
+                source.database = database;
+                source.user = get("DB_USERNAME");
+            }
+            let origin = origin_of
+                .get("DB_CONNECTION")
+                .map(|o| format!("{o} DB_*"))
+                .unwrap_or_else(|| "config/database.php (default sqlite)".into());
+            found.push(DetectedSource {
+                origin,
+                source,
+                secret: get("DB_PASSWORD"),
+            });
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod php_source_tests {
+    use super::*;
+
+    #[test]
+    fn laravel_env_and_doctrine_url_become_data_sources() {
+        let dir = tempfile_dir();
+        std::fs::write(dir.join("artisan"), "").unwrap();
+        std::fs::write(
+            dir.join(".env"),
+            "APP_NAME=x\nDB_CONNECTION=pgsql\nDB_HOST=127.0.0.1\nDB_PORT=5433\nDB_DATABASE=shop\nDB_USERNAME=app\nDB_PASSWORD=\"s3cret\"\nDATABASE_URL=\"mysql://user:pw@db.local:3307/blog?serverVersion=8.0\"\n",
+        )
+        .unwrap();
+        let found = php_data_sources(&dir);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].source.dialect, Dialect::Mysql);
+        assert_eq!(found[0].source.host, "db.local");
+        assert_eq!(found[0].source.port, 3307);
+        assert_eq!(found[0].source.database, "blog");
+        assert_eq!(found[0].secret, "pw");
+        assert_eq!(found[1].source.dialect, Dialect::Postgres);
+        assert_eq!(
+            (found[1].source.host.as_str(), found[1].source.port),
+            ("127.0.0.1", 5433)
+        );
+        assert_eq!(found[1].source.database, "shop");
+        assert_eq!(found[1].source.user, "app");
+        assert_eq!(found[1].secret, "s3cret");
+        std::fs::write(dir.join(".env"), "APP_NAME=x\n").unwrap();
+        let found = php_data_sources(&dir);
+        assert_eq!(found[0].source.dialect, Dialect::Sqlite);
+        assert_eq!(found[0].source.file, dir.join("database/database.sqlite"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn tempfile_dir() -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("rustphp-db-php-sources-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+}

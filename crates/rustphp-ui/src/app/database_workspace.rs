@@ -69,6 +69,71 @@ impl IdeApp {
     }
 }
 
+/// Keywords offered in injected and console SQL.
+const SQL_KEYWORDS: &[&str] = &[
+    "SELECT",
+    "FROM",
+    "WHERE",
+    "AND",
+    "OR",
+    "NOT",
+    "NULL",
+    "IS",
+    "IN",
+    "LIKE",
+    "BETWEEN",
+    "EXISTS",
+    "INSERT",
+    "INTO",
+    "VALUES",
+    "UPDATE",
+    "SET",
+    "DELETE",
+    "JOIN",
+    "LEFT",
+    "RIGHT",
+    "INNER",
+    "OUTER",
+    "CROSS",
+    "ON",
+    "USING",
+    "GROUP",
+    "BY",
+    "ORDER",
+    "HAVING",
+    "LIMIT",
+    "OFFSET",
+    "AS",
+    "DISTINCT",
+    "UNION",
+    "ALL",
+    "CASE",
+    "WHEN",
+    "THEN",
+    "ELSE",
+    "END",
+    "ASC",
+    "DESC",
+    "COUNT",
+    "SUM",
+    "AVG",
+    "MIN",
+    "MAX",
+    "COALESCE",
+    "CREATE",
+    "TABLE",
+    "ALTER",
+    "DROP",
+    "INDEX",
+    "PRIMARY",
+    "KEY",
+    "FOREIGN",
+    "REFERENCES",
+    "DEFAULT",
+    "RETURNING",
+    "WITH",
+];
+
 impl IdeApp {
     pub(super) fn open_database_completion(&mut self, explicit: bool) -> bool {
         if !self.builtin_plugin_enabled("database") {
@@ -107,7 +172,7 @@ impl IdeApp {
         let (words, _) = self
             .db_panel
             .sql_schema_hints(tab.state.path.as_deref(), before);
-        let items = words
+        let mut items = words
             .into_iter()
             .map(|word| CompletionItem {
                 label: word.clone().into(),
@@ -118,6 +183,31 @@ impl IdeApp {
                 priority: 0,
             })
             .collect::<Vec<_>>();
+        // SQL keywords (in the case the prefix is typed in).
+        if !prefix.is_empty() {
+            let upper = prefix.chars().next().is_some_and(char::is_uppercase);
+            for keyword in SQL_KEYWORDS {
+                if keyword.starts_with(&prefix.to_ascii_uppercase())
+                    && !keyword.eq_ignore_ascii_case(prefix)
+                {
+                    let word = if upper {
+                        keyword.to_string()
+                    } else {
+                        keyword.to_ascii_lowercase()
+                    };
+                    if !items.iter().any(|i| i.insert.eq_ignore_ascii_case(&word)) {
+                        items.push(CompletionItem {
+                            label: word.clone().into(),
+                            insert: word,
+                            detail: "SQL keyword".into(),
+                            kind: CompletionKind::Keyword,
+                            caret_offset: None,
+                            priority: 1,
+                        });
+                    }
+                }
+            }
+        }
         self.completion = CompletionPopup {
             visible: !items.is_empty(),
             imports: vec![None; items.len()],
