@@ -499,6 +499,15 @@ pub(crate) fn remote_command_line(
                 line.args.extend(["-w".into(), dir.clone()]);
             }
             line.args.extend(split_options(&d.run_options)?);
+            // Xdebug in the container connects back to `host.docker.internal`,
+            // which Docker on Linux only defines when asked to.
+            if cfg!(target_os = "linux")
+                && !d.run_options.contains("host.docker.internal")
+                && d.network.as_deref() != Some("host")
+            {
+                line.args
+                    .push("--add-host=host.docker.internal:host-gateway".into());
+            }
             // The image's entrypoint may not run its arguments; PHP is the command.
             line.args.push("--entrypoint=".into());
             line.args.push(d.image.clone());
@@ -627,6 +636,58 @@ pub(crate) fn remote_command_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Docker on Linux maps `host.docker.internal` to the host so Xdebug in
+    /// the container reaches the IDE. With `RUSTPHP_DOCKER_TESTS=1` (and a
+    /// `php:8.3-cli` image) the container really connects to a listener here.
+    #[test]
+    fn docker_launches_reach_the_host() {
+        let target = PhpTarget::Docker(DockerTarget {
+            image: "php:8.3-cli".into(),
+            docker: None,
+            network: None,
+            volumes: Vec::new(),
+            run_options: String::new(),
+        });
+        let root = std::env::temp_dir();
+        let listener = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let code = format!("$s = @fsockopen('host.docker.internal', {port}, $e, $m, 10); echo $s ? 'connected' : \"failed: $m\";");
+        let line = remote_command_line(
+            &target,
+            RemoteLaunch {
+                php_argv: vec!["php".into(), "-r".into(), code],
+                remote_cwd: None,
+                project_root: &root,
+                local_cwd: None,
+            },
+        )
+        .unwrap();
+        if cfg!(target_os = "linux") {
+            assert!(
+                line.args
+                    .contains(&"--add-host=host.docker.internal:host-gateway".to_string()),
+                "{:?}",
+                line.args
+            );
+        }
+        if std::env::var_os("RUSTPHP_DOCKER_TESTS").is_none() {
+            return;
+        }
+        let accept = std::thread::spawn(move || listener.accept().is_ok());
+        let out = std::process::Command::new(&line.program)
+            .args(&line.args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            stdout.trim(),
+            "connected",
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(accept.join().unwrap());
+    }
 
     #[test]
     fn mappings_pick_the_most_specific_root_both_ways() {
