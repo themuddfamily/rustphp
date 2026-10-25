@@ -42,8 +42,22 @@ fn an_idle_app_with_no_pending_work_waits_for_the_caret_blink() {
     crate::theme::install_fonts(&ctx);
     let started = Instant::now();
     let now = || started.elapsed().as_secs_f64();
-    // Focus the editor (the caret blinks only there).
     frame(&mut app, &ctx, now(), vec![]);
+    // First let startup work (analysis, indexes, tool windows) settle. It can
+    // replace panels or post notifications; the idle measurement starts only
+    // after a user focuses the editor in the settled window.
+    let mut startup_idle = 0;
+    while started.elapsed() < Duration::from_secs(60) && startup_idle < 8 {
+        let delay = frame(&mut app, &ctx, now(), vec![]);
+        startup_idle = if delay >= Duration::from_millis(100) {
+            startup_idle + 1
+        } else {
+            0
+        };
+        std::thread::sleep(delay.min(Duration::from_millis(600)));
+    }
+    assert_eq!(startup_idle, 8, "startup work never settled");
+    // Focus the editor through an actual pointer gesture (the caret blinks only there).
     let click = |pressed| egui::Event::PointerButton {
         pos: Pos2::new(700.0, 300.0),
         button: egui::PointerButton::Primary,
@@ -60,8 +74,12 @@ fn an_idle_app_with_no_pending_work_waits_for_the_caret_blink() {
         ],
     );
     frame(&mut app, &ctx, now(), vec![click(false)]);
-    // Run frames as a host would, sleeping for the requested delay, until the
-    // startup work (analysis, indexes, tool windows) has settled.
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        app.active.map(|i| app.tabs[i].view.id),
+        "the pointer gesture must focus the editor before measuring its blink"
+    );
+    // Run frames as a host would, sleeping for the requested delay.
     let mut idle_run = 0;
     let mut delays = Vec::new();
     // Focus changes after the click (frame, focused id, editor focused).

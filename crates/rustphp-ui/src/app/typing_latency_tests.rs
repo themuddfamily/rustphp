@@ -158,6 +158,21 @@ fn typing_into_a_five_thousand_line_file_keeps_ui_frames_short() {
         frame(&mut app, &ctx, time, vec![]);
         time += 0.5;
     }
+    assert!(
+        !app.bg.analysis.has_job(),
+        "initial analysis did not finish"
+    );
+    // Startup may have temporarily replaced the editor or moved focus while
+    // loading project tools. Establish keyboard ownership after that work,
+    // before sampling keystrokes rather than attributing a missed key to latency.
+    app.focus_editor = true;
+    frame(&mut app, &ctx, time, vec![]);
+    time += 0.5;
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(app.tabs[index].view.id),
+        "the editor must own keyboard focus before measuring typing"
+    );
     let enter = || egui::Event::Key {
         key: egui::Key::Enter,
         physical_key: Some(egui::Key::Enter),
@@ -213,6 +228,15 @@ fn typing_into_a_five_thousand_line_file_keeps_ui_frames_short() {
     keys.extend(text("# frame time of every key"));
     keys.push(enter());
     let (samples, mut walls) = typing(&mut app, &mut time, keys);
+    assert!(
+        app.tabs[index]
+            .state
+            .doc
+            .text()
+            .contains("# typed while measuring the"),
+        "comment keystrokes missed the editor; focus {:?}",
+        ctx.memory(|m| m.focused())
+    );
     // A statement in code: the completion lookup opens and follows the typing.
     let mut code_keys = text("total = len(self.name) + index");
     code_keys.push(enter());
@@ -229,7 +253,8 @@ fn typing_into_a_five_thousand_line_file_keeps_ui_frames_short() {
     let text = app.tabs[index].state.doc.text();
     assert!(
         text.contains("# typed while measuring the") && text.contains("total = len(self.name)"),
-        "the keystrokes reached the editor"
+        "the keystrokes reached the editor; focus {:?}",
+        ctx.memory(|m| m.focused())
     );
     // The analysis database catches up once the background pushes land.
     let version = app.tabs[index].state.doc.version();
