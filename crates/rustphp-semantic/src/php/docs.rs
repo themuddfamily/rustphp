@@ -8,6 +8,7 @@
 use std::path::Path;
 
 use rustphp_core::TextSize;
+use rustphp_syntax::php::ast::{ClassLike, MethodDecl, PhpAstNode};
 use rustphp_syntax::php::query::{doc_comment, is_declaration, significant_token_at};
 
 use super::db::{MemberKind, MemberRef, PhpDb};
@@ -334,6 +335,15 @@ pub fn render_doc(doc: &str) -> String {
             .map(|(_, b)| b.clone())
             .collect()
     };
+    let code = |text: &str| {
+        // In the reader's reST-compatible renderer, a single-backtick span
+        // interprets `T<A>` as a titled reference and discards `<A>`.
+        if text.contains('<') && text.contains('>') {
+            format!("``{text}``")
+        } else {
+            format!("`{text}`")
+        }
+    };
     let typed = |body: &str, with_var: bool| -> String {
         // The type runs to the first space outside `<…>`, `(…)`, `{…}`
         // (`array<int, string>`, `callable(int): void`, `array{a: int}`).
@@ -346,14 +356,20 @@ pub fn render_doc(doc: &str) -> String {
             let rest = words.next().unwrap_or_default();
             if ty.starts_with('$') {
                 // `@param $name description` without a type.
-                return format!("`{ty}` {}", inline_tags(format!("{var} {rest}").trim()));
+                return format!(
+                    "{} {}",
+                    code(ty),
+                    inline_tags(format!("{var} {rest}").trim())
+                );
             }
-            format!("`{ty} {var}` {}", inline_tags(rest))
+            format!("{} {}", code(&format!("{ty} {var}")), inline_tags(rest))
                 .trim()
                 .to_string()
         } else {
             let rest = words.next().unwrap_or_default();
-            format!("`{ty}` {}", inline_tags(rest)).trim().to_string()
+            format!("{} {}", code(ty), inline_tags(rest))
+                .trim()
+                .to_string()
         }
     };
     section(
@@ -393,7 +409,10 @@ pub fn render_doc(doc: &str) -> String {
                 };
                 format!("[{label}]({target})")
             } else {
-                format!("`{target}` {}", label.trim()).trim().to_string()
+                let (target, label) = split_type(&b);
+                format!("{} {}", code(target), label.trim())
+                    .trim()
+                    .to_string()
             }
         })
         .collect();
@@ -448,6 +467,50 @@ fn member_doc(db: &PhpDb, m: &MemberRef) -> Option<String> {
         }
     }
     own
+}
+
+/// Reader-mode PHPDoc for a comment at `start`. An override with
+/// `{@inheritDoc}` takes the nearest documented declaration in the known
+/// hierarchy; an absent parent never silently produces an empty card.
+pub fn reader_doc(db: &PhpDb, path: &Path, start: TextSize, literal: &str) -> String {
+    let own = render_doc(literal);
+    if !inherits(literal) {
+        return own;
+    }
+    let inherited = || -> Option<String> {
+        let root = db.parse(path)?.syntax_node();
+        let model = db.file_model(path)?;
+        for method in root.descendants().filter_map(MethodDecl::cast) {
+            if !doc_comment(method.syntax()).is_some_and(|doc| doc.text_range().start() == start) {
+                continue;
+            }
+            let class = method.syntax().ancestors().find_map(ClassLike::cast)?;
+            let name_range = class.name()?.syntax().text_range();
+            let info = model
+                .classes
+                .iter()
+                .find(|class| class.location.range == name_range)?;
+            let member = db.member(
+                &info.self_type(),
+                MemberKind::Method,
+                &method.name()?.name(),
+            )?;
+            let doc = member_doc(db, &member)?;
+            if !inherits(&doc) {
+                return Some(render_doc(&doc));
+            }
+        }
+        None
+    }();
+    inherited
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| {
+            if own.is_empty() {
+                "Inherited documentation unavailable.".into()
+            } else {
+                own
+            }
+        })
 }
 
 /// The PHP versions a runtime-stub declaration exists in, from its
@@ -616,9 +679,29 @@ mod tests {
             ("callable(int): void", " $cb")
         );
         assert_eq!(split_type("int | null $x"), ("int | null", " $x"));
-        let md = render_doc("/**\n * @param array<int, User> $users The users\n * @return Collection<int, User>\n */");
-        assert!(md.contains("`array<int, User> $users` The users"), "{md}");
-        assert!(md.contains("`Collection<int, User>`"), "{md}");
+        let md = render_doc("/**\n * @param array<int, User> $users The users\n * @return Collection<int, User>\n * @see Collection<int, User> Reference\n */");
+        assert!(md.contains("``array<int, User> $users`` The users"), "{md}");
+        assert!(md.contains("``Collection<int, User>``"), "{md}");
+        assert!(md.contains("``Collection<int, User>`` Reference"), "{md}");
+        let blocks = crate::doc_blocks::render_text(&md);
+        let code: Vec<&str> = blocks
+            .iter()
+            .filter_map(|b| match &b.kind {
+                crate::doc_blocks::BlockKind::Item { spans, .. } => Some(spans.as_slice()),
+                _ => None,
+            })
+            .flatten()
+            .filter(|span| span.style == crate::doc_blocks::SpanStyle::Code)
+            .map(|span| span.text.as_str())
+            .collect();
+        assert_eq!(
+            code,
+            [
+                "array<int, User> $users",
+                "Collection<int, User>",
+                "Collection<int, User>"
+            ]
+        );
     }
 
     #[test]
@@ -643,6 +726,28 @@ mod tests {
         assert_eq!(
             package_of(&vendor.join("other/pkg/src/B.php")).as_deref(),
             Some("Composer package other/pkg")
+        );
+    }
+
+    #[test]
+    fn reader_inherits_same_file_parent_docs_and_falls_back_safely() {
+        let path = Path::new("/p/src/Models.php");
+        let text = "<?php\nnamespace App;\nclass Base {\n    /**\n     * Finds a model.\n     * @return Collection<int, Model>\n     */\n    public function find(): object {}\n}\nclass Child extends Base {\n    /** {@inheritDoc} */\n    public function find(): object {}\n}\nclass Unknown extends \\External\\Base {\n    /** {@inheritDoc} */\n    public function find(): object {}\n}\n";
+        let source = MemorySource::new();
+        source.insert(path, text);
+        let db = PhpDb::new(Arc::new(source));
+        let doc = "/** {@inheritDoc} */";
+        let first = text.find(doc).unwrap() as u32;
+        let inherited = reader_doc(&db, path, TextSize::new(first), doc);
+        assert!(inherited.contains("Finds a model."), "{inherited}");
+        assert!(
+            inherited.contains("``Collection<int, Model>``"),
+            "{inherited}"
+        );
+        let second = text.rfind(doc).unwrap() as u32;
+        assert_eq!(
+            reader_doc(&db, path, TextSize::new(second), doc),
+            "Inherited documentation unavailable."
         );
     }
 
