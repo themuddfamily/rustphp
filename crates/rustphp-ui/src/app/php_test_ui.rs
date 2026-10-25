@@ -5,10 +5,11 @@
 use super::navigation::NavChoice;
 use super::*;
 use crate::a11y::{AccessibleCombo, DialogWindow};
+use crate::test_panel::LastRun;
 use rustphp_project::configuration_types::ConfigurationType;
 use rustphp_test::php::related::{self as php_related, NewTest, TestFlavour};
 use rustphp_test::php::settings::{PhpTestFrameworks, PhpUnitSource};
-use rustphp_test::php::CoverageDriver;
+use rustphp_test::php::{CoverageDriver, PhpTestOptions};
 use rustphp_test::{Framework, TestRunOptions};
 
 /// Default Xdebug client port and IDE key of the test Debug seam.
@@ -33,6 +34,28 @@ struct CreateTest {
 }
 
 impl IdeApp {
+    fn configure_php_test_coverage(
+        &mut self,
+        name: &str,
+        php: &mut PhpTestOptions,
+        driver: CoverageDriver,
+    ) {
+        self.php_tests.sequence += 1;
+        let file = Settings::system_dir().join("php-coverage").join(format!(
+            "{}-{}.xml",
+            std::process::id(),
+            self.php_tests.sequence
+        ));
+        if let Some(parent) = file.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::remove_file(&file);
+        php.coverage = Some(driver);
+        php.coverage_file = Some(file.clone());
+        php.debug = None;
+        self.php_tests.coverage = Some((file, name.to_string()));
+    }
+
     /// PHPUnit / Pest configurations run in the Test Runner. Returns true when consumed.
     pub(super) fn launch_php_tests(
         &mut self,
@@ -79,19 +102,7 @@ impl IdeApp {
             .map(|d| (d.name.clone(), d.value.clone()))
             .collect();
         if mode == RunMode::Coverage {
-            self.php_tests.sequence += 1;
-            let file = Settings::system_dir().join("php-coverage").join(format!(
-                "{}-{}.xml",
-                std::process::id(),
-                self.php_tests.sequence
-            ));
-            if let Some(parent) = file.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = std::fs::remove_file(&file);
-            php.coverage = Some(frameworks.coverage_driver);
-            php.coverage_file = Some(file.clone());
-            self.php_tests.coverage = Some((file, cfg.name.clone()));
+            self.configure_php_test_coverage(&cfg.name, &mut php, frameworks.coverage_driver);
         }
         if mode == RunMode::Debug {
             php.debug = Some(self.php_test_debug_started(&cfg.name));
@@ -129,6 +140,44 @@ impl IdeApp {
             self.set_status(error);
         }
         true
+    }
+
+    /// The Tests tool window's Coverage action reuses the PHP runner and
+    /// imports its Clover report; it must not launch Python's coverage.py.
+    pub(super) fn measure_php_tests(&mut self, last: LastRun, targets: Vec<String>, profile: bool) {
+        if profile {
+            self.set_status("Profile a PHP Script configuration; PHP test profiling from the Tests tool window is not available");
+            return;
+        }
+        if self.project_safe_mode() {
+            self.set_status("Trust the project before running tests with coverage");
+            return;
+        }
+        if !self.save_all() {
+            return;
+        }
+        let mut options = last.options.clone();
+        let driver = PhpTestFrameworks::load(&last.root).coverage_driver;
+        let name = format!("{} tests", last.framework.label());
+        self.configure_php_test_coverage(
+            &name,
+            options.php.get_or_insert_with(PhpTestOptions::default),
+            driver,
+        );
+        self.bottom = Some(BottomTool::Tests);
+        if let Err(error) = self.test_panel.start_with(
+            last.framework,
+            &last.interpreter,
+            &last.root,
+            targets,
+            last.args,
+            options,
+        ) {
+            if let Some((file, _)) = self.php_tests.coverage.take() {
+                let _ = std::fs::remove_file(file);
+            }
+            self.set_status(error);
+        }
     }
 
     /// Debug for PHP tests: listen for PHP debug connections and register a
@@ -506,6 +555,80 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         app.test_panel.poll();
+    }
+
+    #[test]
+    fn test_window_coverage_of_pest_uses_clover_without_python_coverage_runner() {
+        let Some(root) = fixture().filter(|root| root.join("vendor/bin/pest").is_file()) else {
+            eprintln!("SKIP Pest Coverage action: installed Pest fixture unavailable");
+            return;
+        };
+        let Ok(php) = which::which("php") else {
+            eprintln!("SKIP Pest Coverage action: PHP CLI unavailable");
+            return;
+        };
+        if !rustphp_debug::php::launch::xdebug_available(&php) {
+            eprintln!("SKIP Pest Coverage action: Xdebug extension unavailable");
+            return;
+        }
+        let test_file = root.join("tests/Pest/CalcPestTest.php");
+        let cfg = run_context::config_for_target(
+            &root,
+            &test_file,
+            &GutterTarget::Test {
+                id: "tests/Pest/CalcPestTest.php::it adds numbers".into(),
+                name: "it adds numbers".into(),
+                kind: rustphp_test::TestKind::Function,
+            },
+        );
+        let mut app = super::super::php_run_ui::tests::app_with_project(&root);
+        app.launch_context(cfg, RunMode::Run);
+        wait(&mut app);
+        assert_eq!(app.test_panel.commit_check_result(), Some(Ok(())));
+
+        // The Tests window's Coverage action must reuse the PHP runner, not
+        // lower the last run to `php -m coverage run ...`.
+        app.measure_test_run(false, None);
+        assert_eq!(app.bottom, Some(BottomTool::Tests));
+        assert!(
+            app.coverage_panel.run.is_none(),
+            "Python coverage runner started"
+        );
+        assert!(
+            app.php_tests.coverage.is_some(),
+            "Clover import was not scheduled"
+        );
+        let last = app.test_panel.last_run().unwrap();
+        assert_eq!(last.framework, Framework::Pest);
+        assert_eq!(
+            last.options.php.as_ref().unwrap().coverage,
+            Some(CoverageDriver::Xdebug)
+        );
+        assert_eq!(
+            last.targets,
+            ["tests/Pest/CalcPestTest.php::it adds numbers"]
+        );
+        wait(&mut app);
+        assert_eq!(app.test_panel.commit_check_result(), Some(Ok(())));
+        app.poll_php_test_coverage();
+        assert!(app.php_tests.coverage.is_none());
+        assert!(app.coverage_panel.run.is_none());
+        assert!(app.coverage_panel.report.as_ref().is_some_and(|report| {
+            report
+                .file(&root.join("src/Calc.php"))
+                .is_some_and(|file| file.executed.contains(&8))
+        }));
+        assert!(app
+            .coverage_panel
+            .lines_for(&root.join("src/Calc.php"))
+            .iter()
+            .any(|(line, _)| *line == 7));
+
+        app.measure_test_run(true, None);
+        assert!(
+            app.profiler_panel.run.is_none(),
+            "Python profiler started for Pest"
+        );
     }
 
     #[test]
