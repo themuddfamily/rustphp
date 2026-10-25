@@ -13,6 +13,18 @@ impl IdeApp {
             &mut keys.phpdoc_stub_on_enter,
             "Insert PHPDoc stub (@param, @return, @throws) after /** + Enter",
         );
+        let doc = &mut self.settings.editor.preferences.php_doc;
+        ui.indent("phpdoc_generation", |ui| {
+            ui.checkbox(
+                &mut doc.native_types,
+                "Add @param/@return/@var for declarations with native types",
+            );
+            ui.checkbox(
+                &mut doc.throws,
+                "Add @throws (thrown and from called @throws)",
+            );
+        });
+        let keys = &mut self.settings.editor.preferences.php_smart_keys;
         ui.checkbox(
             &mut keys.continue_comments,
             "Continue '*' in PHPDoc and block comments",

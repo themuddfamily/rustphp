@@ -55,6 +55,41 @@ pub struct Preferences {
     pub php_smart_keys: PhpSmartKeys,
     /// Settings › Editor › General › Auto Import › PHP.
     pub php_auto_import: PhpAutoImport,
+    /// Code › Generate (PHP) choices remembered between runs.
+    pub php_generate: PhpGenerate,
+    /// PHPDoc generation (the `/**` stub, Generate › PHPDoc).
+    pub php_doc: PhpDocGeneration,
+}
+
+/// What generated PHPDoc contains.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhpDocGeneration {
+    /// Tags also for parameters/returns/properties with a native type.
+    pub native_types: bool,
+    /// `@throws` from `throw` statements and the `@throws` of called code.
+    pub throws: bool,
+}
+
+impl Default for PhpDocGeneration {
+    fn default() -> Self {
+        Self {
+            native_types: true,
+            throws: true,
+        }
+    }
+}
+
+/// Code › Generate options for PHP.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhpGenerate {
+    /// Field-name prefixes stripped for accessor and parameter names (`m_`, `_`).
+    pub field_prefixes: Vec<String>,
+    /// Setters return `static` (`return $this;`).
+    pub fluent_setters: bool,
+    /// Overrides get `#[\Override]`.
+    pub override_attribute: bool,
 }
 
 /// What "Insert imports on paste" does.
@@ -185,6 +220,8 @@ impl Default for Preferences {
             image_zoom: 1.0,
             php_smart_keys: PhpSmartKeys::default(),
             php_auto_import: PhpAutoImport::default(),
+            php_generate: PhpGenerate::default(),
+            php_doc: PhpDocGeneration::default(),
             image_editor: String::new(),
         }
     }

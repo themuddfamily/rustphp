@@ -142,6 +142,12 @@ impl IdeApp {
         }
         let mut items = result.items;
         let mut imports = result.imports;
+        if !smart {
+            for item in self.php_postfix_items(&text[..offset], usize::from(result.prefix_start)) {
+                items.push(item);
+                imports.push(None);
+            }
+        }
         // Live templates by abbreviation in code.
         let prefix = &text[usize::from(result.prefix_start).min(offset)..offset];
         if !prefix.is_empty() && !smart && prefix.chars().all(rustphp_core::is_ident_continue) {

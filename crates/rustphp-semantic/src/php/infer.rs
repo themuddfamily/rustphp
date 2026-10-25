@@ -1095,14 +1095,20 @@ impl<'a> Analyzer<'a> {
                         let name = m.text().to_string();
                         let receiver = obj_ty.without_null();
                         let literal = first_arg_literal(node);
-                        match self.db.extension_call_type(
-                            &Callee::Method {
-                                receiver: &receiver,
-                                name: name.trim(),
-                            },
-                            literal.as_deref(),
-                            &arg_types,
-                        ) {
+                        let called =
+                            super::meta::Called::Method(receiver.clone(), name.trim().into());
+                        match self
+                            .db
+                            .extension_call_type(
+                                &Callee::Method {
+                                    receiver: &receiver,
+                                    name: name.trim(),
+                                },
+                                literal.as_deref(),
+                                &arg_types,
+                            )
+                            .or_else(|| self.meta_override(node, called, &arg_types))
+                        {
                             Some(t) => t,
                             None => self.call_member(&receiver, name.trim(), &arg_types),
                         }
@@ -1132,14 +1138,20 @@ impl<'a> Analyzer<'a> {
                     Some(m) => {
                         let name = m.text().to_string();
                         let literal = first_arg_literal(node);
-                        match self.db.extension_call_type(
-                            &Callee::Method {
-                                receiver: &class_ty,
-                                name: name.trim(),
-                            },
-                            literal.as_deref(),
-                            &arg_types,
-                        ) {
+                        let called =
+                            super::meta::Called::Method(class_ty.clone(), name.trim().into());
+                        match self
+                            .db
+                            .extension_call_type(
+                                &Callee::Method {
+                                    receiver: &class_ty,
+                                    name: name.trim(),
+                                },
+                                literal.as_deref(),
+                                &arg_types,
+                            )
+                            .or_else(|| self.meta_override(node, called, &arg_types))
+                        {
                             Some(t) => t,
                             None => self.call_member(&class_ty, name.trim(), &arg_types),
                         }
@@ -1588,6 +1600,13 @@ impl<'a> Analyzer<'a> {
         ) {
             return t;
         }
+        if let Some(ty) = self.meta_override(
+            node,
+            super::meta::Called::Function(func.fqn.clone()),
+            &arg_types,
+        ) {
+            return ty;
+        }
         let bindings = bind_templates(
             &func.templates,
             func.params.iter().map(|p| &p.ty),
@@ -1601,6 +1620,33 @@ impl<'a> Analyzer<'a> {
             return ty;
         }
         self.inferred_function_return(&func.location, None)
+    }
+
+    /// The return type `.rustphp.meta.php` `override()` gives `call`.
+    fn meta_override(
+        &mut self,
+        node: &PhpSyntaxNode,
+        call: super::meta::Called,
+        arg_types: &[PhpType],
+    ) -> Option<PhpType> {
+        let meta = self.db.meta();
+        if meta.overrides.is_empty() {
+            return None;
+        }
+        let values: Vec<Option<String>> = call_args(node)
+            .iter()
+            .zip(arg_types.iter().chain(std::iter::repeat(&PhpType::Mixed)))
+            .map(|(n, t)| {
+                meta_string(n).or_else(|| match t {
+                    PhpType::ClassString(Some(c)) => match &**c {
+                        PhpType::Named { fqn, .. } => Some(fqn.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+            })
+            .collect();
+        meta.override_type(self.db, &call, &values, arg_types)
     }
 
     /// The return type of method `name` on `receiver` for `args`.
@@ -1763,6 +1809,15 @@ fn first_arg_literal(call: &PhpSyntaxNode) -> Option<String> {
     let arg = list.children().find(|c| kind(c) == Some(N::Arg))?;
     let expr = exprs(&arg).into_iter().next()?;
     string_literal_value(&expr)
+}
+
+/// The value of a quoted string literal (`'App\\User'` → `App\User`).
+fn meta_string(n: &PhpSyntaxNode) -> Option<String> {
+    if kind(n) != Some(N::Literal) {
+        return None;
+    }
+    let t = first_token(n)?;
+    (t.kind() == T::ConstantEncapsedString).then(|| super::cms::scan::unquote(t.text()))
 }
 
 /// The value of a quoted string literal without escapes.

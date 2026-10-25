@@ -1,6 +1,9 @@
 //! Native PHP refactorings in PHP editors (roadmap §2.9 / P4): Rename
 //! (Shift+F6), Extract Variable / Constant / Field / Method, Inline, Move,
-//! Change Signature and Pull Members Up / Push Members Down. The plans come
+//! Change Signature, Pull Members Up / Push Members Down, Safe Delete,
+//! Introduce Parameter, Extract Interface / Superclass / Trait and the
+//! Refactor This chooser (Make Static, Copy Class, constructor promotion,
+//! Inline Field). The plans come
 //! from `rustphp_refactor::php`; the dialog previews them in the shared
 //! refactoring preview or applies them as one undoable change. Native is the
 //! default PHP engine; the language server keeps its own panel.
@@ -9,49 +12,11 @@ use rustphp_refactor::php::{
     self as php_refactor, change_signature::ParamSpec, extract::FieldInit, rename::RenameOptions,
     PhpRefactoring, PhpWorkspace, Psr4Root,
 };
-use rustphp_semantic::php::{MemorySource, PhpDb, PhpSource};
-
-/// Declarations from the current PHP index build.
-struct BuildSource {
-    build: Arc<crate::php_index::PhpIndexBuild>,
-}
-
-impl PhpSource for BuildSource {
-    fn class_files(&self, fqn: &str) -> Vec<PathBuf> {
-        let filter = &self.build.plan.filter;
-        self.build
-            .index
-            .classes(fqn, filter)
-            .iter()
-            .map(|h| h.file.path.clone())
-            .collect()
-    }
-    fn function_files(&self, fqn: &str) -> Vec<PathBuf> {
-        let filter = &self.build.plan.filter;
-        self.build
-            .index
-            .functions(fqn, filter)
-            .iter()
-            .map(|h| h.file.path.clone())
-            .collect()
-    }
-    fn constant_files(&self, fqn: &str) -> Vec<PathBuf> {
-        let filter = &self.build.plan.filter;
-        self.build
-            .index
-            .constants(fqn, filter)
-            .iter()
-            .map(|h| h.file.path.clone())
-            .collect()
-    }
-    fn read(&self, path: &Path) -> Option<Arc<str>> {
-        std::fs::read_to_string(path).ok().map(Arc::from)
-    }
-}
+use rustphp_semantic::php::{MemorySource, PhpDb};
 
 /// The semantic database, editable files and PSR-4 roots of the project.
 pub(super) struct PhpProjectModel {
-    db: PhpDb,
+    db: Arc<PhpDb>,
     files: Vec<PathBuf>,
     roots: Vec<Psr4Root>,
 }
@@ -105,6 +70,14 @@ pub(super) enum PhpRefactorKind {
     ChangeSignature,
     PullUp,
     PushDown,
+    /// Safe Delete with usages: confirm deleting anyway.
+    SafeDelete,
+    MakeStatic,
+    CopyClass,
+    IntroduceParameter,
+    ExtractType(php_refactor::other::ExtractKind),
+    /// Refactor This: the list of PHP refactorings at the caret.
+    Chooser,
 }
 
 pub(super) struct PhpRefactorState {
@@ -124,9 +97,10 @@ pub(super) struct PhpRefactorState {
 }
 
 impl IdeApp {
-    /// The project model for PHP refactorings (index build or a scan of
-    /// the project, with open PHP editors as overlays).
-    pub(super) fn php_project_model(&self) -> Option<PhpProjectModel> {
+    /// The project model for PHP refactorings: the shared PHP database over
+    /// the index ([`IdeApp::php_db`]), or a scan of the project while there is
+    /// no index, with open PHP editors as overlays.
+    pub(super) fn php_project_model(&mut self) -> Option<PhpProjectModel> {
         let root = self.project.as_ref().map(|p| p.root.clone());
         let (db, files, roots) = match self.php_index.current() {
             Some(build) => {
@@ -153,7 +127,7 @@ impl IdeApp {
                         dir: r.dir.clone(),
                     })
                     .collect();
-                (PhpDb::new(Arc::new(BuildSource { build })), files, roots)
+                (self.php_db(), files, roots)
             }
             None => {
                 let root = root.clone()?;
@@ -176,7 +150,7 @@ impl IdeApp {
                             .collect()
                     })
                     .unwrap_or_default();
-                (PhpDb::new(Arc::new(source)), files, roots)
+                (Arc::new(PhpDb::new(Arc::new(source))), files, roots)
             }
         };
         let mut files = files;
@@ -221,6 +195,9 @@ impl IdeApp {
                 | Action::ChangeSignature
                 | Action::PullMembersUp
                 | Action::PushMembersDown
+                | Action::SafeDelete
+                | Action::ExtractParameter
+                | Action::ExtractSuperclass
         ) {
             return false;
         }
@@ -246,9 +223,61 @@ impl IdeApp {
             error: None,
             focused: false,
         };
+        // Shift+F6 during an in-place rename: the dialog with the typed name.
+        if action == Action::Rename && self.inplace_rename_in(index) {
+            if let Some(mut sess) = self.inplace_rename.take() {
+                let typed = sess.revert(&mut self.tabs[index].state);
+                if let Some(target) =
+                    php_refactor::rename::rename_target(&model.ws(), &path, offset)
+                {
+                    self.dialog = Dialog::PhpRefactor(Box::new(PhpRefactorState {
+                        name: if typed.trim().is_empty() {
+                            target.old_name.clone()
+                        } else {
+                            format!("${}", typed.trim_start_matches('$'))
+                        },
+                        kind: PhpRefactorKind::Rename(Box::new(target)),
+                        ..base
+                    }));
+                }
+                return true;
+            }
+        }
         let state = match action {
             Action::Rename => match php_refactor::rename::rename_target(&model.ws(), &path, offset)
             {
+                Some(target)
+                    if self.settings.refactoring.rename_in_place
+                        && self.settings.refactoring.rename_variables_in_place
+                        && matches!(
+                            &target.symbol,
+                            php_refactor::occurrences::Symbol::Variable { param_of: None, .. }
+                        ) =>
+                {
+                    // Local variables rename in place (every occurrence is in this file).
+                    let ranges: Vec<TextRange> = php_refactor::occurrences::occurrences(
+                        &model.ws(),
+                        &target.symbol,
+                        Default::default(),
+                    )
+                    .into_iter()
+                    .filter(|o| o.path == path)
+                    .map(|o| {
+                        let start = o.range.start()
+                            + TextSize::from(u32::from(text[o.range].starts_with('$')));
+                        TextRange::new(start, o.range.end())
+                    })
+                    .collect();
+                    let old = target.old_name.trim_start_matches('$').to_string();
+                    self.start_inplace_rename(
+                        index,
+                        ranges,
+                        offset,
+                        inplace_rename::InplaceKind::Rename,
+                        rustphp_refactor::rename::RenameCheck::identifier_only(&old),
+                    );
+                    return true;
+                }
                 Some(target) => PhpRefactorState {
                     name: target.old_name.clone(),
                     kind: PhpRefactorKind::Rename(Box::new(target)),
@@ -357,9 +386,28 @@ impl IdeApp {
                             })
                     })
                     .unwrap_or_default();
+                let member = rustphp_syntax::php::query::significant_token_at(
+                    &rustphp_syntax::php::parse(&text).syntax_node(),
+                    offset,
+                )
+                .and_then(|t| {
+                    t.parent_ancestors().find(|a| {
+                        matches!(
+                            a.kind().node(),
+                            Some(
+                                rustphp_syntax::php::PhpNodeKind::MethodDecl
+                                    | rustphp_syntax::php::PhpNodeKind::PropertyDecl
+                                    | rustphp_syntax::php::PhpNodeKind::ClassConstDecl
+                            )
+                        )
+                    })
+                })
+                .map(|m| php_refactor::members::member_name(&m))
+                .unwrap_or_default();
                 PhpRefactorState {
                     kind: PhpRefactorKind::PullUp,
                     name: parent,
+                    params: member,
                     ..base
                 }
             }
@@ -368,10 +416,69 @@ impl IdeApp {
                 flag: false,
                 ..base
             },
+            Action::SafeDelete => {
+                match php_refactor::other::safe_delete(&model.ws(), &path, offset, false) {
+                    Ok(plan) => {
+                        self.php_show_plan(plan, self.settings.refactoring.preview_refactoring);
+                        return true;
+                    }
+                    Err(e) if e.contains("usage") => PhpRefactorState {
+                        kind: PhpRefactorKind::SafeDelete,
+                        error: Some(e),
+                        ..base
+                    },
+                    Err(e) => {
+                        self.set_status(format!("Cannot delete: {e}"));
+                        return true;
+                    }
+                }
+            }
+            Action::ExtractParameter => PhpRefactorState {
+                kind: PhpRefactorKind::IntroduceParameter,
+                name: suggest_name(&text, selection, Action::ExtractVariable),
+                ..base
+            },
+            Action::ExtractSuperclass => PhpRefactorState {
+                kind: PhpRefactorKind::ExtractType(php_refactor::other::ExtractKind::Superclass),
+                name: "AbstractBase".into(),
+                ..base
+            },
+
             _ => return false,
         };
         self.dialog = Dialog::PhpRefactor(Box::new(state));
         true
+    }
+
+    /// The PHP refactorings chooser (Refactor This › More PHP Refactorings…),
+    /// or straight to Extract Interface / Superclass / Trait.
+    pub(super) fn php_refactor_chooser(&mut self, extract_type: bool) {
+        let Some((_, path, offset, selection)) = self.php_refactor_context() else {
+            return;
+        };
+        let kind = if extract_type {
+            PhpRefactorKind::ExtractType(php_refactor::other::ExtractKind::Interface)
+        } else {
+            PhpRefactorKind::Chooser
+        };
+        self.dialog = Dialog::PhpRefactor(Box::new(PhpRefactorState {
+            kind,
+            path,
+            offset,
+            selection,
+            name: if extract_type {
+                "ExtractedInterface".into()
+            } else {
+                String::new()
+            },
+            params: String::new(),
+            return_type: String::new(),
+            options: RenameOptions::default(),
+            replace_all: true,
+            flag: false,
+            error: None,
+            focused: false,
+        }));
     }
 
     fn php_inline(&mut self, model: &PhpProjectModel, path: &Path, text: &str, offset: TextSize) {
@@ -380,11 +487,14 @@ impl IdeApp {
             offset,
         )
         .is_some_and(|t| t.kind() == rustphp_syntax::php::PhpTokenKind::Variable);
+        let ws = model.ws();
         let plan = if token_is_variable {
             php_refactor::inline::inline_variable(path, text, offset)
+                .or_else(|e| php_refactor::other::inline_field(&ws, path, offset).map_err(|_| e))
         } else {
-            php_refactor::inline::inline_constant(&model.ws(), path, offset)
-                .or_else(|_| php_refactor::inline::inline_method(&model.ws(), path, offset, false))
+            php_refactor::inline::inline_constant(&ws, path, offset)
+                .or_else(|_| php_refactor::inline::inline_method(&ws, path, offset, false))
+                .or_else(|e| php_refactor::other::inline_field(&ws, path, offset).map_err(|_| e))
         };
         match plan {
             Ok(r) => self.php_show_plan(r, true),
@@ -406,7 +516,7 @@ impl IdeApp {
         }
     }
 
-    fn php_plan(&self, st: &PhpRefactorState) -> Result<PhpRefactoring, String> {
+    fn php_plan(&mut self, st: &PhpRefactorState) -> Result<PhpRefactoring, String> {
         let model = self.php_project_model().ok_or("No project")?;
         let ws = model.ws();
         let text = self
@@ -456,13 +566,69 @@ impl IdeApp {
                     &st.return_type,
                 )
             }
-            PhpRefactorKind::PullUp => php_refactor::members::pull_up(
+            PhpRefactorKind::PullUp => {
+                let names: Vec<String> = st
+                    .params
+                    .split([',', ' ', '\n'])
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .map(String::from)
+                    .collect();
+                php_refactor::other::pull_up_members(
+                    &ws,
+                    &st.path,
+                    &names,
+                    st.name.trim().trim_start_matches('\\'),
+                    st.flag,
+                )
+            }
+            PhpRefactorKind::SafeDelete => {
+                php_refactor::other::safe_delete(&ws, &st.path, st.offset, true)
+            }
+            PhpRefactorKind::MakeStatic => {
+                php_refactor::other::make_static(&ws, &st.path, st.offset, &st.name)
+            }
+            PhpRefactorKind::CopyClass => {
+                let ns = st.params.trim();
+                php_refactor::other::copy_class(
+                    &ws,
+                    &st.path,
+                    st.offset,
+                    st.name.trim(),
+                    (!ns.is_empty()).then_some(ns),
+                )
+            }
+            PhpRefactorKind::IntroduceParameter => php_refactor::other::introduce_parameter(
                 &ws,
                 &st.path,
-                st.offset,
-                st.name.trim().trim_start_matches('\\'),
+                st.selection,
+                &st.name,
                 st.flag,
             ),
+            PhpRefactorKind::ExtractType(what) => {
+                let names: Vec<String> = st
+                    .params
+                    .split([',', ' ', '\n'])
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .map(String::from)
+                    .collect();
+                php_refactor::other::extract_type(
+                    &ws,
+                    &st.path,
+                    st.offset,
+                    st.name.trim(),
+                    *what,
+                    &names,
+                )
+            }
+            PhpRefactorKind::Chooser if st.params == "inline-field" => {
+                php_refactor::other::inline_field(&ws, &st.path, st.offset)
+            }
+            PhpRefactorKind::Chooser if st.flag => {
+                php_refactor::other::promote_constructor_properties(&st.path, &text, st.offset)
+            }
+            PhpRefactorKind::Chooser => Err("Choose a refactoring".into()),
             PhpRefactorKind::PushDown => {
                 php_refactor::members::push_down(&ws, &st.path, st.offset, st.flag)
             }
@@ -487,6 +653,12 @@ impl IdeApp {
             PhpRefactorKind::ChangeSignature => "Change Signature".into(),
             PhpRefactorKind::PullUp => "Pull Members Up".into(),
             PhpRefactorKind::PushDown => "Push Members Down".into(),
+            PhpRefactorKind::SafeDelete => "Safe Delete".into(),
+            PhpRefactorKind::MakeStatic => "Make Static".into(),
+            PhpRefactorKind::CopyClass => "Copy Class".into(),
+            PhpRefactorKind::IntroduceParameter => "Introduce Parameter".into(),
+            PhpRefactorKind::ExtractType(_) => "Extract Interface / Superclass / Trait".into(),
+            PhpRefactorKind::Chooser => "Refactor This".into(),
         };
         egui::Window::new(title)
             .collapsible(false)
@@ -501,10 +673,16 @@ impl IdeApp {
                     PhpRefactorKind::ChangeSignature => "Name:".into(),
                     PhpRefactorKind::PullUp => "To class / interface / trait:".into(),
                     PhpRefactorKind::PushDown => "Push the member into every direct subclass.".into(),
+                    PhpRefactorKind::SafeDelete => "The symbol is still used. Delete it anyway?".into(),
+                    PhpRefactorKind::MakeStatic => "Parameter replacing $this (when used):".into(),
+                    PhpRefactorKind::CopyClass => "New class name:".into(),
+                    PhpRefactorKind::IntroduceParameter => "Parameter name:".into(),
+                    PhpRefactorKind::ExtractType(_) => "Name of the new type:".into(),
+                    PhpRefactorKind::Chooser => "Refactorings available at the caret:".into(),
                     _ => "Name:".into(),
                 };
                 ui.label(label);
-                if st.kind != PhpRefactorKind::PushDown {
+                if !matches!(st.kind, PhpRefactorKind::PushDown | PhpRefactorKind::SafeDelete | PhpRefactorKind::Chooser) {
                     let response = ui.text_edit_singleline(&mut st.name);
                     if !st.focused {
                         response.request_focus();
@@ -562,6 +740,60 @@ impl IdeApp {
                     }
                     PhpRefactorKind::PushDown => {
                         ui.checkbox(&mut st.flag, "Keep an abstract declaration");
+                    }
+                    PhpRefactorKind::CopyClass => {
+                        ui.horizontal(|ui| {
+                            ui.label("To namespace (empty: same):");
+                            ui.text_edit_singleline(&mut st.params);
+                        });
+                    }
+                    PhpRefactorKind::IntroduceParameter => {
+                        ui.checkbox(&mut st.flag, "Optional (the expression becomes the default value)");
+                    }
+                    PhpRefactorKind::ExtractType(what) => {
+                        use php_refactor::other::ExtractKind;
+                        ui.horizontal(|ui| {
+                            ui.radio_value(what, ExtractKind::Interface, "Interface");
+                            ui.radio_value(what, ExtractKind::Superclass, "Superclass");
+                            ui.radio_value(what, ExtractKind::Trait, "Trait");
+                        });
+                        ui.label("Members (comma separated; empty: all public methods for an interface):");
+                        ui.text_edit_singleline(&mut st.params);
+                    }
+                    PhpRefactorKind::Chooser => {
+                        use php_refactor::other::ExtractKind;
+                        let choices: [(&str, PhpRefactorKind); 7] = [
+                            ("Make Static…", PhpRefactorKind::MakeStatic),
+                            ("Copy Class…", PhpRefactorKind::CopyClass),
+                            ("Introduce Parameter…", PhpRefactorKind::IntroduceParameter),
+                            ("Extract Interface…", PhpRefactorKind::ExtractType(ExtractKind::Interface)),
+                            ("Extract Superclass…", PhpRefactorKind::ExtractType(ExtractKind::Superclass)),
+                            ("Extract Trait…", PhpRefactorKind::ExtractType(ExtractKind::Trait)),
+                            ("Safe Delete…", PhpRefactorKind::SafeDelete),
+                        ];
+                        for (label, kind) in choices {
+                            if ui.button(label).clicked() {
+                                st.name = match &kind {
+                                    PhpRefactorKind::MakeStatic => "self".into(),
+                                    PhpRefactorKind::ExtractType(ExtractKind::Interface) => "ExtractedInterface".into(),
+                                    PhpRefactorKind::ExtractType(ExtractKind::Trait) => "ExtractedTrait".into(),
+                                    PhpRefactorKind::ExtractType(_) => "AbstractBase".into(),
+                                    PhpRefactorKind::IntroduceParameter => "value".into(),
+                                    _ => String::new(),
+                                };
+                                st.kind = kind;
+                                st.focused = false;
+                            }
+                        }
+                        if ui.button("Introduce Constructor Property Promotion").clicked() {
+                            run = Some(true);
+                            st.flag = true;
+                        }
+                        if ui.button("Inline Field").clicked() {
+                            run = Some(true);
+                            st.flag = false;
+                            st.params = "inline-field".into();
+                        }
                     }
                     _ => {}
                 }
@@ -773,7 +1005,15 @@ mod tests {
         app.active = Some(app.tabs.len() - 1);
         let at = TextSize::from(8);
         app.tabs[0].state.carets = vec![crate::editor::Caret::at(at)];
+        // Local variables rename in place by default.
         assert!(app.php_refactor_action(Action::Rename));
+        assert_eq!(
+            app.inplace_rename.as_ref().map(|s| s.occurrences()),
+            Some(2)
+        );
+        // Shift+F6 again opens the dialog.
+        assert!(app.php_refactor_action(Action::Rename));
+        assert!(app.inplace_rename.is_none());
         let Dialog::PhpRefactor(mut st) = std::mem::replace(&mut app.dialog, Dialog::None) else {
             panic!("rename dialog");
         };

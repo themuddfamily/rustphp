@@ -58,10 +58,102 @@ impl IdeApp {
         self.structural_search(st);
     }
 
+    /// PHP projects (or a PHP editor) search PHP files with the PHP engine.
+    fn php_structural_mode(&self) -> bool {
+        self.active
+            .and_then(|i| self.tabs.get(i))
+            .is_some_and(|t| t.state.language == Language::Php)
+            || self
+                .project
+                .as_ref()
+                .is_some_and(|p| crate::php_index::is_php_project(&p.root))
+    }
+
+    fn php_structural_search(&self, st: &mut StructuralState) {
+        use rustphp_semantic::php::structural as php;
+        let pattern = match php::compile(&st.pattern) {
+            Ok(p) => p,
+            Err(e) => {
+                st.error = Some(e);
+                return;
+            }
+        };
+        let files: Vec<PathBuf> = self
+            .project_files()
+            .into_iter()
+            .filter(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(rustphp_syntax::php::is_php_file)
+            })
+            .collect();
+        st.files_searched = files.len();
+        for path in files {
+            let Ok(text) = self.file_text(&path) else {
+                continue;
+            };
+            for m in php::search(&pattern, &text) {
+                let start = usize::from(m.range.start()).min(text.len());
+                let line = text[..start].matches('\n').count();
+                let line_text = text.lines().nth(line).unwrap_or("").trim().to_string();
+                st.results.push((path.clone(), line, line_text, m.range));
+                if st.results.len() >= 2000 {
+                    return;
+                }
+            }
+        }
+    }
+
+    fn php_structural_replace_all(&mut self, st: &mut StructuralState) -> usize {
+        use rustphp_semantic::php::structural as php;
+        let Ok(pattern) = php::compile(&st.pattern) else {
+            return 0;
+        };
+        let files: std::collections::BTreeSet<PathBuf> =
+            st.results.iter().map(|(p, _, _, _)| p.clone()).collect();
+        let mut n = 0;
+        for path in files {
+            if let Some(i) = self
+                .tabs
+                .iter()
+                .position(|t| t.state.path.as_deref() == Some(path.as_path()))
+            {
+                if self.tabs[i].state.doc.is_read_only() {
+                    st.error = Some(format!("{} is read-only", path.display()));
+                    continue;
+                }
+                let edits = php::replace(&pattern, &st.replacement, &self.tabs[i].state.doc.text());
+                if edits.is_empty() {
+                    continue;
+                }
+                n += edits.len();
+                self.snapshot(i, "Before structural replace");
+                self.tabs[i]
+                    .state
+                    .apply_text_edits(edits, "Structural replace");
+            } else {
+                let result = super::refactor_ui::transform_closed_file(&path, false, |text| {
+                    let edits = php::replace(&pattern, &st.replacement, text);
+                    let count = edits.len();
+                    Ok((structural::apply_edits(text, &edits), count))
+                });
+                match result {
+                    Ok(count) => n += count,
+                    Err(error) => st.error = Some(error),
+                }
+            }
+        }
+        n
+    }
+
     fn structural_search(&self, st: &mut StructuralState) {
         st.results.clear();
         st.error = None;
         st.selected = 0;
+        if self.php_structural_mode() {
+            self.php_structural_search(st);
+            return;
+        }
         let pattern = match structural::compile(&st.pattern, &st.options) {
             Ok(p) => p,
             Err(e) => {
@@ -111,6 +203,9 @@ impl IdeApp {
     }
 
     fn structural_replace_all(&mut self, st: &mut StructuralState) -> usize {
+        if self.php_structural_mode() {
+            return self.php_structural_replace_all(st);
+        }
         let Ok(pattern) = structural::compile(&st.pattern, &st.options) else {
             return 0;
         };
@@ -186,6 +281,10 @@ impl IdeApp {
         if let Err(error) = library_result {
             st.error = Some(error);
         }
+        let php_mode = self.php_structural_mode();
+        if php_mode && st.pattern == StructuralState::default().pattern {
+            st.pattern = "$object$->$method$($args...$)".into();
+        }
         let mut save_template = false;
         let mut delete_template = false;
         let root = self
@@ -197,7 +296,12 @@ impl IdeApp {
             ui.horizontal(|ui| {
                 let template_label = ui.label("Template:");
                 egui::ComboBox::from_id_salt("ssr_templates").selected_text("Choose…").width(260.0).show_ui(ui, |ui| {
-                    for (name, pat) in structural::builtin_templates() {
+                    let templates = if php_mode {
+                        rustphp_semantic::php::structural::templates()
+                    } else {
+                        structural::builtin_templates()
+                    };
+                    for (name, pat) in templates {
                         if ui.selectable_label(false, format!("{name}  —  {pat}")).clicked() {
                             st.pattern = pat.to_string();
                             st.options = PatternOptions::default();

@@ -6,6 +6,7 @@
 //! highlighter, Twig expressions their own attributes.
 
 use rustphp_syntax::blade::{self, BladeKind};
+use rustphp_syntax::smarty::{self, Kind as SmartyKind};
 use rustphp_syntax::twig::{self, TwigKind};
 
 use crate::common::{finish, span};
@@ -137,6 +138,43 @@ pub fn highlight_twig(src: &str) -> Vec<Span> {
     finish(src, out)
 }
 
+/// Highlights a Smarty (`.tpl`, with `opts` delimiters) or Latte template
+/// (Twig's color-scheme attributes).
+pub fn highlight_smarty(src: &str, opts: &smarty::Options) -> Vec<Span> {
+    let tokens = smarty::tokenize(src, opts);
+    let holes: Vec<_> = tokens
+        .iter()
+        .filter(|t| t.kind != SmartyKind::Text)
+        .map(|t| t.range.clone())
+        .collect();
+    let mut out = html_around(src, &holes);
+    for t in &tokens {
+        let tag = match t.kind {
+            SmartyKind::Text | SmartyKind::Whitespace | SmartyKind::Literal => None,
+            SmartyKind::Punctuation => None,
+            SmartyKind::Open | SmartyKind::Close => Some(T::TwigTagBraces),
+            SmartyKind::Comment => Some(T::TwigComment),
+            SmartyKind::TagName | SmartyKind::NAttribute => Some(T::TwigTagName),
+            SmartyKind::Variable => Some(T::TwigVariable),
+            SmartyKind::Property => Some(T::TwigProperty),
+            SmartyKind::Modifier => Some(T::TwigFilter),
+            SmartyKind::Name => Some(T::TwigFunction),
+            SmartyKind::String => Some(T::TwigString),
+            SmartyKind::Number => Some(T::TwigNumber),
+            SmartyKind::Operator => Some(T::TwigOperator),
+        };
+        if let Some(tag) = tag {
+            out.extend(span(t.range.start, t.range.end, tag));
+        }
+    }
+    finish(src, out)
+}
+
+/// Highlights a Latte template.
+pub fn highlight_latte(src: &str) -> Vec<Span> {
+    highlight_smarty(src, &smarty::Options::latte())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,5 +219,23 @@ mod tests {
         assert!(has(&t, "{# note #}", T::TwigComment));
         assert!(has(&t, "<h1", T::Tag));
         check_all(highlight_twig, TWIG);
+    }
+
+    #[test]
+    fn highlights_smarty_and_latte() {
+        let src = "<a href=\"{$url}\">{$user.name|upper}</a>{* c *}{if $x}{/if}";
+        let spans = highlight_smarty(src, &smarty::Options::default());
+        let t = tagged(src, &spans);
+        assert!(has(&t, "$url", T::TwigVariable));
+        assert!(has(&t, "upper", T::TwigFilter));
+        assert!(has(&t, "{* c *}", T::TwigComment));
+        assert!(has(&t, "if", T::TwigTagName));
+        assert!(has(&t, "<a", T::Tag));
+        check_all(|s| highlight_smarty(s, &smarty::Options::default()), src);
+        let latte = "<ul n:if=\"$items\">{foreach $items as $i}{$i|upper}{/foreach}</ul>";
+        let t = tagged(latte, &highlight_latte(latte));
+        assert!(has(&t, "n:if", T::TwigTagName));
+        assert!(has(&t, "foreach", T::TwigTagName));
+        check_all(highlight_latte, latte);
     }
 }

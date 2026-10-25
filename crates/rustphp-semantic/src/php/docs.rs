@@ -320,7 +320,11 @@ pub fn render_doc(doc: &str) -> String {
         .collect();
     see.dedup();
     section("See also", see, &mut out);
-    for (title, tag) in [("Since", "since"), ("Author", "author")] {
+    for (title, tag) in [
+        ("Since", "since"),
+        ("Removed", "removed"),
+        ("Author", "author"),
+    ] {
         let v = pick(tag);
         if !v.is_empty() {
             out.push_str(&format!("\n\n**{title}:** {}", v.join(", ")));
@@ -365,6 +369,50 @@ fn member_doc(db: &PhpDb, m: &MemberRef) -> Option<String> {
         }
     }
     own
+}
+
+/// The PHP versions a runtime-stub declaration exists in, from its
+/// `#[rustphpStubsElementAvailable(from: '8.0', to: '8.3')]` attribute
+/// (bundled rustphp-stubs): "**PHP:** 8.0+", "**PHP:** 7.0 – 8.3".
+pub fn availability(db: &PhpDb, location: &Location) -> Option<String> {
+    let parse = db.parse(&location.path)?;
+    let root = parse.syntax_node();
+    let token = significant_token_at(&root, location.range.start())?;
+    let decl = token.parent_ancestors().find(is_declaration)?;
+    let mut from = None;
+    let mut to = None;
+    for group in decl
+        .children()
+        .filter(|c| c.kind().node() == Some(rustphp_syntax::php::PhpNodeKind::AttributeGroup))
+    {
+        let text = group.text().to_string();
+        if !text.contains("rustphpStubsElementAvailable") {
+            continue;
+        }
+        let quoted = |key: &str| -> Option<String> {
+            let at = text.find(key)?;
+            let rest = &text[at + key.len()..];
+            let rest = rest.trim_start().strip_prefix(':')?.trim_start();
+            let q = rest.chars().next()?;
+            let body = &rest[1..];
+            Some(body[..body.find(q)?].to_string())
+        };
+        from = quoted("from").or(from);
+        to = quoted("to").or(to);
+        if from.is_none() && to.is_none() {
+            // Positional: `#[rustphpStubsElementAvailable('8.0')]`.
+            if let Some(open) = text.find("('") {
+                let body = &text[open + 2..];
+                from = body.find('\'').map(|e| body[..e].to_string());
+            }
+        }
+    }
+    match (from, to) {
+        (None, None) => None,
+        (Some(f), None) => Some(format!("**PHP:** {f}+")),
+        (None, Some(t)) => Some(format!("**PHP:** up to {t} (removed later)")),
+        (Some(f), Some(t)) => Some(format!("**PHP:** {f} – {t}")),
+    }
 }
 
 /// Quick Documentation for the symbol at `offset` of `path`.
@@ -440,6 +488,11 @@ pub fn documentation(db: &PhpDb, path: &Path, offset: TextSize) -> Option<PhpDoc
             contents.push('\n');
         }
     }
+    if let Some(note) = location.as_ref().and_then(|l| availability(db, l)) {
+        contents.push('\n');
+        contents.push_str(&note);
+        contents.push('\n');
+    }
     let mut origin_parts = vec![origin];
     if let Some(package) = location.as_ref().and_then(|l| package_of(&l.path)) {
         origin_parts.push(package);
@@ -510,6 +563,17 @@ mod tests {
             "{}",
             d.contents
         );
+        // Bundled-stub availability.
+        let stub = "<?php\n#[rustphpStubsElementAvailable(from: '8.0')]\nfunction str_contains(string $haystack, string $needle): bool {}\n";
+        db.set_overlay("/p/stubs/standard.php", stub);
+        let loc = Location {
+            path: "/p/stubs/standard.php".into(),
+            range: rustphp_core::TextRange::at(
+                TextSize::new(stub.find("str_contains").unwrap() as u32),
+                TextSize::new(12),
+            ),
+        };
+        assert_eq!(availability(&db, &loc).as_deref(), Some("**PHP:** 8.0+"));
         let base = "<?php namespace App;\nuse Acme\\Base;\nBase::class;\n";
         db.set_overlay("/p/src/b.php", base);
         let d = documentation(

@@ -1,4 +1,5 @@
 <?php
+// enable: PhpAssignmentInConditionInspection, PhpLooseComparisonInspection
 namespace App;
 
 enum Status

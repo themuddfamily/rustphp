@@ -1,0 +1,6 @@
+16:22 PhpDocSignatureInspection: PHPDoc @param '$nmae' does not match any parameter [fix: Rename to '$name']
+25:15 PhpUndefinedClassInPhpDocInspection: Undefined class 'Missing' in PHPDoc
+26:8 PhpDocInvalidTagInspection: '@return' needs a type
+30:19 PhpUnhandledExceptionInspection: Unhandled 'Exception': add '@throws Exception' or catch it [fix: Add '@throws Exception' to the PHPDoc]
+60:21 PhpMissingDocCommentInspection: Missing PHPDoc for 'undocumented' [fix: Generate PHPDoc]
+64:22 PhpUnusedPrivateMethodInspection: Private method 'Repository::hidden' is never used

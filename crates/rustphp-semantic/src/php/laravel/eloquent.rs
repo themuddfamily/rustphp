@@ -666,6 +666,7 @@ fn magic_method(
         deprecated: false,
         by_ref: false,
         description: description.to_string(),
+        throws: Vec::new(),
     }
 }
 

@@ -4,19 +4,28 @@
 //! `rustphp_syntax::php`; declarations are found through a
 //! [`db::PhpSource`] (the project index with the runtime stubs in the IDE).
 
+pub mod cms;
 pub mod completion;
 pub mod db;
 pub mod docs;
 pub mod doctrine;
+pub mod editing;
+pub mod generate;
+pub mod hints;
 pub mod infer;
 pub mod laravel;
+pub mod meta;
 pub mod model;
 pub mod names;
 pub mod orm_context;
 pub mod phpdoc;
+pub mod phpdoc_gen;
+pub mod postfix;
 pub mod query;
 pub mod signature;
+pub mod structural;
 pub mod types;
+pub mod usages;
 
 pub use db::{Callee, MemberKind, MemberRef, MemorySource, PhpDb, PhpExtension, PhpSource};
 pub use query::{members_of, resolve_at, type_at, variables_at, Resolved};

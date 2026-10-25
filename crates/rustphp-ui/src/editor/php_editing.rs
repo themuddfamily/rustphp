@@ -315,6 +315,24 @@ pub fn phpdoc_continuation(decl: Option<&Declaration>, indent: &str) -> (String,
     (text, caret)
 }
 
+/// [`phpdoc_continuation`] with tags from the semantic model when known.
+pub fn phpdoc_continuation_with(
+    tags: Option<Vec<String>>,
+    decl: Option<&Declaration>,
+    indent: &str,
+) -> (String, usize) {
+    let Some(tags) = tags else {
+        return phpdoc_continuation(decl, indent);
+    };
+    let mut text = format!("\n{indent} * ");
+    let caret = text.len();
+    for tag in &tags {
+        text.push_str(&format!("\n{indent} * {tag}"));
+    }
+    text.push_str(&format!("\n{indent} */"));
+    (text, caret)
+}
+
 /// PHP adjustments of an accepted completion: the `$` of variables, and a
 /// `;` after a call that forms a whole statement (`foo|` → `foo();`).
 pub fn completion_insert(
@@ -545,7 +563,9 @@ impl EditorState {
             let next_line = usize::from(lr.end());
             let decl = declaration_at(&text, (next_line + 1).min(text.len()))
                 .filter(|_| next_line < text.len());
-            let (insert, caret) = phpdoc_continuation(decl.as_ref(), &indent);
+            let opener = usize::from(lr.start()) + before.rfind("/**").unwrap_or(0);
+            let tags = self.semantic_phpdoc_tags(&text, Some(opener), decl.as_ref());
+            let (insert, caret) = phpdoc_continuation_with(tags, decl.as_ref(), &indent);
             let range = TextRange::new(head, lr.start() + ts(line_text.len()));
             let group = self.group_for(LastOp::Other);
             self.apply(
@@ -728,6 +748,23 @@ impl EditorState {
         Some(if prefs.line_comment_hash { "#" } else { "//" })
     }
 
+    /// The semantic model's tags for `decl` (the unclosed `/**` at `opener`
+    /// blanked out so it does not swallow the code).
+    fn semantic_phpdoc_tags(
+        &self,
+        text: &str,
+        opener: Option<usize>,
+        decl: Option<&Declaration>,
+    ) -> Option<Vec<String>> {
+        let provider = self.phpdoc_tags.as_ref()?;
+        let decl = decl?;
+        let mut code = text.to_string();
+        if let Some(at) = opener.filter(|at| code.get(*at..*at + 3) == Some("/**")) {
+            code.replace_range(at..at + 3, "   ");
+        }
+        (provider.0)(&code, decl.start)
+    }
+
     /// Ctrl+Shift+/ on a declaration line (no selection): inserts a PHPDoc
     /// stub above it. Returns false when the caret line is no declaration or
     /// is already documented.
@@ -759,7 +796,8 @@ impl EditorState {
         if documented {
             return false;
         }
-        let (rest, caret) = phpdoc_continuation(Some(&decl), &indent);
+        let tags = self.semantic_phpdoc_tags(&text, None, Some(&decl));
+        let (rest, caret) = phpdoc_continuation_with(tags, Some(&decl), &indent);
         let insert = format!("{indent}/**{rest}\n");
         let group = self.group_for(LastOp::Other);
         self.apply(

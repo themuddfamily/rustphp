@@ -719,6 +719,7 @@ impl PhpExtension for Doctrine {
                     deprecated: false,
                     by_ref: false,
                     description: format!("Magic finder on {}::${field}", entity.class),
+                    throws: Vec::new(),
                 });
             }
         }

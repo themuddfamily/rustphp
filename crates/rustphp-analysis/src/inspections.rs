@@ -14,7 +14,7 @@ pub mod framework_tools;
 mod install_tests;
 mod naming;
 mod references_names;
-mod security;
+pub(crate) mod security;
 mod smells;
 mod structural_search;
 mod style;

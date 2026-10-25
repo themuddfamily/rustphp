@@ -40,6 +40,18 @@ impl EditorState {
     /// them stay where they are; at the start/end of a block nothing moves.
     /// Files without a syntax tree move lines instead.
     pub fn move_statement(&mut self, down: bool) {
+        if self.language == Language::Php && !self.is_large_file() {
+            use rustphp_semantic::php::editing::{move_statement, StatementMove};
+            match move_statement(&self.doc.text(), self.primary().range(), down) {
+                StatementMove::Swap(moved, other) => {
+                    let (upper, lower) = if down { (moved, other) } else { (other, moved) };
+                    self.swap_line_ranges(upper, lower);
+                }
+                StatementMove::Stay => {}
+                StatementMove::Lines => self.move_lines(down),
+            }
+            return;
+        }
         if self.language != Language::Python || self.is_large_file() {
             self.move_lines(down);
             return;
@@ -92,6 +104,11 @@ impl EditorState {
             TextRange::new(self.doc.line_range(a).start(), self.doc.line_range(b).end())
         };
         let (ur, lr) = (range_of(upper), range_of(lower));
+        self.swap_line_ranges(ur, lr);
+    }
+
+    /// Swaps two line ranges (`ur` above `lr`); carets move with their text.
+    fn swap_line_ranges(&mut self, ur: TextRange, lr: TextRange) {
         let (u_text, gap, l_text) = (
             self.doc.slice(ur),
             self.doc.slice(TextRange::new(ur.end(), lr.start())),
@@ -132,11 +149,17 @@ impl EditorState {
     /// Ctrl+Alt+Shift+Left/Right: swaps the list element at the caret with
     /// its neighbour; the caret stays on the moved element.
     pub fn move_element(&mut self, right: bool) {
-        if self.language != Language::Python || self.is_large_file() {
+        let php = self.language == Language::Php;
+        if !(self.language == Language::Python || php) || self.is_large_file() {
             return;
         }
         let head = self.primary().head();
-        let Some((elem, other)) = syntax_support::element_swap(self.syntax(), head, right) else {
+        let pair = if php {
+            rustphp_semantic::php::editing::element_swap(&self.doc.text(), head, right)
+        } else {
+            syntax_support::element_swap(self.syntax(), head, right)
+        };
+        let Some((elem, other)) = pair else {
             return;
         };
         let (first, second) = if elem.start() < other.start() {

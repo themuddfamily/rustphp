@@ -435,6 +435,8 @@ actions! {
     DatabaseResolutionScope => ("Database.ResolutionScope", "SQL Dialect and Resolution Scope…", []),
     RunHttpRequest => ("HttpClient.RunRequest", "Run HTTP Request at Caret", []),
     SymfonyConsole => ("Symfony.RunCommand", "Run Symfony Command…", []),
+    FrameworkConsole => ("Frameworks.RunCommand", "Run WP-CLI / Drush / Magento Command…", []),
+    DrupalImplementHook => ("Drupal.ImplementHook", "Implement Drupal Hook…", []),
     ToggleServicesView => ("ActivateServicesToolWindow", "Services", ["Alt+Num8"]),
     ToggleBranchesView => ("ActivateBranchesToolWindow", "Branches", []),
     ToggleGitView => ("ActivateVersionControlToolWindow", "Git", ["Alt+Num9"]),

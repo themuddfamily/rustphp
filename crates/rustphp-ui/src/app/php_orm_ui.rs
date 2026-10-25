@@ -10,7 +10,6 @@ use rustphp_project::php::dev_environments::{self, DevEnvironment, DevEnvironmen
 use rustphp_semantic::php::doctrine::{self, Doctrine};
 use rustphp_semantic::php::laravel::eloquent::Eloquent;
 use rustphp_semantic::php::laravel::meta::LaravelMeta;
-use rustphp_semantic::php::laravel::LaravelSettings;
 use rustphp_semantic::php::orm_context::{orm_context, OrmTarget};
 use rustphp_semantic::php::PhpExtension;
 
@@ -36,21 +35,16 @@ pub(super) fn uses_doctrine(root: &Path) -> bool {
 
 impl IdeApp {
     /// The semantic-model extensions of the open project: Eloquent and the
-    /// container/IDE-helper typing for Laravel, Doctrine when installed,
-    /// `.rustphp.meta.php` overrides everywhere.
+    /// container typing for Laravel, Doctrine when installed.
     pub(super) fn php_framework_extensions(&mut self) -> Vec<Arc<dyn PhpExtension>> {
         let root = self.project_root();
         if self.orm_ui.root.as_ref() != Some(&root) {
             let laravel = self.laravel_project().is_some();
-            let settings = LaravelSettings::load(&root);
             self.orm_ui = OrmUi {
                 root: Some(root.clone()),
                 eloquent: laravel.then(|| Arc::new(Eloquent::new(&root))),
                 doctrine: uses_doctrine(&root).then(|| Arc::new(Doctrine::new(&root))),
-                meta: Some(Arc::new(LaravelMeta::load(
-                    &root,
-                    !laravel || settings.use_ide_helpers,
-                ))),
+                meta: laravel.then(|| Arc::new(LaravelMeta::load(&root))),
             };
         }
         let mut out: Vec<Arc<dyn PhpExtension>> = Vec::new();

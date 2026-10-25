@@ -90,7 +90,7 @@ pub(super) struct NavState {
     /// Source file and symbols at the caret for *Create New Test…*.
     pub(super) create_test: Option<(PathBuf, Vec<String>)>,
     /// Find in Files results pinned to the Find tool window: `(title, matches)`.
-    pinned: Option<(String, Vec<SearchMatch>)>,
+    pub(super) pinned: Option<(String, Vec<SearchMatch>)>,
     find_tab: FindTab,
     seen_usages_title: String,
 }
