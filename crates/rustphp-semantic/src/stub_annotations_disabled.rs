@@ -47,7 +47,11 @@ impl Inferer<'_> {
         None
     }
 
-    pub(crate) fn stub_binding_type(&self, _file: &Arc<FileInfo>, _binding: &Binding) -> Option<Type> {
+    pub(crate) fn stub_binding_type(
+        &self,
+        _file: &Arc<FileInfo>,
+        _binding: &Binding,
+    ) -> Option<Type> {
         None
     }
 }
@@ -64,7 +68,11 @@ mod tests {
         let id = db.set_file_text(Path::new("/p/model.py"), "value = 1  # type: int\n");
         let file = db.file(id).unwrap();
         let infer = Inferer::new(&db);
-        assert!(infer.annotation_text_in_scope(&file, ScopeId(0), "int").is_none());
-        assert!(infer.documentation_type_in_scope(&file, ScopeId(0), "int").is_none());
+        assert!(infer
+            .annotation_text_in_scope(&file, ScopeId(0), "int")
+            .is_none());
+        assert!(infer
+            .documentation_type_in_scope(&file, ScopeId(0), "int")
+            .is_none());
     }
 }
