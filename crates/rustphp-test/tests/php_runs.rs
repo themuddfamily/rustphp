@@ -191,3 +191,29 @@ fn xdebug_coverage_writes_clover() {
         .iter()
         .any(|s| s.name == "App\\Calc::add" && s.covered == 1));
 }
+
+/// ParaTest (`parallel`): the same results as PHPUnit, reported through
+/// ParaTest's TeamCity output.
+#[test]
+fn paratest_runs_in_parallel_with_the_same_results() {
+    let Some(root) = project() else { return };
+    if !root.join("vendor/bin/paratest").is_file() {
+        eprintln!("no ParaTest; skipping");
+        return;
+    }
+    let options = PhpTestOptions {
+        parallel: true,
+        ..Default::default()
+    };
+    let (results, summary, events) = run(Framework::PhpUnit, &root, &["tests/Unit"], Some(options));
+    let mut outcomes: Vec<(String, Outcome)> = results;
+    outcomes.sort_by(|a, b| a.0.cmp(&b.0));
+    let passed = outcomes
+        .iter()
+        .filter(|(_, o)| *o == Outcome::Passed)
+        .count();
+    let failed = outcomes.iter().filter(|(_, o)| o.is_problem()).count();
+    assert_eq!(passed, 2, "{events:?}");
+    assert_eq!(failed, 3, "{events:?}");
+    assert!(summary.exit_code.is_some_and(|code| code != 0));
+}
