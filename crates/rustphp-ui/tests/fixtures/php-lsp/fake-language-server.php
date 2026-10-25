@@ -67,6 +67,22 @@ while (true) {
         ]]);
         continue;
     }
+    if ($method === 'workspace/executeCommand' && ($params['command'] ?? '') === 'fake.applyEdit') {
+        $commandId = $id;
+        send($out, ['jsonrpc' => '2.0', 'id' => 9001, 'method' => 'workspace/applyEdit', 'params' => [
+            'label' => 'Insert reviewed marker',
+            'edit' => ['changes' => [$uri => [['range' => range_of(1, 0, 0), 'newText' => "// applied by LSP\n"]]],
+        ]]);
+        continue;
+    }
+    if ($method === null && $id === 9001) {
+        send($out, ['jsonrpc' => '2.0', 'method' => 'window/logMessage', 'params' => [
+            'type' => 3,
+            'message' => ($message['result']['applied'] ?? false) ? 'applyEdit acknowledged' : 'applyEdit rejected',
+        ]]);
+        send($out, ['jsonrpc' => '2.0', 'id' => $commandId, 'result' => null]);
+        continue;
+    }
     if ($id === null) {
         continue;
     }
@@ -119,6 +135,10 @@ while (true) {
             'title' => 'Add PHPDoc',
             'kind' => 'refactor',
             'edit' => ['changes' => [$uri => [['range' => range_of(2, 0, 0), 'newText' => "/** Greets. */\n"]]]],
+        ], [
+            'title' => 'Insert reviewed marker',
+            'kind' => 'refactor',
+            'command' => ['title' => 'Insert reviewed marker', 'command' => 'fake.applyEdit'],
         ]],
         'textDocument/rename' => ['changes' => [$uri => [['range' => range_of(2, 6, 13), 'newText' => $params['newName'] ?? 'Renamed']]]],
         'textDocument/prepareCallHierarchy' => [$class],
