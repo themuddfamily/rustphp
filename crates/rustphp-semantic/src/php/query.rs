@@ -198,6 +198,9 @@ pub fn resolve_at(db: &PhpDb, path: &Path, offset: TextSize) -> Option<Resolved>
     let parse = db.parse(path)?;
     let root = parse.syntax_node();
     let token = significant_token_at(&root, offset)?;
+    if token.kind().token() == Some(T::DocComment) {
+        return doc_reference(db, &root, &token, offset);
+    }
     let node = token.parent()?;
     let names = NameContext::at(&root, node.text_range().start());
     let class_of = |db: &PhpDb, fqn: String| Resolved::Class {
@@ -376,6 +379,71 @@ fn static_class_type(
         PhpType::ClassString(Some(t)) => Some((**t).clone()),
         t @ PhpType::Named { .. } => Some(t.clone()),
         _ => None,
+    }
+}
+
+/// A class (or `Class::member`) named in a doc comment at `offset`: types of
+/// `@param`/`@return`/`@var`/`@throws`, `@see`, `{@link}`.
+fn doc_reference(
+    db: &PhpDb,
+    root: &PhpSyntaxNode,
+    token: &PhpSyntaxToken,
+    offset: TextSize,
+) -> Option<Resolved> {
+    let text = token.text();
+    let rel = usize::from(offset - token.text_range().start()).min(text.len());
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '\\' || c == ':' || c == '$';
+    let start = text[..rel]
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| is_word(*c))
+        .last()
+        .map_or(rel, |(i, _)| i);
+    let end = text[rel..]
+        .find(|c: char| !is_word(c))
+        .map_or(text.len(), |i| rel + i);
+    let word = text[start..end].trim_end_matches("()");
+    if word.is_empty() || word.starts_with('$') || word.starts_with('@') {
+        return None;
+    }
+    if text[..start].ends_with('@') {
+        return None;
+    }
+    let names = NameContext::at(root, token.text_range().start());
+    let (class, member) = match word.split_once("::") {
+        Some((c, m)) => (c, Some(m)),
+        None => (word, None),
+    };
+    if super::types::keyword_type(class).is_some() {
+        return None;
+    }
+    let fqn = names.resolve_class_name(class);
+    let found = db.class(&fqn);
+    match (found, member) {
+        (Some(c), Some(m)) => {
+            let ty = c.self_type();
+            let m = m.trim_end_matches("()");
+            let member = if let Some(p) = m.strip_prefix('$') {
+                db.member(&ty, MemberKind::Property, p)
+            } else {
+                db.member(&ty, MemberKind::Method, m)
+                    .or_else(|| db.member(&ty, MemberKind::Constant, m))
+            }?;
+            Some(Resolved::Member(Box::new(member)))
+        }
+        (Some(c), None) => Some(Resolved::Class {
+            fqn: c.fqn.clone(),
+            class: Some(c),
+        }),
+        (None, None) => {
+            // A function named in `@see`.
+            let candidates = names.resolve_function_or_constant(class, NameRole::Function);
+            db.first_function(&candidates).map(|f| Resolved::Function {
+                fqn: f.fqn.clone(),
+                function: Some(f),
+            })
+        }
+        (None, Some(_)) => None,
     }
 }
 
@@ -582,5 +650,29 @@ class Controller {
             vars.contains(&"u".to_string()) && vars.contains(&"this".to_string()),
             "{vars:?}"
         );
+    }
+
+    #[test]
+    fn names_in_doc_comments_resolve() {
+        let source = crate::php::db::MemorySource::new();
+        source.insert("/p/U.php", "<?php namespace App;\nclass User { public function save() {} public $name; }\nfunction helper() {}\n");
+        let db = PhpDb::new(std::sync::Arc::new(source));
+        let code = "<?php namespace App;\n/**\n * @param User $u\n * @see User::save()\n * @see User::$name\n * @see helper()\n * @return int\n */\nfunction f($u) {}\n";
+        db.set_overlay("/p/c.php", code);
+        let at = |s: &str, d: usize| {
+            resolve_at(
+                &db,
+                Path::new("/p/c.php"),
+                TextSize::new((code.find(s).unwrap() + d) as u32),
+            )
+        };
+        assert!(
+            matches!(at("User $u", 1), Some(Resolved::Class { fqn, .. }) if fqn == "App\\User")
+        );
+        assert!(matches!(at("User::save", 7), Some(Resolved::Member(m)) if m.name == "save"));
+        assert!(matches!(at("User::$name", 8), Some(Resolved::Member(m)) if m.name == "name"));
+        assert!(matches!(at("helper()", 1), Some(Resolved::Function { .. })));
+        assert!(at("int\n", 1).is_none());
+        assert!(at("@param", 2).is_none());
     }
 }
