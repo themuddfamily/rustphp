@@ -216,6 +216,51 @@ fn mixed_html_is_formatted_conservatively() {
 }
 
 #[test]
+fn mixed_html_delegates_complete_fragments_without_changing_text() {
+    let input = "<div  class = \"card\"> a  <span title = 'π > 1'> b </span></div>\n<?php $n=1; ?>\n<section  data-id = '2'> c  </section>\n";
+    let output = fmt(input);
+    assert_eq!(
+        output,
+        "<div class=\"card\"> a  <span title='π > 1'> b </span></div>\n<?php $n = 1; ?>\n<section data-id='2'> c  </section>\n"
+    );
+    assert_ne!(
+        fingerprint(&rustphp_syntax::php::parse(input).syntax_node()),
+        fingerprint(&rustphp_syntax::php::parse(&output).syntax_node())
+    );
+}
+
+#[test]
+fn mixed_html_keeps_split_tags_raw_text_and_template_fragments() {
+    let input = "<div class = \"<?= $name ?>\"  data-x = 'a'> text </div>\n<script> const x= <?php echo $x; ?>; </script>\n<?php $n=1; ?>\n<p>{{ name }}</p>";
+    let output = fmt(input);
+    assert!(
+        output.contains("<div class = \"<?= $name ?>\"  data-x = 'a'> text </div>"),
+        "{output}"
+    );
+    assert!(output.contains("<script> const x="), "{output}");
+    assert!(output.contains("; </script>"), "{output}");
+    assert!(output.contains("<p>{{ name }}</p>"), "{output}");
+    assert!(output.contains("$n = 1;"), "{output}");
+}
+
+#[test]
+fn mixed_html_edits_respect_ranges_crlf_and_formatter_control() {
+    let source = "<div  class = 'x'> A  </div>\r\n<?php $x=1; ?>\r\n";
+    let start = source.find("class").unwrap() as u32;
+    let range = TextRange::new(start.into(), (start + 5).into());
+    assert_eq!(format_php_range(source, &psr12(), range).unwrap(), source);
+    let output = fmt(source);
+    assert_eq!(output, "<div class='x'> A  </div>\r\n<?php $x = 1; ?>\r\n");
+    let guarded = "<?php // @formatter:off ?>\n<div  class = 'x'> A  </div>\n<?php // @formatter:on ?>\n<section  class = 'y'> B </section>\n";
+    let output = fmt(guarded);
+    assert!(output.contains("<div  class = 'x'> A  </div>"), "{output}");
+    assert!(
+        output.contains("<section class='y'> B </section>"),
+        "{output}"
+    );
+}
+
+#[test]
 fn conversions() {
     let style = with(&[
         ("FORCE_SHORT_DECLARATION_ARRAY_STYLE", "true"),

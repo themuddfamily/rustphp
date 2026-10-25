@@ -328,6 +328,10 @@ impl<'a> Layout<'a> {
         self.disabled[i]
     }
 
+    pub(crate) fn is_inline_html(&self, i: usize) -> bool {
+        self.items[i].kind == T::InlineHtml
+    }
+
     pub(crate) fn trailing_disabled(&self) -> bool {
         self.disabled.last().copied().unwrap_or(false)
     }

@@ -4,13 +4,15 @@
 //! style ([`PhpStyle`]) and working on the lossless CST of
 //! `rustphp_syntax::php`.
 //!
-//! Formatting only rewrites whitespace between tokens (plus the opt-in code
+//! Formatting rewrites whitespace between PHP tokens (plus the opt-in code
 //! conversions of the style: keyword / `true` / `null` case, short arrays,
-//! trailing commas in multiline arrays), keeps every comment, and is checked
-//! before it is returned: the result must parse without errors and have the
-//! same token / node structure as the input ([`fingerprint`]); otherwise
-//! formatting fails with [`PhpFormatError::Unsafe`] and the code is left
-//! alone. Files that do not parse cleanly are refused.
+//! trailing commas in multiline arrays). Standalone inline-HTML tokens are
+//! delegated to the conservative HTML fragment formatter, which changes only
+//! tag trivia; fragments crossing PHP boundaries or containing template
+//! syntax stay verbatim. Every result must parse without errors and retain
+//! the same PHP token / node structure and HTML content ([`fingerprint`]);
+//! otherwise formatting fails with [`PhpFormatError::Unsafe`]. Files that do
+//! not parse cleanly are refused.
 
 pub mod arrange;
 pub mod imports;
@@ -109,6 +111,7 @@ pub fn php_format_edits(
     }
     let newline = |s: String| if crlf { s.replace('\n', "\r\n") } else { s };
     let mut edits = Vec::new();
+    let mut html_changed = false;
     let wanted = |r: TextRange| match range {
         None => true,
         Some(range) => r.end() >= range.start() && r.start() <= range.end(),
@@ -128,6 +131,28 @@ pub fn php_format_edits(
             });
         }
         let token = layout.item_range(i);
+        if layout.is_inline_html(i) {
+            // A range selection must contain the entire HTML token: a tag
+            // split across the selection boundary cannot be safely edited.
+            if !layout.is_disabled(i)
+                && range.is_none_or(|r| r.start() <= token.start() && token.end() <= r.end())
+            {
+                if let Ok(rendered) = crate::fragments::format(
+                    crate::fragments::Language::Html,
+                    &text[token],
+                    crate::fragments::Options::default(),
+                ) {
+                    if text[token] != rendered {
+                        edits.push(PhpEdit {
+                            range: token,
+                            text: rendered,
+                        });
+                        html_changed = true;
+                    }
+                }
+            }
+            continue;
+        }
         let mut replacement = layout.replace[i].take();
         if layout.append_comma[i] {
             replacement = Some(format!(
@@ -156,7 +181,7 @@ pub fn php_format_edits(
         });
     }
     let formatted = apply(text, &edits);
-    verify(text, &formatted)?;
+    verify(text, &formatted, html_changed)?;
     Ok(edits)
 }
 
@@ -174,7 +199,7 @@ pub fn apply(text: &str, edits: &[PhpEdit]) -> String {
     out
 }
 
-fn verify(before: &str, after: &str) -> Result<(), PhpFormatError> {
+fn verify(before: &str, after: &str, html_changed: bool) -> Result<(), PhpFormatError> {
     if before == after {
         return Ok(());
     }
@@ -185,8 +210,8 @@ fn verify(before: &str, after: &str) -> Result<(), PhpFormatError> {
             error.message
         )));
     }
-    let old = fingerprint(&parse(before).syntax_node());
-    let new = fingerprint(&reparsed.syntax_node());
+    let old = fingerprint_with_html(&parse(before).syntax_node(), html_changed);
+    let new = fingerprint_with_html(&reparsed.syntax_node(), html_changed);
     if old != new {
         let position = old
             .iter()
@@ -208,8 +233,12 @@ fn verify(before: &str, after: &str) -> Result<(), PhpFormatError> {
 /// conversions: node kinds and token texts (keywords and `true` / `false` /
 /// `null` lower-cased, `array(…)` as `[…]`, trailing commas in arrays
 /// dropped, comments with their trailing whitespace trimmed and PHPDoc lines
-/// stripped of their indentation).
+/// stripped of their indentation). Inline HTML is kept byte-for-byte.
 pub fn fingerprint(root: &PhpSyntaxNode) -> Vec<String> {
+    fingerprint_with_html(root, false)
+}
+
+fn fingerprint_with_html(root: &PhpSyntaxNode, normalize_html: bool) -> Vec<String> {
     let mut out = Vec::new();
     for event in root.preorder_with_tokens() {
         match event {
@@ -223,6 +252,14 @@ pub fn fingerprint(root: &PhpSyntaxNode) -> Vec<String> {
                 let text = token.text();
                 match kind {
                     T::Whitespace => continue,
+                    T::InlineHtml if normalize_html => out.push(
+                        crate::fragments::format(
+                            crate::fragments::Language::Html,
+                            text,
+                            crate::fragments::Options::default(),
+                        )
+                        .unwrap_or_else(|_| text.to_string()),
+                    ),
                     T::OpenTag => out.push(text.trim_end().to_ascii_lowercase()),
                     T::Comment | T::DocComment => out.push(
                         text.lines()
