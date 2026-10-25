@@ -6,6 +6,13 @@ license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: command-line launcher, single-instance IPC and headless modes (format, inspect)"
 
+[features]
+default = ["python"]
+# Python formatting and inspection (the inherited RustPy engines) and the
+# `*.py`/`*.pyi` default masks. The `rustphp` binary leaves it off: its
+# headless commands serve PHP only and skip Python files.
+python = ["rustphp-semantic/typeshed"]
+
 [dependencies]
 rustphp-core.workspace = true
 rustphp-http.workspace = true

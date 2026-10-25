@@ -13,7 +13,11 @@ use crate::args::FormatArgs;
 use crate::style::{self, Decision, StyleResolver};
 
 /// Masks used when `-mask` is not given.
+#[cfg(feature = "python")]
 pub const DEFAULT_MASKS: &[&str] = &["*.php", "*.phtml", "*.inc", "*.py", "*.pyi"];
+/// Default file masks (PHP only without the `python` feature).
+#[cfg(not(feature = "python"))]
+pub const DEFAULT_MASKS: &[&str] = &["*.php", "*.phtml", "*.inc"];
 
 /// An encoding forced with `-charset`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -180,6 +184,11 @@ pub fn format_file(
     resolver: &mut StyleResolver,
     dry: bool,
 ) -> Outcome {
+    // The default PHP build must not even decode Python or other non-PHP files.
+    #[cfg(not(feature = "python"))]
+    if !crate::php_format::is_php(path) {
+        return Outcome::Skipped("not a PHP file".into());
+    }
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(e) => return Outcome::Failed(e.to_string()),
