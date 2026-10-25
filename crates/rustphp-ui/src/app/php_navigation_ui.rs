@@ -372,6 +372,7 @@ impl IdeApp {
         for occurrence in occurrences {
             let entry = parsed.entry(occurrence.path.clone()).or_insert_with(|| {
                 let text = ws
+                    .db
                     .text(&occurrence.path)
                     .map(|t| t.to_string())
                     .unwrap_or_default();
