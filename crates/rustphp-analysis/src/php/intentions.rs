@@ -611,7 +611,7 @@ impl Cx<'_> {
         let indent = line_indent(self.text, first.text_range().start());
         let new = lines.join(&format!("\n{indent}"));
         let range = TextRange::new(first.text_range().start(), last.text_range().end());
-        if new != self.text[range].to_string() {
+        if new != self.text[range] {
             out.push(edit("Optimize imports", vec![(range, new)]));
         }
     }
@@ -1631,7 +1631,7 @@ impl Cx<'_> {
             Some(T::Array) => {
                 if let Some(open) = tokens.get(1) {
                     out.push(edit(
-                        "Convert to short array syntax '[]'",
+                        "Convert to short array syntax",
                         vec![
                             (
                                 TextRange::new(first.text_range().start(), open.text_range().end()),

@@ -321,7 +321,7 @@ fn php_intentions_transform_code() {
         ),
         (
             "<?php\n$x = arr<|>ay(1, 2);\n",
-            "Convert to short array syntax '[]'",
+            "Convert to short array syntax",
             "<?php\n$x = [1, 2];\n",
         ),
         (

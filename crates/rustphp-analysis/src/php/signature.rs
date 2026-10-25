@@ -113,7 +113,10 @@ fn attribute_name(attribute: &ast::Attribute) -> String {
 }
 
 /// Availability (`from`, `to`) of a stub element by its attributes.
-fn available_range(node: &PhpSyntaxNode) -> (Option<(u8, u8)>, Option<(u8, u8)>) {
+/// `(from, to)` versions.
+type Availability = (Option<(u8, u8)>, Option<(u8, u8)>);
+
+fn available_range(node: &PhpSyntaxNode) -> Availability {
     let mut from = None;
     let mut to = None;
     for group in ast::children::<ast::AttributeGroup>(node) {
