@@ -1925,7 +1925,17 @@ mod tests {
             b"lease held, endpoint unpublished",
         )
         .unwrap();
-        std::thread::sleep(Duration::from_millis(800));
+        if let Some(start_gate) = std::env::var_os("RUSTPHP_RESTORE_TEST_START_GATE") {
+            use std::os::fd::AsRawFd;
+            let gate = std::fs::File::open(start_gate).unwrap();
+            // A kernel lease holds this newborn without relying on scheduler
+            // timing: the parent releases it after checking the first drive.
+            // SAFETY: `gate` keeps its descriptor open until the unlock below.
+            assert_eq!(unsafe { libc::flock(gate.as_raw_fd(), libc::LOCK_EX) }, 0);
+            assert_eq!(unsafe { libc::flock(gate.as_raw_fd(), libc::LOCK_UN) }, 0);
+        } else {
+            std::thread::sleep(Duration::from_millis(800));
+        }
         drop(lease);
         std::fs::remove_file(starting.join("lease")).unwrap();
         std::fs::remove_dir(starting).unwrap();
@@ -2185,15 +2195,21 @@ mod tests {
             round,
             release: release.clone(),
         };
+        // The parent owns this OS lock until the first drive's exact Unknown
+        // and Deferred states have been checked. It drops before `fixture` on
+        // assertion failure, so the child can still retire normally.
+        let start_gate_path = dir.path().join("child-start-gate");
+        let start_gate = ipc::try_lock_file(&start_gate_path).unwrap().unwrap();
         let arguments_base = dir.path().join("child-arguments");
         let launches = dir.path().join("launches");
         let script = dir.path().join("child-launcher");
         let exe = std::env::current_exe().unwrap();
         let script_text = format!(
-            "#!/usr/bin/python3\nimport json,os,sys\nowner=json.loads(sys.argv[sys.argv.index('--restore-child')+1])['owner']\npath={}+'-'+owner+'.json'\nwith open({},'a') as f: f.write(owner+'\\n')\nwith open(path,'w') as f: json.dump(sys.argv[1:],f)\nos.environ['RUSTPHP_RESTORE_TEST_ARGUMENTS']=path\nos.environ['RUSTPHP_RESTORE_TEST_RELEASE']={}\nos.environ.pop('DISPLAY',None)\nos.environ.pop('WAYLAND_DISPLAY',None)\nos.execv({},[{},'--exact','window_sessions::tests::authenticated_child_process_helper','--nocapture'])\n",
+            "#!/usr/bin/python3\nimport json,os,sys\nowner=json.loads(sys.argv[sys.argv.index('--restore-child')+1])['owner']\npath={}+'-'+owner+'.json'\nwith open({},'a') as f: f.write(owner+'\\n')\nwith open(path,'w') as f: json.dump(sys.argv[1:],f)\nos.environ['RUSTPHP_RESTORE_TEST_ARGUMENTS']=path\nos.environ['RUSTPHP_RESTORE_TEST_RELEASE']={}\nos.environ['RUSTPHP_RESTORE_TEST_START_GATE']={}\nos.environ.pop('DISPLAY',None)\nos.environ.pop('WAYLAND_DISPLAY',None)\nos.execv({},[{},'--exact','window_sessions::tests::authenticated_child_process_helper','--nocapture'])\n",
             serde_json::to_string(&arguments_base).unwrap(),
             serde_json::to_string(&launches).unwrap(),
             serde_json::to_string(&release).unwrap(),
+            serde_json::to_string(&start_gate_path).unwrap(),
             serde_json::to_string(&exe).unwrap(),
             serde_json::to_string(&exe).unwrap()
         );
@@ -2217,7 +2233,8 @@ mod tests {
                 .iter()
                 .filter(|issue| matches!(issue, RestoreIssue::Deferred(_)))
                 .count(),
-            2
+            2,
+            "first restore progress: {first:?}"
         );
         let journal = load_journal(&store).unwrap();
         let attempts = &journal.state.as_ref().unwrap().attempts;
@@ -2233,6 +2250,22 @@ mod tests {
         assert!(owners[1..]
             .iter()
             .all(|owner| !attempts.contains_key(owner)));
+        let starting = dir
+            .path()
+            .join(format!("child-arguments-{}.starting", owners[0].as_str()));
+        let start_deadline = Instant::now() + Duration::from_secs(10);
+        while !starting.exists() && Instant::now() < start_deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            starting.exists(),
+            "the actual child never held its newborn lease"
+        );
+        assert!(
+            !starting.with_extension("ready").exists(),
+            "child published its endpoint before the parent released the gate"
+        );
+        drop(start_gate);
 
         // Explicit continuation authenticates the existing Unknown child,
         // then submits the two previously Deferred owners in the same round.
