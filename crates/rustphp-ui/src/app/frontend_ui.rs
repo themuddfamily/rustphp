@@ -9,7 +9,7 @@ use crate::a11y::AccessibleCombo;
 use rustphp_core::{TaskError, TaskHandle, TaskManager};
 use rustphp_packages::npm::{self, InstallState, PackageManager};
 use rustphp_project::php::remote::{
-    ComposeMode, ComposeTarget, DockerTarget, PathMapping, PhpTarget, WslTarget,
+    ComposeMode, ComposeTarget, DockerTarget, PathMapping, PhpTarget, SshAuth, SshTarget, WslTarget,
 };
 use rustphp_semantic::php::frontend::{self, AssetKind};
 use serde::{Deserialize, Serialize};
@@ -47,6 +47,17 @@ pub(crate) enum NodeTarget {
         #[serde(default)]
         mode: ComposeMode,
     },
+    Ssh {
+        target: SshTarget,
+        /// Project directory on the SSH host.
+        project_path: String,
+    },
+}
+
+fn valid_remote_project_path(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.chars().any(char::is_control)
+        && !path.split('/').any(|part| matches!(part, "." | ".."))
 }
 
 /// Bind a materialized package-manager command to the project's Node target.
@@ -78,12 +89,7 @@ pub(super) fn bind_node_package_launch(
             project_path,
             mode,
         } => {
-            if !project_path.starts_with('/')
-                || project_path.chars().any(char::is_control)
-                || project_path
-                    .split('/')
-                    .any(|part| matches!(part, "." | ".."))
-            {
+            if !valid_remote_project_path(project_path) {
                 return Err("Set an absolute project path in the Compose service".into());
             }
             let files = compose_files
@@ -103,6 +109,30 @@ pub(super) fn bind_node_package_launch(
                     mode: *mode,
                     ..Default::default()
                 }),
+                Some(vec![PathMapping::new(root, project_path.clone())]),
+            )
+        }
+        NodeTarget::Ssh {
+            target: ssh,
+            project_path,
+        } => {
+            if !valid_remote_project_path(project_path) {
+                return Err("Set an absolute project path on the SSH host".into());
+            }
+            if ssh.port == 0 {
+                return Err("Choose a valid SSH port".into());
+            }
+            match &ssh.auth {
+                SshAuth::Password => {
+                    return Err("SSH Node runs require ssh-agent or a key file; password authentication is unavailable".into());
+                }
+                SshAuth::KeyPair { key_file } if key_file.as_os_str().is_empty() => {
+                    return Err("Choose an SSH key file".into());
+                }
+                _ => {}
+            }
+            (
+                PhpTarget::Ssh(ssh.clone()),
                 Some(vec![PathMapping::new(root, project_path.clone())]),
             )
         }
@@ -451,6 +481,7 @@ impl IdeApp {
             NodeTarget::Wsl { .. } => 1,
             NodeTarget::Docker { .. } => 2,
             NodeTarget::Compose { .. } => 3,
+            NodeTarget::Ssh { .. } => 4,
         };
         let previous = target;
         ui.horizontal(|ui| {
@@ -460,6 +491,7 @@ impl IdeApp {
                     1 => "WSL",
                     2 => "Docker",
                     3 => "Docker Compose",
+                    4 => "SSH",
                     _ => "Local",
                 })
                 .show_ui(ui, |ui| {
@@ -467,6 +499,7 @@ impl IdeApp {
                     ui.selectable_value(&mut target, 1, "WSL");
                     ui.selectable_value(&mut target, 2, "Docker");
                     ui.selectable_value(&mut target, 3, "Docker Compose");
+                    ui.selectable_value(&mut target, 4, "SSH");
                 })
                 .combo_named("Node interpreter");
         });
@@ -483,6 +516,10 @@ impl IdeApp {
                     compose_files: Vec::new(),
                     project_path: String::new(),
                     mode: ComposeMode::Exec,
+                },
+                4 => NodeTarget::Ssh {
+                    target: SshTarget::default(),
+                    project_path: String::new(),
                 },
                 _ => NodeTarget::Local,
             };
@@ -541,6 +578,58 @@ impl IdeApp {
                         .selectable_value(mode, ComposeMode::Run, "Run new container")
                         .changed();
                 });
+            }
+            NodeTarget::Ssh {
+                target: ssh,
+                project_path,
+            } => {
+                ui.horizontal(|ui| {
+                    ui.label("SSH host:");
+                    changed |= ui.text_edit_singleline(&mut ssh.host).changed();
+                    ui.label("User:");
+                    changed |= ui.text_edit_singleline(&mut ssh.user).changed();
+                    ui.label("Port:");
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut ssh.port).range(1..=65535))
+                        .changed();
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Project path on SSH host:");
+                    changed |= ui.text_edit_singleline(project_path).changed();
+                });
+                let mut key_file = match &ssh.auth {
+                    SshAuth::KeyPair { key_file } => key_file.to_string_lossy().into_owned(),
+                    _ => String::new(),
+                };
+                ui.horizontal(|ui| {
+                    ui.label("SSH key file (blank: ssh-agent/config):");
+                    if ui.text_edit_singleline(&mut key_file).changed() {
+                        ssh.auth = if key_file.trim().is_empty() {
+                            SshAuth::Agent
+                        } else {
+                            SshAuth::KeyPair {
+                                key_file: key_file.into(),
+                            }
+                        };
+                        changed = true;
+                    }
+                });
+                let mut config_file = ssh
+                    .ssh_config_file
+                    .as_ref()
+                    .map(|file| file.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                ui.horizontal(|ui| {
+                    ui.label("SSH config file (blank: OpenSSH default):");
+                    if ui.text_edit_singleline(&mut config_file).changed() {
+                        ssh.ssh_config_file =
+                            (!config_file.trim().is_empty()).then(|| PathBuf::from(config_file));
+                        changed = true;
+                    }
+                });
+                if matches!(&ssh.auth, SshAuth::Password) {
+                    ui.label("Password login is unavailable for Node runs; choose ssh-agent or a key file.");
+                }
             }
             NodeTarget::Local => {}
         }
@@ -1380,6 +1469,195 @@ mod tests {
             root
         )
         .is_err());
+    }
+
+    fn ssh_node_target(auth: SshAuth) -> NodeTarget {
+        NodeTarget::Ssh {
+            target: SshTarget {
+                host: "build.example.test".into(),
+                port: 2222,
+                user: "deploy".into(),
+                auth,
+                ..Default::default()
+            },
+            project_path: "/srv/shop".into(),
+        }
+    }
+
+    #[test]
+    fn ssh_package_managers_use_remote_project_mapping_and_quote_arguments() {
+        use rustphp_project::configuration_types::{ConfigurationSpec, ConfigurationType};
+
+        let root = Path::new("/projects/shop");
+        let package_dir = root.join("apps/store");
+        let target = ssh_node_target(SshAuth::Agent);
+        let settings = NodeSettings {
+            target: target.clone(),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::from_str::<NodeSettings>(&serde_json::to_string(&settings).unwrap())
+                .unwrap(),
+            settings
+        );
+        for manager in PackageManager::ALL {
+            for command in [manager.install_args(), manager.update_args(Some("catalog"))] {
+                let config = RunConfig {
+                    kind: RunConfigKind::Program {
+                        program: manager.id().into(),
+                        args: command.clone(),
+                    },
+                    working_dir: Some(package_dir.clone()),
+                    ..Default::default()
+                };
+                let bound = bind_node_package_launch(config, &target, root).unwrap();
+                let RunConfigKind::Program { program, args } = bound.kind else {
+                    panic!("package manager must remain a program");
+                };
+                assert_eq!(program, PathBuf::from("ssh"));
+                assert_eq!(
+                    &args[..10],
+                    [
+                        "-p",
+                        "2222",
+                        "-o",
+                        "BatchMode=yes",
+                        "-o",
+                        "ConnectTimeout=10",
+                        "-o",
+                        "StrictHostKeyChecking=yes",
+                        "-T",
+                        "--"
+                    ]
+                );
+                assert_eq!(args[10], "deploy@build.example.test");
+                let expected = std::iter::once(manager.id().to_string())
+                    .chain(command)
+                    .map(|arg| format!("'{}'", arg.replace('\'', "'\\''")))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                assert_eq!(
+                    args[11],
+                    format!("cd '/srv/shop/apps/store' && exec {expected}")
+                );
+                assert_eq!(bound.working_dir, Some(package_dir.clone()));
+            }
+        }
+
+        let mut spec = ConfigurationSpec::new(ConfigurationType::Npm);
+        spec.target = "dev".into();
+        spec.executable = "pnpm".into();
+        let config = RunConfig {
+            type_options: Some(spec.clone()),
+            working_dir: Some(package_dir),
+            parameters: "-- --host '0.0.0.0; echo injected'".into(),
+            ..Default::default()
+        };
+        let bound =
+            bind_node_package_launch(spec.materialize(&config).unwrap(), &target, root).unwrap();
+        let RunConfigKind::Program { args, .. } = bound.kind else {
+            panic!("npm configuration must materialize to a program");
+        };
+        assert_eq!(
+            args[11],
+            "cd '/srv/shop/apps/store' && exec 'pnpm' 'run' 'dev' '--' '--host' '0.0.0.0; echo injected'"
+        );
+        assert!(bound.parameters.is_empty());
+    }
+
+    #[test]
+    fn ssh_target_reuses_key_and_config_without_silent_password_fallback() {
+        let root = Path::new("/projects/shop");
+        let config = RunConfig {
+            kind: RunConfigKind::Program {
+                program: "npm".into(),
+                args: vec!["install".into()],
+            },
+            ..Default::default()
+        };
+        let mut target = ssh_node_target(SshAuth::KeyPair {
+            key_file: "/keys/node identity".into(),
+        });
+        if let NodeTarget::Ssh { target: ssh, .. } = &mut target {
+            ssh.ssh_config_file = Some("/configs/team ssh".into());
+        }
+        let bound = bind_node_package_launch(config.clone(), &target, root).unwrap();
+        let RunConfigKind::Program { args, .. } = bound.kind else {
+            panic!("SSH target must remain a program");
+        };
+        assert!(args.windows(2).any(|a| a == ["-F", "/configs/team ssh"]));
+        assert!(args.windows(2).any(|a| a == ["-i", "/keys/node identity"]));
+        assert!(args.windows(2).any(|a| a == ["-o", "IdentitiesOnly=yes"]));
+
+        for (host, port, remote_path) in [
+            ("", 2222, "/srv/shop"),
+            ("-bad", 2222, "/srv/shop"),
+            ("build.example.test", 0, "/srv/shop"),
+            ("build.example.test", 2222, ""),
+            ("build.example.test", 2222, "relative/shop"),
+            ("build.example.test", 2222, "/srv/../escape"),
+        ] {
+            let mut invalid = ssh_node_target(SshAuth::Agent);
+            if let NodeTarget::Ssh {
+                target: ssh,
+                project_path,
+            } = &mut invalid
+            {
+                ssh.host = host.into();
+                ssh.port = port;
+                *project_path = remote_path.into();
+            }
+            assert!(bind_node_package_launch(config.clone(), &invalid, root).is_err());
+        }
+        for auth in [
+            SshAuth::Password,
+            SshAuth::KeyPair {
+                key_file: PathBuf::new(),
+            },
+        ] {
+            assert!(
+                bind_node_package_launch(config.clone(), &ssh_node_target(auth), root).is_err()
+            );
+        }
+        assert!(bind_node_package_launch(
+            RunConfig {
+                working_dir: Some("/outside".into()),
+                ..config.clone()
+            },
+            &target,
+            root
+        )
+        .is_err());
+        assert!(bind_node_package_launch(
+            RunConfig {
+                kind: RunConfigKind::Program {
+                    program: "/usr/bin/npm".into(),
+                    args: Vec::new(),
+                },
+                ..config
+            },
+            &target,
+            root
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn safe_mode_refuses_ssh_package_manager_launches() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut app = app(root, "package.json", r#"{"scripts":{"dev":"vite"}}"#);
+        let mut settings = app.node_settings();
+        settings.target = ssh_node_target(SshAuth::Agent);
+        app.save_node_settings(settings);
+        app.safe_mode = true;
+        app.run_package_manager(root, PackageManager::Npm.install_args());
+        app.run_package_manager(root, PackageManager::Npm.run_args("dev"));
+        assert!(app.run_panel.sessions.is_empty());
+        assert!(app
+            .status
+            .as_ref()
+            .is_some_and(|(message, _)| message.contains("Safe mode")));
     }
 
     #[test]
