@@ -95,23 +95,27 @@ pub fn php_format_edits(
 ) -> Result<Vec<PhpEdit>, PhpFormatError> {
     let root = check_syntax(text)?;
     let crlf = text.contains("\r\n");
-    // Wrapping decisions need the line widths of a pass: re-run until the
-    // chopped and fill-wrapped list boundaries are stable.
+    // Wrapping and alignment decisions need the line widths of a pass:
+    // re-run until chopped, fill-wrapped and aligned lists are stable.
     let mut chop = std::collections::HashSet::new();
     let mut fill = std::collections::HashSet::new();
+    let mut align = std::collections::HashMap::new();
     let mut layout = layout::Layout::new(&root, text, style);
     for _ in 0..4 {
         layout = layout::Layout::new(&root, text, style);
         layout.chop = chop.clone();
         layout.fill = fill.clone();
+        layout.align = align.clone();
         layout.run();
         let more_chop = layout.lists_to_chop();
         let more_fill = layout.lists_to_fill();
-        if more_chop.is_subset(&chop) && more_fill.is_subset(&fill) {
+        let more_align = layout.key_value_columns(range);
+        if more_chop.is_subset(&chop) && more_fill.is_subset(&fill) && more_align == align {
             break;
         }
         chop.extend(more_chop);
         fill.extend(more_fill);
+        align = more_align;
     }
     let newline = |s: String| if crlf { s.replace('\n', "\r\n") } else { s };
     let mut edits = Vec::new();
