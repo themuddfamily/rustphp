@@ -642,9 +642,11 @@ pub(crate) mod tests {
             Some(rustphp_project::configuration_types::ConfigurationType::PhpScript),
             "the Debug gutter action must reach the native Xdebug launcher"
         );
-        assert_eq!(cfg.type_options.as_ref().unwrap().target, scratch.to_string_lossy().as_ref());
-        assert!(ContextAction::for_path(&scratch)
-            .contains(&ContextAction::Launch(RunMode::Debug)));
+        assert_eq!(
+            cfg.type_options.as_ref().unwrap().target,
+            scratch.to_string_lossy().as_ref()
+        );
+        assert!(ContextAction::for_path(&scratch).contains(&ContextAction::Launch(RunMode::Debug)));
         assert_eq!(ContextAction::for_path(&path).len(), 5);
         assert_eq!(ContextAction::for_path(Path::new("/p/a.py")).len(), 7);
     }
