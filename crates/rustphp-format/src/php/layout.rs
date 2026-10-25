@@ -35,6 +35,7 @@ struct Ctx {
 pub(crate) struct Layout<'a> {
     style: &'a PhpStyle,
     text: &'a str,
+    range: Option<TextRange>,
     items: Vec<Item>,
     /// Item index by token start offset.
     index: HashMap<TextSize, usize>,
@@ -64,6 +65,8 @@ pub(crate) struct Layout<'a> {
     tab_size: usize,
     /// Items whose text gets a trailing comma appended.
     pub(crate) append_comma: Vec<bool>,
+    /// Whether a safe `else if` / `elseif` rewrite was selected.
+    pub(crate) branch_changed: bool,
 }
 
 /// A keyword token used as a name (`Foo::CLASS_CONST`, `->list()`,
@@ -132,6 +135,48 @@ fn parent_kind(token: &PhpSyntaxToken) -> Option<N> {
 
 fn node_kind(node: &PhpSyntaxNode) -> Option<N> {
     node.kind().node()
+}
+
+pub(crate) fn combinable_else_if(root: &PhpSyntaxNode, text: &str) -> Vec<(TextRange, TextRange)> {
+    let tokens: Vec<_> = root
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .collect();
+    tokens
+        .windows(2)
+        .filter_map(|pair| {
+            let (else_token, if_token) = (&pair[0], &pair[1]);
+            if else_token.kind().token() != Some(T::Else) || if_token.kind().token() != Some(T::If)
+            {
+                return None;
+            }
+            let else_clause = else_token
+                .parent()
+                .filter(|node| node_kind(node) == Some(N::ElseClause))?;
+            let inner = if_token
+                .parent()
+                .filter(|node| node_kind(node) == Some(N::IfStmt))?;
+            if inner.parent().as_ref() != Some(&else_clause)
+                || else_clause.children_with_tokens().any(|element| {
+                    element
+                        .as_token()
+                        .is_some_and(|t| t.kind().token() == Some(T::Colon))
+                })
+                || inner.children_with_tokens().any(|element| {
+                    element
+                        .as_token()
+                        .is_some_and(|t| t.kind().token() == Some(T::EndIf))
+                })
+            {
+                return None;
+            }
+            let gap = &text[usize::from(else_token.text_range().end())
+                ..usize::from(if_token.text_range().start())];
+            (gap.chars().all(char::is_whitespace) && !gap.contains('\n'))
+                .then_some((else_token.text_range(), if_token.text_range()))
+        })
+        .collect()
 }
 
 pub(crate) fn phpdoc_tag_line(line: &str) -> bool {
@@ -206,7 +251,12 @@ fn block_container(token: &PhpSyntaxToken) -> Option<N> {
 }
 
 impl<'a> Layout<'a> {
-    pub(crate) fn new(root: &PhpSyntaxNode, text: &'a str, style: &'a PhpStyle) -> Self {
+    pub(crate) fn new(
+        root: &PhpSyntaxNode,
+        text: &'a str,
+        style: &'a PhpStyle,
+        range: Option<TextRange>,
+    ) -> Self {
         let mut items = Vec::new();
         let mut pending_ws = String::new();
         let mut gap_start = TextSize::from(0);
@@ -281,6 +331,7 @@ impl<'a> Layout<'a> {
         Layout {
             style,
             text,
+            range,
             items,
             index,
             gaps: vec![String::new(); n],
@@ -299,6 +350,7 @@ impl<'a> Layout<'a> {
             tabs,
             tab_size: style.number("TAB_SIZE").max(1),
             append_comma: vec![false; n],
+            branch_changed: false,
         }
     }
 
@@ -501,6 +553,75 @@ impl<'a> Layout<'a> {
                 }
             }
         }
+        if self.conservative {
+            return;
+        }
+        match self.style.choice("ELSE_IF_STYLE").as_str() {
+            "combine" => {
+                let root = self
+                    .items
+                    .first()
+                    .and_then(|item| item.token.parent_ancestors().last());
+                if let Some(root) = root {
+                    for (else_range, if_range) in combinable_else_if(&root, self.text) {
+                        if !self.range.is_none_or(|range| {
+                            range.start() <= else_range.start() && if_range.end() <= range.end()
+                        }) {
+                            continue;
+                        }
+                        let (Some(&else_i), Some(&if_i)) = (
+                            self.index.get(&else_range.start()),
+                            self.index.get(&if_range.start()),
+                        ) else {
+                            continue;
+                        };
+                        if self.disabled[else_i] || self.disabled[if_i] {
+                            continue;
+                        }
+                        let left = self.replace[else_i]
+                            .as_deref()
+                            .unwrap_or(self.items[else_i].token.text());
+                        let right = self.replace[if_i]
+                            .as_deref()
+                            .unwrap_or(self.items[if_i].token.text());
+                        self.replace[else_i] = Some(format!("{left}{right}"));
+                        self.replace[if_i] = Some(String::new());
+                        self.branch_changed = true;
+                    }
+                }
+            }
+            "separate" => {
+                for i in 0..self.items.len() {
+                    if self.kind(i) != T::ElseIf || self.disabled[i] {
+                        continue;
+                    }
+                    let token = &self.items[i].token;
+                    let Some(clause) = token
+                        .parent()
+                        .filter(|node| node_kind(node) == Some(N::ElseIfClause))
+                    else {
+                        continue;
+                    };
+                    if clause.children_with_tokens().any(|element| {
+                        element
+                            .as_token()
+                            .is_some_and(|t| t.kind().token() == Some(T::Colon))
+                    }) || !self.range.is_none_or(|range| {
+                        range.start() <= token.text_range().start()
+                            && token.text_range().end() <= range.end()
+                    }) {
+                        continue;
+                    }
+                    let keyword = self.replace[i]
+                        .as_deref()
+                        .unwrap_or(token.text())
+                        .to_string();
+                    self.replace[i] = Some(format!("{} {}", &keyword[..4], &keyword[4..]));
+                    self.branch_changed = true;
+                }
+            }
+            _ => {}
+        }
     }
 
     // ----- gaps -------------------------------------------------------------
@@ -511,6 +632,13 @@ impl<'a> Layout<'a> {
             return original;
         }
         let a = b - 1;
+        if self.replace[b].as_deref() == Some("")
+            && self.kind(a) == T::Else
+            && self.kind(b) == T::If
+        {
+            self.line_indent[b] = self.line_indent[a];
+            return String::new();
+        }
         if self.disabled[b] {
             self.line_indent[b] = original
                 .rsplit_once('\n')

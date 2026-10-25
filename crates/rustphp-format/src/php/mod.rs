@@ -100,9 +100,9 @@ pub fn php_format_edits(
     let mut chop = std::collections::HashSet::new();
     let mut fill = std::collections::HashSet::new();
     let mut align = std::collections::HashMap::new();
-    let mut layout = layout::Layout::new(&root, text, style);
+    let mut layout = layout::Layout::new(&root, text, style, range);
     for _ in 0..4 {
-        layout = layout::Layout::new(&root, text, style);
+        layout = layout::Layout::new(&root, text, style, range);
         layout.chop = chop.clone();
         layout.fill = fill.clone();
         layout.align = align.clone();
@@ -195,7 +195,13 @@ pub fn php_format_edits(
         });
     }
     let formatted = apply(text, &edits);
-    verify(text, &formatted, html_changed, doc_changed)?;
+    verify(
+        text,
+        &formatted,
+        html_changed,
+        doc_changed,
+        layout.branch_changed,
+    )?;
     Ok(edits)
 }
 
@@ -213,11 +219,23 @@ pub fn apply(text: &str, edits: &[PhpEdit]) -> String {
     out
 }
 
+fn canonical_elseif(source: &str, root: &PhpSyntaxNode) -> String {
+    let mut out = source.to_string();
+    for (else_range, if_range) in layout::combinable_else_if(root, source).into_iter().rev() {
+        out.replace_range(
+            usize::from(else_range.start())..usize::from(if_range.end()),
+            "elseif",
+        );
+    }
+    out
+}
+
 fn verify(
     before: &str,
     after: &str,
     html_changed: bool,
     doc_changed: bool,
+    branch_changed: bool,
 ) -> Result<(), PhpFormatError> {
     if before == after {
         return Ok(());
@@ -229,8 +247,25 @@ fn verify(
             error.message
         )));
     }
-    let old = fingerprint_with_style(&parse(before).syntax_node(), html_changed, doc_changed);
-    let new = fingerprint_with_style(&reparsed.syntax_node(), html_changed, doc_changed);
+    let before_root = parse(before).syntax_node();
+    let after_root = reparsed.syntax_node();
+    let (before_root, after_root) = if branch_changed {
+        let normalized_before = parse(&canonical_elseif(before, &before_root));
+        let normalized_after = parse(&canonical_elseif(after, &after_root));
+        if !normalized_before.errors().is_empty() || !normalized_after.errors().is_empty() {
+            return Err(PhpFormatError::Unsafe(
+                "the else-if conversion cannot be verified".into(),
+            ));
+        }
+        (
+            normalized_before.syntax_node(),
+            normalized_after.syntax_node(),
+        )
+    } else {
+        (before_root, after_root)
+    };
+    let old = fingerprint_with_style(&before_root, html_changed, doc_changed);
+    let new = fingerprint_with_style(&after_root, html_changed, doc_changed);
     if old != new {
         let position = old
             .iter()
