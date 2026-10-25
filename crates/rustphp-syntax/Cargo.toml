@@ -8,8 +8,9 @@ description = "RustPHP IDE: syntax"
 
 [features]
 # The shared Python CST types remain in platform APIs; the PHP-only build
-# excludes doctest discovery and the Python __all__ evaluator. Semantic clients
-# can still compile against the inert export API without pulling in its scanner.
+# excludes the Python tokenizer, doctest discovery and __all__ evaluator.
+# Disabled adapters preserve their public API for shared clients, but report
+# unavailable Python tokenization instead of silently parsing source.
 default = ["python"]
 python = []
 
