@@ -717,7 +717,7 @@ mod tests {
         let first = vec![PathMapping::new(&primary, "/srv/site")];
         let second = vec![PathMapping::new(&secondary, "/srv/site")];
         assert_eq!(
-            resolve_with_php_mappings(frame, &[], &[], None, &[first.clone()]),
+            resolve_with_php_mappings(frame, &[], &[], None, std::slice::from_ref(&first)),
             Resolution::Exact(source.clone())
         );
         assert!(matches!(
@@ -730,7 +730,7 @@ mod tests {
                 &[],
                 &[],
                 Some(("/srv/site", secondary.as_path())),
-                &[first.clone()]
+                std::slice::from_ref(&first)
             ),
             Resolution::Exact(alternative)
         );
