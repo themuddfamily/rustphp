@@ -408,7 +408,7 @@ deferred, or only part done) · `[x]` done (implemented + verified)
 ### 5.1 Windows, layout & chrome
 - [x] Welcome screen — inherited from RustPy (verified there at 52d68af3); re-verify in RustPHP
 - [x] Main window, main menu, toolbar, navigation bar, status bar widgets — inherited from RustPy (verified there at 52d68af3); re-verify in RustPHP
-- [~] **PHP status-bar widgets** (P2): PHP language level and CLI interpreter selectors (replacing the Python interpreter widget), "Listening for PHP debug connections" indicator (P3). Progress 2026-10-22 at daa39e71: language-level and CLI-interpreter widgets with menus (Xvfb smoke verified), `php-debug` widget hook via `php_debug_listening`. Missing: P3 debug-listening indicator wiring.
+- [~] **PHP status-bar widgets** (P2): PHP language level and CLI interpreter selectors (replacing the Python interpreter widget), "Listening for PHP debug connections" indicator (P3). Progress 2026-10-22 at daa39e71: language-level and CLI-interpreter widgets with menus (Xvfb smoke verified), `php-debug` widget hook via `php_debug_listening`. Progress 2026-10-25 at 90b88525: status bar shows accessible `PHP Debug: Off` or the actual listening port and toggles the DBGp listener; reviewed 1000px snapshot and UI suite 2,292/0 pass with strict clippy. Headless Xvfb toggle acceptance remains outstanding.
 - [x] Tool windows framework — inherited from RustPy (verified there at 52d68af3); re-verify in RustPHP
 - [x] Popups, dialogs, notifications, progress — inherited from RustPy (verified there at 52d68af3); re-verify in RustPHP
 - [x] Keymaps (presets incl. Emacs/Eclipse/VS/NetBeans/Sublime/VS Code/Xcode, custom, conflicts) — inherited from RustPy (verified there at 52d68af3); re-verify in RustPHP

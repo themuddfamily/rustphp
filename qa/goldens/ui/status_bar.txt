@@ -20,20 +20,21 @@ clip [484,97 574,115]
 rect [484,97 612,118] fill=#3c3c3c radius=3,3,3,3
 text (492,100) 112x15 "4 spaces (detected)"
   [0..19] Proportional 13 #bbbbbb
-clip [578,97 688,115]
-text (578,99) 41x15 "Python"
-  [0..6] Proportional 13 #bbbbbb
-clip [692,97 772,115]
-rect [692,97 756,118] fill=#3c3c3c radius=3,3,3,3
-text (700,100) 48x15 "PHP: 8.5"
+clip [578,97 658,115]
+rect [578,97 642,118] fill=#3c3c3c radius=3,3,3,3
+text (586,100) 48x15 "PHP: 8.5"
   [0..8] Proportional 13 #bbbbbb
-clip [776,97 946,115]
-rect [776,97 903,118] fill=#3c3c3c radius=3,3,3,3
-text (784,100) 111x15 "No PHP interpreter"
-  [0..18] Proportional 13 #bbbbbb
+clip [662,97 852,115]
+rect [662,97 770,118] fill=#3c3c3c radius=3,3,3,3
+text (670,100) 92x15 "PHP Debug: Off"
+  [0..14] Proportional 13 #bbbbbb
+clip [856,97 920,115]
+rect [856,97 905,118] fill=#3c3c3c radius=3,3,3,3
+text (864,100) 33x15 "100%"
+  [0..4] Proportional 13 #bbbbbb
 clip [0,94 1000,120]
-rect [950,97 983,118] fill=#3c3c3c radius=3,3,3,3
-text (958,100) 17x15 "⋯"
+rect [924,97 957,118] fill=#3c3c3c radius=3,3,3,3
+text (932,100) 17x15 "⋯"
   [0..3] Proportional 13 #bbbbbb
 clip [0,0 1000,120]
 line (0,95)-(1000,95) stroke=1#323232
