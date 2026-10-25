@@ -68,6 +68,10 @@ pub(super) struct PhpEditorUi {
     pub(super) generate: Option<GenerateDialog>,
     /// `(document, index generation)` the PHPDoc provider was made for.
     doc_provider_for: Option<(rustphp_text::DocumentId, u64, bool)>,
+    /// Incremental overlays for reader-mode inherited docs.
+    reader_generation: Option<u64>,
+    reader_overlays: std::collections::HashMap<PathBuf, (rustphp_text::DocumentId, u64)>,
+    reader_revision: u64,
 }
 
 fn indent_unit(options: &EditOptions) -> String {
@@ -85,6 +89,49 @@ impl IdeApp {
             .is_some_and(|t| t.state.language == Language::Php && !t.state.is_large_file())
     }
 
+    /// Supplies the indexed project hierarchy to reader mode without rebuilding
+    /// it per frame; only editors whose text changed update their overlays.
+    fn php_reader_provider(&mut self, i: usize) {
+        let db = self.php_index_db();
+        let generation = db
+            .as_ref()
+            .map(|_| self.php_index.generation() * 2 + u64::from(!self.project_safe_mode()));
+        if self.php_editor.reader_generation != generation {
+            self.php_editor.reader_generation = generation;
+            self.php_editor.reader_overlays.clear();
+            self.php_editor.reader_revision = self.php_editor.reader_revision.wrapping_add(1);
+        }
+        let mut overlays = std::collections::HashMap::new();
+        if let Some(db) = &db {
+            for tab in &self.tabs {
+                if tab.state.language != Language::Php || !tab.has_unsaved_changes() {
+                    continue;
+                }
+                let Some(path) = &tab.state.path else {
+                    continue;
+                };
+                let stamp = (tab.state.doc.identity(), tab.state.doc.version());
+                if self.php_editor.reader_overlays.get(path) != Some(&stamp) {
+                    db.set_overlay(path.clone(), &tab.state.doc.text());
+                }
+                overlays.insert(path.clone(), stamp);
+            }
+            for path in self.php_editor.reader_overlays.keys() {
+                if !overlays.contains_key(path) {
+                    db.remove_overlay(path);
+                }
+            }
+        }
+        if self.php_editor.reader_overlays != overlays {
+            self.php_editor.reader_overlays = overlays;
+            self.php_editor.reader_revision = self.php_editor.reader_revision.wrapping_add(1);
+        }
+        let project = db
+            .zip(generation)
+            .map(|(db, generation)| (generation, self.php_editor.reader_revision, db));
+        crate::editor::doc_render::set_project_php_db(&mut self.tabs[i].state, project);
+    }
+
     /// Background-analysis tick for the active PHP editor: inlay hints,
     /// exit-point highlights and the imports of the last paste.
     pub(super) fn php_editor_tick(&mut self, i: usize, now: f64) {
@@ -95,6 +142,7 @@ impl IdeApp {
         if let Some((start, text)) = self.tabs[i].state.last_paste.take() {
             self.php_after_paste(i, start, &text);
         }
+        self.php_reader_provider(i);
         let native = self.settings.php_language_server.native_code_insight();
         let identity = self.tabs[i].state.doc.identity();
         let version = self.tabs[i].state.doc.version();

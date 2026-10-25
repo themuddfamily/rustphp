@@ -93,6 +93,10 @@ pub struct DocRender {
     blocks: HashMap<u64, Arc<Vec<DocBlock>>>,
     /// Local declarations for inherited PHPDoc in this document version.
     php_db: Option<(PathBuf, rustphp_text::DocumentId, u64, Arc<PhpDb>)>,
+    /// Project index generation, open-editor revision, and its safe-mode-aware database.
+    project_db: Option<(u64, u64, Arc<PhpDb>)>,
+    /// Current editor's text last overlaid on that project database.
+    project_overlay: Option<(PathBuf, rustphp_text::DocumentId, u64)>,
 }
 
 impl std::fmt::Debug for DocRender {
@@ -998,10 +1002,39 @@ fn layout_key(region: &DocRegion, style: &DocStyle) -> u64 {
     h.finish()
 }
 
+/// Reuses the IDE's indexed PHP database for reader mode. A new index, trust
+/// state or edited parent invalidates inherited cards even when the child's
+/// own `/** {@inheritDoc} */` text has not changed.
+pub fn set_project_php_db(state: &mut EditorState, project: Option<(u64, u64, Arc<PhpDb>)>) {
+    let same = match (&state.doc_render.project_db, &project) {
+        (Some((old_generation, old_revision, old_db)), Some((generation, revision, db))) => {
+            old_generation == generation && old_revision == revision && Arc::ptr_eq(old_db, db)
+        }
+        (None, None) => true,
+        _ => false,
+    };
+    if !same {
+        state.doc_render.project_db = project;
+        state.doc_render.project_overlay = None;
+        state.doc_render.blocks.clear();
+        state.doc_render.layouts.clear();
+    }
+}
+
 fn php_reader_db(state: &mut EditorState) -> Option<Arc<PhpDb>> {
     let path = state.path.clone()?;
     let identity = state.doc.identity();
     let version = state.doc.version();
+    if let Some((_, _, db)) = &state.doc_render.project_db {
+        let db = db.clone();
+        if state.doc_render.project_overlay.as_ref() != Some(&(path.clone(), identity, version)) {
+            db.set_overlay(path.clone(), &state.doc.text());
+            state.doc_render.project_overlay = Some((path, identity, version));
+            state.doc_render.blocks.clear();
+            state.doc_render.layouts.clear();
+        }
+        return Some(db);
+    }
     if let Some((cached, document, v, db)) = &state.doc_render.php_db {
         if *cached == path && *document == identity && *v == version {
             return Some(db.clone());
@@ -1525,6 +1558,66 @@ mod tests {
             text(&blocks_for_region(&mut unresolved, &region)),
             "Inherited documentation unavailable."
         );
+    }
+
+    #[test]
+    fn php_reader_resolves_cross_file_parent_and_invalidates_on_generation() {
+        let parent_path = PathBuf::from("/project/vendor/acme/Base.php");
+        let child_path = PathBuf::from("/project/src/Child.php");
+        let parent = "<?php\nnamespace App;\nclass Base {\n    /** Parent summary. @return array<int, Model> */\n    public function find(): object {}\n}\n";
+        let child = "<?php\nnamespace App;\nclass Child extends Base {\n    /** {@inheritDoc} */\n    public function find(): object {}\n}\n";
+        let source = MemorySource::new();
+        source.insert(parent_path.clone(), parent);
+        source.insert(child_path.clone(), child);
+        let db = Arc::new(PhpDb::new(Arc::new(source)));
+        let mut state = EditorState::from_text(child, Language::Php);
+        state.path = Some(child_path.clone());
+        let region = php_regions(&state)
+            .into_iter()
+            .find(|region| region.literal.contains("inheritDoc"))
+            .unwrap();
+        let card = |state: &mut EditorState| {
+            blocks_for_region(state, &region)
+                .iter()
+                .filter_map(|block| match &block.kind {
+                    BlockKind::Paragraph(spans) | BlockKind::Item { spans, .. } => {
+                        Some(doc_blocks::plain_text(spans))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        set_project_php_db(&mut state, Some((1, 0, db.clone())));
+        assert!(card(&mut state).contains("Parent summary."));
+        let changed = parent.replace("Parent summary.", "Updated summary.");
+        db.set_overlay(parent_path.clone(), &changed);
+        set_project_php_db(&mut state, Some((1, 1, db.clone())));
+        let updated = card(&mut state);
+        assert!(updated.contains("Updated summary."), "{updated}");
+        assert!(!updated.contains("Parent summary."), "{updated}");
+        set_project_php_db(&mut state, Some((2, 0, db.clone())));
+        assert!(card(&mut state).contains("Updated summary."));
+        set_project_php_db(&mut state, None);
+        assert_eq!(card(&mut state), "Inherited documentation unavailable.");
+
+        let missing = MemorySource::new();
+        missing.insert(child_path.clone(), child);
+        set_project_php_db(
+            &mut state,
+            Some((3, 0, Arc::new(PhpDb::new(Arc::new(missing))))),
+        );
+        assert_eq!(card(&mut state), "Inherited documentation unavailable.");
+
+        let safe_source = MemorySource::new();
+        safe_source.insert(parent_path, parent);
+        safe_source.insert(child_path, child);
+        let safe_source: Arc<dyn rustphp_semantic::php::PhpSource> = Arc::new(safe_source);
+        let safe_db = Arc::new(PhpDb::new(Arc::new(rustphp_semantic::php::WithoutMeta(
+            safe_source,
+        ))));
+        set_project_php_db(&mut state, Some((4, 0, safe_db)));
+        assert!(card(&mut state).contains("Parent summary."));
     }
 
     /// First lines of the docstrings drawn rendered now.
