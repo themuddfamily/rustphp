@@ -18,13 +18,17 @@ fn python_call_diagnostics() -> Vec<String> {
 #[cfg(feature = "python")]
 #[test]
 fn opted_in_python_argument_inspection_runs() {
-    assert!(python_call_diagnostics().iter().any(|code| code == "PyArgumentList"));
+    assert!(python_call_diagnostics()
+        .iter()
+        .any(|code| code == "PyArgumentList"));
 }
 
 #[cfg(not(feature = "python"))]
 #[test]
 fn php_only_build_does_not_run_python_argument_inspection() {
-    assert!(!python_call_diagnostics().iter().any(|code| code == "PyArgumentList"));
+    assert!(!python_call_diagnostics()
+        .iter()
+        .any(|code| code == "PyArgumentList"));
 }
 
 #[test]
@@ -40,7 +44,7 @@ fn native_php_type_inspection_remains_available() {
     );
     let db = PhpDb::new(Arc::new(source));
     let problems = rustphp_analysis::php::inspect(&db, path);
-    assert!(problems.iter().any(|p| {
-        p.diagnostic.code == "PhpArgumentTypeMismatchInspection"
-    }));
+    assert!(problems
+        .iter()
+        .any(|p| { p.diagnostic.code == "PhpArgumentTypeMismatchInspection" }));
 }
