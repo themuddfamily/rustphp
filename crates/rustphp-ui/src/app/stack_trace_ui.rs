@@ -3,7 +3,36 @@ use super::*;
 use crate::a11y::AccessibleCombo;
 use crate::a11y::DialogWindow;
 use crate::stack_trace::{self, Analysis, Resolution};
+use rustphp_project::php::remote::PathMapping;
 use std::hash::{Hash, Hasher};
+
+fn php_trace_mappings(root: &Path) -> Vec<Vec<PathMapping>> {
+    let mut servers: Vec<_> = rustphp_project::php::PhpProjectSettings::load(root)
+        .servers
+        .iter()
+        .map(|server| server.path_mappings(root))
+        .filter(|mappings| !mappings.is_empty())
+        .collect();
+    let deployment = rustphp_deploy::DeploymentConfig::load_or_default(root);
+    if let Some(server) = deployment.default_server_entry() {
+        let mappings: Vec<_> = server
+            .effective_mappings()
+            .iter()
+            .map(|mapping| {
+                PathMapping::new(
+                    rustphp_deploy::paths::mapping_local_root(root, mapping),
+                    rustphp_deploy::paths::mapping_remote_root(server, mapping),
+                )
+            })
+            .filter(|mapping| mapping.remote.starts_with('/'))
+            .collect();
+        if !mappings.is_empty() {
+            servers.push(mappings);
+        }
+    }
+    servers
+}
+
 #[derive(Default)]
 pub(super) struct State {
     view: Option<View>,
@@ -18,6 +47,7 @@ struct View {
     remote_prefix: String,
     files: Vec<PathBuf>,
     roots: Vec<PathBuf>,
+    mappings: Vec<Vec<PathMapping>>,
     thread: Option<usize>,
     focus: bool,
     dirty: bool,
@@ -78,7 +108,13 @@ impl View {
                             .and_then(|name| by_name.get(name))
                             .map(Vec::as_slice)
                             .unwrap_or_default();
-                        stack_trace::resolve(frame, &roots, files, mapping)
+                        stack_trace::resolve_with_php_mappings(
+                            frame,
+                            &roots,
+                            files,
+                            mapping,
+                            &self.mappings,
+                        )
                     })
                     .clone()
             })
@@ -153,6 +189,11 @@ impl IdeApp {
             remote_prefix: String::new(),
             files,
             roots,
+            mappings: self
+                .project
+                .as_ref()
+                .map(|project| php_trace_mappings(&project.root))
+                .unwrap_or_default(),
             thread: None,
             focus: true,
             dirty: false,
@@ -346,5 +387,58 @@ impl IdeApp {
         } else {
             self.stack_trace_state.closed = Some(view);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pasted_php_html_uses_project_server_mapping_for_clickable_frames() {
+        use rustphp_project::php::{PhpProjectSettings, PhpServer};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let source = root.join("src/Controller/HomeController.php");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, "<?php\n".repeat(40)).unwrap();
+        let mut settings = PhpProjectSettings::load(root);
+        settings.servers.push(PhpServer {
+            name: "web".into(),
+            use_path_mappings: true,
+            mappings: vec![("$PROJECT_DIR$".into(), "/srv/site".into())],
+            ..Default::default()
+        });
+        settings.save(root).unwrap();
+        let mut view = View {
+            text: include_str!("../fixtures/stack_trace/php_framework_html.html").into(),
+            parsed: Analysis::default(),
+            paths: Vec::new(),
+            root: root.display().to_string(),
+            remote_prefix: String::new(),
+            files: vec![source.clone()],
+            roots: vec![root.to_path_buf()],
+            mappings: php_trace_mappings(root),
+            thread: None,
+            focus: false,
+            dirty: false,
+            message: None,
+            origin: "Pasted text / clipboard".into(),
+        };
+        view.analyze();
+        let index = view
+            .parsed
+            .frames
+            .iter()
+            .position(|frame| {
+                frame
+                    .source
+                    .as_ref()
+                    .is_some_and(|s| s.path.ends_with("HomeController.php") && s.line == 31)
+            })
+            .unwrap();
+        assert_eq!(view.paths[index], Resolution::Exact(source));
+        assert!(!view.dirty);
     }
 }
