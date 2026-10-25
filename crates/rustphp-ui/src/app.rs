@@ -219,6 +219,7 @@ mod path_variables_ui;
 mod php_bdd_ui;
 mod php_cms_ui;
 mod php_code_style_ui;
+mod php_console_ui;
 mod php_debug_ui;
 mod php_doc_ui;
 mod php_docs;
@@ -1130,6 +1131,8 @@ pub struct IdeApp {
     php_index: crate::php_index::PhpIndexService,
     /// Native PHP inspections of the active editor.
     php_inspections: php_inspections_ui::PhpInspections,
+    /// The terminal tab running the PHP console.
+    php_console_tab: Option<usize>,
     /// Phar Info window: (archive, manifest summary, loader stub).
     phar_info: Option<(PathBuf, String, String)>,
     /// PHP gutter icons of one editor version and PHP index generation.
@@ -1497,6 +1500,7 @@ impl IdeApp {
             symbol_indexes: Default::default(),
             php_index: Default::default(),
             php_inspections: Default::default(),
+            php_console_tab: None,
             phar_info: None,
             php_gutter: None,
             dumb_mode: Default::default(),
@@ -3555,6 +3559,15 @@ impl IdeApp {
     fn open_completion(&mut self, explicit: bool) {
         crate::performance_trace::completion_requested();
         if self.open_remote_completion(explicit) {
+            return;
+        }
+        // SQL injected into a PHP string: data source objects and keywords.
+        if self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .is_some_and(|t| t.state.language == Language::Php)
+            && self.open_database_completion(explicit)
+        {
             return;
         }
         // Framework references (route names, hooks, services, templates) in
@@ -7545,6 +7558,9 @@ impl IdeApp {
                 }
             }
             SymfonyConsole => self.open_symfony_console(),
+            PhpConsole => self.open_php_console(),
+            ExecuteInPhpConsole => self.execute_in_php_console(),
+            ImportPhpDataSources => self.import_php_data_sources(),
             FrameworkConsole => self.open_framework_console(),
             DrupalImplementHook => self.open_drupal_implement_hook(),
             RunHttpRequest => {
@@ -8739,7 +8755,7 @@ impl IdeApp {
                     ui.separator();
                     if ui.button(crate::i18n::tr_static("Import Ruff diagnostics")).clicked() { self.start_external_formatter("ruff", true); ui.close(); }
                 }); }
-                for a in [Action::ToggleTerminal, Action::OpenEditorTerminal, Action::SendSelectionToTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunDatabaseSql, Action::DatabaseResolutionScope, Action::RunHttpRequest, Action::SymfonyConsole, Action::FrameworkConsole, Action::DrupalImplementHook] {
+                for a in [Action::ToggleTerminal, Action::OpenEditorTerminal, Action::SendSelectionToTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunDatabaseSql, Action::DatabaseResolutionScope, Action::RunHttpRequest, Action::SymfonyConsole, Action::FrameworkConsole, Action::DrupalImplementHook, Action::PhpConsole, Action::ExecuteInPhpConsole, Action::ImportPhpDataSources] {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
