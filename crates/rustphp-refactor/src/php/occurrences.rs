@@ -362,7 +362,7 @@ pub(crate) fn member_family(
 pub struct Search {
     /// PHPDoc references to classes.
     pub docs: bool,
-    /// String literals holding the FQN.
+    /// String literals holding an FQN or a callable method name.
     pub strings: bool,
 }
 
@@ -729,7 +729,7 @@ fn file_occurrences(
                 }
             }
             if *member_kind == MemberKind::Method && search.strings {
-                // `[$this, 'name']` / `'Class::name'` callables are left to the user.
+                callable_method_strings(ws, path, root, name, family, out);
             }
         }
         Symbol::Namespace { name } => {
@@ -869,6 +869,112 @@ fn string_occurrences(path: &Path, root: &PhpSyntaxNode, fqn: &str, out: &mut Ve
             out.push(Occurrence {
                 path: path.to_path_buf(),
                 range: super::syntax::range(end - short.len(), end),
+                kind: OccurrenceKind::String,
+            });
+        }
+    }
+}
+
+/// Method names in resolvable callable strings (`'App\\User::save'`,
+/// `[$user, 'save']` or `[User::class, 'save']`). Dynamic receivers stay
+/// potential usages rather than being renamed as confirmed references.
+fn callable_method_strings(
+    ws: &PhpWorkspace,
+    path: &Path,
+    root: &PhpSyntaxNode,
+    name: &str,
+    family: &BTreeSet<String>,
+    out: &mut Vec<Occurrence>,
+) {
+    for token in root
+        .descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+    {
+        if tkind(&token) != T::ConstantEncapsedString {
+            continue;
+        }
+        let raw = token.text();
+        let Some(inner) = raw.get(1..raw.len().saturating_sub(1)) else {
+            continue;
+        };
+        let decoded = inner.replace("\\\\", "\\");
+        let target = if let Some((class, method)) = decoded.rsplit_once("::") {
+            if !method.eq_ignore_ascii_case(name) {
+                continue;
+            }
+            let names = NameContext::at(root, token.text_range().start());
+            let class = if class.contains('\\') {
+                class.trim_start_matches('\\').to_string()
+            } else {
+                names.resolve_class_name(class)
+            };
+            let Some(method_at) = raw.rfind("::").map(|i| i + 2) else {
+                continue;
+            };
+            (
+                PhpType::named(class),
+                token.text_range().start() + TextSize::from(method_at as u32),
+            )
+        } else {
+            if !decoded.eq_ignore_ascii_case(name) {
+                continue;
+            }
+            let Some(item) = token
+                .parent()
+                .and_then(|p| p.parent())
+                .filter(|n| kind(n) == Some(N::ArrayItem))
+            else {
+                continue;
+            };
+            let Some(array) = item.parent() else { continue };
+            let items: Vec<_> = array
+                .children()
+                .filter(|n| kind(n) == Some(N::ArrayItem))
+                .collect();
+            if items.len() != 2 || items[1] != item {
+                continue;
+            }
+            let Some(receiver) = items[0].first_child() else {
+                continue;
+            };
+            let ty = if kind(&receiver) == Some(N::ClassConstFetch) {
+                let Some(class) = receiver.first_child() else {
+                    continue;
+                };
+                let written: String = sig_tokens(&class).map(|t| t.text().to_string()).collect();
+                let names = NameContext::at(root, class.text_range().start());
+                Some(PhpType::named(names.resolve_class_name(&written)))
+            } else {
+                let written = receiver.text().to_string();
+                let written = written.trim();
+                let literal = written
+                    .strip_prefix('\'')
+                    .and_then(|s| s.strip_suffix('\''))
+                    .or_else(|| written.strip_prefix('"').and_then(|s| s.strip_suffix('"')));
+                literal
+                    .map(|class| class.replace("\\\\", "\\"))
+                    .filter(|class| ws.db.class(class.trim_start_matches('\\')).is_some())
+                    .map(|class| PhpType::named(class.trim_start_matches('\\')))
+                    .or_else(|| {
+                        rustphp_semantic::php::type_at(ws.db, path, receiver.text_range().start())
+                    })
+            };
+            let Some(ty) = ty else { continue };
+            (ty, token.text_range().start() + TextSize::from(1))
+        };
+        let (ty, start) = target;
+        if !ws
+            .db
+            .member(&ty.without_null(), MemberKind::Method, name)
+            .is_some_and(|method| family.contains(&method.class.fqn.to_ascii_lowercase()))
+        {
+            continue;
+        }
+        let end = start + TextSize::of(name);
+        if end <= token.text_range().end() - TextSize::from(1) {
+            out.push(Occurrence {
+                path: path.to_path_buf(),
+                range: TextRange::new(start, end),
                 kind: OccurrenceKind::String,
             });
         }
