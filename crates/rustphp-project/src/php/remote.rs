@@ -271,12 +271,27 @@ impl PhpTarget {
         argv: Vec<String>,
         cwd: &Path,
     ) -> Result<CommandLine, String> {
+        self.command_line_with_mappings(
+            project_root,
+            argv,
+            cwd,
+            &self.implicit_mappings(project_root),
+        )
+    }
+
+    /// Run a tool through an explicitly configured project path mapping. A
+    /// Compose service's volume mount cannot be inferred from its service name.
+    pub fn command_line_with_mappings(
+        &self,
+        project_root: &Path,
+        argv: Vec<String>,
+        cwd: &Path,
+        mappings: &[PathMapping],
+    ) -> Result<CommandLine, String> {
         let remote_cwd = if self.is_remote() {
-            Some(
-                map_to_remote(&self.implicit_mappings(project_root), cwd).ok_or_else(|| {
-                    format!("{} is not mapped into {}", cwd.display(), self.kind_label())
-                })?,
-            )
+            Some(map_to_remote(mappings, cwd).ok_or_else(|| {
+                format!("{} is not mapped into {}", cwd.display(), self.kind_label())
+            })?)
         } else {
             None
         };

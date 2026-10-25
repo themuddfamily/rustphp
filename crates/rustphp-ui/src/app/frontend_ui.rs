@@ -8,7 +8,9 @@ use super::*;
 use crate::a11y::AccessibleCombo;
 use rustphp_core::{TaskError, TaskHandle, TaskManager};
 use rustphp_packages::npm::{self, InstallState, PackageManager};
-use rustphp_project::php::remote::{DockerTarget, PhpTarget, WslTarget};
+use rustphp_project::php::remote::{
+    ComposeMode, ComposeTarget, DockerTarget, PathMapping, PhpTarget, WslTarget,
+};
 use rustphp_semantic::php::frontend::{self, AssetKind};
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +37,16 @@ pub(crate) enum NodeTarget {
     Docker {
         image: String,
     },
+    Compose {
+        service: String,
+        /// Compose files relative to the project, or absolute paths.
+        #[serde(default)]
+        compose_files: Vec<PathBuf>,
+        /// Project directory as mounted inside the selected service.
+        project_path: String,
+        #[serde(default)]
+        mode: ComposeMode,
+    },
 }
 
 /// Bind a materialized package-manager command to the project's Node target.
@@ -44,16 +56,56 @@ pub(super) fn bind_node_package_launch(
     target: &NodeTarget,
     root: &Path,
 ) -> Result<RunConfig, String> {
-    let remote = match target {
+    let (remote, mappings) = match target {
         NodeTarget::Local => return Ok(config),
-        NodeTarget::Wsl { distribution } => PhpTarget::Wsl(WslTarget {
-            distribution: distribution.clone(),
-            user: None,
-        }),
-        NodeTarget::Docker { image } => PhpTarget::Docker(DockerTarget {
-            image: image.clone(),
-            ..Default::default()
-        }),
+        NodeTarget::Wsl { distribution } => (
+            PhpTarget::Wsl(WslTarget {
+                distribution: distribution.clone(),
+                user: None,
+            }),
+            None,
+        ),
+        NodeTarget::Docker { image } => (
+            PhpTarget::Docker(DockerTarget {
+                image: image.clone(),
+                ..Default::default()
+            }),
+            None,
+        ),
+        NodeTarget::Compose {
+            service,
+            compose_files,
+            project_path,
+            mode,
+        } => {
+            if !project_path.starts_with('/')
+                || project_path.chars().any(char::is_control)
+                || project_path
+                    .split('/')
+                    .any(|part| matches!(part, "." | ".."))
+            {
+                return Err("Set an absolute project path in the Compose service".into());
+            }
+            let files = compose_files
+                .iter()
+                .map(|file| {
+                    if file.is_absolute() {
+                        file.clone()
+                    } else {
+                        root.join(file)
+                    }
+                })
+                .collect();
+            (
+                PhpTarget::Compose(ComposeTarget {
+                    service: service.clone(),
+                    compose_files: files,
+                    mode: *mode,
+                    ..Default::default()
+                }),
+                Some(vec![PathMapping::new(root, project_path.clone())]),
+            )
+        }
     };
     let RunConfigKind::Program { program, args } = &config.kind else {
         return Err("The Node package manager must be a program configuration".into());
@@ -73,7 +125,10 @@ pub(super) fn bind_node_package_launch(
     let mut argv = vec![manager.to_string()];
     argv.extend(args.iter().cloned());
     argv.extend(RunConfig::split_args(&config.parameters));
-    let command = remote.command_line(root, argv, &cwd)?;
+    let command = match mappings {
+        Some(mappings) => remote.command_line_with_mappings(root, argv, &cwd, &mappings),
+        None => remote.command_line(root, argv, &cwd),
+    }?;
     config.kind = RunConfigKind::Program {
         program: command.program,
         args: command.args,
@@ -395,6 +450,7 @@ impl IdeApp {
             NodeTarget::Local => 0,
             NodeTarget::Wsl { .. } => 1,
             NodeTarget::Docker { .. } => 2,
+            NodeTarget::Compose { .. } => 3,
         };
         let previous = target;
         ui.horizontal(|ui| {
@@ -403,12 +459,14 @@ impl IdeApp {
                 .selected_text(match target {
                     1 => "WSL",
                     2 => "Docker",
+                    3 => "Docker Compose",
                     _ => "Local",
                 })
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut target, 0, "Local");
                     ui.selectable_value(&mut target, 1, "WSL");
                     ui.selectable_value(&mut target, 2, "Docker");
+                    ui.selectable_value(&mut target, 3, "Docker Compose");
                 })
                 .combo_named("Node interpreter");
         });
@@ -419,6 +477,12 @@ impl IdeApp {
                 },
                 2 => NodeTarget::Docker {
                     image: String::new(),
+                },
+                3 => NodeTarget::Compose {
+                    service: String::new(),
+                    compose_files: Vec::new(),
+                    project_path: String::new(),
+                    mode: ComposeMode::Exec,
                 },
                 _ => NodeTarget::Local,
             };
@@ -435,6 +499,47 @@ impl IdeApp {
                 ui.horizontal(|ui| {
                     ui.label("Docker image with Node and the package manager:");
                     changed |= ui.text_edit_singleline(image).changed();
+                });
+            }
+            NodeTarget::Compose {
+                service,
+                compose_files,
+                project_path,
+                mode,
+            } => {
+                ui.horizontal(|ui| {
+                    ui.label("Compose service with Node and the package manager:");
+                    changed |= ui.text_edit_singleline(service).changed();
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Project path inside the service:");
+                    changed |= ui.text_edit_singleline(project_path).changed();
+                });
+                let mut files = compose_files
+                    .iter()
+                    .map(|file| file.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                ui.horizontal(|ui| {
+                    ui.label("Compose files (semicolon-separated; blank: default):");
+                    if ui.text_edit_singleline(&mut files).changed() {
+                        *compose_files = files
+                            .split(';')
+                            .map(str::trim)
+                            .filter(|file| !file.is_empty())
+                            .map(PathBuf::from)
+                            .collect();
+                        changed = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Container:");
+                    changed |= ui
+                        .selectable_value(mode, ComposeMode::Exec, "Exec running service")
+                        .changed();
+                    changed |= ui
+                        .selectable_value(mode, ComposeMode::Run, "Run new container")
+                        .changed();
                 });
             }
             NodeTarget::Local => {}
@@ -1122,6 +1227,182 @@ mod tests {
             root
         )
         .is_err());
+    }
+
+    #[test]
+    fn compose_package_managers_use_service_mount_files_and_working_directory() {
+        use rustphp_project::configuration_types::{ConfigurationSpec, ConfigurationType};
+
+        let root = Path::new("/projects/shop");
+        let package_dir = root.join("apps/store");
+        let target = NodeTarget::Compose {
+            service: "web".into(),
+            compose_files: vec!["compose.yml".into(), "/shared/dev compose.yml".into()],
+            project_path: "/srv/shop".into(),
+            mode: ComposeMode::Exec,
+        };
+        let settings = NodeSettings {
+            target: target.clone(),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::from_str::<NodeSettings>(&serde_json::to_string(&settings).unwrap())
+                .unwrap(),
+            settings
+        );
+        for manager in PackageManager::ALL {
+            for command in [manager.install_args(), manager.update_args(Some("catalog"))] {
+                let config = RunConfig {
+                    kind: RunConfigKind::Program {
+                        program: manager.id().into(),
+                        args: command.clone(),
+                    },
+                    working_dir: Some(package_dir.clone()),
+                    ..Default::default()
+                };
+                let bound = bind_node_package_launch(config, &target, root).unwrap();
+                let RunConfigKind::Program { program, args } = bound.kind else {
+                    panic!("package manager must remain a program");
+                };
+                assert_eq!(program, PathBuf::from("docker"));
+                let mut expected = vec![
+                    "compose".to_string(),
+                    "-f".into(),
+                    "/projects/shop/compose.yml".into(),
+                    "-f".into(),
+                    "/shared/dev compose.yml".into(),
+                    "exec".into(),
+                    "-T".into(),
+                    "-w".into(),
+                    "/srv/shop/apps/store".into(),
+                    "--".into(),
+                    "web".into(),
+                    manager.id().into(),
+                ];
+                expected.extend(command);
+                assert_eq!(args, expected);
+                assert_eq!(bound.working_dir, Some(root.to_path_buf()));
+            }
+        }
+        let mut spec = ConfigurationSpec::new(ConfigurationType::Npm);
+        spec.target = "dev".into();
+        spec.executable = "pnpm".into();
+        let configuration = RunConfig {
+            type_options: Some(spec.clone()),
+            working_dir: Some(package_dir),
+            parameters: "-- --host 0.0.0.0".into(),
+            ..Default::default()
+        };
+        let bound =
+            bind_node_package_launch(spec.materialize(&configuration).unwrap(), &target, root)
+                .unwrap();
+        let RunConfigKind::Program { args, .. } = bound.kind else {
+            panic!("npm configuration must materialize to a program");
+        };
+        assert_eq!(
+            &args[11..],
+            ["pnpm", "run", "dev", "--", "--host", "0.0.0.0"]
+        );
+        assert!(bound.parameters.is_empty());
+    }
+
+    #[test]
+    fn compose_run_mode_and_invalid_configuration_never_launch_a_local_manager() {
+        let root = Path::new("/projects/shop");
+        let config = RunConfig {
+            kind: RunConfigKind::Program {
+                program: "npm".into(),
+                args: vec!["install".into()],
+            },
+            ..Default::default()
+        };
+        let target = NodeTarget::Compose {
+            service: "web".into(),
+            compose_files: Vec::new(),
+            project_path: "/workspace".into(),
+            mode: ComposeMode::Run,
+        };
+        let bound = bind_node_package_launch(config.clone(), &target, root).unwrap();
+        assert_eq!(
+            bound.kind,
+            RunConfigKind::Program {
+                program: "docker".into(),
+                args: [
+                    "compose",
+                    "run",
+                    "--rm",
+                    "-T",
+                    "--no-deps",
+                    "-w",
+                    "/workspace",
+                    "--",
+                    "web",
+                    "npm",
+                    "install",
+                ]
+                .map(str::to_string)
+                .to_vec(),
+            }
+        );
+        for (service, project_path) in [
+            ("", "/workspace"),
+            ("-bad", "/workspace"),
+            ("web", ""),
+            ("web", "workspace"),
+            ("web", "/workspace/../escape"),
+        ] {
+            let target = NodeTarget::Compose {
+                service: service.into(),
+                compose_files: Vec::new(),
+                project_path: project_path.into(),
+                mode: ComposeMode::Run,
+            };
+            assert!(bind_node_package_launch(config.clone(), &target, root).is_err());
+        }
+        assert!(bind_node_package_launch(
+            RunConfig {
+                working_dir: Some("/outside".into()),
+                ..config.clone()
+            },
+            &target,
+            root
+        )
+        .is_err());
+        assert!(bind_node_package_launch(
+            RunConfig {
+                kind: RunConfigKind::Program {
+                    program: "/usr/bin/npm".into(),
+                    args: vec![]
+                },
+                ..config
+            },
+            &target,
+            root
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn safe_mode_refuses_compose_package_manager_launches() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut app = app(root, "package.json", r#"{"scripts":{"dev":"vite"}}"#);
+        let mut settings = app.node_settings();
+        settings.target = NodeTarget::Compose {
+            service: "web".into(),
+            compose_files: vec!["compose.yml".into()],
+            project_path: "/workspace".into(),
+            mode: ComposeMode::Exec,
+        };
+        app.save_node_settings(settings);
+        app.safe_mode = true;
+        app.run_package_manager(root, PackageManager::Npm.install_args());
+        app.run_package_manager(root, PackageManager::Npm.run_args("dev"));
+        assert!(app.run_panel.sessions.is_empty());
+        assert!(app
+            .status
+            .as_ref()
+            .is_some_and(|(message, _)| message.contains("Safe mode")));
     }
 
     #[test]
