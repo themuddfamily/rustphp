@@ -13,6 +13,10 @@ pub mod exports;
 #[path = "exports_disabled.rs"]
 pub mod exports;
 pub mod ini;
+#[cfg(feature = "python")]
+pub mod lexer;
+#[cfg(not(feature = "python"))]
+#[path = "lexer_disabled.rs"]
 pub mod lexer;
 pub mod parser;
 pub mod php;
