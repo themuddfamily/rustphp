@@ -464,6 +464,12 @@ impl IdeApp {
             let Some((package, range, prefix)) = npm::version_at(&text, caret) else {
                 return false;
             };
+            // A project can choose its npm registry URL. Never let untrusted
+            // package.json text trigger a request to that project-supplied host.
+            if self.project.is_none() || self.project_safe_mode() {
+                self.set_status("Trust the project before fetching npm package versions");
+                return explicit;
+            }
             match self.frontend.versions.get(&package).cloned() {
                 Some(Ok(versions)) => {
                     let items = npm::version_proposals(&versions, &prefix)
@@ -482,7 +488,10 @@ impl IdeApp {
                         let name = package.clone();
                         let handle = TaskManager::global()
                             .task(format!("Fetching versions of {package}"))
-                            .spawn(move |_| {
+                            .spawn(move |progress| {
+                                if progress.is_cancelled() {
+                                    return Ok(Err("cancelled".into()));
+                                }
                                 Ok(npm::registry_versions(&registry, &name)
                                     .map_err(|e| e.to_string()))
                             });
@@ -560,6 +569,12 @@ impl IdeApp {
     pub(super) fn poll_frontend(&mut self) {
         if self.project.is_some() {
             self.sync_template_data_languages();
+        }
+        if self.project.is_none() || self.project_safe_mode() {
+            if let Some((_, handle)) = self.frontend.versions_job.take() {
+                handle.cancel();
+            }
+            return;
         }
         let Some((package, handle)) = &mut self.frontend.versions_job else {
             return;
@@ -804,6 +819,36 @@ mod tests {
         app.save_node_settings(settings);
         assert_eq!(app.package_manager(root), PackageManager::Bun);
         assert_eq!(app.npm_packages()[0].1[0].name, "dev");
+    }
+
+    #[test]
+    fn untrusted_project_never_fetches_its_configured_npm_registry() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let package = r#"{"dependencies":{"vite":"^"}}"#;
+        let mut app = app(root, "package.json", package);
+        let mut settings = app.node_settings();
+        settings.registry = "http://127.0.0.1:9".into();
+        app.save_node_settings(settings);
+        caret(&mut app, package.find("" ^ "").unwrap() + 2);
+        app.safe_mode = true;
+        assert!(app.project_safe_mode());
+        assert!(app.open_frontend_completion(true));
+        assert!(app.frontend.versions_job.is_none());
+        assert!(!app.frontend.versions.contains_key("vite"));
+
+        // Revoking trust also discards a request queued while trusted.
+        app.safe_mode = false;
+        app.frontend.versions_job = Some((
+            "vite".into(),
+            TaskManager::global()
+                .task("Cached version fixture")
+                .spawn(|_| Ok(Ok(vec!["1.2.3".into()]))),
+        ));
+        app.safe_mode = true;
+        app.poll_frontend();
+        assert!(app.frontend.versions_job.is_none());
+        assert!(!app.frontend.versions.contains_key("vite"));
     }
 
     #[test]
