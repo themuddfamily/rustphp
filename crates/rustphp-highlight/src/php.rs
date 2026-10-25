@@ -47,8 +47,17 @@ const CLASS_KEYWORDS: &[K] = &[
 
 /// Highlights a PHP file (`.php`, `.phtml`, …).
 pub fn highlight_php(src: &str) -> Vec<Span> {
+    highlight_php_with_outer(src, "html")
+}
+
+/// Highlights a PHP file whose template data (inline text outside
+/// `<?php … ?>`) is in language `outer` (a [`crate::highlight_for`] name:
+/// `html`, `xml`, `javascript`, `css`, `json`, `markdown`, `text`; Settings ›
+/// Template Data Languages).
+pub fn highlight_php_with_outer(src: &str, outer: &str) -> Vec<Span> {
     let (tokens, _) = php::tokenize(src);
     let mut hl = Highlighter {
+        outer,
         src,
         tokens: &tokens,
         spans: Vec::with_capacity(tokens.len()),
@@ -78,6 +87,8 @@ enum StringKind {
 }
 
 struct Highlighter<'a> {
+    /// The template data language of inline text.
+    outer: &'a str,
     src: &'a str,
     tokens: &'a [PhpToken],
     spans: Vec<Span>,
@@ -123,7 +134,11 @@ impl Highlighter<'_> {
             K::Whitespace => return,
             K::InlineHtml => {
                 let offset = t.range.start();
-                let spans = highlight_html(self.text(i));
+                let spans = if self.outer.eq_ignore_ascii_case("html") {
+                    highlight_html(self.text(i))
+                } else {
+                    crate::highlight_for(self.outer, self.text(i))
+                };
                 self.spans.extend(spans.into_iter().map(|s| Span {
                     range: s.range + offset,
                     tag: s.tag,

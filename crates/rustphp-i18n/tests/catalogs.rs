@@ -288,7 +288,7 @@ fn ordinary_central_dialog_literals_are_translated() {
     }
     assert_eq!(
         ui.tips.len(),
-        10,
+        25,
         "all dynamic Tip-of-the-Day source keys are extracted"
     );
 }

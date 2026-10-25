@@ -949,6 +949,9 @@ impl IdeApp {
         if self.composer_gutter_run(i, line, mode) {
             return;
         }
+        if self.npm_gutter_run(i, line) {
+            return;
+        }
         if language == Language::Http {
             self.run_http_at(i, line);
             return;

@@ -841,7 +841,11 @@ impl UiStrings {
             dialogs: dialogs.labels,
             label_lists: dedup(lists.iter().chain(&untranslated_lists).cloned().collect()),
             untranslated_label_lists: dedup(untranslated_lists),
-            tips: const_strings(&app, "TIPS"),
+            tips: [
+                const_strings(&app, "PHP_TIPS"),
+                const_strings(&app, "PYTHON_TIPS"),
+            ]
+            .concat(),
             untranslated_dialogs: dialogs.untranslated,
             untranslated: menu.untranslated,
         })
@@ -864,7 +868,7 @@ impl UiStrings {
                 "central dialog labels/hints (app.rs dialogs)",
                 &self.dialogs,
             ),
-            ("Tip of the Day (app.rs TIPS)", &self.tips),
+            ("Tip of the Day (app.rs PHP_TIPS / PYTHON_TIPS)", &self.tips),
             ("label lists (for … in [ … ] loops)", &self.label_lists),
         ]
     }

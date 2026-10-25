@@ -2076,5 +2076,19 @@
   "Parent class:": "父类:",
   "Interface": "接口",
   "Trait": "特征 (Trait)",
-  "Enum": "枚举"
+  "Enum": "枚举",
+  "**Search Everywhere**: press `Shift` twice to find files, classes, functions, actions and settings from one popup.": "**随处搜索**：按两次 `Shift`，即可在一个弹出窗口中查找文件、类、函数、操作和设置。",
+  "**Alt+Enter** on a problem shows quick fixes: *Import class*, *Add return type*, *Remove unused import*, *Create method*.": "在问题处按 **Alt+Enter** 会显示快速修复：*导入类*、*添加返回类型*、*移除未使用的 import*、*创建方法*。",
+  "**Composer**: `composer.json` gets package and version completion; the ▶ in the gutter runs a script, Ctrl+Click opens the installed package.": "**Composer**：`composer.json` 支持包名和版本补全；装订区的 ▶ 运行脚本，Ctrl+单击打开已安装的包。",
+  "**Run a PHP file** with the ▶ next to `<?php` or `Ctrl+Shift+F10`; set the interpreter in Settings › PHP (local, Docker or SSH).": "**运行 PHP 文件**：使用 `<?php` 旁的 ▶ 或 `Ctrl+Shift+F10`；在 设置 › PHP 中设置解释器（本地、Docker 或 SSH）。",
+  "**Xdebug**: click the gutter to add a breakpoint and press `Shift+F9`; start listening for web sessions with the phone icon in the toolbar.": "**Xdebug**：单击装订区添加断点并按 `Shift+F9`；使用工具栏中的电话图标监听 Web 调试会话。",
+  "**PHPUnit and Pest**: run a test, a class or a directory from the gutter; failed tests are one click away from their assertion.": "**PHPUnit 和 Pest**：从装订区运行测试、类或目录；失败的测试一键即可跳到其断言。",
+  "**Quality tools**: PHPStan, Psalm, PHP_CodeSniffer, PHP CS Fixer and Pint report on the fly; configure them in Settings › PHP › Quality Tools.": "**质量工具**：PHPStan、Psalm、PHP_CodeSniffer、PHP CS Fixer 和 Pint 实时报告问题；在 设置 › PHP › Quality Tools 中配置。",
+  "**Refactorings**: `Shift+F6` renames classes, methods and variables everywhere; `Ctrl+Alt+M` extracts a method, `Ctrl+Alt+V` a variable.": "**重构**：`Shift+F6` 在所有位置重命名类、方法和变量；`Ctrl+Alt+M` 提取方法，`Ctrl+Alt+V` 提取变量。",
+  "**Laravel and Symfony**: route names, config keys, views, services and templates complete and navigate with Ctrl+Click.": "**Laravel 和 Symfony**：路由名、配置键、视图、服务和模板均可补全，并可通过 Ctrl+单击跳转。",
+  "**WordPress hooks**: Ctrl+Click a hook name in `add_action()` to jump to its `do_action()` — or the other way round.": "**WordPress 钩子**：在 `add_action()` 中 Ctrl+单击钩子名可跳转到对应的 `do_action()`，反之亦然。",
+  "**Blade and Twig** get directive / tag completion, Emmet in the markup and Ctrl+Click on `@include` / `{% include %}`.": "**Blade 和 Twig** 支持指令 / 标签补全、标记中的 Emmet，以及在 `@include` / `{% include %}` 上 Ctrl+单击。",
+  "**PHP code style**: Settings › Editor › Code Style › PHP › *Set from…* applies PSR-12, PER, Symfony, Laravel, WordPress or Drupal presets.": "**PHP 代码样式**：设置 › 编辑器 › 代码样式 › PHP › *Set from…* 可应用 PSR-12、PER、Symfony、Laravel、WordPress 或 Drupal 预设。",
+  "**npm**: the npm tool window runs `package.json` scripts with npm, Yarn, pnpm or Bun; dependency versions complete from the registry.": "**npm**：npm 工具窗口使用 npm、Yarn、pnpm 或 Bun 运行 `package.json` 脚本；依赖版本从注册表补全。",
+  "**Learn IDE Features** (Help menu) walks through completion, refactorings, Xdebug and PHPUnit in PHP practice files.": "**学习 IDE 功能**（帮助菜单）在 PHP 练习文件中引导你学习补全、重构、Xdebug 和 PHPUnit。"
 }

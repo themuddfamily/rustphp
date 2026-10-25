@@ -480,6 +480,12 @@ pub fn caret_call(src: &str, offset: usize) -> Option<CaretCall> {
         }
         None => (offset, None),
     };
+    call_before(src, from, string)
+}
+
+/// The call whose argument list contains byte `from` (found by walking back
+/// to the unmatched `(`); `string` is passed through to the result.
+pub fn call_before(src: &str, from: usize, string: Option<Range<usize>>) -> Option<CaretCall> {
     // Walk back to the unmatched `(`, counting top-level commas.
     let bytes = src.as_bytes();
     let mut level = 0i32;

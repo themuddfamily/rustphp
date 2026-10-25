@@ -2076,5 +2076,19 @@
   "Parent class:": "부모 클래스:",
   "Interface": "인터페이스",
   "Trait": "트레이트",
-  "Enum": "열거형"
+  "Enum": "열거형",
+  "**Search Everywhere**: press `Shift` twice to find files, classes, functions, actions and settings from one popup.": "**어디서나 검색**: `Shift`를 두 번 누르면 파일, 클래스, 함수, 액션, 설정을 하나의 팝업에서 찾을 수 있습니다.",
+  "**Alt+Enter** on a problem shows quick fixes: *Import class*, *Add return type*, *Remove unused import*, *Create method*.": "문제 위치에서 **Alt+Enter**를 누르면 빠른 수정이 표시됩니다: *클래스 가져오기*, *반환 타입 추가*, *사용하지 않는 import 제거*, *메서드 생성*.",
+  "**Composer**: `composer.json` gets package and version completion; the ▶ in the gutter runs a script, Ctrl+Click opens the installed package.": "**Composer**: `composer.json`에서 패키지와 버전이 자동 완성됩니다. 거터의 ▶는 스크립트를 실행하고 Ctrl+클릭은 설치된 패키지를 엽니다.",
+  "**Run a PHP file** with the ▶ next to `<?php` or `Ctrl+Shift+F10`; set the interpreter in Settings › PHP (local, Docker or SSH).": "**PHP 파일 실행**: `<?php` 옆의 ▶ 또는 `Ctrl+Shift+F10`으로 실행합니다. 인터프리터는 설정 › PHP에서 지정합니다(로컬, Docker, SSH).",
+  "**Xdebug**: click the gutter to add a breakpoint and press `Shift+F9`; start listening for web sessions with the phone icon in the toolbar.": "**Xdebug**: 거터를 클릭해 중단점을 추가하고 `Shift+F9`를 누르세요. 웹 세션은 도구 모음의 전화 아이콘으로 수신 대기합니다.",
+  "**PHPUnit and Pest**: run a test, a class or a directory from the gutter; failed tests are one click away from their assertion.": "**PHPUnit과 Pest**: 거터에서 테스트, 클래스, 디렉터리를 실행합니다. 실패한 테스트에서 한 번의 클릭으로 어서션으로 이동할 수 있습니다.",
+  "**Quality tools**: PHPStan, Psalm, PHP_CodeSniffer, PHP CS Fixer and Pint report on the fly; configure them in Settings › PHP › Quality Tools.": "**품질 도구**: PHPStan, Psalm, PHP_CodeSniffer, PHP CS Fixer, Pint가 즉시 문제를 보고합니다. 설정 › PHP › Quality Tools에서 구성하세요.",
+  "**Refactorings**: `Shift+F6` renames classes, methods and variables everywhere; `Ctrl+Alt+M` extracts a method, `Ctrl+Alt+V` a variable.": "**리팩터링**: `Shift+F6`은 클래스, 메서드, 변수의 이름을 모든 곳에서 바꾸고, `Ctrl+Alt+M`은 메서드를, `Ctrl+Alt+V`는 변수를 추출합니다.",
+  "**Laravel and Symfony**: route names, config keys, views, services and templates complete and navigate with Ctrl+Click.": "**Laravel과 Symfony**: 라우트 이름, 설정 키, 뷰, 서비스, 템플릿이 자동 완성되고 Ctrl+클릭으로 이동합니다.",
+  "**WordPress hooks**: Ctrl+Click a hook name in `add_action()` to jump to its `do_action()` — or the other way round.": "**WordPress 훅**: `add_action()`의 훅 이름을 Ctrl+클릭하면 해당 `do_action()`으로 이동합니다. 반대 방향도 가능합니다.",
+  "**Blade and Twig** get directive / tag completion, Emmet in the markup and Ctrl+Click on `@include` / `{% include %}`.": "**Blade와 Twig**에서는 디렉티브 / 태그 자동 완성, 마크업의 Emmet, `@include` / `{% include %}`의 Ctrl+클릭을 사용할 수 있습니다.",
+  "**PHP code style**: Settings › Editor › Code Style › PHP › *Set from…* applies PSR-12, PER, Symfony, Laravel, WordPress or Drupal presets.": "**PHP 코드 스타일**: 설정 › 에디터 › 코드 스타일 › PHP › *Set from…*으로 PSR-12, PER, Symfony, Laravel, WordPress, Drupal 프리셋을 적용합니다.",
+  "**npm**: the npm tool window runs `package.json` scripts with npm, Yarn, pnpm or Bun; dependency versions complete from the registry.": "**npm**: npm 도구 창에서 `package.json` 스크립트를 npm, Yarn, pnpm, Bun으로 실행합니다. 의존성 버전은 레지스트리에서 자동 완성됩니다.",
+  "**Learn IDE Features** (Help menu) walks through completion, refactorings, Xdebug and PHPUnit in PHP practice files.": "**IDE 기능 배우기**(도움말 메뉴)에서 PHP 연습 파일로 자동 완성, 리팩터링, Xdebug, PHPUnit을 익힐 수 있습니다."
 }

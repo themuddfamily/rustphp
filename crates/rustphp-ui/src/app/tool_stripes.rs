@@ -42,6 +42,7 @@ const BOTTOM: &[(BottomTool, Action)] = &[
     (BottomTool::Tests, Action::ToggleTestsView),
     (BottomTool::Packages, Action::TogglePythonPackages),
     (BottomTool::Composer, Action::ToggleComposerView),
+    (BottomTool::Npm, Action::ToggleNpmView),
     (BottomTool::Services, Action::ToggleServicesView),
     (BottomTool::Git, Action::ToggleGitView),
     (BottomTool::Branches, Action::ToggleBranchesView),
@@ -77,6 +78,7 @@ impl IdeApp {
                 Action::ToggleTestsView => "✓",
                 Action::TogglePythonPackages => "◈",
                 Action::ToggleComposerView => "♫",
+                Action::ToggleNpmView => "N",
                 Action::ToggleServicesView => "▦",
                 Action::ToggleGitView | Action::ToggleBranchesView => "⑂",
                 Action::ToggleOtherVcsView => "V",
@@ -750,7 +752,7 @@ mod tests {
 
     #[test]
     fn every_persisted_bottom_tool_has_a_stripe_action() {
-        assert_eq!(BOTTOM.len(), 27);
+        assert_eq!(BOTTOM.len(), 28);
         for &(tool, _) in BOTTOM {
             assert_eq!(layout::bottom_tool_by_title(tool.title()), Some(tool));
         }

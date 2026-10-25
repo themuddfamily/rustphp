@@ -152,6 +152,7 @@ mod hierarchy_ui;
 mod php_hierarchy_ui;
 #[cfg(test)]
 pub(crate) use php_hierarchy_ui::php_diagram_for_tests;
+mod frontend_ui;
 mod http_workspace;
 mod i18n_workspace;
 #[cfg(test)]
@@ -216,7 +217,6 @@ mod parameter_info_connected_tests;
 mod parameter_info_ui;
 mod path_variables_ui;
 mod php_bdd_ui;
-mod frontend_ui;
 mod php_cms_ui;
 mod php_code_style_ui;
 mod php_debug_ui;
@@ -8829,7 +8829,12 @@ impl IdeApp {
         };
         let dir = Settings::config_dir().join("learn");
         let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join(format!("{}.py", id.replace('-', "_")));
+        let extension = if code.starts_with("<?php") {
+            "php"
+        } else {
+            "py"
+        };
+        let path = dir.join(format!("{}.{extension}", id.replace('-', "_")));
         if let Some(i) = self
             .tabs
             .iter()
@@ -12563,7 +12568,7 @@ impl IdeApp {
             Dialog::TipOfTheDay(mut idx) => {
                 let mut open = true;
                 let theme = self.theme.clone();
-                let tips = TIPS;
+                let tips = tips();
                 idx %= tips.len();
                 egui::Window::new(crate::i18n::tr_static("Tip of the Day"))
                     .collapsible(false)
@@ -13983,7 +13988,35 @@ RustPHP is a rustphp-style IDE written in Rust. The workspace is organized as in
 See `roadmap.md` in the repository for the complete feature list and status.
 "#;
 
-const TIPS: &[&str] = &[
+/// The Tip of the Day texts of this build (PHP tips in RustPHP).
+fn tips() -> &'static [&'static str] {
+    if crate::PYTHON {
+        PYTHON_TIPS
+    } else {
+        PHP_TIPS
+    }
+}
+
+/// PHP tips of the day (roadmap "PHP onboarding content").
+const PHP_TIPS: &[&str] = &[
+    "**Search Everywhere**: press `Shift` twice to find files, classes, functions, actions and settings from one popup.",
+    "**Alt+Enter** on a problem shows quick fixes: *Import class*, *Add return type*, *Remove unused import*, *Create method*.",
+    "**Composer**: `composer.json` gets package and version completion; the ▶ in the gutter runs a script, Ctrl+Click opens the installed package.",
+    "**Run a PHP file** with the ▶ next to `<?php` or `Ctrl+Shift+F10`; set the interpreter in Settings › PHP (local, Docker or SSH).",
+    "**Xdebug**: click the gutter to add a breakpoint and press `Shift+F9`; start listening for web sessions with the phone icon in the toolbar.",
+    "**PHPUnit and Pest**: run a test, a class or a directory from the gutter; failed tests are one click away from their assertion.",
+    "**Quality tools**: PHPStan, Psalm, PHP_CodeSniffer, PHP CS Fixer and Pint report on the fly; configure them in Settings › PHP › Quality Tools.",
+    "**Refactorings**: `Shift+F6` renames classes, methods and variables everywhere; `Ctrl+Alt+M` extracts a method, `Ctrl+Alt+V` a variable.",
+    "**Laravel and Symfony**: route names, config keys, views, services and templates complete and navigate with Ctrl+Click.",
+    "**WordPress hooks**: Ctrl+Click a hook name in `add_action()` to jump to its `do_action()` — or the other way round.",
+    "**Blade and Twig** get directive / tag completion, Emmet in the markup and Ctrl+Click on `@include` / `{% include %}`.",
+    "**PHP code style**: Settings › Editor › Code Style › PHP › *Set from…* applies PSR-12, PER, Symfony, Laravel, WordPress or Drupal presets.",
+    "**Local History** keeps snapshots of every save, reformat and refactoring — Edit → Show Local History to revert.",
+    "**npm**: the npm tool window runs `package.json` scripts with npm, Yarn, pnpm or Bun; dependency versions complete from the registry.",
+    "**Learn IDE Features** (Help menu) walks through completion, refactorings, Xdebug and PHPUnit in PHP practice files.",
+];
+
+const PYTHON_TIPS: &[&str] = &[
     "**Search Everywhere**: press `Shift` twice to find files, classes, symbols, actions and settings from one popup.",
     "**Alt+Enter** shows intentions and quick fixes for the problem at the caret — including *Create function*, *Add import* and *Convert to f-string*.",
     "**Live templates**: type `main` or `iter` and press `Tab`. Surround a selection with `Ctrl+Alt+T`.",

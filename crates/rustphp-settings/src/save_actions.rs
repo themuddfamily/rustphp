@@ -29,6 +29,10 @@ pub struct Settings {
     pub upload: bool,
     pub prettier: WebTool,
     pub eslint: WebTool,
+    pub stylelint: WebTool,
+    /// Also run Prettier / ESLint on the `<script>` blocks of Blade, Twig,
+    /// PHP and HTML templates (blocks with template code are skipped).
+    pub web_tools_in_templates: bool,
     /// PHP files: the quality-tool fixer run on save (`php-cs-fixer`,
     /// `phpcs` for phpcbf, `pint`); empty runs none.
     pub php_fixer: String,
@@ -42,6 +46,8 @@ impl Default for Settings {
             run_file_watchers: true, upload: true,
             prettier: WebTool { masks: "*.js;*.jsx;*.mjs;*.cjs;*.ts;*.tsx;*.vue;*.svelte;*.html;*.css;*.scss;*.less;*.json;*.yaml;*.yml;*.md;*.markdown".into(), ..WebTool::default() },
             eslint: WebTool::default(),
+            stylelint: WebTool { masks: "*.css;*.scss;*.sass;*.less".into(), ..WebTool::default() },
+            web_tools_in_templates: false,
             php_fixer: String::new(),
             php_optimize_imports: false,
         }

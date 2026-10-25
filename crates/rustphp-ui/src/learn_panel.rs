@@ -41,7 +41,49 @@ macro_rules! step {
     };
 }
 
+/// The lessons of this build: PHP lessons in RustPHP, Python lessons with
+/// the `python` feature.
 pub fn lessons() -> Vec<Lesson> {
+    if crate::PYTHON {
+        python_lessons()
+    } else {
+        php_lessons()
+    }
+}
+
+/// PHP lessons (roadmap "PHP onboarding content"): the editor basics on PHP
+/// code, completion, refactorings, navigation, running a script, Xdebug
+/// breakpoints and PHPUnit tests. Practice files are `.php`.
+pub fn php_lessons() -> Vec<Lesson> {
+    use Action as A;
+    use Expect::*;
+    vec![
+        Lesson { id: "essentials-discover-save", module: "Essentials", title: "Discover Commands and Save", code: "<?php\n// A local practice file for finding commands and saving.\n$message = 'Welcome to RustPHP';\n", caret: (2, 0), steps: vec![step!("Press {GotoAction} to find any IDE command by name. Close the popup after exploring it.", Did(A::FindAction)), step!("Press {SaveDocument} to save this practice file. Help → Getting Started explains interpreters and Composer.", Did(A::Save))] },
+        Lesson { id: "context-actions", module: "Editor Basics", title: "Context Actions", code: "<?php\n\nuse App\\Unused;\n\nfunction greet(string $name): string\n{\n    return 'Hello, ' . $name;\n}\n", caret: (2, 6), steps: vec![step!("The import of 'App\\Unused' is not used. Press {ShowIntentionActions} to see what the IDE offers here.", Did(A::ShowIntentionActions)), step!("Pick the fix that removes the unused import and press Enter.", Lacks("use App\\Unused;"))] },
+        Lesson { id: "find-action", module: "Editor Basics", title: "Search for Actions", code: "<?php\nfunction total(array $xs){\n  return   array_sum( $xs );\n}\n", caret: (1, 0), steps: vec![step!("Every command can be found by name. Press {GotoAction}.", Did(A::FindAction)), step!("Type 'reformat', select Reformat Code and press Enter.", Did(A::ReformatCode))] },
+        Lesson { id: "duplicate-delete", module: "Editor Basics", title: "Duplicate and Delete Lines", code: "<?php\n$colors = [\n    'red',\n    'green',\n];\n", caret: (2, 4), steps: vec![step!("Press {EditorDuplicate} to duplicate the current line.", Did(A::DuplicateLine)), step!("Press {EditorDeleteLine} to delete the line again.", Did(A::DeleteLine))] },
+        Lesson { id: "move-code", module: "Editor Basics", title: "Move Code Fragments", code: "<?php\nfunction first(): int\n{\n    return 1;\n}\n\nfunction second(): int\n{\n    return 2;\n}\n\necho first(), second();\n", caret: (11, 0), steps: vec![step!("Press {MoveLineUp} to move the line up.", Did(A::MoveLineUp)), step!("Press {MoveLineDown} to move it back down.", Did(A::MoveLineDown)), step!("Put the caret on 'function second' and press {MoveStatementUp} to move the whole function above 'first'.", Did(A::MoveStatementUp))] },
+        Lesson { id: "comment", module: "Editor Basics", title: "Comment Lines", code: "<?php\n$debug = true;\n$verbose = false;\nvar_dump($debug, $verbose);\n", caret: (2, 0), steps: vec![step!("Press {CommentByLineComment} to comment out the line.", Has("// $verbose = false;")), step!("Press {CommentByLineComment} again to uncomment it.", Lacks("// $verbose"))] },
+        Lesson { id: "selection", module: "Editor Basics", title: "Expand and Shrink Selection", code: "<?php\n$result = compute($alpha, $beta * ($gamma + $delta));\n", caret: (1, 38), steps: vec![step!("Press {EditorSelectWord} to select the word at the caret.", Did(A::ExtendSelection)), step!("Press {EditorSelectWord} again to grow the selection to the enclosing expression.", Did(A::ExtendSelection)), step!("Press {EditorUnSelectWord} to shrink it back.", Did(A::ShrinkSelection))] },
+        Lesson { id: "multi-caret", module: "Editor Basics", title: "Multiple Selections", code: "<?php\n$value = 10;\n$value = $value * 2;\necho $value;\n", caret: (1, 1), steps: vec![step!("Press {SelectNextOccurrence} to select 'value'.", Did(A::AddSelectionForNextOccurrence)), step!("Press {SelectAllOccurrences} to select every occurrence.", Did(A::SelectAllOccurrences)), step!("Type 'amount' to rename all of them at once.", Lacks("value"))] },
+        Lesson { id: "folding", module: "Editor Basics", title: "Collapse and Expand", code: "<?php\nclass Shape\n{\n    public function area(): float\n    {\n        return 0.0;\n    }\n\n    public function perimeter(): float\n    {\n        return 0.0;\n    }\n}\n", caret: (3, 8), steps: vec![step!("Press {CollapseRegionAlt} to collapse the method.", Did(A::CollapseRegion)), step!("Press {ExpandRegion} to expand it.", Did(A::ExpandRegion)), step!("Press {CollapseAllRegions} to collapse everything.", Did(A::CollapseAll)), step!("Press {ExpandAllRegions} to expand everything.", Did(A::ExpandAll))] },
+        Lesson { id: "basic-completion", module: "Code Completion", title: "Basic Completion", code: "<?php\n$words = ['b', 'a'];\n$count = arr\n", caret: (2, 12), steps: vec![step!("Press {CodeCompletion} to list the functions starting with 'arr'.", Did(A::CodeCompletion)), step!("Choose 'array_sum' (or another array function) and press Enter.", Has("$count = array_"))] },
+        Lesson { id: "postfix", module: "Code Completion", title: "Postfix Completion", code: "<?php\n$count = 5;\n$count > 3\n", caret: (2, 10), steps: vec![step!("Type '.if' after the expression and press Tab: the expression becomes an if statement.", Has("if ($count > 3)"))] },
+        Lesson { id: "rename", module: "Refactorings", title: "Rename", code: "<?php\nfunction calc(int $a, int $b): int\n{\n    return $a * $b;\n}\n\necho calc(2, 3), calc(4, 5);\n", caret: (1, 10), steps: vec![step!("Press {RenameElement} to rename 'calc' everywhere.", Did(A::Rename)), step!("Type a new name such as 'multiply' and press Enter.", Lacks("calc"))] },
+        Lesson { id: "extract-variable", module: "Refactorings", title: "Extract Variable", code: "<?php\n$radius = 2.0;\necho 2 * 3.14159 * $radius;\n", caret: (2, 6), steps: vec![step!("Press {IntroduceVariable} to extract the expression into a variable.", Did(A::ExtractVariable)), step!("Choose the expression and confirm the name.", Lacks("echo 2 * 3.14159 * $radius;"))] },
+        Lesson { id: "reformat", module: "Refactorings", title: "Reformat Code", code: "<?php\nfunction  messy( $a,$b ){\n$x=$a+$b;\n  return  $x;}\n", caret: (1, 0), steps: vec![step!("Press {ReformatCode} to apply the PHP code style (Settings › Editor › Code Style › PHP).", Lacks("function  messy("))] },
+        Lesson { id: "search-everywhere", module: "Navigation", title: "Search Everywhere", code: "<?php\n// Press Shift twice to search files, classes, symbols and actions.\n", caret: (1, 0), steps: vec![step!("Press Shift twice ({SearchEverywhere}).", Did(A::SearchEverywhere))] },
+        Lesson { id: "file-structure", module: "Navigation", title: "File Structure", code: "<?php\nclass Cart\n{\n    public function add(string $item): void {}\n\n    public function remove(string $item): void {}\n\n    public function total(): int { return 0; }\n}\n", caret: (1, 0), steps: vec![step!("Press {FileStructurePopup} to see the classes and methods of this file.", Did(A::FileStructure))] },
+        Lesson { id: "declaration-usages", module: "Navigation", title: "Declaration and Usages", code: "<?php\nfunction area(int $w, int $h): int\n{\n    return $w * $h;\n}\n\necho area(2, 3);\necho area(4, 5);\n", caret: (6, 6), steps: vec![step!("Press {GotoDeclaration} to jump to the definition of 'area'.", Did(A::GoToDeclaration)), step!("Press {FindUsages} to list all the places that call it.", Did(A::FindUsages))] },
+        Lesson { id: "recent-files", module: "Navigation", title: "Recent Files", code: "<?php\n// Jump between recently opened files.\n", caret: (1, 0), steps: vec![step!("Press {RecentFiles} to open the recent files popup.", Did(A::RecentFiles))] },
+        Lesson { id: "run", module: "Run and Debug", title: "Run a PHP Script", code: "<?php\necho \"Hello from the run lesson\\n\";\n", caret: (1, 0), steps: vec![step!("Press {RunClass} to run this file with the PHP interpreter (or {Run} to run the selected configuration).", DidAny(&[A::RunContext, A::Run]))] },
+        Lesson { id: "debug", module: "Run and Debug", title: "Xdebug Breakpoints", code: "<?php\n$total = 0;\nforeach ([1, 2, 3] as $i) {\n    $total += $i;\n}\necho $total;\n", caret: (3, 4), steps: vec![step!("Press {ToggleLineBreakpoint} to put a breakpoint on this line.", Did(A::ToggleLineBreakpoint)), step!("Press {Debug} to debug the script with Xdebug; execution stops at the breakpoint.", Did(A::Debug))] },
+        Lesson { id: "phpunit", module: "Testing", title: "Run PHPUnit Tests", code: "<?php\nuse PHPUnit\\Framework\\TestCase;\n\nfinal class CalculatorTest extends TestCase\n{\n    public function testAdds(): void\n    {\n        $this->assertSame(4, 2 + 2);\n    }\n}\n", caret: (5, 20), steps: vec![step!("Press {RunClass} on the test method to run it with PHPUnit (the ▶ in the gutter does the same).", DidAny(&[A::RunContext, A::Run]))] },
+    ]
+}
+
+/// Python lessons (the `python` feature).
+pub fn python_lessons() -> Vec<Lesson> {
     use Action as A;
     use Expect::*;
     vec![
@@ -271,7 +313,12 @@ mod tests {
 
     #[test]
     fn lessons_are_well_formed() {
-        let ls = lessons();
+        let mut ls = php_lessons();
+        ls.extend(python_lessons().into_iter().map(|mut l| {
+            l.id = Box::leak(format!("py-{}", l.id).into_boxed_str());
+            l
+        }));
+        assert!(php_lessons().iter().all(|l| l.code.starts_with("<?php")));
         let mut ids = HashSet::new();
         for l in &ls {
             assert!(ids.insert(l.id), "duplicate lesson id {}", l.id);
@@ -330,9 +377,15 @@ mod tests {
             step: 0,
             path: PathBuf::new(),
         });
-        assert!(!p.observe_text("debug = True\nverbose = False\n"));
-        assert!(!p.observe_text("debug = True\n# verbose = False\n"));
-        assert!(p.observe_text("debug = True\nverbose = False\n"));
+        if crate::PYTHON {
+            assert!(!p.observe_text("debug = True\nverbose = False\n"));
+            assert!(!p.observe_text("debug = True\n# verbose = False\n"));
+            assert!(p.observe_text("debug = True\nverbose = False\n"));
+        } else {
+            assert!(!p.observe_text("<?php\n$debug = true;\n$verbose = false;\n"));
+            assert!(!p.observe_text("<?php\n$debug = true;\n// $verbose = false;\n"));
+            assert!(p.observe_text("<?php\n$debug = true;\n$verbose = false;\n"));
+        }
         let km = Keymap::default_keymap();
         assert_eq!(
             render_text("Press {EditorDuplicate} now", &km),

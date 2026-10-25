@@ -91,6 +91,34 @@ pub enum Language {
 static SMARTY_OPTIONS: std::sync::RwLock<Option<rustphp_syntax::smarty::Options>> =
     std::sync::RwLock::new(None);
 
+/// Settings › Languages & Frameworks › Template Data Languages: `(file or
+/// directory, highlighter name)`, most specific first; an empty path is the
+/// project default.
+static TEMPLATE_DATA_LANGUAGES: std::sync::RwLock<Vec<(std::path::PathBuf, String)>> =
+    std::sync::RwLock::new(Vec::new());
+
+/// Sets the template data language mappings (see [`template_data_language`]).
+pub fn set_template_data_languages(mut map: Vec<(std::path::PathBuf, String)>) {
+    map.sort_by_key(|(p, _)| std::cmp::Reverse(p.components().count()));
+    if let Ok(mut current) = TEMPLATE_DATA_LANGUAGES.write() {
+        *current = map;
+    }
+}
+
+/// The template data language (a highlighter name) of a PHP file: the
+/// most specific mapping containing it, else `html`.
+pub fn template_data_language(path: Option<&Path>) -> String {
+    let Ok(map) = TEMPLATE_DATA_LANGUAGES.read() else {
+        return "html".into();
+    };
+    map.iter()
+        .find(|(p, _)| match path {
+            Some(path) => p.as_os_str().is_empty() || path.starts_with(p),
+            None => p.as_os_str().is_empty(),
+        })
+        .map_or_else(|| "html".into(), |(_, l)| l.clone())
+}
+
 /// Sets the Smarty lexer options used for highlighting `.tpl` files.
 pub fn set_smarty_options(options: rustphp_syntax::smarty::Options) {
     if let Ok(mut current) = SMARTY_OPTIONS.write() {
@@ -1267,7 +1295,10 @@ impl EditorState {
                     &self.doc.text(),
                 ),
                 Language::Sql => rustphp_highlight::highlight_for("sql", &self.doc.text()),
-                Language::Php => rustphp_highlight::highlight_php(&self.doc.text()),
+                Language::Php => rustphp_highlight::highlight_php_with_outer(
+                    &self.doc.text(),
+                    &template_data_language(self.path.as_deref()),
+                ),
                 Language::Rst => rustphp_highlight::highlight_for("rst", &self.doc.text()),
                 Language::Dockerfile => {
                     rustphp_highlight::highlight_for("dockerfile", &self.doc.text())

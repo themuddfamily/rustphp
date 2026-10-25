@@ -11,6 +11,7 @@
 
 pub mod composer;
 pub mod distributions;
+pub mod npm;
 pub mod pip;
 pub mod project;
 pub mod pypi;
