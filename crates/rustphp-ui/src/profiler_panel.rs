@@ -302,7 +302,7 @@ impl ProfilerPanel {
                         f.total_memory_bytes
                     }
                 };
-                v.sort_by(|a, b| memory(*b).cmp(&memory(*a)));
+                v.sort_by_key(|index| std::cmp::Reverse(memory(*index)));
                 v
             }
         };
