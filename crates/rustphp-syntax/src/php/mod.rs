@@ -23,9 +23,11 @@ pub use syntax_kind::{
 };
 pub use token::{PhpToken, PhpTokenKind};
 
-/// File extensions (lower case, without the dot) treated as PHP source.
+/// File extensions (lower case, without the dot) treated as PHP source
+/// (with Drupal's `.module` / `.install` / `.theme` / `.profile` / `.engine`).
 pub const PHP_FILE_EXTENSIONS: &[&str] = &[
-    "php", "phtml", "php3", "php4", "php5", "php7", "php8", "phps", "inc",
+    "php", "phtml", "php3", "php4", "php5", "php7", "php8", "phps", "inc", "module", "install",
+    "theme", "profile", "engine",
 ];
 
 /// Whether a file name or extension denotes PHP source (case-insensitive):

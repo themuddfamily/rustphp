@@ -216,6 +216,7 @@ mod parameter_info_connected_tests;
 mod parameter_info_ui;
 mod path_variables_ui;
 mod php_bdd_ui;
+mod php_cms_ui;
 mod php_code_style_ui;
 mod php_console_ui;
 mod php_debug_ui;
@@ -1186,6 +1187,7 @@ pub struct IdeApp {
     php_preview: Option<rustphp_run::php::PreviewServer>,
     /// Symfony: the application model, the command popup.
     symfony: php_symfony_ui::Symfony,
+    cms: php_cms_ui::Cms,
     /// PHPUnit / Pest: pending coverage import, Create Test dialog, settings page.
     php_tests: php_test_ui::PhpTests,
     /// PHP quality tools: settings, on-the-fly analyses.
@@ -1465,6 +1467,7 @@ impl IdeApp {
             php_servers: Vec::new(),
             php_preview: None,
             symfony: Default::default(),
+            cms: Default::default(),
             php_tests: Default::default(),
             php_quality: Default::default(),
             php_commit: Default::default(),
@@ -3300,7 +3303,7 @@ impl IdeApp {
     /// Re-scans the project's Python files for HTTP routes (Flask/FastAPI/Django;
     /// none in the PHP-only build).
     fn scan_endpoints(&mut self) {
-        if self.symfony_endpoints() {
+        if self.symfony_endpoints() || self.cms_endpoints() {
             return;
         }
         if !crate::PYTHON {
@@ -3495,6 +3498,9 @@ impl IdeApp {
         if self.laravel_navigation(offset) {
             return;
         }
+        if self.cms_navigation(offset) {
+            return;
+        }
         if self.template_php_navigation(offset) {
             return;
         }
@@ -3545,6 +3551,14 @@ impl IdeApp {
         {
             return;
         }
+        // Framework references (route names, hooks, services, templates) in
+        // PHP strings, YAML and templates come before the PHP engine.
+        if self.open_symfony_completion(explicit) {
+            return;
+        }
+        if self.open_cms_completion(explicit) {
+            return;
+        }
         // PHP: the native engine unless the language server is chosen for completion.
         if self.open_php_completion(explicit, false) {
             return;
@@ -3568,9 +3582,6 @@ impl IdeApp {
             return;
         }
         if self.open_php_config_completion(explicit) {
-            return;
-        }
-        if self.open_symfony_completion(explicit) {
             return;
         }
         if self.open_composer_completion(explicit) {
@@ -6812,7 +6823,7 @@ impl IdeApp {
             }
             ParameterInfo => self.update_param_info(true),
             FindUsages => {
-                if !self.web_references() {
+                if !self.cms_find_usages() && !self.web_references() {
                     self.find_usages();
                 }
             }
@@ -7523,6 +7534,8 @@ impl IdeApp {
             PhpConsole => self.open_php_console(),
             ExecuteInPhpConsole => self.execute_in_php_console(),
             ImportPhpDataSources => self.import_php_data_sources(),
+            FrameworkConsole => self.open_framework_console(),
+            DrupalImplementHook => self.open_drupal_implement_hook(),
             RunHttpRequest => {
                 if let Some(i) = self.active {
                     let line = self.tabs[i]
@@ -8713,7 +8726,7 @@ impl IdeApp {
                     ui.separator();
                     if ui.button(crate::i18n::tr_static("Import Ruff diagnostics")).clicked() { self.start_external_formatter("ruff", true); ui.close(); }
                 }); }
-                for a in [Action::ToggleTerminal, Action::OpenEditorTerminal, Action::SendSelectionToTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunDatabaseSql, Action::DatabaseResolutionScope, Action::RunHttpRequest, Action::SymfonyConsole, Action::PhpConsole, Action::ExecuteInPhpConsole, Action::ImportPhpDataSources] {
+                for a in [Action::ToggleTerminal, Action::OpenEditorTerminal, Action::SendSelectionToTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunDatabaseSql, Action::DatabaseResolutionScope, Action::RunHttpRequest, Action::SymfonyConsole, Action::FrameworkConsole, Action::DrupalImplementHook, Action::PhpConsole, Action::ExecuteInPhpConsole, Action::ImportPhpDataSources] {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
@@ -13491,6 +13504,8 @@ impl eframe::App for IdeApp {
         self.poll_php_commit();
         self.poll_symfony();
         self.symfony_console_ui(&ctx);
+        self.poll_cms();
+        self.cms_popups_ui(&ctx);
         self.poll_php_debug(&ctx);
         self.poll_php_test_coverage();
         self.poll_laravel(&ctx);

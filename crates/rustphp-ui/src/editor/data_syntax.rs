@@ -44,6 +44,8 @@ pub(super) fn supports(language: Language) -> bool {
             | Language::Neon
             | Language::Blade
             | Language::Twig
+            | Language::Smarty
+            | Language::Latte
     )
 }
 impl Cache {
@@ -279,6 +281,20 @@ fn parse(
                 .into_iter()
                 .take(MAX_DIAGNOSTICS + 1)
                 .map(|p| Diagnostic::error(range(source, p.range), "twig-syntax", p.message))
+                .collect()
+        }
+        Language::Smarty | Language::Latte => {
+            let opts = if language == Language::Latte {
+                rustphp_syntax::smarty::Options::latte()
+            } else {
+                crate::editor::state::smarty_options()
+            };
+            let tokens = rustphp_syntax::smarty::tokenize(source, &opts);
+            rustphp_syntax::smarty::blocks(source, &tokens, opts.dialect)
+                .1
+                .into_iter()
+                .take(MAX_DIAGNOSTICS + 1)
+                .map(|(r, message)| Diagnostic::error(range(source, r), "smarty-syntax", message))
                 .collect()
         }
         Language::Neon => rustphp_project::php_config::phpstan::validate(

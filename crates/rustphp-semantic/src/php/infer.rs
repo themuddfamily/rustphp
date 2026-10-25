@@ -1093,7 +1093,13 @@ impl<'a> Analyzer<'a> {
                 let ty = match member.as_ref().filter(|m| kind(m) == Some(N::Identifier)) {
                     Some(m) => {
                         let name = m.text().to_string();
-                        self.call_member(&obj_ty.without_null(), name.trim(), &arg_types)
+                        let receiver = obj_ty.without_null();
+                        let called =
+                            super::meta::Called::Method(receiver.clone(), name.trim().into());
+                        match self.meta_override(node, called, &arg_types) {
+                            Some(ty) => ty,
+                            None => self.call_member(&receiver, name.trim(), &arg_types),
+                        }
                     }
                     None => {
                         if let Some(m) = &member {
@@ -1119,7 +1125,12 @@ impl<'a> Analyzer<'a> {
                 match member.as_ref().filter(|m| kind(m) == Some(N::Identifier)) {
                     Some(m) => {
                         let name = m.text().to_string();
-                        self.call_member(&class_ty, name.trim(), &arg_types)
+                        let called =
+                            super::meta::Called::Method(class_ty.clone(), name.trim().into());
+                        match self.meta_override(node, called, &arg_types) {
+                            Some(ty) => ty,
+                            None => self.call_member(&class_ty, name.trim(), &arg_types),
+                        }
                     }
                     None => PhpType::Mixed,
                 }
@@ -1547,6 +1558,13 @@ impl<'a> Analyzer<'a> {
         let Some(func) = self.db.first_function(&candidates) else {
             return PhpType::Mixed;
         };
+        if let Some(ty) = self.meta_override(
+            node,
+            super::meta::Called::Function(func.fqn.clone()),
+            &arg_types,
+        ) {
+            return ty;
+        }
         let bindings = bind_templates(
             &func.templates,
             func.params.iter().map(|p| &p.ty),
@@ -1560,6 +1578,33 @@ impl<'a> Analyzer<'a> {
             return ty;
         }
         self.inferred_function_return(&func.location, None)
+    }
+
+    /// The return type `.rustphp.meta.php` `override()` gives `call`.
+    fn meta_override(
+        &mut self,
+        node: &PhpSyntaxNode,
+        call: super::meta::Called,
+        arg_types: &[PhpType],
+    ) -> Option<PhpType> {
+        let meta = self.db.meta();
+        if meta.overrides.is_empty() {
+            return None;
+        }
+        let values: Vec<Option<String>> = call_args(node)
+            .iter()
+            .zip(arg_types.iter().chain(std::iter::repeat(&PhpType::Mixed)))
+            .map(|(n, t)| {
+                meta_string(n).or_else(|| match t {
+                    PhpType::ClassString(Some(c)) => match &**c {
+                        PhpType::Named { fqn, .. } => Some(fqn.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+            })
+            .collect();
+        meta.override_type(self.db, &call, &values, arg_types)
     }
 
     /// The return type of method `name` on `receiver` for `args`.
@@ -1714,6 +1759,15 @@ fn const_literal(n: &PhpSyntaxNode) -> Option<String> {
         .trim_start_matches('\\')
         .to_ascii_lowercase();
     matches!(text.as_str(), "true" | "false" | "null").then_some(text)
+}
+
+/// The value of a quoted string literal (`'App\\User'` → `App\User`).
+fn meta_string(n: &PhpSyntaxNode) -> Option<String> {
+    if kind(n) != Some(N::Literal) {
+        return None;
+    }
+    let t = first_token(n)?;
+    (t.kind() == T::ConstantEncapsedString).then(|| super::cms::scan::unquote(t.text()))
 }
 
 /// The value of a quoted string literal without escapes.

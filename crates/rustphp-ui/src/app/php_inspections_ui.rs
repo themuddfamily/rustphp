@@ -45,6 +45,16 @@ impl PhpSource for BuildSource {
         }
         std::fs::read_to_string(path).ok().map(Arc::from)
     }
+    fn meta_files(&self) -> Vec<PathBuf> {
+        self.0
+            .index
+            .files()
+            .iter()
+            .map(|f| &f.path)
+            .filter(|p| rustphp_semantic::php::meta::is_meta_file(p))
+            .cloned()
+            .collect()
+    }
 }
 
 /// Problems and spelling typos of one document version.

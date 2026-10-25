@@ -45,6 +45,8 @@ pub enum ConfigurationType {
     ConsoleFile,
     HttpRequest,
     PhpScript,
+    /// A framework console command (artisan, bin/console, WP-CLI, Drush, bin/magento).
+    PhpConsole,
     PhpBuiltInServer,
     PhpWebPage,
     PhpHttpRequest,
@@ -95,6 +97,7 @@ impl ConfigurationType {
         Self::ConsoleFile,
         Self::HttpRequest,
         Self::PhpScript,
+        Self::PhpConsole,
         Self::PhpBuiltInServer,
         Self::PhpWebPage,
         Self::PhpHttpRequest,
@@ -144,6 +147,7 @@ impl ConfigurationType {
             Self::ConsoleFile => "Run file in Python Console",
             Self::HttpRequest => "HTTP Request",
             Self::PhpScript => "PHP Script",
+            Self::PhpConsole => "PHP Console Command",
             Self::PhpBuiltInServer => "PHP Built-in Web Server",
             Self::PhpWebPage => "PHP Web Page",
             Self::PhpHttpRequest => "PHP HTTP Request (legacy)",
@@ -207,6 +211,7 @@ impl ConfigurationType {
         matches!(
             self,
             Self::PhpScript
+                | Self::PhpConsole
                 | Self::PhpBuiltInServer
                 | Self::PhpWebPage
                 | Self::PhpHttpRequest
@@ -436,7 +441,14 @@ impl ConfigurationSpec {
                 serde_json::json!({})
             },
             request_line: 0,
-            php: Default::default(),
+            php: crate::php_run::PhpOptions {
+                console_tool: if kind == ConfigurationType::PhpConsole {
+                    "symfony".into()
+                } else {
+                    String::new()
+                },
+                ..Default::default()
+            },
         }
     }
     pub fn label(&self) -> &'static str {
@@ -906,6 +918,46 @@ impl ConfigurationSpec {
                 RunConfigKind::Program {
                     program: program("php"),
                     args: command,
+                }
+            }
+            PhpConsole => {
+                // php [-d …] [options] <console> <command> [arguments], or the
+                // console program itself (`wp`, `drush` on PATH).
+                let script = match self.php.console_script.trim() {
+                    "" => crate::php_run::console_default(self.php.console_tool.trim()),
+                    script => script,
+                };
+                if script.is_empty() {
+                    return Err("Choose the console tool or script".into());
+                }
+                let resolved = match cfg.working_dir.as_deref() {
+                    Some(dir) if Path::new(script).is_relative() => dir.join(script),
+                    _ => PathBuf::from(script),
+                };
+                let mut command: Vec<String> = Vec::new();
+                command.extend(RunConfig::split_args(self.target.trim()));
+                command.append(&mut args);
+                if crate::php_run::console_runs_with_php(&resolved) {
+                    let mut php_args = self
+                        .php
+                        .directive_arguments(crate::php_run::XdebugStart::Always);
+                    php_args.extend(RunConfig::split_args(&cfg.interpreter_options));
+                    php_args.push(script.into());
+                    php_args.append(&mut command);
+                    RunConfigKind::Program {
+                        program: program("php"),
+                        args: php_args,
+                    }
+                } else {
+                    RunConfigKind::Program {
+                        // A bare name runs from PATH.
+                        program: if resolved.exists() || script.contains('/') {
+                            resolved
+                        } else {
+                            PathBuf::from(script)
+                        },
+                        args: command,
+                    }
                 }
             }
             PhpBuiltInServer => {

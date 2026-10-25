@@ -1,13 +1,21 @@
-//! Fold regions of Blade and Twig templates from their native lexers:
+//! Fold regions of Blade, Twig, Smarty and Latte templates from their native lexers:
 //! paired directive / tag blocks (`@foreach … @endforeach`, `{% block %} …
 //! {% endblock %}`), multi-line template comments, and the HTML structure
 //! of the markup (indentation, as for HTML files).
 
 use rustphp_core::{TextRange, TextSize};
-use rustphp_syntax::{blade, twig};
+use rustphp_syntax::{blade, smarty, twig};
 
 use super::state::Language;
 use super::syntax_support::{FoldKind, FoldRegion};
+
+fn smarty_opts(language: Language) -> smarty::Options {
+    if language == Language::Latte {
+        smarty::Options::latte()
+    } else {
+        super::state::smarty_options()
+    }
+}
 
 fn ts(n: usize) -> TextSize {
     TextSize::new(n as u32)
@@ -92,6 +100,20 @@ pub fn fold_regions(
                 }
             }
         }
+        Language::Smarty | Language::Latte => {
+            let opts = smarty_opts(language);
+            let tokens = smarty::tokenize(text, &opts);
+            let (blocks, _) = smarty::blocks(text, &tokens, opts.dialect);
+            for b in blocks {
+                out.extend(block(b.open, Some(b.close), "…", line_of));
+            }
+            for t in tokens.iter().filter(|t| t.kind == smarty::Kind::Comment) {
+                if let Some(mut r) = comment(t.range.clone(), line_of) {
+                    r.placeholder = "{* … *}".into();
+                    out.push(r);
+                }
+            }
+        }
         _ => return Vec::new(),
     }
     // The markup's own structure, where no template block starts.
@@ -151,6 +173,15 @@ pub fn matching_block(
             blocks
                 .into_iter()
                 .filter_map(|b| Some((b.open, b.close?)))
+                .find(|(open, close)| on(open) || on(close))
+        }
+        Language::Smarty | Language::Latte => {
+            let opts = smarty_opts(language);
+            let tokens = smarty::tokenize(text, &opts);
+            let (blocks, _) = smarty::blocks(text, &tokens, opts.dialect);
+            blocks
+                .into_iter()
+                .map(|b| (b.open, b.close))
                 .find(|(open, close)| on(open) || on(close))
         }
         _ => None,

@@ -1,0 +1,631 @@
+//! rustphp advanced metadata (`.rustphp.meta.php`, roadmap "rustphp
+//! metadata & attributes" and the `.rustphp.meta.php` route of "Other
+//! frameworks"): `override()` with `map()` / `type()` / `elementType()`
+//! for return types of factory-style calls (`$container->get('id')`,
+//! `app(Foo::class)`), `expectedArguments()` / `expectedReturnValues()` /
+//! `registerArgumentsSet()` for completion, and `exitPoint()`.
+//!
+//! The files are found by [`super::PhpSource::meta_files`] (a
+//! `.rustphp.meta.php` file, or any file inside a `.rustphp.meta.php`
+//! directory, in the project index) and read once per database.
+use std::path::Path;
+
+use rustc_hash::FxHashMap;
+
+use super::cms::scan::{self, unquote};
+use super::db::PhpDb;
+use super::types::PhpType;
+
+/// A function, method or constructor named in a metadata call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MetaTarget {
+    /// Lower-case FQN without the leading `\`.
+    Function(String),
+    /// Class FQN (lower-case, no `\`) and lower-case method name.
+    Method(String, String),
+}
+
+/// How `override()` computes the return type from argument `arg`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Override {
+    /// `map([key => class])`: `''` is the default, `@` stands for the argument.
+    Map(Vec<(String, String)>),
+    /// `type(n)`: the type of argument `n`.
+    Type(usize),
+    /// `elementType(n)`: the element type of array argument `n`.
+    ElementType(usize),
+}
+
+/// A value offered by `expectedArguments()` / `expectedReturnValues()`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MetaValue {
+    /// A string literal (inserted quoted).
+    String(String),
+    /// Any other expression as written (`\Foo::BAR`, `true`, `E_ALL`).
+    Expr(String),
+}
+
+impl MetaValue {
+    /// The text to insert.
+    pub fn insert(&self) -> String {
+        match self {
+            MetaValue::String(s) => format!("'{}'", s.replace('\'', "\\'")),
+            MetaValue::Expr(e) => e.clone(),
+        }
+    }
+}
+
+/// The metadata of a project.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PhpMeta {
+    pub overrides: Vec<(MetaTarget, usize, Override)>,
+    pub expected_arguments: Vec<(MetaTarget, usize, Vec<MetaValue>)>,
+    pub expected_returns: Vec<(MetaTarget, Vec<MetaValue>)>,
+    pub exit_points: Vec<MetaTarget>,
+    sets: FxHashMap<String, Vec<MetaValue>>,
+    /// `argumentsSet('name')` references to resolve: (expected args index or
+    /// usize::MAX for returns, position, set name).
+    set_refs: Vec<(bool, usize, String)>,
+}
+
+/// `\Foo::bar(0)` / `\foo()` / `new \Foo` → target and argument index.
+fn parse_target(text: &str) -> Option<(MetaTarget, usize)> {
+    let text = text.trim();
+    let (callee, arg) = match text.strip_prefix("new") {
+        Some(rest) if rest.starts_with(char::is_whitespace) => {
+            let class = rest.trim().trim_start_matches('\\');
+            let (class, arg) = match class.split_once('(') {
+                Some((c, a)) => (c, a),
+                None => (class, ")"),
+            };
+            return Some((
+                MetaTarget::Method(class.trim().to_ascii_lowercase(), "__construct".into()),
+                arg.trim_end_matches(')').trim().parse().unwrap_or(0),
+            ));
+        }
+        _ => text.split_once('(')?,
+    };
+    let index = arg
+        .trim_end()
+        .trim_end_matches(')')
+        .trim()
+        .parse()
+        .unwrap_or(0);
+    let callee = callee.trim().trim_start_matches('\\');
+    let target = match callee.split_once("::") {
+        Some((class, method)) => MetaTarget::Method(
+            class.trim_start_matches('\\').to_ascii_lowercase(),
+            method.to_ascii_lowercase(),
+        ),
+        None => MetaTarget::Function(callee.to_ascii_lowercase()),
+    };
+    Some((target, index))
+}
+
+/// Splits `text` at top-level commas (outside brackets and quotes).
+fn split_top(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut level = 0i32;
+    let mut quote: Option<char> = None;
+    let mut start = 0;
+    let mut escaped = false;
+    for (i, c) in text.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' => quote = Some(c),
+            '(' | '[' | '{' => level += 1,
+            ')' | ']' | '}' => level -= 1,
+            ',' if level == 0 => {
+                out.push(text[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let last = text[start..].trim();
+    if !last.is_empty() {
+        out.push(last);
+    }
+    out
+}
+
+/// A class name or string value: `'Foo'`, `\Foo::class`, `"@"`.
+fn scalar(text: &str) -> String {
+    let text = text.trim();
+    if text.starts_with(['\'', '"']) {
+        return unquote(text);
+    }
+    if let Some(class) = text.strip_suffix("::class") {
+        return class.trim().trim_start_matches('\\').to_string();
+    }
+    text.to_string()
+}
+
+fn value(text: &str) -> MetaValue {
+    let text = text.trim();
+    if text.starts_with(['\'', '"']) {
+        MetaValue::String(unquote(text))
+    } else {
+        MetaValue::Expr(text.to_string())
+    }
+}
+
+/// `argumentsSet('name')` → `name`.
+fn set_ref(text: &str) -> Option<String> {
+    let inner = text.trim().strip_prefix("argumentsSet")?.trim_start();
+    let inner = inner.strip_prefix('(')?.strip_suffix(')')?;
+    Some(scalar(inner))
+}
+
+fn call_parts(text: &str) -> Option<(&str, &str)> {
+    let (name, rest) = text.trim().split_once('(')?;
+    Some((
+        name.trim().trim_start_matches('\\'),
+        rest.trim_end().strip_suffix(')')?,
+    ))
+}
+
+impl PhpMeta {
+    /// Parses one metadata file.
+    pub fn parse(src: &str) -> PhpMeta {
+        let mut meta = PhpMeta::default();
+        meta.add(src);
+        meta.resolve_sets();
+        meta
+    }
+
+    /// Parses and merges metadata files.
+    pub fn from_files<'a>(texts: impl IntoIterator<Item = &'a str>) -> PhpMeta {
+        let mut meta = PhpMeta::default();
+        for text in texts {
+            meta.add(text);
+        }
+        meta.resolve_sets();
+        meta
+    }
+
+    fn add(&mut self, src: &str) {
+        for call in scan::scan(src).calls {
+            if call.receiver.is_some() {
+                continue;
+            }
+            let args: Vec<&str> = call.args.iter().map(|a| a.text.as_str()).collect();
+            match call.name.as_str() {
+                "override" if args.len() >= 2 => {
+                    let Some((target, index)) = parse_target(args[0]) else {
+                        continue;
+                    };
+                    let Some((how, inner)) = call_parts(args[1]) else {
+                        continue;
+                    };
+                    let kind = match how {
+                        "map" => {
+                            let body = inner.trim();
+                            let body = body
+                                .strip_prefix('[')
+                                .and_then(|b| b.strip_suffix(']'))
+                                .or_else(|| {
+                                    body.strip_prefix("array")
+                                        .map(str::trim_start)
+                                        .and_then(|b| b.strip_prefix('('))
+                                        .and_then(|b| b.strip_suffix(')'))
+                                })
+                                .unwrap_or(body);
+                            Override::Map(
+                                split_top(body)
+                                    .into_iter()
+                                    .filter_map(|entry| {
+                                        let (k, v) = entry.split_once("=>")?;
+                                        Some((scalar(k), scalar(v)))
+                                    })
+                                    .collect(),
+                            )
+                        }
+                        "type" => Override::Type(inner.trim().parse().unwrap_or(0)),
+                        "elementType" => Override::ElementType(inner.trim().parse().unwrap_or(0)),
+                        _ => continue,
+                    };
+                    self.overrides.push((target, index, kind));
+                }
+                "expectedArguments" if args.len() >= 2 => {
+                    let Some((target, _)) = parse_target(args[0]) else {
+                        continue;
+                    };
+                    let index = args[1].trim().parse().unwrap_or(0);
+                    let mut values = Vec::new();
+                    for a in &args[2..] {
+                        match set_ref(a) {
+                            Some(set) => {
+                                self.set_refs
+                                    .push((false, self.expected_arguments.len(), set))
+                            }
+                            None => values.extend(split_or(a).into_iter().map(value)),
+                        }
+                    }
+                    self.expected_arguments.push((target, index, values));
+                }
+                "expectedReturnValues" if !args.is_empty() => {
+                    let Some((target, _)) = parse_target(args[0]) else {
+                        continue;
+                    };
+                    let mut values = Vec::new();
+                    for a in &args[1..] {
+                        match set_ref(a) {
+                            Some(set) => {
+                                self.set_refs.push((true, self.expected_returns.len(), set))
+                            }
+                            None => values.extend(split_or(a).into_iter().map(value)),
+                        }
+                    }
+                    self.expected_returns.push((target, values));
+                }
+                "registerArgumentsSet" if !args.is_empty() => {
+                    let name = scalar(args[0]);
+                    let values = args[1..]
+                        .iter()
+                        .flat_map(|a| split_or(a))
+                        .map(value)
+                        .collect();
+                    self.sets.entry(name).or_default().extend::<Vec<_>>(values);
+                }
+                "exitPoint" if !args.is_empty() => {
+                    if let Some((target, _)) = parse_target(args[0]) {
+                        self.exit_points.push(target);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn resolve_sets(&mut self) {
+        for (returns, index, set) in std::mem::take(&mut self.set_refs) {
+            let values = self.sets.get(&set).cloned().unwrap_or_default();
+            if returns {
+                if let Some(e) = self.expected_returns.get_mut(index) {
+                    e.1.extend(values);
+                }
+            } else if let Some(e) = self.expected_arguments.get_mut(index) {
+                e.2.extend(values);
+            }
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.overrides.is_empty()
+            && self.expected_arguments.is_empty()
+            && self.expected_returns.is_empty()
+            && self.exit_points.is_empty()
+    }
+
+    /// Whether `target` names function `fqn` or method `name` of a class in
+    /// the hierarchy of `receiver`.
+    fn names(db: &PhpDb, target: &MetaTarget, call: &Called) -> bool {
+        match (target, call) {
+            (MetaTarget::Function(f), Called::Function(fqn)) => {
+                f.eq_ignore_ascii_case(fqn.trim_start_matches('\\'))
+            }
+            (MetaTarget::Method(class, method), Called::Method(receiver, name)) => {
+                method.eq_ignore_ascii_case(name)
+                    && receiver.members().iter().any(|t| match t {
+                        PhpType::Named { fqn, .. } => {
+                            fqn.eq_ignore_ascii_case(class) || db.is_subclass(fqn, class)
+                        }
+                        _ => false,
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// The return type `override()` gives a call: `values[i]` is argument
+    /// `i` as a string (a literal or a `::class`), `types[i]` its type.
+    pub fn override_type(
+        &self,
+        db: &PhpDb,
+        call: &Called,
+        values: &[Option<String>],
+        types: &[PhpType],
+    ) -> Option<PhpType> {
+        let (_, index, how) = self
+            .overrides
+            .iter()
+            .find(|(target, _, _)| Self::names(db, target, call))?;
+        match how {
+            Override::Map(entries) => {
+                let arg = values.get(*index)?.as_deref()?;
+                let mapped = entries
+                    .iter()
+                    .find(|(k, _)| k == arg)
+                    .or_else(|| entries.iter().find(|(k, _)| k.is_empty()))?;
+                let class = mapped.1.replace('@', arg);
+                let class = class.trim_start_matches('\\');
+                (!class.is_empty() && !class.contains(char::is_whitespace))
+                    .then(|| PhpType::named(class))
+            }
+            Override::Type(n) => match types.get(*n)? {
+                PhpType::ClassString(Some(t)) => Some((**t).clone()),
+                PhpType::Mixed => None,
+                t => Some(t.clone()),
+            },
+            Override::ElementType(n) => match types.get(*n)? {
+                PhpType::Array { value, .. } | PhpType::Iterable { value, .. } => {
+                    Some((**value).clone()).filter(PhpType::is_known)
+                }
+                PhpType::Shape(items) => {
+                    Some(PhpType::union(items.iter().map(|(_, t, _)| t.clone())))
+                }
+                _ => None,
+            },
+        }
+    }
+
+    /// The values `expectedArguments()` offers for argument `index` of `call`.
+    pub fn expected_arguments(&self, db: &PhpDb, call: &Called, index: usize) -> Vec<MetaValue> {
+        let mut out: Vec<MetaValue> = Vec::new();
+        for (target, i, values) in &self.expected_arguments {
+            if *i == index && Self::names(db, target, call) {
+                for v in values {
+                    if !out.contains(v) {
+                        out.push(v.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The values `expectedReturnValues()` declares for `call`.
+    pub fn expected_returns(&self, db: &PhpDb, call: &Called) -> Vec<MetaValue> {
+        self.expected_returns
+            .iter()
+            .filter(|(target, _)| Self::names(db, target, call))
+            .flat_map(|(_, v)| v.iter().cloned())
+            .collect()
+    }
+
+    /// Whether `call` never returns (`exitPoint()`).
+    pub fn is_exit_point(&self, db: &PhpDb, call: &Called) -> bool {
+        self.exit_points.iter().any(|t| Self::names(db, t, call))
+    }
+}
+
+/// `A | B` bit-flag sets are offered as their parts.
+fn split_or(text: &str) -> Vec<&str> {
+    let text = text.trim();
+    if text.starts_with(['\'', '"']) || !text.contains('|') {
+        return vec![text];
+    }
+    text.split('|').map(str::trim).collect()
+}
+
+/// A resolved call for metadata lookups.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Called {
+    /// A function FQN.
+    Function(String),
+    /// The receiver type and the method name.
+    Method(PhpType, String),
+}
+
+/// The function or method `call` (a call node) invokes, for metadata lookups.
+pub(crate) fn called(
+    db: &PhpDb,
+    unit: &super::query::Unit,
+    call: &rustphp_syntax::php::PhpSyntaxNode,
+) -> Option<Called> {
+    use rustphp_syntax::php::PhpNodeKind as N;
+    match call.kind().node()? {
+        N::FuncCall => {
+            let text = super::signature::first_name_text(call)?;
+            let candidates = unit
+                .names
+                .resolve_function_or_constant(&text, super::names::NameRole::Function);
+            let f = db.first_function(&candidates)?;
+            Some(Called::Function(f.fqn.clone()))
+        }
+        N::MethodCall | N::NullsafeMethodCall | N::StaticCall => {
+            let receiver = call.first_child()?;
+            let name = super::signature::identifier_text(call)?;
+            let ty = if call.kind().node() == Some(N::StaticCall) {
+                super::signature::static_receiver(unit, &receiver)?
+            } else {
+                unit.types.type_of(&receiver)?.without_null()
+            };
+            Some(Called::Method(ty, name))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `path` is a metadata file (`.rustphp.meta.php`, or inside a
+/// `.rustphp.meta.php` directory).
+pub fn is_meta_file(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| n == ".rustphp.meta.php")
+        || path
+            .ancestors()
+            .skip(1)
+            .any(|a| a.file_name().is_some_and(|n| n == ".rustphp.meta.php"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::php::db::MemorySource;
+    use std::sync::Arc;
+
+    const META: &str = r#"<?php
+namespace rustphp_META {
+    override(\Psr\Container\ContainerInterface::get(0), map([
+        '' => '@',
+        'logger' => \Psr\Log\LoggerInterface::class,
+        'repo' => '@Repository',
+    ]));
+    override(\app(0), map(['' => '@']));
+    override(\Demo\Factory::make(0), type(0));
+    override(\array_first(0), elementType(0));
+    registerArgumentsSet('modes', \Demo\Mode::FAST, \Demo\Mode::SLOW, 'auto');
+    expectedArguments(\Demo\Runner::run(), 0, argumentsSet('modes'));
+    expectedArguments(\setcookie(), 5, true, false);
+    expectedArguments(\json_encode(), 1, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR);
+    expectedReturnValues(\Demo\Runner::status(), 'ok', 'error');
+    exitPoint(\Demo\Runner::abort());
+}
+"#;
+
+    fn db() -> PhpDb {
+        let source = MemorySource::new();
+        source.insert(
+            "/p/Container.php",
+            "<?php namespace Psr\\Container; interface ContainerInterface { public function get(string $id); }",
+        );
+        source.insert(
+            "/p/App.php",
+            "<?php namespace App; class Container implements \\Psr\\Container\\ContainerInterface { public function get(string $id) {} }",
+        );
+        PhpDb::new(Arc::new(source))
+    }
+
+    #[test]
+    fn parses_and_applies_overrides() {
+        let meta = PhpMeta::parse(META);
+        assert_eq!(meta.overrides.len(), 4);
+        let db = db();
+        let get = Called::Method(PhpType::named("App\\Container"), "get".into());
+        let ty = |name: &str| {
+            meta.override_type(&db, &get, &[Some(name.to_string())], &[PhpType::String])
+                .map(|t| t.to_string())
+        };
+        assert_eq!(ty("App\\Mailer").as_deref(), Some("\\App\\Mailer"));
+        assert_eq!(ty("logger").as_deref(), Some("\\Psr\\Log\\LoggerInterface"));
+        assert_eq!(ty("repo").as_deref(), Some("\\repoRepository"));
+        let app = Called::Function("app".into());
+        assert_eq!(
+            meta.override_type(&db, &app, &[Some("App\\User".into())], &[])
+                .map(|t| t.to_string())
+                .as_deref(),
+            Some("\\App\\User")
+        );
+        let make = Called::Method(PhpType::named("Demo\\Factory"), "MAKE".into());
+        let class = PhpType::ClassString(Some(Box::new(PhpType::named("App\\Post"))));
+        assert_eq!(
+            meta.override_type(&db, &make, &[None], &[class])
+                .map(|t| t.to_string())
+                .as_deref(),
+            Some("\\App\\Post")
+        );
+        let first = Called::Function("array_first".into());
+        let list = PhpType::Array {
+            key: Box::new(PhpType::Int),
+            value: Box::new(PhpType::named("App\\User")),
+        };
+        assert_eq!(
+            meta.override_type(&db, &first, &[None], &[list])
+                .map(|t| t.to_string())
+                .as_deref(),
+            Some("\\App\\User")
+        );
+        // Another class's get() is not overridden.
+        let other = Called::Method(PhpType::named("App\\Other"), "get".into());
+        assert!(meta
+            .override_type(&db, &other, &[Some("x".into())], &[])
+            .is_none());
+    }
+
+    #[test]
+    fn expected_values_sets_and_exit_points() {
+        let meta = PhpMeta::parse(META);
+        let db = db();
+        let run = Called::Method(PhpType::named("Demo\\Runner"), "run".into());
+        let values: Vec<String> = meta
+            .expected_arguments(&db, &run, 0)
+            .iter()
+            .map(MetaValue::insert)
+            .collect();
+        assert_eq!(
+            values,
+            ["\\Demo\\Mode::FAST", "\\Demo\\Mode::SLOW", "'auto'"]
+        );
+        assert!(meta.expected_arguments(&db, &run, 1).is_empty());
+        let json = Called::Function("json_encode".into());
+        assert_eq!(meta.expected_arguments(&db, &json, 1).len(), 2);
+        let status = Called::Method(PhpType::named("Demo\\Runner"), "status".into());
+        assert_eq!(
+            meta.expected_returns(&db, &status),
+            [
+                MetaValue::String("ok".into()),
+                MetaValue::String("error".into())
+            ]
+        );
+        let abort = Called::Method(PhpType::named("Demo\\Runner"), "abort".into());
+        assert!(meta.is_exit_point(&db, &abort));
+        assert!(is_meta_file(Path::new("/p/.rustphp.meta.php")));
+        assert!(is_meta_file(Path::new(
+            "/p/.rustphp.meta.php/laravel.meta.php"
+        )));
+        assert!(!is_meta_file(Path::new("/p/meta.php")));
+    }
+
+    #[test]
+    fn container_get_is_typed_through_the_metadata() {
+        let source = MemorySource::new();
+        source.insert("/p/.rustphp.meta.php", META);
+        source.insert(
+            "/p/Container.php",
+            "<?php namespace Psr\\Container; interface ContainerInterface { public function get(string $id); }",
+        );
+        source.insert(
+            "/p/Mailer.php",
+            "<?php namespace App; class Mailer { public function send(): bool {} }",
+        );
+        let code = "<?php\nfunction f(\\Psr\\Container\\ContainerInterface $c) {\n  $m = $c->get(\\App\\Mailer::class);\n  $n = $c->get('App\\Mailer');\n  $m; $n;\n}\n";
+        source.insert("/p/use.php", code);
+        let db = PhpDb::new(Arc::new(source));
+        let ty = |needle: &str| {
+            let at = code.rfind(needle).unwrap() + 1;
+            crate::php::type_at(
+                &db,
+                Path::new("/p/use.php"),
+                rustphp_core::TextSize::new(at as u32),
+            )
+            .map(|t| t.to_string())
+        };
+        assert_eq!(ty("$m;").as_deref(), Some("\\App\\Mailer"));
+        assert_eq!(ty("$n;").as_deref(), Some("\\App\\Mailer"));
+    }
+
+    #[test]
+    fn expected_arguments_are_completed_first() {
+        let source = MemorySource::new();
+        source.insert("/p/.rustphp.meta.php", META);
+        source.insert(
+            "/p/Runner.php",
+            "<?php namespace Demo; class Runner { public function run($mode) {} } class Mode { const FAST = 1; const SLOW = 2; }",
+        );
+        let code = "<?php\n$r = new \\Demo\\Runner();\n$r->run();\n";
+        let db = PhpDb::new(Arc::new(source));
+        let at = code.find("run(").unwrap() + 4;
+        let options = crate::php::completion::CompletionOptions::default();
+        let result =
+            crate::php::completion::complete(&db, Path::new("/p/use.php"), code, at, &options);
+        let labels: Vec<&str> = result.items.iter().map(|i| i.label.as_str()).collect();
+        assert!(labels.contains(&"Demo\\Mode::FAST"), "{labels:?}");
+        assert!(labels.contains(&"'auto'"), "{labels:?}");
+        let fast = result
+            .items
+            .iter()
+            .find(|i| i.label == "Demo\\Mode::FAST")
+            .unwrap();
+        assert_eq!(fast.insert, "\\Demo\\Mode::FAST");
+        assert_eq!(fast.priority, 5);
+    }
+}
