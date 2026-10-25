@@ -71,7 +71,7 @@ while (true) {
         $commandId = $id;
         send($out, ['jsonrpc' => '2.0', 'id' => 9001, 'method' => 'workspace/applyEdit', 'params' => [
             'label' => 'Insert reviewed marker',
-            'edit' => ['changes' => [$uri => [['range' => range_of(1, 0, 0), 'newText' => "// applied by LSP\n"]]],
+            'edit' => ['changes' => [$uri => [['range' => range_of(1, 0, 0), 'newText' => "// applied by LSP\n"]]]],
         ]]);
         continue;
     }
