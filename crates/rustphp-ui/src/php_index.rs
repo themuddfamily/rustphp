@@ -7,7 +7,7 @@
 use rustphp_core::{TaskHandle, TaskManager};
 use rustphp_index::php::{
     stubs, NamespaceRule, ParserScanner, PhpIndex, PhpIndexFilter, PhpIndexInput, PhpIndexStats,
-    PhpOrigin, PhpRoot, TokenScanner,
+    PhpOrigin, PhpRoot,
 };
 use rustphp_project::php::composer_autoload::{AutoloadOrigin, ProjectAutoload};
 use rustphp_project::php::PhpProjectSettings;

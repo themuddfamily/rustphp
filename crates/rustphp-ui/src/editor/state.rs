@@ -446,10 +446,10 @@ pub enum LastOp {
 pub type ExternalFixes = Vec<(TextRange, Vec<rustphp_analysis::inspections::QuickFix>)>;
 
 /// See [`EditorState::phpdoc_tags`]: `(text, declaration offset) → tags`.
+pub type PhpDocTagsFn = dyn Fn(&str, usize) -> Option<Vec<String>> + Send + Sync;
+
 #[derive(Clone)]
-pub struct PhpDocTagsProvider(
-    pub std::sync::Arc<dyn Fn(&str, usize) -> Option<Vec<String>> + Send + Sync>,
-);
+pub struct PhpDocTagsProvider(pub std::sync::Arc<PhpDocTagsFn>);
 
 impl std::fmt::Debug for PhpDocTagsProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

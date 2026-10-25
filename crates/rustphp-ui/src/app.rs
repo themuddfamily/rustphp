@@ -596,6 +596,12 @@ struct ChoicePopup {
     filter: String,
 }
 
+/// PHP Code Vision usage counts: `(document, version, index generation)` and the job.
+type PhpVisionJob = (
+    (rustphp_text::DocumentId, u64, u64),
+    rustphp_core::TaskHandle<Vec<rustphp_search::code_vision::UsageLens>>,
+);
+
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 enum BottomTool {
     WebPreview,
@@ -908,10 +914,7 @@ pub struct IdeApp {
     php_native: php_native_ui::PhpNativeUi,
     php_editor: php_editor_ui::PhpEditorUi,
     /// PHP Code Vision usage counts: `(document, version, index generation)` and the job.
-    php_editor_vision: Option<(
-        (rustphp_text::DocumentId, u64, u64),
-        rustphp_core::TaskHandle<Vec<rustphp_search::code_vision::UsageLens>>,
-    )>,
+    php_editor_vision: Option<PhpVisionJob>,
     import_completion: Option<index_ui::ImportCompletionJob>,
     completion_worker: completion_worker::CompletionWorker,
     import_workflows: import_workflows::State,
