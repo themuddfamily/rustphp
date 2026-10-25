@@ -81,6 +81,60 @@ fn typed_closers_reindent() {
 }
 
 #[test]
+fn configured_php_closing_brace_formats_in_the_typing_undo_step() {
+    let source = "<?php\nif ($a) {\nfoo( 1 );  |";
+    let mut style = rustphp_settings::php_style::PhpStyle::preset("PSR-12").unwrap();
+    style.set("REFORMAT_ON_TYPING", "true");
+    let mut on = opts();
+    on.php_format_on_type = Some(style);
+    let mut e = ed(source);
+    e.insert_text("}", &on);
+    let formatted = e.doc.text();
+    assert!(formatted.contains("foo(1);\n}"), "{formatted}");
+    assert!(e.undo());
+    assert_eq!(e.doc.text(), source.replace('|', ""));
+    assert!(e.redo());
+    assert_eq!(e.doc.text(), formatted);
+
+    let mut off = ed(source);
+    off.insert_text("}", &opts());
+    assert!(off.doc.text().contains("foo( 1 );  }"));
+}
+
+#[test]
+fn php_on_type_skips_protected_html_string_large_and_debounced_edits() {
+    let mut style = rustphp_settings::php_style::PhpStyle::preset("PSR-12").unwrap();
+    style.set("REFORMAT_ON_TYPING", "true");
+    let mut on = opts();
+    on.php_format_on_type = Some(style);
+    let source = "<?php\n// @formatter:off\nif ($a) {\nfoo( 1 );  |";
+    let mut protected = ed(source);
+    protected.insert_text("}", &on);
+    assert!(protected.doc.text().contains("foo( 1 );  }"));
+
+    let mut mixed = ed("<div  class = 'x'><?php if ($a) { foo( 1 );  | ?></div>");
+    mixed.insert_text("}", &on);
+    assert!(mixed.doc.text().contains("<div  class = 'x'>"));
+    assert!(mixed.doc.text().contains("foo( 1 );  }"));
+
+    let mut string = ed("<?php\n$s = \"text |\";");
+    string.insert_text("}", &on);
+    assert!(string.doc.text().contains("$s = \"text }\";"));
+
+    let mut debounced = ed("<?php\nif ($a) {\nfoo( 1 );  |");
+    debounced.php_format_on_type_at = Some(std::time::Instant::now());
+    debounced.insert_text("}", &on);
+    assert!(debounced.doc.text().contains("foo( 1 );  }"));
+
+    let mut large = ed(&format!(
+        "<?php\n/*{}*/\nif ($a) {{ foo( 1 );  |",
+        "x".repeat(130 * 1024)
+    ));
+    large.insert_text("}", &on);
+    assert!(large.doc.text().contains("foo( 1 );  }"));
+}
+
+#[test]
 fn phpdoc_stub_on_enter() {
     let mut e = ed(
         "<?php\nclass A {\n    /**|\n    public function f(int $a, ?Foo &$b, string ...$rest): ?string\n    {\n        if (!$a) {\n            throw new \\InvalidArgumentException();\n        }\n        return 'x';\n    }\n}\n",
