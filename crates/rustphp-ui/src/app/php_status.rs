@@ -120,13 +120,20 @@ impl IdeApp {
         }
     }
 
-    /// "Listening for PHP debug connections" (phase 3 sets the port).
+    /// The actual DBGp listener drives the port label; the stopped state is
+    /// also shown so the status bar can start listening without the toolbar.
     pub(super) fn php_debug_status_widget(&mut self, ui: &mut egui::Ui) {
-        if let Some(port) = self.php_debug_listening {
-            ui.label("🐞").on_hover_text(format!(
-                "{} ({port})",
-                tr_static("Listening for PHP debug connections")
-            ));
+        let port = self.php_debug.is_listening().then_some(self.php_debug_listening).flatten();
+        let label = port.map_or_else(
+            || "PHP Debug: Off".to_string(),
+            |port| format!("PHP Debug: Listening {port}"),
+        );
+        let tooltip = port.map_or_else(
+            || "Not listening for PHP debug connections. Click to start.".to_string(),
+            |port| format!("Listening for PHP debug connections on port {port}. Click to stop."),
+        );
+        if ui.button(label).on_hover_text(tooltip).clicked() {
+            self.toggle_php_listening();
         }
     }
 
@@ -247,6 +254,72 @@ mod tests {
         assert!(texts.iter().any(|t| t == "PHP: 8.2"), "{texts:?}");
         assert!(texts.iter().any(|t| t == "No PHP interpreter"), "{texts:?}");
         drop(dir);
+    }
+
+    #[test]
+    fn status_debug_control_shows_live_port_and_toggles_listener() {
+        let (mut app, dir) = app_with_php_project(r#"{"require":{"php":"^8.2"}}"#);
+        app.settings_ui.php.ensure_loaded(Some(dir.path()));
+        app.settings_ui.php.project.debug.xdebug_ports = vec![0];
+        app.settings.chrome.hidden_status_widgets = rustphp_settings::chrome::STATUS_WIDGETS
+            .iter()
+            .map(|(id, _)| id.to_string())
+            .filter(|id| id != "php-debug")
+            .collect();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let frame = |app: &mut IdeApp, events| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    focused: true,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 100.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| app.status_bar(ui));
+                },
+            );
+            let labels: Vec<String> = output.platform_output.accesskit_update.as_ref().unwrap()
+                .nodes.iter().filter_map(|(_, node)| node.label().map(str::to_string)).collect();
+            let controls: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text().starts_with("PHP Debug:") =>
+                    Some((text.galley.text().to_string(), text.pos + text.galley.size() * 0.5)),
+                _ => None,
+            }).collect();
+            output.drop_without_applying_deltas();
+            (labels, controls)
+        };
+        let click = |app: &mut IdeApp, point| {
+            for event in [
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point, button: egui::PointerButton::Primary,
+                    pressed: true, modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: point, button: egui::PointerButton::Primary,
+                    pressed: false, modifiers: egui::Modifiers::NONE,
+                },
+            ] {
+                frame(app, vec![event]);
+            }
+        };
+        let (labels, controls) = frame(&mut app, vec![]);
+        let (off, point) = controls.first().expect("stopped debug control");
+        assert_eq!(off, "PHP Debug: Off");
+        assert!(labels.iter().any(|label| label == off), "accessible stopped control: {labels:?}");
+        click(&mut app, *point);
+        let port = app.php_debug_listening.expect("status click starts DBGp listener");
+        assert!(port > 0 && app.php_debug.is_listening());
+        let (labels, controls) = frame(&mut app, vec![]);
+        let (on, point) = controls.first().expect("listening debug control");
+        assert_eq!(on, &format!("PHP Debug: Listening {port}"));
+        assert!(labels.iter().any(|label| label == on), "accessible listening port: {labels:?}");
+        click(&mut app, *point);
+        assert!(!app.php_debug.is_listening());
+        assert_eq!(app.php_debug_listening, None);
+        assert_eq!(frame(&mut app, vec![]).1[0].0, "PHP Debug: Off");
     }
 
     #[test]

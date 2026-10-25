@@ -16,7 +16,7 @@ fn status_width(id: &str) -> f32 {
         "interpreter" => 190.0,
         "php-level" => 80.0,
         "php-interpreter" => 170.0,
-        "php-debug" => 28.0,
+        "php-debug" => 190.0,
         "status" => 220.0,
         "task" => 260.0,
         "highlighting" => 150.0,
@@ -94,6 +94,7 @@ impl IdeApp {
                 continue;
             }
             let mut visible = self.settings.chrome.status_visible(id);
+            let label = if id == "php-debug" { "PHP debug listener" } else { label };
             if ui.checkbox(&mut visible, label).changed() {
                 if visible {
                     self.settings.chrome.hidden_status_widgets.remove(id);
@@ -247,7 +248,7 @@ impl IdeApp {
             }
             "memory" => self.settings.appearance.show_memory_indicator,
             "php-level" | "php-interpreter" => self.project.is_some(),
-            "php-debug" => self.php_debug_listening.is_some(),
+            "php-debug" => self.project.is_some() || self.php_debug.is_listening(),
             // Only reserve the slot while a task is shown (or Power Save is on).
             "progress" => {
                 self.settings.power_save_mode
