@@ -14,7 +14,7 @@ use serde_json::Value;
 use super::constraint::Constraint;
 use super::executable::{detect, ComposerExecutable};
 use super::lock::{lock_out_of_date, parse_lock};
-use super::manifest::ComposerJson;
+use super::manifest::{is_platform_package, ComposerJson};
 
 /// Which Composer the project uses.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,7 +246,13 @@ pub fn banner(project: &Path, has_php_files: bool) -> Option<ComposerBanner> {
     let lock = std::fs::read_to_string(project.join("composer.lock"))
         .ok()
         .and_then(|t| parse_lock(&t).ok());
-    let wants = !manifest.require.is_empty() || !manifest.require_dev.is_empty();
+    // The PHP runtime, extensions and Composer API are platform requirements,
+    // not vendor packages to install into `vendor/`.
+    let wants = manifest
+        .require
+        .iter()
+        .chain(&manifest.require_dev)
+        .any(|(name, _)| !is_platform_package(name));
     let installed = project
         .join(&manifest.vendor_dir)
         .join("composer/installed.json")
@@ -367,6 +373,16 @@ mod tests {
         let p = dir.path();
         assert_eq!(banner(p, false), None);
         assert_eq!(banner(p, true), Some(ComposerBanner::Initialize));
+        std::fs::write(
+            p.join("composer.json"),
+            r#"{"require": {"php": ">=8.1", "ext-json": "*"}, "require-dev": {"composer-plugin-api": "^2"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            banner(p, true),
+            None,
+            "platform requirements need no vendor install"
+        );
         std::fs::write(p.join("composer.json"), r#"{"require": {"psr/log": "^3"}}"#).unwrap();
         assert_eq!(banner(p, true), Some(ComposerBanner::Install));
         std::fs::write(
