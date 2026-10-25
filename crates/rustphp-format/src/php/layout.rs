@@ -52,6 +52,8 @@ pub(crate) struct Layout<'a> {
     column: Vec<usize>,
     stack: Vec<Ctx>,
     conservative: bool,
+    /// Comment-delimited spans whose tokens and preceding trivia stay verbatim.
+    disabled: Vec<bool>,
     indent_unit: usize,
     continuation: usize,
     tabs: bool,
@@ -197,6 +199,8 @@ impl<'a> Layout<'a> {
         let mut pending_ws = String::new();
         let mut gap_start = TextSize::from(0);
         let mut conservative = false;
+        let mut disabled = Vec::new();
+        let mut formatter_off = false;
         for element in root.descendants_with_tokens() {
             let Some(token) = element.into_token() else {
                 continue;
@@ -224,6 +228,14 @@ impl<'a> Layout<'a> {
                     Some(N::InterpolatedString | N::Heredoc | N::ShellExec)
                 ) && n.first_token().as_ref() != Some(&token)
             });
+            let comment = matches!(kind, T::Comment | T::DocComment) && !in_string;
+            if comment && !formatter_off && token.text().contains("@formatter:off") {
+                formatter_off = true;
+            }
+            disabled.push(formatter_off);
+            if comment && formatter_off && token.text().contains("@formatter:on") {
+                formatter_off = false;
+            }
             items.push(Item {
                 token,
                 kind,
@@ -267,6 +279,7 @@ impl<'a> Layout<'a> {
             chop: HashSet::new(),
             stack: Vec::new(),
             conservative,
+            disabled,
             indent_unit: style.number("INDENT_SIZE").max(1),
             continuation: style.number("CONTINUATION_INDENT_SIZE"),
             tabs,
@@ -285,7 +298,9 @@ impl<'a> Layout<'a> {
             .unwrap_or_default();
         let range = TextRange::new(last_end, end);
         let original = &self.text[range];
-        let new = if self.conservative || self.items.last().is_some_and(|i| i.kind == T::InlineHtml)
+        let new = if self.conservative
+            || self.disabled.last().copied().unwrap_or(false)
+            || self.items.last().is_some_and(|i| i.kind == T::InlineHtml)
         {
             original.to_string()
         } else if original.contains('\n') || self.items.last().is_some_and(|i| i.kind == T::OpenTag)
@@ -307,6 +322,14 @@ impl<'a> Layout<'a> {
 
     pub(crate) fn len(&self) -> usize {
         self.items.len()
+    }
+
+    pub(crate) fn is_disabled(&self, i: usize) -> bool {
+        self.disabled[i]
+    }
+
+    pub(crate) fn trailing_disabled(&self) -> bool {
+        self.disabled.last().copied().unwrap_or(false)
     }
 
     fn width(&self, text: &str) -> usize {
@@ -396,7 +419,7 @@ impl<'a> Layout<'a> {
         let short_arrays = self.style.flag("FORCE_SHORT_DECLARATION_ARRAY_STYLE");
         for i in 0..self.items.len() {
             let item = &self.items[i];
-            if item.in_string {
+            if item.in_string || self.disabled[i] {
                 continue;
             }
             let text = item.token.text();
@@ -445,6 +468,9 @@ impl<'a> Layout<'a> {
                     && !self.items[open].gap_text.contains('\n')
                 {
                     if let Some(close) = self.partner[open] {
+                        if self.disabled[open..=close].contains(&true) {
+                            continue;
+                        }
                         self.replace[i] = Some(String::new());
                         self.replace[open] = Some("[".into());
                         self.replace[close] = Some("]".into());
@@ -462,6 +488,12 @@ impl<'a> Layout<'a> {
             return original;
         }
         let a = b - 1;
+        if self.disabled[b] {
+            self.line_indent[b] = original
+                .rsplit_once('\n')
+                .map_or(self.line_indent[a], |(_, indent)| self.width(indent));
+            return original;
+        }
         // `array` converted to `[`: nothing between it and `(`.
         if self.replace[a].as_deref() == Some("") {
             return String::new();
@@ -555,6 +587,9 @@ impl<'a> Layout<'a> {
         let Some(prev) = self.prev_sig(close) else {
             return;
         };
+        if self.disabled[close] || self.disabled[prev] {
+            return;
+        }
         if matches!(self.kind(prev), T::Comma | T::LBracket | T::LParen) {
             return;
         }
@@ -860,6 +895,9 @@ impl<'a> Layout<'a> {
             let Some(close) = self.partner[opener] else {
                 continue;
             };
+            if self.disabled[opener..=close].contains(&true) {
+                continue;
+            }
             let mode = self.style.choice(&format!("{prefix}_WRAP"));
             let commas: Vec<usize> = (opener + 1..close)
                 .filter(|&k| {

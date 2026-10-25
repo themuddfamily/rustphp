@@ -115,7 +115,12 @@ pub fn php_format_edits(
     };
     for i in 0..layout.len() {
         let gap = layout.item_gap(i);
-        let new_gap = newline(std::mem::take(&mut layout.gaps[i]));
+        let gap_text = std::mem::take(&mut layout.gaps[i]);
+        let new_gap = if layout.is_disabled(i) {
+            gap_text
+        } else {
+            newline(gap_text)
+        };
         if text[gap] != new_gap && wanted(gap) {
             edits.push(PhpEdit {
                 range: gap,
@@ -141,7 +146,8 @@ pub fn php_format_edits(
     }
     let (trailing, new) = layout.trailing();
     let new = newline(new);
-    if text[trailing] != new
+    if !layout.trailing_disabled()
+        && text[trailing] != new
         && (range.is_none() || range.is_some_and(|r| r.end() >= trailing.start()))
     {
         edits.push(PhpEdit {

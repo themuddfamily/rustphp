@@ -154,6 +154,52 @@ fn blank_lines_are_capped_and_methods_separated() {
 }
 
 #[test]
+fn formatter_control_comments_preserve_code_and_trivia() {
+    let input =
+        "<?php\n$a=1;\n// @formatter:off  \n  $b =ARRAY(1, TRUE);  \n\n// @formatter:on  \n$c=3;\n";
+    let output = fmt(input);
+    assert_eq!(
+        output,
+        "<?php\n\n$a = 1;\n// @formatter:off  \n  $b =ARRAY(1, TRUE);  \n\n// @formatter:on  \n$c = 3;\n"
+    );
+    let off = input.find("// @formatter:off").unwrap() as u32;
+    let on = input.find("// @formatter:on").unwrap() as u32;
+    let on_end = on + "// @formatter:on  ".len() as u32;
+    let edits = php_format_edits(input, &psr12(), None).unwrap();
+    assert!(edits
+        .iter()
+        .all(|edit| edit.range.end() <= off.into() || edit.range.start() >= on_end.into()));
+}
+
+#[test]
+fn formatter_control_comments_handle_unclosed_regions_and_crlf() {
+    let input = "<?php\r\n$a=1;\r\n// @formatter:off\r\n  $b=  2;\r\n\r\n";
+    assert_eq!(
+        fmt(input),
+        "<?php\r\n\r\n$a = 1;\r\n// @formatter:off\r\n  $b=  2;\r\n\r\n"
+    );
+    let fake = "<?php\n$s='// @formatter:off';\n$a=1;\n// @formatter:on\n$b=2;\n";
+    let out = fmt(fake);
+    assert!(out.contains("$a = 1;"), "{out}");
+    assert!(out.contains("$b = 2;"), "{out}");
+}
+
+#[test]
+fn formatter_control_comments_do_not_split_array_conversion() {
+    let style = with(&[("FORCE_SHORT_DECLARATION_ARRAY_STYLE", "true")]);
+    let input =
+        "<?php\n$a = array(1,\n// @formatter:off\n  2,\n// @formatter:on\n3);\n$b = array(4);\n";
+    let output = format_php(input, &style).unwrap();
+    assert!(output.contains("array(1,"), "{output}");
+    assert!(
+        output.contains("// @formatter:off\n  2,\n// @formatter:on"),
+        "{output}"
+    );
+    assert!(output.contains("$b = [4];"), "{output}");
+    assert_eq!(format_php(&output, &style).unwrap(), output);
+}
+
+#[test]
 fn strings_and_heredocs_are_untouched() {
     let input = "<?php\n$a = \"x  {$b [ 1 ]}  y\";\n$h = <<<EOT\n  a  =  b\n    {$c}\nEOT;\n";
     assert_eq!(fmt(input), format!("<?php\n\n{}", &input[6..]));
