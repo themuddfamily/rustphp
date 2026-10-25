@@ -748,6 +748,7 @@ pub fn validate(text: &str, project: Option<&Path>) -> Vec<ManifestProblem> {
     for m in members.iter().filter(|m| m.path.len() == 1) {
         let key = m.key();
         match ROOT_KEYS.iter().find(|(k, _, _)| *k == key) {
+            None if schema_root_key(key) => {}
             None => add(
                 m.key_range.clone(),
                 format!("Unknown property `{key}`"),
@@ -1021,6 +1022,20 @@ fn line_col_offset(text: &str, line: usize, column: usize) -> usize {
 /// `data/NOTICE-composer-schema.txt`).
 const COMPOSER_SCHEMA: &str = include_str!("../../data/composer-schema.json");
 
+fn composer_schema() -> Option<&'static serde_json::Value> {
+    static SCHEMA: std::sync::OnceLock<Option<serde_json::Value>> = std::sync::OnceLock::new();
+    SCHEMA
+        .get_or_init(|| serde_json::from_str(COMPOSER_SCHEMA).ok())
+        .as_ref()
+}
+
+fn schema_root_key(key: &str) -> bool {
+    composer_schema()
+        .and_then(|schema| schema.get("properties"))
+        .and_then(|properties| properties.get(key))
+        .is_some()
+}
+
 /// Schema violations as (member range, message).
 fn schema_problems(
     value: &serde_json::Value,
@@ -1030,7 +1045,7 @@ fn schema_problems(
         std::sync::OnceLock::new();
     let Some(validator) = VALIDATOR
         .get_or_init(|| {
-            let mut schema: serde_json::Value = serde_json::from_str(COMPOSER_SCHEMA).ok()?;
+            let mut schema = composer_schema()?.clone();
             // The bundled meta-schema (the `https` URL would be fetched).
             schema.as_object_mut()?.insert(
                 "$schema".into(),
@@ -1062,7 +1077,9 @@ fn schema_problems(
                     .map(String::as_str)
                     .eq(path[..len].iter().map(String::as_str))
             }) {
-                range = if len == path.len() {
+                range = if len == path.len() || m.kind == JsonKind::Array {
+                    // Array indices have no JsonMember of their own. Point at
+                    // the containing value rather than its unrelated key.
                     m.value_range.clone()
                 } else {
                     m.key_range.clone()
@@ -1298,6 +1315,33 @@ mod tests {
             .filter(|p| p.severity == Severity::Error)
             .collect();
         assert!(errors.is_empty(), "{errors:#?}");
+    }
+
+    #[test]
+    fn resolves_bundled_references_and_anchors_array_errors_to_values() {
+        let valid = r#"{"authors":[{"name":"Ada","email":"ada@example.test"}],"autoload":{"psr-4":{"App\\":"src/"}},"source":{"type":"git","url":"https://example.test/repo.git","reference":"abc"}}"#;
+        let errors: Vec<_> = validate(valid, None)
+            .into_iter()
+            .filter(|p| p.severity == Severity::Error || p.message.contains("Unknown property"))
+            .collect();
+        assert!(errors.is_empty(), "schema-valid referenced definitions: {errors:#?}");
+
+        let missing_name = r#"{"authors":[{"email":"ada@example.test"}]}"#;
+        let found = messages(missing_name, None);
+        assert!(found.iter().any(|(range, severity, message)| {
+            range == "[{\"email\":\"ada@example.test\"}]"
+                && *severity == Severity::Error
+                && message.contains("authors.0")
+        }), "authors $ref required name: {found:#?}");
+
+        let invalid_path = r#"{"autoload":{"psr-4":{"App\\":["src/",42]}}}"#;
+        let found = messages(invalid_path, None);
+        assert!(found.iter().any(|(range, severity, message)| {
+            range == "[\"src/\",42]" && *severity == Severity::Error
+                && message.contains("autoload.psr-4.App\\.1")
+        }), "autoload $ref validates array element types: {found:#?}");
+        assert!(messages(r#"{"nmae":"a/b"}"#, None)
+            .iter().any(|(_, _, message)| message.contains("Unknown property")));
     }
 
     #[test]
