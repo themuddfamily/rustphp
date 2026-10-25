@@ -105,6 +105,8 @@ impl PhpSharedIndex {
                         size: 0,
                         mtime: 0,
                         symbols: Vec::new(),
+                        refs: Vec::new(),
+                        todos: Vec::new(),
                     };
                     symbols.retain(|symbol| {
                         filter.admits(&super::index::PhpHit {

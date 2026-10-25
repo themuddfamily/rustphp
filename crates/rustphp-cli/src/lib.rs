@@ -17,6 +17,8 @@ pub mod ipc;
 pub mod launcher;
 pub mod logging;
 mod mini_xml;
+pub mod php_format;
+pub mod php_inspect;
 pub mod profile;
 pub mod quit_coordinator;
 pub mod report;

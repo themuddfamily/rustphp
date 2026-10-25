@@ -634,28 +634,26 @@ impl RunSession {
     }
     pub fn process_id(&self) -> Option<u32> {
         let tree = self.tree.as_ref()?;
-        self.pty
-            .as_ref()
-            .and_then(|pty| {
-                pty.child.try_lock().ok().and_then(|mut child| {
-                    if matches!(tree.poll_pty(child.as_mut()), Ok(None)) {
-                        Some(tree.pid())
-                    } else {
-                        None
-                    }
-                })
-            })
-            .or_else(|| {
-                self.child.as_ref().and_then(|child| {
-                    child.try_lock().ok().and_then(|mut child| {
-                        if matches!(tree.poll(&mut child), Ok(None)) {
-                            Some(tree.pid())
-                        } else {
-                            None
-                        }
-                    })
-                })
-            })
+        // While the background waiter holds the child lock (it polls the
+        // child under it), the child is still owned until the waiter
+        // retires it: its PID stays valid (an exited child is not reaped
+        // before the waiter's poll). Never block the caller on that lock.
+        let contended = || (!self.local_retired.load(Ordering::Acquire)).then(|| tree.pid());
+        if let Some(pty) = &self.pty {
+            return match pty.child.try_lock() {
+                Ok(mut child) => {
+                    matches!(tree.poll_pty(child.as_mut()), Ok(None)).then(|| tree.pid())
+                }
+                Err(std::sync::TryLockError::WouldBlock) => contended(),
+                Err(std::sync::TryLockError::Poisoned(_)) => None,
+            };
+        }
+        let child = self.child.as_ref()?;
+        match child.try_lock() {
+            Ok(mut child) => matches!(tree.poll(&mut child), Ok(None)).then(|| tree.pid()),
+            Err(std::sync::TryLockError::WouldBlock) => contended(),
+            Err(std::sync::TryLockError::Poisoned(_)) => None,
+        }
     }
     pub fn accepts_stdin(&self) -> bool {
         !self.redirected_input && (self.stdin.is_some() || self.pty.is_some())
@@ -1483,6 +1481,33 @@ mod tests {
             alive,
             "stopping a retired session must not signal an unrelated process group"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_id_does_not_depend_on_the_waiter_releasing_the_child_lock() {
+        let session = RunSession::spawn_command(
+            93,
+            "busy waiter",
+            Path::new("/bin/sh"),
+            &["-c".into(), "while :; do sleep 1; done".into()],
+            Path::new("/"),
+            &BTreeMap::new(),
+        );
+        let pid = session.process_id().expect("a live child has a PID");
+        let child = session.child.as_ref().expect("owned child").clone();
+        // The waiter (preempted on a loaded machine) holds the lock.
+        let guard = child.lock().unwrap();
+        assert_eq!(session.process_id(), Some(pid));
+        drop(guard);
+        let mut session = session;
+        session.stop();
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while session.process_id().is_some() && Instant::now() < deadline {
+            session.poll();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(session.process_id(), None, "a retired child has no PID");
     }
 
     #[cfg(unix)]
