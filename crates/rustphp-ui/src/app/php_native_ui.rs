@@ -300,13 +300,23 @@ impl IdeApp {
         db.set_overlay(path.clone(), &tab.state.doc.text());
         let here = (tab.view.id, tab.state.doc.version(), caret);
         match rustphp_semantic::php::signature::signature_help(&db, &path, caret) {
-            Some(help) => {
+            Some(mut help) => {
+                let start = db
+                    .parse(&path)
+                    .and_then(|parse| rustphp_semantic::php::signature::call_at(&parse.syntax_node(), caret))
+                    .map(|(call, _, _)| call.text_range().start())
+                    .unwrap_or(caret);
+                self.parameter_info_ui.update_php(
+                    tab.state.doc.identity(),
+                    start,
+                    &mut help,
+                    explicit,
+                );
                 self.param_info = Some(help);
                 self.param_info_at = Some(here);
             }
             None => {
-                self.param_info = None;
-                self.param_info_at = None;
+                self.close_parameter_info();
                 if explicit {
                     self.set_status("No parameter info available");
                 }
@@ -440,6 +450,50 @@ mod tests {
             .docstring
             .unwrap_or_default()
             .contains("The display name."));
+    }
+
+    #[test]
+    fn native_php_overload_popup_tracks_named_arguments_and_manual_choice() {
+        let source = "<?php namespace App;\n/** @method static find(int $id, string $by) */\nclass Repo { public function find(int $id) {} }\n(new Repo)->find(by: 'name', id: 1);\n";
+        let (mut app, _dir) = php_app(source);
+        let named = source.find("'name'").unwrap() + 1;
+        caret_at(&mut app, named);
+        app.update_param_info(true);
+        let help = app.param_info.as_ref().expect("native Parameter Info");
+        assert_eq!(help.overloads, 2);
+        assert_eq!((help.active_signature, help.active), (1, Some(1)));
+        assert!(help.label.contains("string $by"));
+
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        for time in [0.0, 0.02] {
+            ctx.run_ui(egui::RawInput {
+                time: Some(time),
+                focused: true,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 650.0))),
+                ..Default::default()
+            }, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| app.editor_area(ui));
+            }).drop_without_applying_deltas();
+        }
+        assert!(app.tabs[app.active.unwrap()].view.caret_screen_rect.is_some());
+        assert_eq!(app.param_info.as_ref().unwrap().active_signature, 1);
+
+        app.update_param_info(true);
+        assert_eq!(app.param_info.as_ref().unwrap().active_signature, 0,
+            "a second Ctrl+P cycles to the real declaration");
+        caret_at(&mut app, source.find("id: 1").unwrap() + "id: ".len());
+        app.update_param_info(false);
+        assert_eq!(app.param_info.as_ref().unwrap().active_signature, 0,
+            "manual choice survives moving within the same call");
+        assert_eq!(app.param_info.as_ref().unwrap().active, Some(0));
+        caret_at(&mut app, source.rfind(";\n").unwrap() + 1);
+        app.update_param_info(false);
+        assert!(app.param_info.is_none(), "leaving the call closes the popup");
+        caret_at(&mut app, named);
+        app.update_param_info(false);
+        assert_eq!(app.param_info.as_ref().unwrap().active_signature, 1,
+            "a new popup chooses the named-argument overload again");
     }
 
     #[test]
