@@ -8,7 +8,7 @@ use super::*;
 use crate::a11y::AccessibleCombo;
 use rustphp_core::{TaskError, TaskHandle, TaskManager};
 use rustphp_packages::npm::{self, InstallState, PackageManager};
-use rustphp_project::php::remote::{PhpTarget, WslTarget};
+use rustphp_project::php::remote::{DockerTarget, PhpTarget, WslTarget};
 use rustphp_semantic::php::frontend::{self, AssetKind};
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +32,9 @@ pub(crate) enum NodeTarget {
     Wsl {
         distribution: String,
     },
+    Docker {
+        image: String,
+    },
 }
 
 /// Bind a materialized package-manager command to the project's Node target.
@@ -41,15 +44,26 @@ pub(super) fn bind_node_package_launch(
     target: &NodeTarget,
     root: &Path,
 ) -> Result<RunConfig, String> {
-    let NodeTarget::Wsl { distribution } = target else {
-        return Ok(config);
+    let remote = match target {
+        NodeTarget::Local => return Ok(config),
+        NodeTarget::Wsl { distribution } => PhpTarget::Wsl(WslTarget {
+            distribution: distribution.clone(),
+            user: None,
+        }),
+        NodeTarget::Docker { image } => PhpTarget::Docker(DockerTarget {
+            image: image.clone(),
+            ..Default::default()
+        }),
     };
     let RunConfigKind::Program { program, args } = &config.kind else {
         return Err("The Node package manager must be a program configuration".into());
     };
     let cwd = config.working_dir_in(root);
     if program.is_absolute() {
-        return Err("Choose a package manager on the WSL PATH, not a local executable".into());
+        return Err(format!(
+            "Choose a package manager on the {} PATH, not a local executable",
+            remote.kind_label()
+        ));
     }
     let manager = program.to_string_lossy();
     let manager = manager
@@ -59,11 +73,7 @@ pub(super) fn bind_node_package_launch(
     let mut argv = vec![manager.to_string()];
     argv.extend(args.iter().cloned());
     argv.extend(RunConfig::split_args(&config.parameters));
-    let command = PhpTarget::Wsl(WslTarget {
-        distribution: distribution.clone(),
-        user: None,
-    })
-    .command_line(root, argv, &cwd)?;
+    let command = remote.command_line(root, argv, &cwd)?;
     config.kind = RunConfigKind::Program {
         program: command.program,
         args: command.args,
@@ -381,33 +391,53 @@ impl IdeApp {
         let packages = self.npm_packages();
         let root = self.project_root();
         let mut node = self.node_settings();
-        let mut target = usize::from(matches!(node.target, NodeTarget::Wsl { .. }));
+        let mut target = match &node.target {
+            NodeTarget::Local => 0,
+            NodeTarget::Wsl { .. } => 1,
+            NodeTarget::Docker { .. } => 2,
+        };
         let previous = target;
         ui.horizontal(|ui| {
             ui.label("Node interpreter:");
             egui::ComboBox::from_id_salt("npm_node_target")
-                .selected_text(if target == 0 { "Local" } else { "WSL" })
+                .selected_text(match target {
+                    1 => "WSL",
+                    2 => "Docker",
+                    _ => "Local",
+                })
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut target, 0, "Local");
                     ui.selectable_value(&mut target, 1, "WSL");
+                    ui.selectable_value(&mut target, 2, "Docker");
                 })
                 .combo_named("Node interpreter");
         });
         if target != previous {
-            node.target = if target == 0 {
-                NodeTarget::Local
-            } else {
-                NodeTarget::Wsl {
+            node.target = match target {
+                1 => NodeTarget::Wsl {
                     distribution: String::new(),
-                }
+                },
+                2 => NodeTarget::Docker {
+                    image: String::new(),
+                },
+                _ => NodeTarget::Local,
             };
         }
         let mut changed = target != previous;
-        if let NodeTarget::Wsl { distribution } = &mut node.target {
-            ui.horizontal(|ui| {
-                ui.label("WSL distribution (blank: default):");
-                changed |= ui.text_edit_singleline(distribution).changed();
-            });
+        match &mut node.target {
+            NodeTarget::Wsl { distribution } => {
+                ui.horizontal(|ui| {
+                    ui.label("WSL distribution (blank: default):");
+                    changed |= ui.text_edit_singleline(distribution).changed();
+                });
+            }
+            NodeTarget::Docker { image } => {
+                ui.horizontal(|ui| {
+                    ui.label("Docker image with Node and the package manager:");
+                    changed |= ui.text_edit_singleline(image).changed();
+                });
+            }
+            NodeTarget::Local => {}
         }
         if changed {
             self.save_node_settings(node);
@@ -976,6 +1006,141 @@ mod tests {
             Path::new("/unmapped-linux-project")
         )
         .is_err());
+    }
+
+    #[test]
+    fn docker_package_managers_mount_the_project_and_keep_working_directories() {
+        use rustphp_project::configuration_types::{ConfigurationSpec, ConfigurationType};
+
+        let root = Path::new("/projects/shop");
+        let package_dir = root.join("apps/store");
+        let target = NodeTarget::Docker {
+            image: "node:22".into(),
+        };
+        let settings = NodeSettings {
+            target: target.clone(),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::from_str::<NodeSettings>(&serde_json::to_string(&settings).unwrap())
+                .unwrap(),
+            settings
+        );
+        for manager in PackageManager::ALL {
+            for command in [manager.install_args(), manager.update_args(Some("catalog"))] {
+                let config = RunConfig {
+                    kind: RunConfigKind::Program {
+                        program: manager.id().into(),
+                        args: command.clone(),
+                    },
+                    working_dir: Some(package_dir.clone()),
+                    ..Default::default()
+                };
+                let bound = bind_node_package_launch(config, &target, root).unwrap();
+                let RunConfigKind::Program { program, args } = bound.kind else {
+                    panic!("package manager must remain a program");
+                };
+                assert_eq!(program, PathBuf::from("docker"));
+                let mut expected = vec![
+                    "run".to_string(),
+                    "--rm".into(),
+                    "-i".into(),
+                    "-v".into(),
+                    "/projects/shop:/opt/project".into(),
+                    "-w".into(),
+                    "/opt/project/apps/store".into(),
+                    "--entrypoint=".into(),
+                    "node:22".into(),
+                    manager.id().into(),
+                ];
+                expected.extend(command);
+                assert_eq!(args, expected);
+                assert_eq!(bound.working_dir, Some(root.to_path_buf()));
+            }
+        }
+        let mut spec = ConfigurationSpec::new(ConfigurationType::Npm);
+        spec.target = "dev".into();
+        spec.executable = "pnpm".into();
+        let configuration = RunConfig {
+            type_options: Some(spec.clone()),
+            working_dir: Some(package_dir),
+            parameters: "-- --host 0.0.0.0".into(),
+            ..Default::default()
+        };
+        let bound =
+            bind_node_package_launch(spec.materialize(&configuration).unwrap(), &target, root)
+                .unwrap();
+        let RunConfigKind::Program { args, .. } = bound.kind else {
+            panic!("npm configuration must materialize to a program");
+        };
+        assert_eq!(
+            &args[9..],
+            ["pnpm", "run", "dev", "--", "--host", "0.0.0.0"]
+        );
+        assert!(bound.parameters.is_empty());
+        let invalid = RunConfig {
+            kind: RunConfigKind::Program {
+                program: "npm".into(),
+                args: vec!["install".into()],
+            },
+            ..Default::default()
+        };
+        assert!(bind_node_package_launch(
+            invalid.clone(),
+            &NodeTarget::Docker {
+                image: String::new()
+            },
+            root
+        )
+        .is_err());
+        assert!(bind_node_package_launch(
+            invalid.clone(),
+            &NodeTarget::Docker {
+                image: "-bad".into()
+            },
+            root
+        )
+        .is_err());
+        assert!(bind_node_package_launch(
+            RunConfig {
+                working_dir: Some("/outside".into()),
+                ..invalid.clone()
+            },
+            &target,
+            root
+        )
+        .is_err());
+        assert!(bind_node_package_launch(
+            RunConfig {
+                kind: RunConfigKind::Program {
+                    program: "/usr/bin/npm".into(),
+                    args: vec![]
+                },
+                ..invalid
+            },
+            &target,
+            root
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn safe_mode_refuses_docker_package_manager_launches() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut app = app(root, "package.json", r#"{"scripts":{"dev":"vite"}}"#);
+        let mut settings = app.node_settings();
+        settings.target = NodeTarget::Docker {
+            image: "node:22".into(),
+        };
+        app.save_node_settings(settings);
+        app.safe_mode = true;
+        app.run_package_manager(root, PackageManager::Npm.install_args());
+        assert!(app.run_panel.sessions.is_empty());
+        assert!(app
+            .status
+            .as_ref()
+            .is_some_and(|(message, _)| message.contains("Safe mode")));
     }
 
     #[test]
