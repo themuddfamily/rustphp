@@ -17,7 +17,10 @@ fn python_library_walk_follows_feature_mode() {
     if cfg!(feature = "python") {
         assert!(files.iter().any(|file| file.path.ends_with("model.py")));
     } else {
-        assert!(files.is_empty(), "PHP-only mode must not walk Python libraries");
+        assert!(
+            files.is_empty(),
+            "PHP-only mode must not walk Python libraries"
+        );
     }
 }
 
@@ -38,9 +41,15 @@ fn caller_supplied_project_source_list_remains_indexable() {
             ..Default::default()
         },
         &roots,
-        vec![SourceFile { root: 0, path: source }],
+        vec![SourceFile {
+            root: 0,
+            path: source,
+        }],
         &[],
-        &BuildOptions { threads: 1, ..Default::default() },
+        &BuildOptions {
+            threads: 1,
+            ..Default::default()
+        },
         &progress,
     )
     .unwrap();
@@ -51,5 +60,8 @@ fn caller_supplied_project_source_list_remains_indexable() {
 #[test]
 fn php_declarations_do_not_depend_on_python_library_walk() {
     let symbols = rustphp_index::php::extract::scan("<?php namespace App; class Model {}");
-    assert!(symbols.symbols.iter().any(|symbol| symbol.fqn == "App\\Model"));
+    assert!(symbols
+        .symbols
+        .iter()
+        .any(|symbol| symbol.fqn == "App\\Model"));
 }
