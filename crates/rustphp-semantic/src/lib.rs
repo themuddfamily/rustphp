@@ -38,11 +38,19 @@ pub mod runtime_docs;
 pub mod runtime_types;
 pub mod scope;
 pub mod static_cond;
+#[cfg(feature = "python")]
+mod stub_annotations;
+#[cfg(not(feature = "python"))]
+#[path = "stub_annotations_disabled.rs"]
 mod stub_annotations;
 pub mod stub_docs;
 pub mod template_context;
 pub mod template_jinja;
 pub mod types;
+#[cfg(feature = "typeshed")]
+pub mod typeshed;
+#[cfg(not(feature = "typeshed"))]
+#[path = "typeshed_disabled.rs"]
 pub mod typeshed;
 pub mod usages;
 
