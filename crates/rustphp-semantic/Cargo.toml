@@ -11,7 +11,7 @@ build = "build.rs"
 default = ["python"]
 # Cython declarations, pytest fixtures, PEP 484 type-comment inference and
 # typeshed are Python-only. PHP semantic queries stay available without them.
-python = ["typeshed", "rustphp-syntax/python"]
+python = ["typeshed", "rustphp-syntax/python", "rustphp-index/python"]
 # Embeds the bundled typeshed Python stubs (~30 MB). Python-only; the default
 # `rustphp` binary leaves it off (see the `python` feature of rustphp-ui).
 typeshed = []

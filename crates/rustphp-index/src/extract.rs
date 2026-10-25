@@ -11,8 +11,11 @@
 //! The result depends only on the file's text, never on its path, so it can be
 //! cached by content hash and shared between machines (see [`crate::store`]).
 
+#[cfg(feature = "python")]
 use rustc_hash::FxHashMap;
-use rustphp_syntax::ast::{self, AstNode};
+use rustphp_syntax::ast;
+#[cfg(feature = "python")]
+use rustphp_syntax::ast::AstNode;
 use rustphp_syntax::{SyntaxKind, SyntaxNode};
 
 /// What kind of declaration a [`Symbol`] is.
@@ -118,18 +121,28 @@ pub struct FileSymbols {
 pub const MAX_SYMBOLS_PER_FILE: usize = 20_000;
 /// Details longer than this (in bytes) are cut with an ellipsis.
 pub const MAX_DETAIL: usize = 160;
+#[cfg(feature = "python")]
 const MAX_CLASS_DEPTH: u32 = 12;
 /// Statements nested deeper in `if` / `try` / `with` blocks are not visited
 /// (CPython allows 100 indentation levels; the walk recurses per level).
+#[cfg(feature = "python")]
 const MAX_BLOCK_DEPTH: u32 = 100;
 
 /// Parses `text` and extracts its symbols.
+#[cfg(feature = "python")]
 pub fn extract(text: &str) -> FileSymbols {
     let parse = rustphp_syntax::parse(text);
     extract_from(&parse.syntax_node(), text)
 }
 
+/// Python symbol extraction is unavailable in a PHP-only build.
+#[cfg(not(feature = "python"))]
+pub fn extract(_text: &str) -> FileSymbols {
+    FileSymbols::default()
+}
+
 /// Extracts the symbols of an already parsed file (`root` is the module node of `text`).
+#[cfg(feature = "python")]
 pub fn extract_from(root: &SyntaxNode, text: &str) -> FileSymbols {
     let mut ex = Extractor {
         lines: line_starts(text),
@@ -147,6 +160,12 @@ pub fn extract_from(root: &SyntaxNode, text: &str) -> FileSymbols {
     ex.out
 }
 
+/// Python symbol extraction is unavailable in a PHP-only build.
+#[cfg(not(feature = "python"))]
+pub fn extract_from(_root: &SyntaxNode, _text: &str) -> FileSymbols {
+    FileSymbols::default()
+}
+
 /// Base expression of a class that is not a (dotted) name: a call
 /// (`with_metaclass(M, Base)`), a starred argument, an expression.
 pub const DYNAMIC_BASE: &str = "*";
@@ -155,6 +174,7 @@ pub const DYNAMIC_BASE: &str = "*";
 /// `pkg.mod.Base`; subscripts are dropped (`Generic[T]` is `Generic`) and any
 /// other expression is [`DYNAMIC_BASE`]. Hierarchy queries resolve them
 /// lazily, only for classes whose base names can match.
+#[cfg(feature = "python")]
 pub fn declared_bases(class: &ast::ClassDef) -> Vec<String> {
     fn dotted(expr: ast::Expr, depth: u32) -> Option<String> {
         if depth > 32 {
@@ -178,6 +198,12 @@ pub fn declared_bases(class: &ast::ClassDef) -> Vec<String> {
         .collect()
 }
 
+#[cfg(not(feature = "python"))]
+pub fn declared_bases(_class: &ast::ClassDef) -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(feature = "python")]
 fn line_starts(text: &str) -> Vec<u32> {
     let mut starts = vec![0u32];
     starts.extend(
@@ -189,6 +215,7 @@ fn line_starts(text: &str) -> Vec<u32> {
     starts
 }
 
+#[cfg(feature = "python")]
 struct Extractor {
     lines: Vec<u32>,
     out: FileSymbols,
@@ -198,6 +225,7 @@ struct Extractor {
     nesting: u32,
 }
 
+#[cfg(feature = "python")]
 impl Extractor {
     fn line_of(&self, offset: u32) -> u32 {
         (self.lines.partition_point(|s| *s <= offset).max(1) - 1) as u32
@@ -648,10 +676,12 @@ impl Extractor {
     }
 }
 
+#[cfg(feature = "python")]
 fn is_dunder_all(e: &ast::Expr) -> bool {
     matches!(e.clone().unparen(), ast::Expr::Name(n) if n.name_text() == "__all__")
 }
 
+#[cfg(feature = "python")]
 fn is_dunder(name: &str) -> bool {
     name.len() > 4 && name.starts_with("__") && name.ends_with("__")
 }
@@ -715,7 +745,7 @@ pub fn cut(mut s: String, max: usize) -> String {
     s
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 pub(crate) mod tests {
     use super::*;
 
