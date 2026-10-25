@@ -537,3 +537,49 @@ fn project_wide_inspections_without_golden_fixtures() {
         .iter()
         .any(|c| c == registry::INTERNAL_USAGE));
 }
+
+/// Members of a class whose ancestor is not declared (an uninstalled dev
+/// dependency such as PHPUnit's `TestCase`) are not reported undefined;
+/// a complete hierarchy still is.
+#[test]
+fn incomplete_hierarchies_do_not_report_undefined_members() {
+    let path = PathBuf::from("/p/src/FooTest.php");
+    let text = "<?php\nnamespace App\\Tests;\n\nuse PHPUnit\\Framework\\TestCase;\n\nabstract class Base extends TestCase {}\n\nfinal class FooTest extends Base\n{\n    public function testIt(): void\n    {\n        $this->assertSame(1, 1);\n        self::assertTrue(true);\n        $this->helper->x;\n    }\n}\n\nfinal class Known\n{\n    public function run(): void\n    {\n        $this->missing();\n    }\n}\n";
+    let db = db_with(&[(path.clone(), text.to_string())]);
+    let problems = super::inspect(&db, &path);
+    let methods: Vec<String> = problems
+        .iter()
+        .filter(|p| {
+            p.diagnostic.code.as_str() == UNDEFINED_METHOD
+                || p.diagnostic.code.as_str() == UNDEFINED_FIELD
+        })
+        .map(|p| p.diagnostic.message.clone())
+        .collect();
+    assert_eq!(
+        methods,
+        ["Method 'missing' not found in 'Known'"],
+        "{}",
+        render(text, &problems)
+    );
+
+    let path = PathBuf::from("/p/src/External.php");
+    let text = r#"<?php
+namespace App\Tests;
+class ViaTrait {
+    use \Optional\MissingTrait;
+    public function run(): void { $this->unknown(); }
+}
+class ViaInterface implements \Optional\MissingInterface {
+    public function run(): void { $this->unknown(); }
+}
+"#;
+    let db = db_with(&[(path.clone(), text.to_string())]);
+    let problems = super::inspect(&db, &path);
+    assert!(
+        !problems
+            .iter()
+            .any(|p| p.diagnostic.code.as_str() == UNDEFINED_METHOD),
+        "{}",
+        render(text, &problems)
+    );
+}
