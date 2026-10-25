@@ -87,6 +87,11 @@ pub struct PhpCompletion {
     pub imports: Vec<Option<(String, String)>>,
     /// Library declarations were left out (a second invocation adds them).
     pub more_on_second_press: bool,
+    /// Where the caret is: `member`, `static`, `variable`, `expression`,
+    /// `doc`, … (for plugin completion contributors).
+    pub context: String,
+    /// For `member`/`static`: the receiver's class names.
+    pub receiver: Vec<String>,
 }
 
 impl PhpCompletion {
@@ -292,6 +297,25 @@ fn complete_inner(
             filter(&mut out, word.ident, word.dollar);
             return out;
         }
+    }
+    match &ctx {
+        Ctx::Member(receiver) => {
+            out.context = "member".into();
+            if let Some(t) = unit.types.type_of(receiver) {
+                out.receiver = t.class_names().into_iter().map(str::to_string).collect();
+            } else if let Some(c) = unit.class.as_ref().filter(|_| receiver.text() == "$this") {
+                out.receiver = vec![c.fqn.clone()];
+            }
+        }
+        Ctx::Static(receiver) => {
+            out.context = "static".into();
+            if let Some(t) = static_receiver(&unit, receiver) {
+                out.receiver = t.class_names().into_iter().map(str::to_string).collect();
+            }
+        }
+        Ctx::Variable => out.context = "variable".into(),
+        Ctx::Names(Names::Expression { .. }) => out.context = "expression".into(),
+        _ => {}
     }
     match ctx {
         Ctx::Member(receiver) => member_completion(&file, &receiver, &mut out),

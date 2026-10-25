@@ -3,6 +3,7 @@
 //! compiled container XML dump, `bin/console` JSON output and the sources),
 //! and the completion/navigation contexts in PHP, YAML and Twig-related code.
 pub mod context;
+pub mod extras;
 pub mod scan;
 
 use std::collections::BTreeMap;
@@ -158,6 +159,7 @@ pub struct Command {
 
 /// What the IDE knows about a Symfony application.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SymfonyProject {
     pub routes: Vec<Route>,
     pub services: Vec<Service>,
@@ -167,6 +169,16 @@ pub struct SymfonyProject {
     pub templates: Vec<String>,
     /// Problems while loading (console failures, unreadable container).
     pub errors: Vec<String>,
+    /// Translation keys (default domain first) → their text.
+    pub translations: BTreeMap<String, String>,
+    /// Where each translation key is defined.
+    pub translation_files: Vec<(String, Location)>,
+    /// Roles and voter attributes.
+    pub roles: Vec<String>,
+    /// Event names (`kernel.request`, event classes) and descriptions.
+    pub events: Vec<(String, String)>,
+    /// `.env` variables and their values.
+    pub env: BTreeMap<String, String>,
 }
 
 impl SymfonyProject {
@@ -331,6 +343,7 @@ pub fn load(root: &Path, settings: &SymfonySettings, php: &Path) -> SymfonyProje
         }
     }
     project.templates = scan::templates(&settings.templates_dir(root));
+    extras::load(root, &mut project);
     project.routes.sort_by(|a, b| a.name.cmp(&b.name));
     project.commands.sort_by(|a, b| a.name.cmp(&b.name));
     project.services.sort_by(|a, b| a.id.cmp(&b.id));

@@ -35,6 +35,10 @@ pub struct Contributions {
     pub external_tools: Vec<ExternalToolContribution>,
     pub file_templates: Vec<FileTemplateContribution>,
     pub table_editors: Vec<TableEditorContribution>,
+    /// `(plugin id, inspection)`.
+    pub php_inspections: Vec<(String, crate::manifest::PhpInspectionDecl)>,
+    /// `(plugin id, completion contributor)`.
+    pub php_completions: Vec<(String, crate::manifest::PhpCompletionDecl)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,6 +142,8 @@ impl Contributions {
             && self.external_tools.is_empty()
             && self.file_templates.is_empty()
             && self.table_editors.is_empty()
+            && self.php_inspections.is_empty()
+            && self.php_completions.is_empty()
     }
 
     /// Every contributed live template, in plugin order.
@@ -177,6 +183,10 @@ impl Contributions {
     pub fn append(&mut self, other: &Contributions) {
         self.table_editors
             .extend(other.table_editors.iter().cloned());
+        self.php_inspections
+            .extend(other.php_inspections.iter().cloned());
+        self.php_completions
+            .extend(other.php_completions.iter().cloned());
         self.live_templates
             .extend(other.live_templates.iter().cloned());
         self.color_schemes
@@ -331,6 +341,12 @@ fn resolve(
     let plugin_id = &manifest.id;
     let c = &manifest.contributes;
 
+    for decl in &c.php_inspections {
+        out.php_inspections.push((plugin_id.clone(), decl.clone()));
+    }
+    for decl in &c.php_completions {
+        out.php_completions.push((plugin_id.clone(), decl.clone()));
+    }
     for decl in &c.table_editors {
         out.table_editors.push(TableEditorContribution {
             plugin_id: plugin_id.clone(),

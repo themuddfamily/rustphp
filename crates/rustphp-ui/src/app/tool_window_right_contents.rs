@@ -10,12 +10,22 @@ impl IdeApp {
         for ev in events {
             match ev {
                 crate::ai_panel::AiPanelEvent::Send(text) => {
+                    let project = match self.active {
+                        Some(i)
+                            if self.ai_panel.include_context
+                                && self.tabs[i].state.language == Language::Php =>
+                        {
+                            self.php_ai_context(i)
+                        }
+                        _ => String::new(),
+                    };
                     let context = if self.ai_panel.include_context {
                         self.ai_editor_context().map(|(code, file, language, _)| {
                             rustphp_ai::ContextSnippet {
                                 file,
                                 selection: code,
                                 language,
+                                project,
                             }
                         })
                     } else {

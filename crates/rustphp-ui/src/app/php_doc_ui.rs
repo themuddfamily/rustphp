@@ -57,6 +57,49 @@ impl IdeApp {
         }
     }
 
+    /// Alt+Enter on a declaration line or in its doc comment: "Generate
+    /// PHPDoc comment" / "Update PHPDoc comment".
+    pub(super) fn php_doc_intentions(
+        &mut self,
+        i: usize,
+    ) -> Vec<rustphp_analysis::inspections::QuickFix> {
+        if self.tabs[i].state.language != Language::Php
+            || !self.settings.php_language_server.native_code_insight()
+        {
+            return Vec::new();
+        }
+        let path = self.php_doc_path(i);
+        let text = self.tabs[i].state.doc.text();
+        let db = self.php_db();
+        db.set_overlay(path.clone(), &text);
+        let caret = self.tabs[i].state.primary().head();
+        let Some((range, doc)) =
+            phpdoc_gen::generate_or_update(&db, &path, caret, self.php_doc_options())
+        else {
+            return Vec::new();
+        };
+        let at = usize::from(caret);
+        let line_start = text[..at].rfind('\n').map_or(0, |p| p + 1);
+        let (title, applies) = if range.is_empty() {
+            // The declaration starts on the line below the insertion point.
+            let decl_line = usize::from(range.start());
+            ("Generate PHPDoc comment", decl_line == line_start)
+        } else {
+            let after = usize::from(range.end());
+            (
+                "Update PHPDoc comment",
+                range.contains_inclusive(caret) || line_start == after + 1,
+            )
+        };
+        if !applies {
+            return Vec::new();
+        }
+        vec![rustphp_analysis::inspections::QuickFix {
+            title: title.into(),
+            edits: vec![(range, doc)],
+        }]
+    }
+
     /// Generate › PHPDoc Blocks: every undocumented declaration of the
     /// selection, else of the class at the caret, else of the file.
     pub(super) fn php_generate_phpdoc_blocks(&mut self, i: usize) {
@@ -166,6 +209,71 @@ impl IdeApp {
             }
         }
         None
+    }
+
+    /// A Code Vision usage count clicked in a PHP editor: the references to
+    /// that declaration in the Find tool window.
+    pub(super) fn php_code_vision_find(
+        &mut self,
+        target: crate::editor::code_vision_view::FindUsagesTarget,
+    ) {
+        use rustphp_semantic::php::usages;
+        let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.state.doc.identity() == target.document)
+        else {
+            return;
+        };
+        let text = self.tabs[i].state.doc.text();
+        let Some(decl) = usages::declarations(&text)
+            .into_iter()
+            .find(|d| d.range == target.range)
+        else {
+            return;
+        };
+        let mut files: Vec<(PathBuf, String)> = self
+            .tabs
+            .iter()
+            .filter(|t| t.state.language == Language::Php)
+            .filter_map(|t| Some((t.state.path.clone()?, t.state.doc.text())))
+            .collect();
+        if let Some(build) = self.php_index.current() {
+            for f in build.index.files() {
+                if f.origin == rustphp_index::php::PhpOrigin::Project
+                    && !files.iter().any(|(p, _)| *p == f.path)
+                {
+                    if let Ok(t) = std::fs::read_to_string(&f.path) {
+                        files.push((f.path.clone(), t));
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        for (path, file_text) in &files {
+            for range in usages::find_in(&decl, &target.path, path, file_text) {
+                let start = usize::from(range.start());
+                let line_start = file_text[..start].rfind('\n').map_or(0, |p| p + 1);
+                let line_end = file_text[start..]
+                    .find('\n')
+                    .map_or(file_text.len(), |p| start + p);
+                found.push(rustphp_semantic::usages::Usage {
+                    path: path.clone(),
+                    range,
+                    line: file_text[..start].matches('\n').count(),
+                    column: start - line_start,
+                    line_text: file_text[line_start..line_end].to_string(),
+                    is_write: false,
+                    is_definition: false,
+                    dynamic: true,
+                    non_code: false,
+                });
+            }
+        }
+        self.usages_title = format!("Usages of '{}' ({})", target.name, found.len());
+        self.set_status(format!("{} usage(s) of '{}'", found.len(), target.name));
+        self.usages = found;
+        self.bottom = Some(BottomTool::Find);
     }
 
     /// Code Vision usage counts for the active PHP editor: declarations of

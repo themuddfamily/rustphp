@@ -475,6 +475,10 @@ impl IdeApp {
         if self.safe_mode || self.settings.power_save_mode {
             return;
         }
+        if rustphp_syntax::php::is_php_file(&target.path.to_string_lossy()) {
+            self.php_code_vision_find(target);
+            return;
+        }
         let Some(request) = runtime.request.clone() else {
             return;
         };

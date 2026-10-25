@@ -72,6 +72,46 @@ pub struct Contributes {
     pub file_templates: Vec<FileTemplateDecl>,
     /// Declarative host-provided viewers; plugins execute no editor code.
     pub table_editors: Vec<TableEditorDecl>,
+    /// PHP inspections as structural-search patterns over the PHP syntax tree.
+    pub php_inspections: Vec<PhpInspectionDecl>,
+    /// PHP completion items offered in a context (after `->` on a class, …).
+    pub php_completions: Vec<PhpCompletionDecl>,
+}
+
+/// A PHP inspection: matches of `pattern` (structural search with `$x$`
+/// placeholders) are reported with `message`; `replacement` (with the same
+/// placeholders) is offered as a quick-fix.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhpInspectionDecl {
+    pub id: String,
+    pub pattern: String,
+    pub message: String,
+    /// `error`, `warning` (default), `weak_warning` or `info`.
+    pub severity: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<String>,
+}
+
+/// PHP completion items and where they apply.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhpCompletionDecl {
+    /// `member` (after `->`), `static` (after `::`), `expression` (names).
+    pub context: String,
+    /// For `member`/`static`: the receiver class (or a subclass of it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    pub items: Vec<PhpCompletionItemDecl>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhpCompletionItemDecl {
+    pub label: String,
+    /// Defaults to the label.
+    pub insert: String,
+    pub detail: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,6 +262,39 @@ impl PluginManifest {
                 }
             }
         }
+        for (i, inspection) in c.php_inspections.iter().enumerate() {
+            let at = format!("contributes.php_inspections[{i}]");
+            check_label(&mut out, &at, "id", &inspection.id);
+            check_label(&mut out, &at, "message", &inspection.message);
+            if inspection.pattern.trim().is_empty() || inspection.pattern.len() > 4096 {
+                out.push(format!(
+                    "{at}.pattern: expected a structural search pattern"
+                ));
+            }
+            if !matches!(
+                inspection.severity.as_str(),
+                "" | "error" | "warning" | "weak_warning" | "info"
+            ) {
+                out.push(format!(
+                    "{at}.severity: use error, warning, weak_warning or info"
+                ));
+            }
+        }
+        for (i, completion) in c.php_completions.iter().enumerate() {
+            let at = format!("contributes.php_completions[{i}]");
+            if !matches!(
+                completion.context.as_str(),
+                "member" | "static" | "expression"
+            ) {
+                out.push(format!("{at}.context: use member, static or expression"));
+            }
+            if completion.items.is_empty() || completion.items.len() > 512 {
+                out.push(format!("{at}.items: expected 1..512 items"));
+            }
+            for (j, item) in completion.items.iter().enumerate() {
+                check_label(&mut out, &format!("{at}.items[{j}]"), "label", &item.label);
+            }
+        }
         for (i, editor) in c.table_editors.iter().enumerate() {
             let at = format!("contributes.table_editors[{i}]");
             check_label(&mut out, &at, "name", &editor.name);
@@ -344,7 +417,11 @@ fn unknown_manifest_fields(value: &Value) -> Vec<String> {
         "external_tools",
         "file_templates",
         "table_editors",
+        "php_inspections",
+        "php_completions",
     ];
+    const PHP_INSPECTION: &[&str] = &["id", "pattern", "message", "severity", "replacement"];
+    const PHP_COMPLETION: &[&str] = &["context", "class", "items"];
     const TABLE_EDITOR: &[&str] = &["name", "extensions", "kind"];
     const GRAMMAR: &[&str] = &["language", "extensions", "path"];
     const TOOL: &[&str] = &[
@@ -366,6 +443,8 @@ fn unknown_manifest_fields(value: &Value) -> Vec<String> {
             ("textmate_grammars", GRAMMAR),
             ("external_tools", TOOL),
             ("file_templates", FILE_TEMPLATE),
+            ("php_inspections", PHP_INSPECTION),
+            ("php_completions", PHP_COMPLETION),
         ] {
             if let Some(Value::Array(items)) = contributes.get(field) {
                 for (i, item) in items.iter().enumerate() {

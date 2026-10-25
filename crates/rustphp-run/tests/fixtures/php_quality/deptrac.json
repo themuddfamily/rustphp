@@ -1,0 +1,22 @@
+{
+    "Report": {
+        "Violations": 1,
+        "Skipped violations": 0,
+        "Uncovered": 0,
+        "Allowed": 1,
+        "Warnings": 0,
+        "Errors": 0
+    },
+    "files": {
+        "\/project\/src\/Repository\/UserRepository.php": {
+            "messages": [
+                {
+                    "message": "App\\Repository\\UserRepository must not depend on App\\Controller\\UserController (Repository on Controller)",
+                    "line": 11,
+                    "type": "error"
+                }
+            ],
+            "violations": 1
+        }
+    }
+}

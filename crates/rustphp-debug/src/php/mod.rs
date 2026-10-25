@@ -11,6 +11,7 @@ pub mod launch;
 pub mod mapping;
 pub mod proxy;
 pub mod routing;
+pub mod templates;
 pub mod zend;
 pub mod zeroconf;
 

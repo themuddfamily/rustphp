@@ -235,3 +235,106 @@ fn command_lines_and_settings() {
         ToolConfig::for_tool(QualityTool::Pint)
     );
 }
+
+#[test]
+fn rector_and_deptrac_json() {
+    let findings = parse(QualityTool::Rector, "rector.json");
+    assert_eq!(
+        findings
+            .iter()
+            .map(|f| (f.path.clone(), f.line, f.rule.as_str(), f.fixable))
+            .collect::<Vec<_>>(),
+        vec![(
+            PathBuf::from("/project/src/Controller/UserController.php"),
+            8,
+            "LongArrayToShortArrayRector",
+            true
+        )]
+    );
+    assert!(
+        findings[0]
+            .message
+            .ends_with("-        $names = array();\n+        $names = [];"),
+        "{}",
+        findings[0].message
+    );
+    let diffs = rector_diffs(&fixture("rector.json"), Path::new("/project")).unwrap();
+    assert!(diffs[0]
+        .diff
+        .contains("-        $names = array();\n+        $names = [];"));
+    let findings = parse(QualityTool::Deptrac, "deptrac.json");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(
+        findings[0].path,
+        PathBuf::from("/project/src/Repository/UserRepository.php")
+    );
+    assert_eq!(findings[0].line, 11);
+    assert!(findings[0]
+        .message
+        .contains("must not depend on App\\Controller\\UserController"));
+    assert_eq!(findings[0].severity, FindingSeverity::Error);
+    let config = ToolConfig::for_tool(QualityTool::Rector);
+    let file = PathBuf::from("src/A.php");
+    assert_eq!(
+        tool_args(
+            QualityTool::Rector,
+            &config,
+            Path::new("/p"),
+            Purpose::Analyze(std::slice::from_ref(&file))
+        ),
+        vec![
+            "process",
+            "--dry-run",
+            "--output-format=json",
+            "--no-progress-bar",
+            "src/A.php"
+        ]
+    );
+    assert_eq!(
+        tool_args(
+            QualityTool::Deptrac,
+            &config,
+            Path::new("/p"),
+            Purpose::Analyze(&[file])
+        ),
+        vec![
+            "analyse",
+            "--formatter=json",
+            "--no-progress",
+            "--no-interaction"
+        ]
+    );
+}
+
+/// Real Rector and Deptrac runs (composer-installed in the directory named
+/// by `RUSTPHP_PHP_QUALITY_DIR`; skipped without it).
+#[test]
+fn real_rector_and_deptrac_runs() {
+    let Ok(dir) = std::env::var("RUSTPHP_PHP_QUALITY_DIR") else {
+        return;
+    };
+    let root = PathBuf::from(dir);
+    for (tool, binary) in [
+        (QualityTool::Rector, "rector"),
+        (QualityTool::Deptrac, "deptrac"),
+    ] {
+        let config = ToolConfig::for_tool(tool);
+        let mut command = std::process::Command::new(root.join("vendor/bin").join(binary));
+        command
+            .args(tool_args(tool, &config, &root, Purpose::Analyze(&[])))
+            .current_dir(&root);
+        let output = command.output().unwrap();
+        let findings = parse_output(
+            tool,
+            &String::from_utf8_lossy(&output.stdout),
+            &root,
+            &config,
+        )
+        .unwrap();
+        assert!(
+            !findings.is_empty(),
+            "{tool:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}

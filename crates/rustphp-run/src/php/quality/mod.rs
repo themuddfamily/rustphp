@@ -20,7 +20,7 @@ pub use command::{
     ToolOutput,
 };
 pub use fixes::{baseline_command, baseline_file, suppression_fix, Suppression};
-pub use parse::parse_output;
+pub use parse::{parse_output, rector_diffs, RectorDiff};
 
 /// A PHP quality tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -35,16 +35,22 @@ pub enum QualityTool {
     #[serde(rename = "phpmd")]
     Phpmd,
     Pint,
+    /// Rector: proposed refactorings (a diff preview; "Fix the file" applies them).
+    Rector,
+    /// Deptrac: architecture layer violations.
+    Deptrac,
 }
 
 impl QualityTool {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Phpcs,
         Self::PhpCsFixer,
         Self::Phpstan,
         Self::Psalm,
         Self::Phpmd,
         Self::Pint,
+        Self::Rector,
+        Self::Deptrac,
     ];
 
     pub fn id(self) -> &'static str {
@@ -55,6 +61,8 @@ impl QualityTool {
             Self::Psalm => "psalm",
             Self::Phpmd => "phpmd",
             Self::Pint => "pint",
+            Self::Rector => "rector",
+            Self::Deptrac => "deptrac",
         }
     }
 
@@ -66,6 +74,8 @@ impl QualityTool {
             Self::Psalm => "Psalm",
             Self::Phpmd => "PHP Mess Detector",
             Self::Pint => "Laravel Pint",
+            Self::Rector => "Rector",
+            Self::Deptrac => "Deptrac",
         }
     }
 
@@ -76,7 +86,10 @@ impl QualityTool {
 
     /// Tools that rewrite files ("Fix the file", external formatter).
     pub fn fixes(self) -> bool {
-        matches!(self, Self::Phpcs | Self::PhpCsFixer | Self::Pint)
+        matches!(
+            self,
+            Self::Phpcs | Self::PhpCsFixer | Self::Pint | Self::Rector
+        )
     }
 
     /// The fixer binary (`phpcbf` for PHP_CodeSniffer).
@@ -89,7 +102,7 @@ impl QualityTool {
 
     /// Tools that analyse the whole project for one file (cached by the tool).
     pub fn project_wide(self) -> bool {
-        matches!(self, Self::Phpstan | Self::Psalm)
+        matches!(self, Self::Phpstan | Self::Psalm | Self::Deptrac)
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
