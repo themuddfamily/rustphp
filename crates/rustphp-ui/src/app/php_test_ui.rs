@@ -15,6 +15,7 @@ use rustphp_test::{Framework, TestRunOptions};
 /// Default Xdebug client port and IDE key of the test Debug seam.
 const DEBUG_PORT: u16 = 9003;
 const DEBUG_IDE_KEY: &str = "RUSTPHP";
+static NEXT_PHP_COVERAGE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// State of PHP test features kept on the app.
 #[derive(Default)]
@@ -24,7 +25,6 @@ pub(crate) struct PhpTests {
     create: Option<CreateTest>,
     /// Settings › PHP › Test Frameworks being edited, per project root.
     settings: Option<(PathBuf, PhpTestFrameworks)>,
-    sequence: u64,
 }
 
 struct CreateTest {
@@ -40,11 +40,11 @@ impl IdeApp {
         php: &mut PhpTestOptions,
         driver: CoverageDriver,
     ) {
-        self.php_tests.sequence += 1;
+        let sequence = NEXT_PHP_COVERAGE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let file = Settings::system_dir().join("php-coverage").join(format!(
             "{}-{}.xml",
             std::process::id(),
-            self.php_tests.sequence
+            sequence
         ));
         if let Some(parent) = file.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -546,6 +546,29 @@ mod tests {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/tmp/rustpy-work/tmp/p3fx"));
         dir.join("vendor/bin/phpunit").is_file().then_some(dir)
+    }
+
+    #[test]
+    fn php_coverage_reports_have_unique_paths_across_windows() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let mut first = super::super::php_run_ui::tests::app_with_project(root);
+        let mut second = super::super::php_run_ui::tests::app_with_project(root);
+        first.configure_php_test_coverage(
+            "first",
+            &mut PhpTestOptions::default(),
+            CoverageDriver::Xdebug,
+        );
+        second.configure_php_test_coverage(
+            "second",
+            &mut PhpTestOptions::default(),
+            CoverageDriver::Xdebug,
+        );
+        assert_ne!(
+            first.php_tests.coverage.as_ref().unwrap().0,
+            second.php_tests.coverage.as_ref().unwrap().0,
+            "simultaneous test windows must not overwrite each other's Clover output"
+        );
     }
 
     fn wait(app: &mut IdeApp) {
