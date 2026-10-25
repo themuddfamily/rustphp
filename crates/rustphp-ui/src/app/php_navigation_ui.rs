@@ -81,6 +81,138 @@ fn string_target(
     None
 }
 
+/// A declaration in the installed Pest package, never a synthetic method on
+/// an unrelated object that happens to have a `toBe`-style name.
+fn pest_method_target(
+    db: &PhpDb,
+    vendor: &Path,
+    name: &str,
+) -> Option<(rustphp_semantic::php::model::Location, bool)> {
+    let chainable = |ty: &PhpType| {
+        matches!(ty, PhpType::SelfType | PhpType::Static)
+            || ty
+                .class_names()
+                .iter()
+                .any(|class| matches!(*class, "Pest\\Expectation" | "Pest\\Mixins\\Expectation"))
+    };
+    if let Some(member) = db.member(
+        &PhpType::named("Pest\\Expectation"),
+        MemberKind::Method,
+        name,
+    ) {
+        if member.location.path.starts_with(vendor)
+            && member.location.path.is_file()
+            && matches!(
+                member.class.fqn.as_str(),
+                "Pest\\Expectation" | "Pest\\Mixins\\Expectation"
+            )
+        {
+            return Some((member.location, chainable(&member.ty)));
+        }
+    }
+    for (file, class_name) in [
+        ("src/Expectation.php", "Pest\\Expectation"),
+        ("src/Mixins/Expectation.php", "Pest\\Mixins\\Expectation"),
+    ] {
+        let path = vendor.join(file);
+        let Some(source) = std::fs::read_to_string(&path).ok() else {
+            continue;
+        };
+        let parse = rustphp_syntax::php::parse(&source);
+        let model = rustphp_semantic::php::model::build(&path, &parse.syntax_node());
+        let Some(method) = model
+            .classes
+            .iter()
+            .find(|class| class.fqn == class_name)
+            .and_then(|class| class.method(name))
+            .filter(|method| method.visibility == rustphp_semantic::php::model::Visibility::Public)
+        else {
+            continue;
+        };
+        return Some((method.location.clone(), chainable(&method.return_type)));
+    }
+    None
+}
+
+fn pest_expectation_chain(
+    db: &PhpDb,
+    root: &rustphp_syntax::php::PhpSyntaxNode,
+    receiver: &rustphp_syntax::php::PhpSyntaxNode,
+    vendor: &Path,
+) -> bool {
+    match receiver.kind().node() {
+        Some(N::FuncCall) => {
+            let Some(callee) = receiver.first_child() else {
+                return false;
+            };
+            if callee.kind().node() != Some(N::Name) {
+                return false;
+            }
+            let written = rustphp_semantic::php::names::compact_text(&callee);
+            if written.trim_start_matches('\\') != "expect" {
+                return false;
+            }
+            let path = vendor.join("src/Functions.php");
+            let Some(source) = std::fs::read_to_string(&path).ok() else {
+                return false;
+            };
+            let parse = rustphp_syntax::php::parse(&source);
+            let model = rustphp_semantic::php::model::build(&path, &parse.syntax_node());
+            let declared = model.functions.iter().any(|function| {
+                function.fqn == "expect"
+                    && function
+                        .return_type
+                        .class_names()
+                        .iter()
+                        .any(|name| *name == "Pest\\Expectation")
+            });
+            if !declared {
+                return false;
+            }
+            let names =
+                rustphp_semantic::php::names::NameContext::at(root, receiver.text_range().start());
+            let candidates = names.resolve_function_or_constant(
+                &written,
+                rustphp_semantic::php::names::NameRole::Function,
+            );
+            db.first_function(&candidates)
+                .is_none_or(|function| function.location.path == path)
+        }
+        Some(N::MethodCall) => {
+            let mut children = receiver.children();
+            let (Some(previous), Some(method)) = (children.next(), children.next()) else {
+                return false;
+            };
+            pest_expectation_chain(db, root, &previous, vendor)
+                && pest_method_target(db, vendor, method.text().trim())
+                    .is_some_and(|(_, chainable)| chainable)
+        }
+        _ => false,
+    }
+}
+
+fn pest_expectation_target(
+    db: &PhpDb,
+    root: &rustphp_syntax::php::PhpSyntaxNode,
+    token: &rustphp_syntax::php::PhpSyntaxToken,
+    project: &Path,
+) -> Option<rustphp_semantic::php::model::Location> {
+    let identifier = token.parent()?;
+    if identifier.kind().node() != Some(N::Identifier) {
+        return None;
+    }
+    let call = identifier.parent()?;
+    if call.kind().node() != Some(N::MethodCall) {
+        return None;
+    }
+    let vendor = project.join("vendor/pestphp/pest");
+    let receiver = call.first_child()?;
+    if !pest_expectation_chain(db, root, &receiver, &vendor) {
+        return None;
+    }
+    pest_method_target(db, &vendor, token.text()).map(|(location, _)| location)
+}
+
 /// The first definition of `$name` in the function around `node` (a
 /// parameter, `use` import or the first assignment).
 fn variable_definition(
@@ -152,6 +284,10 @@ impl IdeApp {
         let Some(token) = rustphp_syntax::php::query::significant_token_at(&root, offset) else {
             return false;
         };
+        if let Some(location) = pest_expectation_target(&db, &root, &token, &self.project_root()) {
+            self.navigate_to(&location.path, location.range);
+            return true;
+        }
         if token.kind().token() == Some(T::ConstantEncapsedString) {
             if let Some(location) = string_target(&db, &path, &root, &token) {
                 self.navigate_to(&location.path, location.range);
@@ -453,6 +589,61 @@ mod tests {
             app.tabs[i].state.path.clone().unwrap(),
             usize::from(app.tabs[i].state.primary().range().start()),
         )
+    }
+
+    #[test]
+    fn pest_expectations_navigate_to_real_mixin_methods_not_similar_calls() {
+        let functions = "<?php\nuse Pest\\Expectation;\nfunction expect(mixed $value): Expectation { return new Expectation($value); }\n";
+        let mixin = "<?php\nnamespace Pest\\Mixins;\nfinal class Expectation {\n    public function toBe(mixed $expected): self { return $this; }\n    public function toEqual(mixed $expected): self { return $this; }\n}\n";
+        let main = "<?php\nexpect($value)->toBe(1)->toEqual(1);\n$other->toBe(1);\nunrelated()->toEqual(1);\nexpect($value)->toMissing(1);\n";
+        let (mut app, dir) = app_with(&[
+            ("vendor/pestphp/pest/src/Functions.php", functions),
+            ("vendor/pestphp/pest/src/Mixins/Expectation.php", mixin),
+            ("src/ExampleTest.php", main),
+        ]);
+        let test = dir.path().join("src/ExampleTest.php");
+        let declaration = dir
+            .path()
+            .join("vendor/pestphp/pest/src/Mixins/Expectation.php");
+        for (usage, expected) in [
+            (
+                main.find("toBe(1)").unwrap(),
+                mixin.find("function toBe").unwrap() + "function ".len(),
+            ),
+            (
+                main.find("toEqual(1)").unwrap(),
+                mixin.find("function toEqual").unwrap() + "function ".len(),
+            ),
+        ] {
+            app.open_file(&test);
+            caret(&mut app, usage + 2);
+            let offset = app.tabs[app.active.unwrap()].state.primary().head();
+            assert!(app.php_native_declaration(offset));
+            assert_eq!(at(&app), (declaration.clone(), expected));
+        }
+        app.open_file(&test);
+        let (db, path) = app.php_nav_db(app.active.unwrap());
+        let parse = db.parse(&path).unwrap();
+        let root = parse.syntax_node();
+        for usage in [
+            main.rfind("toBe(1)").unwrap(),
+            main.rfind("toEqual(1)").unwrap(),
+            main.find("toMissing").unwrap(),
+        ] {
+            let token = rustphp_syntax::php::query::significant_token_at(
+                &root,
+                ((usage + 2) as u32).into(),
+            )
+            .unwrap();
+            assert!(pest_expectation_target(&db, &root, &token, dir.path()).is_none());
+        }
+        std::fs::remove_file(&declaration).unwrap();
+        let token = rustphp_syntax::php::query::significant_token_at(
+            &root,
+            ((main.find("toBe(1)").unwrap() + 2) as u32).into(),
+        )
+        .unwrap();
+        assert!(pest_expectation_target(&db, &root, &token, dir.path()).is_none());
     }
 
     #[test]
