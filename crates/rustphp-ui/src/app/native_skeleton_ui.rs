@@ -115,8 +115,12 @@ impl NativeSkeletonUi {
         self.domain = CancellationToken::new();
         self.generation = self.generation.saturating_add(1);
     }
+    /// Work is pending while the active job runs or cancelled jobs are
+    /// still listed: the next poll drops the retired ones, so the pending
+    /// state and the draining list cannot disagree (a job retiring between
+    /// a poll and this check stays listed until that poll).
     fn pending(&self) -> bool {
-        self.active.as_ref().is_some_and(Job::pending) || self.draining.iter().any(Job::pending)
+        self.active.as_ref().is_some_and(Job::pending) || !self.draining.is_empty()
     }
     fn stamps(&self) -> Vec<String> {
         let mut stamps: Vec<_> = self

@@ -647,6 +647,18 @@ pub fn exit_point_highlights(
     offset: TextSize,
     db: Option<&PhpDb>,
 ) -> Option<Vec<TextRange>> {
+    exit_point_highlights_in(text, offset, db, None)
+}
+
+/// [`exit_point_highlights`] for the file `path` of `db` (its overlay holds
+/// `text`): a `catch (X $e)` also highlights the calls in the `try` block
+/// whose callee declares `@throws X` (or a subclass).
+pub fn exit_point_highlights_in(
+    text: &str,
+    offset: TextSize,
+    db: Option<&PhpDb>,
+    path: Option<&std::path::Path>,
+) -> Option<Vec<TextRange>> {
     let parse = parse(text);
     let root = parse.syntax_node();
     let token = significant_token_at(&root, offset)?;
@@ -721,6 +733,47 @@ pub fn exit_point_highlights(
                 };
                 if matches {
                     out.push(range);
+                }
+            }
+            // Calls declaring `@throws` of a caught type.
+            if let (Some(db), Some(path)) = (db, path) {
+                let unit = super::query::unit_at(db, path, &root, body.text_range().start());
+                for call in body.descendants().filter(|n| {
+                    matches!(
+                        kind(n),
+                        Some(
+                            N::FuncCall
+                                | N::MethodCall
+                                | N::NullsafeMethodCall
+                                | N::StaticCall
+                                | N::NewExpr
+                        )
+                    )
+                }) {
+                    // Not inside a nested closure or function.
+                    if call
+                        .ancestors()
+                        .take_while(|a| a != &body)
+                        .any(|a| is_function_like(&a))
+                    {
+                        continue;
+                    }
+                    let Some(callee) = super::signature::callee_of(db, &unit, &call) else {
+                        continue;
+                    };
+                    if callee
+                        .throws
+                        .iter()
+                        .any(|thrown| types.iter().any(|c| is_subclass(thrown, c)))
+                    {
+                        let range = significant_range(&call).unwrap_or_else(|| call.text_range());
+                        if !out
+                            .iter()
+                            .any(|r| r.contains_range(range) || range.contains_range(*r))
+                        {
+                            out.push(range);
+                        }
+                    }
                 }
             }
             Some(out)
@@ -935,5 +988,27 @@ mod tests {
         let d = exit_point_highlights(text, ts(text.find("@throws").unwrap() + 2), None).unwrap();
         assert_eq!(&text[d[1]], "throw new NotFound()");
         assert!(exit_point_highlights(text, ts(text.find("$g").unwrap()), None).is_none());
+    }
+
+    #[test]
+    fn catch_highlights_calls_declaring_the_caught_exception() {
+        let source = super::super::db::MemorySource::new();
+        source.insert(
+            "/p/Repo.php",
+            "<?php\nnamespace App;\nclass NotFound extends \\Exception {}\nclass Repo {\n    /** @throws NotFound */\n    public function find(int $id) {}\n    public function all() {}\n}\n/** @throws \\RuntimeException */\nfunction risky() {}\n",
+        );
+        let db = PhpDb::new(std::sync::Arc::new(source));
+        let path = std::path::Path::new("/p/main.php");
+        let text = "<?php\nnamespace App;\nfunction f(Repo $repo) {\n    try {\n        $repo->find(1);\n        $repo->all();\n        risky();\n    } catch (NotFound $e) {\n    }\n}\n";
+        db.set_overlay(path, text);
+        let ranges = exit_point_highlights_in(
+            text,
+            ts(text.find("NotFound $e").unwrap() + 1),
+            Some(&db),
+            Some(path),
+        )
+        .unwrap();
+        let hits: Vec<&str> = ranges.iter().map(|r| &text[*r]).collect();
+        assert_eq!(hits, ["catch (NotFound $e) {\n    }", "$repo->find(1)"]);
     }
 }

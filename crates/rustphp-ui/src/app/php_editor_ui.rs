@@ -137,7 +137,11 @@ impl IdeApp {
             self.php_editor.exit_for = Some(key);
             let db = native.then(|| self.php_db());
             let text = self.tabs[i].state.doc.text();
-            match editing::exit_point_highlights(&text, caret, db.as_deref()) {
+            let path = self.tabs[i].state.path.clone();
+            if let (Some(db), Some(path)) = (db.as_deref(), path.as_ref()) {
+                db.set_overlay(path.clone(), &text);
+            }
+            match editing::exit_point_highlights_in(&text, caret, db.as_deref(), path.as_deref()) {
                 Some(ranges) => {
                     self.tabs[i].state.usage_highlights =
                         ranges.into_iter().map(|r| (r, false)).collect();
@@ -436,6 +440,7 @@ impl IdeApp {
             ("PHPDoc Comment", "generate or update at the caret"),
             ("PHPDoc Blocks", "selection, class or file"),
             ("__toString()", "pick properties"),
+            ("Test…", "create a PHPUnit / Pest test"),
             ("Copyright", "update the header"),
         ]
         .into_iter()
@@ -462,6 +467,13 @@ impl IdeApp {
             "__toString()" => GenerateMode::ToString,
             "Copyright" => {
                 self.update_copyright();
+                return true;
+            }
+            "Test…" => {
+                match self.tabs[i].state.path.clone() {
+                    Some(path) => self.open_php_create_test(path),
+                    None => self.set_status("Save the file before creating its test"),
+                }
                 return true;
             }
             "PHPDoc Comment" => {
@@ -603,9 +615,29 @@ impl IdeApp {
             GenerateMode::Getters | GenerateMode::Setters | GenerateMode::GettersSetters => {
                 let getters = dialog.mode != GenerateMode::Setters;
                 let setters = dialog.mode != GenerateMode::Getters;
+                // The "PHP Getter Method" / "PHP Setter Method" code
+                // templates (Settings › Editor › File and Code Templates).
+                let root = self.project.as_ref().map(|p| p.root.clone());
+                let ide = rustphp_templates::file::load_store(
+                    &rustphp_templates::file::ide_store_path(&Settings::config_dir()),
+                );
+                let project = root.as_deref().map(|r| {
+                    rustphp_templates::file::load_store(
+                        &rustphp_templates::file::project_store_path(r),
+                    )
+                });
+                let set = rustphp_templates::file::TemplateSet::merged(&ide, project.as_ref());
+                let render = |name: &str, vars: &[(&str, String)]| {
+                    let template = set.include(name)?;
+                    let vars = vars
+                        .iter()
+                        .map(|(k, v)| (k.to_string(), v.clone()))
+                        .collect();
+                    Some(set.render(template, &vars))
+                };
                 vec![(
                     TextRange::empty(facts.end),
-                    generate::accessors(facts, &fields, getters, setters, &options),
+                    generate::accessors_with(facts, &fields, getters, setters, &options, &render),
                 )]
             }
             GenerateMode::ToString => vec![(
