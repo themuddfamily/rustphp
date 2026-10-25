@@ -12,7 +12,9 @@ fn opted_in_python_inspections_find_redeclaration() {
     );
     let file = db.file(id).unwrap();
     let problems = inspect(&db, &file, &InspectionOptions::default());
-    assert!(problems.iter().any(|p| p.diagnostic.code == "PyRedeclaration"));
+    assert!(problems
+        .iter()
+        .any(|p| p.diagnostic.code == "PyRedeclaration"));
 }
 
 #[cfg(not(feature = "python"))]
@@ -25,7 +27,9 @@ fn php_only_build_does_not_report_python_smells_as_valid_code() {
     );
     let file = db.file(id).unwrap();
     let problems = inspect(&db, &file, &InspectionOptions::default());
-    assert!(!problems.iter().any(|p| p.diagnostic.code == "PyRedeclaration"));
+    assert!(!problems
+        .iter()
+        .any(|p| p.diagnostic.code == "PyRedeclaration"));
     // This crate's Python dev dependency may unify the syntax feature in
     // `cargo test --no-default-features`; the production PHP-only graph does not.
 }
@@ -40,7 +44,7 @@ fn native_php_inspections_remain_available() {
     source.insert(path, "<?php function service(): void { echo $missing; }\n");
     let db = PhpDb::new(Arc::new(source));
     let problems = rustphp_analysis::php::inspect(&db, path);
-    assert!(problems.iter().any(|p| {
-        p.diagnostic.code == rustphp_analysis::php::registry::UNDEFINED_VARIABLE
-    }));
+    assert!(problems
+        .iter()
+        .any(|p| { p.diagnostic.code == rustphp_analysis::php::registry::UNDEFINED_VARIABLE }));
 }
