@@ -20,6 +20,10 @@ pub(crate) enum Language {
     Yaml,
     Markdown,
     FileReference,
+    Css,
+    JavaScript,
+    Xml,
+    XPath,
 }
 impl Language {
     pub fn name(self) -> &'static str {
@@ -32,6 +36,10 @@ impl Language {
             Self::Yaml => "yaml",
             Self::Markdown => "markdown",
             Self::FileReference => "file reference",
+            Self::Css => "css",
+            Self::JavaScript => "javascript",
+            Self::Xml => "xml",
+            Self::XPath => "xpath",
         }
     }
     pub fn parse(name: &str) -> Option<Self> {
@@ -39,7 +47,11 @@ impl Language {
             "python" | "py" => Some(Self::Python),
             "regex" | "regexp" => Some(Self::Regex),
             "sql" => Some(Self::Sql),
-            "html" | "xml" => Some(Self::Html),
+            "html" | "htm" => Some(Self::Html),
+            "xml" => Some(Self::Xml),
+            "css" => Some(Self::Css),
+            "js" | "javascript" => Some(Self::JavaScript),
+            "xpath" => Some(Self::XPath),
             "json" => Some(Self::Json),
             "yaml" | "yml" => Some(Self::Yaml),
             "markdown" | "md" => Some(Self::Markdown),
@@ -54,6 +66,8 @@ pub(crate) struct Injection {
     pub content: TextRange,
     pub language: Language,
     pub verbose: bool,
+    /// PHP host literals: their shape, interpolations and escapes.
+    pub php: Option<std::sync::Arc<rustphp_analysis::php::injections::PhpInjection>>,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct Temporary {
@@ -119,6 +133,7 @@ fn plain(source: &str, string: &ast::StringExpr, language: Language) -> Option<I
         content,
         language,
         verbose: false,
+        php: None,
     })
 }
 pub(crate) fn target(
@@ -284,8 +299,132 @@ pub(crate) fn discover_in(
     });
     result
 }
+/// Injections of a PHP file (strings, heredocs; see
+/// `rustphp_analysis::php::injections`), minus disabled languages.
+pub(crate) fn discover_php(
+    source: &str,
+    preferences: &rustphp_settings::editor_pages::Preferences,
+    path: Option<&std::path::Path>,
+) -> Vec<Injection> {
+    if source.len() > MAX_SOURCE || !preferences.injections_enabled {
+        return vec![];
+    }
+    let parse = rustphp_syntax::php::parse(source);
+    rustphp_analysis::php::injections::discover(
+        source,
+        &parse.syntax_node(),
+        &preferences.injection_rules,
+        path,
+    )
+    .into_iter()
+    .filter(|i| usize::from(i.content.len()) <= MAX_FRAGMENT)
+    .filter_map(|i| {
+        let language = Language::parse(&i.language)?;
+        Some(Injection {
+            literal: i.literal,
+            content: i.content,
+            language,
+            verbose: i.verbose,
+            php: Some(std::sync::Arc::new(i)),
+        })
+    })
+    .filter(|injection| {
+        !preferences
+            .injections_disabled
+            .iter()
+            .any(|name| name == injection.language.name())
+    })
+    .collect()
+}
+
+/// A small XPath highlighter: axes, functions, attributes, strings, numbers.
+fn xpath_spans(text: &str) -> Vec<Span> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let span = |from: usize, to: usize, tag: HighlightTag| Span {
+        range: TextRange::new(TextSize::new(from as u32), TextSize::new(to as u32)),
+        tag,
+    };
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c == b'\'' || c == b'"' {
+            let end = text[i + 1..]
+                .find(c as char)
+                .map_or(bytes.len(), |e| i + 2 + e);
+            out.push(span(i, end, HighlightTag::String));
+            i = end;
+        } else if c.is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                i += 1;
+            }
+            out.push(span(start, i, HighlightTag::Number));
+        } else if c == b'@' || c.is_ascii_alphabetic() || c == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'-' | b':'))
+            {
+                if bytes[i] == b':' && bytes.get(i + 1) == Some(&b':') {
+                    break;
+                }
+                i += 1;
+            }
+            let rest = &text[i..];
+            let tag = if c == b'@' {
+                HighlightTag::Decorator
+            } else if rest.starts_with("::") {
+                HighlightTag::Keyword
+            } else if rest.trim_start().starts_with('(') {
+                HighlightTag::FunctionCall
+            } else if matches!(&text[start..i], "and" | "or" | "div" | "mod") {
+                HighlightTag::Keyword
+            } else {
+                HighlightTag::TypeParameter
+            };
+            out.push(span(start, i, tag));
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 /// Host raw-content offsets stay authoritative; no decoded offset is added to source.
 pub(crate) fn highlights(source: &str, injection: &Injection) -> Vec<Span> {
+    if let Some(php) = &injection.php {
+        // PHP: the text keeps its host length (escapes as written,
+        // interpolations blanked), so spans map 1:1.
+        let text = rustphp_analysis::php::injections::highlight_text(source, php);
+        let spans = match injection.language {
+            Language::Regex => rustphp_regex::tokenize(&text, injection.verbose)
+                .into_iter()
+                .map(|t| Span {
+                    range: t.range,
+                    tag: match t.kind {
+                        rustphp_regex::RegexTokenKind::Escape => HighlightTag::Decorator,
+                        rustphp_regex::RegexTokenKind::Quantifier => HighlightTag::Number,
+                        rustphp_regex::RegexTokenKind::Error => HighlightTag::Error,
+                        _ => HighlightTag::Builtin,
+                    },
+                })
+                .collect(),
+            Language::XPath => xpath_spans(&text),
+            Language::FileReference => vec![],
+            other => rustphp_highlight::highlight_for(other.name(), &text),
+        };
+        let len = text.len();
+        return spans
+            .into_iter()
+            .take(8192)
+            .filter(|s| usize::from(s.range.end()) <= len && s.range.start() < s.range.end())
+            .map(|s| Span {
+                range: s.range + injection.content.start(),
+                tag: s.tag,
+            })
+            .collect();
+    }
     let Some(raw) =
         source.get(usize::from(injection.content.start())..usize::from(injection.content.end()))
     else {
@@ -455,6 +594,29 @@ impl Fragment {
         &self.injection
     }
     pub fn open(state: &EditorState, injection: Injection) -> Result<Self, String> {
+        if let Some(php) = injection.php.clone() {
+            let source = state.doc.text();
+            let current = discover_php(&source, &state.preferences, state.path.as_deref());
+            if !current
+                .iter()
+                .any(|i| i.literal == injection.literal && i.content == injection.content)
+            {
+                return Err("Stale injected range".into());
+            }
+            let original = source
+                .get(usize::from(injection.literal.start())..usize::from(injection.literal.end()))
+                .ok_or("Stale injected range")?
+                .to_owned();
+            let text = rustphp_analysis::php::injections::decode(&source, &php);
+            return Ok(Self {
+                path: state.path.clone(),
+                document: state.doc.identity(),
+                version: state.doc.version(),
+                injection,
+                text,
+                original,
+            });
+        }
         let source = state.doc.text();
         let parse = rustphp_syntax::parse(&source);
         let current = target(
@@ -503,6 +665,11 @@ impl Fragment {
             return None;
         }
         let source = state.doc.text();
+        if self.injection.php.is_some() {
+            // PHP content lines map 1:1 (escapes do not span lines).
+            let start = usize::from(self.injection.content.start());
+            return Some(source[..start].bytes().filter(|b| *b == b'\n').count() + line0);
+        }
         let raw = source.get(
             usize::from(self.injection.content.start())..usize::from(self.injection.content.end()),
         )?;
@@ -561,6 +728,20 @@ impl Fragment {
         }
         if Fragment::open(state, self.injection.clone())?.text == self.text {
             return Ok(None);
+        }
+        if let Some(php) = &self.injection.php {
+            let label = self
+                .original
+                .trim_start_matches("<<<")
+                .lines()
+                .next()
+                .map(|l| l.trim().trim_matches(['\'', '"']).to_string());
+            let encoded =
+                rustphp_analysis::php::injections::encode(php, &self.text, label.as_deref())
+                    .ok_or(
+                        "This PHP literal (with interpolation) cannot be edited as a fragment",
+                    )?;
+            return Ok(Some((self.injection.content, encoded)));
         }
         let encoded = encode(&self.original, &self.text)?;
         Ok(Some((self.injection.literal, encoded)))

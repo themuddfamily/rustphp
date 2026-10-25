@@ -221,6 +221,11 @@ pub struct InjectionRule {
     pub file_masks: String,
     pub prefix: String,
     pub enabled: bool,
+    /// PHP rules: a function or method name (`mysqli_query`, `Repo::native`);
+    /// empty for prefix rules.
+    pub function: String,
+    /// The 0-based parameter index of [`Self::function`].
+    pub parameter: usize,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
