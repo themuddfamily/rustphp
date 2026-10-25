@@ -2180,6 +2180,7 @@ impl EditorState {
             }
             return Vec::new();
         }
+        #[cfg(feature = "python")]
         if self.language == Language::Cython {
             return rustphp_semantic::cython::diagnostics(&self.doc.text());
         }
