@@ -1083,6 +1083,11 @@ impl IdeApp {
             PhpSection::Debug => return self.page_php_debug(ui),
             PhpSection::Servers => return self.page_php_servers(ui),
             PhpSection::QualityTools => return self.page_php_quality_tools(ui),
+            PhpSection::Frameworks => {
+                self.page_php_frameworks(ui);
+                ui.separator();
+                return self.page_php_symfony(ui);
+            }
             _ => {}
         }
         let dim = self.theme.text_dim;

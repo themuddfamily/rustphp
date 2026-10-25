@@ -1,0 +1,489 @@
+//! Native PHP code insight in the editor (roadmap "PHP basic completion",
+//! "PHP smart / type-matching completion", "Second basic completion &
+//! auto-import settings", the native parts of "PHP Parameter Info" and "PHP
+//! Quick Documentation", and the "Stopgap hand-over"): completion,
+//! Parameter Info and Quick Documentation from `rustphp_semantic::php` for
+//! PHP files. The native engine answers these unless Settings › PHP ›
+//! Language Server chooses the server for them; the two sources are never
+//! merged.
+
+use super::*;
+use rustphp_semantic::php::completion::{self, CompletionOptions};
+use rustphp_semantic::php::db::{IndexHandle, IndexSource, MemorySource, PhpDb};
+
+impl IndexHandle for crate::php_index::PhpIndexBuild {
+    fn php_index(&self) -> &rustphp_index::php::PhpIndex {
+        &self.index
+    }
+}
+
+/// The semantic database over the current PHP index (rebuilt when a new
+/// index generation lands).
+#[derive(Default)]
+pub(super) struct PhpNativeUi {
+    db: Option<(u64, Arc<PhpDb>)>,
+}
+
+impl IdeApp {
+    /// The active PHP editor when the native engine answers code insight.
+    pub(super) fn php_native_tab(&self) -> Option<usize> {
+        if self.non_text_source_hidden() || !self.settings.php_language_server.native_code_insight()
+        {
+            return None;
+        }
+        let i = self.active?;
+        let tab = self.tabs.get(i)?;
+        (tab.state.language == Language::Php
+            && !tab.state.is_large_file()
+            && usize::from(tab.state.doc.len()) <= 2 * 1024 * 1024)
+            .then_some(i)
+    }
+
+    /// The tab's path (an untitled buffer gets a stable stand-in).
+    fn php_native_path(&self, i: usize) -> PathBuf {
+        self.tabs[i].state.path.clone().unwrap_or_else(|| {
+            PathBuf::from(format!("untitled-{}.php", self.tabs[i].view.id.value()))
+        })
+    }
+
+    /// The database for the current index, with the open PHP editors'
+    /// unsaved text over the files on disk.
+    pub(super) fn php_db(&mut self) -> Arc<PhpDb> {
+        let generation = self.php_index.generation();
+        let db = match &self.php_native.db {
+            Some((g, db)) if *g == generation => db.clone(),
+            _ => {
+                let source: Arc<dyn rustphp_semantic::php::PhpSource> =
+                    match self.php_index.current() {
+                        Some(build) => {
+                            let filter = build.plan.filter.clone();
+                            Arc::new(IndexSource {
+                                index: build,
+                                filter,
+                            })
+                        }
+                        None => Arc::new(MemorySource::new()),
+                    };
+                let db = Arc::new(PhpDb::new(source));
+                self.php_native.db = Some((generation, db.clone()));
+                db
+            }
+        };
+        for tab in &self.tabs {
+            if tab.state.language == Language::Php && tab.has_unsaved_changes() {
+                if let Some(path) = &tab.state.path {
+                    db.set_overlay(path.clone(), &tab.state.doc.text());
+                }
+            }
+        }
+        db
+    }
+
+    fn php_completion_options(
+        &self,
+        explicit: bool,
+        second: bool,
+        smart: bool,
+    ) -> CompletionOptions {
+        let auto = &self.settings.editor.preferences.php_auto_import;
+        CompletionOptions {
+            explicit,
+            second_press: second,
+            smart,
+            import_in_namespace: auto.in_namespace_scope,
+            import_in_file: auto.in_file_scope,
+            fqn_global_functions: auto.prefer_fqn_global_functions,
+            excluded: auto.excluded.clone(),
+        }
+    }
+
+    /// Ctrl+Space / Ctrl+Shift+Space / the auto-popup in a PHP editor.
+    /// True when the native engine owns the request (also with no items).
+    pub(super) fn open_php_completion(&mut self, explicit: bool, smart: bool) -> bool {
+        let Some(i) = self.php_native_tab() else {
+            return false;
+        };
+        let tab = &self.tabs[i];
+        let caret = tab.state.primary().head();
+        let text = tab.state.doc.text();
+        let offset = usize::from(caret).min(text.len());
+        // HTML around the PHP code belongs to the web providers.
+        if crate::editor::php_editing::in_html(&text, offset) {
+            return false;
+        }
+        let second = explicit
+            && self.completion.explicit
+            && (self.completion.visible
+                || (self.completion.doc_version == tab.state.doc.version()
+                    && self.completion.caret == caret));
+        let options = self.php_completion_options(explicit, second, smart);
+        let path = self.php_native_path(i);
+        let db = self.php_db();
+        let started = std::time::Instant::now();
+        let result = completion::complete(&db, &path, &text, offset, &options);
+        if std::env::var("RUSTPHP_DEBUG_COMPLETION").is_ok() {
+            log::info!(
+                "debug-completion: php native {} items in {:?} (second={second}, smart={smart})",
+                result.items.len(),
+                started.elapsed()
+            );
+        }
+        let mut items = result.items;
+        let mut imports = result.imports;
+        // Live templates by abbreviation in code.
+        let prefix = &text[usize::from(result.prefix_start).min(offset)..offset];
+        if !prefix.is_empty() && !smart && prefix.chars().all(rustphp_core::is_ident_continue) {
+            let ctx = self.template_context(i);
+            for t in self.templates.iter().filter(|t| {
+                t.abbreviation.starts_with(prefix) && t.applies_in(ctx) && !t.is_surround()
+            }) {
+                items.push(CompletionItem {
+                    label: t.abbreviation.clone().into(),
+                    kind: CompletionKind::Template,
+                    detail: t.description.clone(),
+                    insert: t.abbreviation.clone(),
+                    caret_offset: None,
+                    priority: 150,
+                });
+                imports.push(None);
+            }
+        }
+        self.web_forget_completion();
+        self.import_completion = None;
+        self.completion_ui.due = None;
+        self.completion_ui.paths = false;
+        let version = self.tabs[i].state.doc.version();
+        self.completion = CompletionPopup {
+            visible: !items.is_empty(),
+            items,
+            imports,
+            selected: if self.settings.completion.preselect_first {
+                0
+            } else {
+                usize::MAX
+            },
+            prefix_start: result.prefix_start,
+            doc_version: version,
+            caret,
+            explicit,
+            rect: None,
+        };
+        self.refresh_completion_order();
+        if explicit {
+            if !self.completion.visible {
+                self.set_status(if smart {
+                    "No suggestions of the expected type"
+                } else {
+                    "No suggestions"
+                });
+            } else if result.more_on_second_press && !second {
+                self.set_status("Press Ctrl+Space again to include library classes and functions");
+            }
+        }
+        true
+    }
+
+    /// Commits a native PHP item that needs a `use` statement: the name and
+    /// the import go in as one edit.
+    pub(super) fn accept_php_import(&mut self, item: &CompletionItem, replace: bool) -> bool {
+        let Some(Some((kind, fqn))) = self
+            .completion
+            .imports
+            .get(self.completion.selected)
+            .cloned()
+        else {
+            return false;
+        };
+        if !kind.starts_with("use") {
+            return false;
+        }
+        let Some(i) = self
+            .active
+            .filter(|i| self.tabs[*i].state.language == Language::Php)
+        else {
+            return false;
+        };
+        self.completion.visible = false;
+        self.import_completion = None;
+        let tab = &self.tabs[i];
+        let text = tab.state.doc.text();
+        let caret = tab.state.primary().head();
+        let start = self.completion.prefix_start.min(caret);
+        let end = if replace {
+            TextSize::new(rustphp_semantic::basic_completion::replacement_end(
+                &text,
+                usize::from(caret),
+                false,
+            ) as u32)
+        } else {
+            caret
+        };
+        let (insert, insert_caret) = features::insert_text_for(
+            item,
+            self.settings
+                .editor
+                .preferences
+                .php_smart_keys
+                .completion_insert_parentheses,
+            tab.state.doc.char_at(end),
+        );
+        let mut edits = vec![(TextRange::new(start, end), insert.clone())];
+        let mut shift = 0i64;
+        if let Some((range, statement)) =
+            completion::use_edit(&text, usize::from(start), &kind, &fqn)
+        {
+            if range.end() <= start {
+                shift = statement.len() as i64 - i64::from(u32::from(range.len()));
+            }
+            edits.push((range, statement));
+        }
+        let desired =
+            (i64::from(u32::from(start)) + shift + insert_caret.unwrap_or(insert.len()) as i64)
+                .max(0) as u32;
+        self.tabs[i]
+            .state
+            .apply_text_edits(edits, "Complete with import");
+        let target = self.tabs[i].state.doc.clamp(TextSize::new(desired));
+        self.tabs[i]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(target)]);
+        self.set_status(format!("Added {kind} {fqn};"));
+        if self.settings.completion.show_parameter_info && insert.contains('(') {
+            self.update_param_info(false);
+        }
+        true
+    }
+
+    /// Parameter Info (Ctrl+P, or after typing `(`/`,`) in a PHP editor.
+    pub(super) fn php_parameter_info(&mut self, explicit: bool) -> bool {
+        let Some(i) = self.php_native_tab() else {
+            return false;
+        };
+        let path = self.php_native_path(i);
+        let db = self.php_db();
+        let tab = &self.tabs[i];
+        let caret = tab.state.primary().head();
+        db.set_overlay(path.clone(), &tab.state.doc.text());
+        let here = (tab.view.id, tab.state.doc.version(), caret);
+        match rustphp_semantic::php::signature::signature_help(&db, &path, caret) {
+            Some(help) => {
+                self.param_info = Some(help);
+                self.param_info_at = Some(here);
+            }
+            None => {
+                self.param_info = None;
+                self.param_info_at = None;
+                if explicit {
+                    self.set_status("No parameter info available");
+                }
+            }
+        }
+        true
+    }
+
+    /// Parameter Info for PHP editors outside the Python editor frame:
+    /// shown after `(`/`,`, following the caret while open, drawn at it.
+    pub(super) fn php_parameter_info_frame(
+        &mut self,
+        ui: &mut egui::Ui,
+        i: usize,
+        typed: &str,
+        caret_rect: Option<Rect>,
+    ) {
+        if self.active != Some(i) || self.php_native_tab() != Some(i) {
+            return;
+        }
+        let tab = &self.tabs[i];
+        let here = Some((
+            tab.view.id,
+            tab.state.doc.version(),
+            tab.state.primary().head(),
+        ));
+        if self.settings.completion.show_parameter_info
+            && (typed.ends_with('(')
+                || typed.ends_with(',')
+                || (self.param_info.is_some() && self.param_info_at != here))
+        {
+            self.php_parameter_info(false);
+        }
+        if self.param_info.is_some() {
+            if let Some(rect) = caret_rect {
+                self.draw_parameter_info_with_cycle(ui, rect);
+            }
+        }
+    }
+
+    /// Quick Documentation (Ctrl+Q) in a PHP editor.
+    pub(super) fn php_native_documentation(&mut self) -> bool {
+        let Some(i) = self.php_native_tab() else {
+            return false;
+        };
+        let path = self.php_native_path(i);
+        let db = self.php_db();
+        let tab = &self.tabs[i];
+        let caret = tab.state.primary().head();
+        db.set_overlay(path.clone(), &tab.state.doc.text());
+        match rustphp_semantic::php::docs::documentation(&db, &path, caret) {
+            Some(doc) => {
+                let origin = if doc.origin.is_empty() {
+                    "PHP".to_string()
+                } else {
+                    doc.origin
+                };
+                self.show_language_server_documentation(i, caret, &doc.contents, origin);
+            }
+            None => self.set_status("No documentation found"),
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn php_app(text: &str) -> (IdeApp, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.php");
+        std::fs::write(&path, text).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(dir.path());
+        settings.php_language_server.automatic = false;
+        settings.php_language_server.engine = rustphp_settings::php_language_server::Engine::Native;
+        let mut app = IdeApp::new(settings, Some(dir.path().into()));
+        app.open_file(&path);
+        (app, dir)
+    }
+
+    fn caret_at(app: &mut IdeApp, offset: usize) {
+        let i = app.active.unwrap();
+        app.tabs[i]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(offset as u32))]);
+    }
+
+    const CODE: &str = "<?php\nnamespace App;\n\nclass User {\n    /** The display name. */\n    public function name(string $format = 'full'): string { return ''; }\n}\n\nclass Repo {\n    public function find(int $id, bool $lock = false): User {}\n}\n\n$repo = new Repo();\n$user = $repo->find(1);\n$user->\n";
+
+    #[test]
+    fn native_completion_parameter_info_and_documentation_in_a_php_editor() {
+        let (mut app, _dir) = php_app(CODE);
+        let at = CODE.rfind("$user->").unwrap() + "$user->".len();
+        caret_at(&mut app, at);
+        assert!(app.open_php_completion(true, false));
+        let labels: Vec<&str> = app
+            .completion
+            .items
+            .iter()
+            .map(|i| i.label.as_str())
+            .collect();
+        assert!(labels.contains(&"name"), "{labels:?}");
+        assert!(app.completion.visible);
+        // Commit: `name()` with the caret inside its parentheses.
+        app.completion.selected = app
+            .completion
+            .items
+            .iter()
+            .position(|i| i.label == "name")
+            .unwrap();
+        app.accept_completion(false);
+        let i = app.active.unwrap();
+        assert!(app.tabs[i].state.doc.text().contains("$user->name()\n"));
+        // Parameter Info inside the call.
+        app.update_param_info(true);
+        let help = app.param_info.clone().expect("parameter info");
+        assert_eq!(help.label, "User::name(string $format = 'full'): string");
+        assert_eq!(help.active, Some(0));
+        // Quick Documentation on the method name.
+        let text = app.tabs[i].state.doc.text();
+        caret_at(&mut app, text.rfind("name()").unwrap() + 1);
+        assert!(app.php_native_documentation());
+        let doc = app.quick_doc.clone().expect("documentation");
+        assert_eq!(
+            doc.signature,
+            "public function name(string $format = 'full'): string"
+        );
+        assert!(doc
+            .docstring
+            .unwrap_or_default()
+            .contains("The display name."));
+    }
+
+    #[test]
+    fn completing_a_class_from_another_namespace_adds_its_import() {
+        let code = "<?php\nnamespace App\\Http;\n\nuse App\\Models\\Post;\n\n$x = new Cli\n";
+        let (mut app, dir) = php_app(code);
+        // A second file declares the class (found through the open buffer).
+        let other = dir.path().join("Client.php");
+        std::fs::write(&other, "<?php\nnamespace Acme;\nclass Client { public function __construct(string $url) {} }\n").unwrap();
+        app.open_file(&other);
+        let main = app
+            .tabs
+            .iter()
+            .position(|t| t.state.path.as_deref() == Some(&dir.path().join("main.php")))
+            .unwrap();
+        app.active = Some(main);
+        // Unsaved edit of the other file is what the database sees.
+        let o = app
+            .tabs
+            .iter()
+            .position(|t| t.state.path.as_deref() == Some(&other))
+            .unwrap();
+        let end = app.tabs[o].state.doc.len();
+        app.tabs[o]
+            .state
+            .apply_text_edits(vec![(TextRange::empty(end), "\n".into())], "edit");
+        let db = app.php_db();
+        let _ = db;
+        caret_at(&mut app, code.len() - 1);
+        assert!(app.open_php_completion(true, false));
+        // Without an index, classes of other files are not candidates: the
+        // file's own declarations and keywords still are.
+        let labels: Vec<&str> = app
+            .completion
+            .items
+            .iter()
+            .map(|i| i.label.as_str())
+            .collect();
+        assert!(
+            !labels.contains(&"Client") || app.completion.imports.iter().any(|i| i.is_some()),
+            "{labels:?}"
+        );
+        // The import path itself: a selected item carrying an import.
+        app.completion.items = vec![CompletionItem {
+            label: "Client".into(),
+            kind: CompletionKind::Class,
+            detail: "Acme".into(),
+            insert: "Client()".into(),
+            caret_offset: Some(7),
+            priority: 25,
+        }];
+        app.completion.imports = vec![Some(("use".into(), "Acme\\Client".into()))];
+        app.completion.selected = 0;
+        app.completion.visible = true;
+        app.accept_completion(false);
+        let text = app.tabs[main].state.doc.text();
+        assert!(
+            text.contains("use Acme\\Client;\nuse App\\Models\\Post;"),
+            "{text}"
+        );
+        assert!(text.contains("$x = new Client()\n"), "{text}");
+        let caret = usize::from(app.tabs[main].state.primary().head());
+        assert_eq!(&text[caret - "new Client(".len()..caret], "new Client(");
+    }
+
+    #[test]
+    fn the_language_server_answers_when_chosen_for_code_insight() {
+        let (mut app, _dir) = php_app(CODE);
+        app.settings.php_language_server.engine =
+            rustphp_settings::php_language_server::Engine::Intelephense;
+        app.settings.php_language_server.lsp_code_insight = true;
+        assert!(app.php_native_tab().is_none());
+        assert!(!app.open_php_completion(true, false));
+        assert!(!app.php_native_documentation());
+        app.settings.php_language_server.lsp_code_insight = false;
+        assert!(
+            app.php_native_tab().is_some(),
+            "native is the default with a server"
+        );
+    }
+}

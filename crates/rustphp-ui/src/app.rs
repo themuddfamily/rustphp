@@ -36,6 +36,7 @@ use rustphp_syntax::ast::AstNode;
 
 mod a11y_ui;
 mod composer_ui;
+mod laravel_ui;
 mod php_config_ui;
 mod php_profiler_ui;
 mod template_php_ui;
@@ -214,18 +215,23 @@ mod param_info;
 mod parameter_info_connected_tests;
 mod parameter_info_ui;
 mod path_variables_ui;
+mod php_bdd_ui;
 mod php_code_style_ui;
 mod php_debug_ui;
 mod php_docs;
+mod php_format_ui;
 mod php_inspections_ui;
+mod php_native_ui;
 mod php_new_class_ui;
 mod php_project_ui;
 mod php_quality_ui;
+mod php_refactor_ui;
 mod php_run_ui;
 mod php_save_commit_ui;
 mod php_settings_ui;
 mod php_smart_keys_ui;
 mod php_status;
+mod php_symfony_ui;
 mod php_test_ui;
 mod plugin_runtime;
 mod plugin_scripting;
@@ -680,6 +686,8 @@ enum LeftTool {
 }
 
 enum Dialog {
+    /// Native PHP refactoring dialogs (Rename, Extract, Move, …).
+    PhpRefactor(Box<php_refactor_ui::PhpRefactorState>),
     /// New › PHP Class / Interface / Trait / Enum.
     NewPhpClass(Box<php_new_class_ui::NewPhpClassState>),
     /// New Project › PHP project types.
@@ -893,6 +901,7 @@ pub struct IdeApp {
     completion: CompletionPopup,
     completion_ui: completion_ui::CompletionUiState,
     basic_completion_ui: basic_completion_ui::BasicCompletionUi,
+    php_native: php_native_ui::PhpNativeUi,
     import_completion: Option<index_ui::ImportCompletionJob>,
     completion_worker: completion_worker::CompletionWorker,
     import_workflows: import_workflows::State,
@@ -950,6 +959,7 @@ pub struct IdeApp {
     packages_panel: PackagesPanel,
     composer_panel: crate::composer_panel::ComposerPanel,
     composer_ui: composer_ui::ComposerUi,
+    laravel_ui: laravel_ui::LaravelUi,
     hierarchy_panel: HierarchyPanel,
     services_panel: ServicesPanel,
     coverage_panel: CoveragePanel,
@@ -1167,6 +1177,8 @@ pub struct IdeApp {
     php_servers: Vec<rustphp_run::php::BuiltinServer>,
     /// The PHP built-in server behind "Open in browser" for `.php` files.
     php_preview: Option<rustphp_run::php::PreviewServer>,
+    /// Symfony: the application model, the command popup.
+    symfony: php_symfony_ui::Symfony,
     /// PHPUnit / Pest: pending coverage import, Create Test dialog, settings page.
     php_tests: php_test_ui::PhpTests,
     /// PHP quality tools: settings, on-the-fly analyses.
@@ -1246,6 +1258,7 @@ impl IdeApp {
             completion: CompletionPopup::default(),
             completion_ui: Default::default(),
             basic_completion_ui: Default::default(),
+            php_native: Default::default(),
             import_completion: None,
             completion_worker: Default::default(),
             import_workflows: Default::default(),
@@ -1294,6 +1307,7 @@ impl IdeApp {
             packages_panel: PackagesPanel::default(),
             composer_panel: Default::default(),
             composer_ui: Default::default(),
+            laravel_ui: Default::default(),
             hierarchy_panel: HierarchyPanel::default(),
             services_panel: ServicesPanel::default(),
             coverage_panel: CoveragePanel::default(),
@@ -1442,6 +1456,7 @@ impl IdeApp {
             run_on_start: false,
             php_servers: Vec::new(),
             php_preview: None,
+            symfony: Default::default(),
             php_tests: Default::default(),
             php_quality: Default::default(),
             php_commit: Default::default(),
@@ -3112,6 +3127,10 @@ impl IdeApp {
                 defs.extend(rustphp_gherkin::scan_step_definitions(&text, &p));
             }
         }
+        // Behat: step definitions of the PHP Context classes.
+        if self.behat_project() {
+            defs.extend(self.php_step_definitions());
+        }
         self.step_defs_cache = Some((now, defs.clone()));
         defs
     }
@@ -3165,7 +3184,7 @@ impl IdeApp {
     }
 
     /// Undefined steps of a `.feature` file as weak warnings with a create fix.
-    fn gherkin_diagnostics(&mut self, i: usize) {
+    pub(super) fn gherkin_diagnostics(&mut self, i: usize) {
         let text = self.tabs[i].state.doc.text();
         let feature = rustphp_gherkin::parse(&text);
         let defs = self.step_definitions();
@@ -3210,6 +3229,9 @@ impl IdeApp {
 
     /// Appends a behave stub for `step_line` ("Given I have 3 apples") to the steps module.
     fn create_step_definition(&mut self, step_line: &str) {
+        if self.create_behat_step_definition(step_line) {
+            return;
+        }
         let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
             return;
         };
@@ -3268,7 +3290,13 @@ impl IdeApp {
     /// Re-scans the project's Python files for HTTP routes (Flask/FastAPI/Django;
     /// none in the PHP-only build).
     fn scan_endpoints(&mut self) {
+        if self.symfony_endpoints() {
+            return;
+        }
         if !crate::PYTHON {
+            // Laravel routes (`routes/*.php`).
+            self.endpoints_panel.endpoints = self.laravel_endpoints();
+            self.endpoints_panel.files_scanned = self.laravel_route_files();
             self.endpoints_panel.scanned = true;
             return;
         }
@@ -3451,6 +3479,12 @@ impl IdeApp {
         if self.composer_navigation(offset) {
             return;
         }
+        if self.symfony_navigation(offset) {
+            return;
+        }
+        if self.laravel_navigation(offset) {
+            return;
+        }
         if self.template_php_navigation(offset) {
             return;
         }
@@ -3492,6 +3526,10 @@ impl IdeApp {
         if self.open_remote_completion(explicit) {
             return;
         }
+        // PHP: the native engine unless the language server is chosen for completion.
+        if self.open_php_completion(explicit, false) {
+            return;
+        }
         if self.web_completion(explicit) {
             return;
         }
@@ -3504,10 +3542,16 @@ impl IdeApp {
         if self.open_markdown_completion(explicit) {
             return;
         }
+        if self.open_laravel_completion(explicit) {
+            return;
+        }
         if self.open_template_php_completion(explicit) {
             return;
         }
         if self.open_php_config_completion(explicit) {
+            return;
+        }
+        if self.open_symfony_completion(explicit) {
             return;
         }
         if self.open_composer_completion(explicit) {
@@ -3757,7 +3801,9 @@ impl IdeApp {
     fn open_smart_completion(&mut self) {
         let Some(i) = self.active else { return };
         if self.tabs[i].state.language != Language::Python {
-            self.open_completion(true);
+            if !self.open_php_completion(true, true) {
+                self.open_completion(true);
+            }
             return;
         }
         let Some((analysis, file)) = self.analysis_file(i) else {
@@ -3828,6 +3874,9 @@ impl IdeApp {
             return;
         };
         self.remember_completion(&item.label);
+        if self.accept_php_import(&item, replace) {
+            return;
+        }
         if self.accept_virtual_completion(&item, replace) {
             return;
         }
@@ -4727,10 +4776,13 @@ impl IdeApp {
             return;
         }
         let tab = &self.tabs[index];
-        if tab.state.language == Language::Php && self.php_external_format(index) {
+        if tab.state.language == Language::Php {
+            // A configured external formatter (PHP CS Fixer, phpcbf, Pint) wins over the native one.
+            if !self.php_external_format(index) {
+                self.php_reformat(index, true);
+            }
             return;
         }
-        let tab = &self.tabs[index];
         if tab.state.language != Language::Python {
             self.data_format_active();
             return;
@@ -5766,6 +5818,9 @@ impl IdeApp {
 
     /// Ctrl+P / auto: parameter info for the call around the caret.
     fn update_param_info(&mut self, explicit: bool) {
+        if self.php_parameter_info(explicit) {
+            return;
+        }
         if self.web_signature_help(explicit) {
             return;
         }
@@ -6440,6 +6495,9 @@ impl IdeApp {
         if self.project_view_shortcut(action, ctx) {
             return;
         }
+        if self.php_refactor_action(action) {
+            return;
+        }
         if self.non_text_source_hidden() && hidden_source_actions::requires_visible_source(action) {
             self.set_status("Choose Source to use text editor actions");
             return;
@@ -6678,7 +6736,10 @@ impl IdeApp {
             GenerateNativeStub => self.generate_native_stub(),
             GenerateDocstring => self.generate_docstring(),
             QuickDocumentation => {
-                if !self.php_keyword_documentation() && !self.web_hover() {
+                if !self.php_keyword_documentation()
+                    && !self.php_native_documentation()
+                    && !self.web_hover()
+                {
                     self.quick_documentation();
                 }
             }
@@ -7393,6 +7454,7 @@ impl IdeApp {
                     self.copy_source = Some(p);
                 }
             }
+            SymfonyConsole => self.open_symfony_console(),
             RunHttpRequest => {
                 if let Some(i) = self.active {
                     let line = self.tabs[i]
@@ -7407,6 +7469,7 @@ impl IdeApp {
             }
             ToggleConcurrencyView => self.toggle_bottom(BottomTool::Concurrency),
             ToggleComposerView => self.toggle_bottom(BottomTool::Composer),
+            RunArtisanCommand => self.open_artisan_popup(),
             ComposerInstall => {
                 self.composer_run(rustphp_packages::composer::ComposerAction::Install)
             }
@@ -8572,6 +8635,7 @@ impl IdeApp {
                 self.plugin_runtime_menu(ui);
                 item(ui,&mut pending,Action::DataFileTools);
                 item(ui, &mut pending, Action::Frameworks);
+                item(ui, &mut pending, Action::RunArtisanCommand);
                 item(ui, &mut pending, Action::AnalyzeStackTrace);
                 item(ui, &mut pending, Action::AnalyzeXdebugSnapshot);
                 if crate::PYTHON { ui.menu_button("Python formatters", |ui| {
@@ -8581,7 +8645,7 @@ impl IdeApp {
                     ui.separator();
                     if ui.button(crate::i18n::tr_static("Import Ruff diagnostics")).clicked() { self.start_external_formatter("ruff", true); ui.close(); }
                 }); }
-                for a in [Action::ToggleTerminal, Action::OpenEditorTerminal, Action::SendSelectionToTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunDatabaseSql, Action::DatabaseResolutionScope, Action::RunHttpRequest] {
+                for a in [Action::ToggleTerminal, Action::OpenEditorTerminal, Action::SendSelectionToTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunDatabaseSql, Action::DatabaseResolutionScope, Action::RunHttpRequest, Action::SymfonyConsole] {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
@@ -9474,6 +9538,7 @@ impl IdeApp {
         self.draw_source_intentions(ui, i);
         if self.tabs[i].state.language != Language::Python || self.project.is_none() {
             self.document_completion_frame(ui, i, &typed, caret_rect, lookup_focused, now);
+            self.php_parameter_info_frame(ui, i, &typed, caret_rect);
             // Quick Documentation from a language server or the PHP keyword
             // reference: closes when the caret moves, like the Python popup.
             let here = Some((self.tabs[i].view.id, version, caret));
@@ -10923,6 +10988,7 @@ impl IdeApp {
             Dialog::EncodingReload(request) => self.encoding_reload_dialog(ctx, request),
             Dialog::DataFiles => self.data_files_dialog(ctx),
             Dialog::Frameworks => self.frameworks_dialog(ctx),
+            Dialog::PhpRefactor(st) => self.php_refactor_dialog(ctx, st),
             Dialog::NewPhpClass(st) => self.new_php_class_dialog(ctx, st),
             Dialog::NewPhpProject(st) => self.new_php_project_dialog(ctx, st),
             Dialog::RootProperties(dir, prefix) => self.root_properties_dialog(ctx, dir, prefix),
@@ -13336,8 +13402,11 @@ impl eframe::App for IdeApp {
         self.poll_php_servers(&ctx);
         self.poll_php_quality();
         self.poll_php_commit();
+        self.poll_symfony();
+        self.symfony_console_ui(&ctx);
         self.poll_php_debug(&ctx);
         self.poll_php_test_coverage();
+        self.poll_laravel(&ctx);
         self.php_create_test_ui(&ctx);
         if self.run_on_start && self.frame_count == 3 {
             self.run_on_start = false;

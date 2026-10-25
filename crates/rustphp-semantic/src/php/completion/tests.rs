@@ -1,0 +1,493 @@
+use super::*;
+use crate::php::db::MemorySource;
+
+const MODELS: &[(&str, &str)] = &[
+    (
+        "/p/src/Models/Model.php",
+        "<?php namespace App\\Models;\nabstract class Model {\n public function save(array $options = []): bool {}\n protected function guard(): void {}\n private function secret(): void {}\n public static function query(): Builder {}\n public function __get($name) {}\n abstract public function table(): string;\n}\n",
+    ),
+    (
+        "/p/src/Models/User.php",
+        "<?php namespace App\\Models;\n/**\n * @property string $email\n * @method static User firstWhere(string $column, mixed $value)\n */\nclass User extends Model {\n public const ADMIN = 'admin';\n public ?string $name = null;\n public static int $count = 0;\n public function __construct(string $name = '') {}\n public function posts(): array {}\n public function table(): string {}\n}\n",
+    ),
+    (
+        "/p/src/Models/Builder.php",
+        "<?php namespace App\\Models;\nclass Builder { public function where(string $c, $v = null): static {} }\n",
+    ),
+    (
+        "/p/src/Status.php",
+        "<?php namespace App;\nenum Status: string { case Active = 'a'; case Banned = 'b'; public function label(): string {} }\n",
+    ),
+    (
+        "/p/src/helpers.php",
+        "<?php namespace App\\Support;\nfunction format_name(string $n): string {}\nconst VERSION = '1';\n",
+    ),
+    (
+        "/p/vendor/acme/http/src/Client.php",
+        "<?php namespace Acme\\Http;\nclass Client { public function get(string $url): Response {} }\nclass Response {}\nclass ClientException extends \\Exception {}\n",
+    ),
+    (
+        "/p/stubs/standard/standard.php",
+        "<?php\nfunction strlen(string $string): int {}\nfunction str_contains(string $haystack, string $needle): bool {}\nclass Exception { public function getMessage(): string {} }\ninterface JsonSerializable { public function jsonSerialize(): mixed; }\n",
+    ),
+];
+
+fn db() -> PhpDb {
+    let source = MemorySource::new();
+    for (path, text) in MODELS {
+        source.insert(*path, text);
+    }
+    PhpDb::new(Arc::new(source))
+}
+
+const PATH: &str = "/p/src/Http/Controller.php";
+
+fn run(db: &PhpDb, code: &str, options: &CompletionOptions) -> (PhpCompletion, String) {
+    let offset = code.find('|').expect("caret");
+    let text = code.replacen('|', "", 1);
+    let c = complete(db, Path::new(PATH), &text, offset, options);
+    (c, text)
+}
+
+fn labels(c: &PhpCompletion) -> Vec<String> {
+    c.items.iter().map(|i| i.label.to_string()).collect()
+}
+
+fn basic(db: &PhpDb, code: &str) -> PhpCompletion {
+    run(db, code, &CompletionOptions::default()).0
+}
+
+fn find<'a>(c: &'a PhpCompletion, label: &str) -> Option<(usize, &'a CompletionItem)> {
+    c.items.iter().enumerate().find(|(_, i)| i.label == label)
+}
+
+#[test]
+fn members_after_arrow_with_visibility_magic_and_static_context() {
+    let db = db();
+    let c = basic(
+        &db,
+        "<?php namespace App\\Http;\nuse App\\Models\\User;\nfunction f(User $user) {\n    $user->|\n}\n",
+    );
+    let l = labels(&c);
+    for want in ["save", "posts", "table", "name", "email"] {
+        assert!(l.contains(&want.to_string()), "{want} in {l:?}");
+    }
+    for unwanted in [
+        "guard",
+        "secret",
+        "count",
+        "ADMIN",
+        "__get",
+        "__construct",
+        "query",
+    ] {
+        assert!(!l.contains(&unwanted.to_string()), "{unwanted} in {l:?}");
+    }
+    let (_, save) = find(&c, "save").unwrap();
+    assert_eq!(save.insert, "save()");
+    assert_eq!(save.caret_offset, Some(5), "caret inside the parentheses");
+    assert_eq!(save.detail, "(array $options = []): bool");
+    let (_, posts) = find(&c, "posts").unwrap();
+    assert_eq!(posts.caret_offset, None);
+    assert_eq!(find(&c, "name").unwrap().1.detail, "?string");
+    // Inside the class: protected and private members too; `?->` and a prefix.
+    let c = basic(
+        &db,
+        "<?php namespace App\\Models;\nclass Admin extends User {\n public function x(?User $u) {\n  $this->gu|\n }\n}\n",
+    );
+    assert_eq!(labels(&c), vec!["guard"]);
+    let c = basic(
+        &db,
+        "<?php namespace App\\Http;\nuse App\\Models\\User;\nfunction f(?User $u) { $u?->po| }\n",
+    );
+    assert_eq!(labels(&c), vec!["posts"]);
+    // Chained calls through `static` return types.
+    let c = basic(
+        &db,
+        "<?php namespace App\\Http;\nuse App\\Models\\User;\nUser::query()->where('a')->|\n",
+    );
+    assert!(
+        labels(&c).contains(&"where".to_string()),
+        "{:?}",
+        labels(&c)
+    );
+}
+
+#[test]
+fn static_access_constants_enum_cases_and_parent() {
+    let db = db();
+    let c = basic(
+        &db,
+        "<?php namespace App\\Http;\nuse App\\Models\\User;\nUser::|\n",
+    );
+    let l = labels(&c);
+    for want in ["ADMIN", "query", "firstWhere", "$count", "class"] {
+        assert!(l.contains(&want.to_string()), "{want} in {l:?}");
+    }
+    assert!(!l.contains(&"save".to_string()), "{l:?}");
+    let c = basic(
+        &db,
+        "<?php namespace App\\Http;\nuse App\\Models\\User;\nUser::$|\n",
+    );
+    assert_eq!(labels(&c), vec!["$count"]);
+    let c = basic(&db, "<?php namespace App;\nStatus::|\n");
+    let l = labels(&c);
+    assert!(
+        l.contains(&"Active".into()) && l.contains(&"Banned".into()),
+        "{l:?}"
+    );
+    assert_eq!(find(&c, "Active").unwrap().1.detail, "case of Status");
+    let c = basic(
+        &db,
+        "<?php namespace App\\Models;\nclass Admin extends User {\n public function save(array $o = []): bool { return parent::| }\n}\n",
+    );
+    let l = labels(&c);
+    assert!(
+        l.contains(&"save".into()) && l.contains(&"__construct".into()),
+        "{l:?}"
+    );
+}
+
+#[test]
+fn variables_in_scope_this_and_superglobals() {
+    let db = db();
+    let c = basic(
+        &db,
+        "<?php namespace App\\Models;\nclass Admin extends User {\n public function run(int $limit) {\n  $total = 0;\n  $|\n }\n}\n",
+    );
+    let l = labels(&c);
+    for want in ["$limit", "$total", "$this", "$_GET"] {
+        assert!(l.contains(&want.to_string()), "{want} in {l:?}");
+    }
+    assert_eq!(find(&c, "$limit").unwrap().1.detail, "int");
+    assert_eq!(c.prefix_start, TextSize::new(
+        "<?php namespace App\\Models;\nclass Admin extends User {\n public function run(int $limit) {\n  $total = 0;\n  ".len() as u32
+    ));
+    // Parameters at the very start of the body; a typed prefix.
+    let c = basic(&db, "<?php\nfunction f(string $name, int $nth) { $n| }\n");
+    assert_eq!(labels(&c), vec!["$name", "$nth"]);
+    // Parameter names from the type.
+    let c = basic(
+        &db,
+        "<?php\nuse App\\Models\\Builder;\nfunction f(Builder $|) {}\n",
+    );
+    assert_eq!(labels(&c), vec!["$builder"]);
+    assert_eq!(
+        names_for_type("UserRepository"),
+        vec!["userRepository", "repository"]
+    );
+    assert_eq!(names_for_type("HTTPClient"), vec!["httpClient", "client"]);
+}
+
+#[test]
+fn classes_with_auto_import_fqn_and_second_press() {
+    let db = db();
+    let (c, _) = run(
+        &db,
+        "<?php namespace App\\Http;\n\nuse App\\Models\\Model;\n\n$x = new Us|\n",
+        &CompletionOptions::default(),
+    );
+    let (i, user) = find(&c, "User").unwrap();
+    assert_eq!(user.insert, "User()");
+    assert_eq!(user.caret_offset, Some(5), "constructor has parameters");
+    assert_eq!(user.detail, "App\\Models");
+    assert_eq!(
+        c.imports[i],
+        Some(("use".into(), "App\\Models\\User".into()))
+    );
+    // Already imported: no import.
+    let c = basic(
+        &db,
+        "<?php namespace App\\Http;\nuse App\\Models\\Model;\nMod|\n",
+    );
+    let (i, _) = find(&c, "Model").unwrap();
+    assert_eq!(c.imports[i], None);
+    // A file without a namespace inserts the qualified name unless configured.
+    let c = basic(&db, "<?php\n$b = new Buil|\n");
+    let (i, b) = find(&c, "Builder").unwrap();
+    assert_eq!(
+        (b.insert.as_str(), &c.imports[i]),
+        ("\\App\\Models\\Builder()", &None)
+    );
+    let options = CompletionOptions {
+        import_in_file: true,
+        ..Default::default()
+    };
+    let (c, _) = run(&db, "<?php\n$b = new Buil|\n", &options);
+    let (i, b) = find(&c, "Builder").unwrap();
+    assert_eq!(b.insert, "Builder()");
+    assert_eq!(
+        c.imports[i],
+        Some(("use".into(), "App\\Models\\Builder".into()))
+    );
+    // Library classes on the second press (a prefix with no project match also finds them).
+    let c = basic(&db, "<?php namespace App;\nfunction f(C| $c) {}\n");
+    assert!(
+        find(&c, "Client").is_some(),
+        "no first-tier match: {:?}",
+        labels(&c)
+    );
+    let c = basic(&db, "<?php namespace App;\nfunction f(| $c) {}\n");
+    assert!(find(&c, "Client").is_none() && c.more_on_second_press);
+    let (c, _) = run(
+        &db,
+        "<?php namespace App;\nfunction f(| $c) {}\n",
+        &CompletionOptions {
+            second_press: true,
+            ..Default::default()
+        },
+    );
+    assert!(find(&c, "Client").is_some());
+    assert!(find(&c, "int").is_some(), "type keywords");
+    // Excluded namespaces.
+    let (c, _) = run(
+        &db,
+        "<?php namespace App;\nnew Cli|\n",
+        &CompletionOptions {
+            excluded: vec!["Acme\\Http".into()],
+            second_press: true,
+            ..Default::default()
+        },
+    );
+    assert!(find(&c, "Client").is_none());
+}
+
+#[test]
+fn functions_constants_keywords_and_qualified_names() {
+    let db = db();
+    let c = basic(
+        &db,
+        "<?php namespace App\\Http;\nfunction g() {\n  str|\n}\n",
+    );
+    let (i, f) = find(&c, "strlen").unwrap();
+    assert_eq!((f.insert.as_str(), &c.imports[i]), ("strlen()", &None));
+    assert!(find(&c, "str_contains").is_some());
+    let (c, _) = run(
+        &db,
+        "<?php namespace App\\Http;\nstrl|\n",
+        &CompletionOptions {
+            fqn_global_functions: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(find(&c, "strlen").unwrap().1.insert, "\\strlen()");
+    let c = basic(&db, "<?php namespace App\\Http;\nformat|\n");
+    let (i, f) = find(&c, "format_name").unwrap();
+    assert_eq!(f.insert, "format_name()");
+    assert_eq!(
+        c.imports[i],
+        Some(("use function".into(), "App\\Support\\format_name".into()))
+    );
+    let c = basic(&db, "<?php namespace App\\Http;\nVERS|\n");
+    let (i, _) = find(&c, "VERSION").unwrap();
+    assert_eq!(
+        c.imports[i],
+        Some(("use const".into(), "App\\Support\\VERSION".into()))
+    );
+    // Statement keywords at a statement start, expression keywords elsewhere.
+    let c = basic(&db, "<?php\nfunction g() {\n  fore|\n}\n");
+    assert!(find(&c, "foreach").is_some());
+    let c = basic(&db, "<?php\n$a = ma|\n");
+    assert!(find(&c, "match").is_some() && find(&c, "foreach").is_none());
+    let c = basic(&db, "<?php\nfunction g($a) { if ($a ins|) {} }\n");
+    assert!(find(&c, "instanceof").is_some(), "{:?}", labels(&c));
+    // Qualified: the namespace's declarations and sub-namespaces.
+    let c = basic(&db, "<?php\n$u = new \\App\\Models\\U|\n");
+    let (i, u) = find(&c, "User").unwrap();
+    assert_eq!((u.insert.as_str(), &c.imports[i]), ("User()", &None));
+    let c = basic(&db, "<?php\nuse App\\|\n");
+    let l = labels(&c);
+    assert!(
+        l.contains(&"Models".into())
+            && l.contains(&"Support".into())
+            && l.contains(&"Status".into()),
+        "{l:?}"
+    );
+    let c = basic(&db, "<?php\nuse function App\\Support\\|\n");
+    assert_eq!(labels(&c), vec!["format_name"]);
+    let c = basic(&db, "<?php\nnamespace App\\|\n");
+    assert!(labels(&c).contains(&"Models".into()), "{:?}", labels(&c));
+}
+
+#[test]
+fn declaration_contexts() {
+    let db = db();
+    let c = basic(
+        &db,
+        "<?php namespace App;\nclass Mine implements Json| {}\n",
+    );
+    assert_eq!(labels(&c), vec!["JsonSerializable"]);
+    let c = basic(&db, "<?php namespace App;\nclass Mine extends Mod| {}\n");
+    assert_eq!(labels(&c), vec!["Model"]);
+    let c = basic(&db, "<?php namespace App;\ntry {} catch (Cl|) {}\n");
+    assert!(
+        labels(&c).contains(&"ClientException".into()),
+        "{:?}",
+        labels(&c)
+    );
+    let c = basic(&db, "<?php namespace App;\nclass Mine {\n  pub|\n}\n");
+    assert_eq!(labels(&c), vec!["public"]);
+    let c = basic(&db, "<?php namespace App;\nclass Mine {\n  public |\n}\n");
+    assert!(
+        find(&c, "function").is_some() && find(&c, "int").is_some() && find(&c, "Status").is_some(),
+        "{:?}",
+        labels(&c)
+    );
+    // Overrides and magic methods after `function` in a class body.
+    let c = basic(
+        &db,
+        "<?php namespace App\\Models;\nclass Admin extends Model {\n  public function |\n}\n",
+    );
+    let (_, t) = find(&c, "table").unwrap();
+    assert_eq!(
+        (t.insert.as_str(), t.detail.as_str()),
+        ("table(): string", "implement Model")
+    );
+    let (_, s) = find(&c, "save").unwrap();
+    assert_eq!(s.insert, "save(array $options = []): bool");
+    assert!(find(&c, "secret").is_none() && find(&c, "__toString").is_some());
+}
+
+#[test]
+fn named_arguments_doc_comments_and_array_keys() {
+    let db = db();
+    let c = basic(
+        &db,
+        "<?php namespace App\\Http;\nuse App\\Models\\User;\nUser::firstWhere(|);\n",
+    );
+    assert!(
+        find(&c, "column:").is_some() && find(&c, "value:").is_some(),
+        "{:?}",
+        labels(&c)
+    );
+    assert_eq!(find(&c, "column:").unwrap().1.insert, "column: ");
+    let c = basic(&db, "<?php\n/**\n * @pa|\n */\nfunction f($a) {}\n");
+    assert!(labels(&c).contains(&"param".into()));
+    let c = basic(&db, "<?php\n/**\n * @param Stri|\n */\nfunction f($a) {}\n");
+    assert!(labels(&c).contains(&"string".into()), "{:?}", labels(&c));
+    let c = basic(
+        &db,
+        "<?php namespace App;\n/**\n * @param Us|\n */\nfunction f($a) {}\n",
+    );
+    let (i, _) = find(&c, "User").unwrap();
+    assert_eq!(
+        c.imports[i],
+        Some(("use".into(), "App\\Models\\User".into()))
+    );
+    let c = basic(
+        &db,
+        "<?php\n/**\n * @param string $|\n */\nfunction f(string $first, int $second) {}\n",
+    );
+    assert_eq!(labels(&c), vec!["$first", "$second"]);
+    let c = basic(
+        &db,
+        "<?php\n$row = ['id' => 1, 'name' => 'x'];\necho $row['|'];\n",
+    );
+    assert_eq!(labels(&c), vec!["id", "name"]);
+    let c = basic(&db, "<?php\n// $user->|\n");
+    assert!(c.items.is_empty());
+}
+
+#[test]
+fn smart_completion_by_expected_type() {
+    let db = db();
+    let smart = CompletionOptions {
+        smart: true,
+        ..Default::default()
+    };
+    let (c, _) = run(
+        &db,
+        "<?php namespace App\\Http;\nuse App\\Models\\User;\nuse App\\Models\\Model;\nfunction keep(Model $m) {}\nfunction f(User $user, int $n, Model $base) {\n  keep(|);\n}\n",
+        &smart,
+    );
+    let l = labels(&c);
+    assert!(
+        l.contains(&"$user".into()) && l.contains(&"$base".into()),
+        "{l:?}"
+    );
+    assert!(!l.contains(&"$n".into()), "{l:?}");
+    assert!(
+        l.contains(&"new User".into()),
+        "subclass instantiation: {l:?}"
+    );
+    assert!(!l.contains(&"new Model".into()), "abstract: {l:?}");
+    let (c, _) = run(
+        &db,
+        "<?php namespace App;\nfunction s(): Status {\n  return |;\n}\n",
+        &smart,
+    );
+    assert_eq!(labels(&c), vec!["Status::Active", "Status::Banned"]);
+    let (c, _) = run(
+        &db,
+        "<?php namespace App;\nfunction s(): bool {\n  return |;\n}\n",
+        &smart,
+    );
+    assert_eq!(labels(&c), vec!["true", "false"]);
+    let (c, _) = run(
+        &db,
+        "<?php namespace App\\Models;\nclass Admin extends User {\n public function rename(string $to) {\n  $this->name = |;\n }\n}\n",
+        &smart,
+    );
+    assert!(
+        labels(&c).contains(&"$to".into()) && labels(&c).contains(&"$this->table()".into()),
+        "{:?}",
+        labels(&c)
+    );
+    assert!(assignable(
+        &db,
+        &PhpType::named("App\\Models\\User"),
+        &PhpType::nullable(PhpType::named("App\\Models\\Model"))
+    ));
+    assert!(!assignable(&db, &PhpType::String, &PhpType::Int));
+}
+
+#[test]
+fn auto_popup_needs_a_trigger() {
+    let db = db();
+    let quiet = CompletionOptions {
+        explicit: false,
+        ..Default::default()
+    };
+    let (c, _) = run(&db, "<?php\n$a = 1 + |\n", &quiet);
+    assert!(c.items.is_empty());
+    let (c, _) = run(&db, "<?php\n$a = 1;\n$|\n", &quiet);
+    assert!(!c.items.is_empty());
+}
+
+#[test]
+fn use_statements_are_inserted_sorted() {
+    let text =
+        "<?php\n\nnamespace App\\Http;\n\nuse App\\Models\\Model;\nuse Zed\\Thing;\n\nclass C {}\n";
+    let (range, insert) = use_edit(text, text.len() - 2, "use", "App\\Models\\User").unwrap();
+    let mut out = text.to_string();
+    out.insert_str(usize::from(range.start()), &insert);
+    assert!(
+        out.contains("use App\\Models\\Model;\nuse App\\Models\\User;\nuse Zed\\Thing;\n"),
+        "{out}"
+    );
+    assert!(use_edit(text, text.len() - 2, "use", "app\\models\\model").is_none());
+    let text = "<?php\n\nnamespace App\\Http;\n\nclass C {}\n";
+    let (range, insert) = use_edit(text, text.len() - 2, "use function", "App\\f").unwrap();
+    let mut out = text.to_string();
+    out.insert_str(usize::from(range.start()), &insert);
+    assert_eq!(
+        out,
+        "<?php\n\nnamespace App\\Http;\n\nuse function App\\f;\n\nclass C {}\n"
+    );
+    let text = "<?php\ndeclare(strict_types=1);\n\nclass C {}\n";
+    let (range, insert) = use_edit(text, text.len() - 2, "use", "App\\User").unwrap();
+    let mut out = text.to_string();
+    out.insert_str(usize::from(range.start()), &insert);
+    assert_eq!(
+        out,
+        "<?php\ndeclare(strict_types=1);\n\nuse App\\User;\n\nclass C {}\n"
+    );
+    let text = "<?php\nnamespace A {\n    class C {}\n}\n";
+    let (range, insert) = use_edit(text, 25, "use", "B\\D").unwrap();
+    let mut out = text.to_string();
+    out.insert_str(usize::from(range.start()), &insert);
+    assert_eq!(
+        out,
+        "<?php\nnamespace A {\n    use B\\D;\n\n    class C {}\n}\n"
+    );
+}

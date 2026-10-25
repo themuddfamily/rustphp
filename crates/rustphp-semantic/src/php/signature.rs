@@ -1,0 +1,424 @@
+//! Native PHP Parameter Info (Ctrl+P) and the callee lookup shared with
+//! completion (named arguments, expected argument types) and Quick
+//! Documentation: which function, method or constructor a call invokes, its
+//! parameters (types resolved for the receiver, defaults, variadics, by-ref)
+//! and the parameter the argument at the caret fills.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use rustphp_core::TextSize;
+use rustphp_syntax::php::query::significant_token_at;
+use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T};
+
+use super::db::{MemberKind, PhpDb};
+use super::model::{ClassInfo, Location, ParamInfo};
+use super::names::{NameContext, NameRole};
+use super::query::{unit_at, Unit};
+use super::types::PhpType;
+use crate::features::{SignatureHelp, SignatureLabel};
+
+/// A function, method or constructor a call invokes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Callee {
+    /// `strlen`, `User::find`, `User::__construct`.
+    pub display: String,
+    pub name: String,
+    pub params: Vec<ParamInfo>,
+    pub return_type: PhpType,
+    pub location: Option<Location>,
+    pub description: String,
+    pub deprecated: bool,
+    /// A constructor (`new`, attributes): no return type is shown.
+    pub constructor: bool,
+}
+
+fn first_name_text(node: &PhpSyntaxNode) -> Option<String> {
+    let name = node.children().find(|c| c.kind().node() == Some(N::Name))?;
+    rustphp_syntax::php::ast::significant_tokens(&name)
+        .next()
+        .map(|t| t.text().to_string())
+}
+
+fn identifier_text(node: &PhpSyntaxNode) -> Option<String> {
+    let ident = node
+        .children()
+        .find(|c| c.kind().node() == Some(N::Identifier))?;
+    rustphp_syntax::php::ast::significant_tokens(&ident)
+        .next()
+        .map(|t| t.text().to_string())
+}
+
+/// The class a `self`/`static`/`parent`/class name refers to.
+pub(crate) fn class_of_name(
+    text: &str,
+    names: &NameContext,
+    class: Option<&Arc<ClassInfo>>,
+) -> Option<String> {
+    match text.to_ascii_lowercase().as_str() {
+        "self" | "static" => class.map(|c| c.fqn.clone()),
+        "parent" => class.and_then(|c| c.parent.clone()),
+        _ => Some(names.resolve_class_name(text)),
+    }
+}
+
+/// The receiver type of a static access (`A::`, `self::`, `$obj::`).
+pub(crate) fn static_receiver(unit: &Unit, receiver: &PhpSyntaxNode) -> Option<PhpType> {
+    if receiver.kind().node() == Some(N::Name) {
+        let text = rustphp_syntax::php::ast::significant_tokens(receiver)
+            .next()?
+            .text()
+            .to_string();
+        let fqn = class_of_name(&text, &unit.names, unit.class.as_ref())?;
+        return Some(PhpType::named(fqn));
+    }
+    let ty = unit.types.type_of(receiver)?.without_null();
+    match ty {
+        PhpType::ClassString(Some(inner)) => Some(*inner),
+        t => Some(t),
+    }
+}
+
+fn constructor(db: &PhpDb, fqn: &str) -> Option<Callee> {
+    let class = db.class(fqn)?;
+    let ty = PhpType::named(class.fqn.clone());
+    let ctor = db.member(&ty, MemberKind::Method, "__construct");
+    let (params, location, description, deprecated) = match ctor.and_then(|m| m.method) {
+        Some(m) => (m.params, Some(m.location), m.description, m.deprecated),
+        None => (
+            Vec::new(),
+            Some(class.location.clone()),
+            class.description.clone(),
+            class.deprecated,
+        ),
+    };
+    Some(Callee {
+        display: class.name.clone(),
+        name: "__construct".into(),
+        params,
+        return_type: ty,
+        location,
+        description,
+        deprecated,
+        constructor: true,
+    })
+}
+
+/// The callee of a call-like node (`FuncCall`, `MethodCall`,
+/// `NullsafeMethodCall`, `StaticCall`, `NewExpr`, `Attribute`).
+pub fn callee_of(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Option<Callee> {
+    match call.kind().node()? {
+        N::FuncCall => {
+            let text = first_name_text(call)?;
+            let candidates = unit
+                .names
+                .resolve_function_or_constant(&text, NameRole::Function);
+            let f = db.first_function(&candidates)?;
+            Some(Callee {
+                display: f.name.clone(),
+                name: f.name.clone(),
+                params: f.params.clone(),
+                return_type: f.return_type.clone(),
+                location: Some(f.location.clone()),
+                description: f.description.clone(),
+                deprecated: f.deprecated,
+                constructor: false,
+            })
+        }
+        N::MethodCall | N::NullsafeMethodCall | N::StaticCall => {
+            let receiver = call.first_child()?;
+            let name = identifier_text(call)?;
+            let ty = if call.kind().node() == Some(N::StaticCall) {
+                static_receiver(unit, &receiver)?
+            } else {
+                unit.types.type_of(&receiver)?.without_null()
+            };
+            let m = db.member(&ty, MemberKind::Method, &name)?;
+            let method = m.method?;
+            Some(Callee {
+                display: format!("{}::{}", m.class.name, method.name),
+                name: method.name.clone(),
+                params: method.params.clone(),
+                return_type: m.ty.clone(),
+                location: Some(method.location.clone()),
+                description: method.description.clone(),
+                deprecated: method.deprecated,
+                constructor: false,
+            })
+        }
+        N::NewExpr | N::Attribute => {
+            let text = first_name_text(call)?;
+            let fqn = class_of_name(&text, &unit.names, unit.class.as_ref())?;
+            constructor(db, &fqn)
+        }
+        _ => None,
+    }
+}
+
+/// Renders a type with short names where the context resolves them
+/// (`User` when imported, else `\App\Models\User`).
+pub fn short_type(ty: &PhpType, names: &NameContext) -> String {
+    if let PhpType::Union(items) = ty {
+        if let [a, b] = items.as_slice() {
+            let other = match (a, b) {
+                (PhpType::Null, t) | (t, PhpType::Null) => Some(t),
+                _ => None,
+            };
+            if let Some(t) = other.filter(|t| !matches!(t, PhpType::Union(_) | PhpType::Mixed)) {
+                return format!("?{}", short_type(t, names));
+            }
+        }
+    }
+    let text = ty.to_string();
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let mut end = i + 1;
+        while let Some(&(j, d)) = chars.peek() {
+            if d.is_alphanumeric() || d == '_' || d == '\\' || !d.is_ascii() {
+                end = j + d.len_utf8();
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        let fqn = &text[i + 1..end];
+        let short = fqn.rsplit('\\').next().unwrap_or(fqn);
+        if names.resolve_class_name(short).eq_ignore_ascii_case(fqn) {
+            out.push_str(short);
+        } else {
+            out.push('\\');
+            out.push_str(fqn);
+        }
+    }
+    out
+}
+
+/// One parameter as PHP declares it: `?User $user = null`, `string ...$parts`.
+pub fn param_text(p: &ParamInfo, names: &NameContext) -> String {
+    let mut out = String::new();
+    let ty = if p.variadic {
+        match &p.ty {
+            PhpType::Array { value, .. } => (**value).clone(),
+            t => t.clone(),
+        }
+    } else {
+        p.ty.clone()
+    };
+    if ty.is_known() {
+        out.push_str(&short_type(&ty, names));
+        out.push(' ');
+    }
+    if p.by_ref {
+        out.push('&');
+    }
+    if p.variadic {
+        out.push_str("...");
+    }
+    out.push('$');
+    out.push_str(&p.name);
+    if let Some(default) = &p.default {
+        out.push_str(" = ");
+        out.push_str(default);
+    }
+    out
+}
+
+/// The signature label and parameter ranges of `callee`.
+pub fn signature_label(callee: &Callee, names: &NameContext) -> SignatureLabel {
+    let mut label = String::new();
+    let mut params = Vec::new();
+    label.push_str(&callee.display);
+    label.push('(');
+    for (i, p) in callee.params.iter().enumerate() {
+        if i > 0 {
+            label.push_str(", ");
+        }
+        let start = label.len();
+        label.push_str(&param_text(p, names));
+        params.push((start, label.len()));
+    }
+    label.push(')');
+    if !callee.constructor && callee.return_type.is_known() {
+        label.push_str(": ");
+        label.push_str(&short_type(&callee.return_type, names));
+    }
+    SignatureLabel {
+        label,
+        params,
+        active: None,
+    }
+}
+
+/// The call whose argument list contains `offset` and the argument index
+/// (commas before the offset) or the named argument at it.
+pub(crate) fn call_at(
+    root: &PhpSyntaxNode,
+    offset: TextSize,
+) -> Option<(PhpSyntaxNode, usize, Option<String>)> {
+    let mut token = significant_token_at(root, offset)?;
+    // Trailing whitespace may hang off an outer node: use the token before it.
+    while token.kind().is_trivia() {
+        token = token.prev_token()?;
+    }
+    let start = token.parent()?;
+    for node in start.ancestors() {
+        if node.kind().node() != Some(N::ArgList) {
+            continue;
+        }
+        let open = node
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .find(|t| t.kind().token() == Some(T::LParen))?;
+        let close = node
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .find(|t| t.kind().token() == Some(T::RParen));
+        if offset <= open.text_range().start()
+            || close.is_some_and(|c| offset > c.text_range().start())
+        {
+            continue;
+        }
+        let index = node
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .filter(|t| t.kind().token() == Some(T::Comma) && t.text_range().end() <= offset)
+            .count();
+        // `name: value` at the caret.
+        let named = node
+            .children()
+            .filter(|a| a.kind().node() == Some(N::Arg))
+            .filter(|a| a.text_range().start() <= offset)
+            .last()
+            // The caret's argument: no comma between it and the caret.
+            .filter(|a| {
+                !node
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .any(|t| {
+                        t.kind().token() == Some(T::Comma)
+                            && t.text_range().start() >= a.text_range().end()
+                            && t.text_range().end() <= offset
+                    })
+            })
+            .and_then(|arg| {
+                let mut tokens = arg
+                    .descendants_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .filter(|t| !t.kind().is_trivia());
+                let name = tokens.next()?;
+                let colon = tokens.next()?;
+                (colon.kind().token() == Some(T::Colon)
+                    && matches!(name.kind().token(), Some(T::String))
+                    && colon.text_range().end() <= offset)
+                    .then(|| name.text().to_string())
+            });
+        let call = node.parent()?;
+        return Some((call, index, named));
+    }
+    None
+}
+
+/// The parameter an argument fills.
+pub fn active_param(params: &[ParamInfo], index: usize, named: Option<&str>) -> Option<usize> {
+    if let Some(name) = named {
+        return params.iter().position(|p| p.name == name);
+    }
+    if index < params.len() {
+        return Some(index);
+    }
+    params
+        .last()
+        .filter(|p| p.variadic)
+        .map(|_| params.len() - 1)
+}
+
+/// Parameter Info at `offset` of `path` (the text is the database's
+/// current one for the file: set its overlay first).
+pub fn signature_help(db: &PhpDb, path: &Path, offset: TextSize) -> Option<SignatureHelp> {
+    let parse = db.parse(path)?;
+    let root = parse.syntax_node();
+    let (call, index, named) = call_at(&root, offset)?;
+    let unit = unit_at(db, path, &root, call.text_range().start());
+    let callee = callee_of(db, &unit, &call)?;
+    let mut label = signature_label(&callee, &unit.names);
+    label.active = active_param(&callee.params, index, named.as_deref());
+    let docstring = Some(callee.description.trim().to_string()).filter(|d| !d.is_empty());
+    Some(SignatureHelp {
+        label: label.label.clone(),
+        params: label.params.clone(),
+        active: label.active,
+        docstring,
+        overloads: 1,
+        signatures: vec![label],
+        active_signature: 0,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::php::db::MemorySource;
+
+    fn db(files: &[(&str, &str)]) -> PhpDb {
+        let source = MemorySource::new();
+        for (path, text) in files {
+            source.insert(*path, text);
+        }
+        PhpDb::new(Arc::new(source))
+    }
+
+    fn help_at(db: &PhpDb, path: &str, text: &str) -> Option<SignatureHelp> {
+        let offset = text.find('|').unwrap();
+        let text = text.replace('|', "");
+        db.set_overlay(path, &text);
+        signature_help(db, Path::new(path), TextSize::new(offset as u32))
+    }
+
+    #[test]
+    fn functions_methods_constructors_and_named_arguments() {
+        let db = db(&[
+            (
+                "/p/User.php",
+                "<?php namespace App;\nclass User {\n /** Creates a user. */\n public function __construct(string $name, int $age = 18, string ...$tags) {}\n /** Renames. */\n public function rename(string $to, bool &$changed = false): static { return $this; }\n public static function find(int $id): ?User {}\n}\n/** Greets. */\nfunction greet(User $user, string $greeting = 'Hello'): string {}\n",
+            ),
+        ]);
+        let path = "/p/main.php";
+        let h = help_at(&db, path, "<?php namespace App;\n$u = new User('a', |);\n").unwrap();
+        assert_eq!(
+            h.label,
+            "User(string $name, int $age = 18, string ...$tags)"
+        );
+        assert_eq!(h.active, Some(1));
+        assert_eq!(h.docstring.as_deref(), Some("Creates a user."));
+        let h = help_at(&db, path, "<?php namespace App;\nnew User('a', 1, 'x', |\n").unwrap();
+        assert_eq!(h.active, Some(2), "variadic");
+        let h = help_at(
+            &db,
+            path,
+            "<?php namespace App;\n$u = new User('a');\n$u->rename(|);\n",
+        )
+        .unwrap();
+        assert_eq!(
+            h.label,
+            "User::rename(string $to, bool &$changed = false): User"
+        );
+        assert_eq!(
+            &h.label[h.params[1].0..h.params[1].1],
+            "bool &$changed = false"
+        );
+        let h = help_at(&db, path, "<?php namespace App;\ngreet(greeting: |);\n").unwrap();
+        assert_eq!(h.active, Some(1), "named argument");
+        assert_eq!(
+            h.label,
+            "greet(User $user, string $greeting = 'Hello'): string"
+        );
+        let h = help_at(&db, path, "<?php\nApp\\User::find(|);\n").unwrap();
+        assert_eq!(h.label, "User::find(int $id): ?\\App\\User");
+        assert!(help_at(&db, path, "<?php\nunknown(|);\n").is_none());
+    }
+}

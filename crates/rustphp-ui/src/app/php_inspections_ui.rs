@@ -122,7 +122,7 @@ pub(super) fn inspect_php(
 impl IdeApp {
     /// The PHP semantic database over the current PHP index (None while the
     /// first index is being built).
-    pub(super) fn php_db(&mut self) -> Option<Arc<PhpDb>> {
+    pub(super) fn php_index_db(&mut self) -> Option<Arc<PhpDb>> {
         let build = self.php_index.current()?;
         let generation = self.php_index.generation();
         if let Some((cached, db)) = &self.php_inspections.db {
@@ -236,7 +236,7 @@ impl IdeApp {
         }
         let text = self.tabs[i].state.doc.text();
         // Without an index yet: parser errors and spelling only.
-        let db = if native { self.php_db() } else { None };
+        let db = if native { self.php_index_db() } else { None };
         if let Some(db) = &db {
             db.set_overlay(path.clone(), &text);
         }
@@ -283,7 +283,7 @@ impl IdeApp {
         };
         let text = tab.state.doc.text();
         let caret = tab.state.primary().head();
-        let Some(db) = self.php_db() else {
+        let Some(db) = self.php_index_db() else {
             return Vec::new();
         };
         db.set_overlay(path.clone(), &text);

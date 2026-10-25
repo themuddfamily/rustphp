@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="Tests.Unit" tests="4" assertions="3" errors="0" failures="1" skipped="1" useless="0" time="0.010840">
+    <testcase name="addsNumbers" class="Tests\Unit\CalcCest" file="/project/tests/Unit/CalcCest.php" feature="adds numbers" time="0.001582" assertions="1"/>
+    <testcase name="failsOnPurpose" class="Tests\Unit\CalcCest" file="/project/tests/Unit/CalcCest.php" feature="fails on purpose" time="0.001199" assertions="1">
+      <failure type="PHPUnit\Framework\ExpectationFailedException">CalcCest: Fails on purpose
+Failed asserting that 3 is identical to 5.
+
+/project/tests/Support/_generated/UnitTesterActions.php:1724
+/project/tests/Unit/CalcCest.php:16
+/project/vendor/bin/codecept:119</failure>
+    </testcase>
+    <testcase name="skipped" class="Tests\Unit\CalcCest" file="/project/tests/Unit/CalcCest.php" feature="skipped" time="0.000000" assertions="0">
+      <skipped/>
+    </testcase>
+    <testcase name="testPositive" class="Tests\Unit\CalcTest" file="/project/tests/Unit/CalcTest.php" time="0.008060" assertions="1"/>
+  </testsuite>
+</testsuites>

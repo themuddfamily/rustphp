@@ -561,6 +561,16 @@ impl IdeApp {
         Ok(())
     }
     pub(super) fn request_reformat(&mut self, force_dialog: bool) {
+        // PHP: the native formatter is the default (no language-server or
+        // dialog round trip); Reformat File formats the whole file.
+        if let Some(index) = self.active_php_tab() {
+            if force_dialog {
+                self.php_reformat(index, false);
+            } else {
+                self.reformat_code();
+            }
+            return;
+        }
         if self.web_format() {
             return;
         }
@@ -617,6 +627,10 @@ impl IdeApp {
         }
     }
     pub(super) fn request_rearrange(&mut self) {
+        if let Some(i) = self.active_php_tab() {
+            self.php_rearrange(i);
+            return;
+        }
         self.request_reformat(true);
         if let Dialog::Reformat(state) = &mut self.dialog {
             state.choices.scope = Scope::File;

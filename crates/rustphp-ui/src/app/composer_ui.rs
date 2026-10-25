@@ -107,7 +107,7 @@ fn line_of(text: &str, offset: usize) -> usize {
 impl IdeApp {
     /// The project interpreter as a Composer launcher (rebuilt when the
     /// selected interpreter changes; checked every few seconds).
-    fn composer_launcher(&mut self, root: &Path) -> Option<Arc<dyn PhpLauncher>> {
+    pub(super) fn composer_launcher(&mut self, root: &Path) -> Option<Arc<dyn PhpLauncher>> {
         let selected =
             rustphp_project::php::project_settings::PhpProjectSettings::load(root).interpreter;
         let key = (root.to_path_buf(), selected.clone());
