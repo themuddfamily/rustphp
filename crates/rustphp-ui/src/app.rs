@@ -5740,6 +5740,11 @@ impl IdeApp {
                 fixes.push(QuickFix { title, edits });
             }
         }
+        for fix in self.php_native_intentions(i) {
+            if !fixes.iter().any(|f| f.title == fix.title) {
+                fixes.push(fix);
+            }
+        }
         fixes.extend(self.injected_intentions());
         fixes.retain(|f| !self.settings.disabled_intentions.contains(&f.title));
         self.append_fix_all_intentions(&mut fixes);
@@ -5779,6 +5784,10 @@ impl IdeApp {
             return;
         }
         if self.injected_intention_action(&fix.title) {
+            return;
+        }
+        if fix.edits.is_empty() && self.apply_php_intention(&fix.title) {
+            self.focus_editor = true;
             return;
         }
         if let Some(word) = fix

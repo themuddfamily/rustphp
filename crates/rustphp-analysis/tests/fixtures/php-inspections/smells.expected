@@ -1,0 +1,13 @@
+11:17 PhpRedundantCastInspection: Redundant cast: the value is already 'string' [fix: Remove the cast]
+12:18 PhpRedundantCastInspection: Redundant cast: the value is already 'int' [fix: Remove the cast]
+13:31 PhpRedundantNullCoalescingInspection: '?? null' is redundant: the left side is never undefined [fix: Remove '?? null']
+14:9 PhpUnusedLocalVariableInspection: Local variable '$other' is assigned but never read
+14:22 PhpUnnecessaryFullyQualifiedNameInspection: Unnecessary fully qualified name: 'User' already refers to 'App\Smells\Models\User' [fix: Replace with 'User']
+15:9 PhpUnusedLocalVariableInspection: Local variable '$kept' is assigned but never read
+16:13 PhpIssetCanBeMergedInspection: 'isset(…) && isset(…)' can be merged [fix: Merge into one 'isset()']
+17:13 PhpArrayPushWithOneElementInspection: 'array_push()' with one element: '$array[] = …' is simpler and faster [fix: Replace with '[] =']
+19:27 PhpCountInLoopConditionInspection: 'count()' is evaluated on every iteration; compute it before the loop
+22:13 PhpInArrayWithoutStrictInspection: 'in_array()' compares loosely; pass 'true' as the strict flag [fix: Add 'true' (strict comparison)]
+25:18 PhpNestedTernaryInspection: Nested ternary operators need explicit parentheses (a fatal error since PHP 8.0)
+29:11 PhpRedundantElseInspection: Redundant 'else': the 'if' branch always exits [fix: Remove 'else' and unwrap its block]
+33:16 PhpUnnecessaryParenthesesInspection: Unnecessary parentheses [fix: Remove the parentheses]
