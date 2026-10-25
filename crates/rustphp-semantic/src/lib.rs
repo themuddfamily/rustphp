@@ -8,6 +8,10 @@ pub mod classes;
 pub mod completion2;
 pub mod completion_ctx;
 pub mod db;
+#[cfg(feature = "python")]
+pub mod deprecation;
+#[cfg(not(feature = "python"))]
+#[path = "deprecation_disabled.rs"]
 pub mod deprecation;
 pub mod doc_blocks;
 pub mod docstrings;
