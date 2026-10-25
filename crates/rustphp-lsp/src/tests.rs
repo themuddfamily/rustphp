@@ -181,7 +181,12 @@ impl Client {
         self.notify::<notification::DidOpenTextDocument>(DidOpenTextDocumentParams {
             text_document: TextDocumentItem {
                 uri: uri.clone(),
-                language_id: if rel.ends_with(".php") { "php" } else { "python" }.into(),
+                language_id: if rel.ends_with(".php") {
+                    "php"
+                } else {
+                    "python"
+                }
+                .into(),
                 version: 1,
                 text: text.into(),
             },
@@ -316,28 +321,44 @@ const MAIN: &str = "import os\nfrom util import helper, Greeter\n\n\ndef main():
 
 #[test]
 fn native_php_stdio_completion_hover_and_rename_use_php_documents() {
-    let source = "<?php\n/** Greets people. */\nfunction greet(): string { return 'hi'; }\ngreet();\ngre";
+    let source =
+        "<?php\n/** Greets people. */\nfunction greet(): string { return 'hi'; }\ngreet();\ngre";
     let mut c = Client::start(&[("index.php", source)]);
     let file = c.open("index.php");
-    let completion = c.raw_request(
-        "textDocument/completion",
-        json!({"textDocument":{"uri":file.as_str()},"position":{"line":4,"character":3}}),
-    ).unwrap();
-    assert!(completion["items"].as_array().is_some_and(|items|
-        items.iter().any(|item| item["label"] == "greet")), "{completion}");
+    let completion = c
+        .raw_request(
+            "textDocument/completion",
+            json!({"textDocument":{"uri":file.as_str()},"position":{"line":4,"character":3}}),
+        )
+        .unwrap();
+    assert!(
+        completion["items"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["label"] == "greet")),
+        "{completion}"
+    );
 
-    let hover = c.raw_request(
-        "textDocument/hover",
-        json!({"textDocument":{"uri":file.as_str()},"position":{"line":2,"character":12}}),
-    ).unwrap();
-    assert!(hover["contents"]["value"].as_str().is_some_and(|text|
-        text.contains("greet") && text.contains("Greets people")), "{hover}");
+    let hover = c
+        .raw_request(
+            "textDocument/hover",
+            json!({"textDocument":{"uri":file.as_str()},"position":{"line":2,"character":12}}),
+        )
+        .unwrap();
+    assert!(
+        hover["contents"]["value"]
+            .as_str()
+            .is_some_and(|text| text.contains("greet") && text.contains("Greets people")),
+        "{hover}"
+    );
 
     let rename = c.raw_request(
         "textDocument/rename",
         json!({"textDocument":{"uri":file.as_str()},"position":{"line":2,"character":12},"newName":"welcome"}),
     ).unwrap();
-    assert!(rename.to_string().contains("welcome"), "PHP rename workspace edit: {rename}");
+    assert!(
+        rename.to_string().contains("welcome"),
+        "PHP rename workspace edit: {rename}"
+    );
     c.shutdown();
 }
 

@@ -410,22 +410,45 @@ fn scripted_stdio_server_drives_php_features_end_to_end() {
     // the peer must receive an affirmative reply only after it is applied.
     assert!(owned.app.web_actions());
     owned.until(10, "command code action", |app| {
-        app.intentions.as_ref().is_some_and(|(fixes, _)|
-            fixes.iter().any(|fix| fix.title == "Insert reviewed marker"))
+        app.intentions.as_ref().is_some_and(|(fixes, _)| {
+            fixes
+                .iter()
+                .any(|fix| fix.title == "Insert reviewed marker")
+        })
     });
-    let choice = owned.app.intentions.as_ref().unwrap().0.iter()
-        .position(|fix| fix.title == "Insert reviewed marker").unwrap();
+    let choice = owned
+        .app
+        .intentions
+        .as_ref()
+        .unwrap()
+        .0
+        .iter()
+        .position(|fix| fix.title == "Insert reviewed marker")
+        .unwrap();
     owned.app.apply_intention(choice);
     owned.until(10, "reviewed workspace/applyEdit plan", |app| {
-        app.web_languages.plan.as_ref().is_some_and(|plan|
-            plan.changes.len() == 1 && plan.title == "Language-server edit")
+        app.web_languages
+            .plan
+            .as_ref()
+            .is_some_and(|plan| plan.changes.len() == 1 && plan.title == "Language-server edit")
     });
-    assert!(!owned.app.tabs[index].state.doc.text().contains("// applied by LSP"));
+    assert!(!owned.app.tabs[index]
+        .state
+        .doc
+        .text()
+        .contains("// applied by LSP"));
     owned.app.web_apply_plan();
     owned.until(10, "applyEdit acknowledged by the peer", |app| {
-        app.web_languages.messages.iter().any(|message| message == "applyEdit acknowledged")
+        app.web_languages
+            .messages
+            .iter()
+            .any(|message| message == "applyEdit acknowledged")
     });
-    assert!(owned.app.tabs[index].state.doc.text().contains("// applied by LSP\n"));
+    assert!(owned.app.tabs[index]
+        .state
+        .doc
+        .text()
+        .contains("// applied by LSP\n"));
     owned.app.stop_web_languages();
     owned.until(10, "server retirement", |app| {
         !app.web_languages.is_running()
