@@ -160,6 +160,7 @@ impl RefreshStats {
 /// `pandas/tests`) and, in the standard library, `test` too (CPython's
 /// regression suite, `ctypes/test` in older versions). Elsewhere `test` is
 /// often public API (`django.test`, `twisted.test.proto_helpers`).
+#[cfg(feature = "python")]
 fn is_test_suite(name: &str, kind: RootKind) -> bool {
     name == "tests" || (name == "test" && kind == RootKind::Stdlib)
 }
@@ -169,6 +170,7 @@ fn is_test_suite(name: &str, kind: RootKind) -> bool {
 const WORKER_STACK: usize = 16 << 20;
 
 /// Deepest package nesting followed below a root.
+#[cfg(feature = "python")]
 const MAX_DEPTH: usize = 24;
 
 /// At most this many files per root are listed.
@@ -184,6 +186,7 @@ fn is_identifier(s: &str) -> bool {
 /// modules, binary extension modules, in directories that are packages
 /// (identifier names, `<name>-stubs` stub packages). Hidden directories,
 /// `__pycache__`, test suites and roots nested in other roots are skipped.
+#[cfg(feature = "python")]
 pub fn walk_library_roots(roots: &[RootSpec], progress: &Progress) -> Vec<SourceFile> {
     let all_roots: FxHashSet<&Path> = roots.iter().map(|r| r.path.as_path()).collect();
     let mut out = Vec::new();
@@ -203,6 +206,14 @@ pub fn walk_library_roots(roots: &[RootSpec], progress: &Progress) -> Vec<Source
     out
 }
 
+/// The PHP-only build has no Python interpreter libraries to discover. A
+/// caller-provided source list remains usable through [`refresh`].
+#[cfg(not(feature = "python"))]
+pub fn walk_library_roots(_roots: &[RootSpec], _progress: &Progress) -> Vec<SourceFile> {
+    Vec::new()
+}
+
+#[cfg(feature = "python")]
 fn walk_dir(
     dir: &Path,
     kind: RootKind,
