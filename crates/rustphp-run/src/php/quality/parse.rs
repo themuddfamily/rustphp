@@ -47,7 +47,117 @@ pub fn parse_output(
         QualityTool::Psalm => psalm(stdout, root, config),
         QualityTool::Phpmd => phpmd(stdout, root),
         QualityTool::Pint => pint(stdout, root),
+        QualityTool::Rector => rector(stdout, root),
+        QualityTool::Deptrac => deptrac(stdout, root),
     }
+}
+
+/// One file's proposed Rector change: the unified diff and the rules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RectorDiff {
+    pub path: PathBuf,
+    pub diff: String,
+    pub rectors: Vec<String>,
+}
+
+/// The `file_diffs` of `rector process --dry-run --output-format=json`.
+pub fn rector_diffs(stdout: &str, root: &Path) -> Result<Vec<RectorDiff>, String> {
+    let value = json_value(stdout)?;
+    Ok(value["file_diffs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|d| RectorDiff {
+            path: absolute(root, d["file"].as_str().unwrap_or_default()),
+            diff: d["diff"].as_str().unwrap_or_default().to_string(),
+            rectors: d["applied_rectors"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|r| r.as_str())
+                .map(|r| r.rsplit('\\').next().unwrap_or(r).to_string())
+                .collect(),
+        })
+        .collect())
+}
+
+/// A finding per changed hunk of each Rector diff (fixable).
+fn rector(stdout: &str, root: &Path) -> Result<Vec<Finding>, String> {
+    let mut out = Vec::new();
+    for d in rector_diffs(stdout, root)? {
+        let rules = d.rectors.join(", ");
+        let lines: Vec<&str> = d.diff.lines().collect();
+        for (i, line) in lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.starts_with("@@"))
+        {
+            // The hunk's changed lines: the preview shown with the annotation.
+            let preview: Vec<&str> = lines[i + 1..]
+                .iter()
+                .take_while(|l| !l.starts_with("@@"))
+                .filter(|l| {
+                    (l.starts_with('-') || l.starts_with('+'))
+                        && !l.starts_with("---")
+                        && !l.starts_with("+++")
+                })
+                .copied()
+                .collect();
+            // `@@ -8,7 +8,7 @@`: the old start line.
+            let start = line
+                .split_whitespace()
+                .nth(1)
+                .and_then(|r| r.trim_start_matches('-').split(',').next())
+                .and_then(|n| n.parse::<usize>().ok())
+                .unwrap_or(1);
+            out.push(Finding {
+                tool: QualityTool::Rector,
+                path: d.path.clone(),
+                line: start,
+                column: None,
+                end_line: None,
+                end_column: None,
+                severity: FindingSeverity::WeakWarning,
+                message: format!("Rector ({rules}):\n{}", preview.join("\n")),
+                rule: d.rectors.first().cloned().unwrap_or_default(),
+                fixable: true,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// `deptrac analyse --formatter=json`: layer violations per file.
+fn deptrac(stdout: &str, root: &Path) -> Result<Vec<Finding>, String> {
+    let value = json_value(stdout)?;
+    let mut out = Vec::new();
+    if let Some(files) = value["files"].as_object() {
+        for (file, report) in files {
+            for message in report["messages"].as_array().into_iter().flatten() {
+                let severity = match message["type"].as_str() {
+                    Some("error") => FindingSeverity::Error,
+                    Some("warning") => FindingSeverity::Warning,
+                    _ => FindingSeverity::WeakWarning,
+                };
+                out.push(Finding {
+                    tool: QualityTool::Deptrac,
+                    path: absolute(root, file),
+                    line: number(&message["line"]).unwrap_or(1),
+                    column: None,
+                    end_line: None,
+                    end_column: None,
+                    severity,
+                    message: format!(
+                        "Deptrac: {}",
+                        message["message"].as_str().unwrap_or_default()
+                    ),
+                    rule: "layer".into(),
+                    fixable: false,
+                });
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn phpcs(stdout: &str, root: &Path, config: &ToolConfig) -> Result<Vec<Finding>, String> {

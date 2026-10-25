@@ -1,0 +1,36 @@
+{
+  "id": "com.example.php-framework",
+  "name": "PHP Framework Example",
+  "version": "1.0.0",
+  "description": "Example of the PHP plugin API: structural-search inspections with quick-fixes and completion contributors for a framework's classes. Framework support (CakePHP, Yii, CodeIgniter, Laminas) can be packaged this way outside the IDE.",
+  "vendor": "RustPHP",
+  "contributes": {
+    "php_inspections": [
+      {
+        "id": "deprecated-find-all",
+        "pattern": "$table$->find('all')",
+        "message": "find('all') is deprecated: use $table$->all()",
+        "severity": "warning",
+        "replacement": "$table$->all()"
+      },
+      {
+        "id": "loose-null-comparison",
+        "pattern": "$value$ == null",
+        "message": "Use strict comparison: $value$ === null",
+        "severity": "weak_warning",
+        "replacement": "$value$ === null"
+      }
+    ],
+    "php_completions": [
+      {
+        "context": "member",
+        "class": "Cake\\Controller\\Controller",
+        "items": [
+          {"label": "loadComponent", "insert": "loadComponent('')", "detail": "CakePHP: load a component"},
+          {"label": "fetchTable", "insert": "fetchTable('')", "detail": "CakePHP: a table of the ORM"},
+          {"label": "viewBuilder", "insert": "viewBuilder()", "detail": "CakePHP: the view builder"}
+        ]
+      }
+    ]
+  }
+}

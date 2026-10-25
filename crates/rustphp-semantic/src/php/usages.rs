@@ -64,9 +64,28 @@ fn last_segment(text: &str) -> &str {
     text.rsplit('\\').next().unwrap_or(text)
 }
 
+/// The references to `decl` (of `own`) in `text` (of `path`).
+pub fn find_in(decl: &Declared, own: &Path, path: &Path, text: &str) -> Vec<TextRange> {
+    let mut out = Vec::new();
+    scan(std::slice::from_ref(decl), own, path, text, |_, range| {
+        out.push(range)
+    });
+    out
+}
+
 /// Adds the references in `text` (of `path`) to `counts` (parallel to `decls`
 /// of `own`; the declarations themselves are not counted).
 pub fn count_in(decls: &[Declared], own: &Path, path: &Path, text: &str, counts: &mut [usize]) {
+    scan(decls, own, path, text, |i, _| counts[i] += 1);
+}
+
+fn scan(
+    decls: &[Declared],
+    own: &Path,
+    path: &Path,
+    text: &str,
+    mut hit_at: impl FnMut(usize, TextRange),
+) {
     let (tokens, _) = tokenize(text);
     let sig = significant(&tokens);
     let same_file = own == path;
@@ -77,7 +96,7 @@ pub fn count_in(decls: &[Declared], own: &Path, path: &Path, text: &str, counts:
         let word = last_segment(&text[t.range]);
         let prev = i.checked_sub(1).map(|j| sig[j].kind);
         let next = sig.get(i + 1).map(|n| n.kind);
-        for (d, count) in decls.iter().zip(counts.iter_mut()) {
+        for (index, d) in decls.iter().enumerate() {
             if same_file && d.range == t.range {
                 continue;
             }
@@ -119,7 +138,7 @@ pub fn count_in(decls: &[Declared], own: &Path, path: &Path, text: &str, counts:
                 }
             };
             if hit {
-                *count += 1;
+                hit_at(index, t.range);
             }
         }
     }

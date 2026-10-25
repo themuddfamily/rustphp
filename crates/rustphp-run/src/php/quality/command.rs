@@ -186,6 +186,30 @@ pub fn tool_args(
                 config.ruleset.trim().to_string()
             });
         }
+        QualityTool::Rector => {
+            args.push("process".into());
+            if analyze {
+                args.extend(["--dry-run".into(), "--output-format=json".into()]);
+            } else {
+                args.push("--no-diffs".into());
+            }
+            args.push("--no-progress-bar".into());
+            if !custom.is_empty() {
+                args.push(format!("--config={custom}"));
+            }
+            args.extend(files);
+        }
+        QualityTool::Deptrac => {
+            args.extend([
+                "analyse".into(),
+                "--formatter=json".into(),
+                "--no-progress".into(),
+                "--no-interaction".into(),
+            ]);
+            if !custom.is_empty() {
+                args.push(format!("--config-file={custom}"));
+            }
+        }
         QualityTool::Pint => {
             if analyze {
                 args.extend(["--test".into(), "--format=json".into()]);

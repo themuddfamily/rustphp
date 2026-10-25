@@ -113,7 +113,8 @@ pub use contrib::{
 pub use error::PluginError;
 pub use manifest::{
     validate_plugin_id, Contributes, ExternalToolDecl, FileTemplateDecl, GrammarDecl,
-    PluginManifest, TableEditorDecl, TableEditorKind, MANIFEST_FILE, TOOL_MACROS,
+    PhpCompletionDecl, PhpCompletionItemDecl, PhpInspectionDecl, PluginManifest, TableEditorDecl,
+    TableEditorKind, MANIFEST_FILE, TOOL_MACROS,
 };
 pub use registry::{InstallOutcome, InstalledPlugin, PluginRegistry, PLUGINS_DIR, STATE_FILE};
 pub use sha256::{sha256_hex, to_hex, Sha256};

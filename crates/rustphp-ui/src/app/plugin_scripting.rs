@@ -163,6 +163,7 @@ impl IdeApp {
             event: if action.is_some() { "action" } else { "script" }.into(),
             action,
             document,
+            php: None,
         };
         let Some(authority) = self.script_authority() else {
             return;

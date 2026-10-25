@@ -220,6 +220,7 @@ mod param_info;
 mod parameter_info_connected_tests;
 mod parameter_info_ui;
 mod path_variables_ui;
+mod php_ai_ui;
 mod php_bdd_ui;
 mod php_cms_ui;
 mod php_code_style_ui;
@@ -233,6 +234,7 @@ mod php_inspections_ui;
 mod php_native_ui;
 mod php_navigation_ui;
 mod php_new_class_ui;
+mod php_plugin_ui;
 mod php_project_ui;
 mod php_quality_ui;
 mod php_refactor_ui;
@@ -923,6 +925,8 @@ pub struct IdeApp {
     php_editor: php_editor_ui::PhpEditorUi,
     /// PHP Code Vision usage counts: `(document, version, index generation)` and the job.
     php_editor_vision: Option<PhpVisionJob>,
+    /// `(document, version, plugins generation)` the plugins' PHP inspections ran on.
+    php_plugin_inspected: Option<(rustphp_text::DocumentId, u64, u64)>,
     import_completion: Option<index_ui::ImportCompletionJob>,
     completion_worker: completion_worker::CompletionWorker,
     import_workflows: import_workflows::State,
@@ -1286,6 +1290,7 @@ impl IdeApp {
             php_native: Default::default(),
             php_editor: Default::default(),
             php_editor_vision: None,
+            php_plugin_inspected: None,
             import_completion: None,
             completion_worker: Default::default(),
             import_workflows: Default::default(),
@@ -3060,6 +3065,9 @@ impl IdeApp {
     }
 
     fn ai_action(&mut self, action: Action) {
+        if self.php_ai_action(action) {
+            return;
+        }
         let cfg = self.ai_config();
         let Some((code, name, lang, selection)) = self.ai_editor_context() else {
             self.set_status("Open a file to use AI actions");
@@ -3580,6 +3588,9 @@ impl IdeApp {
         }
         // Framework references (route names, hooks, services, templates) in
         // PHP strings, YAML and templates come before the PHP engine.
+        if self.open_laravel_completion(explicit) {
+            return;
+        }
         if self.open_symfony_completion(explicit) {
             return;
         }
@@ -5886,6 +5897,7 @@ impl IdeApp {
                 fixes.push(fix);
             }
         }
+        fixes.extend(self.php_doc_intentions(i));
         fixes.extend(self.injected_intentions());
         fixes.retain(|f| !self.settings.disabled_intentions.contains(&f.title));
         self.append_fix_all_intentions(&mut fixes);
