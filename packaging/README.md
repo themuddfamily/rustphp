@@ -391,8 +391,10 @@ python3 packaging/generate-icons.py --check   # every output exists
 
 `crates/rustphp/build.rs` embeds the committed `rustphp.ico` in `rustphp.exe` when targeting
 Windows, so Explorer and the taskbar show the RustPHP icon for portable copies too. The build
-uses `rc.exe` on Windows MSVC, `llvm-rc` for MSVC cross-builds, or the target's MinGW `windres`.
-The installers also use the same icon for shortcuts and file types.
+uses `rc.exe` from the Windows SDK on native MSVC, `llvm-rc` for MSVC cross-builds, or the
+target's MinGW `windres`. Install the Windows SDK for native builds; set `RUSTPHP_RC` to an
+alternate resource compiler path when needed. The installers use the same icon for shortcuts
+and file types.
 
 ## Identity
 

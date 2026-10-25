@@ -13725,6 +13725,19 @@ impl eframe::App for IdeApp {
                 }
             }
         }
+        // A non-interactive splash gives the new window a branded startup state
+        // while its initial PHP index is building. Scripted input can begin
+        // immediately, and dialogs always take precedence over the splash.
+        let indexing = self.project_index.files.is_building();
+        if crate::branding::splash_visible(
+            elapsed,
+            indexing,
+            self.input_player.is_some(),
+            !matches!(self.dialog, Dialog::None),
+        ) {
+            crate::branding::startup_splash(&ctx, &self.theme, indexing);
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
         if let Some(path) = self.screenshot_path.clone() {
             ctx.request_repaint();
             // Capture once the UI has settled (semantic analysis is debounced,
