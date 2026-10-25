@@ -651,6 +651,315 @@ fn pull_up_and_push_down() {
     assert!(out[Path::new("/p/src/Child.php")].contains("public function hello(): string"));
 }
 
+// ----- Other refactorings --------------------------------------------------------------
+
+#[test]
+fn rename_property_with_accessors_and_doc_tags() {
+    let f = Fixture::new(&[
+        ("/p/src/A.php", "<?php\nnamespace App;\n\n/**\n * @property int $count\n * @method int total()\n */\nclass A\n{\n    private $name;\n\n    public function getName()\n    {\n        return $this->name;\n    }\n\n    public function setName($name)\n    {\n        $this->name = $name;\n    }\n}\n"),
+        ("/p/src/B.php", "<?php\nnamespace App;\n\n$a = new A();\n$a->setName('x');\necho $a->getName(), $a->count, $a->total();\n"),
+    ]);
+    let r = rename(
+        &f.ws(),
+        Path::new("/p/src/A.php"),
+        f.at("/p/src/A.php", "$name;", 0),
+        "title",
+        RenameOptions::default(),
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    let a = &out[Path::new("/p/src/A.php")];
+    assert!(
+        a.contains("private $title;")
+            && a.contains("function getTitle()")
+            && a.contains("function setTitle($name)")
+            && a.contains("$this->title = $name;"),
+        "{a}"
+    );
+    assert!(out[Path::new("/p/src/B.php")].contains("$a->setTitle('x');"));
+    let r = rename(
+        &f.ws(),
+        Path::new("/p/src/B.php"),
+        f.at("/p/src/B.php", "count", 0),
+        "amount",
+        RenameOptions::default(),
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    assert!(
+        out[Path::new("/p/src/A.php")].contains("@property int $amount"),
+        "{}",
+        out[Path::new("/p/src/A.php")]
+    );
+    assert!(out[Path::new("/p/src/B.php")].contains("$a->amount"));
+    let r = rename(
+        &f.ws(),
+        Path::new("/p/src/B.php"),
+        f.at("/p/src/B.php", "total", 0),
+        "sum",
+        RenameOptions::default(),
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    assert!(out[Path::new("/p/src/A.php")].contains("@method int sum()"));
+    assert!(out[Path::new("/p/src/B.php")].contains("$a->sum()"));
+}
+
+#[test]
+fn change_signature_updates_phpdoc() {
+    let f = Fixture::new(&[(
+        "/p/src/f.php",
+        "<?php\nnamespace App;\n\n/**\n * Greets.\n *\n * @param string $name the name\n * @param int $times how often\n * @return string\n */\nfunction greet(string $name, int $times)\n{\n    return str_repeat($name, $times);\n}\n",
+    )]);
+    let at = f.at("/p/src/f.php", "greet(", 0);
+    let params = vec![
+        ParamSpec {
+            old_index: Some(1),
+            name: "count".into(),
+            ty: "int".into(),
+            ..Default::default()
+        },
+        ParamSpec {
+            old_index: Some(0),
+            name: "name".into(),
+            ty: "string".into(),
+            ..Default::default()
+        },
+        ParamSpec {
+            old_index: None,
+            name: "loud".into(),
+            ty: "bool".into(),
+            default: "false".into(),
+            ..Default::default()
+        },
+    ];
+    let r = change_signature(
+        &f.ws(),
+        Path::new("/p/src/f.php"),
+        at,
+        "",
+        &params,
+        "string",
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    let t = &out[Path::new("/p/src/f.php")];
+    assert!(t.contains(" * @param int $count how often\n * @param string $name the name\n * @param bool $loud\n * @return string"), "{t}");
+}
+
+#[test]
+fn safe_delete_unused_and_used_symbols() {
+    use super::other::safe_delete;
+    let f = Fixture::new(&[
+        ("/p/src/Unused.php", "<?php\nnamespace App;\n\nclass Unused\n{\n}\n"),
+        ("/p/src/Used.php", "<?php\nnamespace App;\n\nclass Used\n{\n    private function dead()\n    {\n    }\n\n    public function live($a, $b)\n    {\n        return $a;\n    }\n}\n"),
+        ("/p/src/main.php", "<?php\nnamespace App;\n\necho (new Used())->live(1, 2);\n"),
+    ]);
+    let r = safe_delete(
+        &f.ws(),
+        Path::new("/p/src/Unused.php"),
+        f.at("/p/src/Unused.php", "Unused", 0),
+        false,
+    )
+    .unwrap();
+    assert!(r
+        .ops
+        .contains(&FileOp::Delete(PathBuf::from("/p/src/Unused.php"))));
+    assert!(safe_delete(
+        &f.ws(),
+        Path::new("/p/src/Used.php"),
+        f.at("/p/src/Used.php", "Used", 0),
+        false
+    )
+    .is_err());
+    let r = safe_delete(
+        &f.ws(),
+        Path::new("/p/src/Used.php"),
+        f.at("/p/src/Used.php", "dead", 0),
+        false,
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    assert!(
+        !out[Path::new("/p/src/Used.php")].contains("dead"),
+        "{}",
+        out[Path::new("/p/src/Used.php")]
+    );
+    // An unused parameter goes from the declaration and the calls.
+    let r = safe_delete(
+        &f.ws(),
+        Path::new("/p/src/Used.php"),
+        f.at("/p/src/Used.php", "$b", 0),
+        false,
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    assert!(out[Path::new("/p/src/Used.php")].contains("function live($a)"));
+    assert!(out[Path::new("/p/src/main.php")].contains("->live(1);"));
+}
+
+#[test]
+fn make_static_rewrites_this_and_calls() {
+    use super::other::make_static;
+    let f = Fixture::new(&[
+        ("/p/src/C.php", "<?php\nnamespace App;\n\nclass C\n{\n    public $x = 1;\n\n    public function value($n)\n    {\n        return $this->x + $n;\n    }\n\n    public function twice()\n    {\n        return $this->value(2);\n    }\n}\n"),
+        ("/p/src/use.php", "<?php\nnamespace App;\n\n$c = new C();\necho $c->value(3);\n"),
+    ]);
+    let r = make_static(
+        &f.ws(),
+        Path::new("/p/src/C.php"),
+        f.at("/p/src/C.php", "value($n)", 0),
+        "c",
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    let c = &out[Path::new("/p/src/C.php")];
+    assert!(c.contains("public static function value(C $c, $n)"), "{c}");
+    assert!(c.contains("return $c->x + $n;"), "{c}");
+    assert!(c.contains("return self::value($this, 2);"), "{c}");
+    assert!(
+        out[Path::new("/p/src/use.php")].contains("echo \\App\\C::value($c, 3);"),
+        "{}",
+        out[Path::new("/p/src/use.php")]
+    );
+}
+
+#[test]
+fn constructor_promotion_copy_class_and_inline_field() {
+    use super::other::{copy_class, inline_field, promote_constructor_properties};
+    let text = "<?php\nclass P\n{\n    private int $a;\n    protected $b;\n\n    public function __construct($a, string $b)\n    {\n        $this->a = $a;\n        $this->b = $b;\n        echo 1;\n    }\n}\n";
+    let r = promote_constructor_properties(Path::new("/p.php"), text, sel(text, "class P").start())
+        .unwrap();
+    let out = apply_edits(text, &r.edits_for(Path::new("/p.php")));
+    assert_eq!(out, "<?php\nclass P\n{\n    public function __construct(private int $a, protected string $b)\n    {\n        echo 1;\n    }\n}\n");
+    let f = Fixture::new(&[("/p/src/Models/Post.php", "<?php\nnamespace App\\Models;\n\nclass Post\n{\n    private $limit = 10;\n\n    public static function make(): Post\n    {\n        return new Post();\n    }\n\n    public function max()\n    {\n        return $this->limit * 2;\n    }\n}\n")]);
+    let r = copy_class(
+        &f.ws(),
+        Path::new("/p/src/Models/Post.php"),
+        f.at("/p/src/Models/Post.php", "Post", 0),
+        "Article",
+        Some("App\\Blog"),
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    let copy = &out[Path::new("/p/src/Blog/Article.php")];
+    assert!(
+        copy.contains("namespace App\\Blog;")
+            && copy.contains("class Article")
+            && copy.contains("function make(): Article")
+            && copy.contains("new Article()"),
+        "{copy}"
+    );
+    let r = inline_field(
+        &f.ws(),
+        Path::new("/p/src/Models/Post.php"),
+        f.at("/p/src/Models/Post.php", "limit", 0),
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    let post = &out[Path::new("/p/src/Models/Post.php")];
+    assert!(
+        post.contains("return 10 * 2;") && !post.contains("$limit"),
+        "{post}"
+    );
+}
+
+#[test]
+fn introduce_parameter_and_extract_types() {
+    use super::other::{extract_type, introduce_parameter, ExtractKind};
+    let f = Fixture::new(&[
+        ("/p/src/S.php", "<?php\nnamespace App;\n\nclass S\n{\n    public function rate()\n    {\n        return 0.2 * 100;\n    }\n\n    public function name(): string\n    {\n        return 's';\n    }\n\n    private function hidden()\n    {\n    }\n}\n"),
+        ("/p/src/use.php", "<?php\nnamespace App;\n\necho (new S())->rate();\n"),
+    ]);
+    let text = f.texts[Path::new("/p/src/S.php")].clone();
+    let r = introduce_parameter(
+        &f.ws(),
+        Path::new("/p/src/S.php"),
+        sel(&text, "0.2"),
+        "factor",
+        false,
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    assert!(
+        out[Path::new("/p/src/S.php")].contains("function rate($factor)")
+            && out[Path::new("/p/src/S.php")].contains("return $factor * 100;")
+    );
+    assert!(out[Path::new("/p/src/use.php")].contains("->rate(0.2);"));
+    let r = extract_type(
+        &f.ws(),
+        Path::new("/p/src/S.php"),
+        f.at("/p/src/S.php", "class S", 0),
+        "Named",
+        ExtractKind::Interface,
+        &[],
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    assert!(out[Path::new("/p/src/S.php")].contains("class S implements Named"));
+    let iface = &out[Path::new("/p/src/Named.php")];
+    assert!(iface.contains("interface Named\n{\n    public function rate();\n\n    public function name(): string;\n}"), "{iface}");
+    let r = extract_type(
+        &f.ws(),
+        Path::new("/p/src/S.php"),
+        f.at("/p/src/S.php", "class S", 0),
+        "HasName",
+        ExtractKind::Trait,
+        &["name".into()],
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    assert!(
+        out[Path::new("/p/src/S.php")].contains("{\n    use HasName;\n"),
+        "{}",
+        out[Path::new("/p/src/S.php")]
+    );
+    assert!(!out[Path::new("/p/src/S.php")].contains("function name"));
+    assert!(out[Path::new("/p/src/HasName.php")].contains("trait HasName\n{\n    public function name(): string\n    {\n        return 's';\n    }\n}"));
+    let r = extract_type(
+        &f.ws(),
+        Path::new("/p/src/S.php"),
+        f.at("/p/src/S.php", "class S", 0),
+        "Base",
+        ExtractKind::Superclass,
+        &["rate".into()],
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    assert!(out[Path::new("/p/src/S.php")].contains("class S extends Base"));
+    assert!(out[Path::new("/p/src/Base.php")].contains("abstract class Base"));
+}
+
+#[test]
+fn pull_up_several_members() {
+    use super::other::pull_up_members;
+    let f = Fixture::new(&[
+        ("/p/src/Base.php", "<?php\nnamespace App;\n\nabstract class Base\n{\n}\n"),
+        ("/p/src/Child.php", "<?php\nnamespace App;\n\nclass Child extends Base\n{\n    public const K = 1;\n\n    public function a()\n    {\n    }\n\n    public function b()\n    {\n    }\n}\n"),
+    ]);
+    let r = pull_up_members(
+        &f.ws(),
+        Path::new("/p/src/Child.php"),
+        &["a".into(), "K".into()],
+        "App\\Base",
+        false,
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    let base = &out[Path::new("/p/src/Base.php")];
+    assert!(
+        base.contains("function a()") && base.contains("const K = 1;"),
+        "{base}"
+    );
+    let child = &out[Path::new("/p/src/Child.php")];
+    assert!(
+        !child.contains("function a()")
+            && child.contains("function b()")
+            && !child.contains("const K"),
+        "{child}"
+    );
+}
+
 // ----- Corpus -----------------------------------------------------------------------
 
 /// Refactorings over laravel/symfony samples: every result must parse and
@@ -732,6 +1041,40 @@ fn corpus_refactorings_keep_code_valid() {
         }
         if let Some(m) = &method {
             plans.push((
+                "make static",
+                super::other::make_static(&ws, path, m.text_range().start(), "object"),
+            ));
+            plans.push((
+                "safe delete",
+                super::other::safe_delete(&ws, path, m.text_range().start(), false),
+            ));
+        }
+        if let Some(class) = syntax
+            .descendants()
+            .find(|n| n.kind() == rustphp_syntax::php::PhpNodeKind::ClassDecl)
+        {
+            plans.push((
+                "promote",
+                super::other::promote_constructor_properties(
+                    path,
+                    &text,
+                    class.text_range().start(),
+                ),
+            ));
+            plans.push((
+                "extract interface",
+                super::other::extract_type(
+                    &ws,
+                    path,
+                    syntax::trimmed_range(&class).start(),
+                    "ExtractedContract",
+                    super::other::ExtractKind::Interface,
+                    &[],
+                ),
+            ));
+        }
+        if let Some(m) = &method {
+            plans.push((
                 "rename method",
                 rename(
                     &ws,
@@ -759,6 +1102,9 @@ fn corpus_refactorings_keep_code_valid() {
                 Ok(r) => {
                     let mut texts: BTreeMap<PathBuf, String> = BTreeMap::new();
                     for op in &r.ops {
+                        if let FileOp::Create(p, t) = op {
+                            texts.insert(p.clone(), t.clone());
+                        }
                         if let FileOp::Edit(p, edits) = op {
                             let base = texts
                                 .get(p)
@@ -772,6 +1118,12 @@ fn corpus_refactorings_keep_code_valid() {
                     for (p, t) in &texts {
                         if !rustphp_syntax::php::parse(t).ok() {
                             ok = false;
+                            if let Some(dir) = &out_dir {
+                                let _ = std::fs::write(
+                                    format!("{dir}/broken-{failed}-{}.txt", what.replace(' ', "_")),
+                                    t,
+                                );
+                            }
                             if failures.len() < 20 {
                                 failures.push(format!("{what} broke {}", p.display()));
                             }

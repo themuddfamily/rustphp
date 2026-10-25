@@ -12,6 +12,7 @@ pub mod inline;
 pub mod members;
 pub mod movement;
 pub mod occurrences;
+pub mod other;
 pub mod rename;
 pub(crate) mod syntax;
 

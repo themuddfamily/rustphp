@@ -32,6 +32,8 @@ pub struct RenameOptions {
     pub rename_file: bool,
     /// Namespaces: move the PSR-4 directory.
     pub move_directory: bool,
+    /// Properties: rename the getter / setter (`getX`, `isX`, `setX`) too.
+    pub accessors: bool,
 }
 
 impl Default for RenameOptions {
@@ -42,6 +44,7 @@ impl Default for RenameOptions {
             in_strings: false,
             rename_file: true,
             move_directory: true,
+            accessors: true,
         }
     }
 }
@@ -57,6 +60,8 @@ pub struct RenameTarget {
     pub old_name: String,
     /// Members: other classes declaring the member (the hierarchy prompt).
     pub related: Vec<String>,
+    /// Properties: the getter / setter methods of the declaring class.
+    pub accessors: Vec<String>,
 }
 
 /// The renameable symbol at `offset`.
@@ -87,11 +92,13 @@ pub fn rename_target(ws: &PhpWorkspace, path: &Path, offset: TextSize) -> Option
             return None;
         }
     }
+    let accessors = accessor_names(ws, &symbol);
     Some(RenameTarget {
         what: symbol.describe(),
         symbol,
         old_name,
         related,
+        accessors,
     })
 }
 
@@ -286,6 +293,71 @@ pub fn rename_symbol(
         }
         _ => {}
     }
+    // `@property` / `@method` tags of the family's class docblocks.
+    if let Symbol::Member {
+        kind: member_kind,
+        family,
+        ..
+    } = symbol
+    {
+        doc_tag_edits(ws, *member_kind, family, &old, bare, &mut edits);
+    }
+    // Getter / setter of a renamed property.
+    if options.accessors {
+        if let Symbol::Member {
+            kind: MemberKind::Property,
+            declaring,
+            ..
+        } = symbol
+        {
+            for accessor in accessor_names(ws, symbol) {
+                let prefix = &accessor[..accessor.len() - old.len()];
+                let new_accessor = format!("{prefix}{}", ucfirst(bare));
+                let Some(class) = ws.db.class(declaring) else {
+                    continue;
+                };
+                let Some(method) = class
+                    .methods
+                    .iter()
+                    .find(|m| m.name.eq_ignore_ascii_case(&accessor))
+                else {
+                    continue;
+                };
+                let method_symbol = Symbol::Member {
+                    kind: MemberKind::Method,
+                    name: method.name.clone(),
+                    declaring: declaring.clone(),
+                    family: if options.hierarchy {
+                        super::occurrences::member_family(
+                            ws,
+                            declaring,
+                            MemberKind::Method,
+                            &method.name,
+                        )
+                    } else {
+                        std::collections::BTreeSet::from([declaring.to_ascii_lowercase()])
+                    },
+                };
+                let renamed = rename_symbol(
+                    ws,
+                    &method_symbol,
+                    &new_accessor,
+                    RenameOptions {
+                        accessors: false,
+                        ..options
+                    },
+                )?;
+                warnings.extend(renamed.warnings);
+                for op in renamed.ops {
+                    if let FileOp::Edit(p, list) = op {
+                        for (r, t) in list {
+                            edits.add(&p, r, t);
+                        }
+                    }
+                }
+            }
+        }
+    }
     let mut ops = edits.into_ops()?;
     ops.extend(ops_extra);
     Ok(PhpRefactoring {
@@ -358,4 +430,122 @@ fn conflicts(ws: &PhpWorkspace, symbol: &Symbol, new: &str, warnings: &mut Vec<S
         _ => {}
     }
     let _ = sig_tokens;
+}
+
+fn ucfirst(name: &str) -> String {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
+        .unwrap_or_default()
+}
+
+/// `getX` / `isX` / `setX` methods of the property's declaring class.
+fn accessor_names(ws: &PhpWorkspace, symbol: &Symbol) -> Vec<String> {
+    let Symbol::Member {
+        kind: MemberKind::Property,
+        name,
+        declaring,
+        ..
+    } = symbol
+    else {
+        return Vec::new();
+    };
+    let Some(class) = ws.db.class(declaring) else {
+        return Vec::new();
+    };
+    let suffix = ucfirst(name);
+    ["get", "is", "has", "set"]
+        .iter()
+        .filter_map(|p| {
+            let wanted = format!("{p}{suffix}");
+            class
+                .methods
+                .iter()
+                .find(|m| !m.magic && m.name.eq_ignore_ascii_case(&wanted))
+                .map(|m| m.name.clone())
+        })
+        .collect()
+}
+
+/// Edits renaming `@property… $old` / `@method … old(` tags in the class
+/// docblocks of `family`.
+fn doc_tag_edits(
+    ws: &PhpWorkspace,
+    kind: MemberKind,
+    family: &std::collections::BTreeSet<String>,
+    old: &str,
+    new: &str,
+    edits: &mut EditSet,
+) {
+    for fqn in family {
+        let Some((path, node)) = super::members::class_node(ws, fqn) else {
+            continue;
+        };
+        if !ws.files.contains(&path) {
+            continue;
+        }
+        let Some(doc) = rustphp_syntax::php::query::doc_comment(&node) else {
+            continue;
+        };
+        let base = usize::from(doc.text_range().start());
+        let mut offset = 0;
+        for line in doc.text().split_inclusive('\n') {
+            let trimmed = line.trim_start_matches([' ', '\t', '*', '/']);
+            let tag_ok = match kind {
+                MemberKind::Property => trimmed.starts_with("@property"),
+                MemberKind::Method => trimmed.starts_with("@method"),
+                _ => false,
+            };
+            if tag_ok {
+                let needle = match kind {
+                    MemberKind::Property => format!("${old}"),
+                    _ => format!("{old}("),
+                };
+                if let Some(at) = find_word(line, &needle, kind == MemberKind::Method) {
+                    let len = if kind == MemberKind::Property {
+                        old.len() + 1
+                    } else {
+                        old.len()
+                    };
+                    let replacement = if kind == MemberKind::Property {
+                        format!("${new}")
+                    } else {
+                        new.to_string()
+                    };
+                    let start = base + offset + at;
+                    edits.add(&path, super::syntax::range(start, start + len), replacement);
+                }
+            }
+            offset += line.len();
+        }
+    }
+}
+
+/// `needle` in `line` at a word boundary (methods: case-insensitive).
+fn find_word(line: &str, needle: &str, ignore_case: bool) -> Option<usize> {
+    let hay = if ignore_case {
+        line.to_ascii_lowercase()
+    } else {
+        line.to_string()
+    };
+    let needle = if ignore_case {
+        needle.to_ascii_lowercase()
+    } else {
+        needle.to_string()
+    };
+    let mut from = 0;
+    while let Some(i) = hay[from..].find(&needle) {
+        let at = from + i;
+        let before = hay[..at].chars().last();
+        let after = hay[at + needle.len()..].chars().next();
+        let boundary_before = before.is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '$'));
+        let boundary_after =
+            needle.ends_with('(') || after.is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+        if boundary_before && boundary_after {
+            return Some(at);
+        }
+        from = at + needle.len();
+    }
+    None
 }
