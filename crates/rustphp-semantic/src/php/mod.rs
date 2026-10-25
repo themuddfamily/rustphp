@@ -25,6 +25,6 @@ pub mod structural;
 pub mod types;
 pub mod usages;
 
-pub use db::{MemberKind, MemberRef, MemorySource, PhpDb, PhpSource};
+pub use db::{MemberKind, MemberRef, MemorySource, PhpDb, PhpSource, WithoutMeta};
 pub use query::{members_of, resolve_at, type_at, variables_at, Resolved};
 pub use types::PhpType;

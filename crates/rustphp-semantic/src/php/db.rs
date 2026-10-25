@@ -45,6 +45,35 @@ pub trait PhpSource: Send + Sync {
     }
 }
 
+/// A source for an untrusted project: everything of `0` except its
+/// `.rustphp.meta.php` files, whose directives must not steer code insight
+/// before the project is trusted (roadmap "PHP trust rules").
+pub struct WithoutMeta(pub Arc<dyn PhpSource>);
+
+impl PhpSource for WithoutMeta {
+    fn class_files(&self, fqn: &str) -> Vec<PathBuf> {
+        self.0.class_files(fqn)
+    }
+    fn function_files(&self, fqn: &str) -> Vec<PathBuf> {
+        self.0.function_files(fqn)
+    }
+    fn constant_files(&self, fqn: &str) -> Vec<PathBuf> {
+        self.0.constant_files(fqn)
+    }
+    fn read(&self, path: &Path) -> Option<Arc<str>> {
+        self.0.read(path)
+    }
+    fn symbols(&self, first: &str, limit: usize) -> Vec<SymbolEntry> {
+        self.0.symbols(first, limit)
+    }
+    fn direct_subtypes(&self, fqn: &str) -> Vec<String> {
+        self.0.direct_subtypes(fqn)
+    }
+    fn meta_files(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+}
+
 /// A kind of global declaration.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SymbolKind {
@@ -865,6 +894,19 @@ impl PhpSource for IndexSource {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn untrusted_sources_hide_rustphp_meta_files() {
+        let source = MemorySource::new();
+        source.insert("/p/.rustphp.meta.php", "<?php\nnamespace rustphp_META;\n");
+        source.insert("/p/A.php", "<?php\nclass A {}\n");
+        let source: Arc<dyn PhpSource> = Arc::new(source);
+        assert_eq!(source.meta_files().len(), 1);
+        let untrusted = WithoutMeta(source);
+        assert!(untrusted.meta_files().is_empty());
+        assert_eq!(untrusted.class_files("A").len(), 1);
+    }
+
     use super::*;
 
     pub(crate) fn db(files: &[(&str, &str)]) -> PhpDb {

@@ -357,18 +357,138 @@ pub fn signature_help(db: &PhpDb, path: &Path, offset: TextSize) -> Option<Signa
     let (call, index, named) = call_at(&root, offset)?;
     let unit = unit_at(db, path, &root, call.text_range().start());
     let callee = callee_of(db, &unit, &call)?;
-    let mut label = signature_label(&callee, &unit.names);
-    label.active = active_param(&callee.params, index, named.as_deref());
-    let docstring = Some(callee.description.trim().to_string()).filter(|d| !d.is_empty());
+    let candidates = overloads(db, &callee);
+    let labels: Vec<SignatureLabel> = candidates
+        .iter()
+        .map(|c| {
+            let mut label = signature_label(c, &unit.names);
+            label.active = active_param(&c.params, index, named.as_deref());
+            label
+        })
+        .collect();
+    // The first signature that takes the argument at the caret.
+    let active_signature = candidates
+        .iter()
+        .position(|c| active_param(&c.params, index, named.as_deref()).is_some())
+        .unwrap_or(0);
+    let chosen = &candidates[active_signature];
+    let label = labels[active_signature].clone();
+    let docstring = Some(chosen.description.trim().to_string()).filter(|d| !d.is_empty());
     Some(SignatureHelp {
         label: label.label.clone(),
         params: label.params.clone(),
         active: label.active,
         docstring,
-        overloads: 1,
-        signatures: vec![label],
-        active_signature: 0,
+        overloads: labels.len(),
+        signatures: labels,
+        active_signature,
     })
+}
+
+/// The callee and its overloads: other declarations of the same function
+/// in its file (runtime stubs declare `strtr` twice), and for methods the
+/// `@method` tags and real methods of the same name up the hierarchy.
+pub fn overloads(db: &PhpDb, callee: &Callee) -> Vec<Callee> {
+    let mut out = vec![callee.clone()];
+    let Some(location) = &callee.location else {
+        return out;
+    };
+    if callee.constructor {
+        return out;
+    }
+    let Some(model) = db.file_model(&location.path) else {
+        return out;
+    };
+    let push =
+        |out: &mut Vec<Callee>, params: &Vec<ParamInfo>, ret: &PhpType, description: &str| {
+            if !out.iter().any(|c| &c.params == params) {
+                let mut alternative = callee.clone();
+                alternative.params = params.clone();
+                alternative.return_type = ret.clone();
+                if !description.trim().is_empty() {
+                    alternative.description = description.to_string();
+                }
+                out.push(alternative);
+            }
+        };
+    if callee.display == callee.name {
+        for f in model
+            .functions
+            .iter()
+            .filter(|f| f.name.eq_ignore_ascii_case(&callee.name))
+        {
+            push(&mut out, &f.params, &f.return_type, &f.description);
+        }
+        return out;
+    }
+    let Some(class) = model
+        .classes
+        .iter()
+        .find(|c| c.methods.iter().any(|m| m.location == *location))
+        .or_else(|| {
+            // `@method` tags are located on the class's doc comment.
+            let short = callee.display.split("::").next().unwrap_or("");
+            model.classes.iter().find(|c| c.name == short)
+        })
+    else {
+        return out;
+    };
+    for (info, _) in db.hierarchy(&PhpType::named(class.fqn.clone())) {
+        for m in info
+            .methods
+            .iter()
+            .filter(|m| m.name.eq_ignore_ascii_case(&callee.name))
+        {
+            push(&mut out, &m.params, &m.return_type, &m.description);
+        }
+        // `@method` tags that share a real method's name.
+        for (params, ret) in doc_methods(db, &info, &callee.name) {
+            push(&mut out, &params, &ret, "");
+        }
+    }
+    out
+}
+
+/// `@method` tags named `name` in the doc comment of `class`.
+fn doc_methods(db: &PhpDb, class: &ClassInfo, name: &str) -> Vec<(Vec<ParamInfo>, PhpType)> {
+    let Some(parse) = db.parse(&class.location.path) else {
+        return Vec::new();
+    };
+    let root = parse.syntax_node();
+    let node = rustphp_syntax::php::query::covering_node(&root, class.location.range);
+    let Some(decl) = node.ancestors().find(|a| {
+        matches!(
+            a.kind().node(),
+            Some(N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl)
+        )
+    }) else {
+        return Vec::new();
+    };
+    let Some(doc) = rustphp_syntax::php::query::doc_comment(&decl) else {
+        return Vec::new();
+    };
+    let names = NameContext::at(&root, decl.text_range().start());
+    super::phpdoc::parse(doc.text(), &names)
+        .methods
+        .into_iter()
+        .filter(|m| m.name.eq_ignore_ascii_case(name))
+        .map(|m| {
+            let params = m
+                .params
+                .into_iter()
+                .map(|(name, ty)| ParamInfo {
+                    name,
+                    ty,
+                    has_default: false,
+                    default: None,
+                    variadic: false,
+                    by_ref: false,
+                    promoted: false,
+                })
+                .collect();
+            (params, m.return_type)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -432,5 +552,33 @@ mod tests {
         let h = help_at(&db, path, "<?php\nApp\\User::find(|);\n").unwrap();
         assert_eq!(h.label, "User::find(int $id): ?\\App\\User");
         assert!(help_at(&db, path, "<?php\nunknown(|);\n").is_none());
+    }
+
+    #[test]
+    fn overloads_from_duplicate_declarations_and_method_tags() {
+        let db = db(&[
+            (
+                "/p/stubs.php",
+                "<?php\nfunction strtr(string $string, string $from, string $to): string {}\nfunction strtr(string $string, array $replace_pairs): string {}\n",
+            ),
+            (
+                "/p/Repo.php",
+                "<?php namespace App;\n/**\n * @method static find(int $id, string $by)\n */\nclass Repo {\n public function find(int $id) {}\n}\n",
+            ),
+        ]);
+        let path = "/p/main.php";
+        let h = help_at(&db, path, "<?php\nstrtr('a', |);\n").unwrap();
+        assert_eq!(h.overloads, 2);
+        assert_eq!(h.signatures.len(), 2);
+        let h = help_at(&db, path, "<?php\nstrtr('a', 'b', |);\n").unwrap();
+        assert_eq!(
+            h.active_signature, 0,
+            "only the 3-parameter form takes a third argument"
+        );
+        assert_eq!(h.active, Some(2));
+        let h = help_at(&db, path, "<?php namespace App;\n(new Repo)->find(1, |);\n").unwrap();
+        assert_eq!(h.overloads, 2, "{:?}", h.signatures);
+        assert_eq!(h.active, Some(1));
+        assert!(h.label.contains("string $by"), "{}", h.label);
     }
 }
