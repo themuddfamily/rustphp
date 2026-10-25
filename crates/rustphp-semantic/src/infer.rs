@@ -3535,6 +3535,7 @@ impl<'a> Inferer<'a> {
         sig
     }
 
+    #[cfg(feature = "python")]
     pub(crate) fn documented_generator_type(
         &self,
         function: &ast::FuncDef,

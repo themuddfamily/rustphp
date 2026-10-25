@@ -4,6 +4,9 @@
 
 pub type PyVersion = (u32, u32);
 
+/// No Python stdlib stubs are embedded in PHP-only builds.
+pub static TYPESHED_STDLIB: &[(&str, &str)] = &[];
+
 pub fn is_stdlib(_module: &str) -> bool {
     false
 }
