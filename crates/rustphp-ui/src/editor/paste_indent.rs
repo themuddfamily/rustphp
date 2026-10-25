@@ -142,13 +142,29 @@ impl EditorState {
     /// Whether Python smart paste applies to `text` in this editor.
     pub(super) fn reindents_paste(&self, text: &str, opts: &EditOptions) -> bool {
         opts.paste_indent_block
-            && self.language.is_pythonic()
+            && (self.language.is_pythonic() || self.language == Language::Php)
             && !self.is_large_file()
             && text.len() <= MAX_REINDENT_BYTES
     }
 
     /// Whether `off` lies inside a string literal (pasting there keeps the text as is).
     pub(super) fn offset_in_string(&mut self, off: TextSize) -> bool {
+        if self.language == Language::Php {
+            // Strings, heredocs and comments keep pasted text as is.
+            let text = self.doc.text();
+            let (tokens, _) = rustphp_syntax::php::tokenize(&text);
+            return tokens.iter().any(|t| {
+                matches!(
+                    t.kind,
+                    rustphp_syntax::php::PhpTokenKind::ConstantEncapsedString
+                        | rustphp_syntax::php::PhpTokenKind::EncapsedAndWhitespace
+                        | rustphp_syntax::php::PhpTokenKind::Comment
+                        | rustphp_syntax::php::PhpTokenKind::DocComment
+                        | rustphp_syntax::php::PhpTokenKind::InlineHtml
+                ) && t.range.start() < off
+                    && off < t.range.end()
+            });
+        }
         if self.language != Language::Python {
             return false;
         }
@@ -183,6 +199,22 @@ impl EditorState {
             .unwrap_or_else(|| indent_width(&self.doc.line_text(p), opts.tab_size))
         });
         let next_indent = next.map(|n| indent_width(&self.doc.line_text(n), opts.tab_size));
+        if self.language == Language::Php {
+            // One level deeper after a line opening a block or bracket.
+            let after = prev.map(|p| {
+                let t = self.doc.line_text(p);
+                let base = indent_width(&t, opts.tab_size);
+                if t.trim_end().ends_with(['{', '(', '[']) {
+                    base + opts.indent_size
+                } else {
+                    base
+                }
+            });
+            return match (after, next_indent) {
+                (Some(a), _) => a,
+                (None, b) => b.unwrap_or(0),
+            };
+        }
         match (after_prev, next_indent) {
             (Some(a), Some(b)) => a.min(b),
             // Nothing follows: go deeper only into a block the previous line
