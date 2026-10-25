@@ -510,6 +510,67 @@ fn member_doc(db: &PhpDb, m: &MemberRef) -> Option<String> {
     own
 }
 
+/// Class docs prefer the explicit parent chain. If it has no documented
+/// declaration, one known trait/interface may supply the docs; two possible
+/// sources, an absent dependency or a pathological hierarchy cannot.
+fn inherited_class_doc(db: &PhpDb, class: &ClassInfo) -> Option<String> {
+    let mut owners = Vec::new();
+    let mut seen = HashSet::new();
+    seen.insert(class.fqn.to_ascii_lowercase());
+    let mut parent = class.parent.clone();
+    while let Some(fqn) = parent {
+        if !seen.insert(fqn.to_ascii_lowercase()) || owners.len() >= 24 {
+            return None;
+        }
+        let ancestor = db.class(&fqn)?;
+        if let Some(doc) = doc_comment_at(db, &ancestor.location) {
+            if !inherits(&doc) {
+                let rendered = render_doc(&doc);
+                if !rendered.is_empty() {
+                    return Some(rendered);
+                }
+            }
+        }
+        parent = ancestor.parent.clone();
+        owners.push(ancestor);
+    }
+    let mut pending = Vec::new();
+    for owner in std::iter::once(class).chain(owners.iter().map(AsRef::as_ref)) {
+        pending.extend(owner.interfaces.iter().cloned());
+        pending.extend(owner.traits.iter().cloned());
+    }
+    let mut documented = None;
+    while let Some(fqn) = pending.pop() {
+        if pending.len() + seen.len() > 64 {
+            return None;
+        }
+        if !seen.insert(fqn.to_ascii_lowercase()) {
+            continue;
+        }
+        if seen.len() > 64 {
+            return None;
+        }
+        let ancestor = db.class(&fqn)?;
+        if !matches!(ancestor.kind, ClassKind::Interface | ClassKind::Trait) {
+            return None;
+        }
+        if let Some(doc) = doc_comment_at(db, &ancestor.location) {
+            if !inherits(&doc) {
+                let rendered = render_doc(&doc);
+                if !rendered.is_empty() {
+                    if documented.is_some() {
+                        return None;
+                    }
+                    documented = Some(rendered);
+                }
+            }
+        }
+        pending.extend(ancestor.interfaces.iter().cloned());
+        pending.extend(ancestor.traits.iter().cloned());
+    }
+    documented
+}
+
 /// Reader-mode PHPDoc for a comment at `start`. An override with
 /// `{@inheritDoc}` takes the nearest documented declaration in the known
 /// hierarchy; an absent parent never silently produces an empty card.
@@ -535,21 +596,7 @@ pub fn reader_doc(db: &PhpDb, path: &Path, start: TextSize, literal: &str) -> St
                 continue;
             }
             let info = owner(class.syntax())?;
-            let mut parent = info.parent.clone();
-            let mut seen = HashSet::new();
-            while let Some(fqn) = parent {
-                if !seen.insert(fqn.to_ascii_lowercase()) || seen.len() > 24 {
-                    break;
-                }
-                let ancestor = db.class(&fqn)?;
-                if let Some(doc) = doc_comment_at(db, &ancestor.location) {
-                    if !inherits(&doc) {
-                        return Some(render_doc(&doc));
-                    }
-                }
-                parent = ancestor.parent.clone();
-            }
-            return None;
+            return inherited_class_doc(db, &info);
         }
         for property in root.descendants().filter_map(PropertyDecl::cast) {
             if !doc_comment(property.syntax()).is_some_and(|doc| doc.text_range().start() == start)
@@ -964,6 +1011,82 @@ mod tests {
             "Updated class."
         );
         assert!(reader_doc(&db, child_path, starts[1], marker).contains("Updated field."));
+    }
+
+    #[test]
+    fn reader_class_docs_use_one_known_trait_or_interface_after_parent() {
+        let path = Path::new("/p/src/Reader.php");
+        let text = "<?php\nnamespace App;\n/**\n * Trait docs.\n * @see Collection<int, Model>\n */\ntrait HasDocs {}\n/** Interface docs. */\ninterface Contract {}\n/** Parent docs. */\nclass Base {}\n/** {@inheritDoc} */\nclass ViaTrait { use HasDocs; }\n/** {@inheritDoc} */\nclass ViaInterface implements Contract {}\n/** {@inheritDoc} */\nclass ParentWins extends Base implements Contract { use HasDocs; }\n/** {@inheritDoc} */\nclass Ambiguous implements Contract { use HasDocs; }\n/** {@inheritDoc} */\nclass Missing implements \\Optional\\Contract { use HasDocs; }\n";
+        let source = MemorySource::new();
+        source.insert(path, text);
+        let db = PhpDb::new(Arc::new(source));
+        let marker = "/** {@inheritDoc} */";
+        let starts: Vec<_> = text
+            .match_indices(marker)
+            .map(|(at, _)| TextSize::new(at as u32))
+            .collect();
+        assert_eq!(starts.len(), 5);
+        let via_trait = reader_doc(&db, path, starts[0], marker);
+        assert!(via_trait.contains("Trait docs."), "{via_trait}");
+        assert!(
+            via_trait.contains("``Collection<int, Model>``"),
+            "{via_trait}"
+        );
+        assert_eq!(reader_doc(&db, path, starts[1], marker), "Interface docs.");
+        assert_eq!(reader_doc(&db, path, starts[2], marker), "Parent docs.");
+        for &start in &starts[3..] {
+            assert_eq!(
+                reader_doc(&db, path, start, marker),
+                "Inherited documentation unavailable."
+            );
+        }
+    }
+
+    #[test]
+    fn reader_class_docs_cross_files_refresh_and_handle_cycles() {
+        let trait_path = Path::new("/p/vendor/acme/HasDocs.php");
+        let interface_path = Path::new("/p/vendor/acme/Contract.php");
+        let child_path = Path::new("/p/src/Child.php");
+        let trait_text = "<?php\nnamespace Acme;\n/** Trait summary. */\ntrait HasDocs {}\n";
+        let child = "<?php\nnamespace App;\n/** {@inheritDoc} */\nclass Child implements \\Acme\\Contract { use \\Acme\\HasDocs; }\n";
+        let source = MemorySource::new();
+        source.insert(trait_path, trait_text);
+        source.insert(
+            interface_path,
+            "<?php namespace Acme; interface Contract {}\n",
+        );
+        source.insert(child_path, child);
+        let db = PhpDb::new(Arc::new(source));
+        let marker = "/** {@inheritDoc} */";
+        let start = TextSize::new(child.find(marker).unwrap() as u32);
+        assert_eq!(reader_doc(&db, child_path, start, marker), "Trait summary.");
+        db.set_overlay(
+            trait_path,
+            &trait_text.replace("Trait summary.", "Updated summary."),
+        );
+        assert_eq!(
+            reader_doc(&db, child_path, start, marker),
+            "Updated summary."
+        );
+        db.set_overlay(
+            interface_path,
+            "<?php namespace Acme; /** Another summary. */ interface Contract {}\n",
+        );
+        assert_eq!(
+            reader_doc(&db, child_path, start, marker),
+            "Inherited documentation unavailable."
+        );
+
+        let cycle_path = Path::new("/p/src/Cycle.php");
+        let cycle = "<?php\ntrait A { use B; }\ntrait B { use A; }\n/** {@inheritDoc} */\nclass Cycle { use A; }\n";
+        let source = MemorySource::new();
+        source.insert(cycle_path, cycle);
+        let cycle_db = PhpDb::new(Arc::new(source));
+        let start = TextSize::new(cycle.find(marker).unwrap() as u32);
+        assert_eq!(
+            reader_doc(&cycle_db, cycle_path, start, marker),
+            "Inherited documentation unavailable."
+        );
     }
 
     #[test]

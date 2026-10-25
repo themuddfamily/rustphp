@@ -1683,6 +1683,68 @@ mod tests {
         }
     }
 
+    #[test]
+    fn php_reader_trait_docs_refresh_and_ambiguous_interfaces_fall_back() {
+        let trait_path = PathBuf::from("/project/vendor/acme/HasDocs.php");
+        let interface_path = PathBuf::from("/project/vendor/acme/Contract.php");
+        let child_path = PathBuf::from("/project/src/Child.php");
+        let trait_text = "<?php\nnamespace Acme;\n/**\n * Trait summary.\n * @see Collection<int, Model>\n */\ntrait HasDocs {}\n";
+        let interface = "<?php namespace Acme; interface Contract {}\n";
+        let child = "<?php\nnamespace App;\n/** {@inheritDoc} */\nclass Child implements \\Acme\\Contract { use \\Acme\\HasDocs; }\n";
+        let source = MemorySource::new();
+        source.insert(trait_path.clone(), trait_text);
+        source.insert(interface_path.clone(), interface);
+        source.insert(child_path.clone(), child);
+        let db = Arc::new(PhpDb::new(Arc::new(source)));
+        let mut state = EditorState::from_text(child, Language::Php);
+        state.path = Some(child_path.clone());
+        let region = php_regions(&state)
+            .into_iter()
+            .find(|region| region.literal.contains("inheritDoc"))
+            .unwrap();
+        let card = |state: &mut EditorState| {
+            blocks_for_region(state, &region)
+                .iter()
+                .filter_map(|block| match &block.kind {
+                    BlockKind::Paragraph(spans) | BlockKind::Item { spans, .. } => {
+                        Some(doc_blocks::plain_text(spans))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        set_project_php_db(&mut state, Some((1, 0, db.clone())));
+        let shown = card(&mut state);
+        assert!(shown.contains("Trait summary."), "{shown}");
+        assert!(shown.contains("Collection<int, Model>"), "{shown}");
+        db.set_overlay(
+            trait_path.clone(),
+            &trait_text.replace("Trait summary.", "Updated summary."),
+        );
+        set_project_php_db(&mut state, Some((1, 1, db.clone())));
+        assert!(card(&mut state).contains("Updated summary."));
+        db.set_overlay(
+            interface_path.clone(),
+            "<?php namespace Acme; /** Interface summary. */ interface Contract {}\n",
+        );
+        set_project_php_db(&mut state, Some((1, 2, db)));
+        assert_eq!(card(&mut state), "Inherited documentation unavailable.");
+
+        let safe_source = MemorySource::new();
+        safe_source.insert(trait_path, trait_text);
+        safe_source.insert(interface_path, interface);
+        safe_source.insert(child_path, child);
+        let safe_source: Arc<dyn rustphp_semantic::php::PhpSource> = Arc::new(safe_source);
+        let safe_db = Arc::new(PhpDb::new(Arc::new(rustphp_semantic::php::WithoutMeta(
+            safe_source,
+        ))));
+        set_project_php_db(&mut state, Some((2, 0, safe_db)));
+        assert!(card(&mut state).contains("Trait summary."));
+        set_project_php_db(&mut state, None);
+        assert_eq!(card(&mut state), "Inherited documentation unavailable.");
+    }
+
     /// First lines of the docstrings drawn rendered now.
     fn shown(s: &mut EditorState) -> Vec<usize> {
         shown_regions(s, &[]).iter().map(|r| r.first_line).collect()
