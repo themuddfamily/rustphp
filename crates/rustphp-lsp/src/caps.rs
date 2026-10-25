@@ -114,7 +114,13 @@ pub fn server_capabilities(enc: Encoding) -> ServerCapabilities {
         hover_provider: Some(HoverProviderCapability::Simple(true)),
         completion_provider: Some(CompletionOptions {
             resolve_provider: Some(true),
-            trigger_characters: Some(vec![".".into()]),
+            trigger_characters: Some(vec![
+                ".".into(),
+                "$".into(),
+                ">".into(),
+                ":".into(),
+                "\\".into(),
+            ]),
             all_commit_characters: None,
             work_done_progress_options: WorkDoneProgressOptions::default(),
             completion_item: Some(CompletionOptionsCompletionItem {

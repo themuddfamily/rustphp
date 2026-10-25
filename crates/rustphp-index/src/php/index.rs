@@ -59,6 +59,13 @@ pub struct PhpFile {
     pub size: u64,
     pub mtime: u64,
     pub symbols: Vec<PhpSymbol>,
+    /// See [`PhpFileSymbols::refs`] (project files; empty for libraries
+    /// read from shared bundles).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<String>,
+    /// See [`PhpFileSymbols::todos`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub todos: Vec<(u32, String)>,
 }
 
 /// Statistics of a build.
@@ -142,7 +149,7 @@ pub struct PhpIndex {
     by_fqn: FxHashMap<String, Vec<(u32, u32)>>,
 }
 
-const FORMAT: &str = "rustphp-php-index-2";
+const FORMAT: &str = "rustphp-php-index-3";
 
 fn key(symbol: &PhpSymbol) -> String {
     match symbol.kind {
@@ -274,27 +281,42 @@ impl PhpIndex {
                         return Some(file);
                     }
                 }
-                let symbols = if size <= max {
+                let scanned_file = if size <= max {
                     let bytes = std::fs::read(path).ok()?;
                     match shared.and_then(|set| set.symbols(&bytes)) {
                         Some(symbols) => {
                             from_shared.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            symbols.clone()
+                            PhpFileSymbols {
+                                symbols: symbols.clone(),
+                                ..Default::default()
+                            }
                         }
                         None => {
                             scanned.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            scanner.scan(&String::from_utf8_lossy(&bytes)).symbols
+                            scanner.scan(&String::from_utf8_lossy(&bytes))
                         }
                     }
                 } else {
-                    Vec::new()
+                    PhpFileSymbols::default()
                 };
+                // Mentions and TODOs matter for project code only (memory).
+                let project = matches!(origin, PhpOrigin::Project);
                 Some(PhpFile {
                     path: path.clone(),
                     origin: origin.clone(),
                     size,
                     mtime,
-                    symbols,
+                    symbols: scanned_file.symbols,
+                    refs: if project {
+                        scanned_file.refs
+                    } else {
+                        Vec::new()
+                    },
+                    todos: if project {
+                        scanned_file.todos
+                    } else {
+                        Vec::new()
+                    },
                 })
             })
             .collect();
@@ -337,6 +359,8 @@ impl PhpIndex {
                         size,
                         mtime,
                         symbols: scanner.scan(&String::from_utf8_lossy(&bytes)).symbols,
+                        refs: Vec::new(),
+                        todos: Vec::new(),
                     })
                 })
                 .collect();
@@ -367,6 +391,8 @@ impl PhpIndex {
             size: 0,
             mtime: 0,
             symbols: symbols.symbols,
+            refs: symbols.refs,
+            todos: symbols.todos,
         });
         self.files
             .sort_by(|a, b| (&a.origin, &a.path).cmp(&(&b.origin, &b.path)));
@@ -404,6 +430,35 @@ impl PhpIndex {
 
     pub fn files(&self) -> &[PhpFile] {
         &self.files
+    }
+
+    /// Project files that may mention `name` (a short class / function /
+    /// constant / member name, case-insensitive): files declaring it or
+    /// listing it among their mentions. Files without mention data (not
+    /// scanned by the parser scanner) are included.
+    pub fn files_mentioning(&self, name: &str) -> Vec<&Path> {
+        let lower = name.trim_start_matches('$').to_ascii_lowercase();
+        self.files
+            .iter()
+            .filter(|f| matches!(f.origin, PhpOrigin::Project))
+            .filter(|f| {
+                f.refs.is_empty()
+                    || f.refs.binary_search(&lower).is_ok()
+                    || f.symbols
+                        .iter()
+                        .any(|s| s.name.trim_start_matches('$').eq_ignore_ascii_case(&lower))
+            })
+            .map(|f| f.path.as_path())
+            .collect()
+    }
+
+    /// `TODO` / `FIXME` comments of project files: (path, 0-based line, text).
+    pub fn todos(&self) -> impl Iterator<Item = (&Path, u32, &str)> {
+        self.files.iter().flat_map(|f| {
+            f.todos
+                .iter()
+                .map(move |(line, text)| (f.path.as_path(), *line, text.as_str()))
+        })
     }
 
     pub fn file(&self, path: &Path) -> Option<&PhpFile> {

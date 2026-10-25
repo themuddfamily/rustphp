@@ -231,6 +231,9 @@ pub const CATALOG: &[(&str, &str, &str, Severity)] = &[
 /// Display name and group of an inspection id; unknown ids get a name from
 /// their words (`PyRaiseNotImplemented` → "Raise not implemented").
 pub fn describe(id: &str) -> (String, &'static str) {
+    if let Some(php) = crate::php_inspect::describe(id) {
+        return php;
+    }
     if let Some((_, name, group, _)) = CATALOG.iter().find(|(i, ..)| *i == id) {
         return (name.to_string(), group);
     }
@@ -432,7 +435,7 @@ fn collect_files_in(
     } else {
         rustphp_project::files::project_files_in(scope)
     };
-    files.retain(|p| is_python(p) || is_markdown(p));
+    files.retain(|p| is_python(p) || is_markdown(p) || crate::php_format::is_php(p));
     files.sort();
     files.dedup();
     Ok(files)
@@ -498,6 +501,7 @@ pub fn inspect_files(
     files: &[PathBuf],
     profile: &Profile,
     opts: &InspectionOptions,
+    php: Option<&crate::php_inspect::PhpInspector>,
     mut progress: impl FnMut(&Path) + Send,
 ) -> Result<Vec<Finding>, Cancelled> {
     let dictionary = dictionary();
@@ -523,7 +527,16 @@ pub fn inspect_files(
                         if let Ok(mut p) = progress.lock() {
                             (*p)(path);
                         }
-                        let (text, diags) = if is_python(path) {
+                        let (text, diags) = if crate::php_format::is_php(path) {
+                            let Some(php) = php else { continue };
+                            match std::fs::read_to_string(path) {
+                                Ok(text) => {
+                                    let diags = php.diagnostics(path, &text);
+                                    (text, diags)
+                                }
+                                Err(_) => continue,
+                            }
+                        } else if is_python(path) {
                             match analysis.file_for_path(path) {
                                 Some(file) => {
                                     let diags = match python_diagnostics(
@@ -787,16 +800,50 @@ pub fn run_with(
         }
     };
     let progress_out: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    let findings = match inspect_files(&analysis, &project, &files, &profile, &opts, |p| {
+    let php = files.iter().any(|f| crate::php_format::is_php(f)).then(|| {
+        let policy = rustphp_analysis::inspections::infrastructure::Policy::from_settings(
+            &profile.groups.profiles,
+            Some(&project),
+            true,
+        )
+        .ok();
+        let cache = rustphp_analysis::php::project::default_cache_dir();
+        let started = std::time::Instant::now();
+        let inspector = crate::php_inspect::PhpInspector::new(
+            &project,
+            cache.as_deref(),
+            policy,
+            &format!("{}:{:?}", profile.name, profile.source),
+        );
         if verbose >= 2 {
-            if let Ok(mut lines) = progress_out.lock() {
-                lines.push(format!(
-                    "Inspecting {}",
-                    p.strip_prefix(&project).unwrap_or(p).display()
-                ));
-            }
+            let _ = writeln!(
+                out,
+                "PHP index: {} files ({} scanned) in {} ms",
+                inspector.project.index.files().len(),
+                inspector.project.stats.scanned,
+                started.elapsed().as_millis()
+            );
         }
-    }) {
+        inspector
+    });
+    let findings = match inspect_files(
+        &analysis,
+        &project,
+        &files,
+        &profile,
+        &opts,
+        php.as_ref(),
+        |p| {
+            if verbose >= 2 {
+                if let Ok(mut lines) = progress_out.lock() {
+                    lines.push(format!(
+                        "Inspecting {}",
+                        p.strip_prefix(&project).unwrap_or(p).display()
+                    ));
+                }
+            }
+        },
+    ) {
         Ok(findings) => findings,
         Err(error) => {
             let _ = writeln!(err, "rustphp inspect: {error}");
@@ -1084,6 +1131,7 @@ mod tests {
             std::slice::from_ref(&path),
             &profile,
             &opts,
+            None,
             |p| visited.push(p.to_path_buf()),
         )
         .unwrap();

@@ -112,6 +112,8 @@ pub fn group_of(id: &str) -> Group {
         | "PyLoopControlOutsideLoop"
         | "PyGlobalUndefined"
         | "PyFromFutureImport" => Group::Always,
+        // PHP inspections are switched on/off one by one (profile rules).
+        _ if id.starts_with("Php") => Group::Always,
         _ => Group::CodeSmells,
     }
 }

@@ -17,6 +17,7 @@ mod doc;
 pub mod injections;
 pub mod intentions;
 mod level;
+pub mod project;
 pub mod registry;
 mod security;
 mod signature;

@@ -25,6 +25,7 @@ pub mod gateway;
 mod handlers;
 mod line_index;
 mod paths;
+mod php;
 mod project;
 mod semantic_tokens;
 mod server;
@@ -33,6 +34,8 @@ mod symbols;
 mod syntax;
 mod watcher;
 
+#[cfg(test)]
+mod php_tests;
 #[cfg(test)]
 mod tests;
 

@@ -1,0 +1,602 @@
+//! The native PHP engine behind `rustphp lsp` (roadmap "PHP LSP server
+//! mode"): requests on PHP documents are answered from the PHP index and
+//! semantic model (`rustphp_semantic::php`), the PHP inspections, the PHP
+//! formatter and the PHP refactorings, never from the Python engine.
+//!
+//! The project index is built in the background after `initialized` (the
+//! IDE's persisted index is reused); until it is ready, requests see the
+//! open documents only. Diagnostics are cached per document by content hash
+//! and index generation.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use parking_lot::{Mutex, RwLock};
+use rustphp_analysis::php::project::ProjectIndex;
+use rustphp_core::{Severity, TextRange, TextSize};
+use rustphp_refactor::php::{FileOp, PhpWorkspace, Psr4Root};
+use rustphp_semantic::features::CompletionKind;
+use rustphp_semantic::php::{MemorySource, PhpDb};
+use rustphp_settings::php_style::PhpStyle;
+use serde_json::{json, Value};
+
+use crate::docs::Doc;
+use crate::line_index::{Encoding, LineIndex};
+use crate::paths;
+use crate::snapshot::{HResult, LspError};
+
+/// Whether a path is a PHP document.
+pub fn is_php(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(rustphp_syntax::php::is_php_file)
+}
+
+/// The PHP engine state shared by the request workers.
+pub struct PhpState {
+    project: RwLock<Option<Arc<ProjectIndex>>>,
+    db: RwLock<Arc<PhpDb>>,
+    files: RwLock<Vec<PathBuf>>,
+    roots: RwLock<Vec<Psr4Root>>,
+    style: RwLock<PhpStyle>,
+    generation: RwLock<u64>,
+    /// Where the index and stubs are cached.
+    cache_dir: Option<PathBuf>,
+    /// path → (content hash, index generation, diagnostics).
+    diagnostics: Mutex<HashMap<PathBuf, CachedDiagnostics>>,
+}
+
+/// (content hash, index generation, published diagnostics).
+type CachedDiagnostics = (u64, u64, Vec<Value>);
+
+/// Diagnostics cache bound (documents).
+const DIAGNOSTIC_CACHE: usize = 512;
+
+impl PhpState {
+    pub fn new(style: PhpStyle, cache_dir: Option<PathBuf>) -> Arc<PhpState> {
+        Arc::new(PhpState {
+            project: RwLock::new(None),
+            db: RwLock::new(Arc::new(PhpDb::new(Arc::new(MemorySource::new())))),
+            files: RwLock::new(Vec::new()),
+            roots: RwLock::new(Vec::new()),
+            style: RwLock::new(style),
+            generation: RwLock::new(0),
+            cache_dir,
+            diagnostics: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Whether the folder looks like a PHP project.
+    pub fn is_php_project(root: &Path) -> bool {
+        root.join("composer.json").is_file()
+            || ["", "src", "app", "public", "lib"].iter().any(|d| {
+                std::fs::read_dir(root.join(d))
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|e| is_php(&e.path()))
+            })
+    }
+
+    /// Builds the project index of `root` (blocking; run on a worker).
+    pub fn load_project(&self, root: &Path, settings: &rustphp_settings::Settings) {
+        let index = ProjectIndex::build(root, self.cache_dir.as_deref(), None);
+        log::info!(
+            "lsp: PHP index of {}: {} files ({} scanned) in {:?}",
+            root.display(),
+            index.index.files().len(),
+            index.stats.scanned,
+            index.elapsed
+        );
+        let db = Arc::new(index.db());
+        let files = index.project_files();
+        let roots = index
+            .plan
+            .rules
+            .iter()
+            .filter(|r| {
+                !r.psr0
+                    && r.dir.starts_with(root)
+                    && !r.dir.components().any(|c| c.as_os_str() == "vendor")
+            })
+            .map(|r| Psr4Root {
+                prefix: r.prefix.clone(),
+                dir: r.dir.clone(),
+            })
+            .collect();
+        let mut effective = settings.clone();
+        if effective.load_project_code_style(root).is_ok() {
+            *self.style.write() = effective.code_style.php.clone();
+        }
+        *self.db.write() = db;
+        *self.files.write() = files;
+        *self.roots.write() = roots;
+        *self.project.write() = Some(Arc::new(index));
+        *self.generation.write() += 1;
+    }
+
+    /// The database with the open PHP documents as overlays.
+    fn db(&self, docs: &HashMap<PathBuf, Doc>) -> Arc<PhpDb> {
+        let db = self.db.read().clone();
+        for (path, doc) in docs {
+            if is_php(path) {
+                db.set_overlay(path.clone(), doc.text());
+            }
+        }
+        db
+    }
+
+    pub fn generation(&self) -> u64 {
+        *self.generation.read()
+    }
+}
+
+fn text_of(db: &PhpDb, path: &Path) -> Option<LineIndex> {
+    db.text(path).map(|t| LineIndex::new(t.to_string()))
+}
+
+fn uri_of(path: &Path) -> Value {
+    paths::uri_from_path(path).map_or(Value::Null, |u| json!(u.as_str()))
+}
+
+fn range_json(index: &LineIndex, range: TextRange, enc: Encoding) -> Value {
+    serde_json::to_value(index.range(range, enc)).unwrap_or(Value::Null)
+}
+
+fn position_of(params: &Value) -> Option<lsp_types::Position> {
+    serde_json::from_value(params.get("position")?.clone()).ok()
+}
+
+fn severity_code(s: Severity) -> u8 {
+    match s {
+        Severity::Error => 1,
+        Severity::Warning => 2,
+        Severity::WeakWarning | Severity::Info => 3,
+        _ => 4,
+    }
+}
+
+/// The diagnostics of an open PHP document (LSP JSON), cached by content.
+pub fn diagnostics(
+    state: &PhpState,
+    docs: &HashMap<PathBuf, Doc>,
+    path: &Path,
+    enc: Encoding,
+) -> Vec<Value> {
+    let Some(doc) = docs.get(path) else {
+        return Vec::new();
+    };
+    let text = doc.text();
+    let hash = {
+        use std::hash::{Hash, Hasher};
+        let mut h = rustc_hash::FxHasher::default();
+        text.hash(&mut h);
+        h.finish()
+    };
+    let generation = state.generation();
+    if let Some((h, g, cached)) = state.diagnostics.lock().get(path) {
+        if *h == hash && *g == generation {
+            return cached.clone();
+        }
+    }
+    let db = state.db(docs);
+    let parse = rustphp_syntax::php::parse(text);
+    let mut out: Vec<(TextRange, Severity, String, String)> = parse
+        .errors()
+        .iter()
+        .map(|d| {
+            (
+                d.range,
+                Severity::Error,
+                "PhpSyntaxError".to_string(),
+                d.message.clone(),
+            )
+        })
+        .collect();
+    if out.is_empty() {
+        for p in rustphp_analysis::php::inspect(&db, path) {
+            let code = p.diagnostic.code.to_string();
+            if rustphp_analysis::php::registry::enabled_by_default(&code) {
+                out.push((
+                    p.diagnostic.range,
+                    p.diagnostic.severity,
+                    code,
+                    p.diagnostic.message,
+                ));
+            }
+        }
+    }
+    let index = &doc.index;
+    let result: Vec<Value> = out
+        .into_iter()
+        .map(|(range, severity, code, message)| {
+            json!({
+                "range": range_json(index, range, enc),
+                "severity": severity_code(severity),
+                "code": code,
+                "source": "rustphp",
+                "message": message,
+            })
+        })
+        .collect();
+    let mut cache = state.diagnostics.lock();
+    if cache.len() >= DIAGNOSTIC_CACHE {
+        cache.clear();
+    }
+    cache.insert(path.to_path_buf(), (hash, generation, result.clone()));
+    result
+}
+
+/// Answers a request on a PHP document; `Ok(None)`: not a PHP request.
+pub fn handle(
+    state: &PhpState,
+    docs: &HashMap<PathBuf, Doc>,
+    enc: Encoding,
+    method: &str,
+    params: &Value,
+) -> HResult<Value> {
+    let uri = params
+        .pointer("/textDocument/uri")
+        .and_then(Value::as_str)
+        .ok_or_else(|| LspError::invalid_params("missing textDocument"))?;
+    let uri: lsp_types::Uri = uri
+        .parse()
+        .map_err(|_| LspError::invalid_params("bad uri"))?;
+    let path = paths::path_from_uri(&uri).ok_or_else(|| LspError::invalid_params("not a file"))?;
+    let db = state.db(docs);
+    let index = match docs.get(&path) {
+        Some(doc) => LineIndex::new(doc.text().to_string()),
+        None => text_of(&db, &path).ok_or_else(|| LspError::failed("cannot read the document"))?,
+    };
+    let offset = position_of(params).map(|p| index.offset(p, enc));
+    let at = || offset.ok_or_else(|| LspError::invalid_params("missing position"));
+    let roots = state.roots.read().clone();
+    // References and renames read only the files mentioning the name (the
+    // index's mention lists); other requests see every project file.
+    let name_at = offset.and_then(|o| {
+        rustphp_syntax::php::query::significant_token_at(
+            &rustphp_syntax::php::parse(index.text()).syntax_node(),
+            o,
+        )
+        .map(|t| t.text().to_string())
+    });
+    let files = match (&*state.project.read(), method, &name_at) {
+        (
+            Some(project),
+            "textDocument/references" | "textDocument/rename" | "textDocument/documentHighlight",
+            Some(name),
+        ) if !name.starts_with('$') || name.len() > 1 => {
+            let short = name.rsplit('\\').next().unwrap_or(name);
+            project
+                .index
+                .files_mentioning(short)
+                .into_iter()
+                .map(Path::to_path_buf)
+                .collect()
+        }
+        _ => state.files.read().clone(),
+    };
+    let mut ws_files = files.clone();
+    for p in docs.keys().filter(|p| is_php(p)) {
+        if !ws_files.contains(p) {
+            ws_files.push(p.clone());
+        }
+    }
+    let ws = PhpWorkspace {
+        db: &db,
+        files: &ws_files,
+        roots: &roots,
+    };
+    match method {
+        "textDocument/hover" => {
+            let doc = rustphp_semantic::php::docs::documentation(&db, &path, at()?);
+            Ok(doc.map_or(
+                Value::Null,
+                |d| json!({"contents": {"kind": "markdown", "value": d.contents}}),
+            ))
+        }
+        "textDocument/completion" => {
+            let offset = usize::from(at()?);
+            let completion = rustphp_semantic::php::completion::complete(
+                &db,
+                &path,
+                index.text(),
+                offset,
+                &Default::default(),
+            );
+            let replace = range_json(
+                &index,
+                TextRange::new(completion.prefix_start, TextSize::from(offset as u32)),
+                enc,
+            );
+            let items: Vec<Value> = completion
+                .items
+                .iter()
+                .zip(completion.imports.iter())
+                .enumerate()
+                .map(|(i, (item, import))| {
+                    let mut value = json!({
+                        "label": item.label.as_str(),
+                        "kind": completion_kind(item.kind),
+                        "detail": item.detail,
+                        "sortText": format!("{:03}{:05}", item.priority, i),
+                        "textEdit": {"range": replace, "newText": item.insert},
+                        "filterText": item.label.as_str(),
+                    });
+                    if let Some((keyword, fqn)) = import {
+                        if let Some((range, text)) = import_edit(index.text(), keyword, fqn) {
+                            value["additionalTextEdits"] =
+                                json!([{"range": range_json(&index, range, enc), "newText": text}]);
+                        }
+                    }
+                    value
+                })
+                .collect();
+            Ok(json!({"isIncomplete": completion.more_on_second_press, "items": items}))
+        }
+        "textDocument/signatureHelp" => {
+            let Some(help) = rustphp_semantic::php::signature::signature_help(&db, &path, at()?)
+            else {
+                return Ok(Value::Null);
+            };
+            let parameters: Vec<Value> = help
+                .params
+                .iter()
+                .map(|(s, e)| json!({"label": [help.label[..*s].encode_utf16().count(), help.label[..*e].encode_utf16().count()]}))
+                .collect();
+            Ok(json!({
+                "signatures": [{"label": help.label, "documentation": help.docstring, "parameters": parameters}],
+                "activeSignature": 0,
+                "activeParameter": help.active,
+            }))
+        }
+        "textDocument/definition" | "textDocument/declaration" => {
+            let Some(resolved) = rustphp_semantic::php::resolve_at(&db, &path, at()?) else {
+                return Ok(Value::Null);
+            };
+            let Some(location) = resolved.location() else {
+                return Ok(Value::Null);
+            };
+            let Some(target) = text_of(&db, &location.path) else {
+                return Ok(Value::Null);
+            };
+            Ok(
+                json!([{"uri": uri_of(&location.path), "range": range_json(&target, location.range, enc)}]),
+            )
+        }
+        "textDocument/references" | "textDocument/documentHighlight" => {
+            let Some(symbol) =
+                rustphp_refactor::php::occurrences::symbol_at(&ws, &path, at()?, true)
+            else {
+                return Ok(json!([]));
+            };
+            let found =
+                rustphp_refactor::php::occurrences::occurrences(&ws, &symbol, Default::default());
+            let mut out = Vec::new();
+            let mut texts: HashMap<PathBuf, LineIndex> = HashMap::new();
+            for o in found {
+                if method == "textDocument/documentHighlight" && o.path != path {
+                    continue;
+                }
+                let include_declaration = params
+                    .pointer("/context/includeDeclaration")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                if !include_declaration
+                    && o.kind == rustphp_refactor::php::occurrences::OccurrenceKind::Declaration
+                {
+                    continue;
+                }
+                if !texts.contains_key(&o.path) {
+                    let Some(t) = text_of(&db, &o.path) else {
+                        continue;
+                    };
+                    texts.insert(o.path.clone(), t);
+                }
+                let range = range_json(&texts[&o.path], o.range, enc);
+                out.push(if method == "textDocument/documentHighlight" {
+                    json!({"range": range, "kind": 1})
+                } else {
+                    json!({"uri": uri_of(&o.path), "range": range})
+                });
+            }
+            Ok(Value::Array(out))
+        }
+        "textDocument/prepareRename" => {
+            let offset = at()?;
+            let Some(target) = rustphp_refactor::php::rename::rename_target(&ws, &path, offset)
+            else {
+                return Ok(Value::Null);
+            };
+            let token = rustphp_syntax::php::query::significant_token_at(
+                &rustphp_syntax::php::parse(index.text()).syntax_node(),
+                offset,
+            );
+            Ok(match token {
+                Some(t) => {
+                    json!({"range": range_json(&index, t.text_range(), enc), "placeholder": target.old_name})
+                }
+                None => Value::Null,
+            })
+        }
+        "textDocument/rename" => {
+            let new_name = params
+                .get("newName")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let plan = rustphp_refactor::php::rename::rename(
+                &ws,
+                &path,
+                at()?,
+                new_name,
+                Default::default(),
+            )
+            .map_err(LspError::failed)?;
+            Ok(workspace_edit(&db, &plan.ops, enc))
+        }
+        "textDocument/formatting" | "textDocument/rangeFormatting" => {
+            let style = state.style.read().clone();
+            let range = match params.get("range") {
+                Some(r) => {
+                    let r: lsp_types::Range = serde_json::from_value(r.clone())
+                        .map_err(|e| LspError::invalid_params(e.to_string()))?;
+                    Some(index.text_range(r, enc))
+                }
+                None => None,
+            };
+            let edits = rustphp_format::php::php_format_edits(index.text(), &style, range)
+                .map_err(|e| LspError::failed(e.to_string()))?;
+            Ok(Value::Array(
+                edits
+                    .iter()
+                    .map(|e| json!({"range": range_json(&index, e.range, enc), "newText": e.text}))
+                    .collect(),
+            ))
+        }
+        "textDocument/documentSymbol" => Ok(document_symbols(&db, &path, &index, enc)),
+        // Python-only features have no PHP counterpart yet: empty answers.
+        "textDocument/foldingRange"
+        | "textDocument/codeAction"
+        | "textDocument/inlayHint"
+        | "textDocument/selectionRange"
+        | "textDocument/prepareCallHierarchy" => Ok(json!([])),
+        _ => Ok(Value::Null),
+    }
+}
+
+fn completion_kind(kind: CompletionKind) -> u8 {
+    match kind {
+        CompletionKind::Keyword => 14,
+        CompletionKind::Variable | CompletionKind::Parameter => 6,
+        CompletionKind::Function => 3,
+        CompletionKind::Method => 2,
+        CompletionKind::Class => 7,
+        CompletionKind::Module => 9,
+        CompletionKind::Attribute | CompletionKind::Property => 10,
+        CompletionKind::Constant => 21,
+        CompletionKind::Template | CompletionKind::Postfix => 15,
+    }
+}
+
+/// The edit adding `use [function|const] fqn;` (after the last import or
+/// the namespace declaration), unless it is there already.
+fn import_edit(text: &str, keyword: &str, fqn: &str) -> Option<(TextRange, String)> {
+    let line = format!("{keyword} {};", fqn.trim_start_matches('\\'));
+    if text.contains(&line) {
+        return None;
+    }
+    let root = rustphp_syntax::php::parse(text).syntax_node();
+    use rustphp_syntax::php::PhpNodeKind as N;
+    let mut anchor = None;
+    for child in root.children() {
+        match child.kind().node() {
+            Some(N::NamespaceDecl)
+                if child.children().all(|c| c.kind().node() != Some(N::Block)) =>
+            {
+                anchor = Some((child, false))
+            }
+            Some(N::UseDecl) => anchor = Some((child, true)),
+            Some(N::InlineHtml) => {}
+            _ => break,
+        }
+    }
+    let (node, after_use) = anchor?;
+    let end = node.text_range().end();
+    let prefix = if after_use { "\n" } else { "\n\n" };
+    Some((TextRange::empty(end), format!("{prefix}{line}")))
+}
+
+/// A `WorkspaceEdit` from planned file operations (text edits; moves as
+/// `RenameFile` document changes).
+fn workspace_edit(db: &PhpDb, ops: &[FileOp], enc: Encoding) -> Value {
+    let mut changes = Vec::new();
+    let mut renames = Vec::new();
+    for op in ops {
+        match op {
+            FileOp::Edit(path, edits) => {
+                let Some(index) = text_of(db, path) else {
+                    continue;
+                };
+                let edits: Vec<Value> = edits
+                    .iter()
+                    .map(|(r, t)| json!({"range": range_json(&index, *r, enc), "newText": t}))
+                    .collect();
+                changes.push(json!({"textDocument": {"uri": uri_of(path), "version": Value::Null}, "edits": edits}));
+            }
+            FileOp::Move(from, to) => renames
+                .push(json!({"kind": "rename", "oldUri": uri_of(from), "newUri": uri_of(to)})),
+            FileOp::Create(path, _) => renames.push(json!({"kind": "create", "uri": uri_of(path)})),
+            FileOp::Delete(path) => renames.push(json!({"kind": "delete", "uri": uri_of(path)})),
+        }
+    }
+    changes.extend(renames);
+    json!({"documentChanges": changes})
+}
+
+fn document_symbols(db: &PhpDb, path: &Path, index: &LineIndex, enc: Encoding) -> Value {
+    let Some(model) = db.file_model(path) else {
+        return json!([]);
+    };
+    let symbol = |name: &str, kind: u8, range: TextRange, children: Vec<Value>| {
+        let r = range_json(index, range, enc);
+        json!({"name": name, "kind": kind, "range": r, "selectionRange": r, "children": children})
+    };
+    let mut out = Vec::new();
+    for class in &model.classes {
+        if class.location.path != path {
+            continue;
+        }
+        let mut children = Vec::new();
+        for c in &class.constants {
+            children.push(symbol(&c.name, 14, c.location.range, Vec::new()));
+        }
+        for p in &class.properties {
+            if !p.magic {
+                children.push(symbol(
+                    &format!("${}", p.name),
+                    7,
+                    p.location.range,
+                    Vec::new(),
+                ));
+            }
+        }
+        for m in &class.methods {
+            if !m.magic {
+                children.push(symbol(
+                    &m.name,
+                    if m.name.eq_ignore_ascii_case("__construct") {
+                        9
+                    } else {
+                        6
+                    },
+                    m.location.range,
+                    Vec::new(),
+                ));
+            }
+        }
+        let kind = match class.kind {
+            rustphp_semantic::php::model::ClassKind::Interface => 11,
+            rustphp_semantic::php::model::ClassKind::Enum => 10,
+            _ => 5,
+        };
+        out.push(symbol(&class.name, kind, class.location.range, children));
+    }
+    for f in &model.functions {
+        out.push(symbol(&f.name, 12, f.location.range, Vec::new()));
+    }
+    for c in &model.constants {
+        out.push(symbol(
+            c.fqn.rsplit('\\').next().unwrap_or(&c.fqn),
+            14,
+            c.location.range,
+            Vec::new(),
+        ));
+    }
+    Value::Array(out)
+}
+
+/// Methods answered by the PHP engine for PHP documents.
+pub fn handles(method: &str) -> bool {
+    method.starts_with("textDocument/")
+}
