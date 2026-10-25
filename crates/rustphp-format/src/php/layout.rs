@@ -48,6 +48,8 @@ pub(crate) struct Layout<'a> {
     pub(crate) chop: HashSet<usize>,
     /// Item indexes whose preceding gap wraps a normal-mode list at a comma.
     pub(crate) fill: HashSet<usize>,
+    /// Target columns for `=>` in multiline associative arrays.
+    pub(crate) align: HashMap<usize, usize>,
     /// The closing bracket of each opening bracket.
     partner: Vec<Option<usize>>,
     /// Output column each item starts at.
@@ -280,6 +282,7 @@ impl<'a> Layout<'a> {
             partner,
             chop: HashSet::new(),
             fill: HashSet::new(),
+            align: HashMap::new(),
             stack: Vec::new(),
             conservative,
             disabled,
@@ -548,7 +551,10 @@ impl<'a> Layout<'a> {
         };
         if newlines == 0 {
             self.line_indent[b] = self.line_indent[a];
-            let space = self.space(a, b, &original);
+            let space = self.align.get(&b).map_or_else(
+                || self.space(a, b, &original),
+                |&column| self.whitespace(column.saturating_sub(self.end_column(a)).max(1)),
+            );
             return space;
         }
         // A trailing comma for multiline arrays.
@@ -993,6 +999,83 @@ impl<'a> Layout<'a> {
             }
         }
         out
+    }
+
+    /// Columns for `=>` in complete multiline associative arrays. Align only
+    /// plain one-pair-per-line lists: comments, mixed keyed/unkeyed entries,
+    /// protected spans and split keys retain their original grouping.
+    pub(crate) fn key_value_columns(&self, range: Option<TextRange>) -> HashMap<usize, usize> {
+        let mut columns = HashMap::new();
+        if self.conservative || self.tabs || !self.style.flag("ALIGN_KEY_VALUE_PAIRS") {
+            return columns;
+        }
+        let mut arrays: HashMap<TextRange, (PhpSyntaxNode, Vec<(usize, usize)>)> = HashMap::new();
+        for (arrow, entry) in self.items.iter().enumerate() {
+            if entry.kind != T::DoubleArrow || entry.in_string {
+                continue;
+            }
+            let Some(item) = entry
+                .token
+                .parent()
+                .filter(|node| node_kind(node) == Some(N::ArrayItem))
+            else {
+                continue;
+            };
+            let Some(array) = item
+                .parent()
+                .filter(|node| node_kind(node) == Some(N::ArrayExpr))
+            else {
+                continue;
+            };
+            let Some(first) = self.first_item(&item) else {
+                continue;
+            };
+            arrays
+                .entry(array.text_range())
+                .or_insert_with(|| (array, Vec::new()))
+                .1
+                .push((first, arrow));
+        }
+        for (_, (array, pairs)) in arrays {
+            if range.is_some_and(|r| {
+                r.start() > array.text_range().start() || r.end() < array.text_range().end()
+            }) || pairs.len() < 2
+                || pairs.len()
+                    != array
+                        .children()
+                        .filter(|node| node_kind(node) == Some(N::ArrayItem))
+                        .count()
+            {
+                continue;
+            }
+            let Some((open, _)) = self.first_item(&array).and_then(|i| self.list_of(i)) else {
+                continue;
+            };
+            let Some(close) = self.partner[open] else {
+                continue;
+            };
+            if self.disabled[open..=close].contains(&true)
+                || (open..=close).any(|i| self.is_comment(i))
+                || pairs.iter().any(|&(first, arrow)| {
+                    !self.gaps[first].contains('\n')
+                        || (first + 1..=arrow).any(|i| self.gaps[i].contains('\n'))
+                })
+            {
+                continue;
+            }
+            let target = pairs
+                .iter()
+                .map(|&(_, arrow)| self.column[arrow])
+                .max()
+                .unwrap_or(0);
+            if target >= self.style.number("RIGHT_MARGIN") {
+                continue;
+            }
+            for (_, arrow) in pairs {
+                columns.insert(arrow, target);
+            }
+        }
+        columns
     }
 
     /// Blank-line minimums between members, after imports, namespaces and

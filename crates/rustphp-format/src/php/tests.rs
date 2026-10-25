@@ -85,6 +85,61 @@ fn aligned_parameters() {
 }
 
 #[test]
+fn associative_array_keys_align_when_enabled() {
+    let input = "<?php\n$values = [\n'a' => 1,\n'longer' => 2,\n'bb' => 3,\n];\n";
+    let plain = fmt(input);
+    assert!(plain.contains("    'a' => 1,"), "{plain}");
+    let style = with(&[("ALIGN_KEY_VALUE_PAIRS", "true")]);
+    let aligned = format_php(input, &style).unwrap();
+    assert!(
+        aligned.contains("    'a'      => 1,\n    'longer' => 2,\n    'bb'     => 3,"),
+        "{aligned}"
+    );
+    assert_eq!(format_php(&aligned, &style).unwrap(), aligned);
+
+    let nested = "<?php\n$outer = [\n'a' => [\n'x' => 1,\n'longer' => 2,\n],\n'other' => [\n'alpha' => 3,\n'b' => 4,\n],\n];\n";
+    let nested = format_php(nested, &style).unwrap();
+    assert!(nested.contains("'x'      => 1"), "{nested}");
+    assert!(nested.contains("'b'     => 4"), "{nested}");
+    assert_eq!(format_php(&nested, &style).unwrap(), nested);
+}
+
+#[test]
+fn array_alignment_respects_comments_protected_spans_ranges_and_html() {
+    let style = with(&[("ALIGN_KEY_VALUE_PAIRS", "true")]);
+    let commented = "<?php\n$values = [\n'a' => 1,\n// explanation\n'longer' => 2,\n];\n";
+    let out = format_php(commented, &style).unwrap();
+    assert!(out.contains("'a' => 1,"), "{out}");
+    assert!(out.contains("// explanation"), "{out}");
+
+    let guarded = "<?php\n$values = [\n// @formatter:off\n'a'    => 1,\n// @formatter:on\n'longer' => 2,\n];\n";
+    let out = format_php(guarded, &style).unwrap();
+    assert!(out.contains("'a'    => 1,"), "{out}");
+    assert_eq!(format_php(&out, &style).unwrap(), out);
+
+    let input = "<?php\n$values = [\n'a' => 1,\n'longer' => 2,\n];\n";
+    let start = input.find("'a'").unwrap() as u32;
+    let end = input.find("1,").unwrap() as u32 + 2;
+    let partial =
+        format_php_range(input, &style, TextRange::new(start.into(), end.into())).unwrap();
+    assert!(!partial.contains("'a'      =>"), "{partial}");
+    let open = input.find('[').unwrap() as u32;
+    let close = input.find(']').unwrap() as u32 + 1;
+    let full = format_php_range(input, &style, TextRange::new(open.into(), close.into())).unwrap();
+    assert!(full.contains("'a'      => 1"), "{full}");
+
+    let mixed = "<div  class = 'x'><?php $values=[\n'a'=>1,\n'longer'=>2,\n]; ?></div>";
+    let out = format_php(mixed, &style).unwrap();
+    assert!(out.contains("<div class='x'>"), "{out}");
+    assert!(!out.contains("'a'      =>"), "{out}");
+
+    let crlf = input.replace('\n', "\r\n");
+    let out = format_php(&crlf, &style).unwrap();
+    assert!(out.contains("'a'      => 1,\r\n"), "{out}");
+    assert_eq!(format_php(&out, &style).unwrap(), out);
+}
+
+#[test]
 fn chop_down_argument_and_parameter_lists() {
     // PSR-12: a list split across lines gets one item per line.
     assert_eq!(
