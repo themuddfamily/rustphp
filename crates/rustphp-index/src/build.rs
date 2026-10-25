@@ -1181,6 +1181,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn refresh_survives_huge_dunder_all_sums() {
         // A library module with an 11,000-term `__all__` sum (valid Python):
