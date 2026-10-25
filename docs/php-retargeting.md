@@ -591,8 +591,9 @@ through `/tmp/rustpy-work/bin/cg` (the locked, priority- and affinity-capped
 wrapper), not an independent Cargo build:
 
 - PHP-only binary: `cargo build --locked -p rustphp --no-default-features` and
-  `cargo test --locked -p rustphp --test python_gating --no-default-features -- --ignored`
-  (the integration test must be ignored during the combined workspace run).
+  `cargo test --locked -p rustphp --test python_gating --no-default-features -- --test-threads=2`.
+  The test checks the effective CLI feature so the hybrid workspace run can
+  exercise its other tests without pretending to verify PHP-only gating.
 - Python compatibility and language-neutral tests: `cargo test --locked --workspace`;
   this is a **hybrid** graph, not evidence that the shipped PHP-only binary has
   Python gated off.

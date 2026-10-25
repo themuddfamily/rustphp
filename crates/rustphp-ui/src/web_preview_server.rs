@@ -810,7 +810,26 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         server.reap();
-        assert!(TcpStream::connect_timeout(&server.address, Duration::from_millis(100)).is_err());
+        // Nothing serves the page any more. (Another test may bind the freed
+        // ephemeral port meanwhile, so a connection alone proves nothing.)
+        if let Ok(mut stream) =
+            TcpStream::connect_timeout(&server.address, Duration::from_millis(100))
+        {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+            let _ = write!(
+                stream,
+                "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                page.path(),
+                server.address
+            );
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let mut response = String::new();
+            let _ = stream.read_to_string(&mut response);
+            assert!(
+                !response.contains("actual π"),
+                "the retired preview host still serves the page"
+            );
+        }
     }
     #[test]
     fn font_assets_keep_correct_types_and_root_traversal_and_size_guards() {

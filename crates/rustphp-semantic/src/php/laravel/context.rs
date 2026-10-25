@@ -16,6 +16,10 @@ pub enum KeyKind {
     Translation,
     /// A container binding or alias (`app('cache')`).
     Container,
+    /// An Inertia page (`Inertia::render('Users/Index')`).
+    InertiaPage,
+    /// A Livewire component (`@livewire('counter')`, `<livewire:counter />`).
+    Livewire,
 }
 
 impl KeyKind {
@@ -27,6 +31,8 @@ impl KeyKind {
             KeyKind::View => "view",
             KeyKind::Translation => "translation key",
             KeyKind::Container => "container binding",
+            KeyKind::InertiaPage => "Inertia page",
+            KeyKind::Livewire => "Livewire component",
         }
     }
 }
@@ -55,6 +61,8 @@ fn function_kind(name: &str) -> Option<KeyKind> {
         "view" => KeyKind::View,
         "__" | "trans" | "trans_choice" => KeyKind::Translation,
         "app" | "resolve" => KeyKind::Container,
+        "inertia" => KeyKind::InertiaPage,
+        "livewire" => KeyKind::Livewire,
         _ => return None,
     })
 }
@@ -76,6 +84,8 @@ fn static_kind(class: &str, method: &str) -> Option<KeyKind> {
         ("view", "make" | "exists" | "first") => KeyKind::View,
         ("lang", "get" | "has" | "choice") => KeyKind::Translation,
         ("app", "make" | "bound" | "has" | "get") => KeyKind::Container,
+        ("inertia", "render") | ("route", "inertia") => KeyKind::InertiaPage,
+        ("livewire", "mount" | "test") => KeyKind::Livewire,
         _ => return None,
     })
 }
@@ -246,6 +256,7 @@ pub fn blade_php_fragments(src: &str) -> Vec<(String, usize)> {
                 let call = match directive {
                     "@lang" => "__",
                     "@choice" => "trans_choice",
+                    "@livewire" => "livewire",
                     _ => "_",
                 };
                 // `(args)` → `__(args)`: the text keeps its offsets after
@@ -260,6 +271,38 @@ pub fn blade_php_fragments(src: &str) -> Vec<(String, usize)> {
 
 /// [`key_context`] in a Blade template.
 pub fn blade_key_context(src: &str, offset: usize) -> Option<KeyContext> {
+    livewire_tag_at(src, offset).or_else(|| blade_fragment_key(src, offset))
+}
+
+/// `<livewire:users.show-user />` tags of a Blade template.
+pub fn livewire_tags(src: &str) -> Vec<KeyContext> {
+    src.match_indices("<livewire:")
+        .filter_map(|(at, tag)| {
+            let start = at + tag.len();
+            let len = src[start..]
+                .find(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '.' | '_' | ':')))
+                .unwrap_or(src.len() - start);
+            (len > 0).then(|| KeyContext {
+                kind: KeyKind::Livewire,
+                value: src[start..start + len].to_string(),
+                range: TextRange::new(
+                    TextSize::new(start as u32),
+                    TextSize::new((start + len) as u32),
+                ),
+                extra_args: 0,
+                second_arg: None,
+            })
+        })
+        .collect()
+}
+
+fn livewire_tag_at(src: &str, offset: usize) -> Option<KeyContext> {
+    livewire_tags(src)
+        .into_iter()
+        .find(|c| usize::from(c.range.start()) <= offset && offset <= usize::from(c.range.end()))
+}
+
+fn blade_fragment_key(src: &str, offset: usize) -> Option<KeyContext> {
     blade_php_fragments(src).into_iter().find_map(|(code, at)| {
         let code_offset = offset.checked_sub(at)?;
         if code_offset > code.len() {
@@ -274,6 +317,12 @@ pub fn blade_key_context(src: &str, offset: usize) -> Option<KeyContext> {
 
 /// [`key_strings`] in a Blade template.
 pub fn blade_key_strings(src: &str) -> Vec<KeyContext> {
+    let mut out = livewire_tags(src);
+    out.extend(blade_fragment_keys(src));
+    out
+}
+
+fn blade_fragment_keys(src: &str) -> Vec<KeyContext> {
     blade_php_fragments(src)
         .into_iter()
         .flat_map(|(code, at)| {
@@ -339,6 +388,23 @@ mod tests {
         assert_eq!(ctx.kind, KeyKind::Config);
         assert_eq!(ctx.value, "app.");
         assert_eq!(&src[ctx.range], "app.");
+    }
+
+    #[test]
+    fn finds_inertia_pages_and_livewire_components() {
+        let src = "<?php\nreturn Inertia::render('Users/Index');\nreturn inertia('Dashboard');\n";
+        assert_eq!(kind_at(src, "'Users").unwrap().0, KeyKind::InertiaPage);
+        assert_eq!(kind_at(src, "'Dash").unwrap().0, KeyKind::InertiaPage);
+        let blade = "@livewire('counter')\n<livewire:users.show-user :user=\"$u\" />\n";
+        let ctx = blade_key_context(blade, 12).unwrap();
+        assert_eq!(
+            (ctx.kind, ctx.value.as_str()),
+            (KeyKind::Livewire, "counter")
+        );
+        let at = blade.find("users.show").unwrap() + 3;
+        let ctx = blade_key_context(blade, at).unwrap();
+        assert_eq!(ctx.value, "users.show-user");
+        assert_eq!(blade_key_strings(blade).len(), 2);
     }
 
     #[test]

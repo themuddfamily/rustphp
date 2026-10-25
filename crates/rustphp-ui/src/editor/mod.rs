@@ -26,6 +26,7 @@ pub mod paste_indent;
 pub mod php_editing;
 pub mod php_folding;
 pub mod php_structure;
+pub mod php_unwrap;
 pub(crate) mod preferences;
 pub mod python_indent;
 pub mod review_comments;

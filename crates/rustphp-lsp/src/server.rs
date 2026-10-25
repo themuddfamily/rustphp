@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -60,6 +60,8 @@ enum Task {
     IndexRefreshed {
         changed: bool,
     },
+    /// The PHP project index is ready: re-check the open PHP documents.
+    PhpIndexReady,
 }
 
 type Job = Box<dyn FnOnce() + Send + 'static>;
@@ -135,6 +137,8 @@ struct Server {
     index_refreshing: bool,
     index_stale: bool,
     shutdown: bool,
+    /// The native PHP engine (PHP documents).
+    php: Arc<crate::php::PhpState>,
     next_request_id: i32,
 }
 
@@ -208,6 +212,11 @@ impl Server {
         options: ServerOptions,
     ) -> (Self, Receiver<Task>) {
         let base_settings = options.settings.unwrap_or_else(config::load_ide_settings);
+        let php_style = base_settings.code_style.php.clone();
+        let php_cache = match &options.stub_dir {
+            Some(dir) => Some(dir.join("php-index")),
+            None => rustphp_analysis::php::project::default_cache_dir(),
+        };
         let init_options = init
             .initialization_options
             .clone()
@@ -273,6 +282,7 @@ impl Server {
             index_stale: false,
             shutdown: false,
             next_request_id: 0,
+            php: crate::php::PhpState::new(php_style, php_cache),
         };
         (server, task_rx)
     }
@@ -308,6 +318,68 @@ impl Server {
         self.start_watcher();
         self.start_discovery();
         self.warm_index();
+        self.load_php_project();
+    }
+
+    /// Builds the PHP index of the primary folder in the background.
+    fn load_php_project(&mut self) {
+        let Some(root) = self.model.primary().map(Path::to_path_buf) else {
+            return;
+        };
+        if !crate::php::PhpState::is_php_project(&root) {
+            return;
+        }
+        let php = self.php.clone();
+        let settings = self.base_settings.clone();
+        let tx = self.task_tx.clone();
+        self.pool.spawn(move || {
+            php.load_project(&root, &settings);
+            let _ = tx.send(Task::PhpIndexReady);
+        });
+    }
+
+    /// Publishes PHP diagnostics of an open document (on a worker).
+    fn php_diagnostics(&mut self, path: PathBuf) {
+        let php = self.php.clone();
+        let sender = self.sender.clone();
+        let docs = self.docs.clone();
+        let enc = self.enc;
+        self.pool.spawn(move || {
+            if let Some(doc) = docs.get(&path) {
+                let diagnostics = crate::php::diagnostics(&php, &docs, &path, enc);
+                publish(&sender, doc, diagnostics);
+            }
+        });
+    }
+
+    /// Answers a request on a PHP document from the PHP engine.
+    fn php_request(&mut self, req: Request) {
+        let token = CancellationToken::new();
+        self.pending
+            .insert(req.id.clone(), (token, self.state_epoch));
+        let php = self.php.clone();
+        let docs = self.docs.clone();
+        let enc = self.enc;
+        let tx = self.task_tx.clone();
+        self.pool.spawn(move || {
+            let method = req.method.clone();
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                crate::php::handle(&php, &docs, enc, &req.method, &req.params)
+            }));
+            let resp = match result {
+                Ok(Ok(value)) => Response::new_ok(req.id, value),
+                Ok(Err(e)) => Response::new_err(req.id, e.code, e.message),
+                Err(_) => {
+                    log::error!("lsp: PHP {method} panicked");
+                    Response::new_err(
+                        req.id,
+                        ErrorCode::InternalError as i32,
+                        format!("{method} failed"),
+                    )
+                }
+            };
+            let _ = tx.send(Task::Response(resp));
+        });
     }
 
     /// Watches the workspace folders itself when the client cannot.
@@ -463,6 +535,18 @@ impl Server {
             ));
             return;
         }
+        let php_document = crate::php::handles(&req.method)
+            && req
+                .params
+                .pointer("/textDocument/uri")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|u| u.parse::<Uri>().ok())
+                .and_then(|u| paths::path_from_uri(&u))
+                .is_some_and(|p| crate::php::is_php(&p));
+        if php_document {
+            self.php_request(req);
+            return;
+        }
         match req.method.as_str() {
             Shutdown::METHOD => {
                 self.shutdown = true;
@@ -594,6 +678,18 @@ impl Server {
 
     fn on_task(&mut self, task: Task) {
         match task {
+            Task::PhpIndexReady => {
+                // Re-check the open PHP documents against the full index.
+                let open: Vec<PathBuf> = self
+                    .docs
+                    .keys()
+                    .filter(|p| crate::php::is_php(p))
+                    .cloned()
+                    .collect();
+                for path in open {
+                    self.php_diagnostics(path);
+                }
+            }
             Task::Response(resp) => {
                 // Answered already when the request was cancelled.
                 if let Some((_, epoch)) = self.pending.remove(&resp.id) {
@@ -781,6 +877,8 @@ impl Server {
         self.documents_changed();
         if python {
             self.diag_due.insert(path, Instant::now());
+        } else if crate::php::is_php(&path) {
+            self.php_diagnostics(path);
         }
     }
 
@@ -805,6 +903,8 @@ impl Server {
         if python {
             self.diag_due
                 .insert(path, Instant::now() + self.config.diagnostics_delay);
+        } else if crate::php::is_php(&path) {
+            self.php_diagnostics(path);
         }
     }
 
@@ -1072,6 +1172,19 @@ where
 }
 
 /// Shared structure errors are visible to clients; refresh keeps the last valid scope.
+/// Sends `textDocument/publishDiagnostics` for an open document.
+fn publish(sender: &Sender<Message>, doc: &crate::docs::Doc, diagnostics: Vec<serde_json::Value>) {
+    let params = serde_json::json!({
+        "uri": doc.uri.as_str(),
+        "version": doc.version,
+        "diagnostics": diagnostics,
+    });
+    let _ = sender.send(Message::Notification(lsp_server::Notification::new(
+        "textDocument/publishDiagnostics".into(),
+        params,
+    )));
+}
+
 fn report_project_error(sender: &Sender<Message>, error: String) {
     log::error!("lsp: {error}");
     let params = lsp_types::LogMessageParams {

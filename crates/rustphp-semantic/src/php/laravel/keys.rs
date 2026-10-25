@@ -44,6 +44,8 @@ impl LaravelIndex {
         keys.extend(env_keys(root));
         keys.extend(view_keys(root));
         keys.extend(translation_keys(root));
+        keys.extend(inertia_keys(root));
+        keys.extend(livewire_keys(root));
         let routes = routes::project_routes(root);
         for route in &routes {
             if let Some(name) = &route.name {
@@ -124,6 +126,8 @@ impl LaravelIndex {
                     .any(|k| k.kind == KeyKind::Config && k.key == file)
             }
             KeyKind::Env => false,
+            // Without Livewire components (not installed) nothing is reported.
+            KeyKind::Livewire => !self.keys.iter().any(|k| k.kind == KeyKind::Livewire),
             _ => false,
         }
     }
@@ -266,6 +270,123 @@ pub fn view_keys(root: &Path) -> Vec<LaravelKey> {
         });
     }
     out.sort_by(|a, b| a.key.cmp(&b.key));
+    out
+}
+
+/// Inertia pages: `resources/js/Pages/**/*.{vue,jsx,tsx,svelte,js,ts}` as
+/// `Users/Index` (also lower-case `pages`).
+pub fn inertia_keys(root: &Path) -> Vec<LaravelKey> {
+    let mut out = Vec::new();
+    for dir in [
+        root.join("resources/js/Pages"),
+        root.join("resources/js/pages"),
+    ] {
+        let mut stack = vec![dir.clone()];
+        while let Some(d) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&d) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+                    continue;
+                };
+                if !["vue", "jsx", "tsx", "svelte", "js", "ts"].contains(&ext) {
+                    continue;
+                }
+                let Ok(rel) = path.strip_prefix(&dir) else {
+                    continue;
+                };
+                let name = rel.with_extension("").to_string_lossy().replace('\\', "/");
+                if out.iter().any(|k: &LaravelKey| k.key == name) {
+                    continue;
+                }
+                out.push(LaravelKey {
+                    kind: KeyKind::InertiaPage,
+                    key: name,
+                    file: path.clone(),
+                    range: TextRange::default(),
+                    detail: path
+                        .strip_prefix(root)
+                        .unwrap_or(&path)
+                        .display()
+                        .to_string(),
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.key.cmp(&b.key));
+    out
+}
+
+/// `kebab-case` of a `StudlyCase` name.
+fn kebab(name: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in name.chars().enumerate() {
+        if c.is_uppercase() {
+            if i > 0 {
+                out.push('-');
+            }
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Livewire components: classes under `app/Livewire` (or `app/Http/Livewire`)
+/// as `users.show-user`, and Volt components (`resources/views/livewire/*.blade.php`).
+pub fn livewire_keys(root: &Path) -> Vec<LaravelKey> {
+    let mut out = Vec::new();
+    for dir in [root.join("app/Livewire"), root.join("app/Http/Livewire")] {
+        for file in php_files(&dir) {
+            let Ok(rel) = file.strip_prefix(&dir) else {
+                continue;
+            };
+            let name = rel
+                .with_extension("")
+                .components()
+                .map(|c| kebab(&c.as_os_str().to_string_lossy()))
+                .collect::<Vec<_>>()
+                .join(".");
+            out.push(LaravelKey {
+                kind: KeyKind::Livewire,
+                key: name,
+                file: file.clone(),
+                range: TextRange::default(),
+                detail: file
+                    .strip_prefix(root)
+                    .unwrap_or(&file)
+                    .display()
+                    .to_string(),
+            });
+        }
+    }
+    let views = root.join("resources/views/livewire");
+    for file in php_files(&views) {
+        let Some(name) = key_path(&views, &file, ".blade.php") else {
+            continue;
+        };
+        if out.iter().any(|k| k.key == name) {
+            continue;
+        }
+        out.push(LaravelKey {
+            kind: KeyKind::Livewire,
+            key: name,
+            file: file.clone(),
+            range: TextRange::default(),
+            detail: file
+                .strip_prefix(root)
+                .unwrap_or(&file)
+                .display()
+                .to_string(),
+        });
+    }
     out
 }
 
@@ -424,6 +545,11 @@ pub(crate) mod tests {
             "lang/vendor/courier/en/notes.php",
             "<?php\nreturn ['sent' => 'Sent'];\n",
         );
+        write("resources/js/Pages/Users/Index.vue", "<template/>");
+        write(
+            "app/Livewire/Users/ShowUser.php",
+            "<?php\nclass ShowUser {}\n",
+        );
         write(
             "routes/web.php",
             "<?php\nuse Illuminate\\Support\\Facades\\Route;\nRoute::get('/', fn () => view('welcome'))->name('home');\n",
@@ -478,5 +604,8 @@ pub(crate) mod tests {
         assert!(!index.has(KeyKind::Translation, "messages.nope"));
         assert!(index.has(KeyKind::Translation, "Some sentence."));
         assert!(index.has(KeyKind::Container, "cache"));
+        assert_eq!(keys(KeyKind::InertiaPage), ["Users/Index"]);
+        assert_eq!(keys(KeyKind::Livewire), ["users.show-user"]);
+        assert!(!index.has(KeyKind::Livewire, "nope"));
     }
 }
