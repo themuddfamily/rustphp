@@ -34,6 +34,34 @@ pub enum DebugEvent {
     Action(Action),
     /// Open the Evaluate Expression dialog with this expression.
     Evaluate(String),
+    /// Jump to the declaration of a variable's class (PHP objects).
+    JumpToType(String),
+}
+
+/// The class name of a variable's type when it names a class (not a
+/// scalar / array / resource type).
+pub fn class_type_name(type_name: &str) -> Option<&str> {
+    let t = type_name.trim().trim_start_matches('\\');
+    let scalar = matches!(
+        t.to_ascii_lowercase().as_str(),
+        "" | "int"
+            | "float"
+            | "bool"
+            | "string"
+            | "array"
+            | "null"
+            | "uninitialized"
+            | "resource"
+            | "object"
+            | "mixed"
+            | "closure"
+    );
+    (!scalar
+        && t.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && !t.contains(' '))
+    .then_some(t)
 }
 
 /// A row picked in the variables / watches trees (F2 edits it).
@@ -1340,6 +1368,12 @@ impl DebugPanel {
                 ui.ctx().copy_text(v.value.clone());
                 ui.close();
             }
+            if let Some(class) = class_type_name(&v.type_name) {
+                if ui.button("Jump to Type Source").clicked() {
+                    events.push(DebugEvent::JumpToType(class.to_string()));
+                    ui.close();
+                }
+            }
             if ui.button("Copy Name").clicked() {
                 ui.ctx().copy_text(v.name.clone());
                 ui.close();
@@ -2094,5 +2128,17 @@ mod tests {
         assert_eq!(statement_on_disk(&p, 3), "y = 3\n");
         assert_eq!(statement_on_disk(&dir.join("missing.py"), 1), "");
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod class_type_tests {
+    #[test]
+    fn class_types_are_recognised() {
+        assert_eq!(super::class_type_name("App\\Calc"), Some("App\\Calc"));
+        assert_eq!(super::class_type_name("\\DateTime"), Some("DateTime"));
+        for scalar in ["int", "string", "array", "null", "resource", "", "object"] {
+            assert_eq!(super::class_type_name(scalar), None, "{scalar}");
+        }
     }
 }

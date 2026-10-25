@@ -290,6 +290,8 @@ pub struct Response {
     pub breakpoints: Vec<BreakpointInfo>,
     /// `xdebug:message` text of exception breaks (`exception` / `code`).
     pub exception: Option<(String, String)>,
+    /// `typemap_get`: `(name, type, xsi:type)` of each `<map>`.
+    pub typemap: Vec<(String, String, String)>,
 }
 
 impl Response {
@@ -490,6 +492,14 @@ pub fn parse_packet(xml: &str) -> Result<Packet, String> {
                     )),
                     "property" => response.properties.push(parse_property(node)),
                     "breakpoint" => response.breakpoints.push(parse_breakpoint(node)),
+                    "map" => response.typemap.push((
+                        attr(node, "name").unwrap_or_default(),
+                        attr(node, "type").unwrap_or_default(),
+                        node.attributes()
+                            .find(|a| a.name() == "type" && a.namespace().is_some())
+                            .map(|a| a.value().to_string())
+                            .unwrap_or_default(),
+                    )),
                     _ => {}
                 }
             }

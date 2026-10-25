@@ -11,7 +11,7 @@ default = ["python"]
 # Python formatting and inspection (the inherited RustPy engines) and the
 # `*.py`/`*.pyi` default masks. The `rustphp` binary leaves it off: its
 # headless commands serve PHP only and skip Python files.
-python = ["rustphp-semantic/typeshed"]
+python = ["rustphp-semantic/python"]
 
 [dependencies]
 rustphp-core.workspace = true
@@ -54,4 +54,4 @@ libc.workspace = true
 
 [dev-dependencies]
 # Python fixtures resolve builtins through the bundled typeshed stubs.
-rustphp-semantic = { workspace = true, features = ["typeshed"] }
+rustphp-semantic = { workspace = true, features = ["python"] }

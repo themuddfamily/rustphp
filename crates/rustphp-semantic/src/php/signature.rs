@@ -268,6 +268,52 @@ pub fn overloads_of(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Vec<Callee
                 throws: method.throws.clone(),
             });
         }
+        // A declared method wins name resolution, but class PHPDoc can still
+        // document additional signatures of that same method.
+        if let Some(doc) = super::docs::doc_comment_at(db, &class.location) {
+            if let Some(parse) = db.parse(&class.location.path) {
+                let names = NameContext::at(&parse.syntax_node(), class.location.range.start());
+                for method in super::phpdoc::parse(&doc, &names)
+                    .methods
+                    .into_iter()
+                    .filter(|m| m.name.eq_ignore_ascii_case(&name))
+                {
+                    let params: Vec<ParamInfo> = method
+                        .params
+                        .iter()
+                        .map(|(name, ty)| ParamInfo {
+                            name: name.clone(),
+                            ty: ty.substitute(Some(&receiver_ty), &bindings),
+                            has_default: false,
+                            default: None,
+                            variadic: false,
+                            by_ref: false,
+                            promoted: false,
+                        })
+                        .collect();
+                    if out.iter().any(|c| {
+                        c.params.len() == params.len()
+                            && c.params
+                                .iter()
+                                .zip(&params)
+                                .all(|(a, b)| a.name == b.name && a.ty == b.ty)
+                    }) {
+                        continue;
+                    }
+                    out.push(Callee {
+                        display: format!("{}::{}", class.name, method.name),
+                        name: method.name,
+                        params,
+                        return_type: method.return_type.substitute(Some(&receiver_ty), &bindings),
+                        location: Some(class.location.clone()),
+                        description: String::new(),
+                        deprecated: class.deprecated,
+                        constructor: false,
+                        throws: Vec::new(),
+                    });
+                }
+            }
+        }
     }
     out
 }

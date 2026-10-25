@@ -385,6 +385,7 @@ fn string_context(
     completion.replace_segment = true;
     Some(completion)
 }
+#[cfg(feature = "python")]
 pub(crate) fn fixture_expression(
     db: &Analysis,
     file: &Arc<FileInfo>,
@@ -440,6 +441,7 @@ pub(crate) fn fixture_expression(
                     .any(|root| module.path.starts_with(root))
         })
 }
+#[cfg(feature = "python")]
 pub(crate) fn fixture_decorator(
     db: &Analysis,
     file: &Arc<FileInfo>,
@@ -451,6 +453,7 @@ pub(crate) fn fixture_decorator(
         .filter_map(|decorator| decorator.expr())
         .any(|expression| fixture_expression(db, file, expression))
 }
+#[cfg(feature = "python")]
 fn pytest(
     db: &Analysis,
     file: &Arc<FileInfo>,
@@ -518,6 +521,7 @@ fn pytest(
 }
 /// Exclusive context providers, including their exact replacement prefix.
 pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option<BasicCompletion> {
+    #[cfg(feature = "python")]
     if let Some(completion) = crate::cython::complete(db, file, offset) {
         return Some(completion);
     }
@@ -639,6 +643,7 @@ pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option
     if (annotation || line.trim_end().ends_with("->")) && !line.trim_end().ends_with('.') {
         return Some(typing(db, file, offset, start, typed));
     }
+    #[cfg(feature = "python")]
     if let Some(fixtures) = pytest(db, file, offset, start, typed) {
         return Some(fixtures);
     }

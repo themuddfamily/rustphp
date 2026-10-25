@@ -730,6 +730,7 @@ if __name__ == "__main__":
         assert!(cfg.temporary);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn outside_test_files_only_test_cases_are_marked() {
         let root = Path::new("/proj");
@@ -904,7 +905,7 @@ if __name__ == "__main__":
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod doctest_gutter_ownership_tests {
     use super::*;
     #[test]
@@ -1203,6 +1204,7 @@ mod context_action_tests {
         std::fs::remove_file(&path).unwrap();
         assert!(!request.is_current(&owner));
     }
+    #[cfg(feature = "python")]
     #[test]
     fn caret_inside_owned_doctest_targets_that_symbol_and_false_main_strings_do_not_mark() {
         let root = Path::new("/project");

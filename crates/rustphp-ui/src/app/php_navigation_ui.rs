@@ -372,6 +372,7 @@ impl IdeApp {
         for occurrence in occurrences {
             let entry = parsed.entry(occurrence.path.clone()).or_insert_with(|| {
                 let text = ws
+                    .db
                     .text(&occurrence.path)
                     .map(|t| t.to_string())
                     .unwrap_or_default();
@@ -446,9 +447,11 @@ mod tests {
 
     fn at(app: &IdeApp) -> (PathBuf, usize) {
         let i = app.active.unwrap();
+        // Navigation selects a declaration's name, so the caret head is at
+        // the end of that selection; compare the revealed symbol's start.
         (
             app.tabs[i].state.path.clone().unwrap(),
-            usize::from(app.tabs[i].state.primary().head()),
+            usize::from(app.tabs[i].state.primary().range().start()),
         )
     }
 
@@ -526,12 +529,12 @@ mod tests {
             groups.contains(&("main.php".into(), "Call".into())),
             "{groups:?}"
         );
-        assert!(
-            groups
-                .iter()
-                .any(|(f, g)| f == "main.php" && g == "String literal"),
-            "{groups:?}"
-        );
+        // Both `Class::method` and `[$object, 'method']` are callable strings.
+        let callable_strings = groups
+            .iter()
+            .filter(|(file, group)| file == "main.php" && group == "String literal")
+            .count();
+        assert_eq!(callable_strings, 2, "{groups:?}");
         caret(
             &mut app,
             model.rfind("function save").unwrap() + "function ".len(),

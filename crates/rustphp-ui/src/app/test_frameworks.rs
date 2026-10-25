@@ -189,6 +189,7 @@ mod tests {
         assert!(source.contains("def test_selected(self)"));
         assert!(customize_test_source(source, "unittest", "not a class", false, false).is_err());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn create_doctest_captures_selected_method_in_owned_docstring() {
         let subject = rustphp_refactor::generation::TestSubject {

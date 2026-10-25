@@ -806,6 +806,25 @@ impl IdeApp {
     }
 }
 
+impl IdeApp {
+    /// Debug window › Jump to Type Source: the class of a PHP object
+    /// variable, through the PHP index.
+    pub(super) fn php_jump_to_class(&mut self, class: &str) {
+        let db = self.php_db();
+        match db.class(class.trim_start_matches('\\')) {
+            Some(info) => {
+                let location = rustphp_semantic::features::Location {
+                    path: info.location.path.clone(),
+                    range: info.location.range,
+                    is_stub: false,
+                };
+                self.navigate_locations(vec![location], "Class not found");
+            }
+            None => self.set_status(format!("Class {class} is not in the PHP index")),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

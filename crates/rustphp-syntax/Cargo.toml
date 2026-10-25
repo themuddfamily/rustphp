@@ -6,6 +6,12 @@ license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: syntax"
 
+[features]
+# The shared Python CST types remain in platform APIs; the feature currently
+# removes doctest scanning and lets semantic adapters opt in to Python work.
+default = ["python"]
+python = []
+
 [dependencies]
 rustphp-core.workspace = true
 rowan.workspace = true

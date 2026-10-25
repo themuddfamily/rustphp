@@ -567,11 +567,13 @@ and `rustphp-ui/python` turns the feature back on.
 | Crate | Gated by `python` | Default build |
 |---|---|---|
 | `rustphp-notebook` | whole crate (optional dependency of `ui`) | not compiled |
-| `rustphp-semantic` | `typeshed` (bundled stubs) | stub tables empty |
+| `rustphp-syntax` | `doctest` discovery (with a disabled API shim); `python` forwards to semantic adapters | no Python doctest scanner; shared Python CST types remain |
+| `rustphp-semantic` | `python` enables typeshed, Cython and pytest-fixture adapters | no Cython/pytest modules or embedded typeshed; shared Python `Analysis` types remain |
+| `rustphp-project` | `python` enables the Django `manage_py` adapter | no manage.py command parser; shared interpreter/configuration types remain |
 | `rustphp-console` | embedded helper / value engine | `""`; `ConsoleSession::start` fails with "not available" |
 | `rustphp-debug` | debugpy bootstrap, runtime-type, value and scientific helpers; `launch`, `attach_endpoint`, `listen_pydevd*` | payloads `""`; those entry points fail with `PYTHON_UNAVAILABLE`. The DAP client and `attach_adapter` stay (JS adapters) |
 | `rustphp-packages` | pip / uv / conda / Poetry runs (`run_capture`, `PipTask::spawn`, `CommandPlan::start`, `conda_installed`, probes) | fail with `UNAVAILABLE` (probes answer false). `PipTask::spawn_command`, manifest parsing and data types stay |
-| `rustphp-ui` | Python UI (first pass), plus the reachability guards below | Python actions, widgets and project setup hidden |
+| `rustphp-ui` | Python UI and optional syntax/semantic/project adapters | Python actions, widgets, project setup and manage.py console hidden; a no-op UI shim preserves the language-neutral shell |
 | `rustphp-cli` | Python format and inspection engines, Python file masks | Native PHP `lsp`, `format` and `inspect` remain available; explicit `.py` files are skipped before decoding |
 | `rustphp` | forwards `python` to the UI and CLI | PHP-only launcher and native headless PHP commands |
 
@@ -604,9 +606,12 @@ wrapper), not an independent Cargo build:
 - Python opt-in: `cargo check --locked -p rustphp --features python` and scoped
   Python tests. The release build uses `-p rustphp` without that feature.
 
-The last compile-level Python parts remain `[~]` until they are feature-gated
-throughout the graph or removed; a green hybrid workspace suite does not close
-the P1 gating item by itself.
+The root Python CST/AST, scope/inference model, interpreter and environment-manager
+configuration types, Django/Flask/FastAPI framework scanners and Python inspections
+remain compiled in the PHP-only graph because the inherited editor/platform still
+refers to their public types. They are unreachable for `.py` files in that build,
+but must be retargeted or split into an optional platform layer before P1 gating
+can become `[x]`. A green hybrid workspace suite does not close that item.
 
 Reachability guards in `rustphp-ui` (all `crate::PYTHON`):
 

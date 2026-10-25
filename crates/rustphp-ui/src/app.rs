@@ -188,6 +188,10 @@ mod layout;
 mod local_history;
 mod local_history_workflows;
 mod macro_ui;
+#[cfg(feature = "python")]
+mod manage_py_console;
+#[cfg(not(feature = "python"))]
+#[path = "app/manage_py_console_disabled.rs"]
 mod manage_py_console;
 #[cfg(test)]
 mod markdown_preview_connected_tests;
@@ -10715,6 +10719,7 @@ impl IdeApp {
                             let ctx = ui.ctx().clone();
                             self.handle_action(a, &ctx);
                         }
+                        DebugEvent::JumpToType(class) => self.php_jump_to_class(&class),
                         DebugEvent::Evaluate(expr) => {
                             if let Some(d) = self
                                 .debug
