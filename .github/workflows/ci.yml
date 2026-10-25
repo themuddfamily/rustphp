@@ -35,7 +35,11 @@ jobs:
       # provisioned separately; this recipe never installs Python packages.
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # Workspace members enable Python library defaults, so this hybrid graph
+      # does not prove the shipped PHP-only binary has its Python engines off.
       - run: cargo test --locked --workspace --no-fail-fast -- --test-threads=2
+      - name: Verify isolated PHP-only binary gating
+        run: cargo test --locked -p rustphp --test python_gating --no-default-features -- --ignored --test-threads=2
       - run: cargo build --locked -p rustphp --bin rustphp
   dependencies:
     if: ${{ false }}

@@ -571,8 +571,37 @@ and `rustphp-ui/python` turns the feature back on.
 | `rustphp-console` | embedded helper / value engine | `""`; `ConsoleSession::start` fails with "not available" |
 | `rustphp-debug` | debugpy bootstrap, runtime-type, value and scientific helpers; `launch`, `attach_endpoint`, `listen_pydevd*` | payloads `""`; those entry points fail with `PYTHON_UNAVAILABLE`. The DAP client and `attach_adapter` stay (JS adapters) |
 | `rustphp-packages` | pip / uv / conda / Poetry runs (`run_capture`, `PipTask::spawn`, `CommandPlan::start`, `conda_installed`, probes) | fail with `UNAVAILABLE` (probes answer false). `PipTask::spawn_command`, manifest parsing and data types stay |
-| `rustphp-ui` | Python UI (first pass), plus the reachability guards below | — |
-| `rustphp` | `lsp`, `format`, `inspect` | exit 2: "not available in this build" |
+| `rustphp-ui` | Python UI (first pass), plus the reachability guards below | Python actions, widgets and project setup hidden |
+| `rustphp-cli` | Python format and inspection engines, Python file masks | Native PHP `lsp`, `format` and `inspect` remain available; explicit `.py` files are skipped before decoding |
+| `rustphp` | forwards `python` to the UI and CLI | PHP-only launcher and native headless PHP commands |
+
+### Feature-unified workspace builds
+
+Cargo unifies features of each package across a single build graph. `cargo test --workspace`
+selects `rustphp-ui` and `rustphp-cli` as workspace members, which turns on their
+crate-level default `python` features even though the `rustphp` package's own
+`python` feature is off. The resulting test binary can run Python engines;
+`cfg!(feature = "python")` in `rustphp` does **not** reveal dependency feature
+unification. Disabling default features in `[workspace.dependencies]` cannot
+turn off defaults of packages selected as workspace members.
+
+Keep these checks separate and report them honestly. The commands below
+are portable Cargo invocations; on the shared RustPHP PC run the same arguments
+through `/tmp/rustpy-work/bin/cg` (the locked, priority- and affinity-capped
+wrapper), not an independent Cargo build:
+
+- PHP-only binary: `cargo build --locked -p rustphp --no-default-features` and
+  `cargo test --locked -p rustphp --test python_gating --no-default-features -- --ignored`
+  (the integration test must be ignored during the combined workspace run).
+- Python compatibility and language-neutral tests: `cargo test --locked --workspace`;
+  this is a **hybrid** graph, not evidence that the shipped PHP-only binary has
+  Python gated off.
+- Python opt-in: `cargo check --locked -p rustphp --features python` and scoped
+  Python tests. The release build uses `-p rustphp` without that feature.
+
+The last compile-level Python parts remain `[~]` until they are feature-gated
+throughout the graph or removed; a green hybrid workspace suite does not close
+the P1 gating item by itself.
 
 Reachability guards in `rustphp-ui` (all `crate::PYTHON`):
 
