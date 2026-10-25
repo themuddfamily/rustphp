@@ -2108,7 +2108,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 
-
 Spelling vocabulary provenance and notice
 Source: crates/rustphp-spell/NOTICE.md
 ------------------------------------------------------------------------
