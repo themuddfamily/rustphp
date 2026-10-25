@@ -48,6 +48,8 @@ echo json_encode([
     'discover_client_host' => $x('xdebug.discover_client_host'),
     'idekey' => $x('xdebug.idekey'),
     'remote_enable' => $x('xdebug.remote_enable'),
+    'remote_host' => $x('xdebug.remote_host'),
+    'remote_connect_back' => $x('xdebug.remote_connect_back'),
     'remote_port' => $x('xdebug.remote_port'),
     'remote_addr' => isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : null,
     'zend_debugger' => extension_loaded('Zend Debugger'),
@@ -133,16 +135,30 @@ pub fn validate(report: &Value, ide_port: u16, idekey: &str) -> Vec<Finding> {
             port.map_or("unset".into(), |p| p.to_string())
         ),
     );
-    let host = text(report, "client_host").unwrap_or_else(|| "localhost".into());
-    let discover = text(report, "discover_client_host").as_deref() == Some("1");
+    let host_key = if xdebug3 {
+        "client_host"
+    } else {
+        "remote_host"
+    };
+    let host = text(report, host_key).unwrap_or_else(|| "localhost".into());
+    let discover_key = if xdebug3 {
+        "discover_client_host"
+    } else {
+        "remote_connect_back"
+    };
+    let discover = text(report, discover_key).as_deref() == Some("1");
     let remote = text(report, "remote_addr").unwrap_or_default();
     let server_is_remote = !remote.is_empty() && !is_local(&remote);
     add(
         !(server_is_remote && is_local(&host) && !discover),
         format!(
-            "xdebug.client_host = {host}{}",
+            "xdebug.{host_key} = {host}{}",
             if server_is_remote && is_local(&host) && !discover {
-                " points at the server itself: set it to the IDE's address (host.docker.internal for Docker) or enable xdebug.discover_client_host"
+                if xdebug3 {
+                    " points at the server itself: set it to the IDE's address (host.docker.internal for Docker) or enable xdebug.discover_client_host"
+                } else {
+                    " points at the server itself: set it to the IDE's address (host.docker.internal for Docker) or enable xdebug.remote_connect_back"
+                }
             } else {
                 ""
             }
@@ -165,7 +181,25 @@ pub fn validate_server(
     ide_port: u16,
     idekey: &str,
 ) -> anyhow::Result<Vec<Finding>> {
-    std::fs::write(web_root.join(VALIDATION_FILE), VALIDATION_SCRIPT)?;
+    let path = web_root.join(VALIDATION_FILE);
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(mut file) => {
+            use std::io::Write;
+            file.write_all(VALIDATION_SCRIPT.as_bytes())?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            anyhow::ensure!(
+                std::fs::read(&path)? == VALIDATION_SCRIPT.as_bytes(),
+                "{} already exists with different contents; remove or rename it before validation",
+                path.display()
+            );
+        }
+        Err(error) => return Err(error.into()),
+    }
     let report = fetch_json(url)?;
     Ok(validate(&report, ide_port, idekey))
 }
@@ -247,6 +281,29 @@ mod tests {
             "",
         );
         assert!(x2.iter().all(|f| f.ok), "{x2:?}");
+        let legacy = json!({"xdebug":"2.9.8","remote_enable":"1","remote_port":"9000", "remote_host":"127.0.0.1","remote_addr":"10.0.0.7"});
+        let findings = validate(&legacy, 9000, "");
+        assert!(findings
+            .iter()
+            .any(|f| !f.ok && f.message.contains("xdebug.remote_host")));
+        let mut connect_back = legacy;
+        connect_back["remote_connect_back"] = json!("1");
+        assert!(validate(&connect_back, 9000, "").iter().all(|f| f.ok));
+    }
+
+    #[test]
+    fn validation_never_overwrites_an_existing_web_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(VALIDATION_FILE);
+        std::fs::write(&path, "<?php echo 'project file';").unwrap();
+        let error = validate_server(dir.path(), "http://127.0.0.1:1/", 9003, "K")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("already exists"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "<?php echo 'project file';"
+        );
     }
 
     #[test]
