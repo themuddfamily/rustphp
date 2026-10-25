@@ -353,7 +353,18 @@ impl IdeApp {
             return Err("Choose an absolute directory".into());
         }
         if let Some(project) = &self.project {
-            if !dir.starts_with(&project.root) {
+            if dir.components().any(|part| matches!(part, std::path::Component::ParentDir)) {
+                return Err("The directory must be inside the project".into());
+            }
+            let existing = dir.ancestors().find(|path| path.exists()).ok_or("Invalid directory")?;
+            let real_directory = existing
+                .canonicalize()
+                .map_err(|e| format!("Cannot resolve {}: {e}", existing.display()))?;
+            let real_root = project
+                .root
+                .canonicalize()
+                .map_err(|e| format!("Cannot resolve {}: {e}", project.root.display()))?;
+            if !real_directory.starts_with(real_root) {
                 return Err("The directory must be inside the project".into());
             }
         }
@@ -443,5 +454,45 @@ mod tests {
         // An invalid name is refused.
         st.request.name = "class".into();
         assert!(app.create_php_class(&st).is_err());
+
+        for (kind, name, declaration) in [
+            (ClassKind::Interface, "Repository", "interface Repository extends BaseRepository"),
+            (ClassKind::Trait, "TracksChanges", "trait TracksChanges"),
+            (ClassKind::Enum, "Status", "enum Status: string implements Countable"),
+        ] {
+            app.open_new_php_class(root.join("src/Http"), kind);
+            let Dialog::NewPhpClass(mut state) = std::mem::replace(&mut app.dialog, Dialog::None)
+            else {
+                panic!("{kind:?} dialog not open");
+            };
+            assert_eq!(state.template, kind.template());
+            assert_eq!(state.request.namespace, "App\\Http");
+            state.request.name = name.into();
+            if kind == ClassKind::Interface {
+                state.request.parent = "BaseRepository".into();
+            }
+            if kind == ClassKind::Enum {
+                state.request.backed_type = "string".into();
+                state.interfaces = "Countable".into();
+            }
+            app.create_php_class(&state).unwrap();
+            let path = root.join(format!("src/Http/{name}.php"));
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.contains("namespace App\\Http;"), "{text}");
+            assert!(text.contains(declaration), "{text}");
+            assert!(app.tabs.iter().any(|tab| tab.state.path.as_deref() == Some(path.as_path())));
+        }
+
+        st.request.name = "Escaped".into();
+        st.directory = root.join("src/../outside").display().to_string();
+        assert!(app.create_php_class(&st).is_err(), "parent traversal is not a project directory");
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(outside.path(), root.join("src/linked")).unwrap();
+            st.directory = root.join("src/linked").display().to_string();
+            assert!(app.create_php_class(&st).is_err(), "a symlink cannot leave the project");
+            assert!(!outside.path().join("Escaped.php").exists());
+        }
     }
 }
