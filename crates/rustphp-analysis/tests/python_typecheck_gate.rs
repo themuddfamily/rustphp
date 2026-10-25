@@ -11,7 +11,7 @@ fn python_call_diagnostics() -> Vec<String> {
     let file = db.file(id).unwrap();
     inspect(&db, &file, &InspectionOptions::default())
         .into_iter()
-        .map(|p| p.diagnostic.code)
+        .map(|p| p.diagnostic.code.to_string())
         .collect()
 }
 
