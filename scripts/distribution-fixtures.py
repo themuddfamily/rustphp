@@ -36,6 +36,35 @@ class DistributionContracts(unittest.TestCase):
     def test_icons_are_generated(self):
         import subprocess, sys
         subprocess.run([sys.executable, str(ROOT / 'packaging/generate-icons.py'), '--check'], check=True)
+    def test_windows_executable_embeds_icon(self):
+        import os, shutil, subprocess, sys, tempfile
+        icon = ROOT / 'packaging/windows/rustphp.ico'
+        build = ROOT / 'crates/rustphp/build.rs'
+        self.assertTrue(icon.is_file())
+        self.assertIn('cargo:rustc-link-arg-bin=rustphp=', build.read_text())
+        if sys.platform != 'linux' or not all(shutil.which(tool) for tool in (
+            'rustc', 'x86_64-w64-mingw32-windres', 'llvm-readobj'
+        )):
+            return
+        with tempfile.TemporaryDirectory(prefix='icon-resource-') as tmp:
+            out = Path(tmp)
+            script = out / 'build-script'
+            subprocess.run(['rustc', '--edition=2021', str(build), '-o', str(script)], check=True)
+            env = {**os.environ, 'CARGO_MANIFEST_DIR': str(ROOT / 'crates/rustphp'),
+                   'CARGO_CFG_TARGET_OS': 'windows', 'CARGO_CFG_TARGET_ENV': 'gnu',
+                   'TARGET': 'x86_64-pc-windows-gnu', 'OUT_DIR': tmp}
+            subprocess.run([str(script)], env=env, check=True, capture_output=True)
+            resources = subprocess.run(['llvm-readobj', '--coff-resources', str(out / 'rustphp-res.o')],
+                                       check=True, capture_output=True, text=True).stdout
+            self.assertIn('Type: ICON (ID 3)', resources)
+            self.assertIn('Type: GROUP_ICON (ID 14)', resources)
+            if shutil.which('llvm-rc'):
+                env.update(CARGO_CFG_TARGET_ENV='msvc', TARGET='aarch64-pc-windows-msvc')
+                subprocess.run([str(script)], env=env, check=True, capture_output=True)
+                resources = subprocess.run(['llvm-readobj', '--coff-resources', str(out / 'rustphp.res')],
+                                           check=True, capture_output=True, text=True).stdout
+                self.assertIn('Resource type (int): ICON (ID 3)', resources)
+                self.assertIn('Resource type (int): GROUP_ICON (ID 14)', resources)
     def test_release_notes_template(self):
         import subprocess
         out = subprocess.run(['bash', str(ROOT / 'scripts/release-notes.sh'), 'X.Y.Z', str(ROOT / 'packaging/release-notes-template.md')],

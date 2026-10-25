@@ -389,9 +389,10 @@ python3 packaging/generate-icons.py           # after changing the SVG; commit t
 python3 packaging/generate-icons.py --check   # every output exists
 ```
 
-`rustphp.exe` has no embedded icon resource yet (that would need a `build.rs`), so Explorer
-shows the generic program icon for the executable itself. The installer's shortcuts use
-`rustphp.ico`.
+`crates/rustphp/build.rs` embeds the committed `rustphp.ico` in `rustphp.exe` when targeting
+Windows, so Explorer and the taskbar show the RustPHP icon for portable copies too. The build
+uses `rc.exe` on Windows MSVC, `llvm-rc` for MSVC cross-builds, or the target's MinGW `windres`.
+The installers also use the same icon for shortcuts and file types.
 
 ## Identity
 
