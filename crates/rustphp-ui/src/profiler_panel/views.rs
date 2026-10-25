@@ -33,6 +33,33 @@ impl ProfilerPanel {
         true
     }
     pub(super) fn file_controls(&mut self, ui: &mut egui::Ui, root: &Path) {
+        let servers = self.available_php_snapshot_servers(root);
+        if servers.len() > 1 {
+            ui.horizontal(|ui| {
+                ui.label("PHP snapshot server");
+                egui::ComboBox::from_id_salt("profiler_php_snapshot_server")
+                    .selected_text(
+                        self.snapshot_server
+                            .as_deref()
+                            .unwrap_or("Unmapped (choose server)"),
+                    )
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.snapshot_server,
+                            None,
+                            "Leave remote paths unmapped",
+                        );
+                        for name in &servers {
+                            ui.selectable_value(
+                                &mut self.snapshot_server,
+                                Some(name.clone()),
+                                name.as_str(),
+                            );
+                        }
+                    });
+                ui.label("Reopen the snapshot to apply a changed mapping");
+            });
+        }
         if self.file_path.is_empty() {
             self.file_path = root.join("profile.pstat").display().to_string();
         }
@@ -85,13 +112,18 @@ impl ProfilerPanel {
             }
         });
         let report = self.report.clone();
+        let server = self.php_snapshot_server(&root).map(str::to_string);
         let graph_root = self.graph_root;
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let result = match action {
                 0 | 2 if rustphp_run::php::xdebug_profile::is_snapshot_name(&path) => {
-                    rustphp_run::php::xdebug_profile::load_snapshot_for_project(&path, &root)
-                        .map(|report| FileResult::Imported(report, action == 2))
+                    rustphp_run::php::xdebug_profile::load_snapshot_for_project_server(
+                        &path,
+                        &root,
+                        server.as_deref(),
+                    )
+                    .map(|report| FileResult::Imported(report, action == 2))
                 }
                 0 | 2 => rustphp_run::profile_tools::import_report(&path, &python, &root)
                     .map(|report| FileResult::Imported(report, action == 2)),

@@ -119,17 +119,41 @@ pub fn load_snapshot(path: &Path) -> Result<ProfileReport> {
 /// When several mapped servers exist, the snapshot does not identify which
 /// server wrote it, so the remote paths are left intact rather than guessed.
 pub fn load_snapshot_for_project(path: &Path, root: &Path) -> Result<ProfileReport> {
+    load_snapshot_for_project_server(path, root, None)
+}
+
+/// Uses the named PHP server's mappings, or the single mapped server if no
+/// server is selected. A missing or ambiguous explicit choice is an error.
+pub fn load_snapshot_for_project_server(
+    path: &Path,
+    root: &Path,
+    server_name: Option<&str>,
+) -> Result<ProfileReport> {
     let mut report = load_snapshot(path)?;
     let settings = rustphp_project::php::PhpProjectSettings::load(root);
-    let mut servers = settings
+    let servers: Vec<_> = settings
         .servers
         .iter()
-        .map(|server| server.path_mappings(root))
-        .filter(|mappings| !mappings.is_empty());
-    if let Some(mappings) = servers.next() {
-        if servers.next().is_none() {
-            map_report_paths(&mut report, &mappings);
-        }
+        .map(|server| (server.name.as_str(), server.path_mappings(root)))
+        .filter(|(_, mappings)| !mappings.is_empty())
+        .collect();
+    let mappings = if let Some(name) = server_name {
+        let mut matches = servers.iter().filter(|(server, _)| *server == name);
+        let selected = matches.next().ok_or_else(|| {
+            anyhow::anyhow!("PHP server '{name}' has no configured path mappings")
+        })?;
+        anyhow::ensure!(
+            matches.next().is_none(),
+            "More than one PHP server named '{name}'"
+        );
+        Some(&selected.1)
+    } else if servers.len() == 1 {
+        Some(&servers[0].1)
+    } else {
+        None
+    };
+    if let Some(mappings) = mappings {
+        map_report_paths(&mut report, mappings);
     }
     Ok(report)
 }
@@ -590,6 +614,48 @@ mod tests {
                 .unwrap()
                 .file,
             "/srv/app/a.php"
+        );
+        let selected = load_snapshot_for_project_server(&snapshot, root, Some("another")).unwrap();
+        let helper = selected
+            .functions
+            .iter()
+            .find(|f| f.name == "helper")
+            .unwrap();
+        assert_eq!(helper.file, root.join("other/a.php").to_string_lossy());
+        assert_eq!(
+            helper.callers[0].file,
+            root.join("other/a.php").to_string_lossy()
+        );
+        assert!(load_snapshot_for_project_server(&snapshot, root, Some("missing")).is_err());
+
+        settings.servers[0]
+            .mappings
+            .push(("$PROJECT_DIR$/vendor".into(), "/srv/app/vendor".into()));
+        settings.save(root).unwrap();
+        std::fs::write(
+            &snapshot,
+            SAMPLE.replace("/p/a.php", "/srv/app/vendor/a.php"),
+        )
+        .unwrap();
+        let nested = load_snapshot_for_project_server(&snapshot, root, Some("remote")).unwrap();
+        assert_eq!(
+            nested
+                .functions
+                .iter()
+                .find(|f| f.name == "helper")
+                .unwrap()
+                .file,
+            root.join("vendor/a.php").to_string_lossy()
+        );
+        assert_eq!(
+            nested
+                .functions
+                .iter()
+                .find(|f| f.name == "helper")
+                .unwrap()
+                .callers[0]
+                .file,
+            root.join("vendor/a.php").to_string_lossy()
         );
     }
 

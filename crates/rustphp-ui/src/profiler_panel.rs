@@ -46,6 +46,8 @@ pub struct ProfilerPanel {
     view: ProfileView,
     baseline: Option<ProfileReport>,
     file_path: String,
+    snapshot_server: Option<String>,
+    snapshot_server_root: Option<PathBuf>,
     file_rx: Option<std::sync::mpsc::Receiver<FileResult>>,
     graph_zoom: f32,
     graph_root: Option<usize>,
@@ -69,6 +71,8 @@ impl Default for ProfilerPanel {
             view: Default::default(),
             baseline: None,
             file_path: String::new(),
+            snapshot_server: None,
+            snapshot_server_root: None,
             file_rx: None,
             graph_zoom: 1.0,
             graph_root: None,
@@ -87,6 +91,34 @@ impl Default for ProfilerPanel {
 }
 
 impl ProfilerPanel {
+    /// The selected server is valid only for the project where it was chosen.
+    pub(crate) fn php_snapshot_server(&self, root: &Path) -> Option<&str> {
+        (self.snapshot_server_root.as_deref() == Some(root))
+            .then(|| self.snapshot_server.as_deref())
+            .flatten()
+    }
+
+    fn available_php_snapshot_servers(&mut self, root: &Path) -> Vec<String> {
+        if self.snapshot_server_root.as_deref() != Some(root) {
+            self.snapshot_server = None;
+            self.snapshot_server_root = Some(root.to_path_buf());
+        }
+        let servers: Vec<String> = rustphp_project::php::PhpProjectSettings::load(root)
+            .servers
+            .iter()
+            .filter(|server| !server.path_mappings(root).is_empty())
+            .map(|server| server.name.clone())
+            .collect();
+        if self
+            .snapshot_server
+            .as_ref()
+            .is_some_and(|name| !servers.contains(name))
+        {
+            self.snapshot_server = None;
+        }
+        servers
+    }
+
     pub(crate) fn set_accessibility_owner(&mut self, available: bool) {
         self.accessibility_blocked = !available;
     }
@@ -439,6 +471,51 @@ impl ProfilerPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_server_selection_is_project_scoped_and_tracks_configured_mappings() {
+        use rustphp_project::php::{PhpProjectSettings, PhpServer};
+
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let mut settings = PhpProjectSettings::load(first.path());
+        for name in ["staging", "production"] {
+            settings.servers.push(PhpServer {
+                name: name.into(),
+                use_path_mappings: true,
+                mappings: vec![("$PROJECT_DIR$".into(), "/srv/app".into())],
+                ..Default::default()
+            });
+        }
+        settings.save(first.path()).unwrap();
+        let mut panel = ProfilerPanel::default();
+        assert_eq!(
+            panel.available_php_snapshot_servers(first.path()),
+            ["staging".to_string(), "production".to_string()]
+        );
+        assert_eq!(panel.php_snapshot_server(first.path()), None);
+        panel.snapshot_server = Some("production".into());
+        assert_eq!(panel.php_snapshot_server(first.path()), Some("production"));
+        assert_eq!(panel.php_snapshot_server(second.path()), None);
+        assert!(panel
+            .available_php_snapshot_servers(second.path())
+            .is_empty());
+        assert_eq!(panel.snapshot_server, None);
+        assert_eq!(panel.php_snapshot_server(first.path()), None);
+        settings.servers.remove(0);
+        settings.save(first.path()).unwrap();
+        assert_eq!(
+            panel.available_php_snapshot_servers(first.path()),
+            ["production".to_string()]
+        );
+        panel.snapshot_server = Some("production".into());
+        settings.servers.clear();
+        settings.save(first.path()).unwrap();
+        assert!(panel
+            .available_php_snapshot_servers(first.path())
+            .is_empty());
+        assert_eq!(panel.snapshot_server, None);
+    }
 
     #[test]
     fn memory_cells_distinguish_missing_zero_and_signed_deltas() {
