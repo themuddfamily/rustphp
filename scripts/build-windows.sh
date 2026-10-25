@@ -18,9 +18,10 @@ Output (under CARGO_TARGET_DIR, or target/ by default):
   windows-portable/rustphp.exe
   rustphp-windows-x86_64.zip
 
-Extract the ZIP and run rustphp.exe on Windows. Python is needed to run Python
-projects. Settings are stored in the user configuration directory; this does
-not bundle Python or make settings travel with the executable.
+Extract the ZIP and run rustphp.exe on Windows. PHP CLI and Composer are found
+on the host; this portable build does not bundle them. Python subsystems are
+off by default and require a separate build with --features python. Settings
+are stored in the user configuration directory, not beside the executable.
 EOF
     exit 0
 fi
