@@ -12,6 +12,7 @@
 //! fully known, a function using `extract()`/`$$var`/`include`, a call with
 //! spread or named arguments, are not judged.
 
+pub mod project;
 pub mod registry;
 
 use std::collections::{HashMap, HashSet};

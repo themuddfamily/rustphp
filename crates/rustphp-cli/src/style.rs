@@ -20,6 +20,7 @@ pub const PROJECT_MARKERS: &[&str] = &[
     "pyproject.toml",
     "setup.py",
     "setup.cfg",
+    "composer.json",
 ];
 
 /// The nearest folder at or above `path` with a [`PROJECT_MARKERS`] entry.
@@ -363,6 +364,8 @@ pub struct StyleResolver {
     allow_defaults: bool,
     /// Parsed formatter configuration per (directory, tool) (`None`: none there).
     tool_configs: HashMap<(PathBuf, String), Option<(PathBuf, toml::Table)>>,
+    /// A `-s` PHP code style (rustphp XML, `.editorconfig`, settings).
+    pub php_style_file: Option<rustphp_settings::php_style::PhpStyle>,
 }
 
 impl StyleResolver {
@@ -372,7 +375,18 @@ impl StyleResolver {
             style_file,
             allow_defaults,
             tool_configs: HashMap::new(),
+            php_style_file: None,
         }
+    }
+
+    /// The PHP code style for `file` (see [`crate::php_format`]).
+    pub fn php_style(&self, file: &Path) -> Result<rustphp_settings::php_style::PhpStyle, String> {
+        let settings_file = match &self.style_file {
+            Some(StyleFile::Settings(s)) => Some(s.code_style.php.clone()),
+            _ => None,
+        };
+        let fixed = self.php_style_file.clone().or(settings_file);
+        crate::php_format::php_style_for(file, &self.settings, fixed.as_ref(), self.allow_defaults)
     }
 
     /// The formatter options for `file` with contents `text`.

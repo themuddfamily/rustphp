@@ -13,7 +13,7 @@ use crate::args::FormatArgs;
 use crate::style::{self, Decision, StyleResolver};
 
 /// Masks used when `-mask` is not given.
-pub const DEFAULT_MASKS: &[&str] = &["*.py", "*.pyi"];
+pub const DEFAULT_MASKS: &[&str] = &["*.php", "*.phtml", "*.inc", "*.py", "*.pyi"];
 
 /// An encoding forced with `-charset`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -197,6 +197,28 @@ pub fn format_file(
         Ok(d) => d,
         Err(e) => return Outcome::Failed(e),
     };
+    if crate::php_format::is_php(path) {
+        let style = match resolver.php_style(path) {
+            Ok(style) => style,
+            Err(reason) => return Outcome::Skipped(reason),
+        };
+        let formatted = match crate::php_format::format_php_text(&text, &style) {
+            Ok(Some(f)) => f,
+            Ok(None) => return Outcome::AlreadyFormatted,
+            Err(e) => return Outcome::Failed(e),
+        };
+        if dry {
+            return Outcome::NeedsReformatting;
+        }
+        let out = match encode(&formatted, how) {
+            Ok(b) => b,
+            Err(e) => return Outcome::Failed(e),
+        };
+        return match std::fs::write(path, out) {
+            Ok(()) => Outcome::Formatted,
+            Err(e) => Outcome::Failed(format!("cannot write: {e}")),
+        };
+    }
     let opts = match resolver.decide(path, &text) {
         Decision::Format(o) => o,
         Decision::Skip(reason) => return Outcome::Skipped(reason),
@@ -334,9 +356,21 @@ impl Summary {
 /// Runs `rustphp format` with the IDE settings `settings`; progress goes to `out`,
 /// problems to `err`. Returns the exit status.
 pub fn run(args: &FormatArgs, settings: Settings, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let php_style_file = match &args.settings {
+        Some(path) => match crate::php_format::load_php_style_file(path) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = writeln!(err, "rustphp format: {e}");
+                return 2;
+            }
+        },
+        None => None,
+    };
     let style_file = match &args.settings {
         Some(path) => match style::load_style_file(path) {
             Ok(s) => Some(s),
+            // A PHP-only style file is fine for PHP files.
+            Err(_) if php_style_file.is_some() => None,
             Err(e) => {
                 let _ = writeln!(err, "rustphp format: {e}");
                 return 2;
@@ -360,6 +394,7 @@ pub fn run(args: &FormatArgs, settings: Settings, out: &mut dyn Write, err: &mut
         args.masks.clone()
     };
     let mut resolver = StyleResolver::new(settings, style_file, args.allow_defaults);
+    resolver.php_style_file = php_style_file;
     let mut summary = Summary::default();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let verb = if args.dry { "Checking" } else { "Formatting" };

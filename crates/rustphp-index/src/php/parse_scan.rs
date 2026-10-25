@@ -81,7 +81,89 @@ pub fn parse_scan(src: &str) -> PhpFileSymbols {
     };
     let mut scope = Scope::default();
     c.list(&root, &mut scope);
+    let (refs, todos) = mentions(src, &root, &c.line_starts);
+    c.out.refs = refs;
+    c.out.todos = todos;
     c.out
+}
+
+/// The names a file mentions and its TODO comments (see
+/// [`PhpFileSymbols::refs`]).
+fn mentions(
+    src: &str,
+    root: &PhpSyntaxNode,
+    line_starts: &[u32],
+) -> (Vec<String>, Vec<(u32, String)>) {
+    use rustphp_syntax::php::PhpTokenKind as T;
+    let mut refs: Vec<String> = Vec::new();
+    let mut todos = Vec::new();
+    let mut add = |word: &str, refs: &mut Vec<String>| {
+        let last = word
+            .rsplit('\\')
+            .next()
+            .unwrap_or(word)
+            .trim_start_matches('$');
+        if !last.is_empty() && last.len() <= 128 {
+            refs.push(last.to_ascii_lowercase());
+        }
+    };
+    let words =
+        |text: &str, refs: &mut Vec<String>, add: &mut dyn FnMut(&str, &mut Vec<String>)| {
+            let mut word = String::new();
+            for c in text.chars().chain(std::iter::once(' ')) {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '\\' || !c.is_ascii() {
+                    word.push(c);
+                } else {
+                    if word
+                        .chars()
+                        .next()
+                        .is_some_and(|f| f.is_ascii_uppercase() || f == '\\')
+                    {
+                        add(&word, refs);
+                    }
+                    word.clear();
+                }
+            }
+        };
+    for token in root
+        .descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+    {
+        let Some(kind) = token.kind().token() else {
+            continue;
+        };
+        let text = token.text();
+        match kind {
+            T::String
+            | T::NameQualified
+            | T::NameFullyQualified
+            | T::NameRelative
+            | T::Variable => add(text, &mut refs),
+            T::DocComment => words(text, &mut refs, &mut add),
+            T::ConstantEncapsedString
+                if text.len() > 2 && text.contains('\\')
+                    || text.len() > 2
+                        && text[1..].starts_with(|c: char| c.is_ascii_uppercase()) =>
+            {
+                words(&text[1..text.len() - 1], &mut refs, &mut add)
+            }
+            _ => {}
+        }
+        if matches!(kind, T::Comment | T::DocComment) {
+            for (i, line) in text.lines().enumerate() {
+                let upper = line.to_ascii_uppercase();
+                if let Some(at) = upper.find("TODO").or_else(|| upper.find("FIXME")) {
+                    let offset = u32::from(token.text_range().start());
+                    let first = line_starts.partition_point(|s| *s <= offset) as u32 - 1;
+                    todos.push((first + i as u32, line[at..].trim().to_string()));
+                }
+            }
+        }
+    }
+    let _ = src;
+    refs.sort();
+    refs.dedup();
+    (refs, todos)
 }
 
 impl Collector {
@@ -495,10 +577,27 @@ namespace Other { class X {} }
 "#;
 
     #[test]
+    fn mentions_and_todos() {
+        let out = super::parse_scan(
+            "<?php\nnamespace App;\n\nuse Foo\\Bar;\n\n/** @param Baz $b */\nfunction f($b) {\n    // TODO: tidy up\n    return $b->run(Bar::make(), 'App\\\\Models\\\\User');\n}\n",
+        );
+        for name in ["bar", "baz", "run", "make", "user", "f"] {
+            assert!(
+                out.refs.binary_search(&name.to_string()).is_ok(),
+                "{name}: {:?}",
+                out.refs
+            );
+        }
+        assert_eq!(out.todos, vec![(7, "TODO: tidy up".to_string())]);
+    }
+
+    #[test]
     fn same_symbols_as_the_token_scanner() {
         let ours = parse_scan(SRC);
         let theirs = scan(SRC);
-        assert_eq!(ours, theirs);
+        // The token scanner collects declarations only (no mentions/TODOs).
+        assert_eq!(ours.symbols, theirs.symbols);
+        assert_eq!(ours.namespaces, theirs.namespaces);
         let helper = ours.symbols.iter().find(|s| s.name == "helper").unwrap();
         assert_eq!(helper.available_from.as_deref(), Some("8.0"));
         assert_eq!(helper.available_to.as_deref(), Some("8.3"));
