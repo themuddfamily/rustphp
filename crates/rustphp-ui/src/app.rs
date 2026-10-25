@@ -10707,6 +10707,7 @@ impl IdeApp {
                             let ctx = ui.ctx().clone();
                             self.handle_action(a, &ctx);
                         }
+                        DebugEvent::JumpToType(class) => self.php_jump_to_class(&class),
                         DebugEvent::Evaluate(expr) => {
                             if let Some(d) = self
                                 .debug
