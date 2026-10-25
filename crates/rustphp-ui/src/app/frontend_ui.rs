@@ -1816,6 +1816,63 @@ mod tests {
         assert_eq!(labels(&app2), ["Users/Index"]);
     }
 
+    #[test]
+    fn inertia_page_navigation_and_alpine_shorthands_work_in_php_and_blade() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for file in [
+            "resources/js/Pages/Users/Index.vue",
+            "resources/js/Pages/Dashboard.tsx",
+        ] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "export default {};").unwrap();
+        }
+        let controller = "app/Http/Controllers/HomeController.php";
+        let php = "<?php\nreturn Inertia::render('Users/In');\nreturn inertia('Dashboard');\nRoute::inertia('/users', 'Users/Index');\n";
+        let mut app = app(root, controller, php);
+        caret(&mut app, php.find("Users/In").unwrap() + "Users/In".len());
+        assert!(app.open_frontend_completion(true));
+        assert_eq!(labels(&app), ["Users/Index"]);
+        for (name, target) in [
+            ("Dashboard", "resources/js/Pages/Dashboard.tsx"),
+            ("Users/Index", "resources/js/Pages/Users/Index.vue"),
+        ] {
+            app.open_file(&root.join(controller));
+            let offset = php.rfind(name).unwrap() + 2;
+            assert!(app.frontend_navigation(TextSize::new(offset as u32)));
+            assert_eq!(
+                app.tabs[app.active.unwrap()].state.path.as_deref(),
+                Some(root.join(target).as_path())
+            );
+        }
+
+        for (file, markup) in [
+            (
+                "resources/views/home.blade.php",
+                "<div x-data='{ open: true }' x-sh @cli :cla></div>",
+            ),
+            (
+                "home.php",
+                "<?php $open = true; ?><div x-data='{ open: true }' x-sh @cli :cla></div>",
+            ),
+        ] {
+            let mut app = app(root, file, markup);
+            for (prefix, expected) in [("x-sh", "x-show"), ("@cli", "@click"), (":cla", ":class")] {
+                caret(&mut app, markup.rfind(prefix).unwrap() + prefix.len());
+                assert!(app.open_frontend_completion(true), "{file}: {prefix}");
+                let item = app
+                    .completion
+                    .items
+                    .iter()
+                    .find(|item| item.label.as_ref() == expected)
+                    .unwrap_or_else(|| panic!("{file}: {prefix}: {:?}", labels(&app)));
+                assert_eq!(item.insert, format!("{expected}=\"\""));
+                assert_eq!(item.caret_offset, Some(expected.len() + 2));
+            }
+        }
+    }
+
     fn app_open(_: &mut IdeApp, root: &Path, file: &str, text: &str) -> IdeApp {
         app(root, file, text)
     }
