@@ -5,6 +5,7 @@
 
 #[cfg(test)]
 mod batch2_tests;
+#[cfg(feature = "python")]
 mod compat;
 mod core_names;
 mod create_from_usage;
@@ -21,7 +22,9 @@ mod smells;
 mod structural_search;
 mod style;
 mod suppress;
+#[cfg(feature = "python")]
 mod type_capability_checks;
+#[cfg(feature = "python")]
 mod type_check;
 
 pub use suppress::Suppressions;
@@ -334,11 +337,13 @@ pub fn inspect_cancellable(
     let mut sink = Sink::new();
     // One inferer for every inspection: class, MRO and signature caches are shared.
     let inf = rustphp_semantic::infer::Inferer::new(db);
+    #[cfg(feature = "python")]
     if opts.type_checker {
         token.check()?;
         type_check::run(&inf, file, opts.python_version, &mut sink);
         type_capability_checks::run(&inf, file, &mut sink);
     }
+    #[cfg(feature = "python")]
     if opts.compatibility {
         token.check()?;
         compat::run(file, opts.python_version, &mut sink);
