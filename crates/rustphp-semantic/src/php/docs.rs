@@ -5,11 +5,13 @@
 //! a doc comment take the nearest documented declaration up the hierarchy)
 //! and where it comes from (class, Composer package, runtime stubs).
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use rustphp_core::TextSize;
-use rustphp_syntax::php::ast::{ClassLike, MethodDecl, PhpAstNode};
+use rustphp_syntax::php::ast::{ClassLike, MethodDecl, PhpAstNode, PropertyDecl};
 use rustphp_syntax::php::query::{doc_comment, is_declaration, significant_token_at};
+use rustphp_syntax::php::PhpSyntaxNode;
 
 use super::db::{MemberKind, MemberRef, PhpDb};
 use super::model::{ClassInfo, ClassKind, Location, Visibility};
@@ -373,6 +375,17 @@ pub fn render_doc(doc: &str) -> String {
         }
     };
     section(
+        "Type",
+        pick("var")
+            .iter()
+            .map(|body| {
+                let (_, after) = split_type(body);
+                typed(body, after.trim_start().starts_with('$'))
+            })
+            .collect(),
+        &mut out,
+    );
+    section(
         "Parameters",
         pick("param").iter().map(|b| typed(b, true)).collect(),
         &mut out,
@@ -456,7 +469,10 @@ fn member_doc(db: &PhpDb, m: &MemberRef) -> Option<String> {
                 .map(|x| x.location.clone()),
             MemberKind::Property => class
                 .property(&m.name)
-                .filter(|x| !x.magic)
+                .filter(|x| {
+                    !x.magic
+                        && (class.kind == ClassKind::Trait || x.visibility != Visibility::Private)
+                })
                 .map(|x| x.location.clone()),
             _ => class.constant(&m.name).map(|x| x.location.clone()),
         };
@@ -480,25 +496,63 @@ pub fn reader_doc(db: &PhpDb, path: &Path, start: TextSize, literal: &str) -> St
     let inherited = || -> Option<String> {
         let root = db.parse(path)?.syntax_node();
         let model = db.file_model(path)?;
+        let owner = |node: &PhpSyntaxNode| {
+            let class = node.ancestors().find_map(ClassLike::cast)?;
+            let name_range = class.name()?.syntax().text_range();
+            model
+                .classes
+                .iter()
+                .find(|class| class.location.range == name_range)
+                .cloned()
+        };
+        for class in root.descendants().filter_map(ClassLike::cast) {
+            if !doc_comment(class.syntax()).is_some_and(|doc| doc.text_range().start() == start) {
+                continue;
+            }
+            let info = owner(class.syntax())?;
+            let mut parent = info.parent.clone();
+            let mut seen = HashSet::new();
+            while let Some(fqn) = parent {
+                if !seen.insert(fqn.to_ascii_lowercase()) || seen.len() > 24 {
+                    break;
+                }
+                let ancestor = db.class(&fqn)?;
+                if let Some(doc) = doc_comment_at(db, &ancestor.location) {
+                    if !inherits(&doc) {
+                        return Some(render_doc(&doc));
+                    }
+                }
+                parent = ancestor.parent.clone();
+            }
+            return None;
+        }
+        for property in root.descendants().filter_map(PropertyDecl::cast) {
+            if !doc_comment(property.syntax()).is_some_and(|doc| doc.text_range().start() == start)
+            {
+                continue;
+            }
+            let class = owner(property.syntax())?;
+            let mut items = property.items();
+            let name = items.next()?.name()?;
+            if items.next().is_some() || class.property(&name).is_none() {
+                return None;
+            }
+            let member = db.member(&class.self_type(), MemberKind::Property, &name)?;
+            let doc = member_doc(db, &member)?;
+            return (!inherits(&doc)).then(|| render_doc(&doc));
+        }
         for method in root.descendants().filter_map(MethodDecl::cast) {
             if !doc_comment(method.syntax()).is_some_and(|doc| doc.text_range().start() == start) {
                 continue;
             }
-            let class = method.syntax().ancestors().find_map(ClassLike::cast)?;
-            let name_range = class.name()?.syntax().text_range();
-            let info = model
-                .classes
-                .iter()
-                .find(|class| class.location.range == name_range)?;
+            let class = owner(method.syntax())?;
             let member = db.member(
-                &info.self_type(),
+                &class.self_type(),
                 MemberKind::Method,
                 &method.name()?.name(),
             )?;
             let doc = member_doc(db, &member)?;
-            if !inherits(&doc) {
-                return Some(render_doc(&doc));
-            }
+            return (!inherits(&doc)).then(|| render_doc(&doc));
         }
         None
     }();
@@ -749,6 +803,84 @@ mod tests {
             reader_doc(&db, path, TextSize::new(second), doc),
             "Inherited documentation unavailable."
         );
+    }
+
+    #[test]
+    fn reader_inherits_class_and_property_docs_only_from_known_parents() {
+        let path = Path::new("/p/src/Models.php");
+        let text = "<?php\nnamespace App;\n/** Parent class. */\nclass Base {\n    /**\n     * Stores models.\n     * @var Collection<int, Model> $items\n     */\n    protected $items;\n}\n/** {@inheritDoc} */\nclass Child extends Base {\n    /** {@inheritDoc} */\n    protected $items;\n}\n/** {@inheritDoc} */\nclass Unknown extends \\Absent\\Base {\n    /** {@inheritDoc} */\n    protected $items;\n}\n";
+        let source = MemorySource::new();
+        source.insert(path, text);
+        let db = PhpDb::new(Arc::new(source));
+        let marker = "/** {@inheritDoc} */";
+        let starts: Vec<_> = text
+            .match_indices(marker)
+            .map(|(at, _)| TextSize::new(at as u32))
+            .collect();
+        assert_eq!(starts.len(), 4);
+        assert_eq!(reader_doc(&db, path, starts[0], marker), "Parent class.");
+        let property = reader_doc(&db, path, starts[1], marker);
+        assert!(property.contains("Stores models."), "{property}");
+        assert!(
+            property.contains("**Type:**\n- ``Collection<int, Model> $items``"),
+            "{property}"
+        );
+        for &start in &starts[2..] {
+            assert_eq!(
+                reader_doc(&db, path, start, marker),
+                "Inherited documentation unavailable."
+            );
+        }
+    }
+
+    #[test]
+    fn reader_does_not_guess_ambiguous_or_private_property_inheritance() {
+        let path = Path::new("/p/src/Fields.php");
+        let text = "<?php\nclass Base {\n    /** Parent field. */\n    protected $items;\n    /** Private parent field. */\n    private $secret;\n}\nclass Child extends Base {\n    /** {@inheritDoc} */\n    protected $items, $other;\n    /** {@inheritDoc} */\n    protected $missing;\n    /** {@inheritDoc} */\n    private $secret;\n}\n";
+        let source = MemorySource::new();
+        source.insert(path, text);
+        let db = PhpDb::new(Arc::new(source));
+        for (at, _) in text.match_indices("/** {@inheritDoc} */") {
+            assert_eq!(
+                reader_doc(&db, path, TextSize::new(at as u32), "/** {@inheritDoc} */"),
+                "Inherited documentation unavailable."
+            );
+        }
+    }
+
+    #[test]
+    fn reader_inherits_cross_file_class_and_property_after_parent_edit() {
+        let parent_path = Path::new("/p/vendor/acme/Base.php");
+        let child_path = Path::new("/p/src/Child.php");
+        let parent = "<?php\nnamespace Acme;\n/** Parent class. */\nclass Base {\n    /**\n     * Parent field.\n     * @var array<int, Model>\n     */\n    protected $items;\n}\n";
+        let child = "<?php\nnamespace App;\n/** {@inheritDoc} */\nclass Child extends \\Acme\\Base {\n    /** {@inheritDoc} */\n    protected $items;\n}\n";
+        let source = MemorySource::new();
+        source.insert(parent_path, parent);
+        source.insert(child_path, child);
+        let db = PhpDb::new(Arc::new(source));
+        let marker = "/** {@inheritDoc} */";
+        let starts: Vec<_> = child
+            .match_indices(marker)
+            .map(|(at, _)| TextSize::new(at as u32))
+            .collect();
+        assert_eq!(
+            reader_doc(&db, child_path, starts[0], marker),
+            "Parent class."
+        );
+        let property = reader_doc(&db, child_path, starts[1], marker);
+        assert!(property.contains("Parent field."), "{property}");
+        assert!(property.contains("``array<int, Model>``"), "{property}");
+        db.set_overlay(
+            parent_path,
+            &parent
+                .replace("Parent class.", "Updated class.")
+                .replace("Parent field.", "Updated field."),
+        );
+        assert_eq!(
+            reader_doc(&db, child_path, starts[0], marker),
+            "Updated class."
+        );
+        assert!(reader_doc(&db, child_path, starts[1], marker).contains("Updated field."));
     }
 
     #[test]
