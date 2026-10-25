@@ -1303,12 +1303,14 @@ mod tests {
                 .any(|p| at(p) == "\"soon\"" && p.message.contains("config.process-timeout")),
             "{found:#?}"
         );
+        // Array-element errors point to the containing value.
         assert!(
             found
                 .iter()
-                .any(|p| at(p) == "\"repositories\"" && p.severity == Severity::Error),
+                .any(|p| at(p) == "[{\"type\": \"vcs\"}]" && p.severity == Severity::Error),
             "{found:#?}"
-        ); // A real project manifest (the laravel/laravel skeleton) is clean.
+        );
+        // A real project manifest (the laravel/laravel skeleton) is clean.
         let laravel = include_str!("../../tests/fixtures/laravel-composer.json");
         let errors: Vec<_> = validate(laravel, None)
             .into_iter()
