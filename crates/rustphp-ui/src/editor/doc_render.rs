@@ -29,6 +29,7 @@ use egui::{Color32, FontFamily, FontId, Painter, Pos2, Rect, Stroke, Vec2};
 use rustphp_core::TextSize;
 use rustphp_highlight::{ColorScheme, HighlightTag};
 use rustphp_semantic::doc_blocks::{self, BlockKind, DocBlock, Span, SpanStyle};
+use rustphp_semantic::php::{docs as php_docs, MemorySource, PhpDb};
 use rustphp_settings::EditorSettings;
 use rustphp_syntax::ast::{self, AstNode};
 use rustphp_syntax::SyntaxKind;
@@ -90,6 +91,8 @@ pub struct DocRender {
     /// out for), kept for the docstrings drawn last frame.
     layouts: HashMap<u64, Arc<RenderedDoc>>,
     blocks: HashMap<u64, Arc<Vec<DocBlock>>>,
+    /// Local declarations for inherited PHPDoc in this document version.
+    php_db: Option<(PathBuf, rustphp_text::DocumentId, u64, Arc<PhpDb>)>,
 }
 
 impl std::fmt::Debug for DocRender {
@@ -973,12 +976,76 @@ impl RenderedDoc {
     }
 }
 
+fn php_inherits(region: &DocRegion) -> bool {
+    region.literal.starts_with("/**") && region.literal.to_ascii_lowercase().contains("@inheritdoc")
+}
+
+fn block_key(region: &DocRegion) -> u64 {
+    if !php_inherits(region) {
+        return region.hash;
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    region.hash.hash(&mut h);
+    region.start.hash(&mut h);
+    h.finish()
+}
+
 /// Cache key of a laid-out docstring: its text and the look it was laid out with.
 fn layout_key(region: &DocRegion, style: &DocStyle) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    region.hash.hash(&mut h);
+    block_key(region).hash(&mut h);
     style.key.hash(&mut h);
     h.finish()
+}
+
+fn php_reader_db(state: &mut EditorState) -> Option<Arc<PhpDb>> {
+    let path = state.path.clone()?;
+    let identity = state.doc.identity();
+    let version = state.doc.version();
+    if let Some((cached, document, v, db)) = &state.doc_render.php_db {
+        if *cached == path && *document == identity && *v == version {
+            return Some(db.clone());
+        }
+    }
+    let source = MemorySource::new();
+    source.insert(path.clone(), &state.doc.text());
+    let db = Arc::new(PhpDb::new(Arc::new(source)));
+    state.doc_render.php_db = Some((path, identity, version, db.clone()));
+    state.doc_render.blocks.clear();
+    state.doc_render.layouts.clear();
+    Some(db)
+}
+
+fn blocks_for_region(state: &mut EditorState, region: &DocRegion) -> Arc<Vec<DocBlock>> {
+    let inherit = php_inherits(region);
+    let db = if inherit { php_reader_db(state) } else { None };
+    let key = block_key(region);
+    if let Some(blocks) = state.doc_render.blocks.get(&key) {
+        return blocks.clone();
+    }
+    if state.doc_render.blocks.len() >= 32 {
+        state.doc_render.blocks.clear();
+    }
+    let blocks = Arc::new(if region.literal.starts_with("/**") {
+        let markdown = match (db.as_deref(), state.path.as_deref()) {
+            (Some(db), Some(path)) if inherit => {
+                php_docs::reader_doc(db, path, region.start, &region.literal)
+            }
+            _ => {
+                let own = php_docs::render_doc(&region.literal);
+                if inherit && own.is_empty() {
+                    "Inherited documentation unavailable.".into()
+                } else {
+                    own
+                }
+            }
+        };
+        doc_blocks::render_text(&markdown)
+    } else {
+        doc_blocks::render_literal(&region.literal)
+    });
+    state.doc_render.blocks.insert(key, blocks.clone());
+    blocks
 }
 
 /// The docstring of `region` laid out `width` pixels wide, cached per editor
@@ -995,21 +1062,7 @@ pub fn layout_region(
     used: &mut HashSet<u64>,
     now: bool,
 ) -> (Option<Arc<RenderedDoc>>, bool) {
-    let blocks = if let Some(blocks) = state.doc_render.blocks.get(&region.hash) {
-        blocks.clone()
-    } else {
-        if state.doc_render.blocks.len() >= 32 {
-            state.doc_render.blocks.clear();
-        }
-        let blocks = Arc::new(if region.literal.starts_with("/**") {
-            // PHPDoc: summary, Markdown description and the tags.
-            doc_blocks::render_text(&rustphp_semantic::php::docs::render_doc(&region.literal))
-        } else {
-            doc_blocks::render_literal(&region.literal)
-        });
-        state.doc_render.blocks.insert(region.hash, blocks.clone());
-        blocks
-    };
+    let blocks = blocks_for_region(state, region);
     let mut key = layout_key(region, style);
     if let Some(source) = state.path.as_deref() {
         for block in blocks
@@ -1407,6 +1460,71 @@ mod tests {
             render_doc_comments: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn php_reader_renders_generic_inherited_docs_and_refreshes_parent_edits() {
+        let source = "<?php\nclass Base {\n    /**\n     * Finds a model.\n     * @return Collection<int, Model>\n     */\n    public function find(): object {}\n}\nclass Child extends Base {\n    /** {@inheritDoc} */\n    public function find(): object {}\n}\nclass OtherBase {\n    /** Retrieves another model. */\n    public function find(): object {}\n}\nclass OtherChild extends OtherBase {\n    /** {@inheritDoc} */\n    public function find(): object {}\n}\n";
+        let mut state = EditorState::from_text(source, Language::Php);
+        state.path = Some("/project/vendor/acme/Models.php".into());
+        let inherited = php_regions(&state)
+            .into_iter()
+            .find(|region| region.literal.contains("inheritDoc"))
+            .unwrap();
+        let text = |blocks: &[DocBlock]| {
+            blocks
+                .iter()
+                .filter_map(|block| match &block.kind {
+                    BlockKind::Paragraph(spans) | BlockKind::Item { spans, .. } => {
+                        Some(doc_blocks::plain_text(spans))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let shown = text(&blocks_for_region(&mut state, &inherited));
+        assert!(shown.contains("Finds a model."), "{shown}");
+        assert!(shown.contains("Collection<int, Model>"), "{shown}");
+        let other = php_regions(&state)
+            .into_iter()
+            .filter(|region| region.literal.contains("inheritDoc"))
+            .nth(1)
+            .unwrap();
+        let other_text = text(&blocks_for_region(&mut state, &other));
+        assert!(
+            other_text.contains("Retrieves another model."),
+            "{other_text}"
+        );
+        assert!(!other_text.contains("Finds a model."), "{other_text}");
+
+        let at = TextSize::new(source.find("Finds").unwrap() as u32);
+        state.apply(
+            vec![Edit::replace(
+                rustphp_core::TextRange::at(at, TextSize::new(5)),
+                "Loads".into(),
+            )],
+            vec![Caret::at(TextSize::new(0))],
+            EditGroup::Separate,
+            None,
+        );
+        let inherited = php_regions(&state)
+            .into_iter()
+            .find(|region| region.literal.contains("inheritDoc"))
+            .unwrap();
+        let shown = text(&blocks_for_region(&mut state, &inherited));
+        assert!(shown.contains("Loads a model."), "{shown}");
+        assert!(!shown.contains("Finds a model."), "{shown}");
+
+        let mut unresolved = EditorState::from_text(
+            "<?php\n/** {@inheritDoc} */\nfunction f() {}\n",
+            Language::Php,
+        );
+        let region = php_regions(&unresolved).remove(0);
+        assert_eq!(
+            text(&blocks_for_region(&mut unresolved, &region)),
+            "Inherited documentation unavailable."
+        );
     }
 
     /// First lines of the docstrings drawn rendered now.
