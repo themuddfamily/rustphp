@@ -94,7 +94,11 @@ impl IdeApp {
                 continue;
             }
             let mut visible = self.settings.chrome.status_visible(id);
-            let label = if id == "php-debug" { "PHP debug listener" } else { label };
+            let label = if id == "php-debug" {
+                "PHP debug listener"
+            } else {
+                label
+            };
             if ui.checkbox(&mut visible, label).changed() {
                 if visible {
                     self.settings.chrome.hidden_status_widgets.remove(id);
