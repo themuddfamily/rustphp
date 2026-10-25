@@ -235,6 +235,75 @@ fn braces_and_indentation() {
 }
 
 #[test]
+fn elseif_style_converts_only_regular_if_chains() {
+    let source = "<?php\nif ($a) { one(); } else if ($b) { two(); } else if ($c) { three(); } else { four(); }\n";
+    let combined = fmt(source);
+    assert!(combined.contains("} elseif ($b) {"), "{combined}");
+    assert!(combined.contains("} elseif ($c) {"), "{combined}");
+    assert!(!combined.contains("else if"), "{combined}");
+
+    let separate = with(&[("ELSE_IF_STYLE", "separate")]);
+    let split = format_php(&combined, &separate).unwrap();
+    assert!(split.contains("} else if ($b) {"), "{split}");
+    assert!(split.contains("} else if ($c) {"), "{split}");
+    assert_eq!(format_php(&split, &separate).unwrap(), split);
+    assert_eq!(fmt(&split), combined);
+
+    let unchanged = with(&[("ELSE_IF_STYLE", "as_is")]);
+    assert!(format_php(source, &unchanged)
+        .unwrap()
+        .contains("else if ($b)"));
+    assert!(format_php(&combined, &unchanged)
+        .unwrap()
+        .contains("elseif ($b)"));
+
+    let alt = "<?php\nif ($a): one(); elseif ($b): two(); endif;\n";
+    let alt_out = format_php(alt, &separate).unwrap();
+    assert!(alt_out.contains("elseif ($b):"), "{alt_out}");
+}
+
+#[test]
+fn elseif_style_respects_comments_control_ranges_crlf_and_html() {
+    let commented = "<?php\nif ($a) {} else /* keep */ if ($b) {}\n";
+    let out = fmt(commented);
+    assert!(out.contains("/* keep */"), "{out}");
+    assert!(!out.contains("elseif"), "{out}");
+
+    let guarded = "<?php\n// @formatter:off\nif($a){} else if($b){}\n// @formatter:on\nif ($c) {} else if ($d) {}\n";
+    let out = fmt(guarded);
+    assert!(out.contains("if($a){} else if($b){}"), "{out}");
+    assert!(out.contains("elseif ($d)"), "{out}");
+
+    let source = "<?php\nif ($a) {} else if ($b) {}\n";
+    let if_at = source.find("else if").unwrap() as u32 + 5;
+    let partial = format_php_range(
+        source,
+        &psr12(),
+        TextRange::new(if_at.into(), (if_at + 2).into()),
+    )
+    .unwrap();
+    assert!(partial.contains("else if ($b)"), "{partial}");
+    let else_at = source.find("else if").unwrap() as u32;
+    let full = format_php_range(
+        source,
+        &psr12(),
+        TextRange::new(else_at.into(), (if_at + 2).into()),
+    )
+    .unwrap();
+    assert!(full.contains("elseif ($b)"), "{full}");
+
+    let crlf = source.replace('\n', "\r\n");
+    let out = fmt(&crlf);
+    assert!(out.contains("elseif ($b)"), "{out}");
+    assert!(out.contains("\r\n"), "{out}");
+
+    let mixed = "<div  class = 'x'><?php if ($a) {} else if ($b) {} ?></div>";
+    let out = fmt(mixed);
+    assert!(out.contains("<div class='x'>"), "{out}");
+    assert!(out.contains("else if ($b)"), "{out}");
+}
+
+#[test]
 fn closures_arrays_and_continuation() {
     let input = "<?php\n$f = function($x) use($y){\nreturn $x;\n};\n$a = [\n1,\n2\n];\n$b = $c\n->d()\n->e();\n";
     assert_eq!(
