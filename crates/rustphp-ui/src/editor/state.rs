@@ -3596,7 +3596,7 @@ mod background_highlight_tests {
 #[path = "fold_marker_tests.rs"]
 mod fold_marker_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod doctest_injection_tests {
     use super::*;
     #[test]
