@@ -1,13 +1,20 @@
 //! Event-based recursive-descent Python parser producing a lossless `rowan`
 //! tree with error recovery (roadmap §2.1).
 //!
-//! The grammar lives in [`stmt`], [`expr`] and [`pattern`]; this module holds
-//! the parser machinery: token cursor, events, markers and the tree sink.
+//! With the `python` feature, the grammar lives in `stmt`, `expr` and `pattern`;
+//! this module holds the shared token cursor, events, markers and tree sink.
 
+#[cfg(feature = "python")]
 mod expr;
+#[cfg(feature = "python")]
 mod pattern;
+#[cfg(feature = "python")]
 mod stmt;
-#[cfg(test)]
+#[cfg(not(feature = "python"))]
+mod grammar_disabled;
+#[cfg(not(feature = "python"))]
+use grammar_disabled::{expr, stmt};
+#[cfg(all(test, feature = "python"))]
 mod tests;
 
 use std::hash::{Hash, Hasher};
