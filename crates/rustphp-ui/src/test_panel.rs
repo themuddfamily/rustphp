@@ -1572,6 +1572,131 @@ mod tests {
     }
 
     #[test]
+    fn pest_tree_failed_rerun_and_xdebug_clover_gutter() {
+        use rustphp_test::php::{CoverageDriver, PhpTestOptions};
+
+        let root = std::env::var_os("RUSTPHP_PHP_TEST_PROJECT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp/rustpy-work/tmp/p3fx"));
+        if !root.join("vendor/bin/pest").is_file() {
+            eprintln!("SKIP Pest UI fixture: installed vendor/bin/pest is unavailable");
+            return;
+        }
+        let Ok(php) = which::which("php") else {
+            eprintln!("SKIP Pest UI fixture: PHP CLI is unavailable");
+            return;
+        };
+        if !rustphp_debug::php::launch::xdebug_available(&php) {
+            eprintln!("SKIP Pest UI fixture: Xdebug coverage driver is unavailable");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let clover = dir.path().join("pest-clover.xml");
+        let options = TestRunOptions {
+            php: Some(PhpTestOptions {
+                coverage: Some(CoverageDriver::Xdebug),
+                coverage_file: Some(clover.clone()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let path = "tests/Pest/CalcPestTest.php";
+        let failed_id = format!("{path}::fails on purpose");
+        let dataset_id = format!("{path}::it sums with dataset[\"(0, 0)\"]");
+        let mut panel = TestPanel::default();
+        panel
+            .start_with(
+                Framework::Pest,
+                &php,
+                &root,
+                vec![path.into()],
+                Vec::new(),
+                options.clone(),
+            )
+            .unwrap();
+        let planned = ids(&panel.tree);
+        assert!(planned.contains(&failed_id), "{planned:?}");
+        assert!(
+            planned.contains(&format!("{path}::division::it divides")),
+            "{planned:?}"
+        );
+        wait(&mut panel);
+        assert!(
+            !panel.is_running(),
+            "Pest did not finish: {:?}",
+            panel.output
+        );
+        assert_eq!(
+            panel.results.get(&failed_id).map(|r| r.outcome),
+            Some(Outcome::Failed)
+        );
+        assert_eq!(
+            panel.results.get(&dataset_id).map(|r| r.outcome),
+            Some(Outcome::Failed)
+        );
+        assert_eq!(
+            panel.failed_targets(),
+            [failed_id.clone(), dataset_id.clone()]
+        );
+        assert!(panel.commit_check_result().unwrap().is_err());
+
+        let report = rustphp_run::coverage_clover::load_clover_xml(
+            &std::fs::read_to_string(&clover).expect("Pest wrote Clover coverage"),
+            &root,
+        )
+        .unwrap();
+        let calc = root.join("src/Calc.php");
+        let mut coverage = crate::coverage_panel::CoveragePanel::default();
+        coverage.accept_external("Pest".into(), report);
+        assert!(
+            coverage
+                .lines_for(&calc)
+                .contains(&(7, rustphp_run::LineCoverage::Covered)),
+            "src/Calc.php line 8 is covered in the editor gutter"
+        );
+
+        panel.rerun_failed().unwrap();
+        assert_eq!(
+            panel.last_run().unwrap().targets,
+            [failed_id.clone(), dataset_id.clone()]
+        );
+        assert_eq!(panel.last_run().unwrap().options, options);
+        wait(&mut panel);
+        assert!(
+            !panel.is_running(),
+            "Pest rerun did not finish: {:?}",
+            panel.output
+        );
+        assert_eq!(panel.results.len(), 2, "{:?}", panel.results);
+        assert_eq!(panel.failed_targets(), [failed_id, dataset_id]);
+    }
+
+    #[test]
+    fn php_source_changes_schedule_auto_test_for_php_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let mut panel = TestPanel {
+            auto_test: true,
+            last: Some(LastRun {
+                framework: Framework::Pest,
+                interpreter: "php".into(),
+                root: root.path().to_path_buf(),
+                targets: Vec::new(),
+                args: Vec::new(),
+                options: TestRunOptions::default(),
+            }),
+            ..Default::default()
+        };
+        panel.on_source_change(&root.path().join("src/Calc.php"));
+        assert!(panel.auto_pending.is_some());
+        panel.auto_pending = None;
+        panel.on_source_change(&root.path().join("notes.txt"));
+        assert!(panel.auto_pending.is_none());
+        panel.last.as_mut().unwrap().framework = Framework::Pytest;
+        panel.on_source_change(&root.path().join("src/Calc.php"));
+        assert!(panel.auto_pending.is_none());
+    }
+
+    #[test]
     fn planned_tree_uses_root_relative_ids() {
         let dir = ScratchDir::new("plan");
         let root = dir.0.as_path();

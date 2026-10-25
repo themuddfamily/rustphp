@@ -66,8 +66,13 @@ impl TestPanel {
                 .is_some_and(|last| path.starts_with(&last.root))
             && matches!(
                 path.extension().and_then(|extension| extension.to_str()),
-                Some("py" | "pyi" | "feature")
+                Some("py" | "pyi" | "php" | "feature")
             )
+            && (path.extension().and_then(|extension| extension.to_str()) != Some("php")
+                || self
+                    .last
+                    .as_ref()
+                    .is_some_and(|last| last.framework.is_php()))
         {
             self.auto_pending = Some(std::time::Instant::now());
         }
