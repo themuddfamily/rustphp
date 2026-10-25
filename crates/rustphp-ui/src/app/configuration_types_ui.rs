@@ -2,6 +2,62 @@
 //! single ordinary subprocess: compound graphs, HTTP and DAP attachments.
 use super::*;
 use rustphp_project::configuration_types::{ConfigurationSpec, ConfigurationType};
+
+/// A PHP Web Page + browser DAP pair shares one browser launch. The PHP
+/// listener must be ready before js-debug navigates to the Xdebug trigger URL.
+fn php_browser_debug_launch(
+    members: &[RunConfig],
+    root: &Path,
+) -> Result<Option<RunConfig>, String> {
+    if members.len() != 2 {
+        return Ok(None);
+    }
+    let web = members.iter().find(|cfg| {
+        cfg.type_options
+            .as_ref()
+            .is_some_and(|spec| spec.kind == ConfigurationType::PhpWebPage)
+    });
+    let browser = members.iter().find(|cfg| {
+        cfg.type_options
+            .as_ref()
+            .is_some_and(|spec| spec.kind == ConfigurationType::JavaScriptDebug)
+    });
+    let (Some(web), Some(browser)) = (web, browser) else {
+        return Ok(None);
+    };
+    let url = rustphp_run::php::web_page_url(web.type_options.as_ref().unwrap(), true)?;
+    let mut browser = browser.clone();
+    let spec = browser.type_options.as_mut().unwrap();
+    if spec.debug_request != "launch" {
+        return Err(
+            "PHP + browser debugging requires a JavaScript DAP launch configuration".into(),
+        );
+    }
+    let options = spec
+        .debug_options
+        .as_object_mut()
+        .ok_or("DAP options must be a JSON object")?;
+    match options.get("type").and_then(serde_json::Value::as_str) {
+        Some("pwa-node") => {
+            options.remove("program");
+            options.remove("runtimeExecutable");
+            options.remove("skipFiles");
+            options.insert("type".into(), serde_json::json!("pwa-chrome"));
+        }
+        Some("pwa-chrome" | "pwa-msedge") => {}
+        _ => {
+            return Err(
+                "PHP + browser debugging requires a Chrome or Edge js-debug DAP launch".into(),
+            )
+        }
+    }
+    options.insert("url".into(), serde_json::json!(url));
+    options
+        .entry("webRoot")
+        .or_insert_with(|| serde_json::json!(root));
+    Ok(Some(browser))
+}
+
 impl IdeApp {
     /// Returns true after consuming a special intent. Ordinary factories are
     /// lowered by launch_now and retain the existing run/test/debug pipelines.
@@ -45,6 +101,21 @@ impl IdeApp {
                 match rustphp_project::configuration_types::compound_members(&cfg.name, &configs) {
                     Ok(members) => {
                         let members = members.into_iter().cloned().collect::<Vec<_>>();
+                        if mode == crate::run_context::RunMode::Debug {
+                            match php_browser_debug_launch(&members, &self.project_root()) {
+                                Ok(Some(browser)) => {
+                                    if self.ensure_php_listening().is_some() {
+                                        self.start_configuration_adapter(browser);
+                                    }
+                                    return true;
+                                }
+                                Ok(None) => {}
+                                Err(error) => {
+                                    self.set_status(error);
+                                    return true;
+                                }
+                            }
+                        }
                         for member in members {
                             self.launch_config(member, mode);
                         }
@@ -279,5 +350,77 @@ impl IdeApp {
             }
             Err(error) => self.set_status(format!("Cannot connect debug adapter: {error}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair() -> Vec<RunConfig> {
+        let mut web = ConfigurationSpec::new(ConfigurationType::PhpWebPage);
+        web.target = "/cart?item=7".into();
+        web.php.ide_key = "SHOP".into();
+        let mut browser = ConfigurationSpec::new(ConfigurationType::JavaScriptDebug);
+        browser.executable = "node".into();
+        browser.adapter_arguments = vec!["dapDebugServer.js".into(), "$Port$".into()];
+        vec![
+            RunConfig {
+                name: "browser".into(),
+                type_options: Some(browser),
+                ..Default::default()
+            },
+            RunConfig {
+                name: "web".into(),
+                type_options: Some(web),
+                ..Default::default()
+            },
+        ]
+    }
+
+    #[test]
+    fn php_browser_compound_launches_one_browser_with_php_trigger() {
+        let members = pair();
+        let browser = php_browser_debug_launch(&members, Path::new("/shop"))
+            .unwrap()
+            .unwrap();
+        let options = &browser.type_options.as_ref().unwrap().debug_options;
+        let web = members[1].type_options.as_ref().unwrap();
+        assert_eq!(options["type"], "pwa-chrome");
+        assert_eq!(
+            options["url"],
+            rustphp_run::php::web_page_url(web, true).unwrap()
+        );
+        assert!(options["url"]
+            .as_str()
+            .unwrap()
+            .contains("XDEBUG_SESSION_START=SHOP"));
+        assert_eq!(options["webRoot"], "/shop");
+        assert_eq!(
+            members[0].type_options.as_ref().unwrap().debug_options["type"],
+            "pwa-node"
+        );
+    }
+
+    #[test]
+    fn php_browser_compound_preserves_explicit_browser_settings_and_rejects_attach() {
+        let mut members = pair();
+        let spec = members[0].type_options.as_mut().unwrap();
+        spec.debug_options = serde_json::json!({"type":"pwa-msedge","userDataDir":"/private-profile","webRoot":"/custom","url":"http://old"});
+        let browser = php_browser_debug_launch(&members, Path::new("/shop"))
+            .unwrap()
+            .unwrap();
+        let options = &browser.type_options.as_ref().unwrap().debug_options;
+        assert_eq!(options["type"], "pwa-msedge");
+        assert_eq!(options["userDataDir"], "/private-profile");
+        assert_eq!(options["webRoot"], "/custom");
+        assert_ne!(options["url"], "http://old");
+        members[0].type_options.as_mut().unwrap().debug_request = "attach".into();
+        assert!(php_browser_debug_launch(&members, Path::new("/shop")).is_err());
+        members[0].type_options.as_mut().unwrap().debug_request = "launch".into();
+        members[1].type_options.as_mut().unwrap().kind = ConfigurationType::PhpRemoteDebug;
+        assert!(php_browser_debug_launch(&members, Path::new("/shop"))
+            .unwrap()
+            .is_none());
     }
 }
