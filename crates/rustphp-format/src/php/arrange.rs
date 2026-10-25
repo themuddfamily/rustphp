@@ -296,6 +296,12 @@ pub fn php_rearrange_edits_with(
     Ok(result)
 }
 
+/// Rearrange Code on a whole file.
+pub fn rearrange_php(text: &str, style: &PhpStyle) -> Result<String, PhpFormatError> {
+    let edits = php_rearrange_edits(text, style)?;
+    Ok(apply(text, &edits))
+}
+
 #[cfg(test)]
 mod overridden_tests {
     use super::*;
@@ -320,10 +326,4 @@ mod overridden_tests {
             "{out}"
         );
     }
-}
-
-/// Rearrange Code on a whole file.
-pub fn rearrange_php(text: &str, style: &PhpStyle) -> Result<String, PhpFormatError> {
-    let edits = php_rearrange_edits(text, style)?;
-    Ok(apply(text, &edits))
 }

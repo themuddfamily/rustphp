@@ -68,6 +68,13 @@ type Job = (
     rustphp_core::TaskHandle<Found>,
 );
 
+#[derive(Clone)]
+pub(super) struct CrossFileIntention {
+    title: String,
+    path: PathBuf,
+    edits: Vec<(TextRange, String)>,
+}
+
 #[derive(Default)]
 pub(super) struct PhpInspections {
     /// The semantic database for one PHP index generation.
@@ -81,7 +88,7 @@ pub(super) struct PhpInspections {
     /// Intentions that create a file, by title (from the last Alt+Enter).
     pub(super) new_files: Vec<(String, PathBuf, String)>,
     /// Intentions that edit another file (create a member there), by title.
-    pub(super) other_files: Vec<(String, PathBuf, Vec<(TextRange, String)>)>,
+    pub(super) other_files: Vec<CrossFileIntention>,
 }
 
 /// Inspects `path` (the overlay text is set by the caller) with parser errors.
@@ -358,7 +365,15 @@ impl IdeApp {
             .collect();
         self.php_inspections.other_files = found
             .iter()
-            .filter_map(|i| i.other_file.clone().map(|(p, e)| (i.title.clone(), p, e)))
+            .filter_map(|i| {
+                i.other_file
+                    .clone()
+                    .map(|(path, edits)| CrossFileIntention {
+                        title: i.title.clone(),
+                        path,
+                        edits,
+                    })
+            })
             .collect();
         found
             .into_iter()
@@ -374,11 +389,11 @@ impl IdeApp {
     /// extension. Returns whether `title` was one of them.
     pub(super) fn apply_php_intention(&mut self, title: &str) -> bool {
         use rustphp_analysis::php::composer::{RUN_COMPOSER_INSTALL, RUN_COMPOSER_UPDATE};
-        if let Some((_, path, edits)) = self
+        if let Some(CrossFileIntention { path, edits, .. }) = self
             .php_inspections
             .other_files
             .iter()
-            .find(|(t, _, _)| t == title)
+            .find(|item| item.title == title)
             .cloned()
         {
             // Open the class's file and edit it there (one undo step).
