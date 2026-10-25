@@ -826,8 +826,14 @@ pub fn validate(text: &str, project: Option<&Path>) -> Vec<ManifestProblem> {
             };
             match Constraint::parse(constraint) {
                 Err(e) => add(m.value_range.clone(), format!("{e}"), Severity::Error),
-                Ok(_) if section == "require" || section == "require-dev" => {
-                    if let Some(message) = constraint_warning(constraint) {
+                Ok(parsed) if section == "require" || section == "require-dev" => {
+                    if parsed.is_unsatisfiable() {
+                        add(
+                            m.value_range.clone(),
+                            format!("No version can satisfy `{constraint}`; check the intersecting bounds"),
+                            Severity::Error,
+                        );
+                    } else if let Some(message) = constraint_warning(constraint) {
                         add(m.value_range.clone(), message, Severity::Warning);
                     }
                 }
@@ -1286,6 +1292,21 @@ mod tests {
             None
         )
         .is_empty());
+    }
+
+    #[test]
+    fn impossible_require_constraints_are_inspected_without_inventing_a_fix() {
+        let text = r#"{"require":{"a/b":">=2 <1","c/d":"^2 <2","e/f":">=2 <1 || ^3"},"require-dev":{"g/h":">1 <=1"},"conflict":{"i/j":">2 <1"}}"#;
+        let found = messages(text, None);
+        let impossible = |value: &str| found.iter().any(|(range, severity, message)| {
+            range == value && *severity == Severity::Error
+                && message.contains("No version can satisfy")
+        });
+        assert!(impossible("\">=2 <1\""), "{found:#?}");
+        assert!(impossible("\">1 <=1\""), "{found:#?}");
+        assert!(!impossible("\"^2 <2\""), "pre-releases can satisfy it: {found:#?}");
+        assert!(!impossible("\">=2 <1 || ^3\""), "one branch is valid: {found:#?}");
+        assert!(!impossible("\">2 <1\""), "conflict does not require an installable version");
     }
 
     #[test]

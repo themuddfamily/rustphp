@@ -355,6 +355,40 @@ impl Constraint {
     pub fn matches_str(&self, version: &str) -> bool {
         ComposerVersion::parse(version).is_some_and(|v| self.matches(&v))
     }
+
+    /// Whether every alternative has contradictory numeric bounds. This is
+    /// deliberately conservative: branch aliases and inequality exclusions
+    /// are not enough on their own to prove that nothing can be installed.
+    pub fn is_unsatisfiable(&self) -> bool {
+        self.alternatives.iter().all(|all| {
+            if all.iter().any(|s| s.version.branch.is_some()) {
+                return false;
+            }
+            let mut lower: Option<(&ComposerVersion, bool)> = None;
+            let mut upper: Option<(&ComposerVersion, bool)> = None;
+            for simple in all {
+                if matches!(simple.op, Op::Ge | Op::Gt | Op::Eq) {
+                    let inclusive = simple.op != Op::Gt;
+                    if lower.is_none_or(|(v, included)| {
+                        simple.version > *v || (simple.version == *v && !inclusive && included)
+                    }) {
+                        lower = Some((&simple.version, inclusive));
+                    }
+                }
+                if matches!(simple.op, Op::Le | Op::Lt | Op::Eq) {
+                    let inclusive = simple.op != Op::Lt;
+                    if upper.is_none_or(|(v, included)| {
+                        simple.version < *v || (simple.version == *v && !inclusive && included)
+                    }) {
+                        upper = Some((&simple.version, inclusive));
+                    }
+                }
+            }
+            lower.zip(upper).is_some_and(|((lo, lo_in), (hi, hi_in))| {
+                lo > hi || (lo == hi && (!lo_in || !hi_in))
+            })
+        })
+    }
 }
 
 /// Splits on `||` (and the deprecated single `|`).
@@ -673,6 +707,16 @@ mod tests {
         assert!(!ok("dev-main", "1.0"));
         assert!(ok("1.0.x-dev as 1.0.0", "1.0.x-dev"));
         assert!(ok("@dev", "3.0"));
+    }
+
+    #[test]
+    fn detects_only_proven_impossible_numeric_intersections() {
+        for text in [">=2 <1", ">=2 <=1", ">1 <=1", "1.2 2.0", "^3 <2", ">=2 <1 || >4 <3"] {
+            assert!(Constraint::parse(text).unwrap().is_unsatisfiable(), "{text}");
+        }
+        for text in ["^2", ">=1 <2", ">=2 <1 || ^3", "^2 <2", "dev-main", "!=1.0", "@dev"] {
+            assert!(!Constraint::parse(text).unwrap().is_unsatisfiable(), "{text}");
+        }
     }
 
     #[test]
