@@ -506,6 +506,13 @@ pub fn single_to_double_quotes(text: &str, offset: usize) -> Option<Vec<(TextRan
         || !body[prefix..].starts_with('\'')
         || !body.ends_with('\'')
         || body.len() < prefix + 2
+        || body.as_bytes()[..body.len() - 1]
+            .iter()
+            .rev()
+            .take_while(|&&b| b == b'\\')
+            .count()
+            % 2
+            != 0
     {
         return None;
     }

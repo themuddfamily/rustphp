@@ -216,7 +216,12 @@ fn quote_conversion_intention() {
     assert!(ed("<?php $a = \"|x\";").php_intentions().is_empty());
     // Alt+Enter is available while typing a string; an unterminated literal
     // must not panic or offer a conversion that would drop its last character.
-    for source in ["<?php $a = '|", "<?php $a = 'abc|", "<?php $a = b'abc|"] {
+    for source in [
+        "<?php $a = '|",
+        "<?php $a = 'abc|",
+        "<?php $a = b'abc|",
+        r"<?php $a = 'abc\'|",
+    ] {
         assert!(ed(source).php_intentions().is_empty(), "{source}");
     }
 }
