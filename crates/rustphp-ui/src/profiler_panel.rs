@@ -32,6 +32,12 @@ pub enum SortBy {
     TotTime,
     CumTime,
     Calls,
+    OwnMemory,
+    TotalMemory,
+}
+
+fn memory_label(bytes: Option<i64>) -> String {
+    bytes.map_or_else(|| "—".into(), |bytes| format!("{bytes} B"))
 }
 
 pub struct ProfilerPanel {
@@ -187,6 +193,13 @@ impl ProfilerPanel {
                     self.sort = s;
                 }
             }
+            if self.report.as_ref().is_some_and(|report| report.functions.iter().any(|f| f.own_memory_bytes.is_some() || f.total_memory_bytes.is_some())) {
+                for (label, sort) in [("Own memory", SortBy::OwnMemory), ("Total memory", SortBy::TotalMemory)] {
+                    if ui.selectable_label(self.sort == sort, label).clicked() {
+                        self.sort = sort;
+                    }
+                }
+            }
             ui.checkbox(&mut self.project_only, "Project code only");
             ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
@@ -279,6 +292,19 @@ impl ProfilerPanel {
                 v.sort_by(|a, b| r.functions[*b].ncalls.cmp(&r.functions[*a].ncalls));
                 v
             }
+            SortBy::OwnMemory | SortBy::TotalMemory => {
+                let mut v: Vec<usize> = (0..r.functions.len()).collect();
+                let memory = |index: usize| {
+                    let f = &r.functions[index];
+                    if self.sort == SortBy::OwnMemory {
+                        f.own_memory_bytes
+                    } else {
+                        f.total_memory_bytes
+                    }
+                };
+                v.sort_by(|a, b| memory(*b).cmp(&memory(*a)));
+                v
+            }
         };
         if !self.descending {
             order.reverse();
@@ -345,12 +371,16 @@ impl ProfilerPanel {
                     });
                 });
         }
+        let has_memory = r
+            .functions
+            .iter()
+            .any(|f| f.own_memory_bytes.is_some() || f.total_memory_bytes.is_some());
         egui::ScrollArea::both()
             .id_salt("profile_table")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 egui::Grid::new("profile_grid")
-                    .num_columns(6)
+                    .num_columns(if has_memory { 8 } else { 6 })
                     .striped(true)
                     .spacing([14.0, 3.0])
                     .show(ui, |ui| {
@@ -363,6 +393,10 @@ impl ProfilerPanel {
                             "Total/call",
                         ] {
                             ui.label(egui::RichText::new(h).strong());
+                        }
+                        if has_memory {
+                            ui.label(egui::RichText::new("Own memory").strong());
+                            ui.label(egui::RichText::new("Total memory").strong());
                         }
                         ui.end_row();
                         for i in order {
@@ -390,6 +424,10 @@ impl ProfilerPanel {
                             ui.label(format!("{:.6}", f.per_call()));
                             ui.label(format!("{:.4}", f.cumtime));
                             ui.label(format!("{:.6}", f.cum_per_call()));
+                            if has_memory {
+                                ui.label(memory_label(f.own_memory_bytes));
+                                ui.label(memory_label(f.total_memory_bytes));
+                            }
                             ui.end_row();
                         }
                     });
@@ -401,6 +439,14 @@ impl ProfilerPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_cells_distinguish_missing_zero_and_signed_deltas() {
+        assert_eq!(memory_label(None), "—");
+        assert_eq!(memory_label(Some(0)), "0 B");
+        assert_eq!(memory_label(Some(-2048)), "-2048 B");
+        assert_eq!(memory_label(Some(8192)), "8192 B");
+    }
 
     /// QA: only the panel's own ■ stopped "Profile"; Ctrl+F2 and the
     /// toolbar ■ now call [`ProfilerPanel::stop`] too.
