@@ -18,8 +18,14 @@ pub enum SequenceKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolvedExportValue {
-    String { value: String, exact: bool },
-    Sequence { exports: Exports, kind: SequenceKind },
+    String {
+        value: String,
+        exact: bool,
+    },
+    Sequence {
+        exports: Exports,
+        kind: SequenceKind,
+    },
 }
 
 pub const MAX_NAMES: usize = 20_000;
@@ -54,12 +60,17 @@ mod tests {
         let root = crate::parse("__all__ = ['hidden']\n").syntax_node();
         assert_eq!(evaluate(&root), None);
         let mut called = false;
-        assert_eq!(evaluate_with(&root, &mut |_| {
-            called = true;
+        assert_eq!(
+            evaluate_with(&root, &mut |_| {
+                called = true;
+                None
+            }),
             None
-        }), None);
+        );
         assert!(!called, "a PHP-only build must not resolve Python exports");
         assert_eq!(evaluate_binding_with(&root, "__all__", &mut |_| None), None);
-        assert!(crate::php::parse("<?php class Greeter {}\n").errors().is_empty());
+        assert!(crate::php::parse("<?php class Greeter {}\n")
+            .errors()
+            .is_empty());
     }
 }
