@@ -476,12 +476,15 @@ pub fn parse_xml_mapping(file: &Path, xml: &str) -> Vec<Entity> {
     out
 }
 
+/// A file's mapped entities by content hash.
+type ParsedFile = (u64, Arc<Vec<Entity>>);
+
 /// The Doctrine extension of a project.
 pub struct Doctrine {
     /// XML-mapped entities (by lower-case class).
     xml: BTreeMap<String, Entity>,
     /// Attribute/annotation mappings by file: (content hash, entities).
-    cache: RwLock<FxHashMap<PathBuf, (u64, Arc<Vec<Entity>>)>>,
+    cache: RwLock<FxHashMap<PathBuf, ParsedFile>>,
 }
 
 fn hash(text: &str) -> u64 {

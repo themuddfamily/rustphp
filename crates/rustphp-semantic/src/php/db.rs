@@ -366,6 +366,9 @@ thread_local! {
     static AUGMENTING: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// A cached augmented class: (declaration identity, extension stamp, class).
+type Augmented = (usize, u64, Arc<ClassInfo>);
+
 /// The PHP semantic database.
 pub struct PhpDb {
     source: Arc<dyn PhpSource>,
@@ -374,7 +377,7 @@ pub struct PhpDb {
     parses: RwLock<FxHashMap<PathBuf, (u64, PhpParse)>>,
     extensions: RwLock<Vec<Arc<dyn PhpExtension>>>,
     /// Augmented classes: lower-case FQN → (declaration identity, stamp, class).
-    augmented: RwLock<FxHashMap<String, (usize, u64, Arc<ClassInfo>)>>,
+    augmented: RwLock<FxHashMap<String, Augmented>>,
 }
 
 /// How deep the hierarchy walk goes (cycles and pathological chains).

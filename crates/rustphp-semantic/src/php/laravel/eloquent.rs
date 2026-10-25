@@ -947,6 +947,31 @@ impl Eloquent {
     }
 }
 
+/// `ty` with `static` → `model` and `Builder<static>` → `builder`.
+fn bind_static(ty: &PhpType, model: &PhpType, builder: &PhpType) -> PhpType {
+    match ty {
+        PhpType::Static => model.clone(),
+        PhpType::Named { fqn, args } if fqn == BUILDER => {
+            let _ = args;
+            builder.clone()
+        }
+        PhpType::Named { fqn, args } => PhpType::Named {
+            fqn: fqn.clone(),
+            args: args
+                .iter()
+                .map(|a| bind_static(a, model, builder))
+                .collect(),
+        },
+        PhpType::Union(items) => PhpType::Union(
+            items
+                .iter()
+                .map(|a| bind_static(a, model, builder))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 fn dir_stamp(dir: &Path) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -965,14 +990,38 @@ impl PhpExtension for Eloquent {
         Self::is_model(db, class).then(|| self.augment(db, class))
     }
 
+    /// Calls on `Builder<User>` (and relations of a model): the forwarded
+    /// methods' types with `static` bound to the model (the framework's
+    /// trait generics are not always followed).
     fn call_type(
         &self,
-        _db: &PhpDb,
-        _callee: &Callee,
+        db: &PhpDb,
+        callee: &Callee,
         _literal: Option<&str>,
         _args: &[PhpType],
     ) -> Option<PhpType> {
-        None
+        let Callee::Method { receiver, name } = callee else {
+            return None;
+        };
+        let PhpType::Named { fqn, args } = receiver.without_null() else {
+            return None;
+        };
+        if !(fqn.eq_ignore_ascii_case(BUILDER) || db.is_subclass(&fqn, BUILDER)) {
+            return None;
+        }
+        let model = args.first()?.class_names().first()?.to_string();
+        if !db.is_subclass(&model, MODEL) {
+            return None;
+        }
+        let model_ty = PhpType::named(model);
+        let (_, ty) = forwarded_methods()
+            .into_iter()
+            .find(|(m, _)| m.eq_ignore_ascii_case(name))?;
+        let builder = PhpType::Named {
+            fqn: fqn.clone(),
+            args: vec![model_ty.clone()],
+        };
+        Some(bind_static(&ty, &model_ty, &builder))
     }
 
     fn stamp(&self) -> u64 {
@@ -1260,5 +1309,78 @@ class Post extends Model {
             ]
         );
         assert!(schema.tables.contains_key("jobs"));
+    }
+}
+
+#[cfg(test)]
+mod real_tests {
+    use super::*;
+    use crate::php::db::MemorySource;
+    use crate::php::type_at;
+
+    #[test]
+    fn types_queries_of_the_real_skeleton() {
+        let root = Path::new("/tmp/rustpy-work/tmp/p4idx/laravel");
+        let framework = root.join("vendor/laravel/framework/src/Illuminate");
+        if !framework.is_dir() {
+            return;
+        }
+        let source = MemorySource::new();
+        source.insert_dir(&framework.join("Database/Eloquent"));
+        source.insert_dir(&framework.join("Database/Concerns"));
+        source.insert_dir(&framework.join("Foundation/Auth"));
+        source.insert_dir(&root.join("app/Models"));
+        let db = PhpDb::new(Arc::new(source));
+        db.add_extension(Arc::new(Eloquent::new(root)));
+        let path = Path::new("/app/Demo.php");
+        let src = "<?php\nuse App\\Models\\User;\n$q = User::where('email', 'x');\n$user = $q->first();\n$f = User::find(1);\n";
+        db.set_overlay(path, src);
+        let at = |needle: &str| {
+            format!(
+                "{:?}",
+                type_at(
+                    &db,
+                    path,
+                    rustphp_core::TextSize::new(src.find(needle).unwrap() as u32)
+                )
+            )
+        };
+        let user = db.class("App\\Models\\User").unwrap();
+        assert!(
+            user.method("where").is_some(),
+            "augmented: {:?}",
+            user.methods.iter().map(|m| &m.name).collect::<Vec<_>>()
+        );
+        let w = crate::php::db::PhpDb::member(
+            &db,
+            &PhpType::named("App\\Models\\User"),
+            crate::php::db::MemberKind::Method,
+            "where",
+        )
+        .unwrap();
+        assert!(
+            format!("{:?}", w.ty).contains("User"),
+            "member ty {:?} from {}",
+            w.ty,
+            w.class.fqn
+        );
+        assert!(
+            at("$q =").contains("App\\\\Models\\\\User"),
+            "{} / where: {} / User: {} / {}",
+            at("$q ="),
+            at("where("),
+            at("User::"),
+            at("'email'")
+        );
+        assert!(
+            at("$f =").contains("App\\\\Models\\\\User"),
+            "{}",
+            at("$f =")
+        );
+        assert!(
+            at("$user =").contains("App\\\\Models\\\\User"),
+            "{}",
+            at("$user =")
+        );
     }
 }
