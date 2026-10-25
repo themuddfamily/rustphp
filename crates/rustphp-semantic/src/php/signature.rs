@@ -35,14 +35,14 @@ pub struct Callee {
     pub throws: Vec<String>,
 }
 
-fn first_name_text(node: &PhpSyntaxNode) -> Option<String> {
+pub(crate) fn first_name_text(node: &PhpSyntaxNode) -> Option<String> {
     let name = node.children().find(|c| c.kind().node() == Some(N::Name))?;
     rustphp_syntax::php::ast::significant_tokens(&name)
         .next()
         .map(|t| t.text().to_string())
 }
 
-fn identifier_text(node: &PhpSyntaxNode) -> Option<String> {
+pub(crate) fn identifier_text(node: &PhpSyntaxNode) -> Option<String> {
     let ident = node
         .children()
         .find(|c| c.kind().node() == Some(N::Identifier))?;

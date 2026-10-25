@@ -110,6 +110,36 @@ impl IdeApp {
                 Ok(profile)=>{if names.contains(&profile.name){message=Some("A profile with this name exists; rename or copy it before importing".into());}else if state.profile_project{profiles.custom_severities=imported.custom_severities;if let Some(key)=&root_key {profiles.project.entry(key.clone()).or_default().push(profile.clone());profiles.project_active.insert(key.clone(),profile.name);}}else{profiles.custom_severities=imported.custom_severities;profiles.active=profile.name.clone();profiles.ide.push(profile);}},Err(error)=>message=Some(error)}}}
             if ui.add_enabled(!state.profile_path.trim().is_empty(), egui::Button::new("Export XML")).clicked(){if let Ok(profile)=profiles.resolved(root.as_deref()){let path=PathBuf::from(state.profile_path.trim());if let Err(error)=std::fs::write(path,profiles.export_profile(&profile)){message=Some(error.to_string());}}}
         });
+        // PHP profile presets: add (or reset) "rustphp default" / "Strict" and activate it.
+        ui.horizontal(|ui| {
+            ui.label(crate::i18n::tr_static("PHP presets"));
+            for preset in rustphp_analysis::php::registry::profile_presets() {
+                let exists = profiles.ide.iter().any(|p| p.name == preset.name);
+                let label = if exists {
+                    format!("Reset '{}'", preset.name)
+                } else {
+                    format!("Add '{}'", preset.name)
+                };
+                if ui
+                    .button(label)
+                    .on_hover_text(crate::i18n::tr_static(
+                        "Creates the IDE profile from the preset (or resets it) and makes it active",
+                    ))
+                    .clicked()
+                {
+                    match profiles.ide.iter_mut().find(|p| p.name == preset.name) {
+                        Some(existing) => *existing = preset.clone(),
+                        None => profiles.ide.push(preset.clone()),
+                    }
+                    if let Some(key) = &root_key {
+                        profiles.project_active.insert(key.clone(), preset.name.clone());
+                    } else {
+                        profiles.active = preset.name.clone();
+                    }
+                    active = preset.name.clone();
+                }
+            }
+        });
         let project_entry = root_key
             .as_ref()
             .and_then(|key| profiles.project.get(key))

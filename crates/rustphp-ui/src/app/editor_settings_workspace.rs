@@ -452,11 +452,15 @@ impl IdeApp {
                     "json",
                     "yaml",
                     "markdown",
+                    "css",
+                    "javascript",
+                    "xml",
+                    "xpath",
                     "file reference",
                 ] {
                     toggle(ui, &mut e.injections_disabled, language, language);
                 }
-                ui.label("Rules match a Python string's literal content prefix and the containing file mask. Explicit language comments and temporary injections remain source-authoritative.");
+                ui.label("Rules match a string's literal content prefix and the containing file mask. PHP rules may instead name a function or method (`mysqli_query`, `Repo::native`) and a 0-based parameter index. Explicit language comments (`// language=SQL`, `/** @lang SQL */`), `#[Language]` parameters and temporary injections remain source-authoritative.");
                 let mut remove = None;
                 for (index, rule) in e.injection_rules.iter_mut().enumerate() {
                     ui.push_id(index, |ui| {
@@ -464,7 +468,18 @@ impl IdeApp {
                             ui.checkbox(&mut rule.enabled, "Enabled");
                             ui.text_edit_singleline(&mut rule.language);
                             ui.text_edit_singleline(&mut rule.file_masks);
-                            ui.text_edit_singleline(&mut rule.prefix);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut rule.prefix).hint_text("prefix"),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut rule.function)
+                                    .hint_text("PHP function or Class::method"),
+                            );
+                            ui.add(
+                                egui::DragValue::new(&mut rule.parameter)
+                                    .range(0..=31)
+                                    .prefix("parameter "),
+                            );
                             if ui.button("Remove").clicked() {
                                 remove = Some(index);
                             }
@@ -480,6 +495,7 @@ impl IdeApp {
                         file_masks: "*.py".into(),
                         prefix: "SELECT ".into(),
                         enabled: true,
+                        ..Default::default()
                     });
                 }
             }
@@ -1000,6 +1016,7 @@ mod connected_fixtures {
                 file_masks: "*.py".into(),
                 prefix: "SELECT ".into(),
                 enabled: true,
+                ..Default::default()
             });
         app.sync_editor_preferences();
         let index = app.active.unwrap();

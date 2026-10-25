@@ -1,12 +1,12 @@
-15:14 PhpThisInStaticContextInspection: '$this' cannot be used in a static method
-15:21 PhpUndefinedFieldInspection: Property 'value' not found in 'Flow'
-20:13 PhpAssignmentInConditionInspection: Assignment in condition; did you mean '=='?
-23:16 PhpLooseComparisonInspection: Loose comparison '=='; consider '===' [fix: Replace with '===']
-26:14 PhpDivisionByZeroInspection: Division by zero
+16:14 PhpThisInStaticContextInspection: '$this' cannot be used in a static method
+16:21 PhpUndefinedFieldInspection: Property 'value' not found in 'Flow'
+21:13 PhpAssignmentInConditionInspection: Assignment in condition; did you mean '=='?
+24:16 PhpLooseComparisonInspection: Loose comparison '=='; consider '===' [fix: Replace with '===']
 27:14 PhpDivisionByZeroInspection: Division by zero
-28:25 PhpDivisionByZeroInspection: Division by zero
-29:9 PhpNewResultUnusedInspection: The created object is not used
-30:9 PhpPrintfArgumentCountInspection: The format expects 2 argument(s), 1 given
-33:18 PhpNonExhaustiveMatchInspection: Match is not exhaustive: missing Status::Closed [fix: Add the missing arms]
-42:9 PhpUnreachableStatementInspection: Unreachable statement
-50:17 PhpUnreachableStatementInspection: Unreachable statement
+28:14 PhpDivisionByZeroInspection: Division by zero
+29:25 PhpDivisionByZeroInspection: Division by zero
+30:9 PhpNewResultUnusedInspection: The created object is not used
+31:9 PhpPrintfArgumentCountInspection: The format expects 2 argument(s), 1 given
+34:18 PhpNonExhaustiveMatchInspection: Match is not exhaustive: missing Status::Closed [fix: Add the missing arms]
+43:9 PhpUnreachableStatementInspection: Unreachable statement
+51:17 PhpUnreachableStatementInspection: Unreachable statement
