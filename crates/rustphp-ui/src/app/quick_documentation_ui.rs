@@ -383,12 +383,15 @@ impl IdeApp {
             self.documentation.shown_hover = None;
             return;
         };
-        let Some((_, file)) = self.analysis_file(i) else {
-            self.documentation.hover = None;
-            self.documentation.shown_hover = None;
-            return;
+        let php = self.tabs[i].state.language == Language::Php;
+        let start = if php {
+            self.php_hover_target(i, offset)
+        } else {
+            self.analysis_file(i)
+                .and_then(|(_, file)| features::ident_at(&file, offset))
+                .map(|token| token.text_range().start())
         };
-        let Some(token) = features::ident_at(&file, offset) else {
+        let Some(start) = start else {
             self.documentation.hover = None;
             self.documentation.shown_hover = None;
             return;
@@ -397,7 +400,7 @@ impl IdeApp {
             editor: self.tabs[i].view.id,
             document: self.tabs[i].state.doc.identity(),
             version: self.tabs[i].state.doc.version(),
-            offset: token.text_range().start(),
+            offset: start,
         };
         let now = ui.input(|input| input.time);
         if self
@@ -411,7 +414,11 @@ impl IdeApp {
         let since = self.documentation.hover.as_ref().unwrap().1;
         let delay = delay_ms.clamp(100, 5000) as f64 / 1000.0;
         if now - since >= delay && self.documentation.shown_hover.as_ref() != Some(&target) {
-            self.open_documentation_at(i, offset, false);
+            if php {
+                self.php_hover_documentation(i, offset);
+            } else {
+                self.open_documentation_at(i, offset, false);
+            }
             self.documentation.shown_hover = Some(target);
         } else if now - since < delay {
             ui.ctx()

@@ -196,6 +196,9 @@ pub fn change_signature(
         let Some(text) = ws.text(&decl_path) else {
             continue;
         };
+        if let Some((range, new_doc)) = rewrite_doc_params(&text, &decl, &current.params, params) {
+            edits.add(&decl_path, range, new_doc);
+        }
         let Some(list) = decl.children().find(|c| kind(c) == Some(N::ParamList)) else {
             continue;
         };
@@ -434,4 +437,80 @@ pub fn change_signature(
         ops: edits.into_ops()?,
         warnings,
     })
+}
+
+/// The `@param` lines of a declaration's PHPDoc rewritten for the new
+/// parameter list (renamed, reordered, removed; new ones added).
+fn rewrite_doc_params(
+    text: &str,
+    decl: &PhpSyntaxNode,
+    old: &[ParamSpec],
+    new: &[ParamSpec],
+) -> Option<(rustphp_core::TextRange, String)> {
+    let doc = rustphp_syntax::php::query::doc_comment(decl)?;
+    let doc_text = doc.text();
+    let base = usize::from(doc.text_range().start());
+    let lines: Vec<(usize, &str)> = {
+        let mut out = Vec::new();
+        let mut offset = 0;
+        for line in doc_text.split_inclusive('\n') {
+            out.push((offset, line));
+            offset += line.len();
+        }
+        out
+    };
+    let param_lines: Vec<usize> = (0..lines.len())
+        .filter(|&i| lines[i].1.contains("@param"))
+        .collect();
+    let (&first, &last) = (param_lines.first()?, param_lines.last()?);
+    if param_lines.len() != last - first + 1 {
+        return None; // interleaved text: left alone
+    }
+    let prefix: String = {
+        let line = lines[first].1;
+        let at = line.find("@param")?;
+        line[..at].to_string()
+    };
+    let by_name = |name: &str| {
+        param_lines.iter().find_map(|&i| {
+            let line = lines[i].1.trim_end_matches(['\n', '\r']);
+            let dollar = format!("${name}");
+            line.split_whitespace()
+                .any(|w| w == dollar || w == format!("...{dollar}") || w == format!("&{dollar}"))
+                .then(|| line.to_string())
+        })
+    };
+    let mut out = String::new();
+    for p in new {
+        let line = match p.old_index.and_then(|i| old.get(i)) {
+            Some(o) => match by_name(&o.name) {
+                Some(l) if o.name != p.name => {
+                    l.replace(&format!("${}", o.name), &format!("${}", p.name))
+                }
+                Some(l) => l,
+                None => format!(
+                    "{prefix}@param {} ${}",
+                    if p.ty.is_empty() { "mixed" } else { &p.ty },
+                    p.name
+                ),
+            },
+            None => format!(
+                "{prefix}@param {} ${}",
+                if p.ty.is_empty() { "mixed" } else { &p.ty },
+                p.name
+            ),
+        };
+        out.push_str(&line);
+        out.push('\n');
+    }
+    let start = base + lines[first].0;
+    let end = base + lines[last].0 + lines[last].1.len();
+    let had_newline = lines[last].1.ends_with('\n');
+    if !had_newline {
+        out.pop();
+    }
+    if text[start..end] == out {
+        return None;
+    }
+    Some((super::syntax::range(start, end), out))
 }

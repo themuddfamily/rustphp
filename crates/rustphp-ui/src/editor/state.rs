@@ -534,6 +534,8 @@ pub struct EditorState {
     pub usage_highlights: Vec<(TextRange, bool)>,
     /// Caret offset the usage highlights were computed for.
     pub usage_highlight_caret: Option<(u64, TextSize)>,
+    /// PHP: where the last paste went and its text (for imports on paste).
+    pub last_paste: Option<(TextSize, String)>,
     /// Document version the semantic diagnostics were computed for.
     pub semantic_version: Option<u64>,
     /// Document version last pushed to the analysis database.
@@ -627,6 +629,7 @@ impl EditorState {
             prose_findings: None,
             usage_highlights: Vec::new(),
             usage_highlight_caret: None,
+            last_paste: None,
             semantic_version: None,
             synced_version: None,
             selection_history: Vec::new(),
