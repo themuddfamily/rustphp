@@ -12,9 +12,11 @@ fn php_only_index_does_not_extract_python_symbols() {
     let source = "class Model:\n    def save(self): pass\n";
     assert!(rustphp_index::extract(source).symbols.is_empty());
     let parsed = rustphp_syntax::parse(source);
-    assert!(rustphp_index::extract::extract_from(&parsed.syntax_node(), source)
-        .symbols
-        .is_empty());
+    assert!(
+        rustphp_index::extract::extract_from(&parsed.syntax_node(), source)
+            .symbols
+            .is_empty()
+    );
 }
 
 #[test]
@@ -23,9 +25,10 @@ fn native_php_index_keeps_scanning_declarations() {
 
     let source = "<?php namespace App; class Model { public function save(): void {} }";
     let symbols = scan(source);
-    assert!(symbols.symbols.iter().any(|symbol| {
-        symbol.fqn == "App\\Model" && symbol.kind == PhpSymbolKind::Class
-    }));
+    assert!(symbols
+        .symbols
+        .iter()
+        .any(|symbol| { symbol.fqn == "App\\Model" && symbol.kind == PhpSymbolKind::Class }));
     assert!(symbols.symbols.iter().any(|symbol| {
         symbol.fqn == "App\\Model::save" && symbol.kind == PhpSymbolKind::Method
     }));
