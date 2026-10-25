@@ -377,22 +377,49 @@ mod tests {
         for template in php_live_templates() {
             let result = expand(&template, &ctx());
             assert!(!result.text.is_empty(), "{}", template.abbreviation);
-            assert!(!result.text.contains("$END$"), "{}: {}", template.abbreviation, result.text);
-            assert!(result.caret() <= result.text.len(), "{}", template.abbreviation);
-            assert!(result.tab_stops.iter().all(|(start, end, _)| {
-                start <= end && *end <= result.text.len()
-                    && result.text.is_char_boundary(*start) && result.text.is_char_boundary(*end)
-            }), "{}: {:?}", template.abbreviation, result.tab_stops);
+            assert!(
+                !result.text.contains("$END$"),
+                "{}: {}",
+                template.abbreviation,
+                result.text
+            );
+            assert!(
+                result.caret() <= result.text.len(),
+                "{}",
+                template.abbreviation
+            );
+            assert!(
+                result.tab_stops.iter().all(|(start, end, _)| {
+                    start <= end
+                        && *end <= result.text.len()
+                        && result.text.is_char_boundary(*start)
+                        && result.text.is_char_boundary(*end)
+                }),
+                "{}: {:?}",
+                template.abbreviation,
+                result.tab_stops
+            );
         }
-        assert_eq!(expand(find("@param").unwrap(), &ctx()).text, "@param mixed $name");
-        assert!(expand(find("phpunit").unwrap(), &ctx()).text.contains("testSomething()"));
-        assert!(expand(find("it").unwrap(), &ctx()).text.contains("it('works', function"));
+        assert_eq!(
+            expand(find("@param").unwrap(), &ctx()).text,
+            "@param mixed $name"
+        );
+        assert!(expand(find("phpunit").unwrap(), &ctx())
+            .text
+            .contains("testSomething()"));
+        assert!(expand(find("it").unwrap(), &ctx())
+            .text
+            .contains("it('works', function"));
         let pest_test = matching("test", TemplateContext::PhpStatement)
             .into_iter()
             .find(|t| t.abbreviation == "test")
             .unwrap();
-        assert!(expand(pest_test, &ctx()).text.contains("test('example', function"));
-        assert!(expand(find("__inv").unwrap(), &ctx()).text.contains("__invoke("));
+        assert!(expand(pest_test, &ctx())
+            .text
+            .contains("test('example', function"));
+        assert!(expand(find("__inv").unwrap(), &ctx())
+            .text
+            .contains("__invoke("));
     }
 
     #[test]

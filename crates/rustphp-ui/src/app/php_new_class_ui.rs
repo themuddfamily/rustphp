@@ -353,10 +353,16 @@ impl IdeApp {
             return Err("Choose an absolute directory".into());
         }
         if let Some(project) = &self.project {
-            if dir.components().any(|part| matches!(part, std::path::Component::ParentDir)) {
+            if dir
+                .components()
+                .any(|part| matches!(part, std::path::Component::ParentDir))
+            {
                 return Err("The directory must be inside the project".into());
             }
-            let existing = dir.ancestors().find(|path| path.exists()).ok_or("Invalid directory")?;
+            let existing = dir
+                .ancestors()
+                .find(|path| path.exists())
+                .ok_or("Invalid directory")?;
             let real_directory = existing
                 .canonicalize()
                 .map_err(|e| format!("Cannot resolve {}: {e}", existing.display()))?;
@@ -456,9 +462,17 @@ mod tests {
         assert!(app.create_php_class(&st).is_err());
 
         for (kind, name, declaration) in [
-            (ClassKind::Interface, "Repository", "interface Repository extends BaseRepository"),
+            (
+                ClassKind::Interface,
+                "Repository",
+                "interface Repository extends BaseRepository",
+            ),
             (ClassKind::Trait, "TracksChanges", "trait TracksChanges"),
-            (ClassKind::Enum, "Status", "enum Status: string implements Countable"),
+            (
+                ClassKind::Enum,
+                "Status",
+                "enum Status: string implements Countable",
+            ),
         ] {
             app.open_new_php_class(root.join("src/Http"), kind);
             let Dialog::NewPhpClass(mut state) = std::mem::replace(&mut app.dialog, Dialog::None)
@@ -480,18 +494,27 @@ mod tests {
             let text = std::fs::read_to_string(&path).unwrap();
             assert!(text.contains("namespace App\\Http;"), "{text}");
             assert!(text.contains(declaration), "{text}");
-            assert!(app.tabs.iter().any(|tab| tab.state.path.as_deref() == Some(path.as_path())));
+            assert!(app
+                .tabs
+                .iter()
+                .any(|tab| tab.state.path.as_deref() == Some(path.as_path())));
         }
 
         st.request.name = "Escaped".into();
         st.directory = root.join("src/../outside").display().to_string();
-        assert!(app.create_php_class(&st).is_err(), "parent traversal is not a project directory");
+        assert!(
+            app.create_php_class(&st).is_err(),
+            "parent traversal is not a project directory"
+        );
         #[cfg(unix)]
         {
             let outside = tempfile::tempdir().unwrap();
             std::os::unix::fs::symlink(outside.path(), root.join("src/linked")).unwrap();
             st.directory = root.join("src/linked").display().to_string();
-            assert!(app.create_php_class(&st).is_err(), "a symlink cannot leave the project");
+            assert!(
+                app.create_php_class(&st).is_err(),
+                "a symlink cannot leave the project"
+            );
             assert!(!outside.path().join("Escaped.php").exists());
         }
     }
