@@ -195,6 +195,27 @@ fn django_context(file: &FileInfo) -> bool {
             })
 }
 
+/// Whether a variable/key name suggests a secret (`password`, `api_key`, …
+/// but not `password_field`); shared with the PHP inspections.
+pub(crate) fn is_secret_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    SECRET_WORDS.iter().any(|w| lower.contains(w))
+        && !NOT_SECRET_SUFFIXES.iter().any(|s| lower.ends_with(s))
+}
+
+/// Whether a literal value is an obvious placeholder, not a secret.
+pub(crate) fn is_placeholder_secret(v: &str) -> bool {
+    v.trim().is_empty()
+        || v.starts_with('<')
+        || v.starts_with('{')
+        || v.starts_with('$')
+        || v.starts_with('%')
+        || v.chars()
+            .all(|c| c == '*' || c == 'x' || c == 'X' || c == '.')
+        || v.eq_ignore_ascii_case("changeme")
+        || v.eq_ignore_ascii_case("none")
+}
+
 fn check_secret(name: &str, value: &ast::Expr, sink: &mut Sink) {
     let lower = name.to_lowercase();
     if !SECRET_WORDS.iter().any(|w| lower.contains(w))

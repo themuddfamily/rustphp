@@ -634,6 +634,12 @@ pub(crate) fn composer_json_diagnostics(
     source: &str,
     project: Option<&Path>,
 ) -> Vec<rustphp_core::Diagnostic> {
+    let lock_state: Vec<rustphp_core::Diagnostic> = project
+        .map(|root| rustphp_analysis::php::composer::inspect_composer_json(root, source))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| p.diagnostic)
+        .collect();
     editing::validate(source, project)
         .into_iter()
         .filter(|p| !p.message.starts_with("Invalid JSON"))
@@ -651,6 +657,7 @@ pub(crate) fn composer_json_diagnostics(
                 }
             }
         })
+        .chain(lock_state)
         .collect()
 }
 

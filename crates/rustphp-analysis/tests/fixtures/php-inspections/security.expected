@@ -1,0 +1,17 @@
+6:20 PhpUnusedPrivateFieldInspection: Private property 'Unsafe::$apiKey' is never used
+6:30 PhpSecurityHardcodedSecretInspection: Hardcoded secret 'apiKey' in source code
+7:20 PhpUnusedPrivateFieldInspection: Private property 'Unsafe::$passwordField' is never used
+12:9 PhpSecurityEvalInspection: 'eval()' of dynamic code can execute injected code
+14:9 PhpSecurityEvalInspection: 'assert()' with a string evaluates it as code
+15:19 PhpSecurityUnserializeInspection: 'unserialize()' without 'allowed_classes' can instantiate arbitrary objects [fix: Add ['allowed_classes' => false]]
+17:9 PhpSecurityShellInjectionInspection: 'exec()' with a command built from variables: escape them with escapeshellarg()
+19:9 PhpSecurityShellInjectionInspection: 'shell_exec()' with a command built from variables: escape them with escapeshellarg()
+20:16 PhpSecurityShellInjectionInspection: Shell command built from variables: escape them with escapeshellarg()
+21:9 PhpSecurityExtractInspection: 'extract()' of request data lets the client overwrite any variable
+22:18 PhpSecuritySqlInjectionInspection: SQL built from request data: use a prepared statement with bound parameters
+23:17 PhpSecurityWeakPasswordHashInspection: 'md5()' is not suitable for passwords: use password_hash()
+24:18 PhpSecurityInsecureRandomInspection: 'mt_rand()' is predictable: use random_bytes() or random_int() for secrets
+26:9 PhpSecurityTlsVerificationInspection: TLS certificate verification is disabled
+27:20 PhpSecurityTlsVerificationInspection: TLS certificate verification is disabled
+27:53 PhpSecurityHardcodedSecretInspection: Hardcoded secret 'password' in source code
+28:21 PhpSecurityHardcodedSecretInspection: Hardcoded secret 'password' in source code

@@ -26,7 +26,9 @@ fn stub_dir() -> &'static Path {
 
 fn db_with(files: &[(PathBuf, String)]) -> PhpDb {
     let source = MemorySource::new();
-    for dir in ["Core", "standard", "SPL", "date", "pcre", "json"] {
+    for dir in [
+        "Core", "standard", "SPL", "date", "pcre", "json", "random", "curl",
+    ] {
         source.insert_dir(&stub_dir().join(dir));
     }
     for (path, text) in files {
@@ -54,6 +56,28 @@ fn render(text: &str, problems: &[Problem]) -> String {
     out
 }
 
+/// Fixture directives in `// key: value` comment lines: `level: 7.4`,
+/// `enable: CodeA, CodeB` (or `all`) for inspections off by default,
+/// `composer: {json}` (a `composer.json` at `/project`).
+fn directives(text: &str) -> (Options, Vec<String>) {
+    let mut options = Options::default();
+    let mut enabled = Vec::new();
+    for line in text.lines().take(12) {
+        let Some(rest) = line.trim().strip_prefix("// ") else {
+            continue;
+        };
+        if let Some(level) = rest.strip_prefix("level:") {
+            options.level = signature::parse_version(level);
+        } else if let Some(list) = rest.strip_prefix("enable:") {
+            enabled.extend(list.split(',').map(|s| s.trim().to_string()));
+        } else if let Some(json) = rest.strip_prefix("composer:") {
+            options.composer =
+                composer::ComposerFacts::parse(Path::new("/project"), json.trim()).map(Arc::new);
+        }
+    }
+    (options, enabled)
+}
+
 #[test]
 fn golden_fixtures() {
     let mut names: Vec<PathBuf> = std::fs::read_dir(fixtures())
@@ -72,7 +96,12 @@ fn golden_fixtures() {
             path.file_name().unwrap().to_string_lossy()
         ));
         let db = db_with(&[(virtual_path.clone(), text.clone())]);
-        let problems = inspect(&db, &virtual_path);
+        let (options, enabled) = directives(&text);
+        let mut problems = inspect_with(&db, &virtual_path, &options);
+        problems.retain(|p| {
+            let code = p.diagnostic.code.as_str();
+            registry::enabled_by_default(code) || enabled.iter().any(|e| e == code || e == "all")
+        });
         let actual = render(&text, &problems);
         let expected_path = path.with_extension("expected");
         if update {
@@ -198,9 +227,13 @@ fn php_corpus_counts() {
     let started = std::time::Instant::now();
     let mut counts: std::collections::BTreeMap<String, (usize, usize, Vec<String>)> =
         Default::default();
+    let options = Options {
+        level: Some((8, 4)),
+        composer: None,
+    };
     for path in &targets {
         let laravel = path.to_string_lossy().contains("laravel");
-        for p in inspect(&db, path) {
+        for p in inspect_with(&db, path, &options) {
             let entry = counts.entry(p.diagnostic.code.to_string()).or_default();
             if laravel {
                 entry.0 += 1
@@ -233,4 +266,225 @@ fn php_corpus_counts() {
             eprintln!("    {s}");
         }
     }
+}
+
+/// Applies non-overlapping edits (any order).
+fn apply(text: &str, edits: &[(rustphp_core::TextRange, String)]) -> String {
+    let mut edits = edits.to_vec();
+    edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start()));
+    let mut out = text.to_string();
+    for (range, new) in edits {
+        out.replace_range(usize::from(range.start())..usize::from(range.end()), &new);
+    }
+    out
+}
+
+/// The intention titled `title` at the `<|>` marker, applied.
+fn intention(source: &str, title: &str, level: Option<(u8, u8)>) -> Option<String> {
+    let at = source.find("<|>").expect("caret marker");
+    let text = source.replace("<|>", "");
+    let path = PathBuf::from("/project/intention.php");
+    let db = db_with(&[(path.clone(), text.clone())]);
+    let options = Options {
+        level,
+        ..Default::default()
+    };
+    let candidates = |short: &str| -> Vec<String> {
+        if short == "Carbon" {
+            vec!["Carbon\\Carbon".into()]
+        } else {
+            Vec::new()
+        }
+    };
+    let found = intentions::intentions_at(
+        &db,
+        &path,
+        rustphp_core::TextSize::from(at as u32),
+        &options,
+        &candidates,
+    );
+    let titles: Vec<String> = found.iter().map(|i| i.title.clone()).collect();
+    let chosen = found.into_iter().find(|i| i.title == title);
+    if chosen.is_none() {
+        eprintln!("available at caret: {titles:?}");
+    }
+    chosen.map(|i| apply(&text, &i.edits))
+}
+
+#[test]
+fn php_intentions_transform_code() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "<?php\nnamespace App;\n\nuse Foo\\Bar;\n\nfunction f() { return new Car<|>bon(); }\n",
+            "Import class 'Carbon\\Carbon'",
+            "<?php\nnamespace App;\n\nuse Foo\\Bar;\nuse Carbon\\Carbon;\n\nfunction f() { return new Carbon(); }\n",
+        ),
+        (
+            "<?php\n$x = arr<|>ay(1, 2);\n",
+            "Convert to short array syntax '[]'",
+            "<?php\n$x = [1, 2];\n",
+        ),
+        (
+            "<?php\n$f = func<|>tion ($x) { return $x * 2; };\n",
+            "Convert to arrow function",
+            "<?php\n$f = fn($x) => $x * 2;\n",
+        ),
+        (
+            "<?php\n$f = function ($x) { return str<|>len($x); };\n",
+            "Convert to first-class callable",
+            "<?php\n$f = strlen(...);\n",
+        ),
+        (
+            "<?php\n$y = 2;\n$f = f<|>n ($x) => $x * $y;\n",
+            "Convert to closure",
+            "<?php\n$y = 2;\n$f = function ($x) use ($y) { return $x * $y; };\n",
+        ),
+        (
+            "<?php\n$v = iss<|>et($a) ? $a : 'd';\n",
+            "Replace with '??'",
+            "<?php\n$v = $a ?? 'd';\n",
+        ),
+        (
+            "<?php\n$a = $<|>a ?? 'x';\n",
+            "Replace with '??='",
+            "<?php\n$a ??= 'x';\n",
+        ),
+        (
+            "<?php\n$c = get_c<|>lass($o);\n",
+            "Replace with '$o::class'",
+            "<?php\n$c = $o::class;\n",
+        ),
+        (
+            "<?php\nif (strpos($h, 'n') !=<|>= false) {}\n",
+            "Replace with 'str_contains()'",
+            "<?php\nif (str_contains($h, 'n')) {}\n",
+        ),
+        (
+            "<?php\n$s = 'a' .<|> $b . 'c';\n",
+            "Convert concatenation to interpolation",
+            "<?php\n$s = \"a{$b}c\";\n",
+        ),
+        (
+            "<?php\ndef<|>ine('LIMIT', 10);\n",
+            "Replace 'define()' with 'const'",
+            "<?php\nconst LIMIT = 10;\n",
+        ),
+        (
+            "<?php\nfunction f($v) {\n    swi<|>tch ($v) {\n        case 1:\n        case 2:\n            return 'low';\n        default:\n            return 'high';\n    }\n}\n",
+            "Convert 'switch' to 'match'",
+            "<?php\nfunction f($v) {\n    return match ($v) {\n        1, 2 => 'low',\n        default => 'high',\n    };\n}\n",
+        ),
+        (
+            "<?php\nfunction f($a) {\n    i<|>f ($a > 1) {\n        echo 1;\n    } else {\n        echo 2;\n    }\n}\n",
+            "Invert 'if' condition",
+            "<?php\nfunction f($a) {\n    if ($a <= 1) {\n        echo 2;\n    } else {\n        echo 1;\n    }\n}\n",
+        ),
+        (
+            "<?php\nfunction g<|>o($a) {\n    echo $a;\n}\n",
+            "Add ': void' return type",
+            "<?php\nfunction go($a): void {\n    echo $a;\n}\n",
+        ),
+        (
+            "<?php\nclass A {\n    public function run(): void\n    {\n        $this->mis<|>sing($x);\n    }\n}\n",
+            "Create method 'missing'",
+            "<?php\nclass A {\n    public function run(): void\n    {\n        $this->missing($x);\n    }\n\n    private function missing($x)\n    {\n    }\n}\n",
+        ),
+        (
+            "<?php\nclass P {\n    private int $x;\n\n    public function __construct(int $<|>x)\n    {\n        $this->x = $x;\n    }\n}\n",
+            "Convert '$x' to a promoted property",
+            "<?php\nclass P {\n\n    public function __construct(private int $x)\n    {\n    }\n}\n",
+        ),
+        (
+            "<?php\nfunction f(?int $a, $b) { return $a <<|>= $b; }\n",
+            "Flip '<='",
+            "<?php\nfunction f(?int $a, $b) { return $b >= $a; }\n",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (source, title, expected) in cases {
+        match intention(source, title, None) {
+            Some(actual) if actual == *expected => {}
+            Some(actual) => failures.push(format!(
+                "{title}:\n--- expected\n{expected}--- actual\n{actual}"
+            )),
+            None => failures.push(format!("{title}: not offered for {source:?}")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn composer_json_reports_lock_and_install_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let manifest = r#"{
+    "require": {
+        "php": "^8.2",
+        "acme/locked": "^1.0",
+        "acme/missing": "^1.0"
+    }
+}"#;
+    std::fs::write(root.join("composer.json"), manifest).unwrap();
+    std::fs::write(
+        root.join("composer.lock"),
+        r#"{"packages": [{"name": "acme/locked"}], "packages-dev": []}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("vendor")).unwrap();
+    let problems = composer::inspect_composer_json(root, manifest);
+    let rendered = render(manifest, &problems);
+    assert_eq!(
+        rendered,
+        "4:9 ComposerPackageNotInstalledInspection: 'acme/locked' is not installed [fix: Run 'composer install']\n\
+         5:9 ComposerLockOutOfSyncInspection: 'acme/missing' is not in composer.lock: the lock file is out of date [fix: Run 'composer update acme/missing']\n"
+    );
+}
+
+#[test]
+fn composer_dependencies_of_php_code() {
+    let source = "<?php\nnamespace App;\n\nfunction f() {\n    new \\Dev\\Tool();\n    new \\Trans\\Thing();\n    new \\Main\\Lib();\n    return mb_strlen('x');\n}\n";
+    let path = PathBuf::from("/project/src/f.php");
+    let files = vec![
+        (path.clone(), source.to_string()),
+        (
+            PathBuf::from("/project/vendor/dev/tool/src/Tool.php"),
+            "<?php\nnamespace Dev;\nclass Tool {}\n".into(),
+        ),
+        (
+            PathBuf::from("/project/vendor/trans/thing/src/Thing.php"),
+            "<?php\nnamespace Trans;\nclass Thing {}\n".into(),
+        ),
+        (
+            PathBuf::from("/project/vendor/main/lib/src/Lib.php"),
+            "<?php\nnamespace Main;\nclass Lib {}\n".into(),
+        ),
+    ];
+    let source_db = MemorySource::new();
+    source_db.insert_dir(&stub_dir().join("mbstring"));
+    for (p, t) in &files {
+        source_db.insert(p.clone(), t);
+    }
+    let db = PhpDb::new(Arc::new(source_db));
+    let facts = composer::ComposerFacts::parse(
+        Path::new("/project"),
+        r#"{"require": {"main/lib": "*"}, "require-dev": {"dev/tool": "*"}, "autoload": {"psr-4": {"App\\": "src/"}}}"#,
+    )
+    .unwrap();
+    let options = Options {
+        level: None,
+        composer: Some(Arc::new(facts)),
+    };
+    let problems: Vec<String> = inspect_with(&db, &path, &options)
+        .into_iter()
+        .filter(|p| p.diagnostic.code.starts_with("PhpComposer"))
+        .map(|p| p.diagnostic.message)
+        .collect();
+    assert_eq!(
+        problems,
+        [
+            "'dev/tool' is a require-dev package but is used in production code",
+            "'trans/thing' is not required in composer.json (it is installed only as a dependency of another package)",
+            "The 'mbstring' extension is used but 'ext-mbstring' is not required in composer.json",
+        ]
+    );
 }

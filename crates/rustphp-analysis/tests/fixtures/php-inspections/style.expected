@@ -1,0 +1,9 @@
+1:1 PhpMissingStrictTypesDeclarationInspection: Missing 'declare(strict_types=1);' [fix: Add 'declare(strict_types=1);']
+5:7 PhpPsrNamingConventionInspection: Class name 'bad_name' should be in StudlyCaps (PSR-1)
+7:11 PhpPsrNamingConventionInspection: Constant name 'lowerCase' should be in UPPER_CASE (PSR-1)
+10:21 PhpPsrNamingConventionInspection: Method name 'Snake_Case' should be in camelCase (PSR-1)
+12:17 PhpLongArraySyntaxInspection: Traditional 'array()' syntax: use '[]' [fix: Convert to short array syntax]
+12:29 PhpLongArraySyntaxInspection: Traditional 'array()' syntax: use '[]' [fix: Convert to short array syntax]
+13:13 PhpYodaConditionInspection: Yoda condition: put the constant on the right [fix: Flip the comparison]
+15:10 PhpUnnecessarySemicolonInspection: Unnecessary semicolon [fix: Remove the semicolon]
+27:1 PhpClosingTagAtEndOfFileInspection: Closing tag '?>' at the end of a PHP-only file: trailing output may leak [fix: Remove the closing tag]

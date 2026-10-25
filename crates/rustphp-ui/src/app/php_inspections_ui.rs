@@ -66,6 +66,10 @@ pub(super) struct PhpInspections {
     /// The (file, document version, index generation) shown in the editor:
     /// a newer index re-inspects an unchanged document.
     shown: Option<(PathBuf, u64, Option<u64>)>,
+    /// Language level and Composer facts for one index generation.
+    options: Option<(u64, Arc<rustphp_analysis::php::Options>)>,
+    /// Intentions that create a file, by title (from the last Alt+Enter).
+    pub(super) new_files: Vec<(String, PathBuf, String)>,
 }
 
 /// Inspects `path` (the overlay text is set by the caller) with parser errors.
@@ -76,6 +80,7 @@ pub(super) fn inspect_php(
     path: &Path,
     policy: Option<&Policy>,
     explicit: &str,
+    options: &rustphp_analysis::php::Options,
 ) -> Vec<Problem> {
     let mut problems: Vec<Problem> = db
         .parse(path)
@@ -95,7 +100,7 @@ pub(super) fn inspect_php(
                 .collect()
         })
         .unwrap_or_default();
-    problems.extend(rustphp_analysis::php::inspect(db, path));
+    problems.extend(rustphp_analysis::php::inspect_with(db, path, options));
     match policy {
         Some(policy) => {
             // Opt-in inspections run only when the profile mentions them.
@@ -128,6 +133,44 @@ impl IdeApp {
         let db = Arc::new(PhpDb::new(Arc::new(BuildSource(build))));
         self.php_inspections.db = Some((generation, db.clone()));
         Some(db)
+    }
+
+    /// The project's language level and `composer.json` facts.
+    pub(super) fn php_options(&mut self) -> Arc<rustphp_analysis::php::Options> {
+        let generation = self.php_index.generation();
+        if let Some((cached, options)) = &self.php_inspections.options {
+            if *cached == generation {
+                return options.clone();
+            }
+        }
+        let root = self.project.as_ref().map(|p| p.root.clone());
+        let options = Arc::new(match &root {
+            Some(root) => {
+                let settings =
+                    rustphp_project::php::project_settings::PhpProjectSettings::load(root);
+                let (major, minor) = settings.effective_level(root).version();
+                rustphp_analysis::php::Options {
+                    level: Some((major as u8, minor as u8)),
+                    composer: rustphp_analysis::php::composer::ComposerFacts::load(root)
+                        .map(Arc::new),
+                }
+            }
+            None => Default::default(),
+        });
+        self.php_inspections.options = Some((generation, options.clone()));
+        options
+    }
+
+    /// Forgets the cached options and re-inspects open PHP editors (after a
+    /// language level or `composer.json` change).
+    pub(super) fn php_options_changed(&mut self) {
+        self.php_inspections.options = None;
+        self.php_inspections.shown = None;
+        for tab in &mut self.tabs {
+            if tab.state.language == Language::Php {
+                tab.state.semantic_version = None;
+            }
+        }
     }
 
     fn php_policy(&self) -> Option<Policy> {
@@ -198,13 +241,14 @@ impl IdeApp {
             db.set_overlay(path.clone(), &text);
         }
         let policy = self.php_policy();
+        let options = self.php_options();
         let job_path = path.clone();
         let handle = rustphp_core::TaskManager::global()
             .task("PHP inspections")
             .hidden()
             .spawn(move |progress| {
                 let problems = match &db {
-                    Some(db) => inspect_php(db, &job_path, policy.as_ref(), ""),
+                    Some(db) => inspect_php(db, &job_path, policy.as_ref(), "", &options),
                     None => Vec::new(),
                 };
                 let typos = dictionary
@@ -220,5 +264,173 @@ impl IdeApp {
                 Ok((problems, typos))
             });
         self.php_inspections.job = Some((path, document, version, generation, handle));
+    }
+}
+
+impl IdeApp {
+    /// Native PHP intentions at the caret of editor `i` (imports, create
+    /// from usage, declarations, conversions). Intentions that create a
+    /// file are remembered by title for [`Self::apply_php_intention`].
+    pub(super) fn php_native_intentions(&mut self, i: usize) -> Vec<QuickFix> {
+        let Some(tab) = self.tabs.get(i) else {
+            return Vec::new();
+        };
+        if tab.state.language != Language::Php || tab.state.is_large_file() {
+            return Vec::new();
+        }
+        let Some(path) = tab.state.path.clone() else {
+            return Vec::new();
+        };
+        let text = tab.state.doc.text();
+        let caret = tab.state.primary().head();
+        let Some(db) = self.php_db() else {
+            return Vec::new();
+        };
+        db.set_overlay(path.clone(), &text);
+        let options = self.php_options();
+        let build = self.php_index.current();
+        let candidates = |short: &str| -> Vec<String> {
+            let Some(build) = &build else {
+                return Vec::new();
+            };
+            build
+                .index
+                .search(
+                    short,
+                    |k| {
+                        k.is_class_like()
+                            || matches!(
+                                k,
+                                rustphp_index::php::PhpSymbolKind::Function
+                                    | rustphp_index::php::PhpSymbolKind::Constant
+                            )
+                    },
+                    &build.plan.filter,
+                    64,
+                )
+                .into_iter()
+                .filter(|hit| hit.symbol.name.eq_ignore_ascii_case(short))
+                .map(|hit| hit.symbol.fqn.trim_start_matches('\\').to_string())
+                .collect()
+        };
+        let found = rustphp_analysis::php::intentions::intentions_at(
+            &db,
+            &path,
+            caret,
+            &options,
+            &candidates,
+        );
+        self.php_inspections.new_files = found
+            .iter()
+            .filter_map(|i| i.new_file.clone().map(|(p, c)| (i.title.clone(), p, c)))
+            .collect();
+        found
+            .into_iter()
+            .map(|i| QuickFix {
+                title: i.title,
+                edits: i.edits,
+            })
+            .collect()
+    }
+
+    /// Applies the PHP intentions and quick-fixes that are not text edits:
+    /// create a file, switch the language level, run Composer, require an
+    /// extension. Returns whether `title` was one of them.
+    pub(super) fn apply_php_intention(&mut self, title: &str) -> bool {
+        use rustphp_analysis::php::composer::{RUN_COMPOSER_INSTALL, RUN_COMPOSER_UPDATE};
+        if let Some((_, path, content)) = self
+            .php_inspections
+            .new_files
+            .iter()
+            .find(|(t, _, _)| t == title)
+            .cloned()
+        {
+            if path.exists() {
+                self.set_status(format!("{} already exists", path.display()));
+                return true;
+            }
+            let written = path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|_| std::fs::write(&path, content));
+            match written {
+                Ok(()) => {
+                    self.open_file(&path);
+                    self.php_index.files_changed();
+                }
+                Err(e) => self.set_status(format!("Cannot create {}: {e}", path.display())),
+            }
+            return true;
+        }
+        if let Some(level) = title
+            .strip_prefix(rustphp_analysis::php::SWITCH_LEVEL_PREFIX)
+            .and_then(|t| t.strip_suffix(rustphp_analysis::php::SWITCH_LEVEL_SUFFIX))
+        {
+            let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+                return true;
+            };
+            let Some(level) = rustphp_project::php::PhpLanguageLevel::parse(level) else {
+                return true;
+            };
+            let page = &mut self.settings_ui.php;
+            page.ensure_loaded(Some(&root));
+            page.project.language_level = level;
+            page.project.synchronize_with_composer = false;
+            match page.project.save(&root) {
+                Ok(()) => {
+                    self.set_status(format!("PHP language level: {}", level.label()));
+                    self.php_index.files_changed();
+                    self.php_options_changed();
+                }
+                Err(e) => self.set_status(format!("Cannot save .rustphp/php.xml: {e}")),
+            }
+            return true;
+        }
+        if title == RUN_COMPOSER_INSTALL {
+            self.composer_run(rustphp_packages::composer::ComposerAction::Install);
+            return true;
+        }
+        if let Some(package) = title
+            .strip_prefix(RUN_COMPOSER_UPDATE)
+            .and_then(|t| t.strip_suffix('\''))
+        {
+            self.composer_run(rustphp_packages::composer::ComposerAction::Update {
+                packages: vec![package.to_string()],
+            });
+            return true;
+        }
+        if let Some(key) = title
+            .strip_prefix("Add '\"")
+            .and_then(|t| t.split_once("\": \"*\"' to composer.json"))
+            .map(|(k, _)| k.to_string())
+        {
+            let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+                return true;
+            };
+            let manifest = root.join("composer.json");
+            let added = std::fs::read_to_string(&manifest)
+                .ok()
+                .and_then(|text| {
+                    let mut json: serde_json::Value = serde_json::from_str(&text).ok()?;
+                    let require = json
+                        .as_object_mut()?
+                        .entry("require")
+                        .or_insert_with(|| serde_json::json!({}));
+                    require
+                        .as_object_mut()?
+                        .insert(key.clone(), serde_json::json!("*"));
+                    serde_json::to_string_pretty(&json).ok()
+                })
+                .map(|new| std::fs::write(&manifest, new + "\n"));
+            match added {
+                Some(Ok(())) => {
+                    self.set_status(format!("Added \"{key}\" to composer.json"));
+                    self.php_options_changed();
+                }
+                _ => self.set_status("Cannot update composer.json"),
+            }
+            return true;
+        }
+        false
     }
 }
