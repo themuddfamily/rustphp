@@ -68,6 +68,46 @@ type Job = (
     rustphp_core::TaskHandle<Found>,
 );
 
+#[cfg(test)]
+mod trust_tests {
+    use super::*;
+
+    #[test]
+    fn revoking_trust_discards_metadata_findings_before_the_next_php_inspection() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let path = root.join("source.php");
+        std::fs::write(&path, "<?php $value = 1;\n").unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(&root);
+        app.open_file(&path);
+        let index = app.active.unwrap();
+        let version = app.tabs[index].state.doc.version();
+        app.tabs[index].state.set_prose_diagnostics(
+            vec![rustphp_core::Diagnostic::warning(
+                TextRange::empty(0.into()),
+                "metadata-test",
+                "trusted metadata",
+            )],
+            Vec::new(),
+        );
+        assert!(app.tabs[index]
+            .state
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == "metadata-test"));
+        app.php_inspections.shown = Some((path, version, Some(1)));
+        app.settings.trusted_projects.clear();
+        app.refresh_project_trust();
+        assert!(app.safe_mode);
+        assert!(app.php_inspections.shown.is_none());
+        assert!(!app.tabs[index]
+            .state
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == "metadata-test"));
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct CrossFileIntention {
     title: String,
@@ -211,6 +251,23 @@ impl IdeApp {
         }
     }
 
+    /// Invalidate trusted metadata-derived inspection results on revocation.
+    pub(super) fn cancel_php_inspections_on_trust_loss(&mut self) {
+        if let Some((_, _, _, _, handle)) = self.php_inspections.job.take() {
+            handle.cancel();
+        }
+        self.php_inspections.db = None;
+        self.php_inspections.shown = None;
+        self.php_inspections.new_files.clear();
+        self.php_inspections.other_files.clear();
+        for tab in &mut self.tabs {
+            if tab.state.language == Language::Php {
+                tab.state.semantic_version = None;
+                tab.state.set_prose_diagnostics(Vec::new(), Vec::new());
+            }
+        }
+    }
+
     fn php_policy(&self) -> Option<Policy> {
         Policy::from_settings(
             &self.settings.inspections.profiles,
@@ -238,14 +295,16 @@ impl IdeApp {
         }
         let version = tab.state.doc.version();
         let document = tab.state.doc.identity();
-        let generation =
-            (native && self.php_index.current().is_some()).then(|| self.php_index.generation());
+        let generation = (native && self.php_index.current().is_some())
+            .then(|| self.php_index.generation() * 2 + u64::from(!self.project_safe_mode()));
         if let Some((job_path, job_document, job_version, job_generation, handle)) =
             self.php_inspections.job.as_mut()
         {
             if let Some(result) = handle.try_result() {
-                let current =
-                    *job_path == path && *job_document == document && *job_version == version;
+                let current = *job_path == path
+                    && *job_document == document
+                    && *job_version == version
+                    && *job_generation == generation;
                 let shown = (job_path.clone(), *job_version, *job_generation);
                 self.php_inspections.job = None;
                 if let (true, Ok((problems, typos))) = (current, result) {

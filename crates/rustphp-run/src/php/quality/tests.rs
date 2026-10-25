@@ -236,6 +236,66 @@ fn command_lines_and_settings() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn untrusted_explicit_vendor_quality_tool_never_runs() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
+    let executable = root.join("vendor/bin/phpcs");
+    let marker = root.join("executed.marker");
+    std::fs::write(
+        &executable,
+        format!(
+            "#!/bin/sh\nprintf 'ran' > '{}'\nprintf '{{\"files\":{{}}}}\\n'\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let files = [root.join("src/Sample.php")];
+    let mut config = ToolConfig::for_tool(QualityTool::Phpcs);
+    for path in [
+        "vendor/bin/phpcs".to_string(),
+        executable.display().to_string(),
+    ] {
+        config.path = path;
+        assert!(tool_command(
+            QualityTool::Phpcs,
+            &config,
+            root,
+            Purpose::Analyze(&files),
+            &PathInterpreter,
+            false,
+        )
+        .is_err());
+        assert!(!marker.exists(), "untrusted quality tool executed");
+        let command = tool_command(
+            QualityTool::Phpcs,
+            &config,
+            root,
+            Purpose::Analyze(&files),
+            &PathInterpreter,
+            true,
+        )
+        .unwrap();
+        assert_eq!(command.program, executable);
+    }
+    let command = tool_command(
+        QualityTool::Phpcs,
+        &config,
+        root,
+        Purpose::Analyze(&files),
+        &PathInterpreter,
+        true,
+    )
+    .unwrap();
+    run_tool(&command, std::time::Duration::from_secs(5)).unwrap();
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "ran");
+}
+
 #[test]
 fn rector_and_deptrac_json() {
     let findings = parse(QualityTool::Rector, "rector.json");
