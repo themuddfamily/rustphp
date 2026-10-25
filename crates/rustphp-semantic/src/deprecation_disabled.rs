@@ -54,7 +54,10 @@ mod tests {
         assert!(!is_collections_abc_alias("Mapping"));
 
         let source = crate::php::MemorySource::new();
-        source.insert("/p/Example.php", "<?php class Example { public function run(): int { return 1; } }");
+        source.insert(
+            "/p/Example.php",
+            "<?php class Example { public function run(): int { return 1; } }",
+        );
         let php = crate::php::PhpDb::new(std::sync::Arc::new(source));
         assert!(php.class("Example").is_some());
     }
