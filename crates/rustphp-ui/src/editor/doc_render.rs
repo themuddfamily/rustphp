@@ -1502,7 +1502,7 @@ mod tests {
         state.apply(
             vec![Edit::replace(
                 rustphp_core::TextRange::at(at, TextSize::new(5)),
-                "Loads".into(),
+                "Loads",
             )],
             vec![Caret::at(TextSize::new(0))],
             EditGroup::Separate,
