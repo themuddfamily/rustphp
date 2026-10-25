@@ -190,6 +190,26 @@ fn line_and_block_comments() {
 }
 
 #[test]
+fn selected_php_and_html_lines_use_their_own_comment_syntax() {
+    let src = "<?php\n    $a = 1;\n?>\n    <p>Hello</p>\n";
+    let mut e = EditorState::from_text(src, Language::Php);
+    let start = src.find("$a").unwrap();
+    let end = src.find("</p>").unwrap() + "</p>".len();
+    e.set_carets(vec![Caret::new(ts(start), ts(end))]);
+    e.toggle_line_comment();
+    assert_eq!(
+        e.doc.text(),
+        "<?php\n    // $a = 1;\n?>\n    <!-- <p>Hello</p> -->\n"
+    );
+    assert!(e.undo(), "the mixed selection is one undo step");
+    assert_eq!(e.doc.text(), src);
+    e.set_carets(vec![Caret::new(ts(start), ts(end))]);
+    e.toggle_line_comment();
+    e.toggle_line_comment();
+    assert_eq!(e.doc.text(), src, "the same selection toggles back");
+}
+
+#[test]
 fn block_comment_on_a_declaration_inserts_phpdoc() {
     let mut e = ed("<?php\nclass A {\n    public function |f(int $a): void {}\n}\n");
     e.toggle_block_comment();

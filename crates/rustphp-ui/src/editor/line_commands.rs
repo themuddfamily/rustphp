@@ -33,6 +33,75 @@ fn unwrap_ranges(content: &str, open: &str, close: &str) -> [(usize, usize); 2] 
 }
 
 impl EditorState {
+    /// A selection crossing `?>`/`<?php` needs a comment style per line.
+    /// The ordinary line-comment path intentionally keeps its shared indent
+    /// alignment for selections entirely within PHP or entirely within HTML.
+    pub(super) fn toggle_mixed_php_line_comments(&mut self, first_column: bool, space: bool) -> bool {
+        let lines = self.selected_lines();
+        let targets: Vec<(usize, bool)> = lines
+            .iter()
+            .copied()
+            .filter_map(|line| {
+                let text = self.doc.line_text(line);
+                let trimmed = text.trim();
+                if trimmed.is_empty() || matches!(trimmed, "<?php" | "<?" | "<?=" | "?>") {
+                    return None;
+                }
+                let first = self.doc.line_range(line).start() + ts(leading_whitespace(&text).len());
+                Some((line, super::php_editing::in_html(&self.doc.text(), usize::from(first))))
+            })
+            .collect();
+        if !targets.iter().any(|(_, html)| *html) || !targets.iter().any(|(_, html)| !html) {
+            return false;
+        }
+        let prefix = if self.preferences.php_smart_keys.line_comment_hash { "#" } else { "//" };
+        let commented = |line: usize, html: bool| {
+            let text = self.doc.line_text(line);
+            let trimmed = text.trim();
+            if html {
+                is_wrapped(trimmed, "<!--", "-->")
+            } else {
+                trimmed.starts_with("//") || (trimmed.starts_with('#') && !trimmed.starts_with("#["))
+            }
+        };
+        let all_commented = targets.iter().all(|&(line, html)| commented(line, html));
+        let mut edits = Vec::new();
+        for (line, html) in targets {
+            let text = self.doc.line_text(line);
+            let ws = leading_whitespace(&text).len();
+            let start = self.doc.line_range(line).start() + ts(ws);
+            let content = text[ws..].trim_end();
+            if html {
+                if all_commented {
+                    for (a, b) in unwrap_ranges(content, "<!--", "-->") {
+                        edits.push(Edit::delete(TextRange::new(start + ts(a), start + ts(b))));
+                    }
+                } else {
+                    edits.push(Edit::insert(start, "<!-- ".to_string()));
+                    edits.push(Edit::insert(start + ts(content.len()), " -->".to_string()));
+                }
+            } else if all_commented {
+                let len = if content.starts_with("//") { 2 } else { 1 };
+                let after = &content[len..];
+                let extra = usize::from(after.starts_with(' ') && (space || !first_column));
+                edits.push(Edit::delete(TextRange::new(start, start + ts(len + extra))));
+            } else {
+                let at = if first_column { self.doc.line_range(line).start() } else { start };
+                edits.push(Edit::insert(at, format!("{prefix}{}", if space { " " } else { "" })));
+            }
+        }
+        edits.sort_by_key(|e| (e.range.start(), e.range.end()));
+        let carets = self.carets.iter().map(|k| {
+            Caret::new(
+                map_offset(&edits, k.sel.anchor, true),
+                map_offset(&edits, k.sel.head, true),
+            )
+        }).collect();
+        let group = self.group_for(LastOp::Other);
+        self.apply(edits, carets, group, Some("Comment"));
+        true
+    }
+
     /// *Comment with Line Comment* in a language that only has block comments:
     /// wraps every selected line in `open … close` (HTML `<!-- … -->`), or
     /// unwraps them when all are wrapped.
