@@ -115,6 +115,50 @@ pub fn load_snapshot(path: &Path) -> Result<ProfileReport> {
     Ok(report)
 }
 
+/// Loads a snapshot with a project's unambiguous PHP server path mapping.
+/// When several mapped servers exist, the snapshot does not identify which
+/// server wrote it, so the remote paths are left intact rather than guessed.
+pub fn load_snapshot_for_project(path: &Path, root: &Path) -> Result<ProfileReport> {
+    let mut report = load_snapshot(path)?;
+    let settings = rustphp_project::php::PhpProjectSettings::load(root);
+    let mut servers = settings
+        .servers
+        .iter()
+        .map(|server| server.path_mappings(root))
+        .filter(|mappings| !mappings.is_empty());
+    if let Some(mappings) = servers.next() {
+        if servers.next().is_none() {
+            map_report_paths(&mut report, &mappings);
+        }
+    }
+    Ok(report)
+}
+
+/// Maps both function locations and their caller edges, keeping built-in and
+/// unmapped paths unchanged. The original snapshot location is not a PHP file.
+pub fn map_report_paths(
+    report: &mut ProfileReport,
+    mappings: &[rustphp_project::php::remote::PathMapping],
+) {
+    let local = |remote: &str| {
+        if !Path::new(remote).is_absolute() {
+            return None;
+        }
+        rustphp_project::php::remote::map_to_local(mappings, remote)
+            .map(|path| path.to_string_lossy().into_owned())
+    };
+    for function in &mut report.functions {
+        if let Some(path) = local(&function.file) {
+            function.file = path;
+        }
+        for caller in &mut function.callers {
+            if let Some(path) = local(&caller.file) {
+                caller.file = path;
+            }
+        }
+    }
+}
+
 /// Whether a file name looks like an Xdebug / callgrind snapshot.
 pub fn is_snapshot_name(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
@@ -407,6 +451,121 @@ mod tests {
             2
         );
         assert!(parse_cachegrind("hello").is_err());
+    }
+
+    #[test]
+    fn imported_remote_snapshot_maps_functions_and_caller_edges() {
+        use rustphp_project::php::{PhpProjectSettings, PhpServer};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let snapshot = root.join("cachegrind.out.remote");
+        std::fs::write(&snapshot, SAMPLE.replace("/p/a.php", "/srv/app/a.php")).unwrap();
+        let mut settings = PhpProjectSettings::load(root);
+        settings.servers.push(PhpServer {
+            name: "remote".into(),
+            use_path_mappings: true,
+            mappings: vec![("$PROJECT_DIR$".into(), "/srv/app".into())],
+            ..Default::default()
+        });
+        settings.save(root).unwrap();
+        let report = load_snapshot_for_project(&snapshot, root).unwrap();
+        let helper = report
+            .functions
+            .iter()
+            .find(|f| f.name == "helper")
+            .unwrap();
+        assert_eq!(helper.file, root.join("a.php").to_string_lossy());
+        let main = report
+            .functions
+            .iter()
+            .find(|f| f.name == "{main}")
+            .unwrap();
+        assert_eq!(main.file, root.join("a.php").to_string_lossy());
+        assert_eq!(helper.callers[0].file, main.file);
+        assert_eq!(
+            report
+                .functions
+                .iter()
+                .find(|f| f.name == "php::strlen")
+                .unwrap()
+                .file,
+            "~"
+        );
+        assert_eq!(report.raw_file.as_deref(), Some(snapshot.as_path()));
+
+        settings.servers.push(PhpServer {
+            name: "another".into(),
+            use_path_mappings: true,
+            mappings: vec![("$PROJECT_DIR$/other".into(), "/srv/app".into())],
+            ..Default::default()
+        });
+        settings.save(root).unwrap();
+        let ambiguous = load_snapshot_for_project(&snapshot, root).unwrap();
+        assert_eq!(
+            ambiguous
+                .functions
+                .iter()
+                .find(|f| f.name == "helper")
+                .unwrap()
+                .file,
+            "/srv/app/a.php"
+        );
+    }
+
+    #[test]
+    fn more_specific_remote_mapping_wins_and_unmapped_sources_stay_remote() {
+        use rustphp_project::php::remote::PathMapping;
+
+        let mut report = parse_cachegrind(SAMPLE).unwrap();
+        let mappings = [
+            PathMapping::new("/project", "/p"),
+            PathMapping::new("/vendor/library", "/p/vendor"),
+        ];
+        report
+            .functions
+            .iter_mut()
+            .find(|f| f.name == "helper")
+            .unwrap()
+            .file = "/p/vendor/package.php".into();
+        map_report_paths(&mut report, &mappings);
+        assert_eq!(
+            report
+                .functions
+                .iter()
+                .find(|f| f.name == "helper")
+                .unwrap()
+                .file,
+            "/vendor/library/package.php"
+        );
+        assert_eq!(
+            report
+                .functions
+                .iter()
+                .find(|f| f.name == "php::strlen")
+                .unwrap()
+                .file,
+            "~"
+        );
+        assert_eq!(
+            report
+                .functions
+                .iter()
+                .find(|f| f.name == "{main}")
+                .unwrap()
+                .file,
+            "/project/a.php"
+        );
+        assert_eq!(
+            report
+                .functions
+                .iter()
+                .find(|f| f.name == "helper")
+                .unwrap()
+                .callers[0]
+                .file,
+            "/project/a.php"
+        );
     }
 
     #[test]
