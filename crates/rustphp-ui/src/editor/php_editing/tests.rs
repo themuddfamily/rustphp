@@ -148,6 +148,15 @@ fn php_tag_and_interpolation_helpers() {
     let mut e = ed("<?php echo \"Hi |$name!\";");
     type_str(&mut e, "{", &o);
     assert_eq!(show(&e), "<?php echo \"Hi {|$name}!\";");
+    // Typing `$` directly before a name keeps PHP's simple interpolation;
+    // a single-quoted string stays literal until the conversion intention runs.
+    let mut e = ed("<?php echo \"Hi |name!\";");
+    type_str(&mut e, "$", &o);
+    assert_eq!(show(&e), "<?php echo \"Hi $|name!\";");
+    let mut e = ed("<?php echo 'Hi |name!';");
+    type_str(&mut e, "$", &o);
+    assert_eq!(show(&e), "<?php echo 'Hi $|name!';");
+    assert_eq!(e.php_intentions()[0].0, "Convert to double-quoted string");
     // Outside strings `{` is an ordinary brace.
     let mut e = ed("<?php |$x;");
     type_str(&mut e, "{", &o);
@@ -205,6 +214,11 @@ fn quote_conversion_intention() {
     text.replace_range(usize::from(range.start())..usize::from(range.end()), new);
     assert_eq!(text, "<?php $a = \"it's $x \\\"q\\\" \\\\n\";");
     assert!(ed("<?php $a = \"|x\";").php_intentions().is_empty());
+    // Alt+Enter is available while typing a string; an unterminated literal
+    // must not panic or offer a conversion that would drop its last character.
+    for source in ["<?php $a = '|", "<?php $a = 'abc|", "<?php $a = b'abc|"] {
+        assert!(ed(source).php_intentions().is_empty(), "{source}");
+    }
 }
 
 #[test]

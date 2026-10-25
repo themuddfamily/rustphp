@@ -650,6 +650,21 @@ fn imports_and_docstrings_collapse_by_default_once() {
 }
 
 #[test]
+fn php_imports_and_phpdoc_follow_collapse_defaults() {
+    let src = "<?php\nuse A\\B;\nuse C\\D;\n\n/**\n * Summary.\n */\nfunction f() {\n    return 1;\n}\n";
+    let mut e = EditorState::from_text(src, Language::Php);
+    e.apply_default_folds(true, true);
+    assert_eq!(folded_lines(&mut e), vec![(2, 2), (5, 6)]);
+    e.expand_all_folds();
+    e.apply_default_folds(true, true);
+    assert!(folded_lines(&mut e).is_empty(), "manual expansion persists");
+
+    let mut e = EditorState::from_text(src, Language::Php);
+    e.apply_default_folds(false, true);
+    assert_eq!(folded_lines(&mut e), vec![(5, 6)]);
+}
+
+#[test]
 fn other_languages_fold_too() {
     let mut e = EditorState::from_text("{\n  \"a\": [\n    1\n  ]\n}\n", Language::Json);
     assert_eq!(e.fold_regions().len(), 2);

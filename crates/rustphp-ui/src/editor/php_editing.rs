@@ -502,7 +502,11 @@ pub fn single_to_double_quotes(text: &str, offset: usize) -> Option<Vec<(TextRan
     let t = token_at(&tokens, offset, text.len())?;
     let body = t.text(text);
     let prefix = usize::from(body.starts_with(['b', 'B']));
-    if t.kind != K::ConstantEncapsedString || !body[prefix..].starts_with('\'') {
+    if t.kind != K::ConstantEncapsedString
+        || !body[prefix..].starts_with('\'')
+        || !body.ends_with('\'')
+        || body.len() < prefix + 2
+    {
         return None;
     }
     let inner = &body[prefix + 1..body.len() - 1];
