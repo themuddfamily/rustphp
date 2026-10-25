@@ -263,6 +263,65 @@ fn comments_are_kept_and_doc_comments_reindented() {
 }
 
 #[test]
+fn phpdoc_blank_line_before_tags_is_opt_in_and_idempotent() {
+    let input = "<?php\n/**\n * Summary.\n * @param int $value\n * @return int\n */\nfunction value(int $value): int { return $value; }\n";
+    let plain = fmt(input);
+    assert!(plain.contains("* Summary.\n * @param"), "{plain}");
+    let style = with(&[("PHPDOC_BLANK_LINE_BEFORE_TAGS", "true")]);
+    let output = format_php(input, &style).unwrap();
+    assert!(
+        output.contains("* Summary.\n *\n * @param int $value\n * @return int"),
+        "{output}"
+    );
+    assert_eq!(format_php(&output, &style).unwrap(), output);
+    let already = input.replace("* Summary.\n * @param", "* Summary.\n *\n * @param");
+    let output = format_php(&already, &style).unwrap();
+    assert!(output.contains("* Summary.\n *\n * @param"), "{output}");
+    assert!(
+        !output.contains("* Summary.\n *\n *\n * @param"),
+        "{output}"
+    );
+    let tags_only = "<?php\n/**\n * @param int $value\n */\nfunction f(int $value) {}\n";
+    assert!(!format_php(tags_only, &style)
+        .unwrap()
+        .contains("/**\n *\n * @param"));
+}
+
+#[test]
+fn phpdoc_tag_separator_respects_comments_ranges_crlf_and_html() {
+    let style = with(&[("PHPDOC_BLANK_LINE_BEFORE_TAGS", "true")]);
+    let input = "<?php\n/**\n * Summary.\n * @param int $value\n */\nfunction f(int $value) {}\n";
+    let start = input.find("@param").unwrap() as u32;
+    let partial = format_php_range(
+        input,
+        &style,
+        TextRange::new(start.into(), (start + 6).into()),
+    )
+    .unwrap();
+    assert_eq!(partial, input);
+    let open = input.find("/**").unwrap() as u32;
+    let close = input.find("*/").unwrap() as u32 + 2;
+    let full = format_php_range(input, &style, TextRange::new(open.into(), close.into())).unwrap();
+    assert!(full.contains("* Summary.\n *\n * @param"), "{full}");
+
+    let guarded = "<?php\n// @formatter:off\n/**\n * Keep.\n * @return int\n */\n// @formatter:on\n/**\n * Add.\n * @return int\n */\nfunction f(): int { return 1; }\n";
+    let output = format_php(guarded, &style).unwrap();
+    assert!(output.contains("* Keep.\n * @return"), "{output}");
+    assert!(output.contains("* Add.\n *\n * @return"), "{output}");
+    assert_eq!(format_php(&output, &style).unwrap(), output);
+
+    let crlf = input.replace('\n', "\r\n");
+    let output = format_php(&crlf, &style).unwrap();
+    assert!(output.contains("* Summary.\r\n *\r\n * @param"), "{output}");
+    assert_eq!(format_php(&output, &style).unwrap(), output);
+
+    let mixed = "<div  class = 'x'><?php /**\n * Summary.\n * @return int\n */\nfunction f(): int { return 1; } ?></div>";
+    let output = format_php(mixed, &style).unwrap();
+    assert!(output.contains("<div class='x'>"), "{output}");
+    assert!(!output.contains("* Summary.\n *\n * @return"), "{output}");
+}
+
+#[test]
 fn blank_lines_are_capped_and_methods_separated() {
     let input = "<?php\nclass A\n{\n    public function a()\n    {\n    }\n    public function b()\n    {\n\n\n\n        x();\n    }\n}\n";
     let out = fmt(input);

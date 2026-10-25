@@ -120,6 +120,7 @@ pub fn php_format_edits(
     let newline = |s: String| if crlf { s.replace('\n', "\r\n") } else { s };
     let mut edits = Vec::new();
     let mut html_changed = false;
+    let mut doc_changed = false;
     let wanted = |r: TextRange| match range {
         None => true,
         Some(range) => r.end() >= range.start() && r.start() <= range.end(),
@@ -169,7 +170,12 @@ pub fn php_format_edits(
             ));
         }
         if let Some(replacement) = replacement.map(newline) {
-            if text[token] != replacement && wanted(token) {
+            let whole_doc = !layout.is_doc_comment(i)
+                || !style.flag("PHPDOC_BLANK_LINE_BEFORE_TAGS")
+                || range.is_none_or(|r| r.start() <= token.start() && token.end() <= r.end());
+            if text[token] != replacement && wanted(token) && whole_doc {
+                doc_changed |=
+                    layout.is_doc_comment(i) && style.flag("PHPDOC_BLANK_LINE_BEFORE_TAGS");
                 edits.push(PhpEdit {
                     range: token,
                     text: replacement,
@@ -189,7 +195,7 @@ pub fn php_format_edits(
         });
     }
     let formatted = apply(text, &edits);
-    verify(text, &formatted, html_changed)?;
+    verify(text, &formatted, html_changed, doc_changed)?;
     Ok(edits)
 }
 
@@ -207,7 +213,12 @@ pub fn apply(text: &str, edits: &[PhpEdit]) -> String {
     out
 }
 
-fn verify(before: &str, after: &str, html_changed: bool) -> Result<(), PhpFormatError> {
+fn verify(
+    before: &str,
+    after: &str,
+    html_changed: bool,
+    doc_changed: bool,
+) -> Result<(), PhpFormatError> {
     if before == after {
         return Ok(());
     }
@@ -218,8 +229,8 @@ fn verify(before: &str, after: &str, html_changed: bool) -> Result<(), PhpFormat
             error.message
         )));
     }
-    let old = fingerprint_with_html(&parse(before).syntax_node(), html_changed);
-    let new = fingerprint_with_html(&reparsed.syntax_node(), html_changed);
+    let old = fingerprint_with_style(&parse(before).syntax_node(), html_changed, doc_changed);
+    let new = fingerprint_with_style(&reparsed.syntax_node(), html_changed, doc_changed);
     if old != new {
         let position = old
             .iter()
@@ -243,10 +254,24 @@ fn verify(before: &str, after: &str, html_changed: bool) -> Result<(), PhpFormat
 /// dropped, comments with their trailing whitespace trimmed and PHPDoc lines
 /// stripped of their indentation). Inline HTML is kept byte-for-byte.
 pub fn fingerprint(root: &PhpSyntaxNode) -> Vec<String> {
-    fingerprint_with_html(root, false)
+    fingerprint_with_style(root, false, false)
 }
 
-fn fingerprint_with_html(root: &PhpSyntaxNode, normalize_html: bool) -> Vec<String> {
+fn doc_identity(text: &str) -> String {
+    let mut lines: Vec<&str> = text.lines().map(str::trim).collect();
+    if let Some(tag) = lines.iter().position(|line| layout::phpdoc_tag_line(line)) {
+        if tag > 0 && lines[tag - 1] == "*" {
+            lines.remove(tag - 1);
+        }
+    }
+    lines.join("\n")
+}
+
+fn fingerprint_with_style(
+    root: &PhpSyntaxNode,
+    normalize_html: bool,
+    normalize_doc: bool,
+) -> Vec<String> {
     let mut out = Vec::new();
     for event in root.preorder_with_tokens() {
         match event {
@@ -269,6 +294,7 @@ fn fingerprint_with_html(root: &PhpSyntaxNode, normalize_html: bool) -> Vec<Stri
                         .unwrap_or_else(|_| text.to_string()),
                     ),
                     T::OpenTag => out.push(text.trim_end().to_ascii_lowercase()),
+                    T::DocComment if normalize_doc => out.push(doc_identity(text)),
                     T::Comment | T::DocComment => out.push(
                         text.lines()
                             .map(|l| l.trim())
