@@ -499,9 +499,14 @@ pub(crate) fn remote_command_line(
                 line.args.extend(["-w".into(), dir.clone()]);
             }
             line.args.extend(split_options(&d.run_options)?);
-            // Xdebug in the container connects back to `host.docker.internal`,
-            // which Docker on Linux only defines when asked to.
+            // Docker on Linux needs this alias only for commands that reach
+            // the IDE on `host.docker.internal`. Do not require host-gateway
+            // support for ordinary interpreter probes or non-debug runs.
             if cfg!(target_os = "linux")
+                && launch
+                    .php_argv
+                    .iter()
+                    .any(|arg| arg.contains("host.docker.internal"))
                 && !d.run_options.contains("host.docker.internal")
                 && d.network.as_deref() != Some("host")
             {
@@ -636,6 +641,32 @@ pub(crate) fn remote_command_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_docker_probes_do_not_require_the_host_gateway() {
+        let target = PhpTarget::Docker(DockerTarget {
+            image: "php:8.3-cli".into(),
+            docker: None,
+            network: None,
+            volumes: Vec::new(),
+            run_options: String::new(),
+        });
+        let root = std::env::temp_dir();
+        let line = remote_command_line(
+            &target,
+            RemoteLaunch {
+                php_argv: vec!["php".into(), "-v".into()],
+                remote_cwd: None,
+                project_root: &root,
+                local_cwd: None,
+            },
+        )
+        .unwrap();
+        assert!(!line
+            .args
+            .iter()
+            .any(|arg| arg.contains("host.docker.internal")));
+    }
 
     /// Docker on Linux maps `host.docker.internal` to the host so Xdebug in
     /// the container reaches the IDE. With `RUSTPHP_DOCKER_TESTS=1` (and a
