@@ -14,6 +14,7 @@
 
 pub mod composer;
 mod doc;
+pub mod injections;
 pub mod intentions;
 mod level;
 pub mod registry;

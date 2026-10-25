@@ -522,6 +522,12 @@ pub struct EditorState {
     template_policy: Option<(String, String)>,
     todo_highlights: todo_highlights::Cache,
     temporary_injection: Option<super::language_injections::Temporary>,
+    /// PHP injections of one document version.
+    php_injection_cache: Option<(
+        rustphp_text::DocumentId,
+        u64,
+        Vec<super::language_injections::Injection>,
+    )>,
     injection_cache: Option<(DocumentId, u64, Option<PathBuf>, Vec<Span>)>,
     /// Syntax tree cache: (document version, parse, fold regions).
     syntax: Option<(u64, Parse, Vec<FoldRegion>)>,
@@ -648,6 +654,7 @@ impl EditorState {
             template_policy: None,
             todo_highlights: Default::default(),
             temporary_injection: None,
+            php_injection_cache: None,
             injection_cache: None,
             syntax: None,
             syntax_text: String::new(),
@@ -1051,6 +1058,13 @@ impl EditorState {
         self.highlight = None;
     }
     pub(crate) fn current_injection(&mut self) -> Option<super::language_injections::Injection> {
+        if self.language == Language::Php && !self.is_large_file() {
+            let caret = self.primary().head();
+            return self
+                .php_injections()
+                .into_iter()
+                .find(|i| i.content.contains_inclusive(caret));
+        }
         if self.language != Language::Python {
             return None;
         }
@@ -1091,7 +1105,48 @@ impl EditorState {
         .into_iter()
         .find(|i| i.content.contains_inclusive(caret))
     }
+    /// The language injections of a PHP editor (cached per document version).
+    pub(crate) fn php_injections(&mut self) -> Vec<super::language_injections::Injection> {
+        if let Some((id, version, injections)) = &self.php_injection_cache {
+            if *id == self.doc.identity() && *version == self.doc.version() {
+                return injections.clone();
+            }
+        }
+        let source = self.doc.text();
+        let injections = super::language_injections::discover_php(
+            &source,
+            &self.preferences,
+            self.path.as_deref(),
+        );
+        self.php_injection_cache =
+            Some((self.doc.identity(), self.doc.version(), injections.clone()));
+        injections
+    }
+
     fn injected_highlights(&mut self) -> Vec<Span> {
+        if self.language == Language::Php && !self.is_large_file() {
+            if let Some((id, version, path, spans)) = &self.injection_cache {
+                if *id == self.doc.identity()
+                    && *version == self.doc.version()
+                    && *path == self.path
+                {
+                    return spans.clone();
+                }
+            }
+            let source = self.doc.text();
+            let spans: Vec<Span> = self
+                .php_injections()
+                .iter()
+                .flat_map(|i| super::language_injections::highlights(&source, i))
+                .collect();
+            self.injection_cache = Some((
+                self.doc.identity(),
+                self.doc.version(),
+                self.path.clone(),
+                spans.clone(),
+            ));
+            return spans;
+        }
         if self.language != Language::Python || self.is_large_file() {
             return vec![];
         }
@@ -1520,6 +1575,11 @@ impl EditorState {
 
     pub fn invalidate_highlight(&mut self) {
         self.highlight = None;
+        // Injection rules may have changed with the preferences.
+        self.php_injection_cache = None;
+        if self.language == Language::Php {
+            self.injection_cache = None;
+        }
     }
 
     /// Changes the language (a scratch file's "Change Language", a renamed
