@@ -91,6 +91,7 @@ impl IdeApp {
         if !self.php_tab(i) {
             return;
         }
+        self.php_plugin_inspections(i);
         if let Some((start, text)) = self.tabs[i].state.last_paste.take() {
             self.php_after_paste(i, start, &text);
         }

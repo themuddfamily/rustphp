@@ -150,6 +150,14 @@ impl IdeApp {
         }
         let mut items = result.items;
         let mut imports = result.imports;
+        // Plugin completion contributors for this context.
+        let typed = text[usize::from(result.prefix_start).min(offset)..offset].to_lowercase();
+        for item in self.plugin_php_completions(&result.context, &result.receiver) {
+            if typed.is_empty() || item.label.to_lowercase().contains(&typed) {
+                items.push(item);
+                imports.push(None);
+            }
+        }
         if !smart {
             for item in self.php_postfix_items(&text[..offset], usize::from(result.prefix_start)) {
                 items.push(item);

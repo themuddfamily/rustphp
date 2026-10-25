@@ -574,6 +574,8 @@ impl IdeApp {
                                 QualityTool::Psalm => "psalm.xml (blank: auto)",
                                 QualityTool::Phpmd => "custom ruleset XML",
                                 QualityTool::Pint => "pint.json (blank: auto)",
+                                QualityTool::Rector => "rector.php (blank: auto)",
+                                QualityTool::Deptrac => "deptrac.yaml (blank: auto)",
                             },
                         );
                         match tool {
@@ -643,6 +645,16 @@ impl IdeApp {
                                     &mut config.ruleset,
                                     "laravel, psr12, per, symfony (blank: pint.json)",
                                 );
+                            }
+                            QualityTool::Rector => {
+                                ui.label("");
+                                ui.label("Proposed changes show as annotations with their diff; \"Fix the file with Rector\" applies them.");
+                                ui.end_row();
+                            }
+                            QualityTool::Deptrac => {
+                                ui.label("");
+                                ui.label("Layer violations of deptrac.yaml show as annotations (whole-project analysis).");
+                                ui.end_row();
                             }
                         }
                         field(

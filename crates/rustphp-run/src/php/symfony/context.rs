@@ -15,6 +15,16 @@ pub enum RefKind {
     Service,
     Parameter,
     Template,
+    /// `trans('key')`, `'key'|trans`, `t('key')`.
+    Translation,
+    /// `isGranted('ROLE_ADMIN')`, `#[IsGranted('EDIT')]`, `is_granted()`.
+    Role,
+    /// Event names in `getSubscribedEvents()`, `addListener()`, `#[AsEventListener]`.
+    Event,
+    /// `%env(NAME)%`, `$_ENV['NAME']`, `getenv('NAME')`.
+    EnvVar,
+    /// Keys of form options: `$builder->add('x', T::class, ['label' => …])`.
+    FormOption,
 }
 
 /// A Symfony reference at a position: its kind and the byte range of the
@@ -86,9 +96,120 @@ fn strings(text: &str) -> Vec<(Range<usize>, usize)> {
     out
 }
 
+const TRANSLATION_FUNCTIONS: &[&str] = &["trans", "t", "transChoice"];
+const ROLE_FUNCTIONS: &[&str] = &[
+    "isGranted",
+    "denyAccessUnlessGranted",
+    "IsGranted",
+    "is_granted",
+    "hasRole",
+];
+const EVENT_FUNCTIONS: &[&str] = &[
+    "addListener",
+    "removeListener",
+    "hasListeners",
+    "getListeners",
+];
+
+/// The callee of the call whose argument list contains `at` (any argument).
+fn enclosing_call(text: &str, at: usize) -> Option<&str> {
+    let bytes = text.as_bytes();
+    let mut depth = 0i32;
+    let mut i = at;
+    while i > 0 {
+        i -= 1;
+        match bytes[i] {
+            b')' | b']' => depth += 1,
+            b'[' => {
+                if depth == 0 {
+                    // An array literal argument: keep going outwards.
+                } else {
+                    depth -= 1;
+                }
+            }
+            b'(' => {
+                if depth == 0 {
+                    let before = text[..i].trim_end();
+                    let start = before
+                        .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+                        .map_or(0, |p| p + 1);
+                    return Some(&before[start..]);
+                }
+                depth -= 1;
+            }
+            b';' | b'{' | b'}' if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether the string at `quote` is a key (`'key' =>`) of an array literal
+/// directly inside the call's arguments.
+fn is_array_key(text: &str, end: usize) -> bool {
+    text[(end + 1).min(text.len())..]
+        .trim_start()
+        .starts_with("=>")
+}
+
+/// The function whose body contains `at` (`function name(`).
+fn enclosing_function_name(text: &str, at: usize) -> Option<&str> {
+    let start = text[..at].rfind("function ")?;
+    let rest = &text[start + "function ".len()..];
+    let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
+    Some(&rest[..end])
+}
+
+/// The reference kind of the string with opening quote `quote` and closing
+/// quote `end` (a twig filter after it counts too).
+fn kind_with_context(text: &str, quote: usize, end: usize) -> Option<RefKind> {
+    let after = text[(end + 1).min(text.len())..].trim_start();
+    if after.starts_with("|trans") {
+        return Some(RefKind::Translation);
+    }
+    if let Some(kind) = kind_of_string(text, quote) {
+        return Some(kind);
+    }
+    let before = text[..quote].trim_end();
+    if before.ends_with("$_ENV[") || before.ends_with("$_SERVER[") {
+        return Some(RefKind::EnvVar);
+    }
+    if is_array_key(text, end) {
+        if enclosing_function_name(text, quote) == Some("getSubscribedEvents") {
+            return Some(RefKind::Event);
+        }
+        if matches!(
+            enclosing_call(text, quote),
+            Some("add" | "setDefaults" | "createForm" | "createNamed" | "create")
+        ) {
+            return Some(RefKind::FormOption);
+        }
+    }
+    // Named attribute arguments: `#[AsEventListener(event: 'x')]`.
+    if before.ends_with(':') {
+        let named = before.trim_end_matches(':').trim_end();
+        if named.ends_with("event") && enclosing_call(text, quote) == Some("AsEventListener") {
+            return Some(RefKind::Event);
+        }
+    }
+    None
+}
+
 /// The reference kind of the string whose opening quote is at `quote`.
 fn kind_of_string(text: &str, quote: usize) -> Option<RefKind> {
     let function = callee(text, quote)?;
+    if TRANSLATION_FUNCTIONS.contains(&function) {
+        return Some(RefKind::Translation);
+    }
+    if ROLE_FUNCTIONS.contains(&function) {
+        return Some(RefKind::Role);
+    }
+    if EVENT_FUNCTIONS.contains(&function) || function == "AsEventListener" {
+        return Some(RefKind::Event);
+    }
+    if function == "getenv" {
+        return Some(RefKind::EnvVar);
+    }
     if ROUTE_FUNCTIONS.contains(&function) {
         // `->generate()` only on a router / URL generator.
         if function == "generate"
@@ -119,7 +240,7 @@ pub fn code_references(text: &str) -> Vec<Reference> {
     strings(text)
         .into_iter()
         .filter_map(|(range, quote)| {
-            let kind = kind_of_string(text, quote)?;
+            let kind = kind_with_context(text, quote, range.end)?;
             Some(Reference {
                 kind,
                 name: text[range.clone()].to_string(),
@@ -159,6 +280,22 @@ pub fn yaml_references(text: &str) -> Vec<Reference> {
                     });
                 }
                 from = at + 1;
+            }
+            // `%env(NAME)%` / `%env(int:NAME)%` environment variables.
+            let mut from = 0;
+            while let Some(found) = code[from..].find("%env(") {
+                let start = from + found + "%env(".len();
+                let Some(len) = code[start..].find(')') else {
+                    break;
+                };
+                let inner = &code[start..start + len];
+                let name_start = inner.rfind(':').map_or(0, |i| i + 1);
+                out.push(Reference {
+                    kind: RefKind::EnvVar,
+                    range: offset + start + name_start..offset + start + len,
+                    name: inner[name_start..].to_string(),
+                });
+                from = start + len;
             }
             // `%name%` parameters.
             let mut from = 0;
@@ -236,6 +373,26 @@ pub fn candidates(project: &SymfonyProject, kind: RefKind) -> Vec<(String, Strin
             .iter()
             .map(|t| (t.clone(), "template".to_string()))
             .collect(),
+        RefKind::Translation => project
+            .translations
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+        RefKind::Role => project
+            .roles
+            .iter()
+            .map(|r| (r.clone(), "role / voter attribute".to_string()))
+            .collect(),
+        RefKind::Event => project.events.clone(),
+        RefKind::EnvVar => project
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+        RefKind::FormOption => super::extras::FORM_OPTIONS
+            .iter()
+            .map(|(o, d)| (o.to_string(), d.to_string()))
+            .collect(),
     }
 }
 
@@ -259,7 +416,16 @@ pub fn declaration(
             let path: PathBuf = templates_dir.join(&reference.name);
             path.is_file().then_some(Location { path, line: 1 })
         }
-        RefKind::Parameter => None,
+        RefKind::Translation => project
+            .translation_files
+            .iter()
+            .find(|(k, _)| *k == reference.name)
+            .map(|(_, l)| l.clone()),
+        RefKind::Parameter
+        | RefKind::Role
+        | RefKind::Event
+        | RefKind::EnvVar
+        | RefKind::FormOption => None,
     }
 }
 
@@ -293,6 +459,12 @@ pub fn unknown_references(
                         || project.parameters.is_empty()
                         || r.name.starts_with("env(")
                 }
+                RefKind::Translation => {
+                    project.translations.is_empty()
+                        || project.translations.contains_key(&r.name)
+                        || r.name.contains(' ')
+                }
+                RefKind::Role | RefKind::Event | RefKind::EnvVar | RefKind::FormOption => true,
             };
             (!known).then(|| {
                 let what = match r.kind {
@@ -300,6 +472,7 @@ pub fn unknown_references(
                     RefKind::Service => "service",
                     RefKind::Template => "template",
                     RefKind::Parameter => "parameter",
+                    _ => "translation key",
                 };
                 (
                     r.range.clone(),

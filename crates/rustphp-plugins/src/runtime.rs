@@ -141,6 +141,8 @@ pub enum Capability {
     FileTypes,
     Themes,
     Keymaps,
+    /// The PHP syntax and semantic context of the document (`Request::php`).
+    PhpSemantic,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -178,6 +180,42 @@ pub struct Request {
     pub event: String,
     pub action: Option<String>,
     pub document: Option<Document>,
+    /// PHP documents, for plugins with the `php_semantic` capability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub php: Option<PhpContext>,
+}
+
+/// The PHP syntax tree and semantic model around the document offset.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PhpContext {
+    pub namespace: String,
+    /// The class (FQN) and function/method containing the offset.
+    pub class: Option<String>,
+    pub function: Option<String>,
+    /// Syntax node kinds from the file down to the token at the offset.
+    pub node_path: Vec<String>,
+    /// The kind of the token at the offset (`T_STRING`, `T_VARIABLE`, …).
+    pub token: Option<String>,
+    /// What the name at the offset refers to: `class`, `function`,
+    /// `constant`, `method`, `property`, `class_constant`, `variable`.
+    pub symbol_kind: Option<String>,
+    /// Its fully qualified name (`App\User::save`, `$user`).
+    pub symbol: Option<String>,
+    /// The inferred type of the expression at the offset.
+    pub type_at: Option<String>,
+    /// Declarations of the file: classes, functions, methods.
+    pub declarations: Vec<PhpDeclaration>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PhpDeclaration {
+    /// `class`, `interface`, `trait`, `enum`, `function`, `method`.
+    pub kind: String,
+    pub fqn: String,
+    pub start: usize,
+    pub end: usize,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -312,6 +350,9 @@ pub fn invoke(
     }
     if !manifest.capabilities.contains(&Capability::DocumentRead) {
         request.document = None;
+    }
+    if !manifest.capabilities.contains(&Capability::PhpSemantic) {
+        request.php = None;
     }
     let payload = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
     if payload.len() > MAX_MESSAGE {
@@ -543,6 +584,7 @@ mod fixtures {
                 version: 1,
                 offset: 0,
             }),
+            php: None,
         };
         let response = Response {
             api_version: 1,
@@ -603,6 +645,7 @@ mod fixtures {
             event: "activate".into(),
             action: None,
             document: None,
+            php: None,
         };
         assert!(invoke(
             directory.path(),
@@ -632,6 +675,7 @@ mod fixtures {
                 version: 4,
                 offset: 0,
             }),
+            php: None,
         };
         let mut response = Response {
             api_version: 1,
@@ -673,5 +717,50 @@ mod fixtures {
         assert_ne!(grant, digest(directory.path(), &manifest).unwrap());
         std::fs::write(directory.path().join("plugin.json"),serde_json::json!({"runtime":{"api_version":1,"module":"plugin.wasm","capabilities":["document_write"]}}).to_string()).unwrap();
         assert!(digest(directory.path(), &manifest).is_err());
+    }
+
+    #[test]
+    fn php_semantic_context_reaches_a_real_guest_only_with_the_capability() {
+        let wasm = include_bytes!("../tests/fixtures/php_context_guest.wasm");
+        for (capabilities, expected) in [
+            (BTreeSet::from([Capability::PhpSemantic]), "php"),
+            (BTreeSet::new(), "no php"),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let manifest = RuntimeManifest {
+                api_version: 1,
+                module: "plugin.wasm".into(),
+                capabilities,
+            };
+            std::fs::write(
+                directory.path().join("plugin.json"),
+                serde_json::json!({"runtime": manifest}).to_string(),
+            )
+            .unwrap();
+            std::fs::write(directory.path().join("plugin.wasm"), wasm).unwrap();
+            let grant = digest(directory.path(), &manifest).unwrap();
+            let request = Request {
+                api_version: 1,
+                event: "document".into(),
+                action: None,
+                document: None,
+                php: Some(PhpContext {
+                    namespace: "App".into(),
+                    class: Some("App\\User".into()),
+                    symbol_kind: Some("method".into()),
+                    symbol: Some("App\\User::save".into()),
+                    ..Default::default()
+                }),
+            };
+            let response = invoke(
+                directory.path(),
+                &manifest,
+                &grant,
+                request,
+                &Default::default(),
+            )
+            .unwrap();
+            assert_eq!(response.status, expected);
+        }
     }
 }

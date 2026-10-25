@@ -84,7 +84,8 @@ pub use config::{
 };
 pub use markdown::{extract_code_blocks, strip_code_fence};
 pub use prompts::{
-    chat, commit_message, explain_code, fix_error, generate_docstring, suggest_refactoring,
-    truncate_middle, write_tests, ContextSnippet, MAX_INPUT_CHARS,
+    chat, commit_message, explain_code, explain_phpstan, fix_error, generate_docstring,
+    generate_phpdoc, php_tests, suggest_refactoring, truncate_middle, write_tests, ContextSnippet,
+    MAX_INPUT_CHARS,
 };
 pub use types::{AiEvent, ChatRequest, Message, Role};

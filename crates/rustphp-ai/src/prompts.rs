@@ -38,6 +38,11 @@ pub struct ContextSnippet {
     pub selection: String,
     /// Language of the file, e.g. `"python"` (may be empty).
     pub language: String,
+    /// Project facts for the model (PHP: namespace, current class with its
+    /// parent/interfaces, the PHPDoc at the caret, Composer packages, PHP
+    /// version), one per line (may be empty).
+    #[serde(default)]
+    pub project: String,
 }
 
 /// "Explain code": explanation of a selection in `file_name`, written in `language`
@@ -199,6 +204,87 @@ pub fn fix_error(code: &str, error_text: &str) -> ChatRequest {
     )
 }
 
+/// The project facts of a PHP request, as a block before the code.
+fn php_context_block(context: &str) -> String {
+    let context = context.trim();
+    if context.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<project_context>\n{}\n</project_context>\n\n",
+            truncate_middle(context, MAX_ERROR_CHARS)
+        )
+    }
+}
+
+/// "Generate unit tests" for PHP: a PHPUnit (or Pest) test class for `code`.
+/// `context` holds the project facts (namespace, class, packages, PHP version).
+pub fn php_tests(code: &str, framework: &str, context: &str) -> ChatRequest {
+    let pest = framework.trim().eq_ignore_ascii_case("pest");
+    let conventions = if pest {
+        "Pest: `it()`/`test()` closures with `expect()` expectations, `beforeEach` for shared setup, datasets (`->with([...])`) where they remove repetition, and `->throws()` for expected exceptions"
+    } else {
+        "PHPUnit 10+: a `final` class extending `PHPUnit\\Framework\\TestCase` in the matching `Tests\\` namespace, `#[Test]` or `test*` methods, `setUp()` for shared setup, `#[DataProvider]` for table-driven cases, `$this->createMock()` for test doubles and `$this->expectException()` for errors"
+    };
+    let system = format!(
+        "{ROLE} Write unit tests for the PHP code the developer provides, using {conventions}.\n\n\
+         Cover the main behavior, the edge cases and the error handling. Use descriptive names and strict types (`declare(strict_types=1);`). Keep the tests independent and deterministic: replace the database, HTTP, the clock and randomness with test doubles. Import the classes under test with `use` statements based on the project context; if the namespace isn't known, use a placeholder with a comment.\n\n\
+         Reply with the complete test file in a single ```php code block, followed by at most three short bullet points about assumptions or anything left untested.\n\n\
+         {TRUNCATION}"
+    );
+    let code = truncate_middle(code, MAX_INPUT_CHARS);
+    single_turn(
+        system,
+        format!(
+            "{}Write {} tests for this code:\n\n{}",
+            php_context_block(context),
+            if pest { "Pest" } else { "PHPUnit" },
+            fenced(&code, "php")
+        ),
+    )
+}
+
+/// "Generate PHPDoc": only the `/** … */` block for the function, method,
+/// class or property `source`.
+pub fn generate_phpdoc(source: &str, context: &str) -> ChatRequest {
+    let system = format!(
+        "{ROLE} Write a PHPDoc comment for the PHP function, method, class or property the developer provides.\n\n\
+         Base it only on what the code shows. Start with a one-line summary ending with a period, add a short description only when needed, then `@param` tags (with precise types such as `list<User>` or `array<string, int>` when the code shows them), `@return`, and `@throws` for exceptions the code throws. Don't repeat obvious native types without adding information.\n\n\
+         Reply with only the comment, starting with `/**` and ending with `*/`, unindented, with no code fence and no commentary.\n\n\
+         {TRUNCATION}"
+    );
+    let source = truncate_middle(source, MAX_INPUT_CHARS);
+    single_turn(
+        system,
+        format!(
+            "{}Write the PHPDoc for this code:\n\n{}",
+            php_context_block(context),
+            fenced(&source, "php")
+        ),
+    )
+}
+
+/// "Explain PHPStan error": what the static-analysis error means for this
+/// code and how to fix it (code change, PHPDoc, or a justified ignore).
+pub fn explain_phpstan(code: &str, error: &str, context: &str) -> ChatRequest {
+    let system = format!(
+        "{ROLE} The developer runs PHPStan and got the error shown for their code.\n\n\
+         Explain in two to four sentences what PHPStan is complaining about and why it is right (or why it may be a false positive). Then give the fix: preferably a code change, otherwise a more precise PHPDoc type (generics, `@phpstan-assert`, `list<…>`), and only as a last resort an `@phpstan-ignore` with the error identifier and a reason. Show the corrected code in a single fenced ```php block that can replace the original.\n\n\
+         {MARKDOWN}\n\n{TRUNCATION}"
+    );
+    let code = truncate_middle(code, MAX_INPUT_CHARS);
+    let error = truncate_middle(error.trim_end(), MAX_ERROR_CHARS);
+    single_turn(
+        system,
+        format!(
+            "{}PHPStan reports:\n\n{}\n\nfor this code:\n\n{}\n\nWhat does it mean, and how do I fix it?",
+            php_context_block(context),
+            fenced(&error, "text"),
+            fenced(&code, "php")
+        ),
+    )
+}
+
 /// Free-form chat. `history` holds the earlier turns as plain text (oldest
 /// first); `context` (the open file and selection) is attached to the new user
 /// message only. Older turns beyond a budget are dropped, and the conversation
@@ -215,16 +301,20 @@ pub fn chat(
     );
     let mut messages = trim_history(history, MAX_HISTORY_CHARS);
     let mut user = String::new();
-    if let Some(ctx) = context
-        .as_ref()
-        .filter(|c| !(c.file.trim().is_empty() && c.selection.trim().is_empty()))
-    {
+    if let Some(ctx) = context.as_ref().filter(|c| {
+        !(c.file.trim().is_empty() && c.selection.trim().is_empty() && c.project.trim().is_empty())
+    }) {
         user.push_str("<editor_context>\n");
         if !ctx.file.trim().is_empty() {
             user.push_str(&format!("File: `{}`\n", ctx.file.trim()));
         }
         if !ctx.language.trim().is_empty() {
             user.push_str(&format!("Language: {}\n", ctx.language.trim()));
+        }
+        if !ctx.project.trim().is_empty() {
+            user.push_str("Project context:\n");
+            user.push_str(&truncate_middle(ctx.project.trim(), MAX_ERROR_CHARS));
+            user.push('\n');
         }
         if !ctx.selection.trim().is_empty() {
             let selection = truncate_middle(&ctx.selection, MAX_INPUT_CHARS);
@@ -496,6 +586,7 @@ mod tests {
             file: "cli/main.py".into(),
             selection: "def main():\n    run()".into(),
             language: "Python".into(),
+            ..Default::default()
         };
         let req = chat(&history, "Why does main() hang?", Some(ctx));
         assert_eq!(req.messages.len(), 3);
@@ -622,5 +713,43 @@ mod tests {
         assert!(user.ends_with("\"\"\"\n````"), "{user}");
         assert_eq!(fence_lang("C++ (GCC)"), "c++");
         assert_eq!(fence_lang(""), "");
+    }
+
+    #[test]
+    fn php_prompts_carry_the_project_context() {
+        let context = "Namespace: App\\Service\nClass: App\\Service\\Mailer extends Base\nComposer packages: symfony/mailer ^7.1\nPHP: 8.3";
+        let req = php_tests("final class Mailer {}", "phpunit", context);
+        let user = user_text(&req);
+        assert!(
+            user.starts_with("<project_context>\nNamespace: App\\Service"),
+            "{user}"
+        );
+        assert!(
+            user.contains("```php\nfinal class Mailer {}\n```"),
+            "{user}"
+        );
+        assert!(req.system.contains("PHPUnit") && !req.system.contains("pytest"));
+        assert!(php_tests("x", "pest", "").system.contains("Pest"));
+        assert!(!user_text(&php_tests("x", "pest", "")).contains("<project_context>"));
+        let req = explain_phpstan("$a->b();", "Call to an undefined method A::b().", context);
+        assert!(user_text(&req).contains("Call to an undefined method"));
+        assert!(req.system.contains("PHPStan"));
+        let req = generate_phpdoc("function f(int $a) {}", "");
+        assert!(req.system.contains("PHPDoc") && req.system.contains("`/**`"));
+        let chat = chat(
+            &[],
+            "Why?",
+            Some(ContextSnippet {
+                file: "src/Mailer.php".into(),
+                language: "PHP".into(),
+                project: context.into(),
+                ..Default::default()
+            }),
+        );
+        assert!(
+            user_text(&chat).contains("Project context:\nNamespace: App\\Service"),
+            "{}",
+            user_text(&chat)
+        );
     }
 }

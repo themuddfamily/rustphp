@@ -364,11 +364,20 @@ impl IdeApp {
                                     (tab.state.doc.identity(), document.version, document.offset)
                                 })
                         });
+                        let php = if manifest
+                            .capabilities
+                            .contains(&rustphp_plugins::runtime::Capability::PhpSemantic)
+                        {
+                            self.php_plugin_context()
+                        } else {
+                            None
+                        };
                         let request = Request {
                             api_version: 1,
                             event: invocation.event.clone(),
                             action: invocation.action,
                             document,
+                            php,
                         };
                         let authority = publisher_authority(&self.settings.plugins);
                         let policy = self.settings.plugins.clone();
@@ -849,6 +858,7 @@ mod configured_execution_tests {
             event: "action".into(),
             action: None,
             document: None,
+            php: None,
         })
         .unwrap();
         let marker = b"\"event\":\"action\"";
@@ -1079,6 +1089,7 @@ mod configured_execution_tests {
             event: "action".into(),
             action: Some("actual.replace".into()),
             document: app.plugin_document(),
+            php: None,
         };
         let response = runtime::invoke(
             &installed.dir,
