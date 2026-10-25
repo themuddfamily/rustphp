@@ -94,6 +94,7 @@ pub struct FileInfo {
     pub(crate) flow: crate::flow::FlowCache,
     /// Names of this version's `@deprecated` definitions, computed on demand
     /// (`PyDeprecation` consults every loaded file on each inspection).
+    #[cfg(feature = "python")]
     pub(crate) deprecated_names: std::sync::OnceLock<Vec<smol_str::SmolStr>>,
     /// Member name → first offset from which an earlier write may have
     /// replaced that namespace member (see `namespace_member_retired`).
@@ -155,6 +156,7 @@ impl FileInfo {
             stable_stamp: AtomicBool::new(false),
             last_used: AtomicU64::new(0),
             flow: Default::default(),
+            #[cfg(feature = "python")]
             deprecated_names: std::sync::OnceLock::new(),
             member_retirements: Default::default(),
             member_stability: Default::default(),
@@ -199,6 +201,7 @@ impl FileInfo {
             stable_stamp: AtomicBool::new(false),
             last_used: AtomicU64::new(0),
             flow: Default::default(),
+            #[cfg(feature = "python")]
             deprecated_names: std::sync::OnceLock::new(),
             member_retirements: Default::default(),
             member_stability: Default::default(),
@@ -2842,6 +2845,7 @@ mod candidate_tests {
         let live = db.file(id).unwrap();
         let revision = db.revision_excluding(&dir.path().join("other.py"));
         let old_flow = crate::flow::flow_of(&live, crate::scope::ScopeId(0));
+        #[cfg(feature = "python")]
         live.deprecated_names.set(vec!["old".into()]).unwrap();
         let candidate = live.with_candidate_text("new = 2\nprint(new)\n".into());
         assert_eq!(candidate.id, id);
@@ -2850,6 +2854,7 @@ mod candidate_tests {
         assert_eq!(candidate.is_open, live.is_open);
         assert_eq!(candidate.static_env, live.static_env);
         assert!(candidate.disk_stamp.is_none() && candidate.disk_revision.is_none());
+        #[cfg(feature = "python")]
         assert!(candidate.deprecated_names.get().is_none());
         assert_eq!(
             candidate.parse.syntax_node().text().to_string(),

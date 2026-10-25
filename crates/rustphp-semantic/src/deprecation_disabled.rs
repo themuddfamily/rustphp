@@ -49,7 +49,6 @@ mod tests {
         );
         let file = db.file(id).unwrap();
         assert!(deprecated_names(&file).is_empty());
-        assert!(file.deprecated_names.get().is_none());
         assert!(deprecated_module("imp", (3, 12)).is_none());
         assert!(!is_collections_abc_alias("Mapping"));
 
