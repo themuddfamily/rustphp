@@ -1620,6 +1620,69 @@ mod tests {
         assert!(card(&mut state).contains("Parent summary."));
     }
 
+    #[test]
+    fn php_reader_refreshes_cross_file_class_and_property_cards() {
+        let parent_path = PathBuf::from("/project/vendor/acme/Base.php");
+        let child_path = PathBuf::from("/project/src/Child.php");
+        let parent = "<?php\nnamespace Acme;\n/** Parent class. */\nclass Base {\n    /**\n     * Parent field.\n     * @var Collection<int, Model> $items\n     */\n    protected $items;\n}\n";
+        let child = "<?php\nnamespace App;\n/** {@inheritDoc} */\nclass Child extends \\Acme\\Base {\n    /** {@inheritDoc} */\n    protected $items;\n}\n";
+        let source = MemorySource::new();
+        source.insert(parent_path.clone(), parent);
+        source.insert(child_path.clone(), child);
+        let db = Arc::new(PhpDb::new(Arc::new(source)));
+        let mut state = EditorState::from_text(child, Language::Php);
+        state.path = Some(child_path);
+        let regions: Vec<_> = php_regions(&state)
+            .into_iter()
+            .filter(|region| region.literal.contains("inheritDoc"))
+            .collect();
+        assert_eq!(regions.len(), 2);
+        let card = |state: &mut EditorState, region: &DocRegion| {
+            blocks_for_region(state, region)
+                .iter()
+                .filter_map(|block| match &block.kind {
+                    BlockKind::Paragraph(spans) | BlockKind::Item { spans, .. } => {
+                        Some(doc_blocks::plain_text(spans))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        set_project_php_db(&mut state, Some((1, 0, db.clone())));
+        assert_eq!(card(&mut state, &regions[0]), "Parent class.");
+        let property = card(&mut state, &regions[1]);
+        assert!(property.contains("Parent field."), "{property}");
+        assert!(
+            property.contains("Collection<int, Model> $items"),
+            "{property}"
+        );
+        let updated = parent
+            .replace("Parent class.", "Updated class.")
+            .replace("Parent field.", "Updated field.");
+        db.set_overlay(parent_path, &updated);
+        set_project_php_db(&mut state, Some((1, 1, db)));
+        assert_eq!(card(&mut state, &regions[0]), "Updated class.");
+        assert!(card(&mut state, &regions[1]).contains("Updated field."));
+        let safe_source = MemorySource::new();
+        safe_source.insert("/project/vendor/acme/Base.php", parent);
+        safe_source.insert("/project/src/Child.php", child);
+        let safe_source: Arc<dyn rustphp_semantic::php::PhpSource> = Arc::new(safe_source);
+        let safe_db = Arc::new(PhpDb::new(Arc::new(rustphp_semantic::php::WithoutMeta(
+            safe_source,
+        ))));
+        set_project_php_db(&mut state, Some((2, 0, safe_db)));
+        assert_eq!(card(&mut state, &regions[0]), "Parent class.");
+        assert!(card(&mut state, &regions[1]).contains("Parent field."));
+        set_project_php_db(&mut state, None);
+        for region in &regions {
+            assert_eq!(
+                card(&mut state, region),
+                "Inherited documentation unavailable."
+            );
+        }
+    }
+
     /// First lines of the docstrings drawn rendered now.
     fn shown(s: &mut EditorState) -> Vec<usize> {
         shown_regions(s, &[]).iter().map(|r| r.first_line).collect()
