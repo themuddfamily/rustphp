@@ -1,0 +1,2 @@
+3:11 PhpPsr4MismatchInspection: Namespace 'App\Elsewhere' does not match the directory: PSR-4 expects 'App' [fix: Change the namespace to 'App']
+5:13 PhpPsr4MismatchInspection: Class 'Mismatched' must be declared in 'Mismatched.php' (PSR-4), not 'psr4.php' [fix: Rename the class to 'psr4']

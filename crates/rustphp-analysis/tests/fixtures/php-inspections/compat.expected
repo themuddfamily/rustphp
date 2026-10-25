@@ -1,0 +1,16 @@
+21:16 PhpIncompatibleReturnTypeInspection: Return value of type 'array' is not compatible with the declared 'string'
+26:9 PhpIncompatibleReturnTypeInspection: A void function must not return a value [fix: Replace with 'return;']
+31:23 PhpFieldAssignmentTypeMismatchInspection: Cannot assign 'Circle' to property '$next' of type 'Square|null'
+32:23 PhpFieldAssignmentTypeMismatchInspection: Cannot assign 'array' to property '$side' of type 'int'
+41:33 PhpUnusedParameterInspection: Parameter '$square' is never used
+41:49 PhpUnusedParameterInspection: Parameter '$sizes' is never used
+48:14 PhpArgumentTypeMismatchInspection: Expected parameter of type 'string', 'array' provided
+49:20 PhpArgumentTypeMismatchInspection: Expected parameter of type 'Square', 'Circle' provided
+50:35 PhpArgumentTypeMismatchInspection: Expected parameter of type 'int', 'array' provided
+52:37 PhpArgumentTypeMismatchInspection: Expected parameter of type 'Square', 'Circle' provided
+53:12 PhpArgumentTypeMismatchInspection: Expected parameter of type 'string', 'array' provided
+56:10 PhpIllegalArrayKeyTypeInspection: Illegal array key type 'array'
+57:10 PhpIllegalArrayKeyTypeInspection: Illegal array key type 'Square'
+90:21 PhpSignatureMismatchDuringInheritanceInspection: Declaration of 'Narrower::handle' must be compatible with 'Base::handle': it requires 2 parameter(s), the parent 1
+95:21 PhpSignatureMismatchDuringInheritanceInspection: Declaration of 'Narrower::create' must be compatible with 'Base::create': it must be static
+103:21 PhpSignatureMismatchDuringInheritanceInspection: Declaration of 'Untyped::handle' must be compatible with 'Base::handle': the return type must be 'Shape'
