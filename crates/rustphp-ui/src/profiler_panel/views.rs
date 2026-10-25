@@ -1,4 +1,5 @@
 use super::*;
+use crate::a11y::AccessibleCombo;
 impl ProfilerPanel {
     pub(super) fn poll_files(&mut self) -> bool {
         let Some(rx) = &self.file_rx else {
@@ -56,7 +57,8 @@ impl ProfilerPanel {
                                 name.as_str(),
                             );
                         }
-                    });
+                    })
+                    .combo_named("PHP snapshot server");
                 ui.label("Reopen the snapshot to apply a changed mapping");
             });
         }

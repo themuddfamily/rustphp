@@ -94,7 +94,7 @@ impl ProfilerPanel {
     /// The selected server is valid only for the project where it was chosen.
     pub(crate) fn php_snapshot_server(&self, root: &Path) -> Option<&str> {
         (self.snapshot_server_root.as_deref() == Some(root))
-            .then(|| self.snapshot_server.as_deref())
+            .then_some(self.snapshot_server.as_deref())
             .flatten()
     }
 
