@@ -90,7 +90,7 @@ impl ProfilerPanel {
         std::thread::spawn(move || {
             let result = match action {
                 0 | 2 if rustphp_run::php::xdebug_profile::is_snapshot_name(&path) => {
-                    rustphp_run::php::xdebug_profile::load_snapshot(&path)
+                    rustphp_run::php::xdebug_profile::load_snapshot_for_project(&path, &root)
                         .map(|report| FileResult::Imported(report, action == 2))
                 }
                 0 | 2 => rustphp_run::profile_tools::import_report(&path, &python, &root)
