@@ -8,6 +8,7 @@ mod batch2_tests;
 mod compat;
 mod core_names;
 mod create_from_usage;
+#[cfg(feature = "python")]
 mod deprecation;
 pub mod framework_tools;
 #[cfg(test)]
@@ -15,6 +16,7 @@ mod install_tests;
 mod naming;
 mod references_names;
 pub(crate) mod security;
+#[cfg(feature = "python")]
 mod smells;
 mod structural_search;
 mod style;
@@ -341,6 +343,7 @@ pub fn inspect_cancellable(
         token.check()?;
         compat::run(file, opts.python_version, &mut sink);
     }
+    #[cfg(feature = "python")]
     if opts.code_smells {
         token.check()?;
         smells::run(&inf, file, &mut sink);
@@ -360,6 +363,7 @@ pub fn inspect_cancellable(
     if opts.missing_docstrings && db.analyze_doc_comments() {
         naming::docstrings(file, &style::settings(opts), &mut sink);
     }
+    #[cfg(feature = "python")]
     if opts.deprecation {
         deprecation::run(db, file, opts.python_version, &mut sink);
     }
@@ -396,6 +400,7 @@ pub fn inspect_cancellable(
     // `# noinspection`, `# noqa` and `# type: ignore` comments.
     let suppressions = Suppressions::new(file);
     out.retain(|p| !suppressions.is_suppressed(&p.diagnostic));
+    #[cfg(feature = "python")]
     deprecation::drop_removed_module_duplicates(&mut out);
     for (index, p) in out.iter_mut().enumerate() {
         // A file can have thousands of problems: stay responsive to edits.

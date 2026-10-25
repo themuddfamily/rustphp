@@ -6,6 +6,12 @@ license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: inspections, quick fixes and code intentions"
 
+[features]
+default = ["python"]
+# Python-only code smells and PEP 702/stdlib deprecation inspections.
+# Native PHP inspections and the shared policy/quick-fix API remain available.
+python = ["rustphp-semantic/python"]
+
 [dependencies]
 rustphp-search.workspace = true
 rustphp-core.workspace = true
