@@ -711,11 +711,32 @@ mod tests {
 
     #[test]
     fn detects_only_proven_impossible_numeric_intersections() {
-        for text in [">=2 <1", ">=2 <=1", ">1 <=1", "1.2 2.0", "^3 <2", ">=2 <1 || >4 <3"] {
-            assert!(Constraint::parse(text).unwrap().is_unsatisfiable(), "{text}");
+        for text in [
+            ">=2 <1",
+            ">=2 <=1",
+            ">1 <=1",
+            "1.2 2.0",
+            "^3 <2",
+            ">=2 <1 || >4 <3",
+        ] {
+            assert!(
+                Constraint::parse(text).unwrap().is_unsatisfiable(),
+                "{text}"
+            );
         }
-        for text in ["^2", ">=1 <2", ">=2 <1 || ^3", "^2 <2", "dev-main", "!=1.0", "@dev"] {
-            assert!(!Constraint::parse(text).unwrap().is_unsatisfiable(), "{text}");
+        for text in [
+            "^2",
+            ">=1 <2",
+            ">=2 <1 || ^3",
+            "^2 <2",
+            "dev-main",
+            "!=1.0",
+            "@dev",
+        ] {
+            assert!(
+                !Constraint::parse(text).unwrap().is_unsatisfiable(),
+                "{text}"
+            );
         }
     }
 
