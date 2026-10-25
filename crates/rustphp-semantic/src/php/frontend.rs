@@ -169,6 +169,176 @@ pub fn resolve(root: &Path, asset: &AssetRef) -> Vec<PathBuf> {
     out
 }
 
+/// An `@/…` module specifier in a static, dynamic, or re-export import.
+/// Other strings (including template markup and comments) are not paths.
+pub fn js_import_alias_at(text: &str, offset: usize) -> Option<&str> {
+    if !text.is_char_boundary(offset) {
+        return None;
+    }
+    let line_start = text[..offset].rfind('\n').map_or(0, |at| at + 1);
+    let line_end = text[offset..]
+        .find('\n')
+        .map_or(text.len(), |at| offset + at);
+    let quote = line_start + text[line_start..offset].rfind(['\'', '"'])?;
+    if quote > line_start && text.as_bytes()[quote - 1] == b'\\' {
+        return None;
+    }
+    let delimiter = text.as_bytes()[quote] as char;
+    let close = quote + 1 + text[quote + 1..line_end].find(delimiter)?;
+    if offset < quote + 1 || offset > close {
+        return None;
+    }
+    let specifier = &text[quote + 1..close];
+    if !specifier.starts_with("@/")
+        || specifier[2..].is_empty()
+        || specifier[2..]
+            .split('/')
+            .any(|part| part.is_empty() || matches!(part, "." | ".."))
+        || specifier.contains(['\\', '?', '#'])
+    {
+        return None;
+    }
+    let prefix = text[line_start..quote].rsplit([';', '>']).next()?.trim();
+    let from = (prefix.starts_with("import ") || prefix.starts_with("export "))
+        && prefix.ends_with(" from");
+    let dynamic = ["import(", "import (", "require(", "require ("]
+        .iter()
+        .any(|form| prefix.ends_with(form));
+    (from || prefix == "import" || dynamic).then_some(specifier)
+}
+
+fn alias_path(root: &Path, value: &str) -> Option<PathBuf> {
+    let relative = value.trim_start_matches("./").trim_start_matches('/');
+    if relative.is_empty()
+        || relative
+            .split('/')
+            .any(|part| part.is_empty() || matches!(part, "." | ".."))
+        || value.contains(['\\', '?', '#'])
+    {
+        return None;
+    }
+    Some(root.join(relative))
+}
+
+/// A project-declared `@/*` path wins over Vite/Mix convention. Conflicting
+/// declarations and unsupported dynamic aliases are not guessed at.
+fn js_alias_root(root: &Path) -> Option<PathBuf> {
+    let mut declared = Vec::new();
+    let mut conventional = false;
+    for file in ["jsconfig.json", "tsconfig.json"] {
+        let path = root.join(file);
+        if !path.is_file() {
+            continue;
+        }
+        if !path
+            .metadata()
+            .is_ok_and(|metadata| metadata.len() <= 1 << 20)
+        {
+            return None;
+        }
+        let text = std::fs::read_to_string(path).ok()?;
+        let config: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let Some(paths) = config.pointer("/compilerOptions/paths/@~1*") else {
+            continue;
+        };
+        let values = paths.as_array()?;
+        let [value] = values.as_slice() else {
+            return None;
+        };
+        let target = value.as_str()?.strip_suffix("/*")?;
+        let base = config
+            .pointer("/compilerOptions/baseUrl")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(".");
+        let base = if matches!(base, "." | "./") {
+            root.to_path_buf()
+        } else {
+            alias_path(root, base)?
+        };
+        declared.push(alias_path(&base, target)?);
+    }
+    for file in [
+        "vite.config.js",
+        "vite.config.ts",
+        "vite.config.mjs",
+        "webpack.mix.js",
+    ] {
+        let path = root.join(file);
+        if !path.is_file() || !path.metadata().is_ok_and(|m| m.len() <= 1 << 20) {
+            continue;
+        }
+        let text = std::fs::read_to_string(path).ok()?;
+        conventional |= text.contains("resources/js");
+        for marker in ["'@'", "\"@\""] {
+            let Some(at) = text.find(marker) else {
+                continue;
+            };
+            let after = text[at + marker.len()..].trim_start();
+            let Some(after) = after.strip_prefix(':') else {
+                continue;
+            };
+            let open = after.find(['\'', '"'])?;
+            let quote = after.as_bytes()[open] as char;
+            let end = after[open + 1..].find(quote)?;
+            let value = &after[open + 1..open + 1 + end];
+            // Vite's `/resources/js` is project-relative, not a filesystem root.
+            if !value
+                .trim_start_matches("./")
+                .trim_start_matches('/')
+                .starts_with("resources/")
+            {
+                return None;
+            }
+            declared.push(alias_path(root, value)?);
+        }
+    }
+    if declared.is_empty() && conventional {
+        declared.push(root.join("resources/js"));
+    }
+    declared.sort();
+    declared.dedup();
+    let [directory] = declared.as_slice() else {
+        return None;
+    };
+    directory.is_dir().then(|| directory.clone())
+}
+
+/// Resolve a JS/TS/Vue `@/` import to exactly one source file inside the
+/// project. No file or conflicting extension/configuration means no navigation.
+pub fn js_alias_target(root: &Path, path: &Path, text: &str, offset: usize) -> Option<PathBuf> {
+    let ext = path.extension()?.to_str()?;
+    if !matches!(
+        ext,
+        "js" | "mjs" | "cjs" | "ts" | "jsx" | "tsx" | "vue" | "svelte"
+    ) {
+        return None;
+    }
+    let canonical_root = root.canonicalize().ok()?;
+    if !path.canonicalize().ok()?.starts_with(&canonical_root) {
+        return None;
+    }
+    let specifier = js_import_alias_at(text, offset)?.strip_prefix("@/")?;
+    let alias = js_alias_root(root)?;
+    let base = alias.join(specifier);
+    let mut candidates = Vec::new();
+    if base.extension().is_some() {
+        candidates.push(base);
+    } else {
+        for ext in [
+            "js", "mjs", "cjs", "ts", "jsx", "tsx", "vue", "svelte", "json",
+        ] {
+            candidates.push(base.with_extension(ext));
+            candidates.push(base.join(format!("index.{ext}")));
+        }
+    }
+    let mut found = candidates
+        .into_iter()
+        .filter_map(|candidate| candidate.canonicalize().ok())
+        .filter(|candidate| candidate.is_file() && candidate.starts_with(&canonical_root));
+    let one = found.next()?;
+    found.all(|candidate| candidate == one).then_some(one)
+}
+
 fn walk(dir: &Path, base: &Path, exts: &[&str], out: &mut Vec<String>) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
@@ -782,6 +952,153 @@ mod tests {
         assert!(classes.contains(&"text-accent-x".to_string()));
         assert!(classes.contains(&"px-4".to_string()));
         assert!(classes.contains(&"bg-sky-500".to_string()));
+    }
+
+    #[test]
+    fn vite_and_mix_import_aliases_navigate_only_unique_project_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("resources/js/app.ts", "");
+        write("resources/js/Pages/Home.vue", "<template/>");
+        let importer = root.join("resources/js/app.ts");
+        let source = "import Page from '@/Pages/Home.vue';\nconst s = '@/Pages/Home.vue';\n";
+        let at = source.find("Home.vue").unwrap() + 2;
+        assert_eq!(js_import_alias_at(source, at), Some("@/Pages/Home.vue"));
+        assert!(js_import_alias_at(source, source.rfind("Home.vue").unwrap() + 2).is_none());
+        assert!(js_alias_target(root, &importer, source, at).is_none());
+
+        write(
+            "vite.config.js",
+            "export default { resolve: { alias: { '@': '/resources/js' } } };\n",
+        );
+        assert_eq!(
+            js_alias_target(root, &importer, source, at),
+            Some(
+                root.join("resources/js/Pages/Home.vue")
+                    .canonicalize()
+                    .unwrap()
+            )
+        );
+        let vue = "<script setup lang='ts'>import Page from '@/Pages/Home.vue';</script>";
+        assert_eq!(
+            js_alias_target(
+                root,
+                &root.join("resources/js/App.vue"),
+                vue,
+                vue.find("Home.vue").unwrap() + 2
+            ),
+            Some(
+                root.join("resources/js/Pages/Home.vue")
+                    .canonicalize()
+                    .unwrap()
+            )
+        );
+        let dynamic = "const Page = import('@/Pages/Home.vue');";
+        assert!(
+            js_alias_target(root, &importer, dynamic, dynamic.find("Home.vue").unwrap()).is_some()
+        );
+        assert!(js_alias_target(root, &importer, "import P from '@/../secret';", 19).is_none());
+        assert!(js_alias_target(root, &importer, "const x = '@/Pages/Home.vue';", 24).is_none());
+
+        write("resources/js/Pages/Home.tsx", "export default 1;");
+        let extensionless = "import Page from '@/Pages/Home';";
+        assert!(js_alias_target(
+            root,
+            &importer,
+            extensionless,
+            extensionless.find("Home").unwrap()
+        )
+        .is_none());
+        assert!(js_alias_target(root, &importer, "import X from '@/unknown';", 18).is_none());
+
+        let mix = tempfile::tempdir().unwrap();
+        let mix_root = mix.path();
+        std::fs::create_dir_all(mix_root.join("resources/js/lib")).unwrap();
+        std::fs::write(mix_root.join("resources/js/app.js"), "").unwrap();
+        std::fs::write(
+            mix_root.join("webpack.mix.js"),
+            "mix.js('resources/js/app.js', 'public/js');",
+        )
+        .unwrap();
+        std::fs::write(
+            mix_root.join("resources/js/lib/helper.js"),
+            "export default 1",
+        )
+        .unwrap();
+        let imported = "export { default } from '@/lib/helper';";
+        assert_eq!(
+            js_alias_target(
+                mix_root,
+                &mix_root.join("resources/js/app.js"),
+                imported,
+                imported.find("helper").unwrap()
+            ),
+            Some(
+                mix_root
+                    .join("resources/js/lib/helper.js")
+                    .canonicalize()
+                    .unwrap()
+            )
+        );
+    }
+
+    #[test]
+    fn explicit_jsconfig_paths_override_convention_and_reject_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for rel in ["resources/js/lib/item.ts", "assets/js/lib/item.ts"] {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "export default 1;").unwrap();
+        }
+        std::fs::write(
+            root.join("webpack.mix.js"),
+            "mix.js('resources/js/app.js', 'public/js');",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("jsconfig.json"),
+            r#"{"compilerOptions":{"baseUrl":"./","paths":{"@/*":["assets/js/*"]}}}"#,
+        )
+        .unwrap();
+        let source = "import item from '@/lib/item';";
+        let path = root.join("resources/js/app.js");
+        std::fs::write(&path, "").unwrap();
+        let at = source.find("item';").unwrap() + 2;
+        assert_eq!(
+            js_alias_target(root, &path, source, at),
+            Some(root.join("assets/js/lib/item.ts").canonicalize().unwrap())
+        );
+        std::fs::write(
+            root.join("vite.config.js"),
+            "resolve: { alias: { '@': '/resources/js' } }",
+        )
+        .unwrap();
+        assert!(js_alias_target(root, &path, source, at).is_none());
+        std::fs::write(
+            root.join("vite.config.js"),
+            "resolve: { alias: { '@': '/assets/js' } }",
+        )
+        .unwrap();
+        assert_eq!(
+            js_alias_target(root, &path, source, at),
+            Some(root.join("assets/js/lib/item.ts").canonicalize().unwrap())
+        );
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            std::fs::write(outside.path().join("secrets.ts"), "export default 1;").unwrap();
+            std::os::unix::fs::symlink(outside.path(), root.join("assets/js/outside")).unwrap();
+            let escaped = "import data from '@/outside/secrets.ts';";
+            assert!(
+                js_alias_target(root, &path, escaped, escaped.find("secrets").unwrap()).is_none()
+            );
+        }
     }
 
     #[test]
