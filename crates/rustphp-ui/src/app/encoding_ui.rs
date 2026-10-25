@@ -324,26 +324,34 @@ mod tests {
             update
         };
         let center = |update: &egui::accesskit::TreeUpdate, label: &str| {
-            let (_, node) = update.nodes.iter().find(|(_, node)| node.label() == Some(label))
+            let (_, node) = update
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
                 .unwrap_or_else(|| panic!("{label} is absent from the encoding menu"));
             let bounds = node.bounds().expect("encoding control has bounds");
-            Pos2::new(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32)
+            Pos2::new(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            )
         };
-        let click = |pos| vec![
-            egui::Event::PointerMoved(pos),
-            egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            },
-            egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            },
-        ];
+        let click = |pos| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
         let update = paint(vec![]);
         let update = paint(click(center(&update, "UTF-8")));
         let legacy = center(&update, "Legacy code pages");
@@ -354,8 +362,13 @@ mod tests {
             rustphp_text::LegacyCodec::Koi8R,
         ] {
             let label = Encoding::Legacy(codec).label();
-            assert!(update.nodes.iter().any(|(_, node)| node.label() == Some(label)),
-                "{label} is available for PHP in the status-bar submenu");
+            assert!(
+                update
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some(label)),
+                "{label} is available for PHP in the status-bar submenu"
+            );
         }
     }
 
