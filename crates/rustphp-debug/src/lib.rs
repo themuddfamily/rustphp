@@ -39,12 +39,14 @@ mod feature_gate_tests {
     #[cfg(not(feature = "python"))]
     #[test]
     fn php_only_build_rejects_legacy_pydevd_without_binding_a_socket() {
-        let result = crate::dap::DapClient::listen_legacy(
-            "127.0.0.1:0",
-            std::time::Duration::from_secs(1),
-        );
+        let result =
+            crate::dap::DapClient::listen_legacy("127.0.0.1:0", std::time::Duration::from_secs(1));
         assert!(result.is_err());
-        assert!(result.err().unwrap().to_string().contains("requires the python feature"));
+        assert!(result
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("requires the python feature"));
     }
 
     #[test]
