@@ -104,7 +104,7 @@ impl std::fmt::Debug for DocRender {
 
 /// Whether docstrings of this editor can be rendered (Python, not a large file).
 pub fn supported(state: &EditorState) -> bool {
-    matches!(state.language, Language::Python) && !state.is_large_file()
+    matches!(state.language, Language::Python | Language::Php) && !state.is_large_file()
 }
 
 /// Docstrings of the current document version that occupy whole lines, sorted.
@@ -124,7 +124,46 @@ pub fn regions(state: &mut EditorState) -> Arc<Vec<DocRegion>> {
     regions
 }
 
+/// PHP: `/** … */` comments on lines of their own.
+fn php_regions(state: &EditorState) -> Vec<DocRegion> {
+    let text = state.doc.text();
+    let (tokens, _) = rustphp_syntax::php::tokenize(&text);
+    let doc = &state.doc;
+    tokens
+        .iter()
+        .filter(|t| t.kind == rustphp_syntax::php::PhpTokenKind::DocComment)
+        .filter_map(|t| {
+            let (start, end) = (t.range.start(), t.range.end());
+            let (first_line, last_line) = (doc.line_of(start), doc.line_of(end));
+            let first = doc.line_range(first_line);
+            let last = doc.line_range(last_line);
+            let before = doc.slice(rustphp_core::TextRange::new(first.start(), start));
+            let after = doc.slice(rustphp_core::TextRange::new(
+                end.min(last.end()),
+                last.end(),
+            ));
+            if !before.trim().is_empty() || !after.trim().is_empty() {
+                return None;
+            }
+            let literal: Arc<str> = Arc::from(&text[t.range]);
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            literal.hash(&mut h);
+            Some(DocRegion {
+                start,
+                end,
+                first_line,
+                last_line,
+                literal,
+                hash: h.finish(),
+            })
+        })
+        .collect()
+}
+
 fn compute_regions(state: &mut EditorState) -> Vec<DocRegion> {
+    if state.language == Language::Php {
+        return php_regions(state);
+    }
     let parse = state.syntax().clone();
     let root = parse.syntax_node();
     let mut docs: Vec<ast::StringLike> = Vec::new();
@@ -270,6 +309,31 @@ fn reader_comments(state: &mut EditorState) -> Arc<Vec<ReaderComment>> {
         if *document == identity && *v == version {
             return comments.clone();
         }
+    }
+    if state.language == Language::Php {
+        let text = state.doc.text();
+        let (tokens, _) = rustphp_syntax::php::tokenize(&text);
+        let comments: Arc<Vec<ReaderComment>> = Arc::new(
+            tokens
+                .iter()
+                .filter(|t| t.kind == rustphp_syntax::php::PhpTokenKind::Comment)
+                .map(|t| {
+                    let start = t.range.start();
+                    let line = state.doc.line_of(start);
+                    let line_start = state.doc.line_range(line).start();
+                    let before = state
+                        .doc
+                        .slice(rustphp_core::TextRange::new(line_start, start));
+                    ReaderComment {
+                        line,
+                        start: usize::from(start - line_start),
+                        whole_line: before.trim().is_empty(),
+                    }
+                })
+                .collect(),
+        );
+        state.doc_render.comments = Some((identity, version, comments.clone()));
+        return comments;
     }
     let syntax = state.syntax().syntax_node().clone();
     let comments: Arc<Vec<ReaderComment>> = Arc::new(
@@ -609,6 +673,17 @@ pub fn is_library_file(path: &Path, search_paths: &[PathBuf], roots: &[PathBuf])
 /// Python library sources (see [`is_library_file`]; the project roots are
 /// also compared in their canonical form, as `path` is canonical).
 pub fn opens_read_only(path: &Path, search_paths: &[PathBuf], roots: &[PathBuf]) -> bool {
+    if Language::from_path(path) == Language::Php {
+        // Composer packages under the project's `vendor` directory.
+        let relative = roots
+            .iter()
+            .filter(|r| !r.as_os_str().is_empty() && path.starts_with(r))
+            .max_by_key(|r| r.components().count())
+            .and_then(|r| path.strip_prefix(r).ok())
+            .unwrap_or(path);
+        return relative.components().any(|c| c.as_os_str() == "vendor")
+            || crate::archive_path::is_virtual(path);
+    }
     if Language::from_path(path) != Language::Python {
         return false;
     }
@@ -621,7 +696,7 @@ pub fn opens_read_only(path: &Path, search_paths: &[PathBuf], roots: &[PathBuf])
 /// stubs and hex or image views stay read-only), which also ends reader mode
 /// unless it was chosen for this editor. Returns whether it became writable.
 pub fn make_writable(state: &mut EditorState) -> bool {
-    let library_source = state.language == Language::Python
+    let library_source = matches!(state.language, Language::Python | Language::Php)
         && state
             .path
             .as_ref()
@@ -926,7 +1001,12 @@ pub fn layout_region(
         if state.doc_render.blocks.len() >= 32 {
             state.doc_render.blocks.clear();
         }
-        let blocks = Arc::new(doc_blocks::render_literal(&region.literal));
+        let blocks = Arc::new(if region.literal.starts_with("/**") {
+            // PHPDoc: summary, Markdown description and the tags.
+            doc_blocks::render_text(&rustphp_semantic::php::docs::render_doc(&region.literal))
+        } else {
+            doc_blocks::render_literal(&region.literal)
+        });
         state.doc_render.blocks.insert(region.hash, blocks.clone());
         blocks
     };

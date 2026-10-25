@@ -217,6 +217,7 @@ mod path_variables_ui;
 mod php_bdd_ui;
 mod php_code_style_ui;
 mod php_debug_ui;
+mod php_doc_ui;
 mod php_docs;
 mod php_editor_ui;
 mod php_format_ui;
@@ -901,6 +902,11 @@ pub struct IdeApp {
     basic_completion_ui: basic_completion_ui::BasicCompletionUi,
     php_native: php_native_ui::PhpNativeUi,
     php_editor: php_editor_ui::PhpEditorUi,
+    /// PHP Code Vision usage counts: `(document, version, index generation)` and the job.
+    php_editor_vision: Option<(
+        (rustphp_text::DocumentId, u64, u64),
+        rustphp_core::TaskHandle<Vec<rustphp_search::code_vision::UsageLens>>,
+    )>,
     import_completion: Option<index_ui::ImportCompletionJob>,
     completion_worker: completion_worker::CompletionWorker,
     import_workflows: import_workflows::State,
@@ -1256,6 +1262,7 @@ impl IdeApp {
             basic_completion_ui: Default::default(),
             php_native: Default::default(),
             php_editor: Default::default(),
+            php_editor_vision: None,
             import_completion: None,
             completion_worker: Default::default(),
             import_workflows: Default::default(),
@@ -3466,6 +3473,9 @@ impl IdeApp {
     }
 
     fn go_to_declaration(&mut self, offset: TextSize) {
+        if self.php_doc_navigation(offset) {
+            return;
+        }
         if self.composer_navigation(offset) {
             return;
         }

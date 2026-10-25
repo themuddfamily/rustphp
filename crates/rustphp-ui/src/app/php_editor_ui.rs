@@ -66,6 +66,8 @@ pub(super) struct PhpEditorUi {
     /// Imports offered for a paste (Ask): `(document, fqns)`.
     pending_imports: Option<(rustphp_text::DocumentId, Vec<String>)>,
     pub(super) generate: Option<GenerateDialog>,
+    /// `(document, index generation)` the PHPDoc provider was made for.
+    doc_provider_for: Option<(rustphp_text::DocumentId, u64, bool)>,
 }
 
 fn indent_unit(options: &EditOptions) -> String {
@@ -95,6 +97,11 @@ impl IdeApp {
         let native = self.settings.php_language_server.native_code_insight();
         let identity = self.tabs[i].state.doc.identity();
         let version = self.tabs[i].state.doc.version();
+        let provider_key = Some((identity, self.php_index.generation(), native));
+        if self.php_editor.doc_provider_for != provider_key {
+            self.php_editor.doc_provider_for = provider_key;
+            self.php_doc_provider(i);
+        }
         // Inlay hints, after the reparse delay.
         let options = hints::HintOptions {
             parameters: self.settings.editor.inlay_parameter_hints,
@@ -426,7 +433,8 @@ impl IdeApp {
             ("Getters and Setters", "pick properties"),
             ("Implement Methods…", "Ctrl+I"),
             ("Override Methods…", "parent:: call, #[\\Override]"),
-            ("PHPDoc Comment", "for the function at the caret"),
+            ("PHPDoc Comment", "generate or update at the caret"),
+            ("PHPDoc Blocks", "selection, class or file"),
             ("__toString()", "pick properties"),
             ("Copyright", "update the header"),
         ]
@@ -457,17 +465,11 @@ impl IdeApp {
                 return true;
             }
             "PHPDoc Comment" => {
-                let state = &mut self.tabs[i].state;
-                let text = state.doc.text();
-                match generate::phpdoc_at(&text, state.primary().head()) {
-                    Some((at, doc)) => {
-                        state
-                            .apply_text_edits(vec![(TextRange::empty(at), doc)], "Generate PHPDoc");
-                    }
-                    None => {
-                        self.set_status("Place the caret in a function without a PHPDoc comment")
-                    }
-                }
+                self.php_generate_phpdoc(i);
+                return true;
+            }
+            "PHPDoc Blocks" => {
+                self.php_generate_phpdoc_blocks(i);
                 return true;
             }
             _ => return false,

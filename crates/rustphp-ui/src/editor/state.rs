@@ -445,6 +445,18 @@ pub enum LastOp {
 /// Quick-fixes of external annotators by text range.
 pub type ExternalFixes = Vec<(TextRange, Vec<rustphp_analysis::inspections::QuickFix>)>;
 
+/// See [`EditorState::phpdoc_tags`]: `(text, declaration offset) → tags`.
+#[derive(Clone)]
+pub struct PhpDocTagsProvider(
+    pub std::sync::Arc<dyn Fn(&str, usize) -> Option<Vec<String>> + Send + Sync>,
+);
+
+impl std::fmt::Debug for PhpDocTagsProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PhpDocTagsProvider")
+    }
+}
+
 #[derive(Debug)]
 pub struct EditorState {
     pub(crate) preferences: rustphp_settings::editor_pages::Preferences,
@@ -534,6 +546,10 @@ pub struct EditorState {
     pub usage_highlight_caret: Option<(u64, TextSize)>,
     /// PHP: where the last paste went and its text (for imports on paste).
     pub last_paste: Option<(TextSize, String)>,
+    /// PHP: the PHPDoc tags of the declaration at an offset of a text, from
+    /// the semantic model (set by the IDE; the `/**` stub falls back to the
+    /// declaration's own text without it).
+    pub phpdoc_tags: Option<PhpDocTagsProvider>,
     /// Document version the semantic diagnostics were computed for.
     pub semantic_version: Option<u64>,
     /// Document version last pushed to the analysis database.
@@ -627,6 +643,7 @@ impl EditorState {
             usage_highlights: Vec::new(),
             usage_highlight_caret: None,
             last_paste: None,
+            phpdoc_tags: None,
             semantic_version: None,
             synced_version: None,
             selection_history: Vec::new(),

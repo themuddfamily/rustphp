@@ -14,10 +14,13 @@ pub mod infer;
 pub mod model;
 pub mod names;
 pub mod phpdoc;
+pub mod phpdoc_gen;
 pub mod postfix;
 pub mod query;
 pub mod signature;
+pub mod structural;
 pub mod types;
+pub mod usages;
 
 pub use db::{MemberKind, MemberRef, MemorySource, PhpDb, PhpSource};
 pub use query::{members_of, resolve_at, type_at, variables_at, Resolved};

@@ -57,6 +57,27 @@ pub struct Preferences {
     pub php_auto_import: PhpAutoImport,
     /// Code › Generate (PHP) choices remembered between runs.
     pub php_generate: PhpGenerate,
+    /// PHPDoc generation (the `/**` stub, Generate › PHPDoc).
+    pub php_doc: PhpDocGeneration,
+}
+
+/// What generated PHPDoc contains.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhpDocGeneration {
+    /// Tags also for parameters/returns/properties with a native type.
+    pub native_types: bool,
+    /// `@throws` from `throw` statements and the `@throws` of called code.
+    pub throws: bool,
+}
+
+impl Default for PhpDocGeneration {
+    fn default() -> Self {
+        Self {
+            native_types: true,
+            throws: true,
+        }
+    }
 }
 
 /// Code › Generate options for PHP.
@@ -200,6 +221,7 @@ impl Default for Preferences {
             php_smart_keys: PhpSmartKeys::default(),
             php_auto_import: PhpAutoImport::default(),
             php_generate: PhpGenerate::default(),
+            php_doc: PhpDocGeneration::default(),
             image_editor: String::new(),
         }
     }
