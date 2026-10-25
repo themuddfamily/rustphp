@@ -229,6 +229,7 @@ impl IdeApp {
                             .map(|p| (p.diagnostic.range, p.fixes.clone())),
                     );
                     diagnostics.extend(problems.into_iter().map(|p| p.diagnostic));
+                    diagnostics.extend(self.php_sql_diagnostics(i));
                     self.tabs[i].state.set_prose_diagnostics(diagnostics, fixes);
                     self.php_inspections.shown = Some(shown);
                 }
@@ -442,5 +443,55 @@ impl IdeApp {
             return true;
         }
         false
+    }
+}
+
+impl IdeApp {
+    /// SQL injected into the PHP editor `i` resolved against the file's
+    /// database resolution scope: unresolved tables and views. Nothing
+    /// without an introspected data source.
+    pub(super) fn php_sql_diagnostics(&mut self, i: usize) -> Vec<rustphp_core::Diagnostic> {
+        if !self.builtin_plugin_enabled("database") {
+            return Vec::new();
+        }
+        let Some(tab) = self.tabs.get_mut(i) else {
+            return Vec::new();
+        };
+        let path = tab.state.path.clone();
+        let source = tab.state.doc.text();
+        let injections = tab.state.php_injections();
+        let mut out = Vec::new();
+        for injection in injections
+            .iter()
+            .filter(|i| i.language == crate::editor::language_injections::Language::Sql)
+            .take(64)
+        {
+            let Some(php) = &injection.php else { continue };
+            let sql = rustphp_analysis::php::injections::decode(&source, php);
+            let (_, issues) = self.db_panel.sql_schema_hints(path.as_deref(), &sql);
+            let content = &source
+                [usize::from(injection.content.start())..usize::from(injection.content.end())];
+            for issue in issues {
+                let Some(name) = issue
+                    .strip_prefix("Unresolved object ")
+                    .and_then(|r| r.split_whitespace().next())
+                else {
+                    continue;
+                };
+                let range = content
+                    .find(name)
+                    .map(|at| {
+                        let start = injection.content.start() + TextSize::new(at as u32);
+                        rustphp_core::TextRange::at(start, TextSize::new(name.len() as u32))
+                    })
+                    .unwrap_or(injection.content);
+                out.push(rustphp_core::Diagnostic::warning(
+                    range,
+                    "SqlResolveInspection",
+                    format!("Unable to resolve table '{name}' in the data source"),
+                ));
+            }
+        }
+        out
     }
 }

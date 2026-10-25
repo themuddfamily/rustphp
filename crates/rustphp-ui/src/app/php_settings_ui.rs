@@ -1084,7 +1084,9 @@ impl IdeApp {
             PhpSection::Servers => return self.page_php_servers(ui),
             PhpSection::QualityTools => return self.page_php_quality_tools(ui),
             PhpSection::Frameworks => {
+                // Laravel first, then Symfony, WordPress, Drupal, Joomla and Magento.
                 self.page_php_frameworks(ui);
+                self.page_php_dev_environments(ui);
                 ui.separator();
                 return self.page_php_frameworks_all(ui);
             }

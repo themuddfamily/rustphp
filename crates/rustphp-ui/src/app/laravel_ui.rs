@@ -123,6 +123,7 @@ fn key_proposals(index: &LaravelIndex, kind: KeyKind, typed: &str) -> Vec<Comple
                 KeyKind::View => CompletionKind::Module,
                 KeyKind::Translation => CompletionKind::Property,
                 KeyKind::Container => CompletionKind::Class,
+                KeyKind::InertiaPage | KeyKind::Livewire => CompletionKind::Module,
             },
             caret_offset: None,
             priority: 0,
@@ -702,7 +703,7 @@ impl IdeApp {
     }
 
     /// Runs a command line in the Run tool window and remembers it.
-    fn run_artisan(&mut self, line: &str) {
+    pub(super) fn run_artisan(&mut self, line: &str) {
         if self.project_safe_mode() {
             self.set_status("The project is not trusted: Artisan is not run in safe mode");
             return;

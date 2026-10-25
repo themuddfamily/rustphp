@@ -202,6 +202,9 @@ impl IdeApp {
                 return Some(page.to_string());
             }
         }
+        if let Some(url) = self.php_package_doc_url(i, TextSize::new(offset as u32)) {
+            return Some(url);
+        }
         let function = function_call_at(&text, offset)?;
         // A function declared in this file is not a core function.
         if text.contains(&format!("function {function}(")) {

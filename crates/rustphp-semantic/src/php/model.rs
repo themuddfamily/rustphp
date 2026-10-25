@@ -75,6 +75,8 @@ pub struct MethodInfo {
     pub deprecated: bool,
     pub by_ref: bool,
     pub description: String,
+    /// `@throws` classes (fully qualified).
+    pub throws: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,6 +144,8 @@ pub struct FunctionInfo {
     pub by_ref: bool,
     pub deprecated: bool,
     pub description: String,
+    /// `@throws` classes (fully qualified).
+    pub throws: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -401,8 +405,22 @@ fn function_info(path: &Path, node: &PhpSyntaxNode, names: &NameContext) -> Opti
         templates: names.templates.clone(),
         by_ref: func.by_ref(),
         deprecated: doc.as_ref().is_some_and(|d| d.deprecated),
+        throws: doc.as_ref().map(throws_of).unwrap_or_default(),
         description: doc.map(|d| d.description).unwrap_or_default(),
     })
+}
+
+/// The classes of `@throws` tags.
+fn throws_of(doc: &DocBlock) -> Vec<String> {
+    doc.throws
+        .iter()
+        .flat_map(|t| {
+            t.class_names()
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 fn class_info(path: &Path, class: &ClassLike, names: &NameContext) -> Option<ClassInfo> {
@@ -535,6 +553,7 @@ fn class_info(path: &Path, class: &ClassLike, names: &NameContext) -> Option<Cla
                 deprecated: false,
                 by_ref: false,
                 description: String::new(),
+                throws: Vec::new(),
             });
         }
     }
@@ -588,6 +607,7 @@ fn class_info(path: &Path, class: &ClassLike, names: &NameContext) -> Option<Cla
                     magic: false,
                     deprecated: mdoc.as_ref().is_some_and(|d| d.deprecated),
                     by_ref: func.by_ref(),
+                    throws: mdoc.as_ref().map(throws_of).unwrap_or_default(),
                     description: mdoc.map(|d| d.description).unwrap_or_default(),
                 });
             }

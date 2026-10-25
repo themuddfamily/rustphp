@@ -1,0 +1,281 @@
+//! A scripted LSP client against `rustphp lsp` on a PHP project: the
+//! native PHP engine answers diagnostics, completion, hover, signature
+//! help, definition, references, rename, formatting and document symbols.
+
+use std::time::{Duration, Instant};
+
+use lsp_server::{Connection, Message, Notification, Request, RequestId, Response};
+use serde_json::{json, Value};
+
+use crate::{run, ServerOptions};
+
+const TIMEOUT: Duration = Duration::from_secs(60);
+
+struct PhpClient {
+    conn: Connection,
+    server: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
+    next: i32,
+    notes: Vec<Notification>,
+    dir: tempfile::TempDir,
+}
+
+impl PhpClient {
+    fn start(files: &[(&str, &str)]) -> PhpClient {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for (rel, text) in files {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let (server_conn, conn) = Connection::memory();
+        let mut settings = rustphp_settings::Settings::default();
+        settings.code_style.php = rustphp_settings::php_style::PhpStyle::preset("PSR-12").unwrap();
+        let options = ServerOptions {
+            settings: Some(settings),
+            stub_dir: Some(root.join(".cache")),
+        };
+        let server = std::thread::spawn(move || run(server_conn, options));
+        let mut client = PhpClient {
+            conn,
+            server: Some(server),
+            next: 0,
+            notes: Vec::new(),
+            dir,
+        };
+        let root_uri = client.uri("");
+        let init = client.request(
+            "initialize",
+            json!({
+                "processId": null,
+                "capabilities": {"textDocument": {"completion": {"completionItem": {"snippetSupport": false}}}},
+                "workspaceFolders": [{"uri": root_uri, "name": "project"}],
+                "initializationOptions": {"interpreter": "none"},
+            }),
+        );
+        assert!(
+            init["capabilities"]["completionProvider"]["triggerCharacters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c == "$")
+        );
+        client.notify("initialized", json!({}));
+        client
+    }
+
+    fn uri(&self, rel: &str) -> String {
+        let path = self.dir.path().canonicalize().unwrap().join(rel);
+        crate::paths::uri_from_path(&path)
+            .unwrap()
+            .as_str()
+            .to_string()
+    }
+
+    fn notify(&self, method: &str, params: Value) {
+        self.conn
+            .sender
+            .send(Message::Notification(Notification::new(
+                method.into(),
+                params,
+            )))
+            .unwrap();
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.next += 1;
+        let id = RequestId::from(self.next);
+        self.conn
+            .sender
+            .send(Message::Request(Request {
+                id: id.clone(),
+                method: method.into(),
+                params,
+            }))
+            .unwrap();
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self
+                .conn
+                .receiver
+                .recv_timeout(left)
+                .expect("answered in time")
+            {
+                Message::Response(r) if r.id == id => {
+                    let value = serde_json::to_value(&r).unwrap();
+                    assert!(
+                        value.get("error").is_none_or(Value::is_null),
+                        "{method} failed: {value}"
+                    );
+                    return value.get("result").cloned().unwrap_or(Value::Null);
+                }
+                Message::Response(_) => {}
+                Message::Notification(n) => self.notes.push(n),
+                Message::Request(r) => self
+                    .conn
+                    .sender
+                    .send(Message::Response(Response::new_ok(r.id, ())))
+                    .unwrap(),
+            }
+        }
+    }
+
+    fn open(&self, rel: &str) -> String {
+        let text = std::fs::read_to_string(self.dir.path().join(rel)).unwrap();
+        let uri = self.uri(rel);
+        self.notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": "php", "version": 1, "text": text}}),
+        );
+        uri
+    }
+
+    /// The latest diagnostics published for `uri` that satisfy `accept`.
+    fn diagnostics(&mut self, uri: &str, accept: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            while let Some(i) = self.notes.iter().position(|n| {
+                n.method == "textDocument/publishDiagnostics" && n.params["uri"] == uri
+            }) {
+                let n = self.notes.remove(i);
+                let list = n.params["diagnostics"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                if accept(&list) {
+                    return list;
+                }
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self
+                .conn
+                .receiver
+                .recv_timeout(left)
+                .expect("diagnostics in time")
+            {
+                Message::Notification(n) => self.notes.push(n),
+                Message::Request(r) => self
+                    .conn
+                    .sender
+                    .send(Message::Response(Response::new_ok(r.id, ())))
+                    .unwrap(),
+                Message::Response(_) => {}
+            }
+        }
+    }
+
+    fn shutdown(mut self) {
+        self.request("shutdown", Value::Null);
+        self.notify("exit", Value::Null);
+        let result = self.server.take().unwrap().join().unwrap();
+        assert!(result.is_ok(), "{result:?}");
+    }
+}
+
+fn position(text: &str, needle: &str, delta: usize) -> Value {
+    let offset = text.find(needle).unwrap_or_else(|| panic!("{needle}")) + delta;
+    let line = text[..offset].matches('\n').count();
+    let col = offset - text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    json!({"line": line, "character": col})
+}
+
+const USER: &str = "<?php\n\nnamespace App\\Models;\n\nclass User\n{\n    /** The display name. */\n    public function displayName(string $prefix): string\n    {\n        return $prefix;\n    }\n}\n";
+const SERVICE: &str = "<?php\n\nnamespace App;\n\nuse App\\Models\\User;\n\nclass Service\n{\n    public function greet(User $user): string\n    {\n        new Missing();\n        return $user->displayName('Hi ');\n    }\n}\n";
+
+#[test]
+fn php_documents_are_served_by_the_native_engine() {
+    let mut c = PhpClient::start(&[
+        (
+            "composer.json",
+            r#"{"autoload":{"psr-4":{"App\\":"src/"}}}"#,
+        ),
+        ("src/Models/User.php", USER),
+        ("src/Service.php", SERVICE),
+    ]);
+    let service = c.open("src/Service.php");
+    // Diagnostics: the undefined class, once the index knows the project.
+    let diags = c.diagnostics(&service, |d| {
+        d.iter()
+            .any(|x| x["message"].as_str().unwrap_or("").contains("Missing"))
+            && d.iter()
+                .all(|x| !x["message"].as_str().unwrap_or("").contains("User"))
+    });
+    assert!(
+        diags
+            .iter()
+            .any(|d| d["code"] == "PhpUndefinedClassInspection"),
+        "{diags:?}"
+    );
+    let td = json!({"uri": service});
+    // Definition across files.
+    let def = c.request(
+        "textDocument/definition",
+        json!({"textDocument": td, "position": position(SERVICE, "displayName", 2)}),
+    );
+    assert!(
+        def[0]["uri"]
+            .as_str()
+            .unwrap()
+            .ends_with("src/Models/User.php"),
+        "{def}"
+    );
+    // Hover shows the documentation.
+    let hover = c.request(
+        "textDocument/hover",
+        json!({"textDocument": td, "position": position(SERVICE, "displayName", 2)}),
+    );
+    assert!(
+        hover["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("display name"),
+        "{hover}"
+    );
+    // Completion after `$user->`.
+    let completion = c.request(
+        "textDocument/completion",
+        json!({"textDocument": td, "position": position(SERVICE, "displayName", 0)}),
+    );
+    let labels: Vec<&str> = completion["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["label"].as_str())
+        .collect();
+    assert!(labels.contains(&"displayName"), "{labels:?}");
+    // Signature help inside the call.
+    let help = c.request(
+        "textDocument/signatureHelp",
+        json!({"textDocument": td, "position": position(SERVICE, "'Hi ')", 1)}),
+    );
+    assert!(
+        help["signatures"][0]["label"]
+            .as_str()
+            .unwrap()
+            .contains("$prefix"),
+        "{help}"
+    );
+    // References and rename span both files.
+    let refs = c.request("textDocument/references", json!({"textDocument": td, "position": position(SERVICE, "displayName", 2), "context": {"includeDeclaration": true}}));
+    assert_eq!(refs.as_array().unwrap().len(), 2, "{refs}");
+    let edit = c.request("textDocument/rename", json!({"textDocument": td, "position": position(SERVICE, "displayName", 2), "newName": "fullName"}));
+    let changes = edit["documentChanges"].as_array().unwrap();
+    assert_eq!(changes.len(), 2, "{edit}");
+    // Formatting with the PSR-12 style.
+    let user_uri = c.uri("src/Models/User.php");
+    c.notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {"uri": user_uri, "languageId": "php", "version": 1, "text": "<?php\nclass  A{\nfunction f(){return 1;}\n}\n"}}),
+    );
+    let formatting = c.request(
+        "textDocument/formatting",
+        json!({"textDocument": {"uri": user_uri}, "options": {"tabSize": 4, "insertSpaces": true}}),
+    );
+    assert!(!formatting.as_array().unwrap().is_empty());
+    // Document symbols.
+    let symbols = c.request("textDocument/documentSymbol", json!({"textDocument": td}));
+    assert_eq!(symbols[0]["name"], "Service");
+    assert_eq!(symbols[0]["children"][0]["name"], "greet");
+    c.shutdown();
+}

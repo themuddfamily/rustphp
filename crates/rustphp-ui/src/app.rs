@@ -38,6 +38,7 @@ mod a11y_ui;
 mod composer_ui;
 mod laravel_ui;
 mod php_config_ui;
+mod php_orm_ui;
 mod php_profiler_ui;
 mod template_php_ui;
 pub(crate) use composer_ui::composer_json_diagnostics;
@@ -219,7 +220,9 @@ mod path_variables_ui;
 mod php_bdd_ui;
 mod php_cms_ui;
 mod php_code_style_ui;
+mod php_console_ui;
 mod php_debug_ui;
+mod php_doc_ui;
 mod php_docs;
 mod php_editor_ui;
 mod php_format_ui;
@@ -597,6 +600,12 @@ struct ChoicePopup {
     filter: String,
 }
 
+/// PHP Code Vision usage counts: `(document, version, index generation)` and the job.
+type PhpVisionJob = (
+    (rustphp_text::DocumentId, u64, u64),
+    rustphp_core::TaskHandle<Vec<rustphp_search::code_vision::UsageLens>>,
+);
+
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 enum BottomTool {
     WebPreview,
@@ -910,6 +919,8 @@ pub struct IdeApp {
     basic_completion_ui: basic_completion_ui::BasicCompletionUi,
     php_native: php_native_ui::PhpNativeUi,
     php_editor: php_editor_ui::PhpEditorUi,
+    /// PHP Code Vision usage counts: `(document, version, index generation)` and the job.
+    php_editor_vision: Option<PhpVisionJob>,
     import_completion: Option<index_ui::ImportCompletionJob>,
     completion_worker: completion_worker::CompletionWorker,
     import_workflows: import_workflows::State,
@@ -968,6 +979,7 @@ pub struct IdeApp {
     composer_panel: crate::composer_panel::ComposerPanel,
     composer_ui: composer_ui::ComposerUi,
     laravel_ui: laravel_ui::LaravelUi,
+    orm_ui: php_orm_ui::OrmUi,
     hierarchy_panel: HierarchyPanel,
     services_panel: ServicesPanel,
     coverage_panel: CoveragePanel,
@@ -1122,6 +1134,8 @@ pub struct IdeApp {
     php_index: crate::php_index::PhpIndexService,
     /// Native PHP inspections of the active editor.
     php_inspections: php_inspections_ui::PhpInspections,
+    /// The terminal tab running the PHP console.
+    php_console_tab: Option<usize>,
     /// Phar Info window: (archive, manifest summary, loader stub).
     phar_info: Option<(PathBuf, String, String)>,
     /// PHP gutter icons of one editor version and PHP index generation.
@@ -1270,6 +1284,7 @@ impl IdeApp {
             basic_completion_ui: Default::default(),
             php_native: Default::default(),
             php_editor: Default::default(),
+            php_editor_vision: None,
             import_completion: None,
             completion_worker: Default::default(),
             import_workflows: Default::default(),
@@ -1319,6 +1334,7 @@ impl IdeApp {
             composer_panel: Default::default(),
             composer_ui: Default::default(),
             laravel_ui: Default::default(),
+            orm_ui: Default::default(),
             hierarchy_panel: HierarchyPanel::default(),
             services_panel: ServicesPanel::default(),
             coverage_panel: CoveragePanel::default(),
@@ -1489,6 +1505,7 @@ impl IdeApp {
             symbol_indexes: Default::default(),
             php_index: Default::default(),
             php_inspections: Default::default(),
+            php_console_tab: None,
             phar_info: None,
             php_gutter: None,
             dumb_mode: Default::default(),
@@ -3493,19 +3510,25 @@ impl IdeApp {
     }
 
     fn go_to_declaration(&mut self, offset: TextSize) {
+        if self.php_doc_navigation(offset) {
+            return;
+        }
         if self.composer_navigation(offset) {
             return;
         }
+        if self.orm_navigation(offset) {
+            return;
+        }
         if self.symfony_navigation(offset) {
+            return;
+        }
+        if self.laravel_navigation(offset) {
             return;
         }
         if self.cms_navigation(offset) {
             return;
         }
         if self.frontend_navigation(offset) {
-            return;
-        }
-        if self.laravel_navigation(offset) {
             return;
         }
         if self.template_php_navigation(offset) {
@@ -3549,18 +3572,23 @@ impl IdeApp {
         if self.open_remote_completion(explicit) {
             return;
         }
-        // Framework references (route names, hooks, services, templates) in
-        // PHP strings, YAML and templates come before the PHP engine.
-        if self.open_symfony_completion(explicit) {
+        // SQL injected into a PHP string: data source objects and keywords.
+        if self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .is_some_and(|t| t.state.language == Language::Php)
+            && self.open_database_completion(explicit)
+        {
             return;
         }
-        if self.open_cms_completion(explicit) {
-            return;
-        }
-        if self.open_laravel_completion(explicit) {
-            return;
-        }
-        if self.open_frontend_completion(explicit) {
+        // Framework references in PHP strings, YAML and templates take precedence
+        // over native PHP identifiers; ask each contributor exactly once.
+        if self.open_laravel_completion(explicit)
+            || self.open_orm_completion(explicit)
+            || self.open_symfony_completion(explicit)
+            || self.open_cms_completion(explicit)
+            || self.open_frontend_completion(explicit)
+        {
             return;
         }
         // PHP: the native engine unless the language server is chosen for completion.
@@ -5351,6 +5379,28 @@ impl IdeApp {
         let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
             return;
         };
+        if tab.state.language == Language::Php {
+            let text = tab.state.doc.text();
+            let caret = usize::from(tab.state.primary().head());
+            let Some(unwrap) = crate::editor::php_unwrap::unwrap_at(&text, caret) else {
+                self.set_status("Nothing to unwrap or remove here");
+                return;
+            };
+            let start = unwrap.range.start();
+            tab.state.apply(
+                vec![rustphp_text::Edit::replace(
+                    unwrap.range,
+                    unwrap.replacement,
+                )],
+                vec![crate::editor::Caret::at(start)],
+                rustphp_text::EditGroup::Separate,
+                Some("Unwrap/Remove"),
+            );
+            tab.state.last_op = crate::editor::state::LastOp::Other;
+            let label = unwrap.label;
+            self.set_status(label);
+            return;
+        }
         let caret = tab.state.primary().head();
         let root = tab.state.syntax().syntax_node();
         let at = crate::editor::syntax_support::token_at(&root, caret);
@@ -7317,6 +7367,14 @@ impl IdeApp {
                 }
             }
             MakeAbstract => self.make_member_abstract(),
+            OverrideMethods => {
+                let Some(i) = self.active else { return };
+                if self.tabs[i].state.language == Language::Php {
+                    self.open_php_generate(i, php_editor_ui::GenerateMode::Override);
+                } else {
+                    self.set_status("Override Methods works in PHP classes");
+                }
+            }
             ImplementAbstractMethods => {
                 let Some(i) = self.active else { return };
                 if self.tabs[i].state.language == Language::Php {
@@ -7532,6 +7590,9 @@ impl IdeApp {
                 }
             }
             SymfonyConsole => self.open_symfony_console(),
+            PhpConsole => self.open_php_console(),
+            ExecuteInPhpConsole => self.execute_in_php_console(),
+            ImportPhpDataSources => self.import_php_data_sources(),
             FrameworkConsole => self.open_framework_console(),
             DrupalImplementHook => self.open_drupal_implement_hook(),
             RunHttpRequest => {
@@ -7550,6 +7611,7 @@ impl IdeApp {
             ToggleComposerView => self.toggle_bottom(BottomTool::Composer),
             ToggleNpmView => self.toggle_bottom(BottomTool::Npm),
             RunArtisanCommand => self.open_artisan_popup(),
+            LaravelTinker => self.open_laravel_tinker(),
             ComposerInstall => {
                 self.composer_run(rustphp_packages::composer::ComposerAction::Install)
             }
@@ -8646,7 +8708,7 @@ impl IdeApp {
             });
             ui.menu_button("Code", |ui| {
                 if crate::custom_menus::render(ui,"main.code",|ui,a|item(ui,&mut pending,a)){return;}
-                for a in [Action::CodeCompletion, Action::SmartTypeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ExternalDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::EmmetPreview, Action::SurroundWithEmmet, Action::InsertLiveTemplate, Action::SaveSelectionAsLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::CommentBlock, Action::ReformatCode, Action::ReformatFile, Action::RearrangeCode, Action::InspectCode, Action::RunInspectionByName, Action::CodeCleanup, Action::SilentCodeCleanup, Action::FillParagraph, Action::InjectLanguage, Action::EditInjectedFragment, Action::GoToInjectedReference, Action::CheckRegExp, Action::GenerateDocstring, Action::UpdateCopyright, Action::OptimizeImports] {
+                for a in [Action::CodeCompletion, Action::SmartTypeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ExternalDocumentation, Action::ShowIntentionActions, Action::Generate, Action::OverrideMethods, Action::ImplementAbstractMethods, Action::SurroundWith, Action::EmmetPreview, Action::SurroundWithEmmet, Action::InsertLiveTemplate, Action::SaveSelectionAsLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::CommentBlock, Action::ReformatCode, Action::ReformatFile, Action::RearrangeCode, Action::InspectCode, Action::RunInspectionByName, Action::CodeCleanup, Action::SilentCodeCleanup, Action::FillParagraph, Action::InjectLanguage, Action::EditInjectedFragment, Action::GoToInjectedReference, Action::CheckRegExp, Action::GenerateDocstring, Action::UpdateCopyright, Action::OptimizeImports] {
                     item(ui, &mut pending, a);
                 }
                 ui.menu_button("AI Actions", |ui| {
@@ -8716,6 +8778,7 @@ impl IdeApp {
                 item(ui,&mut pending,Action::DataFileTools);
                 item(ui, &mut pending, Action::Frameworks);
                 item(ui, &mut pending, Action::RunArtisanCommand);
+                item(ui, &mut pending, Action::LaravelTinker);
                 item(ui, &mut pending, Action::AnalyzeStackTrace);
                 item(ui, &mut pending, Action::AnalyzeXdebugSnapshot);
                 if crate::PYTHON { ui.menu_button("Python formatters", |ui| {
@@ -8725,7 +8788,7 @@ impl IdeApp {
                     ui.separator();
                     if ui.button(crate::i18n::tr_static("Import Ruff diagnostics")).clicked() { self.start_external_formatter("ruff", true); ui.close(); }
                 }); }
-                for a in [Action::ToggleTerminal, Action::OpenEditorTerminal, Action::SendSelectionToTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunDatabaseSql, Action::DatabaseResolutionScope, Action::RunHttpRequest, Action::SymfonyConsole, Action::FrameworkConsole, Action::DrupalImplementHook] {
+                for a in [Action::ToggleTerminal, Action::OpenEditorTerminal, Action::SendSelectionToTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunDatabaseSql, Action::DatabaseResolutionScope, Action::RunHttpRequest, Action::SymfonyConsole, Action::FrameworkConsole, Action::DrupalImplementHook, Action::PhpConsole, Action::ExecuteInPhpConsole, Action::ImportPhpDataSources] {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();

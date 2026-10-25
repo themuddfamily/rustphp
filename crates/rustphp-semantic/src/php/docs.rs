@@ -156,7 +156,15 @@ fn package_of(path: &Path) -> Option<String> {
     if let Some(i) = parts.iter().rposition(|p| p == "vendor") {
         if let (Some(a), Some(b)) = (parts.get(i + 1), parts.get(i + 2)) {
             if parts.len() > i + 3 {
-                return Some(format!("Composer package {a}/{b}"));
+                let name = format!("{a}/{b}");
+                let vendor: std::path::PathBuf = path.components().take(i + 1).collect();
+                return Some(match installed_package(&vendor, &name) {
+                    Some((version, description)) if !description.is_empty() => {
+                        format!("Composer package {name} {version} — {description}")
+                    }
+                    Some((version, _)) => format!("Composer package {name} {version}"),
+                    None => format!("Composer package {name}"),
+                });
             }
         }
     }
@@ -169,6 +177,72 @@ fn package_of(path: &Path) -> Option<String> {
         }
     }
     None
+}
+
+/// Splits a PHPDoc tag body into its type (balanced over `<>`, `()`, `{}`,
+/// `[]`, including `callable(int): void` return types) and the rest.
+fn split_type(body: &str) -> (&str, &str) {
+    let mut depth = 0i32;
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'<' | b'(' | b'{' | b'[' => depth += 1,
+            b'>' | b')' | b'}' | b']' => depth -= 1,
+            b':' if depth == 0 && i > 0 && bytes[i - 1] == b')' => {
+                // `callable(int): void` — the return type belongs to the type.
+                let rest = &body[i + 1..];
+                let skip = rest.len() - rest.trim_start().len();
+                let (ret, after) = split_type(rest.trim_start());
+                let end = i + 1 + skip + ret.len();
+                let _ = after;
+                return (&body[..end], &body[end..]);
+            }
+            c if c.is_ascii_whitespace() && depth <= 0 => {
+                // `int | string` keeps going only through `|`/`&` joins.
+                let rest = body[i..].trim_start();
+                if rest.starts_with('|') || rest.starts_with('&') {
+                    i += 1;
+                    continue;
+                }
+                if body[..i].ends_with('|') || body[..i].ends_with('&') {
+                    i += 1;
+                    continue;
+                }
+                return (&body[..i], &body[i..]);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    (body, "")
+}
+
+/// `(version, description)` of `name` in `<vendor>/composer/installed.json`
+/// (Composer 1 and 2 layouts).
+fn installed_package(vendor: &Path, name: &str) -> Option<(String, String)> {
+    let text = std::fs::read_to_string(vendor.join("composer/installed.json")).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let packages = json
+        .get("packages")
+        .and_then(|p| p.as_array())
+        .or_else(|| json.as_array())?;
+    let package = packages
+        .iter()
+        .find(|p| p.get("name").and_then(|n| n.as_str()) == Some(name))?;
+    let field = |key: &str| {
+        package
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let version = package
+        .get("pretty_version")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| field("version"));
+    Some((version, field("description")))
 }
 
 /// Strips the comment markers of a doc comment.
@@ -260,8 +334,12 @@ pub fn render_doc(doc: &str) -> String {
             .collect()
     };
     let typed = |body: &str, with_var: bool| -> String {
-        let mut words = body.splitn(if with_var { 3 } else { 2 }, char::is_whitespace);
-        let ty = words.next().unwrap_or_default();
+        // The type runs to the first space outside `<…>`, `(…)`, `{…}`
+        // (`array<int, string>`, `callable(int): void`, `array{a: int}`).
+        let (ty, after) = split_type(body.trim_start());
+        let mut words = after
+            .trim_start()
+            .splitn(if with_var { 2 } else { 1 }, char::is_whitespace);
         if with_var {
             let var = words.next().unwrap_or_default();
             let rest = words.next().unwrap_or_default();
@@ -320,7 +398,11 @@ pub fn render_doc(doc: &str) -> String {
         .collect();
     see.dedup();
     section("See also", see, &mut out);
-    for (title, tag) in [("Since", "since"), ("Author", "author")] {
+    for (title, tag) in [
+        ("Since", "since"),
+        ("Removed", "removed"),
+        ("Author", "author"),
+    ] {
         let v = pick(tag);
         if !v.is_empty() {
             out.push_str(&format!("\n\n**{title}:** {}", v.join(", ")));
@@ -365,6 +447,50 @@ fn member_doc(db: &PhpDb, m: &MemberRef) -> Option<String> {
         }
     }
     own
+}
+
+/// The PHP versions a runtime-stub declaration exists in, from its
+/// `#[rustphpStubsElementAvailable(from: '8.0', to: '8.3')]` attribute
+/// (bundled rustphp-stubs): "**PHP:** 8.0+", "**PHP:** 7.0 – 8.3".
+pub fn availability(db: &PhpDb, location: &Location) -> Option<String> {
+    let parse = db.parse(&location.path)?;
+    let root = parse.syntax_node();
+    let token = significant_token_at(&root, location.range.start())?;
+    let decl = token.parent_ancestors().find(is_declaration)?;
+    let mut from = None;
+    let mut to = None;
+    for group in decl
+        .children()
+        .filter(|c| c.kind().node() == Some(rustphp_syntax::php::PhpNodeKind::AttributeGroup))
+    {
+        let text = group.text().to_string();
+        if !text.contains("rustphpStubsElementAvailable") {
+            continue;
+        }
+        let quoted = |key: &str| -> Option<String> {
+            let at = text.find(key)?;
+            let rest = &text[at + key.len()..];
+            let rest = rest.trim_start().strip_prefix(':')?.trim_start();
+            let q = rest.chars().next()?;
+            let body = &rest[1..];
+            Some(body[..body.find(q)?].to_string())
+        };
+        from = quoted("from").or(from);
+        to = quoted("to").or(to);
+        if from.is_none() && to.is_none() {
+            // Positional: `#[rustphpStubsElementAvailable('8.0')]`.
+            if let Some(open) = text.find("('") {
+                let body = &text[open + 2..];
+                from = body.find('\'').map(|e| body[..e].to_string());
+            }
+        }
+    }
+    match (from, to) {
+        (None, None) => None,
+        (Some(f), None) => Some(format!("**PHP:** {f}+")),
+        (None, Some(t)) => Some(format!("**PHP:** up to {t} (removed later)")),
+        (Some(f), Some(t)) => Some(format!("**PHP:** {f} – {t}")),
+    }
 }
 
 /// Quick Documentation for the symbol at `offset` of `path`.
@@ -440,6 +566,11 @@ pub fn documentation(db: &PhpDb, path: &Path, offset: TextSize) -> Option<PhpDoc
             contents.push('\n');
         }
     }
+    if let Some(note) = location.as_ref().and_then(|l| availability(db, l)) {
+        contents.push('\n');
+        contents.push_str(&note);
+        contents.push('\n');
+    }
     let mut origin_parts = vec![origin];
     if let Some(package) = location.as_ref().and_then(|l| package_of(&l.path)) {
         origin_parts.push(package);
@@ -457,6 +588,43 @@ mod tests {
     use super::*;
     use crate::php::db::MemorySource;
     use std::sync::Arc;
+
+    #[test]
+    fn tag_types_keep_their_generic_arguments() {
+        assert_eq!(
+            split_type("array<int, string> $map The map"),
+            ("array<int, string>", " $map The map")
+        );
+        assert_eq!(
+            split_type("callable(int): void $cb"),
+            ("callable(int): void", " $cb")
+        );
+        assert_eq!(split_type("int | null $x"), ("int | null", " $x"));
+        let md = render_doc("/**\n * @param array<int, User> $users The users\n * @return Collection<int, User>\n */");
+        assert!(md.contains("`array<int, User> $users` The users"), "{md}");
+        assert!(md.contains("`Collection<int, User>`"), "{md}");
+    }
+
+    #[test]
+    fn library_declarations_name_their_composer_package_version_and_description() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = dir.path().join("vendor");
+        std::fs::create_dir_all(vendor.join("composer")).unwrap();
+        std::fs::write(
+            vendor.join("composer/installed.json"),
+            r#"{"packages": [{"name": "acme/tool", "version": "v2.1.0.0", "pretty_version": "v2.1.0", "description": "Tools for acme"}]}"#,
+        )
+        .unwrap();
+        let path = vendor.join("acme/tool/src/A.php");
+        assert_eq!(
+            package_of(&path).as_deref(),
+            Some("Composer package acme/tool v2.1.0 — Tools for acme")
+        );
+        assert_eq!(
+            package_of(&vendor.join("other/pkg/src/B.php")).as_deref(),
+            Some("Composer package other/pkg")
+        );
+    }
 
     #[test]
     fn renders_phpdoc_with_tags_links_and_inherited_docs() {
@@ -510,6 +678,17 @@ mod tests {
             "{}",
             d.contents
         );
+        // Bundled-stub availability.
+        let stub = "<?php\n#[rustphpStubsElementAvailable(from: '8.0')]\nfunction str_contains(string $haystack, string $needle): bool {}\n";
+        db.set_overlay("/p/stubs/standard.php", stub);
+        let loc = Location {
+            path: "/p/stubs/standard.php".into(),
+            range: rustphp_core::TextRange::at(
+                TextSize::new(stub.find("str_contains").unwrap() as u32),
+                TextSize::new(12),
+            ),
+        };
+        assert_eq!(availability(&db, &loc).as_deref(), Some("**PHP:** 8.0+"));
         let base = "<?php namespace App;\nuse Acme\\Base;\nBase::class;\n";
         db.set_overlay("/p/src/b.php", base);
         let d = documentation(

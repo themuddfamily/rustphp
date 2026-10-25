@@ -2,6 +2,7 @@
 //! remote targets with path mappings, and the project language level.
 
 pub mod composer_autoload;
+pub mod dev_environments;
 pub mod discovery;
 pub mod language_level;
 pub mod model;
