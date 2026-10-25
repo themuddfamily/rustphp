@@ -163,8 +163,7 @@ fn pest_expectation_chain(
                     && function
                         .return_type
                         .class_names()
-                        .iter()
-                        .any(|name| *name == "Pest\\Expectation")
+                        .contains(&"Pest\\Expectation")
             });
             if !declared {
                 return false;
@@ -184,7 +183,7 @@ fn pest_expectation_chain(
                 return false;
             };
             pest_expectation_chain(db, root, &previous, vendor)
-                && pest_method_target(db, vendor, method.text().trim())
+                && pest_method_target(db, vendor, method.text().to_string().trim())
                     .is_some_and(|(_, chainable)| chainable)
         }
         _ => false,
