@@ -37,9 +37,22 @@ impl ParameterInfoUi {
         explicit: bool,
     ) {
         let name = help.signatures.first().map_or(String::new(), |signature| {
-            signature.label.split('(').next().unwrap_or_default().to_string()
+            signature
+                .label
+                .split('(')
+                .next()
+                .unwrap_or_default()
+                .to_string()
         });
-        self.update(CallKey { document, start, name }, help, explicit);
+        self.update(
+            CallKey {
+                document,
+                start,
+                name,
+            },
+            help,
+            explicit,
+        );
     }
 
     fn update(&mut self, key: CallKey, help: &mut SignatureHelp, explicit: bool) {

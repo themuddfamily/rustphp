@@ -303,7 +303,9 @@ impl IdeApp {
             Some(mut help) => {
                 let start = db
                     .parse(&path)
-                    .and_then(|parse| rustphp_semantic::php::signature::call_at(&parse.syntax_node(), caret))
+                    .and_then(|parse| {
+                        rustphp_semantic::php::signature::call_at(&parse.syntax_node(), caret)
+                    })
                     .map(|(call, _, _)| call.text_range().start())
                     .unwrap_or(caret);
                 self.parameter_info_ui.update_php(
@@ -467,33 +469,52 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx);
         for time in [0.0, 0.02] {
-            ctx.run_ui(egui::RawInput {
-                time: Some(time),
-                focused: true,
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 650.0))),
-                ..Default::default()
-            }, |ui| {
-                egui::CentralPanel::default().show(ui, |ui| app.editor_area(ui));
-            }).drop_without_applying_deltas();
+            ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    focused: true,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 650.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| app.editor_area(ui));
+                },
+            )
+            .drop_without_applying_deltas();
         }
-        assert!(app.tabs[app.active.unwrap()].view.caret_screen_rect.is_some());
+        assert!(app.tabs[app.active.unwrap()]
+            .view
+            .caret_screen_rect
+            .is_some());
         assert_eq!(app.param_info.as_ref().unwrap().active_signature, 1);
 
         app.update_param_info(true);
-        assert_eq!(app.param_info.as_ref().unwrap().active_signature, 0,
-            "a second Ctrl+P cycles to the real declaration");
+        assert_eq!(
+            app.param_info.as_ref().unwrap().active_signature,
+            0,
+            "a second Ctrl+P cycles to the real declaration"
+        );
         caret_at(&mut app, source.find("id: 1").unwrap() + "id: ".len());
         app.update_param_info(false);
-        assert_eq!(app.param_info.as_ref().unwrap().active_signature, 0,
-            "manual choice survives moving within the same call");
+        assert_eq!(
+            app.param_info.as_ref().unwrap().active_signature,
+            0,
+            "manual choice survives moving within the same call"
+        );
         assert_eq!(app.param_info.as_ref().unwrap().active, Some(0));
         caret_at(&mut app, source.rfind(";\n").unwrap() + 1);
         app.update_param_info(false);
-        assert!(app.param_info.is_none(), "leaving the call closes the popup");
+        assert!(
+            app.param_info.is_none(),
+            "leaving the call closes the popup"
+        );
         caret_at(&mut app, named);
         app.update_param_info(false);
-        assert_eq!(app.param_info.as_ref().unwrap().active_signature, 1,
-            "a new popup chooses the named-argument overload again");
+        assert_eq!(
+            app.param_info.as_ref().unwrap().active_signature,
+            1,
+            "a new popup chooses the named-argument overload again"
+        );
     }
 
     #[test]
