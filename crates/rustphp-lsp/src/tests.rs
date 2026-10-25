@@ -181,7 +181,7 @@ impl Client {
         self.notify::<notification::DidOpenTextDocument>(DidOpenTextDocumentParams {
             text_document: TextDocumentItem {
                 uri: uri.clone(),
-                language_id: "python".into(),
+                language_id: if rel.ends_with(".php") { "php" } else { "python" }.into(),
                 version: 1,
                 text: text.into(),
             },
@@ -313,6 +313,33 @@ fn edits_for(edit: &WorkspaceEdit, uri: &Uri) -> Vec<TextEdit> {
 
 const UTIL: &str = "def helper(name: str) -> str:\n    \"\"\"Greets someone by name.\"\"\"\n    return 'hi ' + name\n\n\nclass Greeter:\n    def greet(self, who):\n        return helper(who)\n";
 const MAIN: &str = "import os\nfrom util import helper, Greeter\n\n\ndef main():\n    value = helper('x')\n    print(value, os.sep)\n    return Greeter().greet(value)\n";
+
+#[test]
+fn native_php_stdio_completion_hover_and_rename_use_php_documents() {
+    let source = "<?php\n/** Greets people. */\nfunction greet(): string { return 'hi'; }\ngreet();\ngre";
+    let mut c = Client::start(&[("index.php", source)]);
+    let file = c.open("index.php");
+    let completion = c.raw_request(
+        "textDocument/completion",
+        json!({"textDocument":{"uri":file.as_str()},"position":{"line":4,"character":3}}),
+    ).unwrap();
+    assert!(completion["items"].as_array().is_some_and(|items|
+        items.iter().any(|item| item["label"] == "greet")), "{completion}");
+
+    let hover = c.raw_request(
+        "textDocument/hover",
+        json!({"textDocument":{"uri":file.as_str()},"position":{"line":2,"character":12}}),
+    ).unwrap();
+    assert!(hover["contents"]["value"].as_str().is_some_and(|text|
+        text.contains("greet") && text.contains("Greets people")), "{hover}");
+
+    let rename = c.raw_request(
+        "textDocument/rename",
+        json!({"textDocument":{"uri":file.as_str()},"position":{"line":2,"character":12},"newName":"welcome"}),
+    ).unwrap();
+    assert!(rename.to_string().contains("welcome"), "PHP rename workspace edit: {rename}");
+    c.shutdown();
+}
 
 #[test]
 fn initialize_announces_capabilities() {
