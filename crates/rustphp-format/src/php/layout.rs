@@ -134,6 +134,14 @@ fn node_kind(node: &PhpSyntaxNode) -> Option<N> {
     node.kind().node()
 }
 
+pub(crate) fn phpdoc_tag_line(line: &str) -> bool {
+    line.trim()
+        .strip_prefix('*')
+        .map(str::trim_start)
+        .and_then(|line| line.strip_prefix('@'))
+        .is_some_and(|tag| tag.chars().next().is_some_and(|c| c.is_ascii_alphabetic()))
+}
+
 fn is_statement(kind: N) -> bool {
     matches!(
         kind,
@@ -338,6 +346,10 @@ impl<'a> Layout<'a> {
         self.items[i].kind == T::InlineHtml
     }
 
+    pub(crate) fn is_doc_comment(&self, i: usize) -> bool {
+        self.items[i].kind == T::DocComment
+    }
+
     pub(crate) fn trailing_disabled(&self) -> bool {
         self.disabled.last().copied().unwrap_or(false)
     }
@@ -416,6 +428,7 @@ impl<'a> Layout<'a> {
                 });
             }
         }
+        self.phpdoc_separators();
     }
 
     // ----- conversions ------------------------------------------------------
@@ -629,6 +642,38 @@ impl<'a> Layout<'a> {
         }
         if out != text {
             self.replace[i] = Some(out);
+        }
+    }
+
+    /// Adds one blank PHPDoc line between prose and the first tag, after any
+    /// indentation rewrite has completed (including comments after `<?php`).
+    fn phpdoc_separators(&mut self) {
+        if self.conservative || !self.style.flag("PHPDOC_BLANK_LINE_BEFORE_TAGS") {
+            return;
+        }
+        for i in 0..self.items.len() {
+            if self.items[i].kind != T::DocComment || self.disabled[i] {
+                continue;
+            }
+            let mut out = self.replace[i]
+                .as_deref()
+                .unwrap_or(self.items[i].token.text())
+                .replace("\r\n", "\n");
+            if out.contains("```") || out.contains("<pre") {
+                continue;
+            }
+            let lines: Vec<&str> = out.lines().collect();
+            if let Some(tag) = lines.iter().position(|line| phpdoc_tag_line(line)) {
+                if tag > 1 && lines[tag - 1].trim().starts_with("* ") {
+                    if let Some((at, _)) = out.match_indices('\n').nth(tag - 1) {
+                        out.insert_str(
+                            at + 1,
+                            &format!("{} *\n", self.whitespace(self.line_indent[i])),
+                        );
+                        self.replace[i] = Some(out);
+                    }
+                }
+            }
         }
     }
 
