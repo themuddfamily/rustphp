@@ -184,7 +184,8 @@ if ($installed) {
     $m = Get-AppxPackageManifest -Package $installed.PackageFullName
     $exts = @($m.Package.Applications.Application.Extensions.Extension)
     $types = @($exts | Where-Object Category -eq 'windows.fileTypeAssociation' | ForEach-Object { $_.FileTypeAssociation.SupportedFileTypes.FileType } | ForEach-Object { "$_".Trim() })
-    foreach ($t in '.py', '.pyi', '.ipynb') { Check ($types -contains $t) "file type association declared for $t" }
+    foreach ($t in '.php', '.phtml', '.twig', '.json') { Check ($types -contains $t) "file type association declared for $t" }
+    foreach ($t in '.py', '.pyi', '.ipynb') { Check ($types -notcontains $t) "no Python file type association declared for $t" }
     $aliases = @($exts | Where-Object Category -eq 'windows.appExecutionAlias' | ForEach-Object { $_.AppExecutionAlias.ExecutionAlias.Alias })
     Check ($aliases -contains 'rustphp.exe') "app execution alias rustphp.exe declared"
     Check (@($m.Package.Capabilities.Capability | ForEach-Object { $_.Name }) -contains 'runFullTrust') "runFullTrust capability"

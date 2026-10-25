@@ -120,6 +120,20 @@ Send back `windows-acceptance-2-summary.txt` (and `windows-acceptance-2-report.j
 
 Never run the Windows executables from WSL; copy the folder to Windows.
 
+### Native Windows icon inspection
+
+The Windows acceptance pack also includes `check-native-icon.ps1`. On a Windows PC,
+run it from the extracted pack before starting the application:
+
+    powershell -ExecutionPolicy Bypass -File .\check-native-icon.ps1
+
+It loads `rustphp.exe` as resource data (never executes it), requires both `RT_ICON`
+and `RT_GROUP_ICON`, and checks that Explorer can extract large and small icons.
+Inspect the executable in Explorer at both icon sizes to confirm the logo visually;
+resource checks alone cannot confirm artwork. Send back the PASS/FAIL output and
+whether the Explorer icon matches the RustPHP logo. No Windows executable is run
+under WSL.
+
 ## MSIX pack: Microsoft Store package
 
 Files: `run-msix-acceptance.ps1`, `rustphp-<version>-windows-x64-test-signed.msix`,
@@ -140,7 +154,8 @@ Sideloading a package needs its signer to be trusted. The script imports the
 test certificate into `CurrentUser\TrustedPeople` (never into a root store),
 installs the package for the current user with `Add-AppxPackage`, checks
 `Get-AppxPackage` (version, status, `WindowsApps` location), the manifest as
-Windows registered it (`.py`/`.pyi`/`.ipynb` file type associations, the
+Windows registered it (`.php`/`.phtml`/`.twig`/`.json` associations, no Python
+file types, the
 `rustphp.exe` app execution alias, `runFullTrust`), that `Get-Command rustphp`
 finds the alias in `%LOCALAPPDATA%\Microsoft\WindowsApps`, and runs
 `rustphp --verbose --version` through the alias: it must print
