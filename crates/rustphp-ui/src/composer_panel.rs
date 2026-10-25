@@ -1079,6 +1079,7 @@ mod tests {
             ..Default::default()
         };
         let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         let theme = UiTheme::dark();
         let frame = |panel: &mut ComposerPanel, events| {
             let mut emitted = Vec::new();
@@ -1097,21 +1098,25 @@ mod tests {
                 },
             );
             let links: Vec<_> = output
-                .shapes
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
                 .iter()
-                .filter_map(|shape| match &shape.shape {
-                    egui::Shape::Text(text)
-                        if matches!(
-                            text.galley.text(),
-                            "Packagist" | "Homepage" | "Source" | "Install"
-                        ) =>
-                    {
-                        Some((
-                            text.galley.text().to_string(),
-                            text.pos + text.galley.size() * 0.5,
-                        ))
+                .filter_map(|(_, node)| {
+                    let label = node.label()?;
+                    if !matches!(label, "Packagist" | "Homepage" | "Source" | "Install") {
+                        return None;
                     }
-                    _ => None,
+                    let bounds = node.bounds()?;
+                    Some((
+                        label.to_string(),
+                        egui::Pos2::new(
+                            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+                        ),
+                    ))
                 })
                 .collect();
             output.drop_without_applying_deltas();
@@ -1160,7 +1165,11 @@ mod tests {
                 .find(|(text, _)| text == label)
                 .unwrap_or_else(|| panic!("{label} is not a rendered control: {links:?}"))
                 .1;
-            assert_eq!(click(&mut panel, point), [event], "{label} action");
+            assert_eq!(
+                click(&mut panel, point),
+                [event],
+                "{label} at {point:?}; {links:?}"
+            );
         }
         assert!(
             !dir.path().join("vendor").exists(),
