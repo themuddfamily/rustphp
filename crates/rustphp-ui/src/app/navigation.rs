@@ -739,6 +739,9 @@ impl IdeApp {
 
     /// Go to Type Declaration (Ctrl+Shift+B).
     pub(super) fn go_to_type_declaration(&mut self) {
+        if self.php_native_type_declaration() {
+            return;
+        }
         if self.web_type_definition() {
             return;
         }

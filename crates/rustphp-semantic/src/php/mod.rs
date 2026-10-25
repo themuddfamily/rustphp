@@ -8,6 +8,7 @@ pub mod cms;
 pub mod completion;
 pub mod db;
 pub mod docs;
+pub mod doctrine;
 pub mod editing;
 pub mod generate;
 pub mod hints;
@@ -16,6 +17,7 @@ pub mod laravel;
 pub mod meta;
 pub mod model;
 pub mod names;
+pub mod orm_context;
 pub mod phpdoc;
 pub mod phpdoc_gen;
 pub mod postfix;
@@ -25,6 +27,8 @@ pub mod structural;
 pub mod types;
 pub mod usages;
 
-pub use db::{MemberKind, MemberRef, MemorySource, PhpDb, PhpSource};
+pub use db::{
+    Callee, MemberKind, MemberRef, MemorySource, PhpDb, PhpExtension, PhpSource, WithoutMeta,
+};
 pub use query::{members_of, resolve_at, type_at, variables_at, Resolved};
 pub use types::PhpType;

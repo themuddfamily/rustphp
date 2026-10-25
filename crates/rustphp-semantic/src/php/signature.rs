@@ -167,6 +167,111 @@ pub fn callee_of(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Option<Callee
     }
 }
 
+/// Every declaration of the called method through the receiver's
+/// hierarchy with a distinct parameter list (a real method next to an
+/// `@method` overload, a parent's different signature): Parameter Info
+/// overloads. Functions and constructors have one.
+pub fn overloads_of(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Vec<Callee> {
+    let Some(first) = callee_of(db, unit, call) else {
+        return Vec::new();
+    };
+    let mut out = vec![first];
+    // Runtime stubs can declare a function more than once (`strtr` has
+    // signatures with two and three arguments). Preserve both in Parameter Info.
+    if call.kind().node() == Some(N::FuncCall) {
+        if let Some(location) = out[0].location.clone() {
+            if let Some(model) = db.file_model(&location.path) {
+                let name = out[0].name.clone();
+                let display = out[0].display.clone();
+                for function in model
+                    .functions
+                    .iter()
+                    .filter(|f| f.name.eq_ignore_ascii_case(&name))
+                {
+                    let same = out.iter().any(|c| {
+                        c.params.len() == function.params.len()
+                            && c.params
+                                .iter()
+                                .zip(&function.params)
+                                .all(|(a, b)| a.name == b.name && a.ty == b.ty)
+                    });
+                    if !same {
+                        out.push(Callee {
+                            display: display.clone(),
+                            name: function.name.clone(),
+                            params: function.params.clone(),
+                            return_type: function.return_type.clone(),
+                            location: Some(function.location.clone()),
+                            description: function.description.clone(),
+                            deprecated: function.deprecated,
+                            constructor: false,
+                            throws: function.throws.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        return out;
+    }
+    if !matches!(
+        call.kind().node(),
+        Some(N::MethodCall | N::NullsafeMethodCall | N::StaticCall)
+    ) {
+        return out;
+    }
+    let Some(receiver) = call.first_child() else {
+        return out;
+    };
+    let ty = if call.kind().node() == Some(N::StaticCall) {
+        static_receiver(unit, &receiver)
+    } else {
+        unit.types.type_of(&receiver).map(|t| t.without_null())
+    };
+    let (Some(ty), Some(name)) = (ty, identifier_text(call)) else {
+        return out;
+    };
+    let receiver_ty = ty.clone();
+    for (class, bindings) in db.hierarchy(&ty) {
+        for method in class
+            .methods
+            .iter()
+            .filter(|m| m.name.eq_ignore_ascii_case(&name))
+        {
+            let resolve = |t: &PhpType| t.substitute(Some(&receiver_ty), &bindings);
+            let params: Vec<ParamInfo> = method
+                .params
+                .iter()
+                .map(|p| ParamInfo {
+                    ty: resolve(&p.ty),
+                    ..p.clone()
+                })
+                .collect();
+            let same = out.iter().any(|c| {
+                c.params.len() == params.len()
+                    && c.params
+                        .iter()
+                        .zip(&params)
+                        .all(|(a, b)| a.name == b.name && a.ty == b.ty)
+            });
+            if same {
+                continue;
+            }
+            out.push(Callee {
+                display: format!("{}::{}", class.name, method.name),
+                name: method.name.clone(),
+                params,
+                return_type: resolve(&method.return_type),
+                location: Some(method.location.clone()),
+                description: method.description.clone(),
+                deprecated: method.deprecated,
+                constructor: false,
+                throws: method.throws.clone(),
+            });
+        }
+    }
+    out
+}
+
 /// Renders a type with short names where the context resolves them
 /// (`User` when imported, else `\App\Models\User`).
 pub fn short_type(ty: &PhpType, names: &NameContext) -> String {
@@ -356,18 +461,28 @@ pub fn signature_help(db: &PhpDb, path: &Path, offset: TextSize) -> Option<Signa
     let root = parse.syntax_node();
     let (call, index, named) = call_at(&root, offset)?;
     let unit = unit_at(db, path, &root, call.text_range().start());
-    let callee = callee_of(db, &unit, &call)?;
-    let mut label = signature_label(&callee, &unit.names);
-    label.active = active_param(&callee.params, index, named.as_deref());
+    let callees = overloads_of(db, &unit, &call);
+    let labels: Vec<SignatureLabel> = callees
+        .iter()
+        .map(|callee| {
+            let mut label = signature_label(callee, &unit.names);
+            label.active = active_param(&callee.params, index, named.as_deref());
+            label
+        })
+        .collect();
+    // The first overload that takes the argument at the caret.
+    let active_signature = labels.iter().position(|l| l.active.is_some()).unwrap_or(0);
+    let callee = callees.get(active_signature)?;
+    let label = labels.get(active_signature)?.clone();
     let docstring = Some(callee.description.trim().to_string()).filter(|d| !d.is_empty());
     Some(SignatureHelp {
         label: label.label.clone(),
         params: label.params.clone(),
         active: label.active,
         docstring,
-        overloads: 1,
-        signatures: vec![label],
-        active_signature: 0,
+        overloads: labels.len(),
+        signatures: labels,
+        active_signature,
     })
 }
 
@@ -389,6 +504,50 @@ mod tests {
         let text = text.replace('|', "");
         db.set_overlay(path, &text);
         signature_help(db, Path::new(path), TextSize::new(offset as u32))
+    }
+
+    #[test]
+    fn global_function_overloads_and_real_method_doc_overloads() {
+        let db = db(&[
+            (
+                "/p/stubs.php",
+                "<?php\nfunction strtr(string $string, string $from, string $to): string {}\nfunction strtr(string $string, array $replace_pairs): string {}\n",
+            ),
+            (
+                "/p/Repo.php",
+                "<?php namespace App;\n/**\n * @method static find(int $id, string $by)\n */\nclass Repo {\n public function find(int $id) {}\n}\n",
+            ),
+        ]);
+        let h = help_at(&db, "/p/main.php", "<?php\nstrtr('a', |);\n").unwrap();
+        assert_eq!(h.overloads, 2);
+        let h = help_at(&db, "/p/main.php", "<?php\nstrtr('a', 'b', |);\n").unwrap();
+        assert_eq!(h.active, Some(2));
+        let h = help_at(
+            &db,
+            "/p/main.php",
+            "<?php namespace App;\n(new Repo)->find(1, |);\n",
+        )
+        .unwrap();
+        assert_eq!(h.overloads, 2, "{:?}", h.signatures);
+        assert!(h.label.contains("string $by"), "{}", h.label);
+    }
+
+    #[test]
+    fn method_and_magic_method_overloads() {
+        let db = db(&[(
+            "/p/Q.php",
+            "<?php namespace App;\nclass Base {\n public static function where(string $column, mixed $value = null): static {}\n}\n/** @method static static where(array $conditions) */\nclass Q extends Base {}\n",
+        )]);
+        let h = help_at(&db, "/p/m.php", "<?php namespace App;\nQ::where('a', |);\n").unwrap();
+        assert_eq!(h.overloads, 2);
+        assert_eq!(h.signatures.len(), 2);
+        assert!(h
+            .signatures
+            .iter()
+            .any(|s| s.label.contains("array $conditions")));
+        // The second argument fits only the real method.
+        assert!(h.label.contains("string $column"), "{}", h.label);
+        assert_eq!(h.active, Some(1));
     }
 
     #[test]

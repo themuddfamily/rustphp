@@ -26,13 +26,22 @@ impl IdeApp {
         let mut action = None;
         ui.menu_button(encoding.label(), |ui| {
             ui.label("Convert saves the current editor text; Reload reinterprets disk bytes without writing.");
-            for target in [Encoding::Utf8, Encoding::Utf8Bom, Encoding::Latin1, Encoding::Utf16Le, Encoding::Utf16Be, Encoding::Utf16LeNoBom, Encoding::Utf16BeNoBom] {
+            let row = |ui: &mut egui::Ui, target: Encoding, action: &mut Option<(Encoding, bool)>| {
                 ui.horizontal(|ui| {
                     ui.label(target.label());
-                    if ui.button("Convert").clicked() { action = Some((target, true)); ui.close(); }
-                    if ui.button("Reload").clicked() { action = Some((target, false)); ui.close(); }
+                    if ui.button("Convert").clicked() { *action = Some((target, true)); ui.close(); }
+                    if ui.button("Reload").clicked() { *action = Some((target, false)); ui.close(); }
                 });
+            };
+            for target in [Encoding::Utf8, Encoding::Utf8Bom, Encoding::Latin1, Encoding::Utf16Le, Encoding::Utf16Be, Encoding::Utf16LeNoBom, Encoding::Utf16BeNoBom] {
+                row(ui, target, &mut action);
             }
+            // Legacy single-byte code pages (old PHP code bases).
+            ui.menu_button("Legacy code pages", |ui| {
+                for codec in rustphp_text::LegacyCodec::ALL {
+                    row(ui, Encoding::Legacy(*codec), &mut action);
+                }
+            });
         }).response.on_hover_text("File encoding: Convert or Reload");
         if let Some((target, convert)) = action {
             if convert {

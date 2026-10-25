@@ -230,6 +230,7 @@ fn php_corpus_counts() {
     let options = Options {
         level: Some((8, 4)),
         composer: None,
+        ..Default::default()
     };
     for path in &targets {
         let laravel = path.to_string_lossy().contains("laravel");
@@ -473,6 +474,7 @@ fn composer_dependencies_of_php_code() {
     let options = Options {
         level: None,
         composer: Some(Arc::new(facts)),
+        ..Default::default()
     };
     let problems: Vec<String> = inspect_with(&db, &path, &options)
         .into_iter()
@@ -630,4 +632,73 @@ fn create_member_in_another_project_file() {
         applied.contains("    public function activate()\n    {\n    }\n}\n"),
         "{applied}"
     );
+}
+
+#[test]
+fn psr4_checks_use_source_root_prefixes_without_composer() {
+    let source = "<?php\nnamespace Shop\\Wrong;\n\nfinal class Cart\n{\n}\n";
+    let path = PathBuf::from("/project/lib/Billing/Cart.php");
+    let db = db_with(&[(path.clone(), source.to_string())]);
+    let options = Options {
+        root_prefixes: vec![("Shop".into(), PathBuf::from("/project/lib"))],
+        ..Default::default()
+    };
+    let messages: Vec<String> = inspect_with(&db, &path, &options)
+        .into_iter()
+        .filter(|p| p.diagnostic.code == PSR4_MISMATCH)
+        .map(|p| p.diagnostic.message)
+        .collect();
+    assert_eq!(
+        messages,
+        ["Namespace 'Shop\\Wrong' does not match the directory: PSR-4 expects 'Shop\\Billing'"]
+    );
+}
+
+#[test]
+fn project_wide_inspections_without_golden_fixtures() {
+    let files = vec![
+        (
+            PathBuf::from("/project/src/Dup.php"),
+            "<?php\nnamespace App;\nclass Dup {}\n".to_string(),
+        ),
+        (
+            PathBuf::from("/project/src/Copy.php"),
+            "<?php\nnamespace App;\nclass Dup {}\nclass Extra {}\n".to_string(),
+        ),
+        (
+            PathBuf::from("/project/vendor/acme/lib/src/Hidden.php"),
+            "<?php\nnamespace Acme;\n/** @internal */\nclass Hidden {}\n".to_string(),
+        ),
+        (
+            PathBuf::from("/project/src/Use.php"),
+            "<?php\nnamespace App;\nfunction f() {\n    return new \\Acme\\Hidden();\n}\n"
+                .to_string(),
+        ),
+    ];
+    let db = db_with(&files);
+    let codes = |path: &str| -> Vec<String> {
+        inspect_with(&db, Path::new(path), &Options::default())
+            .into_iter()
+            .map(|p| p.diagnostic.code.to_string())
+            .collect()
+    };
+    let copy = codes("/project/src/Copy.php");
+    assert!(
+        copy.iter()
+            .any(|c| c == registry::MULTIPLE_CLASS_DECLARATIONS),
+        "{copy:?}"
+    );
+    assert!(
+        copy.iter().any(|c| c == registry::MULTIPLE_CLASSES_IN_FILE),
+        "{copy:?}"
+    );
+    let uses = codes("/project/src/Use.php");
+    assert!(
+        uses.iter().any(|c| c == registry::INTERNAL_USAGE),
+        "{uses:?}"
+    );
+    // Inside its own package the @internal class is fine.
+    assert!(!codes("/project/vendor/acme/lib/src/Hidden.php")
+        .iter()
+        .any(|c| c == registry::INTERNAL_USAGE));
 }

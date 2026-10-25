@@ -147,7 +147,43 @@ fn member_signature(m: &MemberRef, names: &NameContext) -> String {
     }
 }
 
-/// `vendor/acme/tool` → `acme/tool`; runtime stubs → their extension.
+/// The version and description of an installed Composer package, from
+/// `vendor/composer/installed.json` (Composer 1 and 2 layouts).
+fn installed_package(db: &PhpDb, path: &Path) -> Option<(String, String)> {
+    let parts: Vec<_> = path.components().collect();
+    let i = parts.iter().rposition(|c| c.as_os_str() == "vendor")?;
+    let vendor: std::path::PathBuf = parts[..=i].iter().collect();
+    let name = format!(
+        "{}/{}",
+        parts.get(i + 1)?.as_os_str().to_string_lossy(),
+        parts.get(i + 2)?.as_os_str().to_string_lossy()
+    );
+    let text = db.source().read(&vendor.join("composer/installed.json"))?;
+    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let packages = json
+        .get("packages")
+        .and_then(|p| p.as_array())
+        .or_else(|| json.as_array())?;
+    let package = packages.iter().find(|p| {
+        p.get("name")
+            .and_then(|n| n.as_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(&name))
+    })?;
+    let version = package
+        .get("pretty_version")
+        .or_else(|| package.get("version"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let description = package
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    Some((version, description))
+}
+
+/// `vendor/acme/tool` → `Composer package acme/tool`; runtime stubs → their extension.
 fn package_of(path: &Path) -> Option<String> {
     let parts: Vec<String> = path
         .components()
@@ -169,6 +205,45 @@ fn package_of(path: &Path) -> Option<String> {
         }
     }
     None
+}
+
+/// Splits a PHPDoc tag body into its type (balanced over `<>`, `()`, `{}`,
+/// `[]`, including `callable(int): void` return types) and the rest.
+fn split_type(body: &str) -> (&str, &str) {
+    let mut depth = 0i32;
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'<' | b'(' | b'{' | b'[' => depth += 1,
+            b'>' | b')' | b'}' | b']' => depth -= 1,
+            b':' if depth == 0 && i > 0 && bytes[i - 1] == b')' => {
+                // `callable(int): void` — the return type belongs to the type.
+                let rest = &body[i + 1..];
+                let skip = rest.len() - rest.trim_start().len();
+                let (ret, after) = split_type(rest.trim_start());
+                let end = i + 1 + skip + ret.len();
+                let _ = after;
+                return (&body[..end], &body[end..]);
+            }
+            c if c.is_ascii_whitespace() && depth <= 0 => {
+                // `int | string` keeps going only through `|`/`&` joins.
+                let rest = body[i..].trim_start();
+                if rest.starts_with('|') || rest.starts_with('&') {
+                    i += 1;
+                    continue;
+                }
+                if body[..i].ends_with('|') || body[..i].ends_with('&') {
+                    i += 1;
+                    continue;
+                }
+                return (&body[..i], &body[i..]);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    (body, "")
 }
 
 /// Strips the comment markers of a doc comment.
@@ -260,8 +335,12 @@ pub fn render_doc(doc: &str) -> String {
             .collect()
     };
     let typed = |body: &str, with_var: bool| -> String {
-        let mut words = body.splitn(if with_var { 3 } else { 2 }, char::is_whitespace);
-        let ty = words.next().unwrap_or_default();
+        // The type runs to the first space outside `<…>`, `(…)`, `{…}`
+        // (`array<int, string>`, `callable(int): void`, `array{a: int}`).
+        let (ty, after) = split_type(body.trim_start());
+        let mut words = after
+            .trim_start()
+            .splitn(if with_var { 2 } else { 1 }, char::is_whitespace);
         if with_var {
             let var = words.next().unwrap_or_default();
             let rest = words.next().unwrap_or_default();
@@ -495,7 +574,22 @@ pub fn documentation(db: &PhpDb, path: &Path, offset: TextSize) -> Option<PhpDoc
     }
     let mut origin_parts = vec![origin];
     if let Some(package) = location.as_ref().and_then(|l| package_of(&l.path)) {
-        origin_parts.push(package);
+        match location
+            .as_ref()
+            .and_then(|l| installed_package(db, &l.path))
+        {
+            Some((version, description)) => {
+                origin_parts.push(if version.is_empty() {
+                    package
+                } else {
+                    format!("{package} {version}")
+                });
+                if !description.is_empty() {
+                    contents.push_str(&format!("\n*{}*\n", description.trim()));
+                }
+            }
+            None => origin_parts.push(package),
+        }
     }
     let origin = origin_parts
         .into_iter()
@@ -510,6 +604,47 @@ mod tests {
     use super::*;
     use crate::php::db::MemorySource;
     use std::sync::Arc;
+
+    #[test]
+    fn tag_types_keep_their_generic_arguments() {
+        assert_eq!(
+            split_type("array<int, string> $map The map"),
+            ("array<int, string>", " $map The map")
+        );
+        assert_eq!(
+            split_type("callable(int): void $cb"),
+            ("callable(int): void", " $cb")
+        );
+        assert_eq!(split_type("int | null $x"), ("int | null", " $x"));
+        let md = render_doc("/**\n * @param array<int, User> $users The users\n * @return Collection<int, User>\n */");
+        assert!(md.contains("`array<int, User> $users` The users"), "{md}");
+        assert!(md.contains("`Collection<int, User>`"), "{md}");
+    }
+
+    #[test]
+    fn library_declarations_name_their_composer_package_version_and_description() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = dir.path().join("vendor");
+        let source = MemorySource::new();
+        source.insert(
+            vendor.join("composer/installed.json"),
+            r#"{"packages": [{"name": "acme/tool", "version": "v2.1.0.0", "pretty_version": "v2.1.0", "description": "Tools for acme"}]}"#,
+        );
+        let db = PhpDb::new(Arc::new(source));
+        let path = vendor.join("acme/tool/src/A.php");
+        assert_eq!(
+            package_of(&path).as_deref(),
+            Some("Composer package acme/tool")
+        );
+        assert_eq!(
+            installed_package(&db, &path),
+            Some(("v2.1.0".into(), "Tools for acme".into()))
+        );
+        assert_eq!(
+            package_of(&vendor.join("other/pkg/src/B.php")).as_deref(),
+            Some("Composer package other/pkg")
+        );
+    }
 
     #[test]
     fn renders_phpdoc_with_tags_links_and_inherited_docs() {
@@ -539,6 +674,10 @@ mod tests {
         source.insert(
             "/p/src/User.php",
             "<?php namespace App;\nuse Acme\\Base;\n/** A user. */\nfinal class User extends Base implements \\JsonSerializable {\n /** {@inheritDoc} */\n public function save(array $options = []): bool {}\n}\n",
+        );
+        source.insert(
+            "/p/vendor/composer/installed.json",
+            r#"{"packages": [{"name": "acme/repo", "pretty_version": "v2.1.0", "description": "Repositories for Acme."}]}"#,
         );
         let db = PhpDb::new(Arc::new(source));
         let text = "<?php namespace App;\n$u = new User();\n$u->save();\n";
@@ -582,7 +721,12 @@ mod tests {
             TextSize::new(base.find("Base::").unwrap() as u32 + 1),
         )
         .unwrap();
-        assert_eq!(d.origin, "Acme · Composer package acme/repo");
+        assert_eq!(d.origin, "Acme · Composer package acme/repo v2.1.0");
+        assert!(
+            d.contents.contains("*Repositories for Acme.*"),
+            "{}",
+            d.contents
+        );
         assert!(
             d.contents.starts_with("```php\nabstract class Base\n```"),
             "{}",

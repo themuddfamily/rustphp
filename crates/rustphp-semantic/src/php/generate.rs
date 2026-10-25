@@ -381,6 +381,10 @@ pub fn constructor(
     edits
 }
 
+/// Renders a code template ("PHP Getter Method" / "PHP Setter Method")
+/// with variables; `None` uses the built-in shape.
+pub type TemplateRenderer<'a> = &'a dyn Fn(&str, &[(&str, String)]) -> Option<String>;
+
 /// Getters and/or setters for `fields`.
 pub fn accessors(
     facts: &ClassFacts,
@@ -388,6 +392,20 @@ pub fn accessors(
     getters: bool,
     setters: bool,
     options: &GenerateOptions,
+) -> String {
+    accessors_with(facts, fields, getters, setters, options, &|_, _| None)
+}
+
+/// [`accessors`] through the "PHP Getter Method" / "PHP Setter Method"
+/// code templates (fluent setters keep the built-in shape: the template
+/// has no `return $this`).
+pub fn accessors_with(
+    facts: &ClassFacts,
+    fields: &[String],
+    getters: bool,
+    setters: bool,
+    options: &GenerateOptions,
+    render: TemplateRenderer,
 ) -> String {
     let u = &facts.unit;
     let mut out = String::new();
@@ -411,10 +429,30 @@ pub fn accessors(
                 format!("get{base}")
             };
             if !facts.methods.contains(&getter.to_ascii_lowercase()) {
-                let ret = ty.as_ref().map(|t| format!(": {t}")).unwrap_or_default();
-                out.push_str(&format!(
-                    "\npublic {stat}function {getter}(){ret}\n{{\n{u}return {target};\n}}\n"
-                ));
+                let vars = [
+                    (
+                        "STATIC",
+                        if f.is_static {
+                            "static".to_string()
+                        } else {
+                            String::new()
+                        },
+                    ),
+                    ("GET_OR_IS", getter[..getter.len() - base.len()].to_string()),
+                    ("NAME", base.clone()),
+                    ("RETURN_TYPE", ty.clone().unwrap_or_default()),
+                    ("TYPE_HINT", ty.clone().unwrap_or_default()),
+                    ("FIELD_NAME", f.name.clone()),
+                ];
+                match render("PHP Getter Method", &vars) {
+                    Some(text) => out.push_str(&format!("\n{}\n", unit_indent(&text, u))),
+                    None => {
+                        let ret = ty.as_ref().map(|t| format!(": {t}")).unwrap_or_default();
+                        out.push_str(&format!(
+                            "\npublic {stat}function {getter}(){ret}\n{{\n{u}return {target};\n}}\n"
+                        ));
+                    }
+                }
             }
         }
         if setters && !f.readonly {
@@ -426,13 +464,51 @@ pub fn accessors(
                 } else {
                     (": void", String::new())
                 };
-                out.push_str(&format!(
-                    "\npublic {stat}function {setter}({pty}${pname}){ret}\n{{\n{u}{target} = ${pname};{tail}\n}}\n"
-                ));
+                let vars = [
+                    (
+                        "STATIC",
+                        if f.is_static {
+                            "static".to_string()
+                        } else {
+                            String::new()
+                        },
+                    ),
+                    ("NAME", base.clone()),
+                    ("RETURN_TYPE", "void".to_string()),
+                    ("SCALAR_TYPE_HINT", ty.clone().unwrap_or_default()),
+                    ("TYPE_HINT", ty.clone().unwrap_or_default()),
+                    ("PARAM_NAME", pname.clone()),
+                    ("FIELD_NAME", f.name.clone()),
+                ];
+                let templated = if options.fluent && !f.is_static {
+                    None
+                } else {
+                    render("PHP Setter Method", &vars)
+                };
+                match templated {
+                    Some(text) => out.push_str(&format!("\n{}\n", unit_indent(&text, u))),
+                    None => out.push_str(&format!(
+                        "\npublic {stat}function {setter}({pty}${pname}){ret}\n{{\n{u}{target} = ${pname};{tail}\n}}\n"
+                    )),
+                }
             }
         }
     }
     indent_block(&out, &facts.indent) + "\n"
+}
+
+/// Template text indented with four spaces → the class's indent unit.
+fn unit_indent(text: &str, unit: &str) -> String {
+    text.lines()
+        .map(|line| {
+            let spaces = line.chars().take_while(|c| *c == ' ').count();
+            let levels = spaces / 4;
+            format!("{}{}", unit.repeat(levels), &line[levels * 4..])
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        // `public  function` when STATIC is empty.
+        .replace("public  function", "public function")
 }
 
 /// `__toString()` listing `fields`.
@@ -535,6 +611,17 @@ pub fn candidates(db: &PhpDb, facts: &ClassFacts, implement: bool) -> Vec<Candid
 
 /// The method stubs for `chosen`.
 pub fn method_stubs(facts: &ClassFacts, chosen: &[Candidate], options: &GenerateOptions) -> String {
+    method_stubs_with(facts, chosen, options, &|_, _| None)
+}
+
+/// Implement/override method bodies from PHP code templates; without a
+/// matching template the built-in parent call or TODO body is used.
+pub fn method_stubs_with(
+    facts: &ClassFacts,
+    chosen: &[Candidate],
+    options: &GenerateOptions,
+    render: TemplateRenderer,
+) -> String {
     let u = &facts.unit;
     let names = &facts.names;
     let mut out = String::new();
@@ -558,17 +645,46 @@ pub fn method_stubs(facts: &ClassFacts, chosen: &[Candidate], options: &Generate
         if options.override_attribute && !c.abstract_() {
             out.push_str("\n#[\\Override]");
         }
-        let body = if c.abstract_() {
+        let args: Vec<String> = m
+            .params
+            .iter()
+            .map(|p| format!("{}${}", if p.variadic { "..." } else { "" }, p.name))
+            .collect();
+        let void = matches!(m.declared_return, Some(PhpType::Void | PhpType::Never))
+            || m.name == "__construct";
+        let vars = [
+            ("NAME", m.name.clone()),
+            ("PARAM_LIST", args.join(", ")),
+            (
+                "RETURN",
+                if void {
+                    String::new()
+                } else {
+                    "return ".into()
+                },
+            ),
+        ];
+        let template = if c.abstract_() {
+            render("PHP Implemented Method Body", &vars)
+        } else {
+            render("PHP Overridden Method Body", &vars)
+        };
+        let body = if let Some(template) = template {
+            unit_indent(template.trim_end(), u)
+                .lines()
+                .map(|line| {
+                    if line.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{u}{line}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else if c.abstract_() {
             format!("{u}// TODO: Implement {}() method.", m.name)
         } else {
-            let args: Vec<String> = m
-                .params
-                .iter()
-                .map(|p| format!("{}${}", if p.variadic { "..." } else { "" }, p.name))
-                .collect();
             let call = format!("parent::{}({})", m.name, args.join(", "));
-            let void = matches!(m.declared_return, Some(PhpType::Void | PhpType::Never))
-                || m.name == "__construct";
             if void {
                 format!("{u}{call};")
             } else {
@@ -694,6 +810,61 @@ mod tests {
             out.replace_range(std::ops::Range::<usize>::from(r), &s);
         }
         out
+    }
+
+    #[test]
+    fn accessors_follow_the_getter_and_setter_code_templates() {
+        let src = "<?php\nclass Cart {\n    private int $total;\n}\n";
+        let facts = class_at(
+            src,
+            TextSize::new(src.find("total").unwrap() as u32),
+            "    ",
+        )
+        .unwrap();
+        let render = |name: &str, vars: &[(&str, String)]| {
+            let get = |k: &str| {
+                vars.iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default()
+            };
+            Some(match name {
+                "PHP Getter Method" => format!(
+                    "/** custom */\npublic function {}{}(): {}\n{{\n    return $this->{};\n}}",
+                    get("GET_OR_IS"),
+                    get("NAME"),
+                    get("RETURN_TYPE"),
+                    get("FIELD_NAME")
+                ),
+                _ => format!(
+                    "public function set{}(${})\n{{\n    $this->{} = ${};\n}}",
+                    get("NAME"),
+                    get("PARAM_NAME"),
+                    get("FIELD_NAME"),
+                    get("PARAM_NAME")
+                ),
+            })
+        };
+        let out = accessors_with(
+            &facts,
+            &["total".to_string()],
+            true,
+            true,
+            &GenerateOptions::default(),
+            &render,
+        );
+        assert!(out.contains("/** custom */"), "{out}");
+        assert!(out.contains("public function getTotal(): int"), "{out}");
+        assert!(out.contains("public function setTotal($total)"), "{out}");
+        // Without templates: the built-in shape.
+        let plain = accessors(
+            &facts,
+            &["total".to_string()],
+            true,
+            false,
+            &GenerateOptions::default(),
+        );
+        assert!(plain.contains("public function getTotal(): int"), "{plain}");
     }
 
     #[test]
@@ -828,6 +999,14 @@ mod tests {
         let code = method_stubs(&f, &implement, &options);
         assert!(code.contains("    protected function table(): string\n    {\n        // TODO: Implement table() method.\n    }"), "{code}");
         assert!(!code.contains("Override"));
+        let custom = method_stubs_with(&f, &implement, &options, &|name, vars| {
+            (name == "PHP Implemented Method Body")
+                .then(|| format!("// custom implementation of {}", vars[0].1))
+        });
+        assert!(
+            custom.contains("        // custom implementation of table"),
+            "{custom}"
+        );
     }
 
     #[test]

@@ -20,7 +20,17 @@ pub enum Look {
 pub fn look(d: &Diagnostic) -> Look {
     match d.code.as_str() {
         "PyUnusedImports" | "PyUnusedLocal" => Look::Unused,
-        "PyDeprecation" => Look::StrikeOut,
+        // Unused symbols are greyed; deprecated and removed ones struck through.
+        "PhpUnusedAliasInspection"
+        | "PhpUnusedLocalVariableInspection"
+        | "PhpUnusedParameterInspection"
+        | "PhpUnusedClosureUseInspection"
+        | "PhpUnusedPrivateMethodInspection"
+        | "PhpUnusedPrivateFieldInspection"
+        | "PhpUnusedPrivateConstantInspection" => Look::Unused,
+        "PyDeprecation" | "PhpDeprecationInspection" | "PhpRemovedFunctionInspection" => {
+            Look::StrikeOut
+        }
         _ => Look::Wave,
     }
 }
@@ -179,7 +189,37 @@ mod tests {
         );
         assert_eq!(look(&other), Look::Wave);
         assert_eq!(look(&diag(src, "os", 2, "PyDeprecation")), Look::StrikeOut);
+        assert_eq!(
+            look(&diag(src, "os", 2, "PhpUnusedAliasInspection")),
+            Look::Unused
+        );
+        assert_eq!(
+            look(&diag(src, "os", 2, "PhpDeprecationInspection")),
+            Look::StrikeOut
+        );
         assert_eq!(look(&os), Look::Unused);
+    }
+
+    #[test]
+    fn php_unused_symbols_grey_and_deprecations_strike_out() {
+        let src = "<?php\nuse App\\Unused;\n$x = 1;\n";
+        let parse = rustphp_syntax::parse(src);
+        let alias = diag(src, "App", 10, "PhpUnusedAliasInspection");
+        let local = diag(src, "$x", 2, "PhpUnusedLocalVariableInspection");
+        assert_eq!(look(&alias), Look::Unused);
+        assert_eq!(look(&local), Look::Unused);
+        assert_eq!(
+            texts(src, &unused_ranges(&[alias, local], &parse)),
+            vec!["App\\Unused", "$x"]
+        );
+        assert_eq!(
+            look(&diag(src, "$x", 2, "PhpDeprecationInspection")),
+            Look::StrikeOut
+        );
+        assert_eq!(
+            look(&diag(src, "$x", 2, "PhpUndefinedVariableInspection")),
+            Look::Wave
+        );
     }
 
     #[test]
