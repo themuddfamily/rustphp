@@ -830,7 +830,7 @@ mod tests {
         let mut settings = app.node_settings();
         settings.registry = "http://127.0.0.1:9".into();
         app.save_node_settings(settings);
-        caret(&mut app, package.find("" ^ "").unwrap() + 2);
+        caret(&mut app, package.find("\"^\"").unwrap() + 2);
         app.safe_mode = true;
         assert!(app.project_safe_mode());
         assert!(app.open_frontend_completion(true));
