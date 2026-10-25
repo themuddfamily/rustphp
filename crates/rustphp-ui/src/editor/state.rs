@@ -554,6 +554,8 @@ pub struct EditorState {
     /// Quick-fixes of external annotators (PHP quality tools) for a text version.
     pub external_fixes: Option<(u64, ExternalFixes)>,
     pub plugin_diagnostics: Option<(u64, Vec<Diagnostic>)>,
+    /// Framework inspections (Laravel keys) for a text version.
+    pub framework_diagnostics: Option<(u64, Vec<Diagnostic>)>,
     /// Language-server results (see [`ExternalInsight`]).
     pub external: ExternalInsight,
     /// Inlay hints for `semantic_version` (sorted by offset).
@@ -565,6 +567,8 @@ pub struct EditorState {
     pub usage_highlights: Vec<(TextRange, bool)>,
     /// Caret offset the usage highlights were computed for.
     pub usage_highlight_caret: Option<(u64, TextSize)>,
+    /// PHP: where the last paste went and its text (for imports on paste).
+    pub last_paste: Option<(TextSize, String)>,
     /// Document version the semantic diagnostics were computed for.
     pub semantic_version: Option<u64>,
     /// Document version last pushed to the analysis database.
@@ -651,12 +655,14 @@ impl EditorState {
             external_diagnostics: None,
             external_fixes: None,
             plugin_diagnostics: None,
+            framework_diagnostics: None,
             external: ExternalInsight::default(),
             inlay_hints: Vec::new(),
             quick_fixes: Vec::new(),
             prose_findings: None,
             usage_highlights: Vec::new(),
             usage_highlight_caret: None,
+            last_paste: None,
             semantic_version: None,
             synced_version: None,
             selection_history: Vec::new(),
@@ -2061,6 +2067,11 @@ impl EditorState {
             if let Some((version, plugin)) = &self.plugin_diagnostics {
                 if *version == self.doc.version() {
                     diagnostics.extend(plugin.iter().cloned());
+                }
+            }
+            if let Some((version, framework)) = &self.framework_diagnostics {
+                if *version == self.doc.version() {
+                    diagnostics.extend(framework.iter().cloned());
                 }
             }
         }
