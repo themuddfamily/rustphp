@@ -15,7 +15,7 @@ use super::syntax::{
 use super::{EditSet, PhpRefactoring, PhpWorkspace};
 
 /// The class member declaration at `offset` (with its PHPDoc).
-fn member_at(root: &PhpSyntaxNode, offset: TextSize) -> Option<PhpSyntaxNode> {
+pub(crate) fn member_at(root: &PhpSyntaxNode, offset: TextSize) -> Option<PhpSyntaxNode> {
     let token = significant_token_at(root, offset)?;
     token.parent_ancestors().find(|a| {
         matches!(
@@ -25,7 +25,7 @@ fn member_at(root: &PhpSyntaxNode, offset: TextSize) -> Option<PhpSyntaxNode> {
     })
 }
 
-fn member_name(member: &PhpSyntaxNode) -> String {
+pub fn member_name(member: &PhpSyntaxNode) -> String {
     match kind(member) {
         Some(N::PropertyDecl) => member
             .descendants_with_tokens()
@@ -46,7 +46,7 @@ fn member_name(member: &PhpSyntaxNode) -> String {
 }
 
 /// The member text including the PHPDoc right before it.
-fn member_text(text: &str, member: &PhpSyntaxNode) -> (rustphp_core::TextRange, String) {
+pub(crate) fn member_text(text: &str, member: &PhpSyntaxNode) -> (rustphp_core::TextRange, String) {
     let mut start = trimmed_range(member).start();
     let mut prev = member.prev_sibling_or_token();
     while let Some(p) = prev {
@@ -81,7 +81,7 @@ fn reindent_member(member_text: &str, from: &str, to: &str) -> String {
 }
 
 /// Inserts member text at the end of a class body.
-fn insert_member(
+pub(crate) fn insert_member(
     edits: &mut EditSet,
     path: &Path,
     text: &str,
@@ -112,7 +112,7 @@ fn insert_member(
     Ok(())
 }
 
-fn class_node(ws: &PhpWorkspace, fqn: &str) -> Option<(PathBuf, PhpSyntaxNode)> {
+pub(crate) fn class_node(ws: &PhpWorkspace, fqn: &str) -> Option<(PathBuf, PhpSyntaxNode)> {
     let class = ws.db.class(fqn)?;
     let path = class.location.path.clone();
     let root = ws.db.parse(&path)?.syntax_node();
@@ -127,7 +127,7 @@ fn class_node(ws: &PhpWorkspace, fqn: &str) -> Option<(PathBuf, PhpSyntaxNode)> 
 }
 
 /// Strips the indentation of the member's first line from all its lines.
-fn dedent(text: &str, range: rustphp_core::TextRange) -> (String, String) {
+pub(crate) fn dedent(text: &str, range: rustphp_core::TextRange) -> (String, String) {
     let indent = indent_at(text, usize::from(range.start()));
     let body = text[range].to_string();
     let lines: Vec<String> = body
@@ -284,7 +284,7 @@ pub fn pull_up(
 
 /// The member's declaration up to its body (`public function f(int $a): int`),
 /// optionally made `abstract`.
-fn signature_text(
+pub(crate) fn signature_text(
     text: &str,
     member: &PhpSyntaxNode,
     range: rustphp_core::TextRange,
@@ -294,7 +294,11 @@ fn signature_text(
     let end = body.map_or(trimmed_range(member).end(), |b| b.text_range().start());
     let start = range.start();
     let (dedented, _) = dedent(text, rustphp_core::TextRange::new(start, end));
-    let sig = dedented.trim_end().to_string();
+    let sig = dedented
+        .trim_end()
+        .trim_end_matches(';')
+        .trim_end()
+        .to_string();
     if make_abstract && !sig.contains("abstract ") {
         // Insert `abstract` before the visibility / `function`.
         let decl_start = usize::from(trimmed_range(member).start()) - usize::from(start);

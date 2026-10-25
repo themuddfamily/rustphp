@@ -4412,6 +4412,15 @@ impl IdeApp {
         items.push(("Change Signature…".into(), "Ctrl+F6".into()));
         items.push(("Move…".into(), "F6".into()));
         items.push(("Safe Delete…".into(), "Alt+Delete".into()));
+        if tab.state.language == Language::Php {
+            items.push(("Pull Members Up…".into(), String::new()));
+            items.push(("Push Members Down…".into(), String::new()));
+            items.push((
+                "Extract Interface / Superclass / Trait…".into(),
+                String::new(),
+            ));
+            items.push(("More PHP Refactorings…".into(), String::new()));
+        }
         self.choice = Some(ChoicePopup::new(
             ChoiceKind::RefactorThis,
             "Refactor This".into(),
@@ -5166,7 +5175,17 @@ impl IdeApp {
                 self.apply_layout_choice(kind, key)
             }
             ChoiceKind::RefactorThis => {
+                if key == "More PHP Refactorings…" {
+                    self.php_refactor_chooser(false);
+                    return;
+                }
+                if key == "Extract Interface / Superclass / Trait…" {
+                    self.php_refactor_chooser(true);
+                    return;
+                }
                 let action = match key.as_str() {
+                    "Pull Members Up…" => Action::PullMembersUp,
+                    "Push Members Down…" => Action::PushMembersDown,
                     "Rename…" => Action::Rename,
                     "Extract Variable…" => Action::ExtractVariable,
                     "Extract Constant…" => Action::ExtractConstant,
