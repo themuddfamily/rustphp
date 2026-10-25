@@ -1857,7 +1857,7 @@ mod tests {
                 "<?php $open = true; ?><div x-data='{ open: true }' x-sh @cli :cla></div>",
             ),
         ] {
-            let mut app = app(root, file, markup);
+            let mut app = self::app(root, file, markup);
             for (prefix, expected) in [("x-sh", "x-show"), ("@cli", "@click"), (":cla", ":class")] {
                 caret(&mut app, markup.rfind(prefix).unwrap() + prefix.len());
                 assert!(app.open_frontend_completion(true), "{file}: {prefix}");
@@ -1865,7 +1865,7 @@ mod tests {
                     .completion
                     .items
                     .iter()
-                    .find(|item| item.label.as_ref() == expected)
+                    .find(|item| item.label.as_str() == expected)
                     .unwrap_or_else(|| panic!("{file}: {prefix}: {:?}", labels(&app)));
                 assert_eq!(item.insert, format!("{expected}=\"\""));
                 assert_eq!(item.caret_offset, Some(expected.len() + 2));
