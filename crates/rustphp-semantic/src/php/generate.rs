@@ -383,7 +383,7 @@ pub fn constructor_with(
                 .trim_end_matches(',')
         )
     } else {
-        one_line
+        one_line.clone()
     };
     let body_text = body
         .iter()
