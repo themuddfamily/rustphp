@@ -106,6 +106,27 @@ pub struct ConstantInfo {
     pub is_case: bool,
 }
 
+/// A trait method chosen over competing traits in one `use` declaration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TraitPrecedence {
+    pub trait_fqn: String,
+    pub method: String,
+    pub instead_of: Vec<String>,
+    /// Traits from the containing `use` declaration (adaptations are scoped to it).
+    pub use_traits: Vec<String>,
+}
+
+/// An `as` adaptation. A missing alias changes visibility without adding a name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TraitAlias {
+    /// `None` for an unqualified method reference such as `method as alias`.
+    pub trait_fqn: Option<String>,
+    pub method: String,
+    pub alias: Option<String>,
+    pub visibility: Option<Visibility>,
+    pub use_traits: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClassInfo {
     pub fqn: String,
@@ -118,6 +139,8 @@ pub struct ClassInfo {
     pub parent: Option<String>,
     pub interfaces: Vec<String>,
     pub traits: Vec<String>,
+    pub trait_precedences: Vec<TraitPrecedence>,
+    pub trait_aliases: Vec<TraitAlias>,
     /// Generic arguments of the parent / interfaces / traits from
     /// `@extends`, `@implements`, `@use`: `(fqn, args)`.
     pub supertype_args: Vec<(String, Vec<PhpType>)>,
@@ -423,6 +446,91 @@ fn throws_of(doc: &DocBlock) -> Vec<String> {
         .collect()
 }
 
+/// Read a trait method reference from the CST; the syntax AST does not expose
+/// typed accessors for adaptation children yet.
+fn trait_method_ref(node: &PhpSyntaxNode, names: &NameContext) -> Option<(Option<String>, String)> {
+    let reference = node.children().find_map(ast::TraitMethodRef::cast)?;
+    let trait_fqn = reference
+        .syntax()
+        .children()
+        .find_map(ast::Name::cast)
+        .map(|name| names.resolve_class_name(&name.text_name()));
+    let method = reference
+        .syntax()
+        .children()
+        .find_map(ast::Identifier::cast)?
+        .name();
+    Some((trait_fqn, method))
+}
+
+fn trait_adaptations(
+    use_node: &ast::TraitUse,
+    names: &NameContext,
+    use_traits: &[String],
+    info: &mut ClassInfo,
+) {
+    let Some(list) = use_node
+        .syntax()
+        .children()
+        .find_map(ast::TraitAdaptationList::cast)
+    else {
+        return;
+    };
+    for node in list.syntax().children() {
+        match node.kind().node() {
+            Some(N::TraitPrecedence) => {
+                let Some((Some(trait_fqn), method)) = trait_method_ref(&node, names) else {
+                    continue;
+                };
+                let instead_of = node
+                    .children()
+                    .find_map(ast::NameList::cast)
+                    .map(|list| {
+                        list.names()
+                            .map(|name| names.resolve_class_name(&name.text_name()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                info.trait_precedences.push(TraitPrecedence {
+                    trait_fqn,
+                    method,
+                    instead_of,
+                    use_traits: use_traits.to_vec(),
+                });
+            }
+            Some(N::TraitAlias) => {
+                let Some((trait_fqn, method)) = trait_method_ref(&node, names) else {
+                    continue;
+                };
+                let modifiers = node.children().find_map(ast::ModifierList::cast);
+                let visibility = modifiers.as_ref().and_then(|m| {
+                    if m.has(Modifier::Private) {
+                        Some(Visibility::Private)
+                    } else if m.has(Modifier::Protected) {
+                        Some(Visibility::Protected)
+                    } else if m.has(Modifier::Public) {
+                        Some(Visibility::Public)
+                    } else {
+                        None
+                    }
+                });
+                let alias = node
+                    .children()
+                    .find_map(ast::Identifier::cast)
+                    .map(|id| id.name());
+                info.trait_aliases.push(TraitAlias {
+                    trait_fqn,
+                    method,
+                    alias,
+                    visibility,
+                    use_traits: use_traits.to_vec(),
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
 fn class_info(path: &Path, class: &ClassLike, names: &NameContext) -> Option<ClassInfo> {
     let node = class.syntax();
     let ident = class.name()?;
@@ -458,6 +566,8 @@ fn class_info(path: &Path, class: &ClassLike, names: &NameContext) -> Option<Cla
         parent,
         interfaces,
         traits: Vec::new(),
+        trait_precedences: Vec::new(),
+        trait_aliases: Vec::new(),
         supertype_args: Vec::new(),
         templates: Vec::new(),
         methods: Vec::new(),
@@ -679,7 +789,9 @@ fn class_info(path: &Path, class: &ClassLike, names: &NameContext) -> Option<Cla
                 });
             }
             Member::TraitUse(u) => {
-                info.traits.extend(u.traits().iter().map(resolve));
+                let use_traits: Vec<_> = u.traits().iter().map(resolve).collect();
+                trait_adaptations(&u, &names, &use_traits, &mut info);
+                info.traits.extend(use_traits);
             }
         }
     }
@@ -687,6 +799,32 @@ fn class_info(path: &Path, class: &ClassLike, names: &NameContext) -> Option<Cla
 }
 
 impl ClassInfo {
+    /// The winning trait for a method suppressed in this trait-use group.
+    pub fn trait_precedence(
+        &self,
+        method: &str,
+        suppressed_trait: &str,
+    ) -> Option<&TraitPrecedence> {
+        self.trait_precedences.iter().find(|precedence| {
+            precedence.method.eq_ignore_ascii_case(method)
+                && precedence
+                    .instead_of
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(suppressed_trait))
+        })
+    }
+
+    /// The adaptation introducing an alias; visibility-only adaptations do
+    /// not introduce another method name.
+    pub fn trait_alias(&self, name: &str) -> Option<&TraitAlias> {
+        self.trait_aliases.iter().find(|alias| {
+            alias
+                .alias
+                .as_deref()
+                .is_some_and(|alias| alias.eq_ignore_ascii_case(name))
+        })
+    }
+
     pub fn method(&self, name: &str) -> Option<&MethodInfo> {
         self.methods
             .iter()
@@ -715,6 +853,63 @@ impl ClassInfo {
 mod tests {
     use super::*;
     use rustphp_syntax::php::parse;
+
+    #[test]
+    fn trait_adaptation_precedence_and_alias_lookup() {
+        let src = r#"<?php
+namespace App;
+use Vendor\A as Alpha;
+use Vendor\B;
+class Example {
+    use Alpha, B {
+        Alpha::method insteadof B;
+        B::method as alias;
+        Alpha::method as private hidden;
+        B::other as protected;
+    }
+    use LocalTrait { LocalTrait::run as public execute; }
+}
+"#;
+        let parse = parse(src);
+        let model = build(Path::new("/p/Example.php"), &parse.syntax_node());
+        let class = &model.classes[0];
+        assert_eq!(class.traits, ["Vendor\\A", "Vendor\\B", "App\\LocalTrait"]);
+        let precedence = class.trait_precedence("METHOD", "vendor\\b").unwrap();
+        assert_eq!(precedence.trait_fqn, "Vendor\\A");
+        assert_eq!(precedence.instead_of, ["Vendor\\B"]);
+        assert_eq!(precedence.use_traits, ["Vendor\\A", "Vendor\\B"]);
+        assert!(class.trait_precedence("method", "Vendor\\A").is_none());
+        let alias = class.trait_alias("ALIAS").unwrap();
+        assert_eq!(alias.trait_fqn.as_deref(), Some("Vendor\\B"));
+        assert_eq!(alias.method, "method");
+        assert_eq!(alias.visibility, None);
+        assert_eq!(alias.use_traits, ["Vendor\\A", "Vendor\\B"]);
+        assert_eq!(
+            class.trait_alias("hidden").unwrap().visibility,
+            Some(Visibility::Private)
+        );
+        assert_eq!(
+            class.trait_alias("execute").unwrap().use_traits,
+            ["App\\LocalTrait"]
+        );
+        assert_eq!(class.trait_aliases[2].alias, None);
+        assert_eq!(
+            class.trait_aliases[2].visibility,
+            Some(Visibility::Protected)
+        );
+        assert!(class.trait_alias("other").is_none());
+    }
+
+    #[test]
+    fn unqualified_trait_alias_preserves_missing_source() {
+        let parse = parse("<?php class C { use A, B { method as public renamed; } }");
+        let model = build(Path::new("/p/C.php"), &parse.syntax_node());
+        let alias = model.classes[0].trait_alias("renamed").unwrap();
+        assert_eq!(alias.trait_fqn, None);
+        assert_eq!(alias.method, "method");
+        assert_eq!(alias.visibility, Some(Visibility::Public));
+        assert_eq!(alias.use_traits, ["A", "B"]);
+    }
 
     #[test]
     fn classes_members_and_types() {
