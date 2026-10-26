@@ -235,6 +235,22 @@ impl IdeApp {
             self.set_status("Start Find Usages on a symbol before re-running");
             return;
         };
+        if self.usage_ui.session.title.starts_with(&format!(
+            "Usages of environment variable '{}' (",
+            target.name
+        )) {
+            if !self.start_dotenv_references_at(
+                super::php_config_ui::DotenvAction::Usages,
+                &target.path,
+                target.offset,
+                Some(&target.name),
+            ) {
+                self.set_status(
+                    "Environment search target changed; invoke Find Usages on the key again",
+                );
+            }
+            return;
+        }
         if target.path.extension().is_some_and(|ext| ext == "php") {
             // PHP results come from the native PHP symbol graph, not Analysis.
             // Re-run at the original symbol without moving the editor's caret.
@@ -821,6 +837,62 @@ mod tests {
         assert!(!app.usages.is_empty());
         assert_eq!(app.tabs[i].state.primary().head(), TextSize::new(0));
         assert!(app.usage_source_text(&path).unwrap().contains("greet();"));
+    }
+
+    #[test]
+    fn dotenv_rerun_uses_original_key_without_moving_the_active_php_caret() {
+        let project = tempfile::tempdir().unwrap();
+        let env_path = project.path().join(".env");
+        let php_path = project.path().join("config.php");
+        std::fs::write(&env_path, "DB_HOST=localhost\n").unwrap();
+        std::fs::write(&php_path, "<?php env('DB_HOST');\n").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(project.path());
+        let mut app = IdeApp::new(settings, Some(project.path().to_path_buf()));
+        let ctx = egui::Context::default();
+        app.open_file(&env_path);
+        assert!(app.start_dotenv_references(
+            super::super::php_config_ui::DotenvAction::Usages,
+            TextSize::new(2),
+        ));
+        let settle = |app: &mut IdeApp| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while app.dotenv_job.is_some() && std::time::Instant::now() < deadline {
+                app.poll_dotenv_references(&ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(app.dotenv_job.is_none(), "dotenv search did not finish");
+        };
+        settle(&mut app);
+        assert_eq!(app.usage_ui.session.hits.len(), 2);
+        std::fs::write(&php_path, "<?php getenv('DB_HOST');\n").unwrap();
+        app.open_file(&php_path);
+        let index = app.active.unwrap();
+        app.tabs[index]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(0))]);
+        app.rerun_usages();
+        assert!(app.dotenv_job.is_some());
+        settle(&mut app);
+        assert_eq!(app.active, Some(index));
+        assert_eq!(app.tabs[index].state.primary().head(), TextSize::new(0));
+        assert!(app
+            .usage_ui
+            .session
+            .hits
+            .iter()
+            .any(|hit| hit.usage.line_text.contains("getenv('DB_HOST')")));
+
+        app.close_tab(0);
+        std::fs::write(&env_path, "DB_NAME=localhost\n").unwrap();
+        let before = app.usage_ui.session.hits.len();
+        app.rerun_usages();
+        assert!(app.dotenv_job.is_none());
+        assert_eq!(app.usage_ui.session.hits.len(), before);
+        assert_eq!(
+            app.tabs[app.active.unwrap()].state.primary().head(),
+            TextSize::new(0)
+        );
     }
 
     fn hit(text: &str, write: bool) -> Hit {
