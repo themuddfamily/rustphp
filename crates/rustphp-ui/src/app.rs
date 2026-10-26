@@ -19,6 +19,24 @@ mod project_tab_global_task_appearance_tests;
 #[path = "app/project_tab_unlock_discriminator.rs"]
 mod project_tab_unlock_discriminator;
 
+// Compile-time regression: PHP-only builds retain the project and editor query
+// entry points without exposing the Python Analysis database.
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_query_tests {
+    use super::{IdeApp, Project};
+    use rustphp_core::TextSize;
+
+    #[test]
+    fn php_editor_query_entry_points_compile_without_python_analysis() {
+        let _: fn(&mut IdeApp, f64) = IdeApp::sync_analysis;
+        let _: fn(&mut IdeApp, TextSize) = IdeApp::go_to_declaration;
+        let _: fn(&mut IdeApp, bool) = IdeApp::open_completion;
+        let _: fn(&mut IdeApp) = IdeApp::open_intentions;
+        let _: fn(&IdeApp) -> bool = IdeApp::python_analysis_idle;
+        let _: fn(&Project) -> &std::path::PathBuf = |project| &project.root;
+    }
+}
+
 use crate::a11y::DialogWindow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1966,6 +1984,7 @@ impl IdeApp {
             }
         }
         if path.starts_with("<typeshed>") {
+            #[cfg(feature = "python")]
             self.open_virtual(path);
             return;
         }
@@ -2665,6 +2684,7 @@ impl IdeApp {
     }
 
     /// Opens a read-only tab for a bundled stub (`<typeshed>/os/path.pyi`).
+    #[cfg(feature = "python")]
     fn open_virtual(&mut self, path: &Path) {
         if let Some(i) = self
             .tabs
@@ -2689,17 +2709,19 @@ impl IdeApp {
         self.push_tab(state);
     }
 
-    /// Pushes open editor contents to the analysis database and refreshes
-    /// semantic diagnostics for the active tab (debounced after edits).
-    fn sync_analysis(&mut self, now: f64) {
-        for tab in &mut self.tabs {
-            tab.state.inspection_level = tab
-                .state
-                .path
-                .as_ref()
-                .map(|path| self.settings.inspections.profiles.level(path))
-                .unwrap_or_default();
+    fn python_analysis_idle(&self) -> bool {
+        #[cfg(feature = "python")]
+        {
+            !self.bg.analysis.has_job()
         }
+        #[cfg(not(feature = "python"))]
+        {
+            true
+        }
+    }
+
+    #[cfg(feature = "python")]
+    fn sync_python_text(&mut self, now: f64) {
         let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else {
             return;
         };
@@ -2721,16 +2743,6 @@ impl IdeApp {
                 } else {
                     tab.state.synced_version = Some(version);
                 }
-            }
-        }
-        // Template/data editors are not analysed below, but their document
-        // inspections need the project's inputs.
-        if let Some(i) = self.active {
-            if self.tabs[i].state.framework_inputs.root.is_none()
-                || !(0.0..0.5).contains(&(now - self.document_inputs_time))
-            {
-                self.document_inputs_time = now;
-                self.refresh_document_inputs(i);
             }
         }
         for tab in &mut self.tabs {
@@ -2771,6 +2783,31 @@ impl IdeApp {
                 }
             }
         }
+    }
+
+    /// Pushes open editor contents to the analysis database and refreshes
+    /// semantic diagnostics for the active tab (debounced after edits).
+    fn sync_analysis(&mut self, now: f64) {
+        for tab in &mut self.tabs {
+            tab.state.inspection_level = tab
+                .state
+                .path
+                .as_ref()
+                .map(|path| self.settings.inspections.profiles.level(path))
+                .unwrap_or_default();
+        }
+        // Template/data editors are not analysed below, but their document
+        // inspections need the project's inputs.
+        if let Some(i) = self.active {
+            if self.tabs[i].state.framework_inputs.root.is_none()
+                || !(0.0..0.5).contains(&(now - self.document_inputs_time))
+            {
+                self.document_inputs_time = now;
+                self.refresh_document_inputs(i);
+            }
+        }
+        #[cfg(feature = "python")]
+        self.sync_python_text(now);
         // Power Save Mode: no background analysis at all.
         if !self.background_features().code_analysis {
             return;
@@ -2855,6 +2892,17 @@ impl IdeApp {
             self.php_editor_tick(i, now);
             return;
         }
+        #[cfg(feature = "python")]
+        self.python_editor_tick(i, now);
+    }
+
+    #[cfg(feature = "python")]
+    fn python_editor_tick(&mut self, i: usize, now: f64) {
+        let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else {
+            return;
+        };
+        let tab = &self.tabs[i];
+        let Some(path) = tab.state.path.clone() else { return };
         if tab.state.language != Language::Python || path.starts_with("<typeshed>") {
             return;
         }
@@ -3473,6 +3521,7 @@ impl IdeApp {
     }
 
     /// Pushes the active document's text into the analysis immediately (for chained refactorings).
+    #[cfg(feature = "python")]
     fn sync_analysis_now(&mut self) {
         if self.active.is_some_and(|i| self.remote_bound(i)) {
             return;
@@ -3501,6 +3550,7 @@ impl IdeApp {
         }
     }
 
+    #[cfg(feature = "python")]
     fn analysis_file(&self, i: usize) -> Option<(Arc<Analysis>, Arc<rustphp_semantic::FileInfo>)> {
         if self.remote_bound(i) {
             return None;
@@ -3598,6 +3648,12 @@ impl IdeApp {
         if self.web_navigation(offset) {
             return;
         }
+        #[cfg(feature = "python")]
+        self.python_go_to_declaration(offset);
+    }
+
+    #[cfg(feature = "python")]
+    fn python_go_to_declaration(&mut self, offset: TextSize) {
         let Some(i) = self.active else { return };
         let Some((analysis, file)) = self.analysis_file(i) else {
             return;
@@ -3699,7 +3755,7 @@ impl IdeApp {
         // The installed/language-specific providers above own non-Python
         // documents even when they have no matching suggestions. Their absence
         // must not reinterpret HTML/CSS/JS as Python and offer Python imports.
-        if self.tabs[i].state.language != Language::Python {
+        if self.tabs[i].state.language != Language::Python || !cfg!(feature = "python") {
             // No provider claimed this caret: drop the previous lookup's
             // items too, so no other document or context inherits them.
             self.completion.visible = false;
@@ -3707,6 +3763,12 @@ impl IdeApp {
             self.completion.imports.clear();
             return;
         }
+        #[cfg(feature = "python")]
+        self.open_python_completion(explicit, i);
+    }
+
+    #[cfg(feature = "python")]
+    fn open_python_completion(&mut self, explicit: bool, i: usize) {
         let background = !explicit && self.completes_in_background(i);
         let analysis_file = if background {
             None
@@ -3909,6 +3971,12 @@ impl IdeApp {
     }
 
     /// Ctrl+Shift+Space: completion ranked by the expected type at the caret.
+    #[cfg(not(feature = "python"))]
+    fn open_smart_completion(&mut self) {
+        self.open_completion(true);
+    }
+
+    #[cfg(feature = "python")]
     fn open_smart_completion(&mut self) {
         let Some(i) = self.active else { return };
         if self.tabs[i].state.language != Language::Python {
@@ -4039,6 +4107,7 @@ impl IdeApp {
                 php_keys,
             );
         }
+        #[cfg(feature = "python")]
         if let Some(Some((module, name))) = self
             .completion
             .imports
@@ -4517,6 +4586,13 @@ impl IdeApp {
     }
 
     /// Extract Variable/Constant/Field/Parameter: uses the selection, or offers the expressions around the caret.
+    #[cfg(not(feature = "python"))]
+    fn start_extract(&mut self, kind: ExtractKind) {
+        let _ = kind;
+        self.set_status("This action requires Python support");
+    }
+
+    #[cfg(feature = "python")]
     fn start_extract(&mut self, kind: ExtractKind) {
         let Some(i) = self.active else { return };
         let Some((_, file)) = self.analysis_file(i) else {
@@ -4882,6 +4958,12 @@ impl IdeApp {
     }
 
     /// Code → Generate Docstring: inserts a stub for the function at the caret (or completes a missing parameter list).
+    #[cfg(not(feature = "python"))]
+    fn generate_docstring(&mut self) {
+        self.set_status("This action requires Python support");
+    }
+
+    #[cfg(feature = "python")]
     fn generate_docstring(&mut self) {
         let Some(i) = self.active else { return };
         self.sync_analysis_now();
@@ -5603,6 +5685,12 @@ impl IdeApp {
     }
 
     /// Ctrl+Shift+I: source peek of the symbol's definition.
+    #[cfg(not(feature = "python"))]
+    fn quick_definition(&mut self) {
+        self.set_status("This action requires Python support");
+    }
+
+    #[cfg(feature = "python")]
     fn quick_definition(&mut self) {
         let Some(i) = self.active else { return };
         let Some((analysis, file)) = self.analysis_file(i) else {
@@ -5662,6 +5750,12 @@ impl IdeApp {
         };
     }
 
+    #[cfg(not(feature = "python"))]
+    fn highlight_usages_sticky(&mut self) {
+        self.set_status("This action requires Python support");
+    }
+
+    #[cfg(feature = "python")]
     fn highlight_usages_sticky(&mut self) {
         let Some(i) = self.active else { return };
         let Some((analysis, file)) = self.analysis_file(i) else {
@@ -5888,6 +5982,7 @@ impl IdeApp {
             }
         }
         let quick_titles = fixes.iter().map(|fix| fix.title.clone()).collect();
+        #[cfg(feature = "python")]
         if let Some((analysis, file)) = self.analysis_file(i) {
             if rustphp_semantic::docstrings::generate(
                 &analysis,
@@ -7500,59 +7595,74 @@ impl IdeApp {
                     self.open_php_generate(i, php_editor_ui::GenerateMode::Implement);
                     return;
                 }
-                self.sync_analysis_now();
-                let Some((analysis, file)) = self.analysis_file(i) else {
-                    return;
-                };
-                let caret = self.tabs[i].state.primary().head();
-                let r = rustphp_refactor::refactor2::implement_abstract_methods(
-                    &analysis, &file, caret,
-                );
-                self.apply_refactoring(r);
+                #[cfg(feature = "python")]
+                {
+                    self.sync_analysis_now();
+                    let Some((analysis, file)) = self.analysis_file(i) else {
+                        return;
+                    };
+                    let caret = self.tabs[i].state.primary().head();
+                    let r = rustphp_refactor::refactor2::implement_abstract_methods(
+                        &analysis, &file, caret,
+                    );
+                    self.apply_refactoring(r);
+                }
             }
             ConvertToDataclass => {
-                let Some(i) = self.active else { return };
-                self.sync_analysis_now();
-                let Some((analysis, file)) = self.analysis_file(i) else {
-                    return;
-                };
-                let caret = self.tabs[i].state.primary().head();
-                let r = rustphp_refactor::refactor2::convert_to_dataclass(&analysis, &file, caret);
-                self.apply_refactoring(r);
+                #[cfg(feature = "python")]
+                {
+                    let Some(i) = self.active else { return };
+                    self.sync_analysis_now();
+                    let Some((analysis, file)) = self.analysis_file(i) else {
+                        return;
+                    };
+                    let caret = self.tabs[i].state.primary().head();
+                    let r = rustphp_refactor::refactor2::convert_to_dataclass(&analysis, &file, caret);
+                    self.apply_refactoring(r);
+                }
             }
             AddTypeHints => {
-                let Some(i) = self.active else { return };
-                self.sync_analysis_now();
-                let Some((analysis, file)) = self.analysis_file(i) else {
-                    return;
-                };
-                let caret = self.tabs[i].state.primary().head();
-                let r = rustphp_refactor::refactor2::add_type_hints(&analysis, &file, caret);
-                self.apply_refactoring(r);
+                #[cfg(feature = "python")]
+                {
+                    let Some(i) = self.active else { return };
+                    self.sync_analysis_now();
+                    let Some((analysis, file)) = self.analysis_file(i) else {
+                        return;
+                    };
+                    let caret = self.tabs[i].state.primary().head();
+                    let r = rustphp_refactor::refactor2::add_type_hints(&analysis, &file, caret);
+                    self.apply_refactoring(r);
+                }
             }
             IntroduceTypeAlias => {
-                let Some(i) = self.active else { return };
-                let Some((_, file)) = self.analysis_file(i) else {
-                    return;
-                };
-                let k = self.tabs[i].state.primary();
-                if !k.has_selection() {
-                    self.set_status("Select a type annotation expression to introduce an alias");
-                    return;
+                #[cfg(feature = "python")]
+                {
+                    let Some(i) = self.active else { return };
+                    let Some((_, file)) = self.analysis_file(i) else {
+                        return;
+                    };
+                    let k = self.tabs[i].state.primary();
+                    if !k.has_selection() {
+                        self.set_status("Select a type annotation expression to introduce an alias");
+                        return;
+                    }
+                    let r =
+                        rustphp_refactor::refactor2::introduce_type_alias(&file, k.range(), "Alias");
+                    self.apply_refactoring(r);
                 }
-                let r =
-                    rustphp_refactor::refactor2::introduce_type_alias(&file, k.range(), "Alias");
-                self.apply_refactoring(r);
             }
             InlineTypeAlias => {
-                let Some(i) = self.active else { return };
-                self.sync_analysis_now();
-                let Some((analysis, file)) = self.analysis_file(i) else {
-                    return;
-                };
-                let caret = self.tabs[i].state.primary().head();
-                let r = rustphp_refactor::refactor2::inline_type_alias(&analysis, &file, caret);
-                self.apply_refactoring(r);
+                #[cfg(feature = "python")]
+                {
+                    let Some(i) = self.active else { return };
+                    self.sync_analysis_now();
+                    let Some((analysis, file)) = self.analysis_file(i) else {
+                        return;
+                    };
+                    let caret = self.tabs[i].state.primary().head();
+                    let r = rustphp_refactor::refactor2::inline_type_alias(&analysis, &file, caret);
+                    self.apply_refactoring(r);
+                }
             }
             ConvertToPackage => {
                 self.open_conversion(rustphp_refactor::conversions::ConversionKind::Package)
@@ -7767,28 +7877,34 @@ impl IdeApp {
             GotoImplementation if self.php_goto_implementation() => {}
             GotoImplementation if self.web_implementation() => {}
             GotoImplementation => {
-                self.sync_analysis_now();
-                let Some(i) = self.active else { return };
-                let Some((analysis, file)) = self.analysis_file(i) else {
-                    return;
-                };
-                let caret = self.tabs[i].state.primary().head();
-                let files = self.project_files();
-                let locs = hierarchy::implementations(&analysis, &file, caret, &files);
-                self.navigate_locations(locs, "No implementations found");
+                #[cfg(feature = "python")]
+                {
+                    self.sync_analysis_now();
+                    let Some(i) = self.active else { return };
+                    let Some((analysis, file)) = self.analysis_file(i) else {
+                        return;
+                    };
+                    let caret = self.tabs[i].state.primary().head();
+                    let files = self.project_files();
+                    let locs = hierarchy::implementations(&analysis, &file, caret, &files);
+                    self.navigate_locations(locs, "No implementations found");
+                }
             }
             GotoSuperMethod => {
                 if self.php_native_super_method() {
                     return;
                 }
-                self.sync_analysis_now();
-                let Some(i) = self.active else { return };
-                let Some((analysis, file)) = self.analysis_file(i) else {
-                    return;
-                };
-                let caret = self.tabs[i].state.primary().head();
-                let locs = hierarchy::super_methods(&analysis, &file, caret);
-                self.navigate_locations(locs, "No super method found");
+                #[cfg(feature = "python")]
+                {
+                    self.sync_analysis_now();
+                    let Some(i) = self.active else { return };
+                    let Some((analysis, file)) = self.analysis_file(i) else {
+                        return;
+                    };
+                    let caret = self.tabs[i].state.primary().head();
+                    let locs = hierarchy::super_methods(&analysis, &file, caret);
+                    self.navigate_locations(locs, "No super method found");
+                }
             }
             InstallRequirements => {
                 #[cfg(feature = "python")]
@@ -13957,7 +14073,7 @@ impl eframe::App for IdeApp {
                 && self.actions_on_start.is_empty()
                 && self.frame_count.is_multiple_of(7)
                 && !self.screenshot_requested
-                && !self.bg.analysis.has_job()
+                && self.python_analysis_idle()
                 && !self.find_in_files.is_searching()
             {
                 self.screenshot_requested = true;
