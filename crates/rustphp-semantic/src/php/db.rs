@@ -17,8 +17,10 @@ use rustc_hash::{FxHashMap, FxHasher};
 use rustphp_syntax::php::{parse, PhpParse};
 
 use super::model::{
-    self, ClassInfo, ConstInfo, FileModel, FunctionInfo, Location, MethodInfo, Visibility,
+    self, ClassInfo, ClassKind, ConstInfo, FileModel, FunctionInfo, Location, MethodInfo,
+    Visibility,
 };
+use super::phpdoc::bind_template_arguments;
 use super::types::PhpType;
 
 /// Where declarations live and what files contain.
@@ -744,20 +746,7 @@ impl PhpDb {
             return;
         }
         let Some(class) = self.class(fqn) else { return };
-        let bindings: Bindings = class
-            .templates
-            .iter()
-            .enumerate()
-            .map(|(i, (name, bound))| {
-                (
-                    name.clone(),
-                    args.get(i)
-                        .cloned()
-                        .or_else(|| bound.clone())
-                        .unwrap_or(PhpType::Mixed),
-                )
-            })
-            .collect();
+        let bindings = bind_template_arguments(&class.templates, args);
         out.push((class.clone(), bindings.clone()));
         let args_for = |target: &str| -> Vec<PhpType> {
             class
@@ -784,32 +773,168 @@ impl PhpDb {
         }
     }
 
+    /// Method exports of one class or trait, including adaptations of its
+    /// directly used traits. An alias retains the original declaration location.
+    fn class_methods(
+        &self,
+        class: Arc<ClassInfo>,
+        bindings: &Bindings,
+        receiver: Option<&PhpType>,
+        path: &mut Vec<String>,
+        used_traits: &mut Vec<String>,
+        depth: usize,
+    ) -> Vec<MemberRef> {
+        if depth > MAX_HIERARCHY || path.iter().any(|f| f.eq_ignore_ascii_case(&class.fqn)) {
+            return Vec::new();
+        }
+        path.push(class.fqn.clone());
+        let resolve = |t: &PhpType| t.substitute(receiver, bindings);
+        let mut out: Vec<MemberRef> = class
+            .methods
+            .iter()
+            .map(|m| MemberRef {
+                kind: MemberKind::Method,
+                name: m.name.clone(),
+                class: class.clone(),
+                ty: resolve(&m.return_type),
+                is_static: m.is_static,
+                visibility: m.visibility,
+                location: m.location.clone(),
+                magic: m.magic,
+                method: Some(resolve_method(m, &resolve)),
+            })
+            .collect();
+        let mut traits: Vec<(String, Vec<MemberRef>)> = Vec::new();
+        for name in &class.traits {
+            let Some(trait_class) = self.class(name) else {
+                continue;
+            };
+            used_traits.push(trait_class.fqn.clone());
+            let args: Vec<PhpType> = class
+                .supertype_args
+                .iter()
+                .find(|(f, _)| f.eq_ignore_ascii_case(name))
+                .map(|(_, args)| args.iter().map(&resolve).collect())
+                .unwrap_or_default();
+            let trait_bindings = bind_template_arguments(&trait_class.templates, &args);
+            let methods = self.class_methods(
+                trait_class,
+                &trait_bindings,
+                receiver,
+                path,
+                used_traits,
+                depth + 1,
+            );
+            traits.push((name.clone(), methods));
+        }
+        let suppressed = |trait_name: &str, method: &str| {
+            class.trait_precedences.iter().any(|rule| {
+                rule.method.eq_ignore_ascii_case(method)
+                    && rule
+                        .use_traits
+                        .iter()
+                        .any(|t| t.eq_ignore_ascii_case(trait_name))
+                    && rule
+                        .instead_of
+                        .iter()
+                        .any(|t| t.eq_ignore_ascii_case(trait_name))
+            })
+        };
+        for alias in &class.trait_aliases {
+            let source = traits.iter().filter(|(name, _)| {
+                alias
+                    .use_traits
+                    .iter()
+                    .any(|t| t.eq_ignore_ascii_case(name))
+                    && alias
+                        .trait_fqn
+                        .as_ref()
+                        .map_or(true, |f| f.eq_ignore_ascii_case(name))
+            });
+            let match_method = source
+                .flat_map(|(name, methods)| methods.iter().map(move |m| (name, m)))
+                .find(|(name, m)| {
+                    m.name.eq_ignore_ascii_case(&alias.method)
+                        && (alias.trait_fqn.is_some() || !suppressed(name, &m.name))
+                });
+            let Some((source_name, method)) = match_method else {
+                continue;
+            };
+            let source_name = source_name.clone();
+            if let Some(new_name) = &alias.alias {
+                let mut exported = method.clone();
+                exported.name = new_name.clone();
+                exported.visibility = alias.visibility.unwrap_or(exported.visibility);
+                if let Some(info) = &mut exported.method {
+                    info.name = new_name.clone();
+                    info.visibility = exported.visibility;
+                }
+                out.push(exported);
+            } else if !suppressed(&source_name, &alias.method) {
+                // A visibility-only adaptation changes the original export.
+                if let Some((_, methods)) = traits
+                    .iter_mut()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(&source_name))
+                {
+                    if let Some(exported) = methods
+                        .iter_mut()
+                        .find(|m| m.name.eq_ignore_ascii_case(&alias.method))
+                    {
+                        if let Some(visibility) = alias.visibility {
+                            exported.visibility = visibility;
+                            if let Some(info) = &mut exported.method {
+                                info.visibility = visibility;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (name, methods) in traits {
+            out.extend(methods.into_iter().filter(|m| !suppressed(&name, &m.name)));
+        }
+        path.pop();
+        out
+    }
+
+    fn resolved_methods(&self, ty: &PhpType) -> Vec<MemberRef> {
+        let receiver = receiver_type(ty);
+        let mut out: Vec<MemberRef> = Vec::new();
+        let mut used_traits = Vec::new();
+        for (class, bindings) in self.hierarchy(ty) {
+            if class.kind == ClassKind::Trait
+                && used_traits
+                    .iter()
+                    .any(|f: &String| f.eq_ignore_ascii_case(&class.fqn))
+            {
+                continue;
+            }
+            for member in self.class_methods(
+                class,
+                &bindings,
+                receiver.as_ref(),
+                &mut Vec::new(),
+                &mut used_traits,
+                0,
+            ) {
+                if !out
+                    .iter()
+                    .any(|previous| previous.name.eq_ignore_ascii_case(&member.name))
+                {
+                    out.push(member);
+                }
+            }
+        }
+        out
+    }
+
     /// The members of a value of type `ty` (first declaration of each name
     /// wins: a class's own `@method` before a parent's real method).
     pub fn members(&self, ty: &PhpType) -> Vec<MemberRef> {
-        let mut out: Vec<MemberRef> = Vec::new();
+        let mut out = self.resolved_methods(ty);
         let receiver = receiver_type(ty);
         for (class, bindings) in self.hierarchy(ty) {
             let resolve = |t: &PhpType| t.substitute(receiver.as_ref(), &bindings);
-            for m in &class.methods {
-                if out
-                    .iter()
-                    .any(|x| x.kind == MemberKind::Method && x.name.eq_ignore_ascii_case(&m.name))
-                {
-                    continue;
-                }
-                out.push(MemberRef {
-                    kind: MemberKind::Method,
-                    name: m.name.clone(),
-                    class: class.clone(),
-                    ty: resolve(&m.return_type),
-                    is_static: m.is_static,
-                    visibility: m.visibility,
-                    location: m.location.clone(),
-                    magic: m.magic,
-                    method: Some(resolve_method(m, &resolve)),
-                });
-            }
             for p in &class.properties {
                 if out
                     .iter()
@@ -859,25 +984,17 @@ impl PhpDb {
 
     /// One member by kind and name (methods case-insensitively).
     pub fn member(&self, ty: &PhpType, kind: MemberKind, name: &str) -> Option<MemberRef> {
+        if kind == MemberKind::Method {
+            return self
+                .resolved_methods(ty)
+                .into_iter()
+                .find(|m| m.name.eq_ignore_ascii_case(name));
+        }
         let receiver = receiver_type(ty);
         for (class, bindings) in self.hierarchy(ty) {
             let resolve = |t: &PhpType| t.substitute(receiver.as_ref(), &bindings);
             match kind {
-                MemberKind::Method => {
-                    if let Some(m) = class.method(name) {
-                        return Some(MemberRef {
-                            kind,
-                            name: m.name.clone(),
-                            class: class.clone(),
-                            ty: resolve(&m.return_type),
-                            is_static: m.is_static,
-                            visibility: m.visibility,
-                            location: m.location.clone(),
-                            magic: m.magic,
-                            method: Some(resolve_method(m, &resolve)),
-                        });
-                    }
-                }
+                MemberKind::Method => unreachable!("methods are resolved above"),
                 MemberKind::Property => {
                     if let Some(p) = class.property(name) {
                         return Some(MemberRef {
@@ -1167,6 +1284,130 @@ mod tests {
         assert!(all.iter().filter(|m| m.name == "first").count() == 1);
         assert!(db.is_subclass("App\\Users", "app\\countable"));
         assert!(!db.is_subclass("App\\Extra", "App\\Base"));
+    }
+
+    #[test]
+    fn omitted_generic_defaults_resolve_through_hierarchy() {
+        let db = db(&[(
+            "/p/Generics.php",
+            r#"<?php
+/**
+ * @template TModel = string
+ * @template TValue = array<int, TModel>
+ */
+class Box {
+    /** @return TValue */ public function value() {}
+}
+/** @extends Box<bool> */ class BoolBox extends Box {}
+/**
+ * @template TKey = int
+ * @template TValue = array<TKey, string>
+ */
+trait Items {
+    /** @return TValue */ public function items() {}
+}
+/** @use Items<string> */ class Inventory { use Items; }
+"#,
+        )]);
+        let value = |class: &str, name: &str| {
+            db.member(&PhpType::named(class), MemberKind::Method, name)
+                .map(|member| member.ty)
+        };
+        assert_eq!(
+            value("Box", "value"),
+            Some(PhpType::array(PhpType::Int, PhpType::String))
+        );
+        assert_eq!(
+            value("BoolBox", "value"),
+            Some(PhpType::array(PhpType::Int, PhpType::Bool))
+        );
+        assert_eq!(
+            value("Inventory", "items"),
+            Some(PhpType::array(PhpType::String, PhpType::String))
+        );
+    }
+
+    #[test]
+    fn trait_precedence_alias_and_visibility_apply_to_both_member_apis() {
+        let db = db(&[(
+            "/p/Traits.php",
+            r#"<?php
+trait First {
+    public function clash(): int {}
+    public function alone(): bool {}
+}
+trait Second {
+    public function clash(): string {}
+    public function other(): float {}
+}
+class Example {
+    use First, Second {
+        First::clash insteadof Second;
+        Second::clash as losingClash;
+        First::clash as private hiddenClash;
+        clash as protected;
+        Second::other as protected renamedOther;
+    }
+}
+class OverrideExample {
+    use First, Second {
+        First::clash insteadof Second;
+        Second::clash as losingClash;
+    }
+    public function clash(): bool {}
+}
+"#,
+        )]);
+        let example = PhpType::named("Example");
+        let method = |name: &str| db.member(&example, MemberKind::Method, name).unwrap();
+        assert_eq!(method("CLASH").ty, PhpType::Int);
+        assert_eq!(method("clash").visibility, Visibility::Protected);
+        assert_eq!(
+            method("clash").method.unwrap().visibility,
+            Visibility::Protected
+        );
+        assert_eq!(method("losingClash").ty, PhpType::String);
+        assert_eq!(method("hiddenClash").visibility, Visibility::Private);
+        assert_eq!(method("hiddenClash").ty, PhpType::Int);
+        assert_eq!(method("renamedOther").visibility, Visibility::Protected);
+        assert_eq!(method("other").visibility, Visibility::Public);
+        assert_eq!(method("alone").ty, PhpType::Bool);
+        let all = db.members(&example);
+        for name in [
+            "clash",
+            "losingClash",
+            "hiddenClash",
+            "renamedOther",
+            "alone",
+        ] {
+            assert_eq!(
+                all.iter()
+                    .filter(|member| member.name.eq_ignore_ascii_case(name))
+                    .count(),
+                1,
+                "{name} must have exactly one export"
+            );
+            assert_eq!(
+                all.iter()
+                    .find(|member| member.name.eq_ignore_ascii_case(name))
+                    .unwrap()
+                    .ty,
+                method(name).ty
+            );
+        }
+        let overridden = PhpType::named("OverrideExample");
+        assert_eq!(
+            db.member(&overridden, MemberKind::Method, "clash")
+                .unwrap()
+                .ty,
+            PhpType::Bool
+        );
+        assert_eq!(
+            db.member(&overridden, MemberKind::Method, "losingClash")
+                .unwrap()
+                .ty,
+            PhpType::String
+        );
     }
 
     #[test]
