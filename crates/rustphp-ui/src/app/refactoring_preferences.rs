@@ -127,9 +127,7 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(feature = "python")]
-    use rustphp_text::{Edit, EditGroup};
-    use rustphp_text::Document;
+    use rustphp_text::{Document, Edit, EditGroup};
 
     #[cfg(feature = "python")]
     fn fixture() -> IdeApp {
