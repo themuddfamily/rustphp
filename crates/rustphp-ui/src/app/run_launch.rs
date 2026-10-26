@@ -1928,7 +1928,6 @@ mod rerun_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("srv.php"), "<?php echo 'serving';\n").unwrap();
-        #[cfg(feature = "python")]
         std::fs::write(dir.join("srv.py"), "print('serving')\n").unwrap();
         Scratch(dir.canonicalize().unwrap())
     }
@@ -2101,7 +2100,6 @@ mod rerun_tests {
         assert!(!state.doc.can_undo());
     }
 
-    #[cfg(feature = "python")]
     /// A running Run session started from `cfg` (a long `sleep` stands in for its process).
     fn running(app: &mut IdeApp, cfg: &RunConfig) -> u64 {
         let id = app.next_session_id;
@@ -2118,7 +2116,6 @@ mod rerun_tests {
         id
     }
 
-    #[cfg(feature = "python")]
     fn poll_replacement(app: &mut IdeApp) {
         let ctx = egui::Context::default();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
@@ -2129,7 +2126,6 @@ mod rerun_tests {
         }
     }
 
-    #[cfg(feature = "python")]
     fn is_running(app: &IdeApp, id: u64) -> bool {
         app.run_panel
             .sessions
@@ -2137,7 +2133,6 @@ mod rerun_tests {
             .any(|s| s.id == id && s.is_running())
     }
 
-    #[cfg(feature = "python")]
     fn stop_all(app: &mut IdeApp) {
         for s in &mut app.run_panel.sessions {
             s.stop();
