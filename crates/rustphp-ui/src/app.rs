@@ -60,7 +60,9 @@ use rustphp_project::{Interpreter, RunConfig, RunConfigKind, RunConfigStore};
 use rustphp_refactor::refactor::{self, Refactoring};
 use rustphp_run::RunSession;
 use rustphp_semantic::features::{self, CompletionItem, CompletionKind, HoverInfo, SignatureHelp};
-use rustphp_semantic::usages::{self, Usage};
+#[cfg(feature = "python")]
+use rustphp_semantic::usages;
+use rustphp_semantic::usages::Usage;
 #[cfg(feature = "python")]
 use rustphp_semantic::Analysis;
 use rustphp_syntax::ast::AstNode;
@@ -13813,6 +13815,7 @@ impl eframe::App for IdeApp {
         }
         #[cfg(feature = "python")]
         self.sync_runtime_types(now);
+        #[cfg(feature = "python")]
         self.poll_runtime_docs();
         self.py_console.configure_output(&self.settings.run_console);
         self.sync_editor_preferences();
