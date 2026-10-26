@@ -1749,7 +1749,12 @@ impl IdeApp {
                     SettingsPage::WebDevelopment => self.web_development_settings(ui),
                     SettingsPage::PhpLanguageServer => self.php_language_server_settings(ui),
                     SettingsPage::WebBrowsers => self.web_browsers_settings(ui),
-                    SettingsPage::ExternalDocumentation => self.page_external_documentation(ui),
+                    SettingsPage::ExternalDocumentation => {
+                        #[cfg(feature = "python")]
+                        self.page_external_documentation(ui);
+                        #[cfg(not(feature = "python"))]
+                        ui.label("Python external documentation is unavailable in this build");
+                    },
                     SettingsPage::PythonTools => {
                         ui.heading("Debugger and code insight");
                         ui.checkbox(&mut self.settings.collect_runtime_types, "Collect run-time types information for code insight").on_hover_text("Runs Python scripts, modules and test configurations under a profiler hook that records argument and return types into .rustphp/runtime_types.json; unannotated code then gets those types in completion, hints and inspections. Slows the program down while enabled.");
@@ -1882,6 +1887,7 @@ impl IdeApp {
                 .map(|s| s.settings.clone())
             {
                 self.apply_netsec_settings(&old);
+                #[cfg(feature = "python")]
                 if old.python_stub_roots != self.settings.python_stub_roots {
                     self.apply_interpreter_paths();
                 }
@@ -1915,6 +1921,7 @@ impl IdeApp {
                 .map(|s| s.settings.clone())
             {
                 self.apply_netsec_settings(&old);
+                #[cfg(feature = "python")]
                 if old.python_stub_roots != self.settings.python_stub_roots {
                     self.apply_interpreter_paths();
                 }
@@ -3703,6 +3710,17 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_settings_hide_python_docs_and_keep_php_configuration() {
+        assert!(!SettingsPage::ExternalDocumentation.available());
+        assert!(!SettingsPage::Interpreter.available());
+        assert!(SettingsPage::PhpInterpreters.available());
+        assert!(SettingsPage::SchemePhpDoc.available());
+        assert!(SettingsPage::CodeStylePhp.available());
+        assert!(SettingsPage::Appearance.available());
+    }
 
     const CTRL: egui::Modifiers = egui::Modifiers {
         ctrl: true,
