@@ -5,16 +5,21 @@
 //! Shared Indexes.
 
 use super::*;
+#[cfg(feature = "python")]
 use crate::symbol_index::{default_bundle_path, format_age, format_size, IndexSnapshot, IndexView};
+#[cfg(feature = "python")]
 use rustphp_analysis::inspections::Problem;
 
 /// Import fixes offered for one unresolved reference, all sources together.
+#[cfg(feature = "python")]
 const MAX_IMPORT_FIXES: usize = 8;
 /// Width of the indexing progress bar in the status bar.
+#[cfg(feature = "python")]
 const STATUS_BAR_WIDTH: f32 = 70.0;
 
 /// Which parts of the status bar indexing widget fit in `room` points:
 /// `(text, bar)`.
+#[cfg(feature = "python")]
 fn status_widget_parts(room: f32, text_width: f32, spacing: f32) -> (bool, bool) {
     let bar = STATUS_BAR_WIDTH <= room;
     (bar && text_width + spacing + STATUS_BAR_WIDTH <= room, bar)
@@ -25,6 +30,7 @@ fn status_widget_parts(room: f32, text_width: f32, spacing: f32) -> (bool, bool)
 /// `Some(true)` also those of the other project modules. A deliberate second
 /// press adds all of them. A first press that found nothing adds library names.
 /// Import searches run in the background, including the project fallback.
+#[cfg(feature = "python")]
 pub(super) fn import_completion_scope(
     explicit: bool,
     second_press: bool,
@@ -44,6 +50,7 @@ pub(super) fn import_completion_scope(
 }
 
 /// An explicit import search, accepted only while its editor snapshots match.
+#[cfg(feature = "python")]
 pub(super) struct ImportCompletionJob {
     path: PathBuf,
     version: u64,
@@ -57,6 +64,7 @@ pub(super) struct ImportCompletionJob {
     document: Option<rustphp_text::DocumentId>,
 }
 
+#[cfg(feature = "python")]
 impl ImportCompletionJob {
     fn matches_editor(
         &self,
@@ -72,6 +80,7 @@ impl ImportCompletionJob {
     }
 }
 
+#[cfg(feature = "python")]
 impl Drop for ImportCompletionJob {
     fn drop(&mut self) {
         self.cancelled
@@ -81,10 +90,12 @@ impl Drop for ImportCompletionJob {
 
 // Explicit completion requests share one scan lane. Superseded queued work
 // checks cancellation before touching the filesystem.
+#[cfg(feature = "python")]
 static IMPORT_SCAN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Builds the project fallback on a worker. Unsaved text replaces disk text;
 /// excluded folders and attached content roots follow the project scope.
+#[cfg(feature = "python")]
 fn project_import_inputs(
     analysis: &Analysis,
     scope: Option<&rustphp_search::ProjectScope>,
@@ -116,6 +127,7 @@ fn project_import_inputs(
 }
 
 /// A button pressed on the Shared Indexes page (applied after drawing).
+#[cfg(feature = "python")]
 enum IndexAction {
     RefreshLibrary,
     RebuildLibrary,
@@ -128,6 +140,7 @@ enum IndexAction {
 
 impl IdeApp {
     /// Disk walks, parsing, and the lazy stdlib table all run off the UI thread.
+    #[cfg(feature = "python")]
     pub(super) fn start_import_completion(
         &mut self,
         analysis: Arc<Analysis>,
@@ -138,6 +151,7 @@ impl IdeApp {
     ) {
         self.start_import_completion_mode(analysis, file, caret, with_project, classes_only, false);
     }
+    #[cfg(feature = "python")]
     pub(super) fn start_import_completion_mode(
         &mut self,
         analysis: Arc<Analysis>,
@@ -243,6 +257,7 @@ impl IdeApp {
         }
     }
 
+    #[cfg(feature = "python")]
     fn poll_import_completion(&mut self, ctx: &egui::Context) {
         let Some(job) = self.import_completion.as_ref() else {
             return;
@@ -318,21 +333,24 @@ impl IdeApp {
     /// Every frame: follows the project and its interpreter, starts due
     /// refreshes, collects finished jobs and hands new indexes to consumers.
     pub(super) fn index_tick(&mut self, ctx: &egui::Context) {
-        self.poll_shared_index_download(ctx);
-        self.poll_basic_completion(ctx);
-        self.poll_import_completion(ctx);
-        if self.poll_completion_worker() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        #[cfg(feature = "python")]
+        {
+            self.poll_shared_index_download(ctx);
+            self.poll_basic_completion(ctx);
+            self.poll_import_completion(ctx);
+            if self.poll_completion_worker() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            }
+            if let Some(p) = &self.project {
+                self.symbol_indexes
+                    .set_project_excluded(p.tree.excluded.iter());
+            }
+            self.symbol_indexes.sync(
+                self.project.as_ref().map(|p| p.root.as_path()),
+                self.project.as_ref().and_then(|p| p.interpreter.as_ref()),
+            );
+            self.symbol_indexes.maintain();
         }
-        if let Some(p) = &self.project {
-            self.symbol_indexes
-                .set_project_excluded(p.tree.excluded.iter());
-        }
-        self.symbol_indexes.sync(
-            self.project.as_ref().map(|p| p.root.as_path()),
-            self.project.as_ref().and_then(|p| p.interpreter.as_ref()),
-        );
-        self.symbol_indexes.maintain();
         self.php_index.sync(
             self.project.as_ref().map(|p| p.root.as_path()),
             self.project
@@ -345,39 +363,46 @@ impl IdeApp {
         if self.php_index.maintain(&crate::symbol_index::index_dir()) {
             self.everywhere.set_php_index(self.php_index.current());
         }
-        crate::performance_trace::mode(self.settings.power_save_mode, self.symbol_indexes.busy());
-        self.symbol_indexes.poll();
-        // Cheap: the snapshot only shares what the index jobs computed.
-        let snapshot = self.symbol_indexes.snapshot();
-        crate::performance_trace::index(
-            self.symbol_indexes.busy(),
-            snapshot
-                .project_files
-                .as_ref()
-                .map_or(0, |files| files.len()),
-            snapshot.generation,
-        );
-        let current = &self.everywhere.index;
-        if snapshot.generation != current.generation
-            || snapshot.library_pending != current.library_pending
-            || snapshot.project_pending != current.project_pending
+        #[cfg(feature = "python")]
         {
-            self.everywhere.index = snapshot;
-        }
-        // Hierarchy queries take class bases from the persisted project index
-        // (a no-op while the analysis already has this one).
-        if let Some(p) = &self.project {
-            p.analysis
-                .set_project_index(self.everywhere.index.project.clone());
-        }
-        for m in std::mem::take(&mut self.symbol_indexes.messages) {
-            self.set_status(m);
+            crate::performance_trace::mode(self.settings.power_save_mode, self.symbol_indexes.busy());
+            self.symbol_indexes.poll();
+            // Cheap: the snapshot only shares what the index jobs computed.
+            let snapshot = self.symbol_indexes.snapshot();
+            crate::performance_trace::index(
+                self.symbol_indexes.busy(),
+                snapshot
+                    .project_files
+                    .as_ref()
+                    .map_or(0, |files| files.len()),
+                snapshot.generation,
+            );
+            let current = &self.everywhere.index;
+            if snapshot.generation != current.generation
+                || snapshot.library_pending != current.library_pending
+                || snapshot.project_pending != current.project_pending
+            {
+                self.everywhere.index = snapshot;
+            }
+            // Hierarchy queries take class bases from the persisted project index
+            // (a no-op while the analysis already has this one).
+            if let Some(p) = &self.project {
+                p.analysis
+                    .set_project_index(self.everywhere.index.project.clone());
+            }
+            for m in std::mem::take(&mut self.symbol_indexes.messages) {
+                self.set_status(m);
+            }
         }
         // "Run when indexing finishes".
         for pending in self.dumb_mode.take_ready(self.indexes_dumb()) {
             self.replay_after_indexing(pending, ctx);
         }
-        if self.symbol_indexes.busy() || self.php_index.busy() {
+        #[cfg(feature = "python")]
+        let indexing = self.symbol_indexes.busy() || self.php_index.busy();
+        #[cfg(not(feature = "python"))]
+        let indexing = self.php_index.busy();
+        if indexing {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
     }
@@ -388,7 +413,14 @@ impl IdeApp {
         if let Some(forced) = self.dumb_mode.forced {
             return forced;
         }
-        self.symbol_indexes.is_dumb()
+        #[cfg(feature = "python")]
+        {
+            self.symbol_indexes.is_dumb()
+        }
+        #[cfg(not(feature = "python"))]
+        {
+            self.php_index.busy()
+        }
     }
 
     /// Dumb mode: whether `action`, invoked at the active editor's carets,
@@ -537,6 +569,7 @@ impl IdeApp {
     /// takes the room left between the status text on the left and the items
     /// on the right, dropping its text, then its bar, rather than drawing over
     /// the status text.
+    #[cfg(feature = "python")]
     pub(super) fn index_status_widget(&mut self, ui: &mut egui::Ui) {
         let Some(status) = self.symbol_indexes.status() else {
             return;
@@ -585,9 +618,24 @@ impl IdeApp {
         }
     }
 
+    #[cfg(not(feature = "python"))]
+    pub(super) fn index_status_widget(&mut self, ui: &mut egui::Ui) {
+        if self.php_index.busy() {
+            self.dumb_mode_notice(ui);
+            ui.label("Indexing PHP project…")
+                .on_hover_text("PHP symbols are being indexed in the background");
+        }
+    }
+
     /// Settings › Tools › Shared Indexes.
     pub(super) fn page_shared_indexes(&mut self, ui: &mut egui::Ui) {
         self.php_shared_indexes_section(ui);
+        #[cfg(feature = "python")]
+        self.page_python_shared_indexes(ui);
+    }
+
+    #[cfg(feature = "python")]
+    fn page_python_shared_indexes(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
         let now = rustphp_index::build::now_unix();
         let dim = |t: &str| egui::RichText::new(t).color(theme.text_dim);
@@ -791,6 +839,7 @@ impl IdeApp {
 
 /// One of the two indexes in use: what it holds, the last refresh, a running
 /// job, and Refresh / Rebuild / Delete.
+#[cfg(feature = "python")]
 #[allow(clippy::too_many_arguments)]
 fn index_section(
     ui: &mut egui::Ui,
@@ -859,6 +908,7 @@ fn index_section(
 }
 
 /// `12,826`.
+#[cfg(feature = "python")]
 fn group_digits(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
@@ -874,6 +924,7 @@ fn group_digits(n: u64) -> String {
 /// Adds "Import 'from m import X'" quick fixes from the interpreter's
 /// libraries to unresolved references, after the import fixes the
 /// inspections found (project modules, common stdlib names).
+#[cfg(feature = "python")]
 pub(super) fn add_library_import_fixes(
     problems: &mut [Problem],
     file: &rustphp_semantic::db::FileInfo,
@@ -932,7 +983,7 @@ pub(super) fn add_library_import_fixes(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     use rustphp_index::IndexStore;
