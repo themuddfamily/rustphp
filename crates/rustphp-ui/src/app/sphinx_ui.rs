@@ -192,6 +192,7 @@ impl IdeApp {
         }
     }
     pub(super) fn open_rst_completion(&mut self, explicit: bool) -> bool {
+        #[cfg(feature = "python")]
         let project_safe_mode = self.project_safe_mode();
         let Some(index) = self.active else {
             return false;
@@ -202,6 +203,7 @@ impl IdeApp {
         }
         let text = tab.state.doc.text();
         let caret = tab.state.primary().head();
+        #[cfg(feature = "python")]
         let registry = self
             .project
             .as_ref()
@@ -221,6 +223,10 @@ impl IdeApp {
                 ))
             })
             .unwrap_or_default();
+        // Built-in reStructuredText directives and roles do not need a Python
+        // interpreter or project semantic revision.
+        #[cfg(not(feature = "python"))]
+        let registry = rustphp_project::sphinx::Registry::default();
         let completion = rustphp_syntax::rst_editing::complete(
             &text,
             usize::from(caret),
@@ -273,6 +279,19 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_rst_completion_uses_builtin_directives_with_project() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = IdeApp::new(Settings::default(), Some(root.path().to_path_buf()));
+        let mut state = crate::editor::EditorState::from_text(".. not", Language::Rst);
+        state.set_carets(vec![crate::editor::Caret::at(TextSize::new(6))]);
+        app.push_tab(state);
+        assert!(app.open_rst_completion(true));
+        assert!(app.completion.items.iter().any(|item| item.label == "note"));
+    }
+
     #[test]
     fn rst_lookup_is_available_without_project_execution() {
         let mut app = IdeApp::new(rustphp_settings::Settings::default(), None);
