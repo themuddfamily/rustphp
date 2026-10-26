@@ -6,6 +6,7 @@ fn fixture() -> IdeApp {
     let root = PathBuf::from("/rustphp-tool-framework-fixture");
     app.project = Some(Project {
         tree: ProjectTree::new(root.clone()),
+        #[cfg(feature = "python")]
         analysis: Arc::new(Analysis::for_project(&root)),
         run_configs: RunConfigStore::default(),
         root,

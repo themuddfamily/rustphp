@@ -4,7 +4,7 @@
 use super::*;
 use crate::editor::view::{self, ViewConfig};
 
-const ORIGINAL: &str = "answer = 41\n";
+const ORIGINAL: &str = "<?php\n$answer = 41;\n";
 
 struct Fixture {
     app: IdeApp,
@@ -16,7 +16,7 @@ impl Fixture {
         // An editor without open_project: no watchers, interpreter discovery,
         // settings writes, external programs or filesystem fixture are needed.
         let mut app = IdeApp::new(Settings::default(), None);
-        app.push_tab(EditorState::from_text(ORIGINAL, Language::Python));
+        app.push_tab(EditorState::from_text(ORIGINAL, Language::Php));
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx);
         let mut fixture = Self { app, ctx };
@@ -198,11 +198,12 @@ fn rendered_quit_consent_then_cancel_breaks_double_shift_candidate() {
 fn rendered_navigation_ownership_then_escape_breaks_double_shift_candidate() {
     for intervening_text in [false, true] {
         let root = tempfile::tempdir().unwrap();
-        std::fs::write(root.path().join("main.py"), ORIGINAL).unwrap();
+        std::fs::write(root.path().join("main.php"), ORIGINAL).unwrap();
         let mut fixture = Fixture::new();
         fixture.app.project = Some(Project {
             root: root.path().to_path_buf(),
             tree: ProjectTree::new(root.path().to_path_buf()),
+            #[cfg(feature = "python")]
             analysis: Arc::new(Analysis::for_project(root.path())),
             run_configs: RunConfigStore::default(),
             interpreters: Vec::new(),
@@ -213,7 +214,7 @@ fn rendered_navigation_ownership_then_escape_breaks_double_shift_candidate() {
             git_branch: None,
         });
         fixture.app.tabs[fixture.app.active.unwrap()].state.path =
-            Some(root.path().join("main.py"));
+            Some(root.path().join("main.php"));
         fixture.frame(0.5, vec![]);
         fixture.tap_shift(1.0, egui::Key::ShiftLeft);
         fixture.assert_search_closed();
@@ -248,7 +249,7 @@ fn rendered_navigation_ownership_then_escape_breaks_double_shift_candidate() {
         fixture.assert_search_closed();
         assert_eq!(fixture.text(), ORIGINAL);
         assert_eq!(
-            std::fs::read_to_string(root.path().join("main.py")).unwrap(),
+            std::fs::read_to_string(root.path().join("main.php")).unwrap(),
             ORIGINAL
         );
     }
