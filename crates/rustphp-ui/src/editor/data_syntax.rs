@@ -136,7 +136,9 @@ impl Cache {
                 ));
             }
             if language == Language::Json
-                && path.and_then(Path::file_name).is_some_and(|n| n == "composer.lock")
+                && path
+                    .and_then(Path::file_name)
+                    .is_some_and(|n| n == "composer.lock")
                 && diagnostics.is_empty()
             {
                 // .lock has no JSON extension, so generic schema inspection
@@ -153,7 +155,8 @@ impl Cache {
                         } else {
                             inputs.schemas.values.clone()
                         };
-                        if let Some(schema) = rustphp_project::data_schemas::schema(&resource, &values)
+                        if let Some(schema) =
+                            rustphp_project::data_schemas::schema(&resource, &values)
                         {
                             diagnostics.extend(
                                 rustphp_analysis::inspections::framework_tools::documents::inspect_json_schema(
@@ -455,7 +458,9 @@ mod tests {
         let mut state = EditorState::new(Document::new(valid), path.clone());
         assert_eq!(state.language, Language::Json);
         assert!(state.diagnostics().is_empty());
-        state.doc = Document::new(r#"{"packages":[{"name":"vendor/library","version":4}],"packages-dev":[]}"#);
+        state.doc = Document::new(
+            r#"{"packages":[{"name":"vendor/library","version":4}],"packages-dev":[]}"#,
+        );
         assert!(state.diagnostics().iter().any(|issue| {
             issue.code.as_str() == "JsonSchema" && issue.message.contains("version")
         }));
@@ -465,11 +470,18 @@ mod tests {
         }));
         state.doc = Document::new("{invalid");
         let errors = state.diagnostics();
-        assert!(errors.iter().any(|issue| issue.code.as_str() == "json-syntax"));
-        assert!(!errors.iter().any(|issue| issue.code.as_str() == "JsonSchema"));
+        assert!(errors
+            .iter()
+            .any(|issue| issue.code.as_str() == "json-syntax"));
+        assert!(!errors
+            .iter()
+            .any(|issue| issue.code.as_str() == "JsonSchema"));
         state.path = Some(PathBuf::from("/project/other.lock"));
         state.doc = Document::new(r#"{"packages-dev":{}}"#);
-        assert!(!state.diagnostics().iter().any(|issue| issue.code.as_str() == "JsonSchema"));
+        assert!(!state
+            .diagnostics()
+            .iter()
+            .any(|issue| issue.code.as_str() == "JsonSchema"));
     }
     #[test]
     fn template_statement_errors_follow_real_file_edit_and_undo() {
