@@ -704,6 +704,7 @@ mod tests {
         app.project = Some(Project {
             root: root.to_path_buf(),
             tree: ProjectTree::new(root.to_path_buf()),
+            #[cfg(feature = "python")]
             analysis: Arc::new(Analysis::for_project(root)),
             run_configs: RunConfigStore::load(root),
             interpreters: Vec::new(),
