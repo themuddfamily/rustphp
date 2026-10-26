@@ -312,7 +312,12 @@ mod refactoring_preferences;
 mod reformat_workflows;
 mod related_navigation;
 mod remotes_dialog;
+#[cfg(feature = "python")]
 mod rename_framework_ui;
+#[cfg(feature = "python")]
+mod rename_ui;
+#[cfg(not(feature = "python"))]
+#[path = "app/rename_ui_disabled.rs"]
 mod rename_ui;
 mod rst_workspace;
 mod run_configuration_sessions;
@@ -771,11 +776,14 @@ enum Dialog {
         selected: usize,
     },
     /// Refactor › Rename… (when the rename cannot be done in place).
+    #[cfg(feature = "python")]
     Rename(Box<rename_ui::RenameDialogState>),
     Inline(Box<inline_ui::InlineState>),
     Conversion(Box<conversion_ui::ConversionState>),
     /// Refactoring Preview of a rename.
+    #[cfg(feature = "python")]
     RenamePreview(Box<rename_ui::RenamePreviewState>),
+    #[cfg(feature = "python")]
     FrameworkRename(Box<rename_framework_ui::FrameworkRenameState>),
     RefactoringPreview(Box<refactoring_infrastructure::PreviewState>),
     UndoWorkspaceRefactoring(usize),
@@ -11806,11 +11814,14 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
+            #[cfg(feature = "python")]
             Dialog::Rename(st) => self.rename_dialog(ctx, st),
             Dialog::Inline(state) => self.inline_dialog(ctx, state),
             Dialog::Conversion(state) => self.conversion_dialog(ctx, state),
+            #[cfg(feature = "python")]
             Dialog::RenamePreview(st) => self.rename_preview_dialog(ctx, st),
             Dialog::EditorConfig(state) => self.draw_editorconfig_preview(ctx, state),
+            #[cfg(feature = "python")]
             Dialog::FrameworkRename(st) => self.framework_rename_dialog(ctx, st),
             Dialog::RefactoringPreview(st) => self.refactoring_preview_dialog(ctx, st),
             Dialog::UndoWorkspaceRefactoring(index) => {
