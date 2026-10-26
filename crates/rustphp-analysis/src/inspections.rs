@@ -44,6 +44,7 @@ pub mod infrastructure;
 use std::path::PathBuf;
 #[cfg(feature = "python")]
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(feature = "python")]
 use std::sync::Arc;
 
 #[cfg(feature = "python")]
