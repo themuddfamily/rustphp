@@ -651,8 +651,8 @@ mod php_format_save_tests {
         let before = app.tabs[index].state.doc.undo_history().len();
 
         assert!(app.save_tab_prepared(index));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "<?php\n$a = 1;\n");
-        assert_eq!(app.tabs[index].state.doc.text(), "<?php\n$a = 1;\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "<?php\n\n$a = 1;\n");
+        assert_eq!(app.tabs[index].state.doc.text(), "<?php\n\n$a = 1;\n");
         assert_eq!(app.tabs[index].state.doc.undo_history().len(), before + 1);
         assert!(app.tabs[index].state.undo());
         assert_eq!(app.tabs[index].state.doc.text(), source);

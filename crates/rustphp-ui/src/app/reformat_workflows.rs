@@ -1572,7 +1572,7 @@ mod php_only_tests {
         assert_eq!(app.tabs[0].state.doc.text(), original);
 
         app.request_reformat(true);
-        assert_eq!(app.tabs[0].state.doc.text(), "<?php\n$a = 1;\n$b = 2;\n");
+        assert_eq!(app.tabs[0].state.doc.text(), "<?php\n\n$a = 1;\n$b = 2;\n");
         assert!(matches!(app.dialog, Dialog::None));
         assert!(app.tabs[0].state.undo());
         assert_eq!(app.tabs[0].state.doc.text(), original);
