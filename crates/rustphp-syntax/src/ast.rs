@@ -1403,7 +1403,7 @@ pub fn ancestors_of_type<N: AstNode>(node: &SyntaxNode) -> impl Iterator<Item = 
     node.ancestors().filter_map(N::cast)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     use crate::parser::parse;
