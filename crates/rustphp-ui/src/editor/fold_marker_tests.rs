@@ -6,6 +6,7 @@ use rustphp_text::{Edit, EditGroup};
 fn ts(n: usize) -> TextSize {
     TextSize::new(n as u32)
 }
+#[cfg(feature = "python")]
 fn editor(text: &str) -> EditorState {
     EditorState::from_text(text, Language::Python)
 }
@@ -20,8 +21,10 @@ fn change(e: &mut EditorState, start: usize, end: usize, text: &str) {
         )
         .unwrap();
 }
+#[cfg(feature = "python")]
 const FUNCTION: &str = "def f():\n    a = 1\n    b = 2\n";
 
+#[cfg(feature = "python")]
 #[test]
 fn byte_zero_import_and_docstring_folds_follow_exact_start_insertions() {
     for (source, imports, docs, expected) in [
@@ -45,6 +48,7 @@ fn byte_zero_import_and_docstring_folds_follow_exact_start_insertions() {
     }
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn inactive_folds_outlive_journal_and_net_zero_line_edits() {
     let mut e = editor(FUNCTION);
@@ -58,6 +62,7 @@ fn inactive_folds_outlive_journal_and_net_zero_line_edits() {
     assert_eq!(e.hidden_line_ranges(), vec![(1, 2)]);
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn tentative_containing_deletion_and_syntax_refresh_restore_on_rollback() {
     let mut e = editor(&format!("# lead\n{FUNCTION}"));
@@ -73,6 +78,7 @@ fn tentative_containing_deletion_and_syntax_refresh_restore_on_rollback() {
     assert_eq!(e.hidden_line_ranges(), vec![(2, 3)]);
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn metadata_only_expand_and_collapse_rollbacks_refresh_without_version_change() {
     let mut e = editor(FUNCTION);
@@ -93,6 +99,7 @@ fn metadata_only_expand_and_collapse_rollbacks_refresh_without_version_change() 
     assert!(e.fold_markers.is_empty());
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn committed_deletion_prunes_intent_and_ordinary_undo_does_not_revive_it() {
     let mut e = editor(&format!("# lead\n{FUNCTION}"));
@@ -109,6 +116,7 @@ fn committed_deletion_prunes_intent_and_ordinary_undo_does_not_revive_it() {
     assert!(e.hidden_line_ranges().is_empty());
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn retained_history_branches_move_original_fold_anchor() {
     let mut e = editor(FUNCTION);
@@ -125,6 +133,7 @@ fn retained_history_branches_move_original_fold_anchor() {
     assert_eq!(e.hidden_line_ranges(), vec![(3, 4)]);
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn replacing_document_at_equal_version_expires_fold_and_syntax_identity() {
     let mut e = editor(FUNCTION);
@@ -137,6 +146,7 @@ fn replacing_document_at_equal_version_expires_fold_and_syntax_identity() {
     assert_eq!(e.fold_regions()[0].last_line, 1);
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn explicit_unfold_and_language_reset_do_not_leave_recollapsing_markers() {
     let mut e = editor(FUNCTION);
@@ -151,6 +161,7 @@ fn explicit_unfold_and_language_reset_do_not_leave_recollapsing_markers() {
     assert!(e.hidden_line_ranges().is_empty());
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn extending_import_group_at_byte_zero_keeps_original_group_folded() {
     let mut e = editor("import os\nimport sys\nx = 1\n");
@@ -164,6 +175,7 @@ fn extending_import_group_at_byte_zero_keeps_original_group_folded() {
     assert!(e.hidden_line_ranges().is_empty());
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn token_end_folds_stay_before_exact_anchor_header_comments() {
     for source in [
@@ -186,6 +198,7 @@ fn token_end_folds_stay_before_exact_anchor_header_comments() {
     }
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn raw_prefix_extends_original_folded_docstring_token() {
     let mut e = editor("\"\"\"Summary.\nDetails.\n\"\"\"\nx = 1\n");
@@ -199,4 +212,49 @@ fn raw_prefix_extends_original_folded_docstring_token() {
     assert_eq!(e.hidden_line_ranges(), hidden);
     e.unfold_start(ts(0));
     assert!(e.hidden_line_ranges().is_empty());
+}
+
+#[test]
+fn php_class_fold_marker_survives_prefix_edit_and_undo() {
+    let source = "<?php\nclass Example {\n    public function run(): void {\n        echo 1;\n        echo 2;\n    }\n}\n";
+    let mut editor = EditorState::from_text(source, Language::Php);
+    assert!(editor
+        .fold_regions()
+        .iter()
+        .any(|fold| { fold.first_line == 1 && fold.kind == super::FoldKind::Class }));
+    editor.toggle_fold_at_line(1);
+    let hidden = editor.hidden_line_ranges();
+    assert!(!hidden.is_empty());
+    change(&mut editor, 0, 0, "\n");
+    assert_eq!(
+        editor.hidden_line_ranges(),
+        hidden
+            .iter()
+            .map(|(a, b)| (a + 1, b + 1))
+            .collect::<Vec<_>>()
+    );
+    editor.doc.undo().unwrap();
+    assert_eq!(editor.hidden_line_ranges(), hidden);
+    editor.expand_all_folds();
+    assert!(editor.hidden_line_ranges().is_empty());
+}
+
+#[test]
+fn php_doc_default_fold_can_expand_and_rollback_without_text_edits() {
+    let source = "<?php\n/**\n * Public summary.\n */\nclass Example {}\n";
+    let mut editor = EditorState::from_text(source, Language::Php);
+    editor.apply_default_folds(false, true);
+    let hidden = editor.hidden_line_ranges();
+    assert!(!hidden.is_empty());
+    assert!(editor
+        .fold_regions()
+        .iter()
+        .any(|fold| { fold.first_line == 1 && fold.kind == super::FoldKind::Docstring }));
+    let version = editor.doc.version();
+    let transaction = editor.doc.begin_transaction(&[], None).unwrap();
+    editor.expand_all_folds();
+    assert!(editor.hidden_line_ranges().is_empty());
+    editor.doc.rollback_transaction(transaction).unwrap();
+    assert_eq!(editor.doc.version(), version);
+    assert_eq!(editor.hidden_line_ranges(), hidden);
 }
