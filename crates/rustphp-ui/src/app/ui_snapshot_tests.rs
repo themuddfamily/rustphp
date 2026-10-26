@@ -21,6 +21,8 @@ const NONDETERMINISTIC_STATUS: &[&str] = &[
     "collaboration",
 ];
 
+const PHP_SOURCE: &str = "<?php\n// Invoice π\nfinal class Invoice {\n    public function total(): int {\n        return 42;\n    }\n}\n";
+
 const PYTHON_SOURCE: &str = r##"import dataclasses
 from typing import Iterable
 
@@ -145,6 +147,7 @@ fn project_view_on_fixture_project() {
     });
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn editor_with_highlighted_python() {
     let mut app = bare_app();
@@ -153,6 +156,24 @@ fn editor_with_highlighted_python() {
     harness.assert_snapshot(|ui| {
         egui::CentralPanel::default().show(ui, |ui| app.editor_area(ui));
     });
+}
+
+#[test]
+fn editor_with_highlighted_php_renders_native_tokens() {
+    let mut app = bare_app();
+    app.push_tab(EditorState::from_text(PHP_SOURCE, Language::Php));
+    let mut harness = harness("editor_php", Vec2::new(900.0, 520.0), &app, None);
+    let digest = harness.render(|ui| {
+        egui::CentralPanel::default().show(ui, |ui| app.editor_area(ui));
+    });
+    assert!(digest.contains("\"<?php\""), "{digest}");
+    assert!(digest.contains("\"final class Invoice {\""), "{digest}");
+    assert!(digest.contains("\"// Invoice π\""), "{digest}");
+    assert!(
+        digest.contains("#cc7832"),
+        "PHP keywords lost their scheme color: {digest}"
+    );
+    assert!(!digest.contains("import dataclasses"));
 }
 
 #[cfg(feature = "python")]
