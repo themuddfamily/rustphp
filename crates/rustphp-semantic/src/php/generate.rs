@@ -299,6 +299,17 @@ pub fn constructor(
     parent_params: Option<&[super::model::ParamInfo]>,
     options: &GenerateOptions,
 ) -> Vec<(TextRange, String)> {
+    constructor_with(facts, fields, parent_params, options, &|_, _| None)
+}
+
+/// Constructor generated through the active PHP code and function-doc templates.
+pub fn constructor_with(
+    facts: &ClassFacts,
+    fields: &[String],
+    parent_params: Option<&[super::model::ParamInfo]>,
+    options: &GenerateOptions,
+    render: TemplateRenderer,
+) -> Vec<(TextRange, String)> {
     let u = &facts.unit;
     let chosen: Vec<&Field> = facts
         .fields
@@ -350,7 +361,15 @@ pub fn constructor(
     }
     let mut code = String::new();
     if options.phpdoc && !doc.is_empty() {
-        code.push_str(&format!("/**\n{}\n */\n", doc.join("\n")));
+        let vars = [
+            ("PARAM_DOC", doc.join("\n")),
+            ("TYPE_HINT", "void".to_string()),
+            ("THROWS_DOC", String::new()),
+        ];
+        let comment = render("PHP Function Doc Comment", &vars)
+            .unwrap_or_else(|| format!("/**\n{}\n */", doc.join("\n")));
+        code.push_str(comment.trim_end());
+        code.push('\n');
     }
     let one_line = params.join(", ");
     let params_text = if one_line.len() > 80 {
@@ -366,11 +385,39 @@ pub fn constructor(
     } else {
         one_line
     };
-    code.push_str(&format!("public function __construct({params_text})\n{{\n"));
-    for line in &body {
-        code.push_str(&format!("{u}{line}\n"));
+    let body_text = body
+        .iter()
+        .map(|line| format!("    {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let template_params = if one_line.len() > 80 {
+        format!(
+            "\n{}\n",
+            params
+                .iter()
+                .map(|p| format!("    {p},"))
+                .collect::<Vec<_>>()
+                .join("\n")
+                .trim_end_matches(',')
+        )
+    } else {
+        params_text.clone()
+    };
+    let vars = [
+        ("PARAM_LIST", template_params),
+        ("BODY", body_text),
+        ("NAME", facts.name.clone()),
+    ];
+    if let Some(template) = render("PHP Constructor", &vars) {
+        code.push_str(&unit_indent(template.trim_end(), u));
+        code.push('\n');
+    } else {
+        code.push_str(&format!("public function __construct({params_text})\n{{\n"));
+        for line in &body {
+            code.push_str(&format!("{u}{line}\n"));
+        }
+        code.push_str("}\n");
     }
-    code.push_str("}\n");
     let at = if facts.fields.is_empty() {
         facts.end
     } else {
@@ -474,19 +521,39 @@ pub fn accessors_with(
                         },
                     ),
                     ("NAME", base.clone()),
-                    ("RETURN_TYPE", "void".to_string()),
+                    (
+                        "RETURN_TYPE",
+                        if options.fluent && !f.is_static {
+                            "static".to_string()
+                        } else {
+                            "void".to_string()
+                        },
+                    ),
+                    (
+                        "FLUENT_RETURN",
+                        if options.fluent && !f.is_static {
+                            "return $this;".to_string()
+                        } else {
+                            String::new()
+                        },
+                    ),
                     ("SCALAR_TYPE_HINT", ty.clone().unwrap_or_default()),
                     ("TYPE_HINT", ty.clone().unwrap_or_default()),
                     ("PARAM_NAME", pname.clone()),
                     ("FIELD_NAME", f.name.clone()),
                 ];
-                let templated = if options.fluent && !f.is_static {
-                    None
-                } else {
-                    render("PHP Setter Method", &vars)
-                };
+                let templated = render("PHP Setter Method", &vars);
                 match templated {
-                    Some(text) => out.push_str(&format!("\n{}\n", unit_indent(&text, u))),
+                    Some(mut text) => {
+                        // Fluent setters still return the receiver when an older user
+                        // override does not use the optional FLUENT_RETURN variable.
+                        if options.fluent && !f.is_static && !text.contains("return $this;") {
+                            if let Some(close) = text.rfind('}') {
+                                text.insert_str(close, "    return $this;\n");
+                            }
+                        }
+                        out.push_str(&format!("\n{}\n", unit_indent(&text, u)));
+                    }
                     None => out.push_str(&format!(
                         "\npublic {stat}function {setter}({pty}${pname}){ret}\n{{\n{u}{target} = ${pname};{tail}\n}}\n"
                     )),
@@ -640,7 +707,16 @@ pub fn method_stubs_with(
         };
         let stat = if m.is_static { "static " } else { "" };
         if options.phpdoc {
-            out.push_str("\n/**\n * @inheritDoc\n */");
+            let vars = [
+                ("NAME", m.name.clone()),
+                ("PARAM_DOC", " * @inheritDoc".to_string()),
+                ("TYPE_HINT", "void".to_string()),
+                ("THROWS_DOC", String::new()),
+            ];
+            let doc = render("PHP Function Doc Comment", &vars)
+                .unwrap_or_else(|| "/**\n * @inheritDoc\n */".into());
+            out.push('\n');
+            out.push_str(doc.trim_end());
         }
         if options.override_attribute && !c.abstract_() {
             out.push_str("\n#[\\Override]");
@@ -868,6 +944,69 @@ mod tests {
     }
 
     #[test]
+    fn constructor_uses_code_and_function_doc_templates_with_promotion() {
+        let src = "<?php\nclass Cart\n{\n    private int $total;\n}\n";
+        let facts = class_at(src, ts(src.find("total").unwrap()), "    ").unwrap();
+        let render = |name: &str, vars: &[(&str, String)]| {
+            let value = |key| vars.iter().find(|(k, _)| *k == key).unwrap().1.clone();
+            match name {
+                "PHP Constructor" => Some(format!(
+                    "public function __construct({})\n{{\n    // from project template\n{}\n}}",
+                    value("PARAM_LIST"),
+                    value("BODY")
+                )),
+                "PHP Function Doc Comment" => Some(format!(
+                    "/**\n * custom documentation\n{}\n */",
+                    value("PARAM_DOC")
+                )),
+                _ => None,
+            }
+        };
+        let options = GenerateOptions {
+            promoted: true,
+            phpdoc: true,
+            ..Default::default()
+        };
+        let out = apply(
+            src,
+            constructor_with(&facts, &["total".into()], None, &options, &render),
+        );
+        assert!(!out.contains("private int $total;"), "{out}");
+        assert!(
+            out.contains("     * custom documentation\n     * @param int $total\n     */"),
+            "{out}"
+        );
+        assert!(out.contains("    // from project template"), "{out}");
+        assert!(out.contains("__construct(private int $total)"), "{out}");
+    }
+
+    #[test]
+    fn fluent_setter_keeps_custom_template_and_returns_receiver() {
+        let src = "<?php\nclass Cart\n{\n    private int $total;\n}\n";
+        let facts = class_at(src, ts(src.find("total").unwrap()), "    ").unwrap();
+        let render = |name: &str, vars: &[(&str, String)]| {
+            (name == "PHP Setter Method").then(|| {
+                let ret = vars.iter().find(|(k, _)| *k == "RETURN_TYPE").unwrap().1.as_str();
+                format!("public function setTotal(int $total): {ret}\n{{\n    // custom setter\n    $this->total = $total;\n}}")
+            })
+        };
+        let code = accessors_with(
+            &facts,
+            &["total".into()],
+            false,
+            true,
+            &GenerateOptions {
+                fluent: true,
+                ..Default::default()
+            },
+            &render,
+        );
+        assert!(code.contains("// custom setter"), "{code}");
+        assert!(code.contains(": static\n"), "{code}");
+        assert!(code.contains("        return $this;\n    }"), "{code}");
+    }
+
+    #[test]
     fn class_facts() {
         let f = class_at(CLASS, ts(CLASS.find("getName").unwrap()), "    ").unwrap();
         assert_eq!(f.fqn, "App\\User");
@@ -1007,6 +1146,27 @@ mod tests {
             custom.contains("        // custom implementation of table"),
             "{custom}"
         );
+        let documented = method_stubs_with(
+            &f,
+            &save,
+            &GenerateOptions {
+                phpdoc: true,
+                ..options
+            },
+            &|name, vars| match name {
+                "PHP Function Doc Comment" => Some(format!(
+                    "/**\n * custom docs for {}\n */",
+                    vars.iter().find(|(k, _)| *k == "NAME").unwrap().1
+                )),
+                "PHP Overridden Method Body" => Some("return false;".into()),
+                _ => None,
+            },
+        );
+        assert!(
+            documented.contains("     * custom docs for save"),
+            "{documented}"
+        );
+        assert!(documented.contains("        return false;"), "{documented}");
     }
 
     #[test]
