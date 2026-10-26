@@ -8,6 +8,7 @@ use super::*;
 use crate::a11y::AccessibleCombo;
 use crate::i18n::tr_static;
 use rustphp_project::php::new_class::{self as nc, ClassKind, NewClassRequest};
+use rustphp_semantic::php::generate;
 
 pub(super) struct NewPhpClassState {
     pub request: NewClassRequest,
@@ -19,6 +20,9 @@ pub(super) struct NewPhpClassState {
     pub file_name_edited: bool,
     /// Template used for the kind (defaults to the bundled one).
     pub template: String,
+    /// Optional private typed property generated in the new class.
+    pub field_name: String,
+    pub field_type: String,
     pub suggestions: Vec<String>,
     /// Classes and interfaces of the project and `vendor`, for the parent
     /// and interfaces fields.
@@ -91,6 +95,8 @@ impl IdeApp {
             file_name: String::new(),
             file_name_edited: false,
             template: kind.template().into(),
+            field_name: String::new(),
+            field_type: "mixed".into(),
             suggestions: nc::namespace_suggestions(&model),
             types: nc::type_suggestions(&model, 3000),
             focused: false,
@@ -311,6 +317,14 @@ impl IdeApp {
                         ui.checkbox(&mut st.request.is_abstract, tr_static("Abstract"));
                         ui.checkbox(&mut st.request.is_final, tr_static("Final"));
                     });
+                    ui.label("Add a private property (optional; uses PHP Field Doc Comment)");
+                    ui.horizontal(|ui| {
+                        ui.label("Name:");
+                        ui.text_edit_singleline(&mut st.field_name)
+                            .on_hover_text("Without the $ prefix");
+                        ui.label("Type:");
+                        ui.text_edit_singleline(&mut st.field_type);
+                    });
                 }
                 if let Some(e) = &st.error {
                     ui.colored_label(theme.error, e);
@@ -348,6 +362,19 @@ impl IdeApp {
         let mut request = st.request.clone();
         request.interfaces = nc::split_names(&st.interfaces);
         request.validate()?;
+        let field = if request.kind == ClassKind::Class && !st.field_name.trim().is_empty() {
+            let name = st.field_name.trim();
+            let ty = st.field_type.trim();
+            if !nc::is_identifier(name) {
+                return Err("Enter a valid property name without $".into());
+            }
+            if !generate::valid_new_field_type(ty) {
+                return Err("Enter a valid PHP property type".into());
+            }
+            Some((name, ty))
+        } else {
+            None
+        };
         let dir = PathBuf::from(st.directory.trim());
         if !dir.is_absolute() {
             return Err("Choose an absolute directory".into());
@@ -395,6 +422,41 @@ impl IdeApp {
             }
         }
         self.open_file(&path);
+        if request.kind == ClassKind::Class {
+            let set = self.template_set();
+            let render = |name: &str, vars: &[(&str, String)]| {
+                let template = set.include(name)?;
+                let vars = vars
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.clone()))
+                    .collect();
+                Some(set.render(template, &vars))
+            };
+            if let Some(i) = self
+                .tabs
+                .iter()
+                .position(|tab| tab.state.path.as_deref() == Some(path.as_path()))
+            {
+                let text = self.tabs[i].state.doc.text();
+                let options = self.edit_options_for(i);
+                let unit = if options.use_tabs {
+                    "\t".to_string()
+                } else {
+                    " ".repeat(options.indent_size.max(1))
+                };
+                if let Some(edits) = generate::new_class_declarations(
+                    &text,
+                    request.name.trim(),
+                    &unit,
+                    field,
+                    &render,
+                ) {
+                    self.tabs[i]
+                        .state
+                        .apply_text_edits(edits, "Generate PHP class declarations");
+                }
+            }
+        }
         self.vcs_file_created(&path);
         self.start_file_template_fields(&created);
         Ok(())
@@ -404,6 +466,86 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_class_renders_project_doc_overrides_and_undoes_both_declarations() {
+        use rustphp_templates::file::{self as ft, FileTemplate, TemplateStore};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(
+            root.join("composer.json"),
+            r#"{"autoload":{"psr-4":{"Shop\\":"src/"}}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("src")).unwrap();
+        let mut store = TemplateStore::default();
+        store.upsert(
+            true,
+            FileTemplate::new(
+                "PHP Class Doc Comment",
+                "php",
+                "",
+                "/** Class ${NAME} in ${NAMESPACE} */",
+                "",
+            ),
+        );
+        store.upsert(
+            true,
+            FileTemplate::new(
+                "PHP Field Doc Comment",
+                "php",
+                "",
+                "/** ${TYPE_HINT} ${FIELD_NAME} on ${NAME} in ${NAMESPACE} */",
+                "",
+            ),
+        );
+        ft::save_store(&ft::project_store_path(&root), &store).unwrap();
+        let mut app = IdeApp::new(
+            Settings {
+                reopen_last_project: false,
+                ..Default::default()
+            },
+            None,
+        );
+        app.open_project(&root);
+        app.open_new_php_class(root.join("src"), ClassKind::Class);
+        let Dialog::NewPhpClass(mut st) = std::mem::replace(&mut app.dialog, Dialog::None) else {
+            panic!("new-class dialog not open");
+        };
+        st.request.name = "Item".into();
+        st.field_name = "sku".into();
+        st.field_type = "?string".into();
+        app.create_php_class(&st).unwrap();
+        let path = root.join("src/Item.php");
+        let i = app
+            .tabs
+            .iter()
+            .position(|tab| tab.state.path.as_deref() == Some(path.as_path()))
+            .unwrap();
+        let result = app.tabs[i].state.doc.text();
+        assert!(
+            result.contains("/** Class Item in Shop */\nclass Item"),
+            "{result}"
+        );
+        assert!(
+            result.contains("    /** ?string sku on Item in Shop */\n    private ?string $sku;"),
+            "{result}"
+        );
+        assert!(
+            rustphp_syntax::php::parse(&result).errors().is_empty(),
+            "{result}"
+        );
+        assert!(app.tabs[i].state.undo());
+        let original = app.tabs[i].state.doc.text();
+        assert!(!original.contains("private ?string $sku;"));
+        assert!(!original.contains("/** Class Item in Shop */"));
+
+        st.request.name = "Invalid".into();
+        st.field_type = "string; public $injected".into();
+        assert!(app.create_php_class(&st).is_err());
+        assert!(!root.join("src/Invalid.php").exists());
+    }
 
     #[test]
     fn new_php_class_creates_the_psr4_file_and_opens_it() {
