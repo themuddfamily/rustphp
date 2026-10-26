@@ -1,5 +1,5 @@
-//! Immutable choices for pasting literal clipboard text into an ordinary Python
-//! string. The caller binds a prompt to document identity/version/selections,
+//! Immutable choices for pasting literal clipboard text into ordinary Python
+//! and PHP strings. The caller binds a prompt to document identity/version/selections,
 //! then applies one chosen edit as one Paste unit, or cancels without mutation.
 use super::{EditorState, Language};
 use rustphp_core::{TextRange, TextSize};
@@ -22,7 +22,7 @@ pub(crate) struct StringPastePlan {
 /// No live text, history, clipboard or selection mutation. None means the
 /// ordinary paste path remains responsible; it never means discard the paste.
 pub(crate) fn prepare(state: &EditorState, clipboard: &str) -> Option<StringPastePlan> {
-    if state.language != Language::Python
+    if !matches!(state.language, Language::Python | Language::Php)
         || state.doc.is_read_only()
         || state.is_large_file()
         || state.carets.len() != 1
@@ -42,6 +42,9 @@ pub(crate) fn prepare(state: &EditorState, clipboard: &str) -> Option<StringPast
         return None;
     }
     let selection = state.primary().range();
+    if state.language == Language::Php {
+        return prepare_php(&source, selection, clipboard);
+    }
     let parsed = rustphp_syntax::parse(&source);
     let literal = parsed
         .syntax_node()
@@ -121,6 +124,116 @@ pub(crate) fn prepare(state: &EditorState, clipboard: &str) -> Option<StringPast
         value,
     })
 }
+
+fn prepare_php(source: &str, selection: TextRange, clipboard: &str) -> Option<StringPastePlan> {
+    use rustphp_syntax::php::PhpTokenKind as K;
+
+    let token = rustphp_syntax::php::tokenize(source)
+        .0
+        .into_iter()
+        .find(|token| {
+            token.kind == K::ConstantEncapsedString
+                && token.range.len() >= TextSize::new(2)
+                && TextRange::new(
+                    token.range.start() + TextSize::new(1),
+                    token.range.end() - TextSize::new(1),
+                )
+                .contains_range(selection)
+        })?;
+    let text = token.text(source);
+    let quote = *text.as_bytes().first()?;
+    if !matches!(quote, b'\'' | b'"') || text.as_bytes().last() != Some(&quote) {
+        return None;
+    }
+    let clipboard = rustphp_text::LineEnding::normalize_to_lf(clipboard);
+    if !clipboard.bytes().any(|byte| {
+        byte == b'\\'
+            || byte == quote
+            || (quote == b'"' && (byte == b'$' || byte.is_ascii_control()))
+    }) {
+        return None;
+    }
+    let content_start = usize::from(token.range.start()) + 1;
+    let content_end = usize::from(token.range.end()) - 1;
+    let content = source.get(content_start..content_end)?;
+    let start = usize::from(selection.start()).checked_sub(content_start)?;
+    let end = usize::from(selection.end()).checked_sub(content_start)?;
+    if !content.is_char_boundary(start)
+        || !content.is_char_boundary(end)
+        || !php_escape_boundary(content, start, quote)
+        || !php_escape_boundary(content, end, quote)
+    {
+        return None;
+    }
+    let encoded = escape_php(&clipboard, quote);
+    Some(StringPastePlan {
+        escaped: StringPasteChoice {
+            edit: Edit::replace(selection, encoded.clone()),
+            caret: selection.start() + TextSize::new(encoded.len() as u32),
+        },
+        raw: None,
+        value: clipboard,
+    })
+}
+
+fn php_escape_boundary(content: &str, boundary: usize, quote: u8) -> bool {
+    let bytes = content.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] != b'\\' {
+            at += 1;
+            continue;
+        }
+        let mut end = (at + 2).min(bytes.len());
+        if quote == b'"' && end <= bytes.len() {
+            match bytes.get(at + 1) {
+                Some(b'x') => {
+                    while end < bytes.len() && end < at + 4 && bytes[end].is_ascii_hexdigit() {
+                        end += 1;
+                    }
+                }
+                Some(b'0'..=b'7') => {
+                    while end < bytes.len() && end < at + 4 && matches!(bytes[end], b'0'..=b'7') {
+                        end += 1;
+                    }
+                }
+                Some(b'u') if bytes.get(at + 2) == Some(&b'{') => {
+                    if let Some(close) = bytes[at + 3..].iter().position(|byte| *byte == b'}') {
+                        end = at + 4 + close;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if at < boundary && boundary < end {
+            return false;
+        }
+        at = end;
+    }
+    true
+}
+
+fn escape_php(value: &str, quote: u8) -> String {
+    let mut escaped = String::new();
+    for ch in value.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '\'' if quote == b'\'' => escaped.push_str("\\'"),
+            '"' if quote == b'"' => escaped.push_str("\\\""),
+            '$' if quote == b'"' => escaped.push_str("\\$"),
+            '\n' if quote == b'"' => escaped.push_str("\\n"),
+            '\r' if quote == b'"' => escaped.push_str("\\r"),
+            '\t' if quote == b'"' => escaped.push_str("\\t"),
+            '\0' if quote == b'"' => escaped.push_str("\\0"),
+            ch if quote == b'"' && ch.is_control() => {
+                escaped.push_str(&format!("\\x{:02X}", ch as u32));
+            }
+            ch => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
 fn choice(range: TextRange, text: String, caret: usize, value: &str) -> Option<StringPasteChoice> {
     let parsed = rustphp_syntax::parse(&format!("x = {text}\n"));
     if !parsed.errors().is_empty() {
@@ -215,6 +328,78 @@ mod tests {
             Some("Paste")
         ));
     }
+    #[test]
+    fn php_escaped_choices_preserve_literal_value_and_one_undo() {
+        for (source, clipboard, expected) in [
+            (
+                "<?php\n$text = \"πEND\";\n",
+                "C:\\new\"$name\n🙂",
+                "<?php\n$text = \"πC:\\\\new\\\"\\$name\\n🙂END\";\n",
+            ),
+            (
+                "<?php\n$text = 'πEND';\n",
+                "O'Brien\\tail",
+                "<?php\n$text = 'πO\\'Brien\\\\tailEND';\n",
+            ),
+        ] {
+            let mut state = EditorState::from_text(source, Language::Php);
+            let offset = source.find("END").unwrap();
+            state.set_carets(vec![Caret::at(TextSize::new(offset as u32))]);
+            let plan = prepare(&state, clipboard).unwrap();
+            assert_eq!(plan.value, clipboard);
+            assert!(plan.raw.is_none());
+            let caret = plan.escaped.caret;
+            assert!(state.apply(
+                vec![plan.escaped.edit],
+                vec![Caret::at(caret)],
+                rustphp_text::EditGroup::Separate,
+                Some("Paste")
+            ));
+            assert_eq!(state.doc.text(), expected);
+            assert_eq!(state.primary().head(), caret);
+            assert!(state.undo());
+            assert_eq!(state.doc.text(), source);
+            assert!(state.redo());
+            assert_eq!(state.doc.text(), expected);
+        }
+    }
+
+    #[test]
+    fn php_prompt_refuses_safe_text_dynamic_strings_and_split_escapes() {
+        let mut state = EditorState::from_text("<?php\n$text = 'πEND';\n", Language::Php);
+        state.set_carets(vec![Caret::at(TextSize::new(
+            state.doc.text().find("END").unwrap() as u32,
+        ))]);
+        assert!(prepare(&state, "$price").is_none());
+        assert!(prepare(&state, "safe text").is_none());
+        assert!(prepare(&state, "O'Brien").is_some());
+        state.doc.set_read_only(true);
+        assert!(prepare(&state, "O'Brien").is_none());
+        state.doc.set_read_only(false);
+        state.set_carets(vec![
+            Caret::at(TextSize::new(5)),
+            Caret::at(TextSize::new(6)),
+        ]);
+        assert!(prepare(&state, "O'Brien").is_none());
+
+        for source in [
+            "<p>outside.if</p>",
+            "<?php\n// 'comment'",
+            "<?php\n$text = <<<'END'\nbody\nEND;",
+            "<?php\n$text = \"{$name}END\";",
+        ] {
+            let mut state = EditorState::from_text(source, Language::Php);
+            let offset = source.find("END").unwrap_or(source.len());
+            state.set_carets(vec![Caret::at(TextSize::new(offset as u32))]);
+            assert!(prepare(&state, "'\"$\\").is_none(), "{source}");
+        }
+        let source = "<?php\n$text = \"\\x41END\";";
+        let mut state = EditorState::from_text(source, Language::Php);
+        let offset = source.find("x41").unwrap() + 1;
+        state.set_carets(vec![Caret::at(TextSize::new(offset as u32))]);
+        assert!(prepare(&state, "\"").is_none());
+    }
+
     #[test]
     fn php_safe_literal_paste_preserves_quotes_unicode_and_one_undo() {
         for (source, text, expected) in [
