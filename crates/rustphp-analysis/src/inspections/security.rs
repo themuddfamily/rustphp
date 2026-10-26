@@ -12,46 +12,7 @@ pub(super) mod authority;
 mod calls;
 use rustphp_semantic::db::FileInfo;
 
-const SECRET_WORDS: &[&str] = &[
-    "password",
-    "passwd",
-    "pwd",
-    "secret",
-    "token",
-    "api_key",
-    "apikey",
-    "private_key",
-    "access_key",
-    "auth_key",
-    "client_secret",
-];
-const NOT_SECRET_SUFFIXES: &[&str] = &[
-    "_name",
-    "_header",
-    "_field",
-    "_param",
-    "_file",
-    "_path",
-    "_url",
-    "_env",
-    "_prefix",
-    "_type",
-    "_label",
-    "_key_name",
-    "_var",
-    "_option",
-    "_arg",
-    "_help",
-    "_prompt",
-    "_title",
-    "_message",
-    "_msg",
-    "_text",
-    "_format",
-    "_pattern",
-    "_regex",
-    "_re",
-];
+use super::secret_names::{is_placeholder_secret, is_secret_name};
 
 pub(super) fn run(
     inf: &Inferer<'_>,
@@ -195,46 +156,16 @@ fn django_context(file: &FileInfo) -> bool {
             })
 }
 
-/// Whether a variable/key name suggests a secret (`password`, `api_key`, …
-/// but not `password_field`); shared with the PHP inspections.
-pub(crate) fn is_secret_name(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    SECRET_WORDS.iter().any(|w| lower.contains(w))
-        && !NOT_SECRET_SUFFIXES.iter().any(|s| lower.ends_with(s))
-}
-
-/// Whether a literal value is an obvious placeholder, not a secret.
-pub(crate) fn is_placeholder_secret(v: &str) -> bool {
-    v.trim().is_empty()
-        || v.starts_with('<')
-        || v.starts_with('{')
-        || v.starts_with('$')
-        || v.starts_with('%')
-        || v.chars()
-            .all(|c| c == '*' || c == 'x' || c == 'X' || c == '.')
-        || v.eq_ignore_ascii_case("changeme")
-        || v.eq_ignore_ascii_case("none")
-}
-
 fn check_secret(name: &str, value: &ast::Expr, sink: &mut Sink) {
-    let lower = name.to_lowercase();
-    if !SECRET_WORDS.iter().any(|w| lower.contains(w))
-        || NOT_SECRET_SUFFIXES.iter().any(|s| lower.ends_with(s))
-    {
+    if !is_secret_name(name) {
         return;
     }
     let Some(v) = calls::text(value) else {
         return;
     };
-    let placeholder = v.trim().is_empty()
-        || v.starts_with('<')
-        || v.starts_with('{')
-        || v.starts_with('$')
-        || v.chars()
-            .all(|c| c == '*' || c == 'x' || c == 'X' || c == '.')
-        || v.eq_ignore_ascii_case("changeme")
-        || v.eq_ignore_ascii_case("none");
-    if placeholder {
+    // Python historically treats `%...` as a literal secret, unlike the PHP
+    // placeholder policy; keep that distinction while sharing name filters.
+    if !v.starts_with('%') && is_placeholder_secret(&v) {
         return;
     }
     sink.push(

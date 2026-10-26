@@ -13,7 +13,7 @@ use rustphp_syntax::php::{PhpSyntaxNode, PhpTokenKind as T};
 use super::registry::*;
 use super::smells::trimmed;
 use super::{kind, name_text, Cx, N};
-use crate::inspections::security::{is_placeholder_secret, is_secret_name};
+use crate::inspections::secret_names::{is_placeholder_secret, is_secret_name};
 
 const SUPERGLOBALS: &[&str] = &[
     "$_GET",

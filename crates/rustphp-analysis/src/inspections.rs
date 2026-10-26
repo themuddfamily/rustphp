@@ -7,6 +7,7 @@
 mod batch2_tests;
 #[cfg(feature = "python")]
 mod compat;
+#[cfg(feature = "python")]
 mod core_names;
 mod create_from_usage;
 #[cfg(feature = "python")]
@@ -14,12 +15,16 @@ mod deprecation;
 pub mod framework_tools;
 #[cfg(test)]
 mod install_tests;
+#[cfg(feature = "python")]
 mod naming;
 mod references_names;
-pub(crate) mod security;
+mod secret_names;
+#[cfg(feature = "python")]
+mod security;
 #[cfg(feature = "python")]
 mod smells;
 mod structural_search;
+#[cfg(feature = "python")]
 mod style;
 mod suppress;
 #[cfg(feature = "python")]
@@ -44,7 +49,8 @@ use rustphp_syntax::{SyntaxKind, SyntaxNode};
 use rustphp_semantic::db::{Analysis, FileInfo};
 use rustphp_semantic::scope::{BindingKind, ScopeKind};
 
-pub use core_names::RENAME_ELEMENT_FIX;
+/// Title used by the rename quick fix and its UI action in both feature modes.
+pub const RENAME_ELEMENT_FIX: &str = "Rename element";
 
 /// A text edit inside the inspected file.
 pub use rustphp_semantic::edit_helpers::Edit;
@@ -353,18 +359,23 @@ pub fn inspect_cancellable(
         token.check()?;
         smells::run(&inf, file, &mut sink);
     }
+    #[cfg(feature = "python")]
     if opts.probable_bugs {
         core_names::run(&inf, file, &mut sink);
     }
+    #[cfg(feature = "python")]
     if opts.security {
         token.check()?;
         security::run(&inf, file, opts, &mut sink);
     }
+    #[cfg(feature = "python")]
     framework_tools::run(&inf, file, opts, &mut sink);
+    #[cfg(feature = "python")]
     if opts.naming {
         token.check()?;
         naming::run(&inf, file, &style::settings(opts), &mut sink);
     }
+    #[cfg(feature = "python")]
     if opts.missing_docstrings && db.analyze_doc_comments() {
         naming::docstrings(file, &style::settings(opts), &mut sink);
     }
@@ -372,6 +383,7 @@ pub fn inspect_cancellable(
     if opts.deprecation {
         deprecation::run(db, file, opts.python_version, &mut sink);
     }
+    #[cfg(feature = "python")]
     style::run(&inf, file, opts, &mut sink);
     references_names::run(&inf, file, opts, &mut sink);
     out.extend(sink.out);
@@ -382,6 +394,7 @@ pub fn inspect_cancellable(
     if opts.unused_variables {
         out.extend(unused_variables(file));
     }
+    #[cfg(feature = "python")]
     if opts.pep8 {
         token.check()?;
         out.extend(style::pep8(file, opts, token));
