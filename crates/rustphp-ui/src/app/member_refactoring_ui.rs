@@ -1,8 +1,11 @@
-//! Member selection is bound to its captured class, never the subsequently active tab.
+//! Python member selection is bound to its captured class, never the subsequently active tab.
 use super::*;
+#[cfg(feature = "python")]
 use crate::a11y::DialogWindow;
+#[cfg(feature = "python")]
 use rustphp_refactor::members::{self, Catalogue, Direction, Selection};
 
+#[cfg(feature = "python")]
 pub(super) struct MemberState {
     catalogue: Catalogue,
     kind: MemberRefactoring,
@@ -12,6 +15,7 @@ pub(super) struct MemberState {
     project_files: Vec<PathBuf>,
     error: Option<String>,
 }
+#[cfg(feature = "python")]
 impl IdeApp {
     pub(super) fn open_member_refactoring(&mut self, kind: MemberRefactoring) {
         self.sync_open_tabs_now();
@@ -197,7 +201,7 @@ impl IdeApp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     #[test]
@@ -276,6 +280,44 @@ mod tests {
         ] {
             assert!(shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text)if text.galley.text().contains(label))),"{label}");
         }
+        assert_eq!(app.tabs[index].state.doc.text(), source);
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn python_member_actions_do_not_replace_native_php_refactor_dialogs() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("Member.php");
+        let source = "<?php\nclass Member { public function value() { return 1; } }\n";
+        std::fs::write(&path, source).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        let mut app = IdeApp::new(settings, Some(root.path().to_owned()));
+        app.open_file(&path);
+        let index = app.active.unwrap();
+        app.tabs[index].state.set_carets(vec![crate::editor::Caret::at(
+            TextSize::new(source.find("Member").unwrap() as u32),
+        )]);
+
+        assert!(app.php_refactor_action(Action::MoveRefactoring));
+        assert!(matches!(
+            &app.dialog,
+            Dialog::PhpRefactor(state) if matches!(&state.kind, php_refactor_ui::PhpRefactorKind::Move)
+        ));
+        assert!(app.php_refactor_action(Action::Rename));
+        assert!(matches!(
+            &app.dialog,
+            Dialog::PhpRefactor(state) if matches!(&state.kind, php_refactor_ui::PhpRefactorKind::Rename(_))
+        ));
+        assert!(app.php_refactor_action(Action::ExtractVariable));
+        assert!(matches!(
+            &app.dialog,
+            Dialog::PhpRefactor(state) if matches!(&state.kind, php_refactor_ui::PhpRefactorKind::ExtractVariable)
+        ));
         assert_eq!(app.tabs[index].state.doc.text(), source);
     }
 }
