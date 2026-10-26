@@ -3,19 +3,32 @@
 
 pub mod results;
 
+#[cfg(feature = "python")]
 use std::collections::HashSet;
+#[cfg(feature = "python")]
 use std::path::{Path, PathBuf};
+#[cfg(feature = "python")]
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(feature = "python")]
 use std::sync::Arc;
 
+#[cfg(feature = "python")]
 use rayon::prelude::*;
+#[cfg(feature = "python")]
 use rustphp_core::{Cancelled, ProgressReporter, TextRange, TextSize};
+#[cfg(feature = "python")]
 use rustphp_semantic::calls::{self, CallSite, InheritingClass};
+#[cfg(feature = "python")]
 use rustphp_semantic::hierarchy::{self, HierarchyNode};
+#[cfg(feature = "python")]
 use rustphp_semantic::infer::Definition;
+#[cfg(feature = "python")]
 use rustphp_semantic::types::ClassRef;
+#[cfg(feature = "python")]
 use rustphp_semantic::usages::{ReexportQuery, Usage, UsageQuery};
+#[cfg(feature = "python")]
 use rustphp_semantic::{Analysis, FileInfo};
+#[cfg(feature = "python")]
 use rustphp_syntax::ast::{self, AstNode};
 
 /// Find Usages across the project: the symbol's file plus every project
@@ -26,6 +39,7 @@ use rustphp_syntax::ast::{self, AstNode};
 /// Signature): the files are scanned in parallel in the caller's rayon pool
 /// (the global one), never behind the background scans of
 /// [`rustphp_core::parallel`].
+#[cfg(feature = "python")]
 pub fn find_usages(
     db: &Analysis,
     file: &Arc<FileInfo>,
@@ -40,6 +54,7 @@ pub fn find_usages(
 /// sequential scan), the scan is reported to `progress`, and it stops with
 /// `Err(Cancelled)` once `progress` is cancelled. Only files whose text
 /// mentions the name are parsed.
+#[cfg(feature = "python")]
 pub fn find_usages_with_progress(
     db: &Analysis,
     file: &Arc<FileInfo>,
@@ -54,6 +69,7 @@ pub fn find_usages_with_progress(
 
 /// The search behind [`find_usages`] and [`find_usages_with_progress`], in
 /// the current rayon pool.
+#[cfg(feature = "python")]
 pub fn search_usages(
     db: &Analysis,
     file: &Arc<FileInfo>,
@@ -139,6 +155,7 @@ pub fn search_usages(
 }
 
 /// Other project-file usages that depend on a module-level re-export.
+#[cfg(feature = "python")]
 pub fn reexport_usages(db: &Analysis, def: &Definition, project_files: &[PathBuf]) -> Vec<Usage> {
     let Some(query) = ReexportQuery::prepare(db, def) else {
         return Vec::new();
@@ -168,6 +185,7 @@ pub fn reexport_usages(db: &Analysis, def: &Definition, project_files: &[PathBuf
 /// Subclasses of `class` (transitively, in `file` and `project_files`) that
 /// inherit its constructor `func` instead of defining their own: for `class
 /// Big(Box): pass`, `Big(1)` calls `Box.__init__`.
+#[cfg(feature = "python")]
 fn classes_inheriting(
     db: &Analysis,
     file: &Arc<FileInfo>,
@@ -213,6 +231,7 @@ fn classes_inheriting(
 /// Calls of `func` (defined in `file`) in `file` and `project_files`, in
 /// file order. Calls that resolve to another function (an override, a
 /// same-named function elsewhere) are left out.
+#[cfg(feature = "python")]
 pub fn function_call_sites(
     db: &Analysis,
     file: &Arc<FileInfo>,
@@ -285,6 +304,7 @@ pub fn function_call_sites(
 }
 
 /// Incoming calls, in the stable order of the underlying usage search.
+#[cfg(feature = "python")]
 pub fn callers(
     db: &Analysis,
     file: &Arc<FileInfo>,
@@ -303,7 +323,7 @@ pub fn callers(
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     use rustphp_semantic::usages::searches_project;
