@@ -228,6 +228,7 @@ impl IdeApp {
                 .code_style_excludes(&path)
                 .map_err(anyhow::Error::msg)?
             && ec.ide.formatter_enabled != Some(false);
+        #[cfg(feature = "python")]
         if transforms_allowed
             && tab.state.language == Language::Python
             && (style.cleanup_on_save || style.rearrange_on_save)
@@ -311,6 +312,21 @@ impl IdeApp {
                 }
             }
         }
+        // PHP uses its native formatter; the Python candidate path below is
+        // available only when the optional Python subsystem is enabled.
+        if transforms_allowed && style.format_on_save && tab.state.language == Language::Php {
+            let source = candidate.text();
+            let php_style = self.php_style_for(Some(&path));
+            let edits = rustphp_format::php::php_format_edits(&source, &php_style, None)
+                .map_err(anyhow::Error::msg)?;
+            let output = rustphp_format::php::apply(&source, &edits);
+            let edits = document_markers::refine_formatter_edits(
+                &candidate,
+                &[(TextRange::new(TextSize::new(0), candidate.len()), output)],
+            );
+            stage(&mut candidate, &mut carets, &mut stages, edits)?;
+        }
+        #[cfg(feature = "python")]
         if transforms_allowed
             && style.format_on_save
             && tab.state.language == Language::Python
@@ -327,6 +343,7 @@ impl IdeApp {
             let edits = self.prepare_format_edits(index, &candidate, &save_carets)?;
             stage(&mut candidate, &mut carets, &mut stages, edits)?;
         }
+        #[cfg(feature = "python")]
         if transforms_allowed
             && style.optimize_imports_on_save
             && tab.state.language == Language::Python
@@ -587,5 +604,30 @@ impl IdeApp {
             prepared.disk_changed,
         );
         true
+    }
+}
+
+#[cfg(test)]
+mod php_format_save_tests {
+    use super::*;
+
+    #[test]
+    fn php_only_format_on_save_uses_native_formatter_and_preserves_undo() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.php");
+        let source = "<?php\nif($ready){\nrun();\n}\n";
+        std::fs::write(&path, source).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(dir.path());
+        settings.code_style.format_on_save = true;
+        let mut app = IdeApp::new(settings, Some(dir.path().into()));
+        app.open_file(&path);
+        let index = app.active.unwrap();
+        assert!(app.save_tab_prepared(index));
+        let expected = "<?php\nif ($ready) {\n    run();\n}\n";
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+        assert_eq!(app.tabs[index].state.doc.text(), expected);
+        assert!(app.tabs[index].state.undo());
+        assert_eq!(app.tabs[index].state.doc.text(), source);
     }
 }

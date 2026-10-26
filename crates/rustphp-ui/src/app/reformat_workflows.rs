@@ -147,12 +147,14 @@ pub(super) fn markdown_edits(
         }
         match event {
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
-                active = matches!(
-                    info.split_whitespace().next(),
-                    Some("python" | "python3" | "py")
-                );
+                active = cfg!(feature = "python")
+                    && matches!(
+                        info.split_whitespace().next(),
+                        Some("python" | "python3" | "py")
+                    );
             }
             Event::End(TagEnd::CodeBlock) => active = false,
+            #[cfg(feature = "python")]
             Event::Text(code) if active => {
                 let source = text
                     .get(range.clone())
@@ -323,6 +325,7 @@ fn transform(
             break;
         }
     }
+    #[cfg(feature = "python")]
     if choices.optimize {
         let file = candidate_file(analysis, &input.path, &text)?;
         let edits = policy_edits(
@@ -340,6 +343,7 @@ fn transform(
         );
         text = apply(&text, &edits)?;
     }
+    #[cfg(feature = "python")]
     if choices.rearrange {
         let mut arrangement = input.options.python.arrangement.clone();
         arrangement.enabled = true;
@@ -1453,6 +1457,7 @@ pub(super) fn format_fragment_editor(editor: &mut EditorState) -> Result<usize, 
         }
         Language::Json => json_layout(&text)?,
         Language::Markdown => apply(&text, &markdown_edits(&text, &FormatOptions::pep8(), None)?)?,
+        #[cfg(feature = "python")]
         Language::Python => rustphp_format::format_source(&text, &FormatOptions::pep8())
             .map_err(|e| e.to_string())?,
         _ => {
@@ -1474,7 +1479,7 @@ pub(super) fn format_fragment_editor(editor: &mut EditorState) -> Result<usize, 
     Ok(lines)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     #[test]
