@@ -1,8 +1,7 @@
 //! Configuration, selectors and discovery fixtures: no interpreter is executed.
-use rustphp_test::{
-    configured_framework, discover_file_in, is_test_file_in, tox_environment_plans, Framework,
-    PytestConfiguration,
-};
+use rustphp_test::{configured_framework, tox_environment_plans, Framework, PytestConfiguration};
+#[cfg(feature = "python")]
+use rustphp_test::{discover_file_in, is_test_file_in};
 #[cfg(feature = "python")]
 #[test]
 fn pytest_toml_evidence_and_custom_naming_feed_static_context_discovery() {
