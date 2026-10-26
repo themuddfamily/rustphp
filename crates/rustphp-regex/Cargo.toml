@@ -6,6 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: Python regular-expression language injection (tokenizer, validation, injection points, Check RegExp)"
 
+[features]
+default = []
+python = ["rustphp-syntax/python"]
+
 [dependencies]
 rustphp-core.workspace = true
 rustphp-syntax.workspace = true
