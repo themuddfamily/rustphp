@@ -7115,7 +7115,9 @@ impl IdeApp {
             #[cfg(feature = "python")]
             GenerateNativeStub => self.generate_native_stub(),
             #[cfg(not(feature = "python"))]
-            GenerateNativeStub => self.set_status("Python native module stubs require Python support"),
+            GenerateNativeStub => {
+                self.set_status("Python native module stubs require Python support")
+            }
             GenerateDocstring => self.generate_docstring(),
             QuickDocumentation => {
                 if !self.php_keyword_documentation()
