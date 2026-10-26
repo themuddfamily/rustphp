@@ -271,6 +271,7 @@ mod tests {
         assert_eq!(pos(&plain), (1, 0));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn folded_lines_are_skipped_between_wrapped_rows() {
         // A def header of 24 characters (3 rows at 10 columns) with a folded body.
@@ -298,6 +299,29 @@ mod tests {
         t.set_carets(vec![Caret::at(TextSize::new(20))]);
         t.move_vertical(1, false);
         assert_eq!(pos(&t), (0, 24));
+    }
+
+    #[test]
+    fn php_wrapped_function_header_skips_folded_body_rows() {
+        let source = "<?php\nfunction long_function_name($first, $second): void {\n    $first = 1;\n    $second = 2;\n}\n$done = 3;\n";
+        let mut state = EditorState::from_text(source, Language::Php);
+        state.soft_wrap = Some(WRAP);
+        let header_rows = WrappedLine::new(state.doc.line_text(1), &[], WRAP).rows();
+        assert!(header_rows > 2);
+        state.toggle_fold_at_line(1);
+        let hidden = state.hidden_line_ranges();
+        assert!(!hidden.is_empty());
+        state.set_carets(vec![Caret::at(state.doc.line_range(1).start())]);
+        for _ in 1..header_rows {
+            state.move_vertical(1, false);
+            assert_eq!(pos(&state).0, 1);
+        }
+        state.move_vertical(1, false);
+        assert!(pos(&state).0 >= 4, "caret remained inside folded body");
+        state.move_vertical(-1, false);
+        assert_eq!(pos(&state).0, 1);
+        assert_eq!(state.hidden_line_ranges(), hidden);
+        assert_eq!(state.doc.text(), source);
     }
 
     #[test]

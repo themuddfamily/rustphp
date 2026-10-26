@@ -3543,6 +3543,7 @@ mod background_highlight_tests {
     }
 
     /// A Python module above [`BACKGROUND_SEMANTICS_BYTES`] with locals.
+    #[cfg(feature = "python")]
     fn large_module() -> String {
         let mut out = String::new();
         let mut n = 0;
@@ -3555,6 +3556,7 @@ mod background_highlight_tests {
         out
     }
 
+    #[cfg(feature = "python")]
     fn wait_for_background(state: &mut EditorState) {
         let deadline = Instant::now() + std::time::Duration::from_secs(60);
         while state.rainbow.job.is_some()
@@ -3570,6 +3572,7 @@ mod background_highlight_tests {
         }
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn a_large_file_reparses_in_the_background_and_folds_follow_the_edits_meanwhile() {
         let source = large_module();
@@ -3608,6 +3611,36 @@ mod background_highlight_tests {
         assert_eq!(state.blocking_reparses, before);
         // An editing command still gets the exact tree of this version.
         assert_eq!(state.syntax().syntax_node().text().len(), state.doc.len());
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_highlight_and_fold_markers_follow_small_edits_without_python_reparse() {
+        let source = "<?php\nfunction work(): void {\n    // note\n    echo 1;\n}\n";
+        let mut state = EditorState::from_text(source, Language::Php);
+        let (spans, _) = state.view_highlight_spans(0, 5);
+        assert!(spans
+            .iter()
+            .any(|span| span.tag == HighlightTag::PhpComment));
+        state.toggle_fold_at_line(1);
+        let hidden = state.hidden_line_ranges();
+        assert!(!hidden.is_empty());
+        state.set_carets(vec![Caret::at(TextSize::new(0))]);
+        state.insert_text("\n", &EditOptions::default());
+        assert_eq!(
+            state.hidden_line_ranges(),
+            hidden
+                .iter()
+                .map(|(first, last)| (first + 1, last + 1))
+                .collect::<Vec<_>>()
+        );
+        let (updated, _) = state.view_highlight_spans(0, 6);
+        assert!(updated
+            .iter()
+            .any(|span| span.tag == HighlightTag::PhpComment));
+        assert!(state.undo());
+        assert_eq!(state.doc.text(), source);
+        assert_eq!(state.hidden_line_ranges(), hidden);
     }
 
     #[cfg(not(feature = "python"))]
