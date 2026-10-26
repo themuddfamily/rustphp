@@ -10,6 +10,7 @@ use std::str::FromStr;
 
 use lsp_types::Uri;
 
+#[cfg(feature = "python")]
 const TYPESHED: &str = "<typeshed>";
 
 pub fn path_from_uri(uri: &Uri) -> Option<PathBuf> {
@@ -25,16 +26,19 @@ pub fn uri_from_path(path: &Path) -> Option<Uri> {
     Uri::from_str(url.as_str()).ok()
 }
 
+#[cfg(feature = "python")]
 pub fn is_virtual_stub(path: &Path) -> bool {
     path.starts_with(TYPESHED)
 }
 
 /// Where stubs are written: `<dir>/os/path.pyi` for `<typeshed>/os/path.pyi`.
+#[cfg(feature = "python")]
 #[derive(Clone, Debug)]
 pub struct StubDir {
     root: PathBuf,
 }
 
+#[cfg(feature = "python")]
 impl StubDir {
     pub fn new(root: PathBuf) -> Self {
         Self { root }
@@ -99,6 +103,7 @@ impl StubDir {
 }
 
 /// The dotted module name of a virtual stub path (`<typeshed>/os/path.pyi` → `os.path`).
+#[cfg(feature = "python")]
 pub fn stub_module_name(virtual_path: &Path) -> Option<String> {
     let rel = virtual_path.strip_prefix(TYPESHED).ok()?;
     let rel = rel.to_string_lossy().replace('\\', "/");
@@ -109,6 +114,7 @@ pub fn stub_module_name(virtual_path: &Path) -> Option<String> {
 
 /// `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows, `$XDG_CACHE_HOME`
 /// or `~/.cache` elsewhere.
+#[cfg(feature = "python")]
 fn user_cache_dir() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library").join("Caches"))
@@ -137,6 +143,7 @@ mod tests {
         assert!(path_from_uri(&Uri::from_str("untitled:Untitled-1").unwrap()).is_none());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn stubs_materialize_and_map_back() {
         let dir = tempfile::tempdir().unwrap();
@@ -161,6 +168,7 @@ mod tests {
         assert!(stubs.virtual_path(Path::new("/elsewhere/x.pyi")).is_none());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn generated_cache_ownership_uses_normalized_component_boundaries() {
         let dir = tempfile::tempdir().unwrap();
@@ -177,7 +185,7 @@ mod tests {
         assert!(!stubs.contains_generated_path(&root.join("user/.stubs/user.pyi")));
     }
 
-    #[cfg(unix)]
+    #[cfg(all(feature = "python", unix))]
     #[test]
     fn generated_cache_ownership_resolves_aliases_but_not_links_to_user_stubs() {
         use std::os::unix::fs::symlink;

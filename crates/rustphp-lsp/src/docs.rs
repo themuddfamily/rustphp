@@ -11,8 +11,10 @@ use crate::line_index::{Encoding, LineIndex};
 pub struct Doc {
     pub uri: Uri,
     /// Real path, or the `<typeshed>/…` path of a bundled stub.
+    #[cfg(feature = "python")]
     pub path: PathBuf,
     pub version: i32,
+    #[cfg(any(feature = "python", test))]
     pub is_python: bool,
     /// The text and its line starts.
     pub index: Arc<LineIndex>,
@@ -20,13 +22,19 @@ pub struct Doc {
 
 impl Doc {
     pub fn new(uri: Uri, path: PathBuf, version: i32, language_id: &str, text: String) -> Self {
+        #[cfg(any(feature = "python", test))]
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        #[cfg(any(feature = "python", test))]
         let is_python =
             matches!(language_id, "python" | "py" | "pyi") || matches!(ext, "py" | "pyi" | "pyw");
+        #[cfg(not(any(feature = "python", test)))]
+        let _ = (path, language_id);
         Self {
             uri,
+            #[cfg(feature = "python")]
             path,
             version,
+            #[cfg(any(feature = "python", test))]
             is_python,
             index: Arc::new(LineIndex::new(text)),
         }
