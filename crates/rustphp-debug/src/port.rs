@@ -42,10 +42,12 @@ impl DebugPortLease {
             listener: None,
         }
     }
+    #[cfg(feature = "python")]
     pub(crate) fn acquire() -> anyhow::Result<Self> {
         Self::allocate_with(|| TcpListener::bind("127.0.0.1:0"))
     }
 
+    #[cfg(feature = "python")]
     fn allocate_with(
         mut bind: impl FnMut() -> std::io::Result<TcpListener>,
     ) -> anyhow::Result<Self> {
@@ -69,11 +71,12 @@ impl DebugPortLease {
         anyhow::bail!("Cannot allocate an unleased debug adapter port")
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "python"))]
     pub(crate) fn port(&self) -> u16 {
         self.port
     }
 
+    #[cfg(feature = "python")]
     pub(crate) fn hand_off(&mut self) {
         self.listener = None;
     }
@@ -99,7 +102,7 @@ pub(crate) fn is_leased(port: u16) -> bool {
     leased_ports().lock().unwrap().contains_key(&port)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
 
@@ -168,8 +171,9 @@ mod console_endpoint_tests {
 
     #[test]
     fn attached_endpoints_have_exclusive_logical_ownership() {
-        let first = DebugPortLease::acquire().unwrap();
-        let port = first.port();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let first = DebugPortLease::claim(port).unwrap();
         assert!(DebugPortLease::claim(port).is_err());
         drop(first);
         let attached = DebugPortLease::claim(port).unwrap();
@@ -185,8 +189,9 @@ mod shared_endpoint_tests {
     use super::*;
     #[test]
     fn subprocess_lease_outlives_parent_without_allowing_unrelated_claim() {
-        let parent = DebugPortLease::acquire().unwrap();
-        let port = parent.port();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let parent = DebugPortLease::claim(port).unwrap();
         let child = parent.shared();
         drop(parent);
         assert!(DebugPortLease::claim(port).is_err());
