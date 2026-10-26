@@ -36,6 +36,7 @@ pub struct Parse {
 
 impl Parse {
     /// Assembles a parse result from its parts (used by incremental reparsing).
+    #[cfg(feature = "python")]
     pub(crate) fn new(green: GreenNode, errors: Vec<Diagnostic>) -> Parse {
         Parse { green, errors }
     }
@@ -90,6 +91,7 @@ pub fn parse_expression(text: &str) -> Parse {
 }
 
 /// The statement list a run of statements belongs to (see [`parse_statement_run`]).
+#[cfg(feature = "python")]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum StatementList {
     /// The module body (`stmt::module` loop).
@@ -99,6 +101,7 @@ pub(crate) enum StatementList {
 }
 
 /// Why [`parse_statement_run`] did not stop exactly at its stop token.
+#[cfg(feature = "python")]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RunMismatch {
     /// A statement consumed the stop token.
@@ -113,6 +116,7 @@ pub(crate) enum RunMismatch {
 /// `stop == tokens.len()`). Returns a `MODULE`/`BLOCK` node built from
 /// `tokens[..stop]` whose children are the parsed elements, plus the parser
 /// errors; an error if the loop did not stop exactly before `tokens[stop]`.
+#[cfg(feature = "python")]
 pub(crate) fn parse_statement_run(
     text: &str,
     tokens: &[Token],
@@ -158,6 +162,7 @@ pub(crate) fn parse_statement_run(
 
 /// Parser state a full parse has at the start of a statement run (see
 /// [`parse_statement_run`]), so a run is parsed exactly as it would be in place.
+#[cfg(feature = "python")]
 #[derive(Copy, Clone, Debug, Default)]
 pub(crate) struct RunContext {
     /// Nesting budget ([`Parser::enter`]) used by the enclosing blocks.
@@ -319,6 +324,7 @@ const MAX_DEPTH: u32 = 8_000;
 #[cfg(feature = "python")]
 pub(crate) const EXPR_COST: u32 = 1;
 /// A nested format spec or an indented block.
+#[cfg(feature = "python")]
 pub(crate) const BLOCK_COST: u32 = 2;
 /// Brackets, strings and calls/subscripts: the recursion re-enters the whole
 /// operator-precedence chain, which costs about eight times more stack.

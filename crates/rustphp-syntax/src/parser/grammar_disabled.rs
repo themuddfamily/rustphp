@@ -21,10 +21,6 @@ pub(super) mod stmt {
         p.bump_any();
         error.complete(p, ERROR);
     }
-
-    pub(in crate::parser) fn block_item(p: &mut Parser<'_>) {
-        module_item(p);
-    }
 }
 
 pub(super) mod expr {
