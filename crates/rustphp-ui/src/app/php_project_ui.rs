@@ -169,18 +169,13 @@ fn strip_ansi(text: &str) -> String {
 }
 
 impl IdeApp {
-    /// File › New Project / Welcome › New Project: the PHP project types (the
-    /// Python/web dialog in builds with Python).
+    /// File › New Project / Welcome › New Project always starts with PHP project
+    /// types. Python-enabled builds offer the legacy wizard as an opt-in link.
     pub(super) fn open_new_project_dialog(&mut self, kind: Option<PhpProjectType>) {
-        let start = self.project_creation_directory();
-        if kind.is_none() && crate::PYTHON {
-            self.dialog = Dialog::NewProject(Box::new(NewProjectState::new(start)));
-        } else {
-            self.dialog = Dialog::NewPhpProject(Box::new(NewPhpProjectState::new(
-                start,
-                kind.unwrap_or_default(),
-            )));
-        }
+        self.dialog = Dialog::NewPhpProject(Box::new(NewPhpProjectState::new(
+            self.project_creation_directory(),
+            kind.unwrap_or_default(),
+        )));
     }
 
     pub(super) fn new_php_project_dialog(
@@ -621,6 +616,29 @@ fn existing_files_ui(ui: &mut egui::Ui, server: &mut ExistingFilesServer) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_project_starts_with_php_types_in_both_feature_modes() {
+        let mut app = IdeApp::new(
+            Settings {
+                reopen_last_project: false,
+                ..Default::default()
+            },
+            None,
+        );
+        app.open_new_project_dialog(None);
+        assert!(matches!(
+            &app.dialog,
+            Dialog::NewPhpProject(state) if state.kind == PhpProjectType::default()
+        ));
+        for kind in PhpProjectType::ALL {
+            app.open_new_project_dialog(Some(kind));
+            assert!(matches!(
+                &app.dialog,
+                Dialog::NewPhpProject(state) if state.kind == kind
+            ));
+        }
+    }
 
     #[test]
     fn ansi_codes_are_stripped() {
