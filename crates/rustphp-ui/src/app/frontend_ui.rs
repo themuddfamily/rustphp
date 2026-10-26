@@ -929,6 +929,18 @@ impl IdeApp {
         };
         let text = self.tabs[i].state.doc.text();
         let offset = usize::from(offset).min(text.len());
+        if let Some(target) = frontend::js_alias_target(&self.project_root(), &path, &text, offset)
+        {
+            self.navigate_locations(
+                vec![features::Location {
+                    path: target,
+                    range: TextRange::empty(TextSize::new(0)),
+                    is_stub: false,
+                }],
+                "JavaScript alias target not found",
+            );
+            return true;
+        }
         if is_package_json(Some(&path)) {
             let Some(dep) = npm::dependencies(&text)
                 .into_iter()
@@ -1814,6 +1826,63 @@ mod tests {
         caret(&mut app2, php.find("Users/In").unwrap() + 8);
         assert!(app2.open_frontend_completion(true));
         assert_eq!(labels(&app2), ["Users/Index"]);
+    }
+
+    #[test]
+    fn javascript_alias_import_navigates_to_a_unique_vite_project_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let target = root.join("resources/js/components/Nav.vue");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, "<template><nav /></template>").unwrap();
+        let target = target.canonicalize().unwrap();
+        std::fs::write(
+            root.join("vite.config.js"),
+            "export default { resolve: { alias: { '@': '/resources/js' } } };",
+        )
+        .unwrap();
+        let source = "import Nav from '@/components/Nav.vue';\n";
+        let path = root.join("resources/js/app.js");
+        let mut app = app(root, "resources/js/app.js", source);
+        assert!(
+            app.frontend_navigation(TextSize::new((source.find("Nav.vue").unwrap() + 2) as u32))
+        );
+        assert_eq!(
+            app.tabs[app.active.unwrap()].state.path.as_deref(),
+            Some(target.as_path())
+        );
+
+        let vue = "<script setup lang='ts'>import Nav from '@/components/Nav.vue';</script>";
+        let vue_path = root.join("resources/js/App.vue");
+        std::fs::write(&vue_path, vue).unwrap();
+        app.open_file(&vue_path);
+        assert!(app.frontend_navigation(TextSize::new((vue.find("Nav.vue").unwrap() + 2) as u32)));
+        assert_eq!(
+            app.tabs[app.active.unwrap()].state.path.as_deref(),
+            Some(target.as_path())
+        );
+
+        app.open_file(&path);
+        std::fs::write(
+            root.join("resources/js/components/Nav.tsx"),
+            "export default 1;",
+        )
+        .unwrap();
+        let extensionless = "import Nav from '@/components/Nav';\n";
+        app.tabs[app.active.unwrap()].state.apply_text_edits(
+            vec![(
+                TextRange::new(0.into(), TextSize::new(source.len() as u32)),
+                extensionless.into(),
+            )],
+            "Ambiguous alias fixture",
+        );
+        assert!(!app.frontend_navigation(TextSize::new(
+            (extensionless.find("Nav';").unwrap() + 2) as u32
+        )));
+        assert_eq!(
+            app.tabs[app.active.unwrap()].state.path.as_deref(),
+            Some(path.as_path())
+        );
     }
 
     #[test]
