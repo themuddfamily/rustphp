@@ -804,6 +804,7 @@ enum Dialog {
     Extract(Box<extract_ui::ExtractState>),
     ChangeSignature(Box<signature_ui::ChangeSignatureState>),
     /// Safe Delete found usages: "Delete Anyway" or cancel.
+    #[cfg(feature = "python")]
     SafeDelete(Box<safe_delete_ui::SafeDeleteState>),
     BookmarkDescription {
         index: usize,
@@ -11776,6 +11777,7 @@ impl IdeApp {
             }
             Dialog::Extract(state) => self.draw_extract_dialog(ctx, state),
             Dialog::ChangeSignature(st) => self.draw_change_signature(ctx, st),
+            #[cfg(feature = "python")]
             Dialog::SafeDelete(st) => self.draw_safe_delete(ctx, st),
             Dialog::BookmarkDescription { index, mut text } => {
                 let mut open = true;

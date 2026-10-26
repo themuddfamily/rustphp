@@ -216,6 +216,19 @@ impl IdeApp {
     }
 }
 
+#[cfg(not(feature = "python"))]
+impl IdeApp {
+    pub(super) fn safe_delete_at_caret(&mut self) {
+        if !self.php_refactor_action(Action::SafeDelete) {
+            self.set_status("No PHP symbol to safely delete at the caret");
+        }
+    }
+
+    pub(super) fn open_tree_delete(&mut self, path: PathBuf) {
+        self.project_delete_many(vec![path]);
+    }
+}
+
 #[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
@@ -264,13 +277,28 @@ mod php_only_tests {
         let mut app = IdeApp::new(settings, Some(root.path().to_owned()));
         app.open_file(&path);
         let index = app.active.unwrap();
-        app.tabs[index].state.set_carets(vec![crate::editor::Caret::at(
-            TextSize::new(source.find("discard").unwrap() as u32),
-        )]);
+        app.tabs[index]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(
+                source.find("discard").unwrap() as u32,
+            ))]);
 
         assert!(app.php_refactor_action(Action::SafeDelete));
         assert!(matches!(&app.dialog, Dialog::RefactoringPreview(_)));
         assert_eq!(app.tabs[index].state.doc.text(), source);
         assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+    }
+
+    #[test]
+    fn php_project_file_delete_waits_for_confirmation() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("unused.php");
+        std::fs::write(&path, "<?php\n").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        let mut app = IdeApp::new(settings, Some(root.path().to_owned()));
+        app.open_tree_delete(path.clone());
+        assert!(app.project_view.modal_active());
+        assert!(path.exists(), "the confirmation must precede deletion");
     }
 }
