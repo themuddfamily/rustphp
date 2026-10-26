@@ -114,6 +114,7 @@ impl IdeApp {
             definitions,
         })
     }
+    #[cfg(feature = "python")]
     fn qualified_copy_reference(&self, target: &CopyTarget) -> Option<String> {
         if target.line.is_none()
             || !matches!(
@@ -148,6 +149,11 @@ impl IdeApp {
             reference.push_str(name);
         }
         Some(reference)
+    }
+    #[cfg(not(feature = "python"))]
+    fn qualified_copy_reference(&self, _target: &CopyTarget) -> Option<String> {
+        // PHP symbol references are caret-based and resolved by php_copy_reference.
+        None
     }
     fn copy_path_items(&self, target: &CopyTarget) -> Vec<(String, String)> {
         let (project, contents, sources, excluded) = match &self.project {
@@ -208,6 +214,19 @@ impl IdeApp {
         }
     }
     pub(super) fn copy_reference_target(&mut self, target: CopyTarget) {
+        if rustphp_run::php::is_php_script(&target.path) {
+            // Use the editor for this exact target, not an unrelated active split.
+            if let Some(index) = self.tabs.iter().position(|tab| {
+                tab.state.path.as_deref() == Some(target.path.as_path())
+                    && tab.state.language == Language::Php
+            }) {
+                if self.php_copy_reference(index) {
+                    return;
+                }
+            }
+            self.set_status("No PHP symbol is available at this target");
+            return;
+        }
         if let Some(reference) = self.qualified_copy_reference(&target) {
             self.set_status(format!("Copied: {reference}"));
             self.pending_copy = Some(reference);
@@ -326,6 +345,32 @@ mod tests {
         assert_eq!(app.active, Some(installed_index(&app, &second)));
         (root, app, first, second)
     }
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn inactive_php_editor_copy_reference_uses_its_own_symbol_fqn() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("User.php");
+        let second = root.path().join("Other.php");
+        let source = "<?php\nnamespace App;\nclass User { public function rename(string $name): void {} }\n";
+        std::fs::write(&first, source).unwrap();
+        std::fs::write(&second, "<?php\nnamespace Web;\nclass Other {}\n").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        let mut app = IdeApp::new(settings, Some(root.path().to_path_buf()));
+        app.open_file(&first);
+        let first_index = app.active.unwrap();
+        let caret = TextSize::new((source.find("rename(").unwrap() + 1) as u32);
+        app.tabs[first_index]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(caret)]);
+        app.open_file(&second);
+        let other_index = app.active.unwrap();
+        assert!(app.copy_action_for_tab(Action::CopyReference, first_index));
+        assert_eq!(app.pending_copy.as_deref(), Some("\\App\\User::rename()"));
+        assert_eq!(app.active, Some(other_index));
+        assert_eq!(app.tabs[other_index].state.path.as_deref(), Some(second.as_path()));
+    }
+
     #[cfg(feature = "python")]
     #[test]
     fn qualified_reference_uses_deepest_configured_root_and_package_init() {
@@ -652,20 +697,22 @@ mod tests {
         project.tree.source_roots.insert(project.root.clone());
         let target = app.copy_target_for_tab(index).unwrap();
         let items = app.copy_path_items(&target);
+        let labels = vec![
+            "Absolute Path",
+            "Relative Path",
+            "Path From Content Root",
+            "Path From Source Root",
+            "Path With Line Number",
+            "File Name",
+        ];
+        #[cfg(feature = "python")]
+        let labels = [labels, vec!["Reference"]].concat();
         assert_eq!(
             items
                 .iter()
                 .map(|(name, _)| name.as_str())
                 .collect::<Vec<_>>(),
-            vec![
-                "Absolute Path",
-                "Relative Path",
-                "Path From Content Root",
-                "Path From Source Root",
-                "Path With Line Number",
-                "File Name",
-                "Reference"
-            ]
+            labels,
         );
         let ctx = egui::Context::default();
         for (index, (_, expected)) in items.iter().enumerate() {
@@ -696,6 +743,16 @@ mod tests {
         assert_eq!(app.pending_copy.as_deref(), Some("module.Café.méthode"));
         assert!(app.choice.is_none());
     }
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn unopened_php_tree_target_does_not_invent_a_symbol_or_replace_clipboard() {
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.pending_copy = Some("earlier copied value".into());
+        app.copy_reference_target(CopyTarget::path(PathBuf::from("/project/User.php")));
+        assert_eq!(app.pending_copy.as_deref(), Some("earlier copied value"));
+    }
+
+    #[cfg(feature = "python")]
     #[test]
     fn focused_project_keyboard_targets_selected_file_without_an_editor() {
         let (_root, mut app, first, _) = app();
