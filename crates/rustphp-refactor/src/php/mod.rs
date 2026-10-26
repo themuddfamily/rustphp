@@ -23,9 +23,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use rustphp_core::TextRange;
-use rustphp_semantic::edit_helpers::Edit;
 use rustphp_semantic::php::PhpDb;
 
+use crate::TextEdit;
 pub use crate::refactor2::FileOp;
 
 /// A PSR-4 root: classes of namespace `prefix` live under `dir`.
@@ -89,7 +89,7 @@ pub struct PhpRefactoring {
 
 impl PhpRefactoring {
     /// The edits of `path` (tests, single-file previews).
-    pub fn edits_for(&self, path: &Path) -> Vec<Edit> {
+    pub fn edits_for(&self, path: &Path) -> Vec<TextEdit> {
         self.ops
             .iter()
             .filter_map(|op| match op {
@@ -115,7 +115,7 @@ impl PhpRefactoring {
 /// Collects edits per file (deduplicated, sorted, non-overlapping).
 #[derive(Default)]
 pub(crate) struct EditSet {
-    files: BTreeMap<PathBuf, Vec<Edit>>,
+    files: BTreeMap<PathBuf, Vec<TextEdit>>,
 }
 
 impl EditSet {
@@ -150,8 +150,8 @@ impl EditSet {
 }
 
 /// Applies sorted, non-overlapping edits to a text.
-pub fn apply_edits(text: &str, edits: &[Edit]) -> String {
-    let mut sorted: Vec<&Edit> = edits.iter().collect();
+pub fn apply_edits(text: &str, edits: &[TextEdit]) -> String {
+    let mut sorted: Vec<&TextEdit> = edits.iter().collect();
     sorted.sort_by_key(|(r, _)| (r.start(), r.end()));
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
