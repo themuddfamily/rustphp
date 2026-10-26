@@ -296,7 +296,7 @@ impl IdeApp {
         }
     }
 
-    pub(super) fn draw_move_dialog(&mut self, _ctx: &egui::Context, _state: Box<MoveState>) {
+    pub(super) fn draw_move_dialog(&mut self, _ctx: &egui::Context, _state: impl AsRef<MoveState>) {
         // The Python Move dialog cannot be opened in a PHP-only build.
         self.focus_editor = true;
     }

@@ -633,10 +633,6 @@ impl NativeSkeletonUi {
 
 #[cfg(not(feature = "python"))]
 impl IdeApp {
-    pub(super) fn generate_native_stub(&mut self) {
-        self.set_status("Python native module stubs require Python support");
-    }
-
     pub(super) fn poll_native_skeletons(&mut self, _ctx: &egui::Context) {}
 
     pub(super) fn cancel_native_skeletons(&mut self) {}

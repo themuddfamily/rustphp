@@ -108,7 +108,7 @@ impl IdeApp {
         }
     }
     #[cfg(not(feature = "python"))]
-    pub(super) fn inline_dialog(&mut self, _ctx: &egui::Context, _state: Box<InlineState>) {
+    pub(super) fn inline_dialog(&mut self, _ctx: &egui::Context, _state: impl AsRef<InlineState>) {
         self.set_status("Inline source changed; reopen the action");
         self.focus_editor = true;
     }
