@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 #[cfg(feature = "typeshed")]
 #[test]
 fn opted_in_python_stubs_resolve_stdlib_modules() {

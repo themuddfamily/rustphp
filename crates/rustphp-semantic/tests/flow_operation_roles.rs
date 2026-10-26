@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! GREEN-only public API tests: exact runtime phase is part of point authority.
 use rustphp_semantic::{db::Analysis, flow::OperationKind, infer::Inferer};
 use rustphp_syntax::ast::{self, AstNode};

@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! STORE/DELETE/annotation are not descriptor or item READ operations.
 use rustphp_semantic::{
     db::Analysis,

@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Runtime acquisition order controls; no post-argument callable lookup is valid.
 use rustphp_semantic::{
     db::Analysis,

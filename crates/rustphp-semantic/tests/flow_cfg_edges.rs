@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Source-prepared CFG regressions; all APIs exist on the baseline.
 use rustphp_semantic::{db::Analysis, flow};
 use std::path::Path;

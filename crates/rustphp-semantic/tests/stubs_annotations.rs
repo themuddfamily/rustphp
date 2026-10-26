@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Public inference consumers for PEP 484 comments and structured docstrings.
 use rustphp_semantic::{db::Analysis, infer::Inferer, types::Type};
 use rustphp_syntax::ast::{self, AstNode};

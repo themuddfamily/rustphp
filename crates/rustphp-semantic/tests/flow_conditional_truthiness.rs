@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! A known implicit truth test mutates a captured callable before branch selection.
 use rustphp_semantic::{db::Analysis, flow, infer::Inferer, types::Type};
 use rustphp_syntax::ast::{self, AstNode};

@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Finite implicit slots: actual maintained producer before completion oracle.
 use rustphp_semantic::{db::Analysis, flow, infer::Inferer, scope::BindingId, types::Type};
 use rustphp_syntax::ast::{self, AstNode};

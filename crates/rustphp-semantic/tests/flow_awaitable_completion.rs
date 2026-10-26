@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Awaitable result contracts apply even when the await operand is not a Call.
 use rustphp_semantic::{db::Analysis, flow, infer::Inferer, types::Type};
 use rustphp_syntax::ast::{self, AstNode};

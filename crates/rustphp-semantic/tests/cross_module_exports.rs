@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 use rustphp_semantic::{db::Analysis, infer::Inferer};
 use std::path::Path;
 fn write(root: &Path, path: &str, text: &str) {

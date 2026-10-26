@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Authority/evaluation hazards for finite receiver and declared-await leaves.
 use rustphp_semantic::{db::Analysis, flow};
 use std::path::Path;

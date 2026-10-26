@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 use rustphp_semantic::{db::Analysis, flow};
 use std::path::Path;
 fn query(source: &str, check: impl FnOnce(&rustphp_semantic::db::FileInfo, &flow::FlowInfo)) {

@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Lambda parameters from call-site context, the implicit `__class__` cell,
 //! PEP 695 annotation scopes inside classes, match captures on member
 //! subjects and `dataclass_transform` `__match_args__`.

@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Public return inference reads explicit external-cell stores in the executing scope.
 use rustphp_semantic::{db::Analysis, infer::Inferer};
 use rustphp_syntax::ast::{self, AstNode};

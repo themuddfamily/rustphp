@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Generated `__match_args__`, ordering dunders and class-form `NamedTuple`
 //! tuple behaviour (dataclasses, attrs, `typing.NamedTuple`).
 use rustphp_semantic::{db::Analysis, infer::Inferer, types::Type};

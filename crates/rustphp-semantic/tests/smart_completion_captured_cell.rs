@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 use rustphp_core::TextSize;
 use rustphp_semantic::{completion2::smart_complete, db::Analysis, scope::BindingKind};
 use std::path::Path;

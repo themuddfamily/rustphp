@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Literal false values cannot execute a lazy right operand.
 use rustphp_semantic::{db::Analysis, flow};
 use std::path::Path;

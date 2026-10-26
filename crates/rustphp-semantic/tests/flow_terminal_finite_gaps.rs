@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Finite row220 terminal-completion gaps; inspected source is never executed.
 use rustphp_semantic::{db::Analysis, flow};
 use std::path::Path;

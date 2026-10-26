@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Preserve exact operator results when binary syntax exceeds native call depth.
 use rustphp_semantic::{infer::Inferer, types::Type, Analysis};
 use rustphp_syntax::ast::{self, AstNode};

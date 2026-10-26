@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Public-consumer expression completion regressions, source preparation only.
 use rustphp_semantic::{db::Analysis, flow};
 use std::path::Path;

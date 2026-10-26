@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Public producer premise is mandatory before a Flow completion assertion.
 use rustphp_semantic::{db::Analysis, flow, infer::Inferer, types::Type};
 use rustphp_syntax::ast::{self, AstNode};

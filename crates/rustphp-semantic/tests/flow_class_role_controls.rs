@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Additional class namespace/control oracles; original nine stay unchanged.
 use rustphp_semantic::{db::Analysis, flow};
 use std::path::Path;
