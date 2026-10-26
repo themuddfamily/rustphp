@@ -2542,9 +2542,11 @@ mod tests {
     fn php_tree_model_retains_opaque_python_framework_policy() {
         let root = PathBuf::from("/php-project");
         let mut tree = ProjectTree::new(root);
-        let mut model = ProjectModel::default();
-        model.python_frameworks = Some(serde_json::json!({"django": true, "flask_app": "app"}));
-        model.template_dirs.push("views".into());
+        let model = ProjectModel {
+            python_frameworks: Some(serde_json::json!({"django": true, "flask_app": "app"})),
+            template_dirs: vec!["views".into()],
+            ..Default::default()
+        };
         tree.set_model(&model);
         let rebuilt = tree.model();
         assert_eq!(rebuilt.python_frameworks, model.python_frameworks);

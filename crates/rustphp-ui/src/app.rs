@@ -722,6 +722,7 @@ enum Dialog {
     NewPhpProject(Box<php_project_ui::NewPhpProjectState>),
     /// Project view › Edit Properties… of a source root: (root, package prefix).
     RootProperties(PathBuf, String),
+    #[cfg(feature = "python")]
     Frameworks,
     WebLanguages,
     OpenWebUrl,
@@ -1047,6 +1048,7 @@ pub struct IdeApp {
     structure_ui: structure_ui::State,
     web_languages: web_languages::State,
     data_files: data_files_ui::State,
+    #[cfg(feature = "python")]
     frameworks: frameworks_ui::State,
     manage_py: manage_py_console::State,
     pending_select_in: Option<usize>,
@@ -1395,6 +1397,7 @@ impl IdeApp {
             structure_ui: structure_ui::State::default(),
             web_languages: Default::default(),
             data_files: Default::default(),
+            #[cfg(feature = "python")]
             frameworks: Default::default(),
             manage_py: Default::default(),
             pending_select_in: None,
@@ -11244,6 +11247,7 @@ impl IdeApp {
         match dialog {
             Dialog::EncodingReload(request) => self.encoding_reload_dialog(ctx, request),
             Dialog::DataFiles => self.data_files_dialog(ctx),
+            #[cfg(feature = "python")]
             Dialog::Frameworks => self.frameworks_dialog(ctx),
             Dialog::PhpRefactor(st) => self.php_refactor_dialog(ctx, st),
             Dialog::NewPhpClass(st) => self.new_php_class_dialog(ctx, st),
