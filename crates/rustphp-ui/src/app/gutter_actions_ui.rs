@@ -1,20 +1,28 @@
 //! App owner: consume matching cached parse, not parsing from the paint path.
-use super::gutter_actions::{Marker, Markers, Request, Scheduler, Stamp};
+use super::gutter_actions::Marker;
+#[cfg(feature = "python")]
+use super::gutter_actions::{Markers, Request, Scheduler, Stamp};
 use super::*;
 use crate::editor::gutter_actions::{Intent, Kind};
+#[cfg(feature = "python")]
 use std::sync::Arc;
 #[derive(Default)]
 pub(super) struct Runtime {
+    #[cfg(feature = "python")]
     scheduler: Scheduler,
+    #[cfg(feature = "python")]
     request: Option<Request>,
+    #[cfg(feature = "python")]
     markers: Vec<Marker>,
 }
 impl Runtime {
+    #[cfg(feature = "python")]
     fn cancel(&mut self) {
         self.scheduler.cancel();
         self.request = None;
         self.markers.clear();
     }
+    #[cfg(feature = "python")]
     pub(super) fn markers_for(&self, state: &EditorState) -> &[Marker] {
         self.request
             .as_ref()
@@ -26,6 +34,10 @@ impl Runtime {
                     && r.analysis.revision_excluding(&r.stamp.path) == r.stamp.semantic_revision
             })
             .map_or(&[], |_| self.markers.as_slice())
+    }
+    #[cfg(not(feature = "python"))]
+    pub(super) fn markers_for(&self, _state: &EditorState) -> &[Marker] {
+        &[]
     }
 }
 impl IdeApp {
@@ -40,6 +52,13 @@ impl IdeApp {
                 self.php_gutter_markers(index);
             }
         }
+        #[cfg(feature = "python")]
+        self.gutter_actions_tick_python(ctx);
+        #[cfg(not(feature = "python"))]
+        let _ = ctx;
+    }
+    #[cfg(feature = "python")]
+    fn gutter_actions_tick_python(&mut self, ctx: &egui::Context) {
         let scope = self.project_scope();
         let buffers = self
             .tabs
@@ -152,28 +171,62 @@ impl IdeApp {
         if intent.offset > tab.state.doc.len() {
             return;
         }
-        if tab.state.language == Language::Php
-            && matches!(intent.kind, Kind::Super | Kind::Implementations)
-        {
-            let Some(marker) = self
-                .php_gutter
-                .as_ref()
-                .filter(|((document, version, _), _)| {
-                    *document == tab.state.doc.identity() && *version == tab.state.doc.version()
-                })
-                .and_then(|(_, markers)| markers.iter().find(|m| m.offset == intent.offset))
-            else {
-                return;
-            };
-            let locations = if intent.kind == Kind::Super {
-                marker.supers.clone()
-            } else {
-                marker.implementations.clone()
-            };
-            self.tabs[index]
-                .state
-                .set_carets(vec![crate::editor::Caret::at(intent.offset)]);
-            self.navigate_locations(locations, "No current gutter destination");
+        if tab.state.language == Language::Php {
+            match intent.kind {
+                Kind::Super | Kind::Implementations => {
+                    let Some(marker) = self
+                        .php_gutter
+                        .as_ref()
+                        .filter(|((document, version, _), _)| {
+                            *document == tab.state.doc.identity()
+                                && *version == tab.state.doc.version()
+                        })
+                        .and_then(|(_, markers)| markers.iter().find(|m| m.offset == intent.offset))
+                    else {
+                        return;
+                    };
+                    let locations = if intent.kind == Kind::Super {
+                        marker.supers.clone()
+                    } else {
+                        marker.implementations.clone()
+                    };
+                    self.tabs[index]
+                        .state
+                        .set_carets(vec![crate::editor::Caret::at(intent.offset)]);
+                    self.navigate_locations(locations, "No current gutter destination");
+                }
+                Kind::QuickFix => {
+                    if !analysis_jobs::current_quick_fixes(&tab.state)
+                        .iter()
+                        .any(|(range, fixes)| {
+                            !fixes.is_empty()
+                                && range.end() <= tab.state.doc.len()
+                                && tab.state.doc.line_of(range.start())
+                                    == tab.state.doc.line_of(intent.offset)
+                        })
+                    {
+                        return;
+                    }
+                    self.active = Some(index);
+                    self.group_active[self.tabs[index].group as usize] =
+                        Some(self.tabs[index].view.id);
+                    self.emacs_editing.interrupt();
+                    self.tabs[index].state.reveal_offset(intent.offset);
+                    self.tabs[index]
+                        .state
+                        .set_carets(vec![crate::editor::Caret::at(intent.offset)]);
+                    self.open_intentions();
+                }
+                Kind::ReviewComment(_) => unreachable!(),
+            }
+            return;
+        }
+        #[cfg(feature = "python")]
+        self.gutter_python_intent(index, intent);
+    }
+    #[cfg(feature = "python")]
+    fn gutter_python_intent(&mut self, index: usize, intent: Intent) {
+        if self.tabs[index].state.language != Language::Python {
             return;
         }
         // Implementations need complete indexes; queued as Go to Implementation at the marker.
@@ -307,11 +360,52 @@ impl super::IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "python")]
     fn fixture() -> IdeApp {
         let mut app = IdeApp::new(Settings::default(), None);
         app.push_tab(EditorState::from_text("π = 1", Language::Python));
         app
     }
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_gutter_uses_index_markers_and_versioned_quick_fixes_without_python_worker() {
+        let source = "<?php\nclass Café { function testIt() {} }\n";
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.push_tab(EditorState::from_text(source, Language::Php));
+        app.gutter_actions_tick(&egui::Context::default());
+        let offset = TextSize::new(source.find("testIt").unwrap() as u32);
+        let state = &mut app.tabs[0].state;
+        state.semantic_version = Some(state.doc.version());
+        state.quick_fixes = vec![(
+            TextRange::empty(offset),
+            vec![QuickFix {
+                title: "Fix PHP method".into(),
+                edits: vec![],
+            }],
+        )];
+        let doc = state.doc.identity();
+        let version = state.doc.version();
+        let destination = rustphp_semantic::features::Location {
+            path: std::path::PathBuf::from("/proj/example.php"),
+            range: TextRange::empty(offset),
+            is_stub: false,
+        };
+        app.php_gutter = Some(((doc, version, 1), vec![Marker {
+            offset,
+            supers: vec![destination],
+            implementations: vec![],
+        }]));
+        let (markers, fixes) = app.gutter_view_inputs(0);
+        assert_eq!(markers.len(), 1);
+        assert!(markers[0].has_super);
+        assert_eq!(fixes, vec![offset]);
+        app.gutter_actions_intent(0, Intent { offset, kind: Kind::QuickFix });
+        assert!(app.intentions.as_ref().is_some_and(|(fixes, _)|
+            fixes.iter().any(|fix| fix.title == "Fix PHP method")));
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+        assert!(!app.tabs[0].state.doc.can_undo());
+    }
+    #[cfg(feature = "python")]
     #[test]
     fn flags_off_clock_still_observes_buffers_and_rescan() {
         let mut app = fixture();
@@ -323,6 +417,7 @@ mod tests {
         let second = app.code_vision.gutter_content_generation(None, vec![]);
         assert!(second > first);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn actual_quickfix_intent_uses_current_intentions_readonly_and_preserves_history() {
         let mut app = fixture();
@@ -350,6 +445,7 @@ mod tests {
         assert_eq!(app.tabs[0].state.doc.text(), "π = 1");
         assert!(!app.tabs[0].state.doc.can_undo());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn stale_quickfix_and_unowned_destinations_do_not_move_caret() {
         let mut app = fixture();
