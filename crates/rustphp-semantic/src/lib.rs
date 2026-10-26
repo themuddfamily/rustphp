@@ -5,6 +5,10 @@
 // form one feature boundary. PHP uses its independent `php` semantic frontend.
 #[cfg(feature = "python")]
 pub mod basic_completion;
+#[cfg(not(feature = "python"))]
+pub mod basic_completion {
+    pub use crate::presentation::replacement_end;
+}
 #[cfg(feature = "python")]
 pub mod call_help;
 #[cfg(feature = "python")]
@@ -40,6 +44,10 @@ pub mod features;
 pub mod flow;
 #[cfg(feature = "python")]
 pub mod hierarchy;
+#[cfg(not(feature = "python"))]
+pub mod hierarchy {
+    pub use crate::presentation::HierarchyNode;
+}
 #[cfg(feature = "python")]
 pub mod import_placement;
 #[cfg(feature = "python")]
@@ -57,6 +65,7 @@ pub mod native_skeletons;
 #[cfg(feature = "python")]
 pub mod native_state;
 pub mod php;
+pub mod presentation;
 #[cfg(feature = "python")]
 pub mod pytest_fixtures;
 #[cfg(feature = "python")]
@@ -86,6 +95,10 @@ pub mod typeshed;
 pub mod typeshed;
 #[cfg(feature = "python")]
 pub mod usages;
+#[cfg(not(feature = "python"))]
+pub mod usages {
+    pub use crate::presentation::Usage;
+}
 
 #[cfg(feature = "python")]
 pub use db::{Analysis, FileInfo};
@@ -104,13 +117,13 @@ pub fn clamp_offset(file: &db::FileInfo, offset: rustphp_core::TextSize) -> rust
 }
 
 #[cfg(feature = "python")]
-pub mod frameworks;
-#[cfg(feature = "python")]
-pub mod framework_templates;
+pub mod cython;
 #[cfg(feature = "python")]
 pub mod framework_names;
 #[cfg(feature = "python")]
-pub mod cython;
+pub mod framework_templates;
+#[cfg(feature = "python")]
+pub mod frameworks;
 
 #[cfg(all(test, not(feature = "python")))]
 mod php_only_tests {
