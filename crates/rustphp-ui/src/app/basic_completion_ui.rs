@@ -408,14 +408,45 @@ fn template_expression_position(text: &str, start: usize) -> bool {
 }
 // The basic template popup remains available without Python's semantic engine.
 #[cfg(feature = "python")]
-use rustphp_semantic::template_jinja::{test_position as template_test_position, TESTS as TEMPLATE_TESTS};
+use rustphp_semantic::template_jinja::{
+    test_position as template_test_position, TESTS as TEMPLATE_TESTS,
+};
 
 #[cfg(not(feature = "python"))]
 const TEMPLATE_TESTS: &[&str] = &[
-    "boolean", "callable", "defined", "divisibleby", "eq", "equalto", "escaped", "even",
-    "false", "filter", "float", "ge", "greaterthan", "gt", "in", "integer", "iterable",
-    "le", "lessthan", "lower", "lt", "mapping", "ne", "none", "number", "odd", "sameas",
-    "sequence", "string", "test", "true", "undefined", "upper",
+    "boolean",
+    "callable",
+    "defined",
+    "divisibleby",
+    "eq",
+    "equalto",
+    "escaped",
+    "even",
+    "false",
+    "filter",
+    "float",
+    "ge",
+    "greaterthan",
+    "gt",
+    "in",
+    "integer",
+    "iterable",
+    "le",
+    "lessthan",
+    "lower",
+    "lt",
+    "mapping",
+    "ne",
+    "none",
+    "number",
+    "odd",
+    "sameas",
+    "sequence",
+    "string",
+    "test",
+    "true",
+    "undefined",
+    "upper",
 ];
 
 #[cfg(not(feature = "python"))]
