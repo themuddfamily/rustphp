@@ -345,17 +345,19 @@ impl IdeApp {
                     .cloned()
                     .collect();
                 let mut php_errors: Vec<FileErrors> = Vec::new();
-                if let Some(php_db) = &php_db {
-                    for path in &php_files {
-                        progress.check()?;
-                        progress.set_text(path.display().to_string());
-                        let Some(text) = open_php
-                            .get(path)
-                            .cloned()
-                            .or_else(|| std::fs::read_to_string(path).ok())
-                        else {
-                            continue;
-                        };
+                let mut spelling_fix_titles = std::collections::BTreeSet::new();
+                for path in &php_files {
+                    progress.check()?;
+                    progress.set_text(path.display().to_string());
+                    let Some(text) = open_php
+                        .get(path)
+                        .cloned()
+                        .or_else(|| std::fs::read_to_string(path).ok())
+                    else {
+                        continue;
+                    };
+                    let mut errors = Vec::new();
+                    if let Some(php_db) = &php_db {
                         php_db.set_overlay(path.clone(), &text);
                         let problems: Vec<_> = super::php_inspections_ui::inspect_php(
                             php_db,
@@ -368,10 +370,35 @@ impl IdeApp {
                         .filter(|p| !disabled.contains(&p.diagnostic.code.to_string()))
                         .collect();
                         php_db.remove_overlay(path);
-                        let errors = errors_of(&text, problems);
-                        if !errors.is_empty() {
-                            php_errors.push((path.clone(), errors));
+                        errors = errors_of(&text, problems);
+                    }
+                    // Project Errors normally lists errors only, but Inspect Code's
+                    // PHP spelling pass must also expose its Typo diagnostics.
+                    if let Some(dictionary) = inputs.dictionary.as_deref() {
+                        let mut spelling = rustphp_analysis::file_analysis::php_spelling_problems(
+                            &text,
+                            dictionary,
+                            rustphp_analysis::file_analysis::DictionaryActionPolicy::ReplacementsOnly,
+                        );
+                        if let Some(policy) = &php_policy {
+                            policy.apply(path, &mut spelling);
                         }
+                        for problem in spelling {
+                            if disabled.contains(&problem.diagnostic.code.to_string()) {
+                                continue;
+                            }
+                            for fix in &problem.fixes {
+                                if !fix.edits.is_empty() && spelling_fix_titles.len() < 1000 {
+                                    spelling_fix_titles.insert(fix.title.clone());
+                                }
+                            }
+                            let diagnostic = problem.diagnostic;
+                            let (line, col) = line_col(&text, usize::from(diagnostic.range.start()));
+                            errors.push((line, col, diagnostic));
+                        }
+                    }
+                    if !errors.is_empty() {
+                        php_errors.push((path.clone(), errors));
                     }
                 }
                 progress.check()?;
@@ -382,6 +409,7 @@ impl IdeApp {
                     .flat_map(|problem| problem.fixes.iter())
                     .filter(|fix| !fix.is_suppression() && !fix.edits.is_empty())
                     .map(|fix| fix.title.clone())
+                    .chain(spelling_fix_titles)
                     .collect::<std::collections::BTreeSet<_>>()
                     .into_iter()
                     .take(1000)
@@ -800,6 +828,39 @@ mod selected_inspection_tests {
             .collect();
         assert!(typos.iter().any(|m| m.contains("Recieve")), "{typos:?}");
         assert!(typos.iter().any(|m| m.contains("Helo")), "{typos:?}");
+    }
+
+    /// Code › Inspect Code's project scan preserves PHP typo positions and
+    /// still reports Python errors; disabling spelling leaves PHP prose alone.
+    #[test]
+    fn project_scan_includes_php_spelling_with_profile_control() {
+        let root = tempfile::tempdir().unwrap();
+        let php = root.path().join("index.php");
+        std::fs::write(&php, "<?php\n// Recieve the request\necho 'Helo';\n").unwrap();
+        let py = root.path().join("main.py");
+        std::fs::write(&py, "value = missing_reference\n").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        settings.inspections.spelling = true;
+        let mut app = IdeApp::new(settings, Some(root.path().to_owned()));
+        app.inspect_project();
+        wait(&mut app);
+        let php_rows = &app.bg.problems.results.iter().find(|(path, _)| path == &php)
+            .expect("PHP spelling should reach project results").1;
+        assert!(php_rows.iter().any(|(line, _, d)| *line == 1
+            && d.code == "SpellCheckingInspection" && d.message.contains("Recieve")),
+            "{php_rows:?}");
+        assert!(php_rows.iter().any(|(line, _, d)| *line == 2
+            && d.code == "SpellCheckingInspection" && d.message.contains("Helo")),
+            "{php_rows:?}");
+        assert!(app.bg.problems.results.iter().any(|(path, rows)| path == &py
+            && rows.iter().any(|(_, _, d)| d.severity == rustphp_core::Severity::Error)));
+
+        app.settings.inspections.spelling = false;
+        app.inspect_project();
+        wait(&mut app);
+        assert!(!app.bg.problems.results.iter().flat_map(|(_, rows)| rows)
+            .any(|(_, _, d)| d.code == "SpellCheckingInspection"));
     }
 
     fn wait(app: &mut IdeApp) {
