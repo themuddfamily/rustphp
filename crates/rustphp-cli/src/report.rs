@@ -519,7 +519,10 @@ mod tests {
         assert!(crate::mini_xml::tags(&xml).is_ok(), "well-formed");
         let desc = std::fs::read_to_string(dir.path().join(".descriptions.xml")).unwrap();
         assert!(crate::mini_xml::tags(&desc).is_ok());
+        #[cfg(feature = "python")]
         assert!(desc.contains(r#"<inspection shortName="PyMissingOrEmptyDocstring" defaultSeverity="WEAK WARNING" displayName="Missing or empty docstring" enabled="false" />"#), "{desc}");
+        #[cfg(not(feature = "python"))]
+        assert!(desc.contains(r#"<inspection shortName="PyUnusedLocal" defaultSeverity="WARNING" displayName="PyUnusedLocal" enabled="true" />"#), "{desc}");
     }
 
     #[test]
