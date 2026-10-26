@@ -132,7 +132,8 @@ mod tests {
         assert_eq!(replacement_end(text, 2, false), 7);
         assert_eq!(replacement_end(text, 2, true), 7);
         assert_eq!(replacement_end(text, 8, true), 16);
-        assert_eq!(replacement_end(text, 1, false), 1); // non-boundary offsets are safe
+        // A non-boundary offset has no valid suffix, matching the Python helper.
+        assert_eq!(replacement_end(text, 1, false), text.len());
         assert_eq!(replacement_end(text, 999, true), 999);
     }
 
