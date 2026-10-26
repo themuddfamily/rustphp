@@ -456,7 +456,9 @@ impl DiagramPanel {
                 (rects.get(&relation.source), rects.get(&relation.target))
             {
                 let color = match relation.kind {
+                    #[cfg(feature = "python")]
                     models::Kind::ManyToMany => theme.accent,
+                    #[cfg(feature = "python")]
                     models::Kind::OneToOne => Color32::LIGHT_GREEN,
                     _ => theme.text_dim,
                 };
