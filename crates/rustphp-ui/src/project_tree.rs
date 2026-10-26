@@ -388,7 +388,10 @@ impl ProjectTree {
             v
         };
         ProjectModel {
+            #[cfg(feature = "python")]
             frameworks: self.project_configuration.frameworks.clone(),
+            #[cfg(not(feature = "python"))]
+            python_frameworks: self.project_configuration.python_frameworks.clone(),
             sdk: self.project_configuration.sdk.clone(),
             language_level: self.project_configuration.language_level,
             modules: self.project_configuration.modules.clone(),
@@ -2533,6 +2536,30 @@ fn copy_target_menu(ui: &mut egui::Ui, entry: &Entry, action: &mut Option<TreeAc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_tree_model_retains_opaque_python_framework_policy() {
+        let root = PathBuf::from("/php-project");
+        let mut tree = ProjectTree::new(root);
+        let mut model = ProjectModel::default();
+        model.python_frameworks = Some(serde_json::json!({"django": true, "flask_app": "app"}));
+        model.template_dirs.push("views".into());
+        tree.set_model(&model);
+        let rebuilt = tree.model();
+        assert_eq!(rebuilt.python_frameworks, model.python_frameworks);
+        assert_eq!(rebuilt.template_dirs, model.template_dirs);
+    }
+
+    #[cfg(feature = "python")]
+    #[test]
+    fn python_tree_model_retains_framework_policy() {
+        let mut tree = ProjectTree::new(PathBuf::from("/python-project"));
+        let mut model = ProjectModel::default();
+        model.frameworks.django = true;
+        tree.set_model(&model);
+        assert!(tree.model().frameworks.django);
+    }
 
     #[cfg(feature = "python")]
     #[test]

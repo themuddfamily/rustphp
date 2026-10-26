@@ -83,9 +83,11 @@ impl TemplatePlan {
             environment: BTreeMap::new(),
         });
     }
+    #[cfg(feature = "python")]
     fn python(&mut self, name: &str, args: &[&str]) {
         self.run(name, TemplateProgram::Python, args);
     }
+    #[cfg(feature = "python")]
     fn requirements(&mut self, requirements: &str) {
         self.file("requirements.txt", requirements);
     }
@@ -249,6 +251,7 @@ fn relative(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+#[cfg(feature = "python")]
 fn identifier(name: &str) -> Result<(), String> {
     const KEYWORDS: &[&str] = &[
         "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class",
@@ -266,6 +269,7 @@ fn identifier(name: &str) -> Result<(), String> {
         Ok(())
     }
 }
+#[cfg(feature = "python")]
 fn py(text: &str) -> String {
     serde_json::to_string(text).expect("string serialization")
 }
@@ -277,6 +281,7 @@ pub fn plan(kind: ProjectKind, options: &TemplateOptions) -> Result<TemplatePlan
     let mut plan = TemplatePlan::default();
     match kind {
         ProjectKind::Empty => {}
+        #[cfg(feature = "python")]
         ProjectKind::Pure => {
             if options.create_main {
                 plan.file("main.py","def main():\n    print('Hello from Python!')\n\n\nif __name__ == '__main__':\n    main()\n");
@@ -284,8 +289,11 @@ pub fn plan(kind: ProjectKind, options: &TemplateOptions) -> Result<TemplatePlan
                 plan.entry_files.push("main.py".into());
             }
         }
+        #[cfg(feature = "python")]
         ProjectKind::Django => django(&mut plan, options)?,
+        #[cfg(feature = "python")]
         ProjectKind::Flask => flask(&mut plan, options)?,
+        #[cfg(feature = "python")]
         ProjectKind::FastApi => {
             let prefix = if options.fastapi_async { "async " } else { "" };
             plan.file("main.py",format!("from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get('/')\n{prefix}def index():\n    return {{'message': 'Hello from FastAPI!'}}\n"));
@@ -303,12 +311,14 @@ pub fn plan(kind: ProjectKind, options: &TemplateOptions) -> Result<TemplatePlan
             );
             plan.entry_files.push("main.py".into());
         }
+        #[cfg(feature = "python")]
         ProjectKind::Pyramid => {
             plan.file("app.py","from wsgiref.simple_server import make_server\n\nfrom pyramid.config import Configurator\nfrom pyramid.response import Response\n\n\ndef index(request):\n    return Response('Hello from Pyramid!')\n\n\ndef make_app():\n    with Configurator() as config:\n        config.add_route('index', '/')\n        config.add_view(index, route_name='index')\n        return config.make_wsgi_app()\n\n\napp = make_app()\n\nif __name__ == '__main__':\n    with make_server('127.0.0.1', 6543, app) as server:\n        server.serve_forever()\n");
             plan.requirements("pyramid\n");
             plan.python("Pyramid", &["app.py"]);
             plan.entry_files.push("app.py".into());
         }
+        #[cfg(feature = "python")]
         ProjectKind::AppEngine => {
             if !matches!(
                 options.appengine_runtime.as_str(),
@@ -332,7 +342,9 @@ pub fn plan(kind: ProjectKind, options: &TemplateOptions) -> Result<TemplatePlan
             plan.entry_files
                 .extend(["main.py".into(), "app.yaml".into()]);
         }
+        #[cfg(feature = "python")]
         ProjectKind::Web2py => web2py(&mut plan, options)?,
+        #[cfg(feature = "python")]
         ProjectKind::Scientific => {
             plan.file("analysis.py","# %%\nimport numpy as np\nimport pandas as pd\nimport matplotlib.pyplot as plt\n\n# %%\ndata = pd.DataFrame({'x': np.arange(10)})\ndata['y'] = data['x'] ** 2\nprint(data)\n\n# %%\nplt.plot(data['x'], data['y'])\nplt.xlabel('x')\nplt.ylabel('y')\nplt.show()\n");
             plan.file("analysis.ipynb",serde_json::to_string_pretty(&serde_json::json!({"cells":[{"id":"introduction","cell_type":"markdown","metadata":{},"source":["# Scientific analysis\n"]},{"id":"analysis","cell_type":"code","execution_count":null,"metadata":{},"outputs":[],"source":["import numpy as np\n","import pandas as pd\n","pd.DataFrame({'x': np.arange(10)})"]}],"metadata":{"kernelspec":{"display_name":"Python 3","language":"python","name":"python3"},"language_info":{"name":"python"}},"nbformat":4,"nbformat_minor":5})).unwrap());
@@ -341,6 +353,17 @@ pub fn plan(kind: ProjectKind, options: &TemplateOptions) -> Result<TemplatePlan
             plan.python("Scientific script", &["analysis.py"]);
             plan.entry_files
                 .extend(["analysis.ipynb".into(), "analysis.py".into()]);
+        }
+        #[cfg(not(feature = "python"))]
+        ProjectKind::Pure
+        | ProjectKind::Django
+        | ProjectKind::Flask
+        | ProjectKind::FastApi
+        | ProjectKind::Pyramid
+        | ProjectKind::AppEngine
+        | ProjectKind::Web2py
+        | ProjectKind::Scientific => {
+            return Err("Python project templates require the python feature".into());
         }
         ProjectKind::Angular | ProjectKind::React | ProjectKind::Vue | ProjectKind::Html5 => {
             frontend(&mut plan, kind, options)?
@@ -372,6 +395,7 @@ pub fn plan(kind: ProjectKind, options: &TemplateOptions) -> Result<TemplatePlan
     Ok(plan)
 }
 
+#[cfg(feature = "python")]
 fn django(plan: &mut TemplatePlan, options: &TemplateOptions) -> Result<(), String> {
     let package = crate::setup::django_project_name(&options.project_name);
     identifier(&package)?;
@@ -501,6 +525,7 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
     Ok(())
 }
 
+#[cfg(feature = "python")]
 fn flask(plan: &mut TemplatePlan, options: &TemplateOptions) -> Result<(), String> {
     if options.flask_template_engine == TemplateEngine::Django {
         return Err("Flask supports Jinja2 or no template engine".into());
@@ -542,6 +567,7 @@ fn flask(plan: &mut TemplatePlan, options: &TemplateOptions) -> Result<(), Strin
     Ok(())
 }
 
+#[cfg(feature = "python")]
 fn web2py(plan: &mut TemplatePlan, options: &TemplateOptions) -> Result<(), String> {
     let framework = options
         .web2py_framework
@@ -727,7 +753,7 @@ fn frontend(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     fn contents<'a>(plan: &'a TemplatePlan, path: &str) -> &'a str {

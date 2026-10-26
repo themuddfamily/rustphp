@@ -135,6 +135,7 @@ impl IdeApp {
             .map(|i| i.path.clone())
             .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
         let mut env = crate::terminal_panel::venv_env(interpreter);
+        #[cfg(feature = "python")]
         if let Some(project) = &self.project {
             let facet = project.tree.model().frameworks;
             if facet.enabled(&project.root) {

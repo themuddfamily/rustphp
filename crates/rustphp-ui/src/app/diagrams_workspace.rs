@@ -1,6 +1,7 @@
 //! Narrow captured model producers; no database connection or framework import is initiated.
 use super::*;
 impl IdeApp {
+    #[cfg(feature = "python")]
     pub(super) fn django_model_diagram(&mut self) {
         for index in 0..self.tabs.len() {
             if self.tabs[index].state.language == Language::Python {
@@ -25,6 +26,10 @@ impl IdeApp {
         let analysis = project.analysis.clone();
         self.diagram_panel.request_django(root, analysis, paths);
         self.bottom = Some(BottomTool::Diagram);
+    }
+    #[cfg(not(feature = "python"))]
+    pub(super) fn django_model_diagram(&mut self) {
+        self.set_status("Django diagrams require the python feature");
     }
     pub(super) fn database_er_diagram(&mut self) {
         match self.db_panel.database_diagram_snapshot() {

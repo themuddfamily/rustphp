@@ -103,7 +103,12 @@ pub struct ProjectModule {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProjectModel {
+    #[cfg(feature = "python")]
     pub frameworks: crate::frameworks::Facet,
+    // Keep opt-in policy intact when a PHP-only build saves a shared project.
+    #[cfg(not(feature = "python"))]
+    #[serde(rename = "frameworks", skip_serializing_if = "Option::is_none")]
+    pub python_frameworks: Option<serde_json::Value>,
     pub sdk: Option<PathBuf>,
     pub language_level: Option<(u32, u32)>,
     pub modules: Vec<ProjectModule>,
