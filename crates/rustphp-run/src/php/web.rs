@@ -15,6 +15,18 @@ fn ide_key(spec: &ConfigurationSpec) -> &str {
     }
 }
 
+fn encode_cookie_or_query_value(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
 fn with_query(url: &str, query: &str) -> String {
     let query = query.trim().trim_start_matches(['?', '&']);
     if query.is_empty() {
@@ -33,6 +45,66 @@ fn with_query(url: &str, query: &str) -> String {
     result
 }
 
+/// A self-contained browser helper. Generating it never reads or writes a web root.
+/// Save/open it locally, then drag the links to browser bookmarks. Browser extensions
+/// may instead use the same IDE key to set XDEBUG_SESSION / XDEBUG_TRIGGER.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserHelper {
+    pub html: String,
+    pub bookmarklets: [(&'static str, String); 3],
+}
+
+/// Build bookmarklets and an offline HTML page for the configured IDE key.
+/// No user-controlled text is interpolated as JavaScript source or raw HTML.
+pub fn browser_helper(ide_key: &str) -> Result<BrowserHelper, String> {
+    let key = ide_key.trim();
+    if key.is_empty() || key.chars().any(char::is_control) {
+        return Err("Enter an IDE key without control characters".into());
+    }
+    // A JSON string is a JavaScript string literal; escape it again for the HTML
+    // attribute and text contexts below. encodeURIComponent encodes cookie values.
+    let literal = serde_json::to_string(key).map_err(|err| err.to_string())?;
+    let set = format!(
+        "var k=encodeURIComponent({literal});document.cookie='XDEBUG_SESSION='+k+';Path=/;SameSite=Lax';document.cookie='XDEBUG_TRIGGER='+k+';Path=/;SameSite=Lax';"
+    );
+    let clear = "document.cookie='XDEBUG_SESSION=;Path=/;Max-Age=0;SameSite=Lax';document.cookie='XDEBUG_TRIGGER=;Path=/;Max-Age=0;SameSite=Lax';";
+    let bookmarklets = [
+        (
+            "Start debugger",
+            format!("javascript:(function(){{{set}}})()"),
+        ),
+        (
+            "Stop debugger",
+            format!("javascript:(function(){{{clear}}})()"),
+        ),
+        (
+            "Debug this page",
+            format!("javascript:(function(){{{set}location.reload();}})()"),
+        ),
+    ];
+    let escape = |value: &str| {
+        value
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&#39;")
+    };
+    let mut html = format!(
+        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>RustPHP browser debugger helper</title></head>\n<body><h1>PHP browser debugger helper</h1><p>IDE key: <code>{}</code></p>\n<p>Start listening for PHP debug connections in RustPHP. Drag these links to your browser bookmarks bar. Run a bookmark while viewing the site you are debugging, not on this helper page. Cookies are host-only and apply to the current host (Path=/).</p>\n<ul>\n",
+        escape(key)
+    );
+    for (label, script) in &bookmarklets {
+        html.push_str(&format!(
+            "<li><a href=\"{}\">{}</a></li>\n",
+            escape(script),
+            escape(label)
+        ));
+    }
+    html.push_str("</ul><p><b>Start debugger</b> sets both Xdebug cookies for later requests. <b>Debug this page</b> sets them and reloads the current page. <b>Stop debugger</b> expires both cookies on this host; it does not stop the IDE listener or cookies on other hosts.</p>\n<p>Browser extensions (for example Xdebug Helper or Xdebug helper for Firefox): set the extension's IDE key to the value above, turn on Debug for the target site, and turn it off afterward. For Xdebug 3 use <code>xdebug.mode=debug</code> and <code>xdebug.start_with_request=trigger</code>; configure the web server to connect to the IDE's listening address and port. Extensions and bookmarklets run in the browser; no PHP files are installed in your web root.</p>\n</body></html>\n");
+    Ok(BrowserHelper { html, bookmarklets })
+}
+
 /// The URL a configuration opens: a Web Page's server URL + start path, or a
 /// built-in server's `http://host:port/`. In debug mode the Xdebug trigger
 /// `XDEBUG_SESSION_START=<ide key>` is added (the listener itself is P3).
@@ -48,7 +120,13 @@ pub fn web_page_url(spec: &ConfigurationSpec, debug: bool) -> Result<String, Str
         return Err(format!("Not an HTTP URL: {url}"));
     }
     Ok(if debug {
-        with_query(&url, &format!("XDEBUG_SESSION_START={}", ide_key(spec)))
+        with_query(
+            &url,
+            &format!(
+                "XDEBUG_SESSION_START={}",
+                encode_cookie_or_query_value(ide_key(spec))
+            ),
+        )
     } else {
         url
     })
@@ -66,7 +144,10 @@ pub fn http_request_text(spec: &ConfigurationSpec, debug: bool) -> Result<String
     };
     let mut text = format!("### {}\n{method} {url}\n", spec.kind.label());
     if debug {
-        text.push_str(&format!("Cookie: XDEBUG_SESSION={}\n", ide_key(spec)));
+        text.push_str(&format!(
+            "Cookie: XDEBUG_SESSION={}\n",
+            encode_cookie_or_query_value(ide_key(spec))
+        ));
     }
     let body = spec.php.body.trim_end();
     if !body.is_empty() {
@@ -174,6 +255,11 @@ mod tests {
             web_page_url(&spec, true).unwrap(),
             "http://localhost:8080/shop/index.php?page=2&XDEBUG_SESSION_START=RUSTPHP#top"
         );
+        spec.php.ide_key = "ada\r\n &é?#".into();
+        assert_eq!(
+            web_page_url(&spec, true).unwrap(),
+            "http://localhost:8080/shop/index.php?page=2&XDEBUG_SESSION_START=ada%0D%0A%20%26%C3%A9%3F%23#top"
+        );
         let mut server = ConfigurationSpec::new(ConfigurationType::PhpBuiltInServer);
         server.port = 8123;
         assert_eq!(
@@ -213,6 +299,38 @@ mod tests {
         let line = text.lines().find(|line| !line.starts_with('#')).unwrap();
         let (method, url) = line.split_once(' ').unwrap();
         (method.into(), url.into())
+    }
+
+    #[test]
+    fn helper_encodes_key_expires_both_cookies_and_does_not_touch_webroot() {
+        let webroot = tempfile::tempdir().unwrap();
+        let before: Vec<_> = std::fs::read_dir(webroot.path()).unwrap().collect();
+        let helper = browser_helper("ada's & <team> + %").unwrap();
+        let start = &helper.bookmarklets[0].1;
+        let stop = &helper.bookmarklets[1].1;
+        let page = &helper.bookmarklets[2].1;
+        assert!(start.contains("encodeURIComponent(\"ada's & <team> + %\")"));
+        assert!(start.contains("XDEBUG_SESSION="));
+        assert!(start.contains("XDEBUG_TRIGGER="));
+        assert!(!start.contains("location.reload()"));
+        assert!(page.contains("location.reload()"));
+        for cookie in ["XDEBUG_SESSION=", "XDEBUG_TRIGGER="] {
+            assert!(stop.contains(cookie));
+        }
+        assert_eq!(stop.matches("Max-Age=0").count(), 2);
+        assert!(!stop.contains("location.reload()"));
+        assert!(helper.html.contains("ada&#39;s &amp; &lt;team&gt; + %"));
+        assert!(helper
+            .html
+            .contains("&quot;ada&#39;s &amp; &lt;team&gt; + %&quot;"));
+        assert!(!helper.html.contains("<team>"));
+        assert!(helper.html.contains("Browser extensions"));
+        assert_eq!(
+            std::fs::read_dir(webroot.path()).unwrap().count(),
+            before.len()
+        );
+        assert!(browser_helper("\n").is_err());
+        assert!(browser_helper("key\rvalue").is_err());
     }
 
     #[test]
