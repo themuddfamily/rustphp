@@ -6,6 +6,12 @@ license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: deployment to remote servers (local/mounted folders, SFTP via ssh/scp, rsync, FTP via curl), path mappings and sync planning"
 
+[features]
+default = []
+# Remote-interpreter acceptance tests need Python package management; ordinary
+# deployment and the PHP-only UI do not.
+python = ["rustphp-packages/python"]
+
 [dependencies]
 rustphp-run.workspace = true
 rustphp-project.workspace = true
@@ -16,4 +22,8 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-rustphp-packages = { workspace = true, features = ["python"] }
+rustphp-packages.workspace = true
+
+[[test]]
+name = "configured_remote_interpreters"
+required-features = ["python"]
