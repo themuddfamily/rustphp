@@ -1,6 +1,8 @@
 use super::*;
 use rustphp_project::configuration_types::ConfigurationType;
-use rustphp_project::php::{DockerTarget, IniDirective, PhpInterpreter, PhpTarget};
+use rustphp_project::php::{
+    ComposeTarget, DockerTarget, IniDirective, PhpInterpreter, PhpTarget, WslTarget,
+};
 use rustphp_project::RunConfigKind;
 use std::path::PathBuf;
 
@@ -132,6 +134,120 @@ fn scratches_run_from_the_project_root_with_the_autoloader() {
         cfg.type_options.as_ref().unwrap().kind,
         ConfigurationType::PhpScript
     );
+}
+
+#[test]
+fn debug_launches_forward_xdebug_and_map_docker_hosts_without_executing() {
+    let root = Path::new("/home/me/app");
+    let key = "RUSTPHP-321-7";
+    let mut cfg = php_script_config(&root.join("main.php"));
+    let spec = cfg.type_options.as_mut().unwrap();
+    for (name, value) in [
+        ("xdebug.mode", "debug"),
+        ("xdebug.start_with_request", "yes"),
+        ("xdebug.client_host", "host.docker.internal"),
+        ("xdebug.client_port", "9017"),
+        ("xdebug.idekey", key),
+    ] {
+        spec.php.directives.push(PhpDirective {
+            name: name.into(),
+            value: value.into(),
+        });
+    }
+    let docker = PhpInterpreter::remote(
+        "Docker",
+        PhpTarget::Docker(DockerTarget {
+            image: "php:8.4-cli".into(),
+            ..DockerTarget::default()
+        }),
+        "php",
+    );
+    let bound = bind_launch(lowered(&cfg), &registry(vec![docker], Some("Docker")), root).unwrap();
+    let (_, args) = program(&bound.config);
+    assert!(args.contains(&"-dxdebug.client_port=9017".into()));
+    assert!(args.contains(&format!("-dxdebug.idekey={key}")));
+    assert!(args.contains(&"-e".into()));
+    assert!(args.contains(&"XDEBUG_MODE=debug".into()));
+    if cfg!(target_os = "linux") {
+        assert!(args.contains(&"--add-host=host.docker.internal:host-gateway".into()));
+    }
+    assert!(args.contains(&"/opt/project/main.php".into()));
+    assert_eq!(bound.config.env["XDEBUG_TRIGGER"], key);
+    assert!(bound.config.env["XDEBUG_CONFIG"].contains("client_host=host.docker.internal"));
+    assert_eq!(
+        bound.mapper.map(Path::new("/opt/project/main.php")),
+        root.join("main.php")
+    );
+
+    // `compose exec` has its own -e placement and does not execute Docker here.
+    let compose = PhpInterpreter::remote(
+        "Compose",
+        PhpTarget::Compose(ComposeTarget {
+            service: "web".into(),
+            ..ComposeTarget::default()
+        }),
+        "php",
+    );
+    let (_, args) = program(
+        &bind_launch(
+            lowered(&cfg),
+            &registry(vec![compose], Some("Compose")),
+            root,
+        )
+        .unwrap()
+        .config,
+    );
+    let separator = args.iter().position(|arg| arg == "--").unwrap();
+    assert_eq!(&args[separator - 2..separator], ["-e", "XDEBUG_MODE=debug"]);
+    assert!(args.contains(&"-dxdebug.client_host=host.docker.internal".into()));
+}
+
+#[test]
+fn debug_server_uses_request_trigger_and_wsl_wrapper_is_not_executed() {
+    let root = Path::new("/home/me/app");
+    let mut cfg = RunConfig::default();
+    cfg.type_options = Some(
+        rustphp_project::configuration_types::ConfigurationSpec::new(
+            ConfigurationType::PhpBuiltInServer,
+        ),
+    );
+    let spec = cfg.type_options.as_mut().unwrap();
+    spec.php.directives.extend([
+        PhpDirective {
+            name: "xdebug.mode".into(),
+            value: "debug".into(),
+        },
+        PhpDirective {
+            name: "xdebug.start_with_request".into(),
+            value: "yes".into(),
+        },
+        PhpDirective {
+            name: "xdebug.idekey".into(),
+            value: "RUSTPHP-321-8".into(),
+        },
+    ]);
+    assert_eq!(debug_launch_key(spec), Some("RUSTPHP-321-8"));
+    let local = bind_launch(lowered(&cfg), &PathInterpreter, root).unwrap();
+    let (_, args) = program(&local.config);
+    assert!(args.contains(&"-dxdebug.start_with_request=trigger".into()));
+    assert!(!local.config.env.contains_key("XDEBUG_TRIGGER"));
+    assert_eq!(local.config.env["XDEBUG_MODE"], "debug");
+
+    let wsl = PhpInterpreter::remote("WSL", PhpTarget::Wsl(WslTarget::default()), "php");
+    let wrapped = bind_launch(lowered(&cfg), &registry(vec![wsl], Some("WSL")), root).unwrap();
+    let (program, args) = program(&wrapped.config);
+    assert_eq!(program, PathBuf::from("wsl.exe"));
+    assert!(args.contains(&"-dxdebug.start_with_request=trigger".into()));
+
+    // A normal Run, even one with user-configured Xdebug, is not a debug launch.
+    cfg.type_options
+        .as_mut()
+        .unwrap()
+        .php
+        .directives
+        .retain(|d| d.name != "xdebug.idekey");
+    let normal = bind_launch(lowered(&cfg), &PathInterpreter, root).unwrap();
+    assert!(!normal.config.env.contains_key("XDEBUG_MODE"));
 }
 
 #[test]

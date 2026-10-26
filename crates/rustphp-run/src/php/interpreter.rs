@@ -7,7 +7,7 @@
 //! on `PATH`.
 use std::path::{Path, PathBuf};
 
-use rustphp_project::configuration_types::ConfigurationSpec;
+use rustphp_project::configuration_types::{ConfigurationSpec, ConfigurationType};
 use rustphp_project::php::{PhpInterpreter, PhpInterpreters, PhpProjectSettings};
 use rustphp_project::{RunConfig, RunConfigKind};
 
@@ -119,6 +119,27 @@ pub struct BoundLaunch {
     pub mapper: PathMapper,
 }
 
+/// IDE-created debug launches carry a per-session key in their directives.
+/// Ordinary Run configurations (including user-configured Xdebug directives)
+/// must not acquire a debug trigger or override their environment.
+pub fn debug_launch_key(spec: &ConfigurationSpec) -> Option<&str> {
+    if !matches!(
+        spec.kind,
+        ConfigurationType::PhpScript | ConfigurationType::PhpBuiltInServer
+    ) || !spec
+        .php
+        .directives
+        .iter()
+        .any(|d| d.name == "xdebug.mode" && d.value == "debug")
+    {
+        return None;
+    }
+    spec.php.directives.iter().find_map(|d| {
+        (d.name == "xdebug.idekey" && d.value.starts_with("RUSTPHP-") && !d.value.is_empty())
+            .then_some(d.value.as_str())
+    })
+}
+
 fn spec_pairs(spec: &ConfigurationSpec) -> Vec<(String, String)> {
     spec.path_mappings
         .iter()
@@ -153,16 +174,46 @@ pub fn bind_launch(
         });
     };
     let mut config = lowered.clone();
+    let debug_key = debug_launch_key(&spec).map(str::to_owned);
+    let mut php_args = args.clone();
+    if let Some(key) = &debug_key {
+        let directive = |name: &str| {
+            spec.php
+                .directives
+                .iter()
+                .rev()
+                .find(|d| d.name == name)
+                .map(|d| d.value.as_str())
+        };
+        let host = directive("xdebug.client_host").unwrap_or("127.0.0.1");
+        let port = directive("xdebug.client_port").unwrap_or("9003");
+        config.env.insert("XDEBUG_MODE".into(), "debug".into());
+        config.env.insert(
+            "XDEBUG_CONFIG".into(),
+            format!("client_host={host} client_port={port} idekey={key}"),
+        );
+        if spec.kind == ConfigurationType::PhpScript {
+            config.env.insert("XDEBUG_TRIGGER".into(), key.clone());
+            config.env.insert("XDEBUG_SESSION".into(), key.clone());
+        } else {
+            // Do not debug the server itself or every request; the browser
+            // supplies the trigger for the request being debugged.
+            for arg in &mut php_args {
+                if arg == "-dxdebug.start_with_request=yes" {
+                    *arg = "-dxdebug.start_with_request=trigger".into();
+                }
+            }
+        }
+    }
     match select_runtime(&spec, lookup)? {
         PhpRuntime::Executable(php) => {
             config.kind = RunConfigKind::Program {
                 program: php,
-                args: args.clone(),
+                args: php_args,
             };
         }
         PhpRuntime::Interpreter(interpreter) => {
             // The parameters go inside the (possibly wrapped) PHP command.
-            let mut php_args = args.clone();
             php_args.extend(RunConfig::split_args(&lowered.parameters));
             if interpreter.target.is_remote() {
                 // `-dname=/local/path` (e.g. the scratch autoloader) names a target path.
@@ -183,7 +234,30 @@ pub fn bind_launch(
                 }
             }
             let cwd = lowered.working_dir_in(project_root);
-            let command = interpreter.command_line(project_root, &php_args, Some(&cwd))?;
+            let mut command = interpreter.command_line_with(
+                project_root,
+                &php_args,
+                Some(&cwd),
+                debug_key.is_some() && interpreter.target.is_remote(),
+            )?;
+            if debug_key.is_some() {
+                // The host process environment is not automatically forwarded by
+                // Docker/Compose. Supply Xdebug's override in the container too.
+                let env_option = match &interpreter.target {
+                    rustphp_project::php::PhpTarget::Docker(_) => {
+                        command.args.iter().position(|arg| arg == "--entrypoint=")
+                    }
+                    rustphp_project::php::PhpTarget::Compose(_) => {
+                        command.args.iter().position(|arg| arg == "--")
+                    }
+                    _ => None,
+                };
+                if let Some(index) = env_option {
+                    command
+                        .args
+                        .splice(index..index, ["-e".into(), "XDEBUG_MODE=debug".into()]);
+                }
+            }
             config.kind = RunConfigKind::Program {
                 program: command.program,
                 args: command.args,

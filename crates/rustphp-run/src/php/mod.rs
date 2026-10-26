@@ -20,8 +20,8 @@ use std::path::Path;
 
 pub use console_filters::{php_file_links, PathMapper};
 pub use interpreter::{
-    bind_launch, local_php, select_runtime, BoundLaunch, PathInterpreter, PhpInterpreterLookup,
-    PhpInterpreterRegistry, PhpRuntime,
+    bind_launch, debug_launch_key, local_php, select_runtime, BoundLaunch, PathInterpreter,
+    PhpInterpreterLookup, PhpInterpreterRegistry, PhpRuntime,
 };
 pub use preview::PreviewServer;
 pub use rustphp_project::configuration_types::php_script_config;

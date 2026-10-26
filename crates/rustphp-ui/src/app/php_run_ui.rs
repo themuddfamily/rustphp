@@ -129,6 +129,11 @@ impl IdeApp {
                 true
             }
             ConfigurationType::PhpWebPage => {
+                // Bind before opening: a fast local server can connect as soon as
+                // the browser sends its triggered request.
+                if debug && self.prepare_php_web_debug().is_none() {
+                    return true;
+                }
                 match rustphp_run::php::web_page_url(spec, debug) {
                     Ok(url) => {
                         let profile = Some(spec.php.browser.trim())
@@ -136,7 +141,7 @@ impl IdeApp {
                             .map(str::to_string);
                         self.open_web_url(&url, profile, false);
                         if debug {
-                            if let Some(port) = self.prepare_php_web_debug() {
+                            if let Some(port) = self.php_debug_listening {
                                 self.set_status(format!(
                                     "Opened {url} with the Xdebug trigger; listening for PHP debug connections on {port}"
                                 ));
@@ -148,8 +153,8 @@ impl IdeApp {
                 true
             }
             ConfigurationType::PhpHttpRequest => {
-                if debug {
-                    self.prepare_php_web_debug();
+                if debug && self.prepare_php_web_debug().is_none() {
+                    return true;
                 }
                 let root = self.project_root();
                 let text = match rustphp_run::php::http_request_text(spec, debug) {
@@ -190,7 +195,12 @@ impl IdeApp {
         }) else {
             return;
         };
-        if let Some(server) = BuiltinServer::from_spec(session, spec, false) {
+        let mut spec = spec.clone();
+        let debug_key = rustphp_run::php::debug_launch_key(&spec).map(str::to_owned);
+        if let Some(key) = &debug_key {
+            spec.php.ide_key = key.clone();
+        }
+        if let Some(server) = BuiltinServer::from_spec(session, &spec, debug_key.is_some()) {
             self.php_servers
                 .retain(|pending| pending.session != session);
             self.php_servers.push(server);
@@ -256,6 +266,36 @@ pub(super) mod tests {
             git_branch: None,
         });
         app
+    }
+
+    #[test]
+    fn debug_server_browser_uses_the_launch_key_after_readiness() {
+        let dir = crate::run_context::tests::ScratchDir::new("php-debug-server-url");
+        let mut app = app_with_project(&dir.0);
+        let mut cfg = RunConfig::default();
+        let mut spec = rustphp_project::configuration_types::ConfigurationSpec::new(
+            ConfigurationType::PhpBuiltInServer,
+        );
+        spec.port = 8137;
+        spec.php.open_in_browser = true;
+        spec.php.directives.extend([
+            rustphp_project::php_run::PhpDirective {
+                name: "xdebug.mode".into(),
+                value: "debug".into(),
+            },
+            rustphp_project::php_run::PhpDirective {
+                name: "xdebug.idekey".into(),
+                value: "RUSTPHP-42-1".into(),
+            },
+        ]);
+        cfg.type_options = Some(spec);
+        app.watch_php_server(42, &cfg);
+        assert_eq!(
+            app.php_servers[0].url,
+            "http://localhost:8137/?XDEBUG_SESSION_START=RUSTPHP-42-1"
+        );
+        assert_eq!(app.php_servers[0].session, 42);
+        let _ = std::fs::remove_dir_all(&dir.0);
     }
 
     #[test]
