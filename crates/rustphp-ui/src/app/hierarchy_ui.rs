@@ -1,8 +1,10 @@
 //! Captured hierarchy queries and class-diagram production.
 use super::*;
+#[cfg(feature = "python")]
 use crate::diagram_panel::DiagramClass;
 
 impl IdeApp {
+    #[cfg(feature = "python")]
     fn sync_hierarchy_buffers(&self) {
         for (index, tab) in self.tabs.iter().enumerate() {
             if tab.state.language == Language::Python {
@@ -18,13 +20,16 @@ impl IdeApp {
         if self.web_hierarchy(kind) {
             return;
         }
-        let Some(index) = self.active else { return };
-        self.sync_analysis_now();
-        let Some((_, file)) = self.analysis_file(index) else {
-            return;
-        };
-        let caret = self.tabs[index].state.primary().head();
-        self.show_hierarchy_at(kind, file.path.clone(), TextRange::empty(caret));
+        #[cfg(feature = "python")]
+        {
+            let Some(index) = self.active else { return };
+            self.sync_analysis_now();
+            let Some((_, file)) = self.analysis_file(index) else {
+                return;
+            };
+            let caret = self.tabs[index].state.primary().head();
+            self.show_hierarchy_at(kind, file.path.clone(), TextRange::empty(caret));
+        }
     }
 
     pub(super) fn refresh_hierarchy(&mut self, kind: HierarchyKind) {
@@ -38,16 +43,34 @@ impl IdeApp {
             if self.web_language(&path).is_some() && self.web_hierarchy(kind) {
                 return;
             }
+            #[cfg(feature = "python")]
             self.show_hierarchy_at(kind, path, range);
         }
     }
 
+    #[cfg(not(feature = "python"))]
     pub(super) fn show_hierarchy_at(
         &mut self,
         kind: HierarchyKind,
         path: PathBuf,
         range: TextRange,
     ) {
+        if Language::from_path(&path) == Language::Php {
+            self.php_hierarchy_at(kind, &path, range.start().into());
+        }
+    }
+
+    #[cfg(feature = "python")]
+    pub(super) fn show_hierarchy_at(
+        &mut self,
+        kind: HierarchyKind,
+        path: PathBuf,
+        range: TextRange,
+    ) {
+        if Language::from_path(&path) == Language::Php {
+            self.php_hierarchy_at(kind, &path, range.start().into());
+            return;
+        }
         self.sync_hierarchy_buffers();
         let Some(analysis) = self
             .project
@@ -142,6 +165,17 @@ impl IdeApp {
         self.bottom = Some(BottomTool::Hierarchy);
     }
 
+    #[cfg(not(feature = "python"))]
+    pub(super) fn expand_call_node(
+        &mut self,
+        _path: &Path,
+        _range: TextRange,
+        _kind: HierarchyKind,
+    ) {
+        // PHP call hierarchies are handled by the language server, not Python's semantic index.
+    }
+
+    #[cfg(feature = "python")]
     pub(super) fn expand_call_node(&mut self, path: &Path, range: TextRange, kind: HierarchyKind) {
         self.sync_hierarchy_buffers();
         let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else {
@@ -180,7 +214,16 @@ impl IdeApp {
             .set_children(&path.to_path_buf(), range, children);
     }
 
+    /// Navigate → Show Diagram: PHP class diagrams without Python semantic queries.
+    #[cfg(not(feature = "python"))]
+    pub(super) fn show_diagram(&mut self) {
+        if !self.php_show_diagram() {
+            self.set_status("Show Diagram works for PHP files in a project");
+        }
+    }
+
     /// Navigate → Show Diagram: UML class diagram of the active file (plus direct bases from other files).
+    #[cfg(feature = "python")]
     pub(super) fn show_diagram(&mut self) {
         if self.php_show_diagram() {
             return;
@@ -368,7 +411,33 @@ impl IdeApp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn python_hierarchy_queries_are_unavailable_without_python() {
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.show_hierarchy_at(
+            HierarchyKind::Subtypes,
+            PathBuf::from("missing.py"),
+            TextRange::empty(TextSize::new(0)),
+        );
+        app.expand_call_node(
+            Path::new("missing.py"),
+            TextRange::empty(TextSize::new(0)),
+            HierarchyKind::Callers,
+        );
+        assert!(app.hierarchy_panel.roots.is_empty());
+        app.show_diagram();
+        assert_eq!(
+            app.status.as_ref().map(|s| s.0.as_str()),
+            Some("Show Diagram works for PHP files in a project")
+        );
+    }
+}
+
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     use crate::editor::Caret;
