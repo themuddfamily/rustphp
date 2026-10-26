@@ -12,9 +12,9 @@ use rustphp_core::{TaskError, TaskHandle, TaskManager};
 use rustphp_project::ProjectScope;
 #[cfg(feature = "python")]
 use rustphp_text::DocumentId;
-use std::{sync::Arc, time::Duration};
 #[cfg(feature = "python")]
 use std::{path::PathBuf, time::Instant};
+use std::{sync::Arc, time::Duration};
 
 #[cfg(feature = "python")]
 type Buffers = Vec<(DocumentId, u64, Option<PathBuf>)>;
