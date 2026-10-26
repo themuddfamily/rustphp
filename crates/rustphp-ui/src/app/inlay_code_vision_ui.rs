@@ -2,19 +2,23 @@
 //! repository HEAD refresh, producer scheduling and exact-declaration clicks.
 #[cfg(feature = "python")]
 use super::inlay_code_vision::{Availability, Lenses, ProjectSnapshot, Request, Stamp};
+#[cfg(feature = "python")]
 use super::inlay_code_vision::{Options, RepoSnapshot, Scheduler};
 use super::*;
 use crate::editor::code_vision_view::{Display, FindUsagesTarget};
+#[cfg(feature = "python")]
 use rustphp_core::{TaskError, TaskHandle, TaskManager};
+#[cfg(feature = "python")]
 use rustphp_project::ProjectScope;
+#[cfg(feature = "python")]
 use rustphp_text::DocumentId;
-use std::{
-    path::PathBuf,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
+#[cfg(feature = "python")]
+use std::{path::PathBuf, time::Instant};
 
+#[cfg(feature = "python")]
 type Buffers = Vec<(DocumentId, u64, Option<PathBuf>)>;
+#[cfg(feature = "python")]
 #[derive(Default)]
 struct ContentClock {
     generation: u64,
@@ -22,11 +26,13 @@ struct ContentClock {
     scope: Option<ProjectScope>,
     buffers: Buffers,
 }
+#[cfg(feature = "python")]
 fn advance(generation: &mut u64) {
     *generation = generation
         .checked_add(1)
         .expect("Code Vision generation exhausted");
 }
+#[cfg(feature = "python")]
 impl ContentClock {
     fn observe(&mut self, scope: Option<ProjectScope>, mut buffers: Buffers) {
         buffers.sort();
@@ -68,11 +74,13 @@ impl ContentClock {
         }
     }
 }
+#[cfg(feature = "python")]
 struct HeadJob {
     root: PathBuf,
     event_generation: u64,
     handle: TaskHandle<Option<String>>,
 }
+#[cfg(feature = "python")]
 #[derive(Default)]
 struct RepositoryCache {
     root: Option<PathBuf>,
@@ -82,6 +90,7 @@ struct RepositoryCache {
     job: Option<HeadJob>,
     last_refresh: Option<Instant>,
 }
+#[cfg(feature = "python")]
 impl RepositoryCache {
     fn maintain(&mut self, root: Option<PathBuf>, event_generation: u64) {
         if self.root != root || self.event_generation != event_generation {
@@ -170,12 +179,16 @@ struct FindJob {
 }
 /// Root adds one Default Runtime field and temporarily takes it when calling
 /// App methods. No source scans/blame/HEAD reads occur on the UI thread.
+#[cfg(feature = "python")]
 type CachedFiles = (u64, Arc<Vec<PathBuf>>, Arc<[PathBuf]>);
 
 #[derive(Default)]
 pub(super) struct Runtime {
+    #[cfg(feature = "python")]
     scheduler: Scheduler,
+    #[cfg(feature = "python")]
     clock: ContentClock,
+    #[cfg(feature = "python")]
     repo: RepositoryCache,
     #[cfg(feature = "python")]
     request: Option<Request>,
@@ -184,6 +197,7 @@ pub(super) struct Runtime {
     find: Option<FindJob>,
     #[cfg(feature = "python")]
     queued_find: Option<(Request, FindUsagesTarget)>,
+    #[cfg(feature = "python")]
     files: Option<CachedFiles>,
 }
 impl Drop for Runtime {
@@ -192,10 +206,12 @@ impl Drop for Runtime {
     }
 }
 impl Runtime {
+    #[cfg(feature = "python")]
     pub(super) fn gutter_catalogue(&mut self, index: &rustphp_search::FileIndex) -> Arc<[PathBuf]> {
         self.catalogue(index)
     }
     /// Shared watcher/buffer authority remains usable with all Code Vision flags off.
+    #[cfg(feature = "python")]
     pub(super) fn gutter_content_generation(
         &mut self,
         scope: Option<ProjectScope>,
@@ -207,15 +223,24 @@ impl Runtime {
     /// Root calls for every drained non-Access event BEFORE its .git/.rustphp
     /// filtering, and calls note_rescan for errors/overflow/manual refresh.
     pub fn note_fs_event(&mut self, event: &notify::Event) {
+        #[cfg(feature = "python")]
         self.clock.event(event);
+        #[cfg(not(feature = "python"))]
+        let _ = event;
     }
     pub fn note_rescan(&mut self) {
-        advance(&mut self.clock.generation);
-        advance(&mut self.clock.repository);
+        #[cfg(feature = "python")]
+        {
+            advance(&mut self.clock.generation);
+            advance(&mut self.clock.repository);
+        }
     }
     pub fn cancel(&mut self) {
-        self.scheduler.cancel();
-        self.repo.cancel();
+        #[cfg(feature = "python")]
+        {
+            self.scheduler.cancel();
+            self.repo.cancel();
+        }
         #[cfg(feature = "python")]
         {
             self.request = None;
@@ -231,6 +256,7 @@ impl Runtime {
             .as_ref()
             .filter(|display| display.matches(state))
     }
+    #[cfg(feature = "python")]
     fn catalogue(&mut self, index: &rustphp_search::FileIndex) -> Arc<[PathBuf]> {
         let generation = index.generation();
         let Some(files) = index.files() else {
@@ -279,9 +305,11 @@ impl IdeApp {
     /// Once per frame AFTER watcher drain/index maintenance/open-buffer sync.
     /// Runtime is passed explicitly so Root can integrate without borrow splitting.
     pub(super) fn code_vision_tick(&mut self, runtime: &mut Runtime, ctx: &egui::Context) {
+        let usages_enabled = self.settings.editor.code_vision_usages;
+        #[cfg(feature = "python")]
         let options = Options {
             returns: self.settings.editor.inlay_return_hints,
-            usages: self.settings.editor.code_vision_usages,
+            usages: usages_enabled,
             authors: self.settings.editor.code_vision_author,
         };
         let Some(index) = self.active.filter(|index| self.tabs.get(*index).is_some()) else {
@@ -289,7 +317,7 @@ impl IdeApp {
             return;
         };
         if self.tabs[index].state.language == Language::Php {
-            self.php_code_vision_tick(runtime, index, options, ctx);
+            self.php_code_vision_tick(runtime, index, usages_enabled, ctx);
             return;
         }
         #[cfg(feature = "python")]
@@ -440,10 +468,10 @@ impl IdeApp {
         &mut self,
         runtime: &mut Runtime,
         index: usize,
-        options: Options,
+        usages_enabled: bool,
         ctx: &egui::Context,
     ) {
-        if !options.usages
+        if !usages_enabled
             || self.safe_mode
             || self.settings.power_save_mode
             || self.tabs[index].state.is_large_file()
