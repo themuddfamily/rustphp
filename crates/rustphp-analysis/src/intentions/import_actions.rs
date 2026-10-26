@@ -267,6 +267,7 @@ pub fn requests(
                 ));
             }
         }
+        #[cfg(feature = "python")]
         if level == 0 {
             let root = module.split('.').next().unwrap();
             let dist =
