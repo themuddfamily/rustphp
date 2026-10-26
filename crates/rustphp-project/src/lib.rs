@@ -6,6 +6,7 @@ pub mod document_tools;
 pub mod env;
 pub mod environment_manager;
 pub mod files;
+#[cfg(feature = "python")]
 pub mod framework_catalog;
 pub mod interpreter;
 #[cfg(all(test, unix))]
@@ -37,6 +38,7 @@ pub mod sphinx;
 pub mod data_formats;
 
 pub mod data_schemas;
+#[cfg(feature = "python")]
 pub mod frameworks;
 #[cfg(feature = "python")]
 pub mod manage_py;

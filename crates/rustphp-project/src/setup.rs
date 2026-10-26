@@ -51,6 +51,11 @@ pub enum ProjectKind {
 }
 impl ProjectKind {
     pub fn all() -> &'static [Self] {
+        #[cfg(not(feature = "python"))]
+        {
+            return &[Self::Empty, Self::Angular, Self::React, Self::Vue, Self::Html5];
+        }
+        #[cfg(feature = "python")]
         &[
             Self::Pure,
             Self::Empty,
