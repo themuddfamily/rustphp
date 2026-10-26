@@ -38,6 +38,7 @@ use rustphp_syntax::SyntaxNode;
 
 pub mod candidate;
 pub mod fragments;
+#[cfg(feature = "python")]
 pub mod imports;
 pub mod php;
 pub mod php_preview;

@@ -1,8 +1,14 @@
 //! Python-specific CST style and guarded class-member arrangement.
 use crate::*;
-use rustphp_semantic::{edit_helpers::Edit, FileInfo};
-use rustphp_settings::python_style::{Arrangement, Wrap};
+use rustphp_settings::python_style::Wrap;
+#[cfg(feature = "python")]
+use rustphp_semantic::FileInfo;
+#[cfg(feature = "python")]
+use rustphp_settings::python_style::Arrangement;
 use rustphp_syntax::ast::{self, AstNode};
+
+// CST style edits are byte-range replacements, independent of Python semantic analysis.
+type Edit = (TextRange, String);
 
 pub(super) fn space(previous: &Tok, current: &Tok, options: &FormatOptions, default: bool) -> bool {
     let style = &options.python;
@@ -502,12 +508,14 @@ fn apply_checked(source: &str, mut edits: Vec<Edit>) -> Result<String, FormatErr
 /// Rearrange only independent class definitions with inert headers. Class
 /// execution order, decorators, duplicate names and computed defaults remain
 /// authoritative: such regions are left in their original order.
+#[cfg(feature = "python")]
 pub fn arrange(file: &FileInfo, options: &Arrangement) -> Vec<Edit> {
     arrange_inner(file, options, &Default::default())
 }
 
 /// Database-aware arrangement recognizes canonical abc.abstractmethod and its
 /// imported aliases; unknown or visibly retired decorators remain barriers.
+#[cfg(feature = "python")]
 pub fn arrange_with_db(
     db: &rustphp_semantic::Analysis,
     file: &FileInfo,
@@ -583,6 +591,7 @@ pub fn arrange_with_db(
     }
     arrange_inner(file, options, &abstract_decorators)
 }
+#[cfg(feature = "python")]
 fn arrange_inner(
     file: &FileInfo,
     options: &Arrangement,
@@ -682,6 +691,7 @@ fn arrange_inner(
     }
     edits
 }
+#[cfg(feature = "python")]
 fn safe_member(
     file: &FileInfo,
     statement: &ast::Stmt,
@@ -758,6 +768,7 @@ fn safe_member(
         _ => false,
     }
 }
+#[cfg(feature = "python")]
 fn member_name(statement: &ast::Stmt) -> String {
     match statement {
         ast::Stmt::FuncDef(function) => function.name_text().to_string(),
@@ -769,6 +780,7 @@ fn member_name(statement: &ast::Stmt) -> String {
         _ => String::new(),
     }
 }
+#[cfg(feature = "python")]
 fn category(
     statement: &ast::Stmt,
     abstract_decorators: &std::collections::HashSet<TextRange>,
@@ -1079,7 +1091,9 @@ fn wrap_from_imports(source: &str, options: &FormatOptions) -> Result<String, Fo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustphp_settings::python_style::{Imports, PythonStyle};
+    use rustphp_settings::python_style::PythonStyle;
+    #[cfg(feature = "python")]
+    use rustphp_settings::python_style::Imports;
     fn configured() -> FormatOptions {
         let mut options = FormatOptions::pep8();
         options.python.spaces.insert("assignment".into(), false);
@@ -1219,11 +1233,13 @@ mod tests {
         assert!(output.contains("with (\n"));
         assert_eq!(semantic_fingerprint(source), semantic_fingerprint(&output));
     }
+    #[cfg(feature = "python")]
     fn parsed_file(source: &str) -> std::sync::Arc<FileInfo> {
         let db = rustphp_semantic::Analysis::for_project(std::path::Path::new("/project"));
         let id = db.set_file_text(std::path::Path::new("/project/pkg/module.py"), source);
         db.file(id).unwrap()
     }
+    #[cfg(feature = "python")]
     #[test]
     fn import_preferences_join_group_wrap_and_preserve_requested_order() {
         let source = "from os import sep\nfrom os import path\nimport sys\n";
@@ -1249,6 +1265,7 @@ mod tests {
         );
         assert!(output.find("sep").unwrap() < output.find("path").unwrap());
     }
+    #[cfg(feature = "python")]
     fn apply_unchecked(source: &str, mut edits: Vec<Edit>) -> String {
         edits.sort_by_key(|(range, _)| range.start());
         let mut output = source.to_string();
@@ -1261,6 +1278,7 @@ mod tests {
         assert!(rustphp_syntax::parse(&output).errors().is_empty());
         output
     }
+    #[cfg(feature = "python")]
     #[test]
     fn arrangement_moves_only_independent_members_and_preserves_effectful_headers() {
         let source="class Example:\n    def zebra(self):\n        return 1\n    CONSTANT = 2\n    def alpha(self):\n        return 3\n";
@@ -1289,6 +1307,7 @@ mod tests {
 #[cfg(test)]
 mod authority_tests {
     use super::*;
+    #[cfg(feature = "python")]
     #[test]
     fn canonical_abstract_alias_arranges_but_visible_retirement_is_a_barrier() {
         let db = rustphp_semantic::Analysis::for_project(std::path::Path::new("/project"));

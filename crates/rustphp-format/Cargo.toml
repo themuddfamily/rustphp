@@ -6,6 +6,12 @@ license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: Black / PEP 8 style Python code formatter"
 
+[features]
+default = []
+# Python import optimization and semantic class arrangement require the
+# Python semantic model; native PHP and CST formatting do not.
+python = ["rustphp-semantic/python"]
+
 [dependencies]
 rustphp-core.workspace = true
 rustphp-settings.workspace = true
