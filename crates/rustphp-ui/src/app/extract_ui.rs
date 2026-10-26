@@ -12,7 +12,9 @@ use rustphp_refactor::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ExtractRequest {
     Callable,
+    #[cfg(feature = "python")]
     Field,
+    #[cfg(feature = "python")]
     Parameter,
     Superclass,
 }
@@ -347,8 +349,6 @@ impl IdeApp {
         if self.php_editor_tab().is_some() {
             let action = match request {
                 ExtractRequest::Callable => Action::ExtractMethod,
-                ExtractRequest::Field => Action::ExtractField,
-                ExtractRequest::Parameter => Action::ExtractParameter,
                 ExtractRequest::Superclass => Action::ExtractSuperclass,
             };
             self.php_refactor_action(action);
@@ -357,7 +357,11 @@ impl IdeApp {
         }
     }
 
-    pub(super) fn draw_extract_dialog(&mut self, _ctx: &egui::Context, _state: Box<ExtractState>) {
+    pub(super) fn draw_extract_dialog(
+        &mut self,
+        _ctx: &egui::Context,
+        _state: impl std::ops::Deref<Target = ExtractState>,
+    ) {
         // A Python extraction popup cannot be created in a PHP-only build.
         self.focus_editor = true;
     }

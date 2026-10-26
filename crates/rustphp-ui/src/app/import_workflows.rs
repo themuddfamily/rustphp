@@ -4,19 +4,18 @@ use super::*;
 #[cfg(feature = "python")]
 use rustphp_refactor::refactor2::FileOp;
 
+#[cfg(feature = "python")]
 #[derive(Default)]
 pub(super) struct State {
-    #[cfg(feature = "python")]
     pending: Option<(rustphp_text::DocumentId, u64, f64)>,
 }
 impl IdeApp {
     pub(super) fn optimize_imports_action(&mut self) {
         if let Some(i) = self.active_php_tab() {
             self.php_optimize_imports(i);
-            return;
         }
         #[cfg(feature = "python")]
-        {
+        if self.active_php_tab().is_none() {
             let Some(i) = self.active else { return };
             if self.tabs[i].state.doc.is_read_only() {
                 self.set_status("Cannot optimize read-only imports");

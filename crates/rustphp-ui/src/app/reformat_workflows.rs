@@ -1293,9 +1293,7 @@ impl IdeApp {
             } else {
                 self.reformat_code();
             }
-        } else if self.web_format() {
-            return;
-        } else {
+        } else if !self.web_format() {
             self.reformat_code();
         }
     }
@@ -1323,7 +1321,7 @@ impl IdeApp {
     pub(super) fn draw_reformat_dialog(
         &mut self,
         _ctx: &egui::Context,
-        _state: Box<ReformatState>,
+        _state: impl std::ops::Deref<Target = ReformatState>,
     ) {
         self.set_status("Reformat File uses the native PHP formatter");
     }
