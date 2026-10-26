@@ -11,9 +11,9 @@ use std::process::Child;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{unbounded, Receiver};
 #[cfg(any(feature = "python", test))]
 use crossbeam_channel::Sender;
+use crossbeam_channel::{unbounded, Receiver};
 use rustphp_project::{Interpreter, RunConfig};
 use rustphp_run::{OutputChunk, OutputKind};
 use serde_json::{json, Value};
