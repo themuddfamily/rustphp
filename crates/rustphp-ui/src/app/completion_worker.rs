@@ -128,15 +128,17 @@ pub(super) enum TemplateQuery {
 pub(super) struct CompletionWorker {
     /// How long a request waits for its result before handing control back
     /// to the UI (which then shows the lookup's loading row).
+    #[cfg(feature = "python")]
     pub grace: Duration,
     /// The inference time budget of one lookup ([`INFERENCE_BUDGET`] in the
     /// IDE). It is wall-clock time, so a loaded machine (a cold typeshed
     /// world, parallel test threads) can exhaust it and yield fewer typed
     /// candidates; unit tests use a generous budget like `grace` so they
     /// check the candidates, not the machine's speed.
+    #[cfg(feature = "python")]
     pub inference_budget: Duration,
     /// Test hook: a slow provider (the worker sleeps this long first).
-    #[cfg(test)]
+    #[cfg(all(test, feature = "python"))]
     pub delay: Duration,
     #[cfg(feature = "python")]
     python: Option<Job<Vec<CompletionItem>>>,
@@ -151,6 +153,7 @@ pub(super) struct CompletionWorker {
     #[cfg(feature = "python")]
     large_done: Option<(Origin, Arc<LargeLookup>)>,
     /// `second_press` of the request whose result is being applied.
+    #[cfg(feature = "python")]
     resume: Option<bool>,
 }
 
@@ -158,17 +161,19 @@ impl Default for CompletionWorker {
     fn default() -> Self {
         Self {
             // Unit tests drive lookups synchronously unless they opt in.
+            #[cfg(feature = "python")]
             grace: if cfg!(test) {
                 Duration::from_secs(60)
             } else {
                 Duration::from_millis(30)
             },
+            #[cfg(feature = "python")]
             inference_budget: if cfg!(test) {
                 Duration::from_secs(60)
             } else {
                 INFERENCE_BUDGET
             },
-            #[cfg(test)]
+            #[cfg(all(test, feature = "python"))]
             delay: Duration::ZERO,
             #[cfg(feature = "python")]
             python: None,
@@ -182,6 +187,7 @@ impl Default for CompletionWorker {
             large: None,
             #[cfg(feature = "python")]
             large_done: None,
+            #[cfg(feature = "python")]
             resume: None,
         }
     }
@@ -215,6 +221,7 @@ impl CompletionWorker {
 
     /// The `second_press` recorded with the request whose result is being
     /// applied now, if any.
+    #[cfg(feature = "python")]
     pub fn take_resume(&mut self) -> Option<bool> {
         self.resume.take()
     }
@@ -332,9 +339,9 @@ impl IdeApp {
     /// Python file of the project. Its automatic lookups neither push the
     /// text into the analysis nor run a provider on the UI thread: the
     /// worker analyses the editor text (see [`IdeApp::large_file_lookup`]).
+    #[cfg(feature = "python")]
     pub(super) fn completes_in_background(&self, i: usize) -> bool {
-        #[cfg(feature = "python")]
-        return self.project.is_some()
+        self.project.is_some()
             && !self.remote_bound(i)
             && !self.is_large_file_placeholder(i)
             && self.tabs.get(i).is_some_and(|tab| {
@@ -347,12 +354,7 @@ impl IdeApp {
                         .path
                         .as_ref()
                         .is_some_and(|path| !path.starts_with("<typeshed>"))
-            });
-        #[cfg(not(feature = "python"))]
-        {
-            let _ = i;
-            false
-        }
+            })
     }
 
     /// An automatic lookup in large editor `i` for the identifier starting at
@@ -626,6 +628,7 @@ impl IdeApp {
 
     /// Opens the lookup with only its loading row while a request runs: it
     /// follows the caret like a lookup and commits nothing.
+    #[cfg(feature = "python")]
     pub(super) fn show_loading_lookup(&mut self, prefix_start: TextSize, explicit: bool) {
         let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else {
             return;
@@ -736,11 +739,6 @@ impl IdeApp {
         }
         self.completion_worker.pending()
     }
-
-    #[cfg(not(feature = "python"))]
-    pub(super) fn poll_completion_worker(&mut self) -> bool {
-        false
-    }
 }
 
 #[cfg(all(test, feature = "python"))]
@@ -756,6 +754,6 @@ mod php_only_tests {
         let app = IdeApp::new(Settings::default(), None);
         assert!(!app.completion_worker.pending());
         assert!(!app.completion_worker.template_pending());
-        assert!(!app.completes_in_background(0));
+        assert!(!app.completion_loading());
     }
 }

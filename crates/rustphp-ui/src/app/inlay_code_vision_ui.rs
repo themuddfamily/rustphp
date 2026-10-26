@@ -888,6 +888,7 @@ mod tests {
 #[cfg(all(test, not(feature = "python")))]
 mod php_only_tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn native_php_code_vision_tick_and_find_keep_working_without_python_analysis() {

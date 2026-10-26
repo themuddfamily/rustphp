@@ -8,11 +8,17 @@ pub(super) struct BasicCompletionUi {
     worker: Option<PackageWorker>,
 }
 struct PackageCompletionJob {
+    #[cfg(feature = "python")]
     editor: egui::Id,
+    #[cfg(feature = "python")]
     version: u64,
+    #[cfg(feature = "python")]
     caret: TextSize,
+    #[cfg(feature = "python")]
     start: TextSize,
+    #[cfg(feature = "python")]
     explicit: bool,
+    #[cfg(feature = "python")]
     receiver: crossbeam_channel::Receiver<Result<Vec<CompletionItem>, String>>,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -845,10 +851,14 @@ impl IdeApp {
             let Some((start, query)) = package_query(&text, end) else {
                 return false;
             };
+            #[cfg(not(feature = "python"))]
+            let _ = start;
             if !explicit && matches!(&query,PackageQuery::Names(prefix) if prefix.len()<2) {
                 return true;
             }
+            #[cfg(feature = "python")]
             let editor = tab.view.id;
+            #[cfg(feature = "python")]
             let version = tab.state.doc.version();
             #[cfg(feature = "python")]
             let installed = self
@@ -858,6 +868,8 @@ impl IdeApp {
             #[cfg(not(feature = "python"))]
             let installed = Vec::new();
             let (tx, rx) = crossbeam_channel::bounded(1);
+            #[cfg(not(feature = "python"))]
+            let _ = rx;
             let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let token = cancelled.clone();
             self.basic_completion_ui
@@ -870,11 +882,17 @@ impl IdeApp {
                     cancelled: token,
                 });
             self.basic_completion_ui.packages = Some(PackageCompletionJob {
+                #[cfg(feature = "python")]
                 editor,
+                #[cfg(feature = "python")]
                 version,
+                #[cfg(feature = "python")]
                 caret,
+                #[cfg(feature = "python")]
                 start: TextSize::new(start as u32),
+                #[cfg(feature = "python")]
                 explicit,
+                #[cfg(feature = "python")]
                 receiver: rx,
                 cancelled,
             });
@@ -1108,6 +1126,7 @@ impl IdeApp {
             .collect();
         Some((start, items))
     }
+    #[cfg(feature = "python")]
     pub(super) fn poll_basic_completion(&mut self, ctx: &egui::Context) {
         let Some(job) = self.basic_completion_ui.packages.as_ref() else {
             return;
@@ -1225,6 +1244,7 @@ impl IdeApp {
 }
 
 /// Start of the identifier the caret at `caret` of `doc` ends.
+#[cfg(feature = "python")]
 pub(super) fn identifier_start(doc: &rustphp_text::Document, caret: TextSize) -> usize {
     let line = doc.line_range(doc.line_of(caret));
     let before = doc.slice(TextRange::new(line.start(), caret.max(line.start())));
