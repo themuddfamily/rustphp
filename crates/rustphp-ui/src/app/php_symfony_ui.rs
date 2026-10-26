@@ -5,6 +5,7 @@
 //! inspections, the Endpoints tool window, the "Run Symfony Command…"
 //! popup and Settings › PHP › Frameworks › Symfony.
 use super::*;
+use crate::endpoints_panel::{Endpoint, EndpointParam, ParamLocation};
 use rustphp_core::{TaskError, TaskHandle, TaskManager};
 use rustphp_run::php::symfony::{self, context, SymfonyProject, SymfonySettings};
 
@@ -254,7 +255,7 @@ impl IdeApp {
             .routes
             .iter()
             .filter(|route| !route.name.starts_with('_'))
-            .map(|route| rustphp_semantic::endpoints::Endpoint {
+            .map(|route| Endpoint {
                 framework: "Symfony",
                 methods: route.methods.split('|').map(str::to_string).collect(),
                 path: route.path.clone(),
@@ -284,9 +285,9 @@ impl IdeApp {
                     .split('{')
                     .skip(1)
                     .filter_map(|part| part.split_once('}'))
-                    .map(|(name, _)| rustphp_semantic::endpoints::EndpointParam {
+                    .map(|(name, _)| EndpointParam {
                         name: name.trim_start_matches('?').to_string(),
-                        location: rustphp_semantic::endpoints::ParamLocation::Path,
+                        location: ParamLocation::Path,
                         annotation: String::new(),
                     })
                     .collect(),
@@ -587,6 +588,9 @@ mod tests {
             .find(|e| e.path == "/blog/{slug}")
             .expect("endpoint");
         assert_eq!(endpoint.methods, ["GET", "HEAD"]);
+        assert_eq!(endpoint.framework, "Symfony");
+        assert!(endpoint.file.starts_with(&root));
+        assert!(endpoint.file.is_file());
         assert_eq!(endpoint.params[0].name, "slug");
         assert_eq!(endpoint.line, 18);
     }

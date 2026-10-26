@@ -15,6 +15,7 @@ use rustphp_semantic::php::laravel::{
 
 use super::*;
 use crate::a11y::{AccessibleCombo, DialogWindow};
+use crate::endpoints_panel::{Endpoint, EndpointParam, ParamLocation};
 use crate::i18n::tr_static;
 
 /// How often the files behind the index are checked for changes.
@@ -460,8 +461,7 @@ impl IdeApp {
     }
 
     /// Laravel routes for the Endpoints tool window.
-    pub(super) fn laravel_endpoints(&mut self) -> Vec<rustphp_semantic::endpoints::Endpoint> {
-        use rustphp_semantic::endpoints::{Endpoint, EndpointParam, ParamLocation};
+    pub(super) fn laravel_endpoints(&mut self) -> Vec<Endpoint> {
         let Some(laravel) = self.laravel_index() else {
             return Vec::new();
         };
@@ -1212,6 +1212,8 @@ mod tests {
                 "GET /users/{user} Closure (users.show)"
             ]
         );
+        assert_eq!(endpoints[1].framework, "Laravel");
+        assert_eq!(endpoints[1].file, dir.path().join("routes/web.php"));
         assert_eq!(endpoints[1].params[0].name, "user");
         // Not a Laravel project: no routes, no completion.
         let other = tempfile::tempdir().unwrap();
