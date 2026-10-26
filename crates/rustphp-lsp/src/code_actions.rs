@@ -9,6 +9,7 @@ use std::sync::Arc;
 use lsp_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, CodeActionResponse,
 };
+#[cfg(feature = "python")]
 use rustphp_analysis::inspections;
 use rustphp_core::TextRange;
 
@@ -132,6 +133,9 @@ pub fn code_action(
             )?);
         }
     }
+    // Import optimization is Python-only. PHP documents are routed to the
+    // native PHP server before reaching this handler.
+    #[cfg(feature = "python")]
     if allowed(only, &CodeActionKind::SOURCE_ORGANIZE_IMPORTS) {
         let edits = rustphp_format::imports::optimize_imports(
             &doc.file,

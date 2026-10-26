@@ -1327,6 +1327,11 @@ fn code_actions_offer_quick_fixes_intentions_and_optimize_imports() {
         Some(vec![CodeActionKind::SOURCE_ORGANIZE_IMPORTS]),
     );
     assert_eq!(organize.len(), 1);
+    assert_eq!(organize[0].title, "Optimize imports");
+    assert_eq!(
+        organize[0].kind,
+        Some(CodeActionKind::SOURCE_ORGANIZE_IMPORTS)
+    );
     let optimized = apply(src, &edits_for(organize[0].edit.as_ref().unwrap(), &uri));
     assert!(
         !optimized.contains("import sys") && optimized.contains("import os"),
