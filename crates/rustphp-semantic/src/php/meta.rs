@@ -696,10 +696,10 @@ pub fn array_shape_on_node(
                 } else {
                     super::phpdoc::parse(&format!("/** @return {type_name} */"), names).return_type
                 }
-            } else if let Some(class) = raw.trim().strip_suffix("::class") {
-                Some(PhpType::named(names.resolve_class_name(class.trim())))
             } else {
-                None
+                raw.trim()
+                    .strip_suffix("::class")
+                    .map(|class| PhpType::named(names.resolve_class_name(class.trim())))
             };
             let Some(ty) = ty else {
                 valid = false;
