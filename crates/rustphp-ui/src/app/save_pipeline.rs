@@ -51,6 +51,7 @@ fn stage(
 }
 
 impl IdeApp {
+    #[cfg(feature = "python")]
     pub(super) fn prepare_format_edits(
         &self,
         index: usize,
@@ -190,6 +191,15 @@ impl IdeApp {
             candidate,
             &formatted.edits,
         ))
+    }
+    #[cfg(not(feature = "python"))]
+    pub(super) fn prepare_format_edits(
+        &self,
+        _index: usize,
+        _candidate: &Document,
+        _carets: &[Caret],
+    ) -> anyhow::Result<Vec<Edit>> {
+        anyhow::bail!("Python formatting is unavailable in this build")
     }
     fn prepare_tab_save(
         &self,
@@ -627,6 +637,33 @@ mod php_format_save_tests {
         let expected = "<?php\nif ($ready) {\n    run();\n}\n";
         assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
         assert_eq!(app.tabs[index].state.doc.text(), expected);
+        assert!(app.tabs[index].state.undo());
+        assert_eq!(app.tabs[index].state.doc.text(), source);
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_save_uses_psr12_even_with_python_save_actions_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.php");
+        let source = "<?php\n$a=1;\n";
+        std::fs::write(&path, source).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(dir.path());
+        settings.code_style.php =
+            rustphp_settings::php_style::PhpStyle::preset("PSR-12").unwrap();
+        settings.code_style.format_on_save = true;
+        settings.code_style.cleanup_on_save = true;
+        settings.code_style.optimize_imports_on_save = true;
+        let mut app = IdeApp::new(settings, Some(dir.path().into()));
+        app.open_file(&path);
+        let index = app.active.unwrap();
+        let before = app.tabs[index].state.doc.undo_history().len();
+
+        assert!(app.save_tab_prepared(index));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "<?php\n$a = 1;\n");
+        assert_eq!(app.tabs[index].state.doc.text(), "<?php\n$a = 1;\n");
+        assert_eq!(app.tabs[index].state.doc.undo_history().len(), before + 1);
         assert!(app.tabs[index].state.undo());
         assert_eq!(app.tabs[index].state.doc.text(), source);
     }
