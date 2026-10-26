@@ -328,21 +328,29 @@ impl IdeApp {
         let source = self.data_files.source.clone();
         match command {
             Command::InstallRequirement => {
+                #[cfg(feature = "python")]
                 if let Some((_, spec)) = self.data_files.requirement.clone() {
                     self.install_package(&spec);
                 }
+                #[cfg(not(feature = "python"))]
+                self.set_status("Python package management is unavailable in this build");
             }
             Command::UpgradeRequirement => {
-                if !project_safe_mode {
-                    if let Some((name, _)) = self.data_files.requirement.clone() {
-                        self.configure_package_context();
-                        if let Some(error) = self.packages_panel.upgrade_from_editor(&name) {
-                            self.set_status(error);
-                        } else {
-                            self.bottom = Some(BottomTool::Packages);
+                #[cfg(feature = "python")]
+                {
+                    if !project_safe_mode {
+                        if let Some((name, _)) = self.data_files.requirement.clone() {
+                            self.configure_package_context();
+                            if let Some(error) = self.packages_panel.upgrade_from_editor(&name) {
+                                self.set_status(error);
+                            } else {
+                                self.bottom = Some(BottomTool::Packages);
+                            }
                         }
                     }
                 }
+                #[cfg(not(feature = "python"))]
+                self.set_status("Python package management is unavailable in this build");
             }
             Command::Format => self.data_format_active(),
             Command::Validate => {
@@ -888,16 +896,23 @@ impl IdeApp {
 
 impl IdeApp {
     pub(super) fn data_requirement_gutter(&mut self, index: usize, line: usize) {
-        let Some(requirement) =
-            rustphp_packages::parse_requirements(&self.tabs[index].state.doc.text())
-                .into_iter()
-                .find(|requirement| requirement.line == line + 1)
-        else {
-            return;
-        };
-        self.active = Some(index);
-        self.open_data_files();
-        self.data_files.requirement = Some((requirement.name, requirement.raw));
+        #[cfg(not(feature = "python"))]
+        {
+            let _ = (index, line);
+        }
+        #[cfg(feature = "python")]
+        {
+            let Some(requirement) =
+                rustphp_packages::parse_requirements(&self.tabs[index].state.doc.text())
+                    .into_iter()
+                    .find(|requirement| requirement.line == line + 1)
+            else {
+                return;
+            };
+            self.active = Some(index);
+            self.open_data_files();
+            self.data_files.requirement = Some((requirement.name, requirement.raw));
+        }
     }
     pub(super) fn data_copy_json_path(&mut self, ctx: &egui::Context) {
         let Some(index) = self.active else { return };

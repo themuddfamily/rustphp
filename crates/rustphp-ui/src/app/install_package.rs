@@ -1,5 +1,6 @@
 //! The "Install package" quick fix for an unresolved import, and imports
 //! resolving again once pip has changed the interpreter's packages.
+#![cfg(feature = "python")]
 
 use super::*;
 

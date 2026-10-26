@@ -135,6 +135,7 @@ fn actual_scanned_endpoint_menu_is_named_and_replacement_modal_safe() {
     assert_eq!(f.app.tabs[0].state.doc.text(), source);
     assert!(!f.app.tabs[0].state.doc.can_undo());
 }
+#[cfg(feature = "python")]
 fn installed(name: &str) -> rustphp_packages::InstalledPackage {
     rustphp_packages::InstalledPackage {
         name: name.into(),
@@ -144,6 +145,7 @@ fn installed(name: &str) -> rustphp_packages::InstalledPackage {
         summary: None,
     }
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_installed_package_menu_has_exact_provider_identity_and_modal_ownership() {
     let Some(python) = ["python3", "python"]

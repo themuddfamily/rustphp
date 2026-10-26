@@ -10,7 +10,7 @@ description = "RustPHP IDE: inspections, quick fixes and code intentions"
 default = ["python"]
 # Python-only code smells, deprecation, argument/type and version compatibility
 # inspections. Native PHP inspections and shared policy/quick-fix APIs remain.
-python = ["rustphp-semantic/python", "rustphp-packages/python"]
+python = ["rustphp-semantic/python", "rustphp-packages/python", "rustphp-project/python"]
 
 [dependencies]
 rustphp-search.workspace = true

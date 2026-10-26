@@ -7,6 +7,7 @@ use rustphp_project::setup::{CommandTask, Setup, SetupAction, SetupError, SetupE
 
 enum Running {
     Command(CommandTask),
+    #[cfg(feature = "python")]
     Pip,
     WorkspaceChoice(PathBuf),
 }
@@ -58,6 +59,7 @@ impl ProjectSetup {
     pub(super) fn quit_guard_state(&self) -> String {
         let running = match &self.running {
             Some(Running::Command(task)) => format!("command:{}", task.quit_guard_state()),
+            #[cfg(feature = "python")]
             Some(Running::Pip) => "pip".into(),
             Some(Running::WorkspaceChoice(path)) => format!("choice:{path:?}"),
             None => "idle".into(),
@@ -175,6 +177,7 @@ impl IdeApp {
                         break;
                     }
                 },
+                #[cfg(feature = "python")]
                 Some(Running::Pip) => match self.packages_panel.take_finished() {
                     Some(code) => {
                         let detail = self
@@ -196,10 +199,11 @@ impl IdeApp {
                 },
                 None => {
                     let uv = find_on_path("uv");
-                    let Some(action) = setup
-                        .service
-                        .next_action(self.packages_panel.is_running(), uv.as_deref())
-                    else {
+                    #[cfg(feature = "python")]
+                    let pip_running = self.packages_panel.is_running();
+                    #[cfg(not(feature = "python"))]
+                    let pip_running = false;
+                    let Some(action) = setup.service.next_action(pip_running, uv.as_deref()) else {
                         break;
                     };
                     match action {
@@ -228,21 +232,30 @@ impl IdeApp {
                             interpreter,
                             requirements,
                         } => {
-                            match rustphp_packages::install_requirements_with(
-                                &interpreter,
-                                &requirements,
-                                &[],
-                            ) {
-                                Ok(task) => {
-                                    self.packages_panel.adopt_task(task);
-                                    self.bottom = Some(BottomTool::Packages);
-                                    self.set_status("Installing requirements into .venv…");
-                                    setup.running = Some(Running::Pip);
+                            #[cfg(feature = "python")]
+                            {
+                                match rustphp_packages::install_requirements_with(
+                                    &interpreter,
+                                    &requirements,
+                                    &[],
+                                ) {
+                                    Ok(task) => {
+                                        self.packages_panel.adopt_task(task);
+                                        self.bottom = Some(BottomTool::Packages);
+                                        self.set_status("Installing requirements into .venv…");
+                                        setup.running = Some(Running::Pip);
+                                    }
+                                    Err(error) => setup.service.complete(Err(SetupError::Failed(
+                                        format!("Cannot install requirements: {error}"),
+                                    ))),
                                 }
-                                Err(error) => setup.service.complete(Err(SetupError::Failed(
-                                    format!("Cannot install requirements: {error}"),
-                                ))),
                             }
+                            #[cfg(not(feature = "python"))]
+                            setup.service.complete(Err(SetupError::Failed(
+                                "Python package management is unavailable in this build".into(),
+                            )));
+                            #[cfg(not(feature = "python"))]
+                            let _ = (interpreter, requirements);
                         }
                         SetupAction::SelectEnvironment { interpreter } => {
                             let root = setup.service.root.clone();

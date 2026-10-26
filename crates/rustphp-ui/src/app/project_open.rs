@@ -156,6 +156,7 @@ impl IdeApp {
             self.php_native.reset();
             self.http_panel.stop_all();
             self.py_console.stop_quit_process();
+            #[cfg(feature = "python")]
             self.packages_panel.stop_quit_process();
             self.test_panel.stop();
             self.git_panel.git_jobs.cancel();

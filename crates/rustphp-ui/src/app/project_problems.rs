@@ -502,32 +502,37 @@ impl IdeApp {
             }
         });
         if self.tool_lists.vulnerabilities {
-            let interpreter = self
-                .project
-                .as_ref()
-                .and_then(|project| project.interpreter.as_ref())
-                .map(|interpreter| interpreter.path.clone());
-            let (installed, advisories) = self
-                .packages_panel
-                .inspection_snapshot(interpreter.as_deref());
-            ui.label("OSV results from the selected interpreter's Python Packages ledger. An empty result is meaningful only after an explicit check.");
-            if ui
-                .button("Open Python Packages / Check vulnerabilities…")
-                .clicked()
+            #[cfg(feature = "python")]
             {
-                self.bottom = Some(BottomTool::Packages);
+                let interpreter = self
+                    .project
+                    .as_ref()
+                    .and_then(|project| project.interpreter.as_ref())
+                    .map(|interpreter| interpreter.path.clone());
+                let (installed, advisories) = self
+                    .packages_panel
+                    .inspection_snapshot(interpreter.as_deref());
+                ui.label("OSV results from the selected interpreter's Python Packages ledger. An empty result is meaningful only after an explicit check.");
+                if ui
+                    .button("Open Python Packages / Check vulnerabilities…")
+                    .clicked()
+                {
+                    self.bottom = Some(BottomTool::Packages);
+                }
+                if installed.is_none() {
+                    ui.label(
+                        "Load the interpreter's package inventory before checking vulnerabilities.",
+                    );
+                }
+                for (package, version, id) in advisories {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{package} {version}"));
+                        ui.hyperlink_to(&id, format!("https://osv.dev/vulnerability/{id}"));
+                    });
+                }
             }
-            if installed.is_none() {
-                ui.label(
-                    "Load the interpreter's package inventory before checking vulnerabilities.",
-                );
-            }
-            for (package, version, id) in advisories {
-                ui.horizontal(|ui| {
-                    ui.label(format!("{package} {version}"));
-                    ui.hyperlink_to(&id, format!("https://osv.dev/vulnerability/{id}"));
-                });
-            }
+            #[cfg(not(feature = "python"))]
+            ui.label("Python dependency vulnerabilities are unavailable in this build");
             return true;
         }
         if project

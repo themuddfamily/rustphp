@@ -11,7 +11,9 @@ pub(super) struct EditorState {
 #[derive(Clone, Debug)]
 pub(super) enum Request {
     Editor(EditorRequest),
+    #[cfg(feature = "python")]
     Install(String),
+    #[cfg(feature = "python")]
     AddRequirement(String),
     Replace {
         range: TextRange,
@@ -19,6 +21,7 @@ pub(super) enum Request {
         title: String,
     },
 }
+#[cfg(feature = "python")]
 fn requirement_actions(path: &Path, text: &str, caret: TextSize) -> Vec<(String, Request)> {
     if !path
         .file_name()
@@ -118,6 +121,7 @@ impl IdeApp {
         let tab = &self.tabs[index];
         let caret = tab.state.primary().head();
         let text = tab.state.doc.text();
+        #[cfg(feature = "python")]
         let path = tab.state.path.clone();
         let selected = tab.state.primary().has_selection();
         let mut out = Vec::new();
@@ -132,6 +136,7 @@ impl IdeApp {
             );
             // Dependency suggestions come from actual import bindings, with the
             // maintained import-name→distribution mapping (yaml→PyYAML).
+            #[cfg(feature = "python")]
             if let Some(binding) = file
                 .scopes
                 .bindings
@@ -169,6 +174,7 @@ impl IdeApp {
                     .map(|(title, request)| (title, Request::Editor(request))),
             )
         }
+        #[cfg(feature = "python")]
         if let Some(path) = path {
             out.extend(requirement_actions(&path, &text, caret))
         }
@@ -270,7 +276,9 @@ impl IdeApp {
                 }
             }
             Request::Editor(EditorRequest::NavigateTest) => self.go_to_test(),
+            #[cfg(feature = "python")]
             Request::Install(spec) => self.install_package(spec),
+            #[cfg(feature = "python")]
             Request::AddRequirement(spec) => {
                 if let Err(error) = self.add_dependency_to_requirements(spec) {
                     self.set_status(error)
@@ -288,6 +296,7 @@ impl IdeApp {
             self.intention_menu.editor = Some(state)
         }
     }
+    #[cfg(feature = "python")]
     fn add_dependency_to_requirements(&mut self, spec: &str) -> Result<(), String> {
         if self.safe_mode {
             return Err("Trust the project before adding a dependency file".into());
@@ -359,7 +368,7 @@ impl IdeApp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     fn app(source: &str) -> (IdeApp, tempfile::TempDir) {

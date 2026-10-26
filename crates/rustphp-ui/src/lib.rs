@@ -71,6 +71,7 @@ pub mod notebook_view;
 pub mod notebook_view;
 pub mod notifications;
 pub mod other_vcs_panel;
+#[cfg(feature = "python")]
 pub mod packages_panel;
 pub mod parsed_field;
 mod performance_trace;
