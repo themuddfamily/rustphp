@@ -126,6 +126,7 @@ fn project_new_delegates_real_template_dialog_unicode_creation_and_collision() {
     );
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn exclusive_python_package_creation_preserves_existing_initializer_and_refuses_escape() {
     let root = tempfile::tempdir().unwrap();
@@ -138,6 +139,51 @@ fn exclusive_python_package_creation_preserves_existing_initializer_and_refuses_
         "preserved\n"
     );
     assert!(create_python_package(root.path(), "../escape").is_err());
+}
+
+#[test]
+fn php_class_creation_preserves_existing_file_and_rejects_escape() {
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = Settings::default();
+    settings.trust_project(root.path());
+    let mut app = IdeApp::new(settings, Some(root.path().to_path_buf()));
+    app.project_new_template(root.path().to_path_buf(), "PHP Class".into());
+    let Dialog::NewPhpClass(mut state) = std::mem::replace(&mut app.dialog, Dialog::None) else {
+        panic!("New › PHP Class did not open the native dialog")
+    };
+    state.directory = root.path().display().to_string();
+    state.request.name = "Order".into();
+    let existing = root.path().join("Order.php");
+    std::fs::write(&existing, "<?php // existing\n").unwrap();
+    assert!(app.create_php_class(&state).is_err());
+    assert_eq!(
+        std::fs::read_to_string(&existing).unwrap(),
+        "<?php // existing\n"
+    );
+
+    state.request.name = "Escape".into();
+    state.directory = root.path().join("../escape").display().to_string();
+    assert!(app.create_php_class(&state).is_err());
+    assert!(!root
+        .path()
+        .parent()
+        .unwrap()
+        .join("escape/Escape.php")
+        .exists());
+
+    state.request.name = "NewOrder".into();
+    state.directory = root.path().display().to_string();
+    app.create_php_class(&state).unwrap();
+    let created = root.path().join("NewOrder.php");
+    let text = std::fs::read_to_string(&created).unwrap();
+    assert!(
+        rustphp_syntax::php::parse(&text).errors().is_empty(),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&existing).unwrap(),
+        "<?php // existing\n"
+    );
 }
 
 #[test]
