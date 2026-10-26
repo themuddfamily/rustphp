@@ -18,7 +18,7 @@ mod install_tests;
 #[cfg(feature = "python")]
 mod naming;
 mod references_names;
-mod secret_names;
+pub(crate) mod secret_names;
 #[cfg(feature = "python")]
 mod security;
 #[cfg(feature = "python")]
