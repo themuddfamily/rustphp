@@ -4404,7 +4404,8 @@ impl IdeApp {
             return Vec::new();
         }
         let Some(db) = self.php_index_db() else {
-            return Vec::new();
+            let text = self.tabs[i].state.doc.text();
+            return templates::php_context::php_variables_at(&text, usize::from(at));
         };
         let tab = &self.tabs[i];
         let path = tab
@@ -4441,6 +4442,11 @@ impl IdeApp {
                     }
                 })
                 .collect();
+        // In incomplete code and between PHP islands the analyzer may not
+        // produce an environment; retain the variables from the source scan.
+        if vars.is_empty() {
+            return templates::php_context::php_variables_at(&text, usize::from(at));
+        }
         // Most recently assigned first: the last `$name` before the caret.
         let before = &text[..usize::from(at).min(text.len())];
         vars.sort_by_key(|v| std::cmp::Reverse(before.rfind(&format!("${}", v.name))));
