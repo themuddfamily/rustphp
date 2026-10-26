@@ -830,6 +830,7 @@ mod tests {
         move |off: TextSize| src[..usize::from(off)].matches('\n').count()
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn folds_and_structure() {
         let src = "import a\nimport b\n\nclass C:\n    \"\"\"Doc\n    more\"\"\"\n    def m(self):\n        return [\n            1,\n        ]\n\nx = 1\n# region helpers\ndef f():\n    pass\n# endregion\n";
@@ -870,6 +871,7 @@ mod tests {
         assert_eq!(definition_starts(&p).len(), 3);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn extend_selection_levels() {
         let src = "def f(a):\n    return foo(a + 1)\n";
@@ -888,6 +890,7 @@ mod tests {
         assert_eq!(&src[r5], "def f(a):\n    return foo(a + 1)");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn bracket_matching_ignores_strings() {
         let src = "f(')', [1])\n";
@@ -895,6 +898,30 @@ mod tests {
         let (a, b) = matching_bracket(&p, TextSize::new(1)).unwrap();
         assert_eq!(usize::from(a.start()), 1);
         assert_eq!(usize::from(b.start()), 10);
+    }
+
+    #[test]
+    fn php_queries_resolve_enclosing_nodes_and_attached_docblocks() {
+        use rustphp_syntax::php::{self, ast::PhpAstNode};
+
+        let source = "<?php\nclass Greeter {\n    /** @return string */\n    public function hello(): string {\n        return 'hello';\n    }\n}\n$outside = 1;\n";
+        let parse = php::parse(source);
+        let root = parse.syntax_node();
+        let inside = TextSize::new(source.find("return 'hello'").unwrap() as u32);
+        assert!(php::query::enclosing_class(&root, inside).is_some());
+        assert!(php::query::enclosing_function(&root, inside).is_some());
+        assert!(php::query::enclosing_statement(&root, inside).is_some());
+        let method = php::query::find_node_at_offset::<php::ast::MethodDecl>(
+            &root,
+            TextSize::new(source.find("hello()").unwrap() as u32),
+        )
+        .unwrap();
+        assert!(php::query::doc_comment(method.syntax())
+            .is_some_and(|doc| doc.text().contains("@return string")));
+        let outside = TextSize::new(source.find("$outside").unwrap() as u32);
+        assert!(php::query::enclosing_class(&root, outside).is_none());
+        assert!(php::query::enclosing_function(&root, outside).is_none());
+        assert_eq!(root.text().to_string(), source);
     }
 
     #[test]
