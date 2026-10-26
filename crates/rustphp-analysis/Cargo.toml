@@ -10,7 +10,7 @@ description = "RustPHP IDE: inspections, quick fixes and code intentions"
 default = ["python"]
 # Python-only code smells, deprecation, argument/type and version compatibility
 # inspections. Native PHP inspections and shared policy/quick-fix APIs remain.
-python = ["rustphp-semantic/python"]
+python = ["rustphp-semantic/python", "rustphp-packages/python"]
 
 [dependencies]
 rustphp-search.workspace = true
@@ -41,7 +41,7 @@ rustphp-index.workspace = true
 [dev-dependencies]
 # Python fixtures resolve builtins through the bundled typeshed stubs.
 rustphp-semantic = { workspace = true, features = ["python"] }
-rustphp-packages = { workspace = true, features = ["python"] }
+rustphp-packages.workspace = true
 pretty_assertions.workspace = true
 rustphp-index.workspace = true
 tempfile.workspace = true

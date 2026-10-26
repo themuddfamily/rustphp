@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 use rustphp_packages::requirements::{parse_requirement, parse_requirements};
 use rustphp_packages::requirements_file::{parse, Syntax, Target};
 #[test]

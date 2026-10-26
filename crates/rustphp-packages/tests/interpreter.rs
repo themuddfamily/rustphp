@@ -1,4 +1,5 @@
 //! Integration tests against the system `python3` (skipped when absent).
+#![cfg(feature = "python")]
 
 use std::path::PathBuf;
 
