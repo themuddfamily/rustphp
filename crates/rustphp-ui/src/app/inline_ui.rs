@@ -1,7 +1,10 @@
 //! Inline action and shared preview bridge.
 use super::*;
+#[cfg(feature = "python")]
 use crate::a11y::DialogWindow;
+#[cfg(feature = "python")]
 use rustphp_refactor::inline::{self, InlineModel, InlineOptions};
+#[cfg(feature = "python")]
 pub(super) struct InlineState {
     view: egui::Id,
     document: rustphp_text::DocumentId,
@@ -11,7 +14,12 @@ pub(super) struct InlineState {
     options: InlineOptions,
     error: Option<String>,
 }
+/// `Dialog::Inline` is retained for shared dialog dispatch, but PHP uses
+/// `Dialog::PhpRefactor` and never constructs this Python planner state.
+#[cfg(not(feature = "python"))]
+pub(super) struct InlineState;
 impl IdeApp {
+    #[cfg(feature = "python")]
     pub(super) fn open_inline(&mut self) {
         let Some(i) = self.active else { return };
         if self.non_text_source_hidden() {
@@ -41,6 +49,7 @@ impl IdeApp {
             Err(error) => self.set_status(error),
         }
     }
+    #[cfg(feature = "python")]
     pub(super) fn inline_dialog(&mut self, ctx: &egui::Context, mut state: Box<InlineState>) {
         let mut open = true;
         let mut cancel = false;
@@ -90,5 +99,42 @@ impl IdeApp {
         } else {
             self.focus_editor = true;
         }
+    }
+    /// PHP Inline is handled by `php_refactor_action` before the action fallback.
+    #[cfg(not(feature = "python"))]
+    pub(super) fn open_inline(&mut self) {
+        if !self.php_refactor_action(Action::Inline) {
+            self.set_status("Inline is unavailable for this file");
+        }
+    }
+    #[cfg(not(feature = "python"))]
+    pub(super) fn inline_dialog(&mut self, _ctx: &egui::Context, _state: Box<InlineState>) {
+        self.set_status("Inline source changed; reopen the action");
+        self.focus_editor = true;
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn php_inline_action_uses_native_refactoring_preview() {
+        let source = "<?php\nfunction result(): int { $value = 7; return $value; }\n";
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("result.php");
+        std::fs::write(&path, source).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(directory.path());
+        let mut app = IdeApp::new(settings, Some(directory.path().to_path_buf()));
+        app.open_file(&path);
+        let offset = TextSize::new(source.rfind("$value").unwrap() as u32);
+        app.tabs[app.active.unwrap()]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(offset)]);
+        app.open_inline();
+        assert!(matches!(app.dialog, Dialog::RefactoringPreview(_)));
+        assert_eq!(app.tabs[app.active.unwrap()].state.doc.text(), source);
+        assert!(!app.tabs[app.active.unwrap()].state.doc.can_undo());
     }
 }
