@@ -230,21 +230,62 @@ impl IdeApp {
             self.set_status("Start Find Usages on a symbol before re-running");
             return;
         };
-        self.sync_open_tabs_now();
-        let Some(db) = self.analysis_handle() else {
-            return;
-        };
-        let Some(file) = db.file_for_path(&target.path) else {
-            self.set_status("Search source no longer exists");
-            return;
-        };
-        let name = features::ident_at(&file, target.offset).map(|token| token.text().to_owned());
-        if name.as_deref() != Some(target.name.as_str()) {
-            self.set_status("Search target changed; invoke Find Usages on the symbol again");
+        if target.path.extension().is_some_and(|ext| ext == "php") {
+            // PHP results come from the native PHP symbol graph, not Analysis.
+            // Re-run at the original symbol without moving the editor's caret.
+            let Some(i) = self.tab_of(&target.path) else {
+                self.set_status("Open the PHP search source before re-running Find Usages");
+                return;
+            };
+            let Some(model) = self.php_project_model() else {
+                self.set_status("Search source no longer exists");
+                return;
+            };
+            if rustphp_refactor::php::occurrences::symbol_at(
+                &model.ws(),
+                &target.path,
+                target.offset,
+                true,
+            )
+            .is_none_or(|symbol| symbol.name() != target.name)
+            {
+                self.set_status("Search target changed; invoke Find Usages on the symbol again");
+                return;
+            }
+            let previous = self.active;
+            let carets = self.tabs[i].state.carets.clone();
+            self.active = Some(i);
+            self.tabs[i]
+                .state
+                .set_carets(vec![crate::editor::Caret::at(target.offset)]);
+            let found = self.php_native_find_usages();
+            self.tabs[i].state.set_carets(carets);
+            self.active = previous;
+            if !found {
+                self.set_status("Search target changed; invoke Find Usages on the symbol again");
+            }
             return;
         }
-        let options = self.usage_options(&target.path);
-        self.start_usage_search(target, options, db, file);
+        #[cfg(feature = "python")]
+        {
+            self.sync_open_tabs_now();
+            let Some(db) = self.analysis_handle() else {
+                return;
+            };
+            let Some(file) = db.file_for_path(&target.path) else {
+                self.set_status("Search source no longer exists");
+                return;
+            };
+            let name = features::ident_at(&file, target.offset).map(|token| token.text().to_owned());
+            if name.as_deref() != Some(target.name.as_str()) {
+                self.set_status("Search target changed; invoke Find Usages on the symbol again");
+                return;
+            }
+            let options = self.usage_options(&target.path);
+            self.start_usage_search(target, options, db, file);
+        }
+        #[cfg(not(feature = "python"))]
+        self.set_status("Find Usages requires a PHP source file");
     }
     /// Shared by the Find window, popup promotion and Code Vision delivery.
     pub(super) fn usages_view(&mut self, ui: &mut egui::Ui) {
@@ -623,11 +664,7 @@ impl IdeApp {
                     .iter()
                     .find(|tab| tab.state.path.as_deref() == Some(hit.usage.path.as_path()))
                     .map(|tab| tab.state.doc.text())
-                    .or_else(|| {
-                        self.analysis_handle()
-                            .and_then(|db| db.current_text(&hit.usage.path))
-                            .map(|text| text.to_string())
-                    });
+                    .or_else(|| self.usage_source_text(&hit.usage.path));
                 if let Some(text) = text {
                     egui::ScrollArea::both()
                         .id_salt("usage_preview")
@@ -676,6 +713,23 @@ impl IdeApp {
             }
         }
     }
+    /// Read PHP results from disk when the source is not open. Python results
+    /// retain the analysis overlay, which may differ from the disk version.
+    fn usage_source_text(&self, path: &Path) -> Option<String> {
+        if path.extension().is_some_and(|ext| ext == "php") {
+            return std::fs::read_to_string(path).ok();
+        }
+        #[cfg(feature = "python")]
+        {
+            self.analysis_handle()
+                .and_then(|db| db.current_text(path))
+                .map(|text| text.to_string())
+        }
+        #[cfg(not(feature = "python"))]
+        {
+            None
+        }
+    }
     /// Central F4 dispatch: only the actually focused selected Find row owns this route.
     pub(super) fn jump_to_selected_usage(&mut self) -> bool {
         let focused = self
@@ -710,11 +764,7 @@ impl IdeApp {
             .iter()
             .find(|tab| tab.state.path.as_deref() == Some(path))
             .map(|tab| tab.state.doc.text())
-            .or_else(|| {
-                self.analysis_handle()
-                    .and_then(|db| db.current_text(path))
-                    .map(|text| text.to_string())
-            });
+            .or_else(|| self.usage_source_text(path));
         let fresh = hit.zip(current.as_deref()).is_some_and(|(hit, text)| {
             let offset: usize = text
                 .split_inclusive('\n')
@@ -736,6 +786,35 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_rerun_preserves_native_usages_and_editor_caret() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.php");
+        let source = "<?php\nfunction greet() {}\ngreet();\n";
+        std::fs::write(&path, source).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(dir.path());
+        settings.php_language_server.automatic = false;
+        settings.php_language_server.engine = rustphp_settings::php_language_server::Engine::Native;
+        let mut app = IdeApp::new(settings, Some(dir.path().to_path_buf()));
+        app.open_file(&path);
+        let i = app.active.unwrap();
+        let at = TextSize::new(source.find("greet();").unwrap() as u32);
+        app.tabs[i].state.set_carets(vec![crate::editor::Caret::at(at)]);
+        assert!(app.php_native_find_usages());
+        assert!(app.usage_ui.target.is_some());
+        assert!(!app.usages.is_empty());
+        app.tabs[i]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(0))]);
+        app.rerun_usages();
+        assert!(!app.usages.is_empty());
+        assert_eq!(app.tabs[i].state.primary().head(), TextSize::new(0));
+        assert!(app.usage_source_text(&path).unwrap().contains("greet();"));
+    }
+
     fn hit(text: &str, write: bool) -> Hit {
         Hit::from_usage(Usage {
             path: "/usage-example.py".into(),

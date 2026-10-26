@@ -441,6 +441,35 @@ mod tests {
             .contains("/**\n * Class Repo\n */\nclass Repo"));
     }
 
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_doc_intention_and_code_vision_usages() {
+        let (mut app, _dir) = php_app(CODE);
+        let i = app.active.unwrap();
+        let at = CODE.find("function load").unwrap();
+        app.tabs[i]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(at as u32))]);
+        let fixes = app.php_doc_intentions(i);
+        assert!(fixes.iter().any(|fix| fix.title == "Generate PHPDoc comment"));
+
+        let declaration = rustphp_semantic::php::usages::declarations(CODE)
+            .into_iter()
+            .find(|decl| decl.name == "Repo")
+            .unwrap();
+        let state = &app.tabs[i].state;
+        let target = crate::editor::code_vision_view::FindUsagesTarget {
+            document: state.doc.identity(),
+            version: state.doc.version(),
+            path: state.path.clone().unwrap(),
+            range: declaration.range,
+            name: declaration.name,
+        };
+        app.php_code_vision_find(target);
+        assert!(app.usages.iter().any(|usage| usage.line_text.contains("Repo $r")));
+        assert!(matches!(app.bottom, Some(BottomTool::Find)));
+    }
+
     #[test]
     fn reader_mode_regions_for_phpdoc_in_vendor_files() {
         use crate::editor::doc_render;

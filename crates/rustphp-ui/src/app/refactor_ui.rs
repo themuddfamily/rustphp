@@ -4,7 +4,9 @@
 //! and Delete in the Project view, and Move (F6).
 
 use super::*;
-use rustphp_refactor::refactor2::{self, FileOp};
+use rustphp_refactor::refactor2::FileOp;
+#[cfg(feature = "python")]
+use rustphp_refactor::refactor2;
 
 /// Paths touched by planned file operations.
 pub(super) fn file_op_paths(ops: &[FileOp]) -> Vec<PathBuf> {
@@ -22,7 +24,7 @@ pub(super) fn file_op_paths(ops: &[FileOp]) -> Vec<PathBuf> {
 /// than panicking or corrupting it) when they do not fit its current text.
 pub(super) fn edit_closed_file(path: &Path, edits: &[(TextRange, String)]) -> Result<(), String> {
     transform_closed_file(path, false, |text| {
-        refactor::try_apply_edits(text, edits)
+        rustphp_syntax::printer::apply_text_edits(text, edits)
             .map(|text| (text, ()))
             .map_err(|e| e.to_string())
     })
@@ -62,15 +64,18 @@ pub(super) fn transform_closed_file<T>(
     Ok(result)
 }
 
+#[cfg(feature = "python")]
 fn is_module_file(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()) == Some("py")
         && path.file_name().and_then(|n| n.to_str()) != Some("__init__.py")
 }
 
+#[cfg(feature = "python")]
 fn is_package_dir(path: &Path) -> bool {
     path.is_dir() && path.join("__init__.py").is_file()
 }
 
+#[cfg(feature = "python")]
 fn is_module_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(rustphp_core::is_ident_start)
@@ -82,6 +87,7 @@ fn is_module_name(name: &str) -> bool {
 /// imported): what was typed, plus `.py` unless it carries an extension
 /// already (`a.b.py`, `notes.txt`). A package directory takes the name
 /// without `.py`.
+#[cfg(feature = "python")]
 fn plain_rename_name(typed: &str, is_dir: bool) -> String {
     if is_dir {
         typed.strip_suffix(".py").unwrap_or(typed).to_string()
@@ -93,6 +99,7 @@ fn plain_rename_name(typed: &str, is_dir: bool) -> String {
 }
 
 impl IdeApp {
+    #[cfg(feature = "python")]
     pub(super) fn analysis_handle(&self) -> Option<Arc<Analysis>> {
         self.project.as_ref().map(|p| p.analysis.clone())
     }
@@ -108,6 +115,7 @@ impl IdeApp {
     /// Drops the analysis copies of editor texts whose tabs are gone (closed
     /// with or without saving, evicted by the tab limit), so the analysis
     /// reads those files from disk again.
+    #[cfg(feature = "python")]
     pub(super) fn release_closed_editors(&self, analysis: &Analysis) {
         for f in analysis.open_files() {
             if !crate::archive_path::is_virtual(&f.path) && self.tab_of(&f.path).is_none() {
@@ -119,6 +127,7 @@ impl IdeApp {
     /// Tells the analysis that `paths` (files or directories) changed on
     /// disk, in one batch (a watcher burst can hold thousands of events).
     /// Python files open in an editor keep their editor text.
+    #[cfg(feature = "python")]
     pub(super) fn invalidate_analysis_paths(&mut self, paths: &[PathBuf]) {
         let Some(analysis) = self.analysis_handle() else {
             return;
@@ -148,6 +157,7 @@ impl IdeApp {
 
     /// Re-reads everything the analysis loaded from disk (after Replace in
     /// Files, VCS operations, File › Synchronize).
+    #[cfg(feature = "python")]
     pub(super) fn reload_analysis_from_disk(&mut self) {
         self.code_vision.note_rescan();
         if let Some(a) = self.analysis_handle() {
@@ -157,6 +167,7 @@ impl IdeApp {
     }
 
     /// Open editors re-run inspections (an import may resolve now, or no longer).
+    #[cfg(feature = "python")]
     fn reinspect_open_tabs(&mut self) {
         for t in &mut self.tabs {
             t.state.semantic_version = None;
@@ -165,6 +176,7 @@ impl IdeApp {
 
     /// Pushes every open Python editor into the analysis now: project-wide
     /// refactorings must see the text of all of them, not just the active one.
+    #[cfg(feature = "python")]
     pub(super) fn sync_open_tabs_now(&mut self) {
         let Some(analysis) = self.analysis_handle() else {
             return;
@@ -188,12 +200,26 @@ impl IdeApp {
         }
     }
 
+    // These hooks are shared by file watching and editing paths; PHP-only
+    // builds have no Python Analysis cache to invalidate or synchronize.
+    #[cfg(not(feature = "python"))]
+    pub(super) fn invalidate_analysis_paths(&mut self, _paths: &[PathBuf]) {}
+
+    #[cfg(not(feature = "python"))]
+    pub(super) fn reload_analysis_from_disk(&mut self) {
+        self.code_vision.note_rescan();
+    }
+
+    #[cfg(not(feature = "python"))]
+    pub(super) fn sync_open_tabs_now(&mut self) {}
+
     // ----- Extract Variable / Constant occurrences -------------------------
 
     /// Extracts the expression at `range`. For a variable or constant that
     /// occurs more than once, `replace_all == None` first asks whether to
     /// replace this occurrence only or all of them (the occurrences are
     /// highlighted meanwhile).
+    #[cfg(feature = "python")]
     pub(super) fn run_extract_with(
         &mut self,
         kind: ExtractKind,
@@ -255,6 +281,7 @@ impl IdeApp {
 
     /// F6: lifts a nested function to the module level, or moves the
     /// top-level function / class around the caret to another module.
+    #[cfg(feature = "python")]
     pub(super) fn move_refactoring(&mut self) {
         self.open_move_dialog();
     }
@@ -269,21 +296,23 @@ impl IdeApp {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        #[cfg(feature = "python")]
         if self.project.is_some()
             && !crate::scratches::is_scratch(&path)
             && (is_module_file(&path) || is_package_dir(&path))
         {
             let name = name.strip_suffix(".py").unwrap_or(&name).to_string();
             self.dialog = Dialog::RenameModule { path, name };
-        } else {
-            self.dialog = Dialog::RenamePath { path, name };
+            return;
         }
+        self.dialog = Dialog::RenamePath { path, name };
     }
 
     /// Rename Module: renames the module or package and rewrites the imports
     /// of it. A typed `.py` is ignored. A name that cannot be imported
     /// (`my-script`), or a file outside the importable roots, is renamed as a
     /// plain file, but only when no import refers to it.
+    #[cfg(feature = "python")]
     pub(super) fn rename_module_from_dialog(
         &mut self,
         path: &Path,
@@ -454,6 +483,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn plain_renames_keep_the_extension() {
         // `a.b.py` cannot be imported, and stays a Python file.
@@ -465,6 +495,7 @@ mod tests {
         assert_eq!(plain_rename_name("my-pkg.py", true), "my-pkg");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn module_names_and_kinds() {
         assert!(is_module_name("helpers") && is_module_name("_private2"));
