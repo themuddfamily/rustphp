@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 use rustphp_index::{extract, DunderAll};
 
 #[test]
