@@ -9,6 +9,7 @@
 //! command popup; and Settings › PHP › Frameworks / Smarty.
 use super::*;
 use crate::a11y::AccessibleCombo;
+use crate::endpoints_panel::{Endpoint, EndpointParam, ParamLocation};
 use rustphp_core::{TaskError, TaskHandle, TaskManager};
 use rustphp_run::php::framework_console::{self as console, Tool};
 use rustphp_semantic::php::cms::{self, drupal, magento, scan, wordpress, CmsSettings};
@@ -985,7 +986,7 @@ impl IdeApp {
             .routes
             .iter()
             .filter(|r| !r.path.is_empty())
-            .map(|route| rustphp_semantic::endpoints::Endpoint {
+            .map(|route| Endpoint {
                 framework: "Drupal",
                 methods: vec!["GET".into()],
                 path: route.path.clone(),
@@ -1001,9 +1002,9 @@ impl IdeApp {
                     .split('{')
                     .skip(1)
                     .filter_map(|part| part.split_once('}'))
-                    .map(|(name, _)| rustphp_semantic::endpoints::EndpointParam {
+                    .map(|(name, _)| EndpointParam {
                         name: name.to_string(),
-                        location: rustphp_semantic::endpoints::ParamLocation::Path,
+                        location: ParamLocation::Path,
                         annotation: String::new(),
                     })
                     .collect(),
@@ -1712,12 +1713,28 @@ mod tests {
         std::fs::write(module.join("demo.module"), code).unwrap();
         let services = "services:\n  demo.greeter:\n    class: Drupal\\demo\\Greeter\n    arguments: ['@current_user']\n";
         std::fs::write(module.join("demo.services.yml"), services).unwrap();
+        std::fs::write(
+            module.join("demo.routing.yml"),
+            "demo.view:\n  path: '/demo/{item}'\n  defaults:\n    _controller: '\\Drupal\\demo\\Controller\\Demo::view'\n",
+        )
+        .unwrap();
         let mut app = super::super::php_run_ui::tests::app_with_project(root);
         app.drupal_project();
         wait(&mut app, |a| a.cms.drupal.is_some());
         let project = app.drupal_project().unwrap();
         assert_eq!(project.version, "11.2.5");
         assert_eq!(project.implementations_of("form_alter").len(), 1);
+        assert!(app.cms_endpoints());
+        let endpoint = app
+            .endpoints_panel
+            .endpoints
+            .iter()
+            .find(|e| e.path == "/demo/{item}")
+            .expect("Drupal route in the shared endpoints panel");
+        assert_eq!(endpoint.framework, "Drupal");
+        assert_eq!(endpoint.file, module.join("demo.routing.yml"));
+        assert_eq!(endpoint.line, 0);
+        assert_eq!(endpoint.params[0].name, "item");
         app.open_file(&module.join("demo.module"));
         // The implementation → hook_form_alter().
         let at = code.find("demo_form_alter").unwrap() + 3;
