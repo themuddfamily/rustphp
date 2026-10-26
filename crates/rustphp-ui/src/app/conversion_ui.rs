@@ -1,8 +1,15 @@
-//! Convert refactorings use the shared stale-checked preview and grouped Undo.
+//! Python conversions use the shared stale-checked preview and grouped Undo.
+//! PHP conversions remain in `php_refactor_ui`, using the shared preview entry points.
+#[cfg(feature = "python")]
 use super::*;
+#[cfg(feature = "python")]
 use crate::a11y::AccessibleCombo;
+#[cfg(feature = "python")]
 use crate::a11y::DialogWindow;
+#[cfg(feature = "python")]
 use rustphp_refactor::conversions::{self, ConversionKind, ConversionOptions};
+
+#[cfg(feature = "python")]
 pub(super) struct ConversionState {
     view: egui::Id,
     document: rustphp_text::DocumentId,
@@ -11,6 +18,8 @@ pub(super) struct ConversionState {
     options: ConversionOptions,
     error: Option<String>,
 }
+
+#[cfg(feature = "python")]
 impl IdeApp {
     pub(super) fn open_conversion(&mut self, kind: ConversionKind) {
         let Some(i) = self.active else { return };
@@ -136,5 +145,18 @@ impl IdeApp {
         } else {
             self.focus_editor = true;
         }
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod tests {
+    use super::super::{Action, IdeApp};
+    use rustphp_refactor::refactor2::FileOp;
+
+    #[test]
+    fn php_refactor_and_shared_preview_remain_available_without_python() {
+        let _: fn(&mut IdeApp, Action) -> bool = IdeApp::php_refactor_action;
+        let _: fn(&mut IdeApp, Vec<FileOp>, &str) = IdeApp::preview_file_ops;
+        let _: fn(&mut IdeApp, Vec<FileOp>, &str) = IdeApp::apply_file_ops;
     }
 }
