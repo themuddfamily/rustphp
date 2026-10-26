@@ -116,10 +116,7 @@ pub fn schema(resource: &str, values: &[(String, String)]) -> Option<serde_json:
         .find(|(key, _)| key == resource)
         .and_then(|(_, source)| serde_json::from_str(source).ok())
 }
-pub fn completion_schema<'a>(
-    schema: &'a serde_json::Value,
-    path: &str,
-) -> &'a serde_json::Value {
+pub fn completion_schema<'a>(schema: &'a serde_json::Value, path: &str) -> &'a serde_json::Value {
     let root = schema;
     let mut branch = schema;
     for part in path.split('/').skip(1) {
@@ -132,7 +129,11 @@ pub fn completion_schema<'a>(
         } else if let Some(property) = branch
             .get("properties")
             .and_then(|properties| properties.get(&part))
-            .or_else(|| branch.get("additionalProperties").filter(|value| value.is_object()))
+            .or_else(|| {
+                branch
+                    .get("additionalProperties")
+                    .filter(|value| value.is_object())
+            })
         {
             branch = property;
         }
@@ -195,9 +196,9 @@ mod fixtures {
     #[test]
     fn composer_lock_has_offline_nested_schema_with_mapping_precedence() {
         let path = Path::new("/work/composer.lock");
-        let resource = resource("{\"packages\": []}", path, &[], None).unwrap();
-        assert_eq!(resource, "rustphp://schemas/composer-lock");
-        let schema = schema(&resource, &builtin_values()).unwrap();
+        let schema_uri = resource("{\"packages\": []}", path, &[], None).unwrap();
+        assert_eq!(schema_uri, "rustphp://schemas/composer-lock");
+        let schema = schema(&schema_uri, &builtin_values()).unwrap();
         assert_eq!(schema["properties"]["packages"]["type"], "array");
         assert!(completion_schema(&schema, "/packages/0")["properties"]
             .get("require")
@@ -207,8 +208,13 @@ mod fixtures {
             "string"
         );
         assert_eq!(
-            resource("{}", path, &[("composer.lock".into(), "schema.json".into())], None)
-                .as_deref(),
+            resource(
+                "{}",
+                path,
+                &[("composer.lock".into(), "schema.json".into())],
+                None
+            )
+            .as_deref(),
             Some("file:///work/schema.json")
         );
     }
