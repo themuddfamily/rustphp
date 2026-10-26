@@ -245,9 +245,9 @@ fn split<'a>(source: &'a str, delimiter: &str) -> Result<Vec<&'a str>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::structural::Constraint;
     #[cfg(feature = "python")]
     use crate::structural;
+    use crate::structural::Constraint;
 
     #[test]
     fn scripts_evaluate_unicode_counts_quoted_operators_and_refuse_execution() {

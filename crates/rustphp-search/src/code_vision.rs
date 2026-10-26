@@ -1,8 +1,8 @@
 //! Batched resolver-backed Code Vision, using an owned project-index snapshot.
 //! No disk walk and no textual-name counts: names only prune semantic queries.
-use rustphp_core::{Cancelled, TextRange};
 #[cfg(feature = "python")]
 use rustphp_core::ProgressReporter;
+use rustphp_core::{Cancelled, TextRange};
 #[cfg(feature = "python")]
 use rustphp_semantic::{infer::Inferer, types::Type, usages::UsageQuery, Analysis, FileInfo};
 #[cfg(feature = "python")]

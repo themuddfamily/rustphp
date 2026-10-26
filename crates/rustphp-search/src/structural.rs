@@ -1226,7 +1226,10 @@ mod php_only_tests {
         };
         let serialized = serde_json::to_string(&template).unwrap();
         let loaded: Template = serde_json::from_str(&serialized).unwrap();
-        assert_eq!(library_key(&[template]), library_key(std::slice::from_ref(&loaded)));
+        assert_eq!(
+            library_key(&[template]),
+            library_key(std::slice::from_ref(&loaded))
+        );
 
         // A precomputed byte-range match exercises parser-independent PHP text replacement.
         let source = "<?php\n$customer = $order;\n";
