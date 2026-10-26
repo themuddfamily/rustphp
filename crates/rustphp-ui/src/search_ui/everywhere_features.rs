@@ -767,8 +767,10 @@ mod tests {
             .entries
             .iter()
             .all(|item| item.category != EverywhereTab::Endpoints));
-        let mut popup = SearchEverywhere::default();
-        popup.providers = captured;
+        let mut popup = SearchEverywhere {
+            providers: captured,
+            ..Default::default()
+        };
         rebuild(&mut popup, "NEEDLE", EverywhereTab::Text);
         assert!(popup.items.iter().any(|item| matches!(
             item,
