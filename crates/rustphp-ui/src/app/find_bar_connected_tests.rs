@@ -336,8 +336,21 @@ fn php_comment_context_replaces_only_comment_text_across_inline_html() {
         painted.point(find::SearchFilter::Comments.label()),
     );
     assert_eq!(app.find.filter, find::SearchFilter::Comments);
+    let scope = app.current_find_scope();
+    let opts = app.find.options(scope);
+    assert_eq!(
+        app.tabs[0]
+            .state
+            .find_matches("needle", &opts)
+            .unwrap()
+            .len(),
+        1
+    );
+    app.find.focus_query = true;
+    frame(&mut app, &ctx, 0.19, vec![]);
     let painted = query(&mut app, &ctx, "needle");
-    assert_eq!(app.find.matches.len(), 1);
+    assert_eq!(app.find.query, "needle");
+    assert_eq!(app.find.matches.len(), 1, "{:?}", app.find.error);
     assert_eq!(app.tabs[0].state.primary_position().line, 4);
     click(&mut app, &ctx, 0.4, painted.point("Replace with"));
     let painted = frame(

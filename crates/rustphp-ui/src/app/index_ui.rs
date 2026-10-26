@@ -1416,6 +1416,9 @@ mod php_index_tests {
         assert!(class.methods.iter().any(|method| method.name == "fresh"));
         assert!(!class.methods.iter().any(|method| method.name == "old"));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
-        assert_eq!(std::fs::read_to_string(&vendor).unwrap(), "<?php class Hidden {}\n");
+        assert_eq!(
+            std::fs::read_to_string(&vendor).unwrap(),
+            "<?php class Hidden {}\n"
+        );
     }
 }

@@ -427,7 +427,8 @@ mod php_only_tests {
         let root = tempfile::tempdir().unwrap();
         let cache = tempfile::tempdir().unwrap();
         let path = root.path().join("base.php");
-        let source = "<?php\nnamespace Demo;\nclass Base {}\nclass Child extends Base {}\nclass Other {}\n";
+        let source =
+            "<?php\nnamespace Demo;\nclass Base {}\nclass Child extends Base {}\nclass Other {}\n";
         std::fs::write(&path, source).unwrap();
         let mut settings = Settings::default();
         settings.trust_project(root.path());
@@ -437,25 +438,36 @@ mod php_only_tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while app.php_index.current().is_none() {
             app.php_index.maintain(cache.path());
-            assert!(std::time::Instant::now() < deadline, "PHP index did not finish");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "PHP index did not finish"
+            );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let index = app.active.unwrap();
-        app.tabs[index].state.set_carets(vec![crate::editor::Caret::at(
-            TextSize::new(source.find("Base").unwrap() as u32),
-        )]);
+        app.tabs[index]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(
+                source.find("Base").unwrap() as u32,
+            ))]);
         app.show_hierarchy(HierarchyKind::Subtypes);
         assert_eq!(app.hierarchy_panel.roots[0].name, "Base");
         assert!(app.hierarchy_panel.roots[0]
             .children
             .iter()
             .any(|child| child.name == "Child"));
-        app.tabs[index].state.set_carets(vec![crate::editor::Caret::at(
-            TextSize::new(source.find("Other").unwrap() as u32),
-        )]);
+        app.tabs[index]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(
+                source.find("Other").unwrap() as u32,
+            ))]);
         app.refresh_hierarchy(HierarchyKind::Both);
         assert!(!app.hierarchy_panel.roots.is_empty());
-        assert!(app.hierarchy_panel.roots.iter().all(|node| node.name == "Base"));
+        assert!(app
+            .hierarchy_panel
+            .roots
+            .iter()
+            .all(|node| node.name == "Base"));
         app.hierarchy_panel.scope = crate::hierarchy_panel::HierarchyScope::File;
         app.refresh_hierarchy(HierarchyKind::Subtypes);
         assert!(app.hierarchy_panel.roots[0]
