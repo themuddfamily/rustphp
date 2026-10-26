@@ -55,9 +55,9 @@ impl IdeApp {
         }
     }
     pub(super) fn diagram_navigate(&mut self, path: PathBuf, range: TextRange) {
-        let Some(project) = &self.project else {
+        if self.project.is_none() {
             return;
-        };
+        }
         let current = self
             .tabs
             .iter()
@@ -65,7 +65,8 @@ impl IdeApp {
             .map(|tab| tab.state.doc.text());
         #[cfg(feature = "python")]
         let current = current.or_else(|| {
-            project
+            self.project
+                .as_ref()?
                 .analysis
                 .file_for_path(&path)
                 .map(|file| file.text.to_string())

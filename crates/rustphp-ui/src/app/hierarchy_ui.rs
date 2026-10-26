@@ -17,11 +17,13 @@ impl IdeApp {
         if self.php_hierarchy(kind) {
             return;
         }
-        if self.web_hierarchy(kind) {
-            return;
-        }
+        #[cfg(not(feature = "python"))]
+        self.web_hierarchy(kind);
         #[cfg(feature = "python")]
         {
+            if self.web_hierarchy(kind) {
+                return;
+            }
             let Some(index) = self.active else { return };
             self.sync_analysis_now();
             let Some((_, file)) = self.analysis_file(index) else {
@@ -40,8 +42,13 @@ impl IdeApp {
                 return;
             }
             // Language-server hierarchies are requested again at the caret.
+            #[cfg(feature = "python")]
             if self.web_language(&path).is_some() && self.web_hierarchy(kind) {
                 return;
+            }
+            #[cfg(not(feature = "python"))]
+            if self.web_language(&path).is_some() {
+                self.web_hierarchy(kind);
             }
             #[cfg(feature = "python")]
             self.show_hierarchy_at(kind, path, range);
