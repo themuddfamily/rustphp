@@ -1622,6 +1622,7 @@ mod tests {
             error: None,
         }
     }
+    #[cfg(feature = "python")]
     #[test]
     fn actual_wizard_creates_custom_flask_and_sdk_bound_run_configuration() {
         let parent = tempfile::tempdir().unwrap();
