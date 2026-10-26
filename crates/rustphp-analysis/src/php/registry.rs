@@ -51,6 +51,7 @@ pub const THIS_IN_STATIC: &str = "PhpThisInStaticContextInspection";
 pub const NON_EXHAUSTIVE_MATCH: &str = "PhpNonExhaustiveMatchInspection";
 pub const PRINTF_ARGUMENTS: &str = "PhpPrintfArgumentCountInspection";
 pub const NEW_RESULT_UNUSED: &str = "PhpNewResultUnusedInspection";
+pub const PURE_RESULT_UNUSED: &str = "PhpPureResultUnusedInspection";
 pub const UNUSED_IMPORT: &str = "PhpUnusedAliasInspection";
 pub const UNUSED_PRIVATE_METHOD: &str = "PhpUnusedPrivateMethodInspection";
 pub const UNUSED_PRIVATE_FIELD: &str = "PhpUnusedPrivateFieldInspection";
@@ -179,6 +180,8 @@ pub static PHP_REGISTRY: &[Inspection] = &[
         "<p>Reports a <code>printf</code>/<code>sprintf</code>/<code>fprintf</code> call whose literal format string needs a different number of arguments than are passed.</p>"),
     php!("PhpNewResultUnusedInspection", "Result of 'new' unused", "PHP|Control flow and probable bugs", WeakWarning,
         "<p>Reports a <code>new</code> expression whose object is discarded.</p>"),
+    php!("PhpPureResultUnusedInspection", "Result of pure call unused", "PHP|Control flow and probable bugs", WeakWarning,
+        "<p>Reports a discarded result of a resolved function or method marked with rustphp <code>#[Pure]</code>.</p>"),
     php!("PhpUnusedAliasInspection", "Unused import", "PHP|Unused code", WeakWarning,
         "<p>Reports a <code>use</code> import whose name the file does not use (code, PHPDoc or attributes). Quick-fix: remove the import.</p>"),
     php!("PhpUnusedPrivateMethodInspection", "Unused private method", "PHP|Unused code", WeakWarning,

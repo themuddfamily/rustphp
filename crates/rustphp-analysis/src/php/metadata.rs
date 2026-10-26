@@ -172,6 +172,13 @@ impl Cx<'_> {
         values.iter().filter_map(comparable).collect()
     }
 
+    pub(super) fn pure_call(&mut self, node: &PhpSyntaxNode) -> bool {
+        let Some((_, location)) = self.metadata_callee(node) else {
+            return false;
+        };
+        !self.rustphp_attribute(&location, "Pure", None).is_empty()
+    }
+
     pub(super) fn terminating_call(&mut self, node: &PhpSyntaxNode) -> bool {
         let Some((call, location)) = self.metadata_callee(node) else {
             return false;
