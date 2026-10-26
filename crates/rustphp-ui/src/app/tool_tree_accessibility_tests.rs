@@ -12,9 +12,9 @@ impl Drop for Fixture {
         self.app.test_panel.stop();
     }
 }
-fn fixture(source: &str) -> Fixture {
+fn fixture(source: &str, name: &str) -> Fixture {
     let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("π.py");
+    let path = root.path().join(name);
     std::fs::write(&path, source).unwrap();
     let mut settings = Settings::default();
     settings.trust_project(root.path());
@@ -81,10 +81,11 @@ fn tab_to(f: &mut Fixture, prefix: &str) -> egui::accesskit::NodeId {
     }
     panic!("actual Tab reaches named runtime tree row {prefix}");
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_semantic_hierarchy_keyboard_expansion_navigation_and_modal_owner() {
     let source = "class Base: pass\nclass Derived(Base): pass\n";
-    let mut f = fixture(source);
+    let mut f = fixture(source, "π.py");
     f.app.tabs[0].state.set_carets(vec![Caret::at(TextSize::new(
         source.find("Derived").unwrap() as u32,
     ))]);
@@ -130,6 +131,60 @@ fn actual_semantic_hierarchy_keyboard_expansion_navigation_and_modal_owner() {
     assert!(!f.app.tabs[0].state.doc.can_undo());
 }
 #[test]
+fn php_hierarchy_keyboard_expansion_and_settings_focus_owner() {
+    let source = "<?php\nclass Base {}\nclass Derived extends Base {}\n";
+    let mut f = fixture(source, "Main.php");
+    let cache = tempfile::tempdir().unwrap();
+    f.app
+        .php_index
+        .sync(Some(f.root.path()), std::iter::empty());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while f.app.php_index.current().is_none() {
+        f.app.php_index.maintain(cache.path());
+        assert!(Instant::now() < deadline, "PHP index did not finish");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    f.app.tabs[0].state.set_carets(vec![Caret::at(TextSize::new(
+        source.find("Derived").unwrap() as u32,
+    ))]);
+    f.app.show_hierarchy(HierarchyKind::Supertypes);
+    assert_eq!(f.app.bottom, Some(BottomTool::Hierarchy));
+    assert_eq!(f.app.hierarchy_panel.roots[0].name, "Derived");
+    assert!(f.app.hierarchy_panel.roots[0]
+        .children
+        .iter()
+        .any(|node| node.name == "Base"));
+    frame(&mut f, vec![]);
+    frame(&mut f, vec![]);
+    let row = tab_to(&mut f, "Derived.");
+    frame(&mut f, key(egui::Key::ArrowLeft, egui::Modifiers::NONE));
+    let collapsed = frame(&mut f, vec![]);
+    assert!(collapsed
+        .nodes
+        .iter()
+        .any(|(id, node)| *id == row && node.is_expanded() == Some(false)));
+    frame(&mut f, key(egui::Key::ArrowRight, egui::Modifiers::NONE));
+    let expanded = frame(&mut f, vec![]);
+    assert!(expanded
+        .nodes
+        .iter()
+        .any(|(id, node)| *id == row && node.is_expanded() == Some(true)));
+    tab_to(&mut f, "Base.");
+    frame(&mut f, key(egui::Key::Enter, egui::Modifiers::NONE));
+    let base = source.find("Base").unwrap();
+    let selected = f.app.tabs[0].state.primary().range();
+    assert!(usize::from(selected.start()) <= base && usize::from(selected.end()) >= base);
+    tab_to(&mut f, "Derived.");
+    let before = f.app.hierarchy_panel.collapsed.clone();
+    f.app.handle_action(Action::Settings, &f.ctx);
+    frame(&mut f, key(egui::Key::ArrowLeft, egui::Modifiers::NONE));
+    assert_eq!(f.app.hierarchy_panel.collapsed, before);
+    assert_eq!(f.app.tabs[0].state.doc.text(), source);
+    assert!(!f.app.tabs[0].state.doc.can_undo());
+}
+
+#[cfg(feature = "python")]
+#[test]
 fn actual_unittest_tree_keyboard_expansion_and_run_debug_source_menu() {
     let Some(python) = ["python3", "python"]
         .into_iter()
@@ -137,7 +192,7 @@ fn actual_unittest_tree_keyboard_expansion_and_run_debug_source_menu() {
     else {
         return;
     };
-    let mut f = fixture("π = 1\n");
+    let mut f = fixture("π = 1\n", "π.py");
     std::fs::write(f.root.path().join("test_unicode.py"),
         "import unittest\nclass TestUnicode(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual('π😀', 'π😀')\n").unwrap();
     f.app
