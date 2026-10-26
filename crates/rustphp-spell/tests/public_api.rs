@@ -1,10 +1,13 @@
 //! End-to-end use of the public API, as the IDE uses it.
 
 use rustphp_spell::{
-    add_user_word, check_plain_text, check_text, load_user_words, remove_user_word,
-    split_identifier, CheckOptions, Dictionary, TextRange, TextSize, Typo, TypoKind,
+    add_user_word, check_php, check_plain_text, load_user_words, remove_user_word,
+    split_identifier, CheckOptions, Dictionary, TypoKind,
 };
+#[cfg(feature = "python")]
+use rustphp_spell::{check_text, TextRange, TextSize, Typo};
 
+#[cfg(feature = "python")]
 fn slice<'a>(text: &'a str, typo: &Typo) -> &'a str {
     &text[usize::from(typo.range.start())..usize::from(typo.range.end())]
 }
@@ -33,6 +36,7 @@ fn dictionary_lookups_and_suggestions() {
     assert_eq!(dict.suggest("Recieve", 3)[0], "Receive");
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn checks_a_python_file() {
     let src = "\
@@ -92,12 +96,12 @@ fn user_dictionary_round_trip() {
     let words = load_user_words(&path).unwrap();
     assert_eq!(words, ["Frobnicate"]);
 
-    let src = "def frobnicate_all(): pass  # frobnicate everything\n";
+    let src = "<?php\nfunction frobnicate_all(): void {} // frobnicate everything\n";
     let bundled = Dictionary::bundled();
-    assert_eq!(check_text(src, &bundled, CheckOptions::default()).len(), 2);
+    assert_eq!(check_php(src, &bundled, CheckOptions::default()).len(), 2);
     let dict = Dictionary::bundled().with_user_words(&words);
     assert!(dict.contains("FROBNICATE"));
-    assert!(check_text(src, &dict, CheckOptions::default()).is_empty());
+    assert!(check_php(src, &dict, CheckOptions::default()).is_empty());
     assert_eq!(dict.suggest("frobnicat", 1), ["Frobnicate"]);
 
     assert!(remove_user_word(&path, "FROBNICATE").unwrap());
