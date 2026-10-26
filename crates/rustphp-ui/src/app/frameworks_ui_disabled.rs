@@ -36,6 +36,19 @@ impl IdeApp {
     pub(super) fn framework_document_completion(&mut self, _explicit: bool) -> bool {
         false
     }
+
+    // These are called after PHP/Twig/Blade navigation has had its chance.
+    pub(super) fn template_url_declaration(&mut self, _offset: TextSize) -> bool {
+        false
+    }
+
+    pub(super) fn jinja_macro_navigation(&mut self, _offset: TextSize) -> bool {
+        false
+    }
+
+    pub(super) fn template_link_navigation(&mut self, _offset: TextSize) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
