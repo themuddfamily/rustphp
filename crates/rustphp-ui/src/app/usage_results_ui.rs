@@ -1,9 +1,9 @@
 //! Find Usages sessions: independently pinned results, options, preview and rerun.
 use super::*;
 use crate::a11y::AccessibleCombo;
-use rustphp_search::usages::results::{Group, Hit, Options, Session, View};
 #[cfg(feature = "python")]
 use rustphp_search::usages::results::Scope;
+use rustphp_search::usages::results::{Group, Hit, Options, Session, View};
 use rustphp_settings::scopes::ScopeSelection;
 
 /// Scope chooser rows; the last one defers to the shared Settings → Scopes model.
