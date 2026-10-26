@@ -755,7 +755,10 @@ impl IdeApp {
             } else {
                 ui.label(egui::RichText::new(doc).monospace().size(font));
             }
+            #[cfg(feature = "python")]
             let doc_links = links(&md);
+            #[cfg(not(feature = "python"))]
+            let doc_links = links(md);
             if !doc_links.is_empty() {
                 ui.separator();
                 ui.label("Related links");
