@@ -369,6 +369,12 @@ impl<'a> Cx<'a> {
                 Some(N::ExprStmt) => self.expr_stmt(node),
                 _ => {}
             }
+            if matches!(
+                kind(node),
+                Some(N::FuncCall | N::MethodCall | N::NullsafeMethodCall | N::StaticCall)
+            ) {
+                self.expected_parameter_value(node);
+            }
             self.type_checks(node);
             self.smells(node);
             self.language_level(node);

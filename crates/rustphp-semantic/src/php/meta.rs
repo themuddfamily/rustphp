@@ -14,7 +14,9 @@ use rustc_hash::FxHashMap;
 
 use super::cms::scan::{self, unquote};
 use super::db::PhpDb;
+use super::names::{NameContext, NameRole};
 use super::types::PhpType;
+use rustphp_syntax::php::ast::{self, PhpAstNode};
 
 /// A function, method or constructor named in a metadata call.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -369,7 +371,148 @@ impl PhpMeta {
         }
     }
 
-    /// The values `expectedArguments()` offers for argument `index` of `call`.
+    /// rustphp `#[ExpectedValues(values: [...], flags: [...])]` declared on
+    /// parameter `index`. The bool is true for a bitmask/flags group. Values
+    /// are normalized to declaration-independent FQNs for safe completion.
+    pub fn expected_parameter_groups(
+        &self,
+        db: &PhpDb,
+        call: &Called,
+        index: usize,
+    ) -> Vec<(bool, Vec<MetaValue>)> {
+        use rustphp_syntax::php::PhpNodeKind as N;
+        let location = match call {
+            Called::Function(fqn) => db.function(fqn).map(|f| f.location.clone()),
+            Called::Method(receiver, name) => db
+                .member(receiver, super::db::MemberKind::Method, name)
+                .filter(|m| !m.magic)
+                .map(|m| m.location.clone()),
+        };
+        let Some(location) = location else {
+            return Vec::new();
+        };
+        let Some(parse) = db.parse(&location.path) else {
+            return Vec::new();
+        };
+        let root = parse.syntax_node();
+        let Some(decl) = root
+            .covering_element(location.range)
+            .ancestors()
+            .find(|n| matches!(n.kind().node(), Some(N::MethodDecl | N::FunctionDecl)))
+        else {
+            return Vec::new();
+        };
+        let Some(param) = ast::FunctionLike::cast(decl.clone()).and_then(|f| f.params().nth(index))
+        else {
+            return Vec::new();
+        };
+        let names = NameContext::at(&root, decl.text_range().start());
+        let class = decl
+            .ancestors()
+            .find_map(ast::ClassLike::cast)
+            .and_then(|c| c.name())
+            .map(|n| names.resolve_class_name(&n.name()));
+        let mut groups = Vec::new();
+        for attr in param
+            .attributes()
+            .flat_map(|g| g.attributes().collect::<Vec<_>>())
+        {
+            let Some(name) = attr.name() else { continue };
+            if !names
+                .resolve_class_name(&super::names::compact_text(name.syntax()))
+                .eq_ignore_ascii_case("rustphp\\rustphp\\ExpectedValues")
+            {
+                continue;
+            }
+            let Some(args) = attr.args() else { continue };
+            for (position, arg) in args.args().enumerate() {
+                let flags = match arg.name() {
+                    Some(n) if n.name().eq_ignore_ascii_case("flags") => true,
+                    Some(n) if n.name().eq_ignore_ascii_case("values") => false,
+                    None if position == 0 => false,
+                    _ => continue,
+                };
+                let Some(value) = arg.value() else { continue };
+                let Some(array) = ast::ArrayExpr::cast(value.syntax().clone()) else {
+                    continue;
+                };
+                let mut items = Vec::new();
+                for item in array.items() {
+                    if item.key().is_some() {
+                        items.clear();
+                        break;
+                    }
+                    let Some(value) = item.value() else {
+                        items.clear();
+                        break;
+                    };
+                    let raw = super::names::compact_text(value.syntax());
+                    let meta_value = if let Some(string) = raw
+                        .strip_prefix('\'')
+                        .and_then(|s| s.strip_suffix('\''))
+                        .or_else(|| raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+                    {
+                        if string.contains('\\') {
+                            None
+                        } else {
+                            Some(MetaValue::String(string.into()))
+                        }
+                    } else if matches!(raw.to_ascii_lowercase().as_str(), "true" | "false" | "null")
+                        || raw.parse::<i64>().is_ok()
+                    {
+                        Some(MetaValue::Expr(raw))
+                    } else if let Some((class_name, constant)) = raw.split_once("::") {
+                        let class_name = match class_name.to_ascii_lowercase().as_str() {
+                            "self" | "static" => class.clone(),
+                            _ => Some(names.resolve_class_name(class_name)),
+                        };
+                        class_name.and_then(|fqn| {
+                            db.member(
+                                &PhpType::named(fqn.clone()),
+                                super::db::MemberKind::Constant,
+                                constant,
+                            )
+                            .map(|_| MetaValue::Expr(format!("\\{fqn}::{constant}")))
+                        })
+                    } else {
+                        let resolved = names.resolve_function_or_constant(&raw, NameRole::Constant);
+                        db.first_constant(&resolved).map(|c| {
+                            MetaValue::Expr(format!("\\{}", c.fqn.trim_start_matches('\\')))
+                        })
+                    };
+                    let Some(meta_value) = meta_value else {
+                        items.clear();
+                        break;
+                    };
+                    items.push(meta_value);
+                }
+                if !items.is_empty() {
+                    groups.push((flags, items));
+                }
+            }
+        }
+        groups
+    }
+
+    /// Metadata and attribute argument contracts, preserving flags mode for
+    /// callers that validate bitmasks rather than exact values.
+    pub fn expected_argument_groups(
+        &self,
+        db: &PhpDb,
+        call: &Called,
+        index: usize,
+    ) -> Vec<(bool, Vec<MetaValue>)> {
+        let mut groups: Vec<_> = self
+            .expected_arguments
+            .iter()
+            .filter(|(target, i, _)| *i == index && Self::names(db, target, call))
+            .map(|(_, _, values)| (false, values.clone()))
+            .collect();
+        groups.extend(self.expected_parameter_groups(db, call, index));
+        groups
+    }
+
+    /// Values offered by metadata and parameter attributes for completion.
     pub fn expected_arguments(&self, db: &PhpDb, call: &Called, index: usize) -> Vec<MetaValue> {
         let mut out: Vec<MetaValue> = Vec::new();
         for (target, i, values) in &self.expected_arguments {
@@ -378,6 +521,13 @@ impl PhpMeta {
                     if !out.contains(v) {
                         out.push(v.clone());
                     }
+                }
+            }
+        }
+        for (_, values) in self.expected_parameter_groups(db, call, index) {
+            for v in values {
+                if !out.contains(&v) {
+                    out.push(v);
                 }
             }
         }
@@ -611,6 +761,56 @@ namespace rustphp_META {
         assert_eq!(ty(&db, "$n;").as_deref(), Some("\\App\\Mailer"));
         assert_ne!(ty(&untrusted, "$m;").as_deref(), Some("\\App\\Mailer"));
         assert_ne!(ty(&untrusted, "$n;").as_deref(), Some("\\App\\Mailer"));
+    }
+
+    #[test]
+    fn parameter_attributes_offer_resolved_constants_and_flag_choices() {
+        let source = MemorySource::new();
+        source.insert("/p/declarations.php", "<?php namespace Demo; use rustphp\\rustphp\\ExpectedValues as Choices; const RED = 'red'; class Flags { const A = 1; const B = 2; public static function set(#[Choices(flags: [self::A, self::B])] $flags) {} } function choose(#[Choices(values: [RED, 'blue'])] $color) {} ");
+        let db = PhpDb::new(Arc::new(source));
+        let meta = db.meta();
+        let choose = Called::Function("Demo\\choose".into());
+        assert_eq!(
+            meta.expected_arguments(&db, &choose, 0),
+            [
+                MetaValue::Expr("\\Demo\\RED".into()),
+                MetaValue::String("blue".into()),
+            ]
+        );
+        let flags = Called::Method(PhpType::named("Demo\\Flags"), "set".into());
+        assert_eq!(
+            meta.expected_parameter_groups(&db, &flags, 0),
+            [(
+                true,
+                vec![
+                    MetaValue::Expr("\\Demo\\Flags::A".into()),
+                    MetaValue::Expr("\\Demo\\Flags::B".into())
+                ]
+            ),]
+        );
+        assert!(meta.expected_arguments(&db, &choose, 1).is_empty());
+
+        // No .rustphp.meta.php file: attribute-only projects still offer
+        // declaration-independent constant insertions at the call site.
+        let code = "<?php \\Demo\\choose();";
+        let at = code.find("choose(").unwrap() + "choose(".len();
+        let result = crate::php::completion::complete(
+            &db,
+            Path::new("/p/use.php"),
+            code,
+            at,
+            &crate::php::completion::CompletionOptions::default(),
+        );
+        let options: Vec<_> = result
+            .items
+            .iter()
+            .map(|item| (item.label.as_str(), item.insert.as_str()))
+            .collect();
+        assert!(
+            options.contains(&("Demo\\RED", "\\Demo\\RED")),
+            "{options:?}"
+        );
+        assert!(options.contains(&("'blue'", "'blue'")), "{options:?}");
     }
 
     #[test]
