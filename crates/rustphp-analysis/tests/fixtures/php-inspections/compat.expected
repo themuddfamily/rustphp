@@ -8,7 +8,9 @@
 49:20 PhpArgumentTypeMismatchInspection: Expected parameter of type 'Square', 'Circle' provided
 50:35 PhpArgumentTypeMismatchInspection: Expected parameter of type 'int', 'array' provided
 52:37 PhpArgumentTypeMismatchInspection: Expected parameter of type 'Square', 'Circle' provided
+53:5 PhpPureResultUnusedInspection: The result of this pure call is not used
 53:12 PhpArgumentTypeMismatchInspection: Expected parameter of type 'string', 'array' provided
+54:5 PhpPureResultUnusedInspection: The result of this pure call is not used
 56:10 PhpIllegalArrayKeyTypeInspection: Illegal array key type 'array'
 57:10 PhpIllegalArrayKeyTypeInspection: Illegal array key type 'Square'
 90:21 PhpSignatureMismatchDuringInheritanceInspection: Declaration of 'Narrower::handle' must be compatible with 'Base::handle': it requires 2 parameter(s), the parent 1

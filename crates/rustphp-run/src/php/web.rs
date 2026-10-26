@@ -493,6 +493,12 @@ mod tests {
             Duration::from_secs(2)
         ));
         drop(listener);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while is_listening("127.0.0.1", port, Duration::from_millis(50))
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(!is_listening("127.0.0.1", port, Duration::from_millis(50)));
     }
 }
