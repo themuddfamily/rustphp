@@ -17,6 +17,7 @@ pub(super) enum ReplacementLaunch {
 }
 struct Replacement {
     root: PathBuf,
+    #[cfg(feature = "python")]
     analysis: Arc<Analysis>,
     file_session: u64,
     old: u64,
@@ -25,6 +26,7 @@ struct Replacement {
 }
 struct Pending {
     root: PathBuf,
+    #[cfg(feature = "python")]
     analysis: Arc<Analysis>,
     file_session: u64,
     cfg: RunConfig,
@@ -82,6 +84,7 @@ impl IdeApp {
         {
             self.run_workflows.replacements.push(Replacement {
                 root: project.root.clone(),
+                #[cfg(feature = "python")]
                 analysis: project.analysis.clone(),
                 file_session: self.file_session,
                 old,
@@ -290,6 +293,7 @@ impl IdeApp {
             });
         self.run_workflows.pending.push(Pending {
             root: project.root.clone(),
+            #[cfg(feature = "python")]
             analysis: project.analysis.clone(),
             file_session: self.file_session,
             cfg: cfg.clone(),
@@ -591,7 +595,16 @@ impl IdeApp {
                 && pending.file_session == self.file_session
                 && self.project.as_ref().is_some_and(|project| {
                     project.root == pending.root
-                        && Arc::ptr_eq(&project.analysis, &pending.analysis)
+                        && {
+                            #[cfg(feature = "python")]
+                            {
+                                Arc::ptr_eq(&project.analysis, &pending.analysis)
+                            }
+                            #[cfg(not(feature = "python"))]
+                            {
+                                true
+                            }
+                        }
                         && match &pending.launch {
                             ReplacementLaunch::Configuration(cfg, _) => {
                                 let current = project
@@ -637,7 +650,16 @@ impl IdeApp {
                 && self.file_session == job.file_session
                 && self.project.as_ref().is_some_and(|project| {
                     project.root == job.root
-                        && Arc::ptr_eq(&project.analysis, &job.analysis)
+                        && {
+                            #[cfg(feature = "python")]
+                            {
+                                Arc::ptr_eq(&project.analysis, &job.analysis)
+                            }
+                            #[cfg(not(feature = "python"))]
+                            {
+                                true
+                            }
+                        }
                         && project
                             .run_configs
                             .configs
@@ -856,6 +878,57 @@ mod tests {
         assert!(command
             .get_envs()
             .any(|(key, value)| key == "FLAG" && value.is_some_and(|value| value == "yes")));
+        assert!(app.run_workflows.pending.is_empty());
+    }
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_run_configurations_keep_shared_before_launch_planning() {
+        use rustphp_project::configuration_types::{new_config, ConfigurationType};
+
+        let directory = tempfile::tempdir().unwrap();
+        let app = IdeApp::new(Settings::default(), Some(directory.path().into()));
+        for kind in [
+            ConfigurationType::PhpScript,
+            ConfigurationType::PhpBuiltInServer,
+            ConfigurationType::PhpUnit,
+            ConfigurationType::Pest,
+            ConfigurationType::Docker,
+        ] {
+            let mut cfg = new_config(kind, directory.path(), &[]);
+            cfg.workflow.before_launch.push(run_workflow::BeforeLaunch {
+                enabled: true,
+                task: Task::Command {
+                    program: "prepare".into(),
+                    arguments: "--check".into(),
+                    directory: PathBuf::new(),
+                },
+            });
+            let plan = run_workflow::before_plan(&cfg, &[]).unwrap();
+            let steps = app.prepare_before_steps(&cfg, plan, None).unwrap();
+            assert_eq!(steps.len(), 1, "{kind:?}");
+            let Action::Command { command, .. } = &steps[0].action else {
+                panic!("expected command for {kind:?}")
+            };
+            assert_eq!(command.get_program(), "prepare");
+        }
+
+        let mut composer = RunConfig {
+            kind: RunConfigKind::ComposerScript {
+                script: "verify".into(),
+                composer: None,
+            },
+            ..Default::default()
+        };
+        composer.workflow.before_launch.push(run_workflow::BeforeLaunch {
+            enabled: true,
+            task: Task::Command {
+                program: "prepare".into(),
+                arguments: String::new(),
+                directory: PathBuf::new(),
+            },
+        });
+        let plan = run_workflow::before_plan(&composer, &[]).unwrap();
+        assert_eq!(app.prepare_before_steps(&composer, plan, None).unwrap().len(), 1);
         assert!(app.run_workflows.pending.is_empty());
     }
     #[test]
