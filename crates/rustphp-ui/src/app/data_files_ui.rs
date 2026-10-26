@@ -3,6 +3,22 @@ use super::*;
 use crate::a11y::DialogWindow;
 use rustphp_core::{TaskHandle, TaskManager};
 use rustphp_project::data_formats;
+use std::io::{Read, Seek, Write};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+const XML_DIAGNOSTIC_LIMIT: usize = 2 * 1024 * 1024;
+const XML_DEBOUNCE: Duration = Duration::from_millis(350);
+
+struct XmlValidation {
+    document: rustphp_text::DocumentId,
+    version: u64,
+    path: PathBuf,
+    started: Instant,
+    receiver: Receiver<Vec<rustphp_core::Diagnostic>>,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
 #[derive(Default)]
 pub(super) struct State {
     owner: Option<(egui::Id, rustphp_text::DocumentId, u64)>,
@@ -20,6 +36,9 @@ pub(super) struct State {
     archive: Option<crate::data_archive::Archive>,
     archive_job: Option<TaskHandle<crate::data_archive::Archive>>,
     patch_job: Option<TaskHandle<PathBuf>>,
+    xml_seen: std::collections::HashMap<egui::Id, (rustphp_text::DocumentId, u64, PathBuf, Instant)>,
+    xml_jobs: std::collections::HashMap<egui::Id, XmlValidation>,
+    xml_complete: std::collections::HashSet<egui::Id>,
     retired: bool,
 }
 impl State {
@@ -36,6 +55,9 @@ impl State {
         }
         if let Some(job) = &self.patch_job {
             job.cancel();
+        }
+        for job in self.xml_jobs.values() {
+            job.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
     pub fn busy(&self) -> bool {
@@ -79,6 +101,9 @@ enum Command {
 impl IdeApp {
     pub(super) fn cancel_data_files_project(&mut self) {
         self.data_files.cancel();
+        self.data_files.xml_jobs.clear();
+        self.data_files.xml_seen.clear();
+        self.data_files.xml_complete.clear();
         self.data_files.retired = true;
         self.data_files.owner = None;
         self.data_files.open = false;
@@ -150,6 +175,7 @@ impl IdeApp {
         self.dialog = Dialog::DataFiles;
     }
     pub(super) fn poll_data_files(&mut self, ctx: &egui::Context) {
+        self.poll_xml_diagnostics(ctx);
         if let Some(result) = self
             .data_files
             .archive_job
@@ -190,6 +216,102 @@ impl IdeApp {
         }
         if self.data_files.busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+    /// Check only named PHP tool XML files, using the unsaved editor snapshot.
+    /// A single worker per tab is retained until it exits, even across edits.
+    fn poll_xml_diagnostics(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        let mut visible = std::collections::HashSet::new();
+        for tab in &mut self.tabs {
+            let id = tab.view.id;
+            let Some(path) = tab.state.path.as_ref().filter(|path| {
+                rustphp_project::php_config::xml::tool_of(path).is_some()
+            }).cloned() else {
+                continue;
+            };
+            visible.insert(id);
+            let document = tab.state.doc.identity();
+            let version = tab.state.doc.version();
+            let unchanged = self.data_files.xml_seen.get(&id).is_some_and(|(old_doc, old_version, old_path, _)| {
+                *old_doc == document && *old_version == version && *old_path == path
+            });
+            if !unchanged {
+                self.data_files.xml_seen.insert(id, (document, version, path.clone(), now));
+                if let Some(job) = self.data_files.xml_jobs.get(&id) {
+                    job.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                self.data_files.xml_complete.remove(&id);
+                // Preserve other external annotators when refreshing XML findings.
+                if let Some((old_version, diagnostics)) = &mut tab.state.external_diagnostics {
+                    if *old_version == version {
+                        diagnostics.retain(|d| d.code != "php-xml-xsd");
+                    }
+                }
+            }
+            if let Some(job) = self.data_files.xml_jobs.get(&id) {
+                if let Ok(diagnostics) = job.receiver.try_recv() {
+                    if job.document == document && job.version == version && job.path == path {
+                        let existing = tab.state.external_diagnostics.as_ref()
+                            .filter(|(old_version, _)| *old_version == version)
+                            .map(|(_, rows)| rows.iter().filter(|d| d.code != "php-xml-xsd").cloned().collect::<Vec<_>>())
+                            .unwrap_or_default();
+                        tab.state.external_diagnostics = Some((version, existing.into_iter().chain(diagnostics).collect()));
+                        self.data_files.xml_complete.insert(id);
+                    }
+                    self.data_files.xml_jobs.remove(&id);
+                } else if job.started.elapsed() > Duration::from_secs(8) {
+                    job.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            let Some((_, _, _, changed_at)) = self.data_files.xml_seen.get(&id) else { continue };
+            if self.data_files.xml_jobs.contains_key(&id)
+                || self.data_files.xml_complete.contains(&id)
+                || now.duration_since(*changed_at) < XML_DEBOUNCE
+            {
+                continue;
+            }
+            if tab.state.is_large_file() || usize::from(tab.state.doc.len()) > XML_DIAGNOSTIC_LIMIT {
+                continue;
+            }
+            let source = tab.state.doc.text();
+            if source.len() > XML_DIAGNOSTIC_LIMIT {
+                continue;
+            }
+            // Missing and remote schemas are not errors on open; explicit Validate
+            // remains available to explain those cases to the user.
+            let Ok(schema) = rustphp_project::php_config::xml::validation_schema(&source, &path, "") else {
+                self.data_files.xml_complete.insert(id);
+                continue;
+            };
+            let (sender, receiver) = mpsc::channel();
+            let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let worker_cancelled = cancelled.clone();
+            let program = self.settings.data_files.xmllint.clone();
+            let worker_path = path.clone();
+            if std::thread::Builder::new().name("php-xml-xsd-check".into()).spawn(move || {
+                let result = check_xml_snapshot(&program, &schema, &source, &worker_cancelled);
+                let _ = sender.send(result);
+            }).is_ok() {
+                self.data_files.xml_jobs.insert(id, XmlValidation {
+                    document, version, path: worker_path, started: now, receiver, cancelled,
+                });
+            } else {
+                self.data_files.xml_complete.insert(id);
+            }
+        }
+        for (id, job) in &self.data_files.xml_jobs {
+            if !visible.contains(id) {
+                job.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        self.data_files.xml_jobs.retain(|id, job| {
+            visible.contains(id) && !matches!(job.receiver.try_recv(), Err(mpsc::TryRecvError::Disconnected))
+        });
+        self.data_files.xml_seen.retain(|id, _| visible.contains(id));
+        self.data_files.xml_complete.retain(|id| visible.contains(id));
+        if !self.data_files.xml_jobs.is_empty() || self.data_files.xml_seen.values().any(|(_, _, _, at)| now.duration_since(*at) < XML_DEBOUNCE) {
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
     pub(super) fn data_files_toolbar(&mut self, ui: &mut egui::Ui, index: usize) {
@@ -949,6 +1071,121 @@ impl IdeApp {
             )),
             Err(error) => self.set_status(error.message),
         }
+    }
+}
+
+fn check_xml_snapshot(
+    program: &str,
+    schema: &Path,
+    source: &str,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Vec<rustphp_core::Diagnostic> {
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::Ordering;
+    if cancelled.load(Ordering::Relaxed) {
+        return Vec::new();
+    }
+    // A temporary stderr file avoids pipe backpressure if a malformed document
+    // produces many errors. No XML source is written into the project or read
+    // from a stale on-disk copy; xmllint only receives the editor snapshot.
+    let Ok(mut errors) = tempfile::tempfile() else { return Vec::new() };
+    let Ok(stderr) = errors.try_clone() else { return Vec::new() };
+    let Ok(mut child) = Command::new(program)
+        .args(["--nonet", "--noout", "--schema"])
+        .arg(schema)
+        .arg("-")
+        .env("XML_CATALOG_FILES", "")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(stderr))
+        .spawn() else { return Vec::new() };
+    // Writing 2 MiB to stdin can block if xmllint stalls. Give the writer
+    // its own thread so this worker can enforce the timeout and cancellation.
+    let stdin = child.stdin.take();
+    let xml = source.to_owned();
+    let writer = std::thread::spawn(move || {
+        if let Some(mut stdin) = stdin {
+            let _ = stdin.write_all(xml.as_bytes());
+        }
+    });
+    let started = Instant::now();
+    let status = loop {
+        if cancelled.load(Ordering::Relaxed) || started.elapsed() >= Duration::from_secs(5) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Vec::new();
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(_) => { let _ = child.kill(); let _ = child.wait(); return Vec::new(); }
+        }
+    };
+    let _ = writer.join();
+    if status.success() || cancelled.load(Ordering::Relaxed) {
+        return Vec::new();
+    }
+    let mut output = String::new();
+    let _ = errors.rewind();
+    let _ = errors.take(64 * 1024).read_to_string(&mut output);
+    xml_schema_diagnostics(source, &output)
+}
+
+fn xml_schema_diagnostics(source: &str, stderr: &str) -> Vec<rustphp_core::Diagnostic> {
+    let mut diagnostics = Vec::new();
+    for entry in stderr.lines() {
+        if diagnostics.len() == 32 { break; }
+        let Some((_, rest)) = entry.split_once(':') else { continue };
+        let Some((line, message)) = rest.split_once(':') else { continue };
+        let Ok(line) = line.trim().parse::<usize>() else { continue };
+        let message = message.trim();
+        if message.is_empty() || message == "^" || message == "validates" { continue; }
+        let offset = source.split_inclusive('\n').take(line.saturating_sub(1)).map(str::len).sum::<usize>().min(source.len());
+        let offset = rustphp_core::floor_char_boundary(source, offset);
+        let end = source[offset..].chars().next().map_or(offset, |ch| offset + ch.len_utf8());
+        diagnostics.push(rustphp_core::Diagnostic::error(
+            rustphp_core::TextRange::new(rustphp_core::TextSize::new(offset as u32), rustphp_core::TextSize::new(end as u32)),
+            "php-xml-xsd", message,
+        ));
+    }
+    if diagnostics.is_empty() {
+        diagnostics.push(rustphp_core::Diagnostic::error(
+            rustphp_core::TextRange::empty(rustphp_core::TextSize::new(0)),
+            "php-xml-xsd", stderr.lines().find(|line| !line.trim().is_empty()).unwrap_or("XML schema validation failed"),
+        ));
+    }
+    diagnostics
+}
+
+#[cfg(test)]
+mod xml_diagnostic_tests {
+    use super::*;
+
+    #[test]
+    fn maps_xmllint_lines_to_utf8_source_and_caps_output() {
+        let source = "<phpunit>\n  <testsuite name='π'/>\n</phpunit>";
+        let diagnostics = xml_schema_diagnostics(source, "-:2: element testsuite: Schemas validity error : attribute name is invalid\n-:3: parser error : premature end\n^");
+        assert_eq!(diagnostics.len(), 2);
+        assert_eq!(diagnostics[0].range.start(), rustphp_core::TextSize::new(10));
+        assert_eq!(diagnostics[0].code, "php-xml-xsd");
+        assert_eq!(diagnostics[1].range.start(), rustphp_core::TextSize::new(source.find("</phpunit>").unwrap() as u32));
+    }
+
+    #[test]
+    fn validates_unsaved_php_tool_xml_against_local_xsd_without_network() {
+        if which::which("xmllint").is_err() { return; }
+        let root = tempfile::tempdir().unwrap();
+        let schema = root.path().join("tool.xsd");
+        std::fs::write(&schema, r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="phpunit"><xs:complexType><xs:attribute name="version" type="xs:integer" use="required"/></xs:complexType></xs:element></xs:schema>"#).unwrap();
+        let document = root.path().join("phpunit.xml.dist");
+        std::fs::write(&document, "<phpunit version='1'/>").unwrap();
+        let source = "<phpunit version='bad'/>";
+        let resolved = rustphp_project::php_config::xml::validation_schema(source, &document, "tool.xsd").unwrap();
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let diagnostics = check_xml_snapshot("xmllint", &resolved, source, &cancelled);
+        assert!(diagnostics.iter().any(|d| d.code == "php-xml-xsd"), "{diagnostics:?}");
+        assert!(check_xml_snapshot("xmllint", &resolved, "<phpunit version='1'/>", &cancelled).is_empty());
+        assert_eq!(std::fs::read_to_string(document).unwrap(), "<phpunit version='1'/>");
     }
 }
 
