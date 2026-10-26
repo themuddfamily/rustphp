@@ -191,7 +191,10 @@ fn analyze_file_inner(
     use rustphp_analysis::file_analysis::{
         self, DictionaryActionPolicy, FileAnalysisOptions, StubSupplementPolicy,
     };
+    #[cfg(feature = "python")]
     let mut inspection_options = inputs.inspections.clone();
+    #[cfg(not(feature = "python"))]
+    let inspection_options = inputs.inspections.clone();
     #[cfg(feature = "python")]
     if let (Some(root), Some(interpreter)) = (
         &inputs.inspections.framework.root,
@@ -921,6 +924,7 @@ impl IdeApp {
         )
         .ok();
         let (schema_generation, schema_values) = rustphp_project::schema_store::snapshot();
+        #[cfg_attr(not(feature = "python"), allow(unused_mut))]
         let mut framework = rustphp_analysis::inspections::framework_tools::Inputs {
             root: self.project.as_ref().map(|p| p.root.clone()),
             namespace_roots: self

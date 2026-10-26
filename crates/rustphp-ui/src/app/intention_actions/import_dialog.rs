@@ -23,7 +23,10 @@ impl IdeApp {
             }
             return;
         }
+        #[cfg(feature = "python")]
         let mut versions_rx = None;
+        #[cfg(not(feature = "python"))]
+        let versions_rx = None;
         #[cfg(feature = "python")]
         if let ImportRequest::Install { distribution } = &request {
             let (tx, rx) = crossbeam_channel::bounded(1);

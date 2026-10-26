@@ -256,6 +256,7 @@ impl IdeApp {
             self.project_template_store_changed();
         }
         if packages_changed {
+            #[cfg(feature = "python")]
             self.packages_changed();
         }
         if rescan {
