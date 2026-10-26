@@ -205,12 +205,14 @@ fn debug_launches_forward_xdebug_and_map_docker_hosts_without_executing() {
 #[test]
 fn debug_server_uses_request_trigger_and_wsl_wrapper_is_not_executed() {
     let root = Path::new("/home/me/app");
-    let mut cfg = RunConfig::default();
-    cfg.type_options = Some(
-        rustphp_project::configuration_types::ConfigurationSpec::new(
-            ConfigurationType::PhpBuiltInServer,
+    let mut cfg = RunConfig {
+        type_options: Some(
+            rustphp_project::configuration_types::ConfigurationSpec::new(
+                ConfigurationType::PhpBuiltInServer,
+            ),
         ),
-    );
+        ..RunConfig::default()
+    };
     let spec = cfg.type_options.as_mut().unwrap();
     spec.php.directives.extend([
         PhpDirective {
