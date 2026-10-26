@@ -132,10 +132,14 @@ mod file_templates_ui;
 mod find_bar;
 mod font_ui;
 mod formatter_tools;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, feature = "python", target_os = "linux"))]
 mod framework_shell_acceptance_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod frameworks_connected_tests;
+#[cfg(feature = "python")]
+mod frameworks_ui;
+#[cfg(not(feature = "python"))]
+#[path = "app/frameworks_ui_disabled.rs"]
 mod frameworks_ui;
 mod generate_methods_ui;
 #[cfg(test)]
