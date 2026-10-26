@@ -7,6 +7,7 @@ use rustphp_project::environment_manager::{
     self as manager, Event, Manager, Registry, Request, Task,
 };
 
+#[cfg_attr(not(feature = "python"), derive(Default))]
 pub(super) struct State {
     #[cfg(feature = "python")]
     skeletons: Option<SkeletonBatch>,
@@ -46,6 +47,7 @@ pub(super) struct State {
 }
 #[cfg(feature = "python")]
 const LOCAL_PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
+#[cfg(feature = "python")]
 impl Default for State {
     fn default() -> Self {
         Self {
