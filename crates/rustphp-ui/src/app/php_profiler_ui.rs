@@ -5,8 +5,68 @@
 //! the Profiler. Also Tools › Deployment › Compare with Deployed Version.
 
 use rustphp_run::php::xdebug_profile;
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use super::*;
+
+static REMOTE_SNAPSHOT_ID: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone)]
+struct RemoteSnapshotJob {
+    root: PathBuf,
+    cancelled: Arc<AtomicBool>,
+    result: Arc<Mutex<Option<Result<PathBuf, String>>>>,
+}
+
+fn remote_snapshot_job_id() -> egui::Id {
+    egui::Id::new("php-remote-xdebug-snapshot-job")
+}
+
+/// Keep imported profiles outside the project (and hence outside its webroot).
+/// A cancelled job removes its partial or completed file before exiting.
+fn persist_remote_snapshot(
+    bytes: &[u8],
+    gzip: bool,
+    cancelled: &AtomicBool,
+) -> Result<PathBuf, String> {
+    if bytes.len() > xdebug_profile::REMOTE_SNAPSHOT_LIMIT || cancelled.load(Ordering::Relaxed) {
+        return Err("Remote snapshot cancelled or exceeds 8 MiB".into());
+    }
+    let dir = Settings::system_dir().join("remote-xdebug-profiles");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot create profile directory: {e}"))?;
+    let id = REMOTE_SNAPSHOT_ID.fetch_add(1, Ordering::Relaxed);
+    let name = format!(
+        "cachegrind.out.remote-{}-{id}{}",
+        std::process::id(),
+        if gzip { ".gz" } else { "" }
+    );
+    let path = dir.join(name);
+    let write = (|| -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    if cancelled.load(Ordering::Relaxed) || write.is_err() {
+        let _ = std::fs::remove_file(&path);
+    }
+    write.map_err(|e| format!("Cannot save remote snapshot: {e}"))?;
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("Remote snapshot cancelled".into());
+    }
+    Ok(path)
+}
+
+fn retire_remote_snapshot_job(job: &RemoteSnapshotJob) {
+    job.cancelled.store(true, Ordering::Relaxed);
+    if let Some(Ok(path)) = job.result.lock().unwrap().take() {
+        let _ = std::fs::remove_file(path);
+    }
+}
 
 /// Where "Run with Profile" writes PHP snapshots.
 pub(super) fn snapshot_dir(root: &Path) -> PathBuf {
@@ -34,6 +94,146 @@ pub(super) fn deployed_location(
 }
 
 impl IdeApp {
+    /// Start importing a remote cachegrind path using a configured PHP interpreter.
+    /// An empty interpreter name selects the project's default PHP interpreter.
+    /// Call `poll_remote_xdebug_snapshot` every frame, including while the
+    /// Profiler panel is hidden, so project changes cancel pending retrieval.
+    pub(super) fn start_remote_xdebug_snapshot(
+        &mut self,
+        ctx: &egui::Context,
+        interpreter_name: &str,
+        remote_path: &str,
+    ) {
+        self.start_remote_xdebug_snapshot_with_reader(
+            ctx,
+            interpreter_name,
+            remote_path,
+            xdebug_profile::read_remote_snapshot,
+        );
+    }
+
+    fn start_remote_xdebug_snapshot_with_reader<F>(
+        &mut self,
+        ctx: &egui::Context,
+        interpreter_name: &str,
+        remote_path: &str,
+        reader: F,
+    ) where
+        F: FnOnce(
+                &rustphp_project::php::PhpInterpreter,
+                &Path,
+                &str,
+                &AtomicBool,
+            ) -> anyhow::Result<Vec<u8>>
+            + Send
+            + 'static,
+    {
+        if self.project_safe_mode() {
+            self.notify_safe_mode("Remote PHP profiler snapshot retrieval");
+            return;
+        }
+        let Some(root) = self.project.as_ref().map(|project| project.root.clone()) else {
+            self.set_status("Open a project before importing a remote profile");
+            return;
+        };
+        let registry = self.php_registry();
+        let name = if interpreter_name.trim().is_empty() {
+            registry.project.as_deref().unwrap_or("")
+        } else {
+            interpreter_name.trim()
+        };
+        let Some(interpreter) = registry.interpreters.find(name).cloned() else {
+            self.set_status(format!(
+                "Configure the PHP interpreter '{name}' before importing a remote profile"
+            ));
+            return;
+        };
+        if !matches!(
+            &interpreter.target,
+            rustphp_project::php::remote::PhpTarget::Ssh(_)
+                | rustphp_project::php::remote::PhpTarget::Docker(_)
+                | rustphp_project::php::remote::PhpTarget::Compose(_)
+                | rustphp_project::php::remote::PhpTarget::Wsl(_)
+        ) {
+            self.set_status("Select an SSH, Docker, Compose or WSL PHP interpreter");
+            return;
+        }
+        // Validate before scheduling, not just in the transport, so a bad
+        // path cannot leave a worker pending for a full remote timeout.
+        let remote_path = remote_path.trim();
+        if remote_path.len() > 4096
+            || !remote_path.starts_with('/')
+            || remote_path.contains('\0')
+            || !Path::new(remote_path)
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("cachegrind.out"))
+        {
+            self.set_status("Enter an absolute remote cachegrind.out path");
+            return;
+        }
+        if let Some(old) =
+            ctx.data(|data| data.get_temp::<RemoteSnapshotJob>(remote_snapshot_job_id()))
+        {
+            retire_remote_snapshot_job(&old);
+            ctx.data_mut(|data| data.remove::<RemoteSnapshotJob>(remote_snapshot_job_id()));
+        }
+        let job = RemoteSnapshotJob {
+            root: root.clone(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            result: Arc::new(Mutex::new(None)),
+        };
+        ctx.data_mut(|data| data.insert_temp(remote_snapshot_job_id(), job.clone()));
+        let path = remote_path.to_owned();
+        let wake = ctx.clone();
+        std::thread::spawn(move || {
+            let result = reader(&interpreter, &root, &path, &job.cancelled)
+                .map_err(|error| error.to_string())
+                .and_then(|bytes| {
+                    persist_remote_snapshot(&bytes, path.ends_with(".gz"), &job.cancelled)
+                });
+            if job.cancelled.load(Ordering::Relaxed) {
+                if let Ok(path) = result {
+                    let _ = std::fs::remove_file(path);
+                }
+            } else {
+                *job.result.lock().unwrap() = Some(result);
+                // Closing or switching projects is handled by the next poll.
+                if job.cancelled.load(Ordering::Relaxed) {
+                    retire_remote_snapshot_job(&job);
+                }
+            }
+            wake.request_repaint();
+        });
+        self.set_status("Retrieving remote Xdebug snapshot…");
+    }
+
+    /// Retire completed imports on the UI thread and discard results from an
+    /// old project. This must run each frame, not only while Profiler is open.
+    pub(super) fn poll_remote_xdebug_snapshot(&mut self, ctx: &egui::Context) {
+        let Some(job) =
+            ctx.data(|data| data.get_temp::<RemoteSnapshotJob>(remote_snapshot_job_id()))
+        else {
+            return;
+        };
+        if self.project.as_ref().map(|project| &project.root) != Some(&job.root)
+            || self.project_safe_mode()
+        {
+            retire_remote_snapshot_job(&job);
+            ctx.data_mut(|data| data.remove::<RemoteSnapshotJob>(remote_snapshot_job_id()));
+            return;
+        }
+        let result = job.result.lock().unwrap().take();
+        if let Some(result) = result {
+            ctx.data_mut(|data| data.remove::<RemoteSnapshotJob>(remote_snapshot_job_id()));
+            match result {
+                Ok(path) => self.open_xdebug_snapshot(&path),
+                Err(message) => self.set_status(format!("Cannot import remote profile: {message}")),
+            }
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    }
+
     /// Profiles a PHP launch under Xdebug; `false` when `launch` is not a
     /// PHP configuration (the caller profiles it as Python).
     pub(super) fn start_php_profile(&mut self, id: u64, launch: &RunConfig, name: &str) -> bool {
@@ -158,5 +358,64 @@ impl IdeApp {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod remote_import_tests {
+    use super::*;
+    use rustphp_project::php::remote::{PhpTarget, WslTarget};
+
+    fn configured_app(root: &Path) -> IdeApp {
+        rustphp_project::php::PhpInterpreterList {
+            interpreters: vec![rustphp_project::php::PhpInterpreter::remote(
+                "Remote PHP",
+                PhpTarget::Wsl(WslTarget::default()),
+                "php",
+            )],
+        }
+        .save(&rustphp_project::php::project_store_path(root))
+        .unwrap();
+        let mut settings = rustphp_project::php::PhpProjectSettings::default();
+        settings.interpreter = Some("Remote PHP".into());
+        settings.save(root).unwrap();
+        super::super::php_run_ui::tests::app_with_project(root)
+    }
+
+    #[test]
+    fn injected_reader_is_background_and_project_switch_discards_its_result() {
+        let dir = crate::run_context::tests::ScratchDir::new("remote-profiler-job");
+        let mut app = configured_app(&dir.0);
+        let ctx = egui::Context::default();
+        let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        app.start_remote_xdebug_snapshot_with_reader(
+            &ctx,
+            "",
+            "/remote/cachegrind.out.42",
+            move |interpreter, root, remote, cancelled| {
+                assert_eq!(interpreter.name, "Remote PHP");
+                assert_eq!(root, dir.0);
+                assert_eq!(remote, "/remote/cachegrind.out.42");
+                started_tx.send(()).unwrap();
+                resume_rx.recv().unwrap();
+                assert!(cancelled.load(Ordering::Relaxed));
+                Ok(b"events: Time_(10ns)\nfl=/remote/test.php\nfn={main}\n1 10\n".to_vec())
+            },
+        );
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        let job = ctx
+            .data(|data| data.get_temp::<RemoteSnapshotJob>(remote_snapshot_job_id()))
+            .unwrap();
+        assert!(job.result.lock().unwrap().is_none());
+        app.project = None;
+        app.poll_remote_xdebug_snapshot(&ctx);
+        assert!(job.cancelled.load(Ordering::Relaxed));
+        assert!(ctx
+            .data(|data| data.get_temp::<RemoteSnapshotJob>(remote_snapshot_job_id()))
+            .is_none());
+        resume_tx.send(()).unwrap();
     }
 }
