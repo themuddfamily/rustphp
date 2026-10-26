@@ -166,6 +166,7 @@ mod tests {
     use super::*;
     use crate::editor::{Caret, EditOptions, EditorState, Language};
     use rustphp_core::TextSize;
+    #[cfg(feature = "python")]
     #[test]
     fn comments_directives_dedents_and_clauses_keep_their_boundary() {
         for (left, right, before, after) in [
@@ -183,6 +184,7 @@ mod tests {
             "if ready: run()"
         );
     }
+    #[cfg(feature = "python")]
     #[test]
     fn raw_strings_keep_their_prefix_and_escape_boundaries() {
         assert_eq!(
@@ -194,6 +196,7 @@ mod tests {
             "value = \"alphabeta\""
         );
     }
+    #[cfg(feature = "python")]
     #[test]
     fn explicit_continuations_do_not_extend_literal_escapes() {
         for (left, right, expected) in [
@@ -208,6 +211,7 @@ mod tests {
         assert!(python(r#"value = r"unfinished\"#, "next", 0, 4).is_none());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn selected_join_preserves_unsafe_boundaries_and_has_one_undo_step() {
         let source = "a = 1\nb = 2 # comment\nc = 3\n";
@@ -218,5 +222,30 @@ mod tests {
         assert!(rustphp_syntax::parse(&state.doc.text()).ok());
         assert!(state.undo());
         assert_eq!(state.doc.text(), source);
+    }
+
+    #[test]
+    fn php_join_merges_imports_and_literal_concatenation_with_undo() {
+        for (source, caret, expected) in [
+            (
+                "<?php\nuse App\\A;\nuse App\\B;\n",
+                "use App\\A;",
+                "<?php\nuse App\\A, App\\B;\n",
+            ),
+            (
+                "<?php\n$s = 'abc' .\n    'def';\n",
+                "$s = 'abc' .",
+                "<?php\n$s = 'abcdef';\n",
+            ),
+        ] {
+            let mut state = EditorState::from_text(source, Language::Php);
+            let at = source.find(caret).unwrap() as u32;
+            state.set_carets(vec![Caret::at(TextSize::new(at))]);
+            state.join_lines_with_options(&EditOptions::default());
+            assert_eq!(state.doc.text(), expected);
+            assert!(state.undo());
+            assert_eq!(state.doc.text(), source);
+            assert!(!state.undo());
+        }
     }
 }
