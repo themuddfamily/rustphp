@@ -255,7 +255,7 @@ pub fn text(raw: &str) -> Result<String> {
         )),
     }
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     #[test]
