@@ -21,7 +21,12 @@ pub mod lexer;
 pub mod parser;
 pub mod php;
 pub mod printer;
+#[cfg(feature = "python")]
 pub mod reparse;
+#[cfg(not(feature = "python"))]
+#[path = "reparse_disabled.rs"]
+pub mod reparse;
+mod reparse_diff;
 pub mod rst;
 pub mod smarty;
 pub mod string_literal;
@@ -76,7 +81,7 @@ pub fn token_at_offset(node: &SyntaxNode, offset: TextSize) -> rowan::TokenAtOff
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod token_at_offset_tests {
     use super::*;
 

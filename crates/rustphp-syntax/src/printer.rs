@@ -410,6 +410,6 @@ impl Rewrite {
         apply_text_edits(&self.source, &self.edits)
     }
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 #[path = "printer_tests.rs"]
 mod tests;
