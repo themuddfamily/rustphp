@@ -123,7 +123,7 @@ impl<'a> DirectiveContext<'a> {
         }
         let minimum = match directive.name.as_str() {
             "session.cookie_samesite" => Some(70300),
-            "opcache.jit" | "opcache.jit_buffer_size" => Some(80000),
+            name if name.starts_with("opcache.jit") => Some(80000),
             "fiber.stack_size" => Some(80100),
             "zend.max_allowed_stack_size" | "zend.reserved_stack_size" => Some(80300),
             _ => None,
@@ -1032,7 +1032,8 @@ mod tests {
         assert!(complete_for("memory_l", 8, context)
             .iter()
             .any(|completion| completion.label == "memory_limit"));
-        assert!(complete_for("opcache.j", 9, context).is_empty());
+        let jit = complete_for("opcache.j", 9, context);
+        assert!(jit.is_empty(), "{jit:?}");
         assert!(complete_for("fiber.", 6, context).is_empty());
         assert!(complete_for("xdebug.mode", 11, context).is_empty());
         let text = "opcache.jit=on\nxdebug.mode=debug\nmemroy_limit=1M\n";

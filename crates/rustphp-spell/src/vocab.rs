@@ -5,8 +5,8 @@ use std::sync::OnceLock;
 
 /// Programming jargon and abbreviations that English dictionaries lack (all
 /// lowercase ASCII letters). Words that the bundled dictionary already has are
-/// listed too where they matter, so that [`crate::check_text`] skips them
-/// whatever dictionary it is given.
+/// listed too where they matter, so that the source-language spelling checks
+/// skip them whatever dictionary they are given.
 #[rustfmt::skip]
 const PROGRAMMING_JARGON: &[&str] = &[
     // Python language and standard library
@@ -209,6 +209,7 @@ const PYTHON_BUILTINS: &[&str] = &[
 
 /// Comment prefixes (lowercase, after `#` and spaces) of tool directives whose
 /// text is not prose: `# type: ignore[...]`, `# noqa: E501`, `# fmt: off`, …
+#[cfg(feature = "python")]
 #[rustfmt::skip]
 const COMMENT_DIRECTIVES: &[&str] = &[
     "-*-", "autopep8:", "black:", "codespell:", "coverage:", "cspell:", "flake8:", "fmt:", "isort:",
@@ -259,6 +260,7 @@ pub(crate) fn is_dunder(name: &str) -> bool {
 
 /// True when a comment (its text after `#`) is a tool directive. Only the
 /// start of `comment` is looked at, so this is cheap on long comments.
+#[cfg(feature = "python")]
 pub(crate) fn is_directive(comment: &str) -> bool {
     let text = comment.trim_start();
     // Every directive starts with a letter or `-`.
@@ -285,10 +287,14 @@ mod tests {
                 "bad jargon entry {w:?}"
             );
         }
-        for list in [PYTHON_KEYWORDS, PYTHON_BUILTINS, COMMENT_DIRECTIVES] {
+        for list in [PYTHON_KEYWORDS, PYTHON_BUILTINS] {
             for pair in list.windows(2) {
                 assert!(pair[0] < pair[1], "not sorted: {pair:?}");
             }
+        }
+        #[cfg(feature = "python")]
+        for pair in COMMENT_DIRECTIVES.windows(2) {
+            assert!(pair[0] < pair[1], "not sorted: {pair:?}");
         }
         let extra = extra_words();
         assert!(extra.windows(2).all(|p| p[0] < p[1]));
@@ -335,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn dunders_and_directives() {
+    fn dunders() {
         assert!(is_dunder("__init__"));
         assert!(is_dunder("__post_init__"));
         assert!(is_dunder("__all__"));
@@ -343,6 +349,11 @@ mod tests {
         assert!(!is_dunder("_____"));
         assert!(!is_dunder("__private"));
         assert!(!is_dunder("trailing__"));
+    }
+
+    #[cfg(feature = "python")]
+    #[test]
+    fn python_comment_directives() {
         assert!(is_directive(" type: ignore[attr-defined]"));
         assert!(is_directive(" noqa: E501"));
         assert!(is_directive("  fmt: off"));

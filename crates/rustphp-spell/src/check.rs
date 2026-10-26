@@ -484,9 +484,8 @@ fn blank(bytes: &mut [u8], range: Range<usize>) {
     bytes[range].fill(b' ');
 }
 
-/// Blanks the escape sequences of a (non-raw) Python string literal, except
-/// `\\`, which stays a backslash (so that Windows paths are recognised).
-#[cfg(feature = "python")]
+/// Blanks escape sequences in quoted source strings, except `\\`, which
+/// stays a backslash (so that Windows paths are recognised).
 fn mask_escapes(b: &mut [u8]) {
     let hex = |b: &[u8], max: usize| {
         b.iter()
