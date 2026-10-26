@@ -47,7 +47,8 @@ pub fn matches_prefix(label: &str, lower_prefix: &str) -> bool {
         let is_start = prev == '_' || (c.is_uppercase() && !prev.is_uppercase());
         if let Some(&want) = it.peek() {
             if c.to_lowercase().next() == Some(want)
-                && (is_start || prev.to_lowercase().next() == it.clone().next().and(None).or(Some(prev)))
+                && (is_start
+                    || prev.to_lowercase().next() == it.clone().next().and(None).or(Some(prev)))
             {
                 it.next();
             }

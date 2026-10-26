@@ -104,13 +104,13 @@ pub fn clamp_offset(file: &db::FileInfo, offset: rustphp_core::TextSize) -> rust
 }
 
 #[cfg(feature = "python")]
-pub mod frameworks;
-#[cfg(feature = "python")]
-pub mod framework_templates;
+pub mod cython;
 #[cfg(feature = "python")]
 pub mod framework_names;
 #[cfg(feature = "python")]
-pub mod cython;
+pub mod framework_templates;
+#[cfg(feature = "python")]
+pub mod frameworks;
 
 #[cfg(all(test, not(feature = "python")))]
 mod php_only_tests {
