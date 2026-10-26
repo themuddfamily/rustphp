@@ -3,13 +3,14 @@
 //! and the php.ini toolbar ("Insert Xdebug section"). NEON's structure
 //! outline is in `editor::data_documents`. The language support itself is in `rustphp_project::php_config`.
 
-use rustphp_project::php_config::{ini, php_files, phpstan};
+use rustphp_project::php_config::{dotenv, ini, php_files, phpstan};
 
 use super::*;
 
 /// What kind of PHP configuration a tab holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PhpConfig {
+    DotEnv,
     Ini,
     Phpstan,
     Neon,
@@ -18,6 +19,9 @@ pub(super) enum PhpConfig {
 
 pub(super) fn php_config_kind(path: Option<&Path>, language: Language) -> Option<PhpConfig> {
     let path = path?;
+    if language == Language::DotEnv && dotenv::is_dotenv(path) {
+        return Some(PhpConfig::DotEnv);
+    }
     if language == Language::Ini && ini::is_php_ini(path) {
         return Some(PhpConfig::Ini);
     }
@@ -42,6 +46,10 @@ pub(super) fn php_config_completions(
     offset: usize,
 ) -> Vec<(String, String, String, usize)> {
     match kind {
+        PhpConfig::DotEnv => dotenv::complete(text, offset)
+            .into_iter()
+            .map(|c| (c.label, c.insert, c.detail, c.start))
+            .collect(),
         PhpConfig::Ini => ini::complete(text, offset)
             .into_iter()
             .map(|c| (c.label, c.insert, c.detail, c.start))
@@ -61,6 +69,7 @@ pub(super) fn php_config_documentation(
     offset: usize,
 ) -> Option<String> {
     match kind {
+        PhpConfig::DotEnv => dotenv::documentation_at(text, offset),
         PhpConfig::Ini => ini::directive_at(text, offset).map(|d| d.documentation()),
         PhpConfig::Phpstan => phpstan::documentation_at(text, offset),
         PhpConfig::Neon | PhpConfig::PhpFile(_) => None,
@@ -155,6 +164,7 @@ impl IdeApp {
             _ => php_config_documentation(kind, &text, usize::from(offset))?,
         };
         let origin = match kind {
+            PhpConfig::DotEnv => "PHP project environment variable",
             PhpConfig::Ini => "php.ini directive",
             PhpConfig::PhpFile(php_files::Kind::CsFixer) => "PHP CS Fixer configuration",
             PhpConfig::PhpFile(php_files::Kind::rustphpMeta) => "rustphp metadata",
@@ -213,6 +223,15 @@ mod tests {
 
     #[test]
     fn kinds_completions_docs_and_outline() {
+        assert_eq!(
+            php_config_kind(Some(Path::new("/p/.env.testing")), Language::DotEnv),
+            Some(PhpConfig::DotEnv)
+        );
+        let c = php_config_completions(PhpConfig::DotEnv, "APP_DE", 6);
+        assert_eq!(c[0].0, "APP_DEBUG");
+        assert!(c[0].2.contains("Laravel"));
+        assert!(php_config_documentation(PhpConfig::DotEnv, "COMPOSER_HOME=/tmp", 2)
+            .unwrap().contains("Composer"));
         let ini_path = Path::new("/etc/php/8.4/cli/php.ini");
         assert_eq!(
             php_config_kind(Some(ini_path), Language::Ini),
