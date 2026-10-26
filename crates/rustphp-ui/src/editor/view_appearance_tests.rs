@@ -291,10 +291,10 @@ fn actual_marker_at_same_offset_hint_is_after_hint_glyphs() {
 #[test]
 fn actual_hidden_reader_comments_do_not_publish_whitespace_markers() {
     let ctx = context();
-    let source = "value = 1  # hidden comment spaces  \nnext = 2\n";
-    let mut state = EditorState::from_text(source, Language::Python);
+    let source = "<?php\n$value = 1; // hidden comment spaces  \n$next = 2;\n";
+    let mut state = EditorState::from_text(source, Language::Php);
     state.doc.set_read_only(true);
-    state.set_carets(vec![Caret::at(state.doc.line_range(1).start())]);
+    state.set_carets(vec![Caret::at(state.doc.line_range(2).start())]);
     let mut view = EditorView::new(egui::Id::new("appearance-reader-marks"));
     let settings = EditorSettings {
         show_whitespaces: true,
@@ -441,9 +441,8 @@ fn filled_color_rects(frame: &Frame, color: Color32) -> Vec<Rect> {
 #[test]
 fn actual_definition_stripes_follow_settings_and_hidden_fold_headers() {
     let ctx = context();
-    let source =
-        "# heading\nclass Outer:\n    def inner(self):\n        pass\n\ndef after():\n    pass\n";
-    let mut state = EditorState::from_text(source, Language::Python);
+    let source = "<?php\n// heading\nclass Outer {\n    public function inner(): void {}\n}\nfunction after(): void {}\n";
+    let mut state = EditorState::from_text(source, Language::Php);
     let mut view = EditorView::new(egui::Id::new("appearance-methods"));
     let mut settings = EditorSettings {
         show_method_separators: true,
@@ -457,7 +456,7 @@ fn actual_definition_stripes_follow_settings_and_hidden_fold_headers() {
         "class, nested method and later function boundaries"
     );
     assert!(stripes.windows(2).all(|s| s[0][0].y < s[1][0].y));
-    state.toggle_fold_at_line(1);
+    state.toggle_fold_at_line(2);
     let folded = paint(&ctx, &mut state, &mut view, &settings, 0.1, false, false);
     assert_eq!(
         method_stripes(&folded).len(),
@@ -496,9 +495,9 @@ fn actual_css_swatches_are_distinct_exact_gutter_colors_and_obey_language_and_se
     let disabled = paint(&ctx, &mut state, &mut view, &settings, 0.1, false, false);
     assert!(filled_color_rects(&disabled, Color32::from_rgb(255, 18, 52)).is_empty());
     settings.show_css_color_preview = true;
-    state.language = Language::Python;
-    let python = paint(&ctx, &mut state, &mut view, &settings, 0.2, false, false);
-    assert!(filled_color_rects(&python, Color32::from_rgb(18, 171, 239)).is_empty());
+    state.language = Language::Php;
+    let php = paint(&ctx, &mut state, &mut view, &settings, 0.2, false, false);
+    assert!(filled_color_rects(&php, Color32::from_rgb(18, 171, 239)).is_empty());
     assert_eq!(state.doc.text(), source);
     assert!(!state.doc.is_modified());
 }
@@ -512,7 +511,10 @@ fn actual_definition_and_color_caches_invalidate_on_equal_version_document_swap(
         show_css_color_preview: true,
         ..Default::default()
     };
-    let mut state = EditorState::from_text("# heading\ndef old(): pass\n", Language::Python);
+    let mut state = EditorState::from_text(
+        "<?php\n// heading\nfunction old(): void {}\n",
+        Language::Php,
+    );
     let original_version = state.doc.version();
     assert_eq!(
         method_stripes(&paint(
@@ -521,7 +523,7 @@ fn actual_definition_and_color_caches_invalidate_on_equal_version_document_swap(
         .len(),
         1
     );
-    let replacement = EditorState::from_text("plain = 1\n", Language::Python);
+    let replacement = EditorState::from_text("<?php\n$plain = 1;\n", Language::Php);
     assert_eq!(replacement.doc.version(), original_version);
     state = replacement;
     assert!(method_stripes(&paint(
