@@ -17,6 +17,7 @@ mod doc;
 pub mod injections;
 pub mod intentions;
 mod level;
+mod metadata;
 pub mod project;
 pub mod registry;
 mod security;
@@ -1682,7 +1683,13 @@ impl<'a> Cx<'a> {
                 Some(N::ReturnStmt | N::BreakStmt | N::ContinueStmt | N::GotoStmt) => true,
                 Some(N::ExprStmt) => ast::ExprStmt::cast(stmt.clone())
                     .and_then(|s| s.expr())
-                    .is_some_and(|e| matches!(e, Expr::ThrowExpr(_) | Expr::ExitExpr(_))),
+                    .is_some_and(|e| {
+                        matches!(e, Expr::ThrowExpr(_) | Expr::ExitExpr(_))
+                            || matches!(
+                                kind(e.syntax()),
+                                Some(N::FuncCall | N::MethodCall | N::StaticCall)
+                            ) && self.terminating_call(e.syntax())
+                    }),
                 _ => false,
             };
         }
@@ -1709,6 +1716,28 @@ impl<'a> Cx<'a> {
             return;
         };
         let Some(op) = bin.op() else { return };
+        if matches!(op.text(), "===" | "!==") {
+            if let (Some(lhs), Some(rhs)) = (bin.lhs(), bin.rhs()) {
+                for (call, other) in [(lhs.syntax(), rhs.syntax()), (rhs.syntax(), lhs.syntax())] {
+                    if matches!(
+                        kind(call),
+                        Some(N::FuncCall | N::MethodCall | N::StaticCall)
+                    ) {
+                        if let Some(value) = metadata::literal(&other.text().to_string()) {
+                            let values = self.comparison_values(call);
+                            if !values.is_empty() && !values.contains(&value) {
+                                self.problem(
+                                    UNEXPECTED_RETURN_VALUE,
+                                    node.text_range(),
+                                    "Compared value is not among the declared expected return values".into(),
+                                );
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
         match op.text() {
             "/" | "%" => {
                 if bin.rhs().is_some_and(|r| is_zero(r.syntax())) {

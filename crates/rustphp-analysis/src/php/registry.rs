@@ -42,6 +42,7 @@ pub const ENUM_PROPERTY: &str = "PhpEnumPropertyInspection";
 pub const PROMOTION_OUTSIDE_CONSTRUCTOR: &str = "PhpPromotionOutsideConstructorInspection";
 pub const OVERRIDE_WITHOUT_PARENT: &str = "PhpOverrideWithoutParentInspection";
 pub const UNREACHABLE: &str = "PhpUnreachableStatementInspection";
+pub const UNEXPECTED_RETURN_VALUE: &str = "PhpUnexpectedReturnValueInspection";
 pub const ASSIGNMENT_IN_CONDITION: &str = "PhpAssignmentInConditionInspection";
 pub const LOOSE_COMPARISON: &str = "PhpLooseComparisonInspection";
 pub const DIVISION_BY_ZERO: &str = "PhpDivisionByZeroInspection";
@@ -158,7 +159,9 @@ pub static PHP_REGISTRY: &[Inspection] = &[
     php!("PhpOverrideWithoutParentInspection", "#[\\Override] without a parent method", "PHP|Declaration and OOP", Error,
         "<p>Reports a method marked <code>#[\\Override]</code> when no parent class, interface or trait declares a method of that name.</p>"),
     php!("PhpUnreachableStatementInspection", "Unreachable statement", "PHP|Control flow and probable bugs", Warning,
-        "<p>Reports a statement after <code>return</code>, <code>throw</code>, <code>break</code>, <code>continue</code>, <code>exit</code> or <code>goto</code> in the same block.</p>"),
+        "<p>Reports a statement after <code>return</code>, <code>throw</code>, <code>break</code>, <code>continue</code>, <code>exit</code>, <code>goto</code>, or a known <code>exitPoint</code>/<code>NoReturn</code> call in the same block.</p>"),
+    php!("PhpUnexpectedReturnValueInspection", "Comparison outside expected return values", "PHP|Control flow and probable bugs", WeakWarning,
+        "<p>Reports strict comparisons of calls annotated with <code>expectedReturnValues</code> or <code>ExpectedValues</code> against a literal outside the declared set. Only fully literal sets are checked.</p>"),
     php!("PhpAssignmentInConditionInspection", "Assignment in condition", "PHP|Control flow and probable bugs", WeakWarning,
         "<p>Reports <code>if ($a = …)</code>, which is often a mistyped comparison. Off in the \"rustphp default\" preset.</p>"),
     php!("PhpLooseComparisonInspection", "Loose comparison ('==' instead of '===')", "PHP|Control flow and probable bugs", WeakWarning,
