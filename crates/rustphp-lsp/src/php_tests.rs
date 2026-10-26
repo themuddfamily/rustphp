@@ -214,21 +214,29 @@ fn php_incremental_edit_preserves_native_diagnostics_in_both_modes() {
 /// formatter's organize-imports action must never run on a PHP document.
 #[test]
 fn php_code_actions_do_not_invoke_python_import_optimizer_in_either_mode() {
-    let mut client = PhpClient::start(&[(
-        "main.php",
-        "<?php\nuse Missing\\Thing;\nclass Example {}\n",
-    )]);
+    let mut client =
+        PhpClient::start(&[("main.php", "<?php\nuse Missing\\Thing;\nclass Example {}\n")]);
     let uri = client.open("main.php");
-    let actions = client.request("textDocument/codeAction", json!({
-        "textDocument": {"uri": uri},
-        "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 0}},
-        "context": {"diagnostics": [], "only": ["source.organizeImports"]}
-    }));
-    assert_eq!(actions, json!([]), "PHP actions must stay native: {actions}");
-    let formatting = client.request("textDocument/formatting", json!({
-        "textDocument": {"uri": uri},
-        "options": {"tabSize": 4, "insertSpaces": true}
-    }));
+    let actions = client.request(
+        "textDocument/codeAction",
+        json!({
+            "textDocument": {"uri": uri},
+            "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 0}},
+            "context": {"diagnostics": [], "only": ["source.organizeImports"]}
+        }),
+    );
+    assert_eq!(
+        actions,
+        json!([]),
+        "PHP actions must stay native: {actions}"
+    );
+    let formatting = client.request(
+        "textDocument/formatting",
+        json!({
+            "textDocument": {"uri": uri},
+            "options": {"tabSize": 4, "insertSpaces": true}
+        }),
+    );
     assert!(
         formatting.is_array(),
         "PHP formatting remains available: {formatting}"

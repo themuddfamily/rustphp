@@ -217,10 +217,20 @@ impl Session {
             self.admitted = true;
             self.python = python;
             #[cfg(feature = "python")]
-            let capabilities = ["list", "read", "checked_write", "analysis", "completion", "definition", "loopback_forward"];
+            let capabilities = [
+                "list",
+                "read",
+                "checked_write",
+                "analysis",
+                "completion",
+                "definition",
+                "loopback_forward",
+            ];
             #[cfg(not(feature = "python"))]
             let capabilities = ["list", "read", "checked_write", "loopback_forward"];
-            return Ok(json!({"version":env!("CARGO_PKG_VERSION"),"protocol":PROTOCOL,"root":self.root,"capabilities":capabilities}));
+            return Ok(
+                json!({"version":env!("CARGO_PKG_VERSION"),"protocol":PROTOCOL,"root":self.root,"capabilities":capabilities}),
+            );
         }
         if !self.admitted {
             return Err("Initialize and admit this remote workspace first".into());
@@ -822,8 +832,17 @@ mod tests {
             forwards: HashMap::new(),
             next_forward: 0,
         };
-        assert!(session.analyze("main.py", "<?php", 1, 0, Query::Completion, &CancellationToken::new())
-            .unwrap_err().contains("python feature"));
+        assert!(session
+            .analyze(
+                "main.py",
+                "<?php",
+                1,
+                0,
+                Query::Completion,
+                &CancellationToken::new()
+            )
+            .unwrap_err()
+            .contains("python feature"));
     }
     #[cfg(feature = "python")]
     #[test]

@@ -1,10 +1,10 @@
 //! Python-specific CST style and guarded class-member arrangement.
 use crate::*;
-use rustphp_settings::python_style::Wrap;
 #[cfg(feature = "python")]
 use rustphp_semantic::FileInfo;
 #[cfg(feature = "python")]
 use rustphp_settings::python_style::Arrangement;
+use rustphp_settings::python_style::Wrap;
 use rustphp_syntax::ast::{self, AstNode};
 
 // CST style edits are byte-range replacements, independent of Python semantic analysis.
@@ -1091,9 +1091,9 @@ fn wrap_from_imports(source: &str, options: &FormatOptions) -> Result<String, Fo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustphp_settings::python_style::PythonStyle;
     #[cfg(feature = "python")]
     use rustphp_settings::python_style::Imports;
+    use rustphp_settings::python_style::PythonStyle;
     fn configured() -> FormatOptions {
         let mut options = FormatOptions::pep8();
         options.python.spaces.insert("assignment".into(), false);
