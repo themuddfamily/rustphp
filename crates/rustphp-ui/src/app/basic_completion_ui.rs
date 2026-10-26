@@ -204,8 +204,14 @@ fn package_items(
             merge_package_items(query, installed, names.as_deref().map(Vec::as_slice))
         }
         PackageQuery::Versions(package, _) => {
+            #[cfg(feature = "python")]
             let versions =
                 rustphp_packages::pypi_versions(package).map_err(|error| error.to_string());
+            #[cfg(not(feature = "python"))]
+            let versions: Result<Vec<String>, String> = {
+                let _ = package;
+                Err("PyPI version lookup requires the python feature".into())
+            };
             merge_package_items(query, installed, versions.as_deref())
         }
     }
@@ -1216,6 +1222,18 @@ mod basic_document_tests {
         .unwrap();
         assert_eq!(labels(merged), ["requests", "requests-oauthlib"]);
     }
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_installed_package_version_completion_needs_no_pypi_adapter() {
+        let installed = [("requests".to_string(), "2.31.0".to_string())];
+        let items = package_items(
+            PackageQuery::Versions("requests".into(), "2".into()),
+            &installed,
+        )
+        .unwrap();
+        assert_eq!(items[0].label, "2.31.0");
+    }
+
     #[test]
     fn document_schema_and_template_providers_are_context_specific() {
         let text = "[project]\nrequ";
