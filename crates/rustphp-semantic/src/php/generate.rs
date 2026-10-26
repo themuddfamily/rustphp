@@ -234,6 +234,78 @@ pub fn class_at(text: &str, offset: TextSize, unit: &str) -> Option<ClassFacts> 
     })
 }
 
+/// Generate a class docblock and an optional typed property in an existing
+/// newly-created class. Both edits can be applied as a single undo step.
+/// Returns `None` when the selected file template did not produce that class.
+pub fn new_class_declarations(
+    text: &str,
+    class_name: &str,
+    unit: &str,
+    field: Option<(&str, &str)>,
+    render: TemplateRenderer<'_>,
+) -> Option<Vec<(TextRange, String)>> {
+    let root = parse(text).syntax_node();
+    let decl = root.descendants().find(|node| {
+        kind(node) == Some(N::ClassDecl)
+            && node
+                .children()
+                .find(|child| kind(child) == Some(N::Identifier))
+                .and_then(|id| id.first_token())
+                .is_some_and(|id| id.text() == class_name)
+    })?;
+    let at = usize::from(decl.text_range().start());
+    let facts = class_at(text, ts(at), unit)?;
+    let namespace = facts.names.namespace.clone();
+    let field_name = field.map_or("", |(name, _)| name);
+    let type_hint = field.map_or("", |(_, ty)| ty);
+    let vars = [
+        ("NAMESPACE", namespace),
+        ("NAME", class_name.to_string()),
+        ("CLASS_NAME", class_name.to_string()),
+        ("TYPE_HINT", type_hint.to_string()),
+        ("FIELD_NAME", field_name.to_string()),
+    ];
+    let mut edits = Vec::new();
+    // A custom file template may already include a class PHPDoc block.
+    if doc_comment(&decl).is_none() {
+        if let Some(doc) = render("PHP Class Doc Comment", &vars) {
+            let start = line_start(text, at);
+            let indent = &text[start..at];
+            edits.push((
+                TextRange::empty(ts(start)),
+                format!("{}\n", indent_block(doc.trim(), indent)),
+            ));
+        }
+    }
+    if let Some((name, ty)) = field {
+        if facts.fields.iter().any(|existing| existing.name == name) {
+            return None;
+        }
+        let doc = render("PHP Field Doc Comment", &vars)
+            .map(|doc| format!("{}\n", indent_block(doc.trim(), &facts.indent)))
+            .unwrap_or_default();
+        edits.push((
+            TextRange::empty(facts.after_fields),
+            format!("{doc}{}private {ty} ${name};\n", facts.indent),
+        ));
+    }
+    Some(edits)
+}
+
+/// A type for a generated PHP property must parse as exactly one typed
+/// property; reject injected statements, malformed types and empty hints.
+pub fn valid_new_field_type(ty: &str) -> bool {
+    if ty.trim().is_empty() || ty.contains('\n') || ty.contains('\r') {
+        return false;
+    }
+    let src = format!("<?php class Generated {{ private {ty} $field; }}");
+    if !parse(&src).errors().is_empty() {
+        return false;
+    }
+    class_at(&src, ts(src.find("$field").unwrap()), "    ")
+        .is_some_and(|facts| facts.fields.len() == 1 && facts.fields[0].ty.is_some())
+}
+
 /// Options of the Generate actions.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GenerateOptions {
@@ -876,6 +948,49 @@ mod tests {
     use super::*;
     use crate::php::db::MemorySource;
     use std::sync::Arc;
+
+    #[test]
+    fn class_and_field_doc_templates_insert_valid_declarations() {
+        let source = "<?php\nnamespace Shop\\Catalog;\n\nclass Item\n{\n\n}\n";
+        let render = |name: &str, vars: &[(&str, String)]| {
+            let get = |key| vars.iter().find(|(k, _)| *k == key).unwrap().1.as_str();
+            match name {
+                "PHP Class Doc Comment" => Some(format!(
+                    "/**\n * {} in {}\n */",
+                    get("NAME"),
+                    get("NAMESPACE")
+                )),
+                "PHP Field Doc Comment" => Some(format!(
+                    "/**\n * {} ${}\n */",
+                    get("TYPE_HINT"),
+                    get("FIELD_NAME")
+                )),
+                _ => None,
+            }
+        };
+        let edits =
+            new_class_declarations(source, "Item", "    ", Some(("sku", "?string")), &render)
+                .unwrap();
+        assert_eq!(edits.len(), 2);
+        let mut output = source.to_string();
+        for (range, inserted) in edits.into_iter().rev() {
+            output.insert_str(usize::from(range.start()), &inserted);
+        }
+        assert!(
+            output.contains(" * Item in Shop\\Catalog\n */\nclass Item"),
+            "{output}"
+        );
+        assert!(
+            output.contains("    /**\n     * ?string $sku\n     */\n    private ?string $sku;"),
+            "{output}"
+        );
+        assert!(parse(&output).errors().is_empty(), "{output}");
+        assert!(valid_new_field_type("?string"));
+        assert!(valid_new_field_type("Foo|Bar"));
+        assert!(!valid_new_field_type(""));
+        assert!(!valid_new_field_type("int; public $oops"));
+        assert!(!valid_new_field_type("int\npublic"));
+    }
 
     const CLASS: &str = "<?php\nnamespace App;\n\nclass User extends Model\n{\n    private string $name;\n    protected ?int $m_age = null;\n    private bool $active;\n    public static int $count = 0;\n\n    public function getName(): string\n    {\n        return $this->name;\n    }\n}\n";
 
