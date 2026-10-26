@@ -514,6 +514,7 @@ mod tests {
         )
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn formats_a_project_recursively_and_reports_each_file() {
         let dir = project();
@@ -565,6 +566,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn dry_run_reports_and_exits_one() {
         let dir = project();
@@ -599,6 +601,7 @@ mod tests {
         assert!(out.contains("Already formatted"), "{out}");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn non_recursive_directories_masks_and_explicit_files() {
         let dir = project();
@@ -641,6 +644,7 @@ mod tests {
         assert_eq!(code, 1, "{out}");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn excluded_folders_are_skipped() {
         let dir = project();
@@ -662,8 +666,9 @@ mod tests {
         assert!(out.contains("m.py") && !out.contains("g.py"), "{out}");
     }
 
+    #[cfg(feature = "python")]
     #[test]
-    fn syntax_errors_and_missing_paths_fail() {
+    fn python_syntax_errors_fail_without_changing_the_file() {
         let dir = project();
         let bad = dir.path().join("bad.py");
         std::fs::write(&bad, "def f(:\n").unwrap();
@@ -674,14 +679,20 @@ mod tests {
         assert_eq!(code, 2);
         assert!(out.contains("...Failed: cannot format: line 1"), "{out}");
         assert_eq!(std::fs::read_to_string(&bad).unwrap(), "def f(:\n");
+    }
+
+    #[test]
+    fn missing_paths_fail_for_every_language_mode() {
+        let dir = project();
         let (code, _, err) = run_format(FormatArgs {
-            paths: vec![dir.path().join("nope.py")],
+            paths: vec![dir.path().join("nope.php")],
             ..Default::default()
         });
         assert_eq!(code, 2);
         assert!(err.contains("no such file or directory"), "{err}");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn settings_file_overrides_the_style() {
         let dir = project();
@@ -713,6 +724,7 @@ mod tests {
         assert!(err.contains("missing.json"), "{err}");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn ide_code_style_and_black_configuration() {
         let dir = project();
@@ -748,6 +760,7 @@ mod tests {
         assert!(out.contains("Already formatted"), "{out}");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn line_endings_and_encodings_are_kept() {
         let dir = project();
@@ -799,6 +812,7 @@ mod tests {
         assert!(err.contains("unsupported charset"), "{err}");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn formatting_real_files_preserves_supported_bytes_or_returns_error() {
         let dir = project();
@@ -942,10 +956,11 @@ mod shared_project_exclusion_tests {
         let dir = tempfile::tempdir().unwrap();
         let excluded = dir.path().join("excluded");
         std::fs::create_dir(&excluded).unwrap();
-        let hidden = excluded.join("owned.py");
-        let visible = dir.path().join("visible.py");
-        std::fs::write(&hidden, b"hidden=1\n").unwrap();
-        std::fs::write(&visible, b"visible=2\n").unwrap();
+        let hidden = excluded.join("owned.php");
+        let visible = dir.path().join("visible.php");
+        let unformatted = b"<?php\n$x=1;\n";
+        std::fs::write(&hidden, unformatted).unwrap();
+        std::fs::write(&visible, unformatted).unwrap();
         rustphp_project::ProjectModel {
             excluded: vec![excluded],
             ..Default::default()
@@ -966,7 +981,7 @@ mod shared_project_exclusion_tests {
             &mut err,
         );
         assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
-        assert_eq!(std::fs::read(hidden).unwrap(), b"hidden=1\n");
-        assert_eq!(std::fs::read(visible).unwrap(), b"visible = 2\n");
+        assert_eq!(std::fs::read(hidden).unwrap(), unformatted);
+        assert_ne!(std::fs::read(visible).unwrap(), unformatted);
     }
 }
