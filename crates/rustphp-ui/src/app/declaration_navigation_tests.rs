@@ -1,5 +1,6 @@
 //! Actual App action dispatch and declaration-versus-usages behavior.
 use super::*;
+#[cfg(feature = "python")]
 fn project(source: &str) -> (tempfile::TempDir, IdeApp, egui::Context) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("main.py");
@@ -9,6 +10,7 @@ fn project(source: &str) -> (tempfile::TempDir, IdeApp, egui::Context) {
     app.open_file(&path);
     (directory, app, egui::Context::default())
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_declaration_action_opens_target_then_shows_usages_at_definition() {
     let source = "def target(): pass\ntarget()\ntarget()\n";
@@ -32,6 +34,40 @@ fn actual_declaration_action_opens_target_then_shows_usages_at_definition() {
     assert_eq!(app.tabs[index].state.doc.text(), source);
     assert!(!app.tabs[index].state.doc.can_undo());
 }
+#[test]
+fn php_declaration_and_find_usages_actions_keep_native_navigation() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("main.php");
+    let source = "<?php\nfunction target(): void {}\ntarget();\ntarget();\n";
+    std::fs::write(&path, source).unwrap();
+    let mut settings = Settings::default();
+    settings.trust_project(directory.path());
+    settings.php_language_server.automatic = false;
+    settings.php_language_server.engine = rustphp_settings::php_language_server::Engine::Native;
+    let mut app = IdeApp::new(settings, Some(directory.path().to_path_buf()));
+    app.open_file(&path);
+    let context = egui::Context::default();
+    let index = app.active.unwrap();
+    assert_eq!(app.tabs[index].state.language, Language::Php);
+    let offset = TextSize::new((source.rfind("target").unwrap() + 2) as u32);
+    app.tabs[index]
+        .state
+        .set_carets(vec![crate::editor::Caret::at(offset)]);
+    app.handle_action(Action::GoToDeclaration, &context);
+    let index = app.active.unwrap();
+    assert_eq!(app.tabs[index].state.path.as_deref(), Some(path.as_path()));
+    assert_eq!(
+        usize::from(app.tabs[index].state.primary().range().start()),
+        source.find("target").unwrap()
+    );
+    app.handle_action(Action::FindUsages, &context);
+    assert_eq!(app.bottom, Some(BottomTool::Find));
+    assert!(app.usages_title.starts_with("Usages of 'target'"));
+    assert!(app.usages.iter().filter(|usage| !usage.is_definition).count() >= 2);
+    assert_eq!(app.tabs[index].state.doc.text(), source);
+    assert!(!app.tabs[index].state.doc.can_undo());
+}
+
 #[cfg(feature = "python")]
 #[test]
 fn actual_source_stub_action_and_preference_navigate_matching_physical_files() {
@@ -64,6 +100,7 @@ fn actual_source_stub_action_and_preference_navigate_matching_physical_files() {
         Some(stub.as_path())
     );
 }
+#[cfg(feature = "python")]
 fn template_project(files: &[(&str, &str)]) -> (tempfile::TempDir, IdeApp, egui::Context) {
     let directory = tempfile::tempdir().unwrap();
     for (name, text) in files {
@@ -75,6 +112,7 @@ fn template_project(files: &[(&str, &str)]) -> (tempfile::TempDir, IdeApp, egui:
     app.open_project(directory.path());
     (directory, app, egui::Context::default())
 }
+#[cfg(feature = "python")]
 fn declaration_at(app: &mut IdeApp, context: &egui::Context, file: &Path, needle: &str) {
     app.open_file(file);
     let index = app.active.unwrap();
