@@ -1770,6 +1770,14 @@ impl<'a> Analyzer<'a> {
         if v.is_known() || subject.class_names().is_empty() {
             return (k, v);
         }
+        // Generator<TKey, TValue, TSend, TReturn> is a built-in final class;
+        // its PHPDoc arguments describe foreach directly, even when no
+        // extension stubs are indexed for the current interpreter.
+        if let PhpType::Named { fqn, args } = subject {
+            if fqn.eq_ignore_ascii_case("Generator") && args.len() >= 2 {
+                return (args[0].clone(), args[1].clone());
+            }
+        }
         // Generic iterables: `IteratorAggregate<K, V>` / `Iterator<K, V>`
         // arguments bound in the hierarchy, else `current()`'s type.
         for (class, bindings) in self.db.hierarchy(subject) {
@@ -1794,6 +1802,37 @@ impl<'a> Analyzer<'a> {
             .method_type(subject, "current")
             .unwrap_or(PhpType::Mixed);
         (PhpType::Mixed, current)
+    }
+}
+
+#[cfg(test)]
+mod generator_iteration_tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use rustphp_core::TextSize;
+
+    use super::super::db::{MemorySource, PhpDb};
+    use super::super::query::type_at;
+
+    #[test]
+    fn generator_doc_generics_bind_foreach_key_and_value_without_stubs() {
+        let source = include_str!("../../tests/fixtures/php-generics/generator-iteration.php");
+        let path = Path::new("/project/generator-iteration.php");
+        let files = MemorySource::new();
+        files.insert(path, source);
+        let db = PhpDb::new(Arc::new(files));
+        let inferred = |needle: &str| {
+            let offset = source.find(needle).unwrap();
+            type_at(&db, path, TextSize::new(offset as u32))
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(inferred("$key;"), "int");
+        assert_eq!(inferred("$user;"), "\\Fixture\\User");
+        assert_eq!(inferred("$user->name();"), "\\Fixture\\User");
+        assert_eq!(inferred("$otherKey;"), "mixed");
+        assert_eq!(inferred("$otherUser;"), "mixed");
     }
 }
 
