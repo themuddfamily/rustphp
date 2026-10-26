@@ -2369,7 +2369,9 @@ impl DebugSession {
             }
         }
         #[cfg(feature = "python")]
-        self.endpoint = None;
+        {
+            self.endpoint = None;
+        }
         if let Some(child) = &mut self.child {
             let _ = child.kill();
         }
@@ -2415,7 +2417,6 @@ impl DebugSession {
         self.state = DebugState::Failed(message);
         // No adapter is coming: stop connecting.
         self.client = None;
-        #[cfg(feature = "python")]
         self.endpoint = None;
     }
 }
@@ -2424,7 +2425,9 @@ impl Drop for DebugSession {
     fn drop(&mut self) {
         self.stop_javascript_children();
         #[cfg(feature = "python")]
-        self.endpoint = None;
+        {
+            self.endpoint = None;
+        }
         self.client = None;
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
@@ -3960,7 +3963,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod port_handoff_tests;
 
 #[cfg(all(test, feature = "python"))]

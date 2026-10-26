@@ -64,6 +64,18 @@ mod feature_gate_tests {
         .expect("debugpy must not connect in a PHP-only build");
         assert_eq!(error.to_string(), crate::session::PYTHON_UNAVAILABLE);
 
+        // The same shared entry point still reaches the PHP adapter validation.
+        let php_error = crate::DebugSession::attach_adapter(
+            "",
+            0,
+            crate::DebugOptions::default(),
+            Default::default(),
+            "php",
+        )
+        .err()
+        .expect("invalid PHP endpoint must be validated");
+        assert!(php_error.to_string().contains("Specify adapter host"));
+
         let error = crate::DebugSession::launch(
             1,
             &rustphp_project::RunConfig::default(),
