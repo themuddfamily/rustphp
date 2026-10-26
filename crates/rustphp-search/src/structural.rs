@@ -22,6 +22,7 @@ use rustphp_core::{TextRange, TextSize};
 use rustphp_syntax::rowan::NodeOrToken;
 use rustphp_syntax::{parse, Parse, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
+#[cfg(feature = "python")]
 use rustphp_semantic::FileInfo;
 use serde::{Deserialize, Serialize};
 
@@ -723,11 +724,13 @@ fn search_tree_untyped(pattern: &Pattern, root: &SyntaxNode, source: &str) -> Ve
 }
 
 /// Searches a file of the analysis.
+#[cfg(feature = "python")]
 pub fn search(pattern: &Pattern, file: &FileInfo) -> Vec<Match> {
     search_tree(pattern, &file.parse.syntax_node(), &file.text)
 }
 
 /// Searches with actual inferred expression types; unknown/non-expression captures fail closed.
+#[cfg(feature = "python")]
 pub fn search_with_analysis(
     pattern: &Pattern,
     db: &rustphp_semantic::Analysis,
@@ -795,6 +798,7 @@ pub fn search_with_analysis(
     out
 }
 
+#[cfg(feature = "python")]
 fn bounded_type_display(ty: &rustphp_semantic::types::Type) -> Option<String> {
     struct Output(String);
     impl std::fmt::Write for Output {
@@ -812,6 +816,7 @@ fn bounded_type_display(ty: &rustphp_semantic::types::Type) -> Option<String> {
 }
 
 /// Replacement edits from semantic matches, retaining the ordinary overlap policy.
+#[cfg(feature = "python")]
 pub fn replace_with_analysis(
     pattern: &Pattern,
     replacement: &str,
@@ -876,6 +881,7 @@ pub fn replace_tree(
 }
 
 /// Replacement edits for a file of the analysis.
+#[cfg(feature = "python")]
 pub fn replace(pattern: &Pattern, replacement: &str, file: &FileInfo) -> Vec<(TextRange, String)> {
     replace_tree(pattern, replacement, &file.parse.syntax_node(), &file.text)
 }
@@ -936,7 +942,7 @@ pub fn builtin_templates() -> Vec<(&'static str, &'static str)> {
     ]
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
 
@@ -1193,5 +1199,61 @@ mod tests {
         assert_eq!(p.placeholder_names(), vec!["obj", "method", "args"]);
         assert!(p.is_expression());
         assert!(!pat("$x$ = 1").is_expression());
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn php_template_and_text_edits_need_no_python_parser() {
+        let mut options = PatternOptions::default();
+        options.constraints.insert(
+            "value".into(),
+            Constraint {
+                regex: Some(r"^\$order$".into()),
+                ..Default::default()
+            },
+        );
+        let template = Template {
+            name: "PHP assignment".into(),
+            pattern: "$target$ = $value$".into(),
+            replacement: "$target$ = $value$->id".into(),
+            options,
+            replace: true,
+            ..Default::default()
+        };
+        let serialized = serde_json::to_string(&template).unwrap();
+        let loaded: Template = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(library_key(&[template]), library_key(&[loaded.clone()]));
+
+        // A precomputed byte-range match exercises parser-independent PHP text replacement.
+        let source = "<?php\n$customer = $order;\n";
+        let start = source.find("$customer = $order").unwrap();
+        let end = start + "$customer = $order".len();
+        let value_start = source.find("$order").unwrap();
+        let matched = Match {
+            range: TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32)),
+            bindings: vec![
+                (
+                    "target".into(),
+                    TextRange::new(TextSize::new(start as u32), TextSize::new((start + 9) as u32)),
+                ),
+                (
+                    "value".into(),
+                    TextRange::new(
+                        TextSize::new(value_start as u32),
+                        TextSize::new((value_start + 6) as u32),
+                    ),
+                ),
+            ],
+        };
+        let replacement = expand_replacement(&loaded.replacement, &matched, source);
+        assert_eq!(replacement, "$customer = $order->id");
+        assert_eq!(
+            apply_edits(source, &[(matched.range, replacement)]),
+            "<?php\n$customer = $order->id;\n"
+        );
     }
 }
