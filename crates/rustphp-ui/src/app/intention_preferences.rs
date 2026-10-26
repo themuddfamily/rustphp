@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 fn preview_text(source: &str, fix: &QuickFix) -> Option<String> {
     (!fix.edits.is_empty())
-        .then(|| refactor::try_apply_edits(source, &fix.edits).ok())
+        .then(|| rustphp_syntax::printer::apply_text_edits(source, &fix.edits).ok())
         .flatten()
 }
 
@@ -45,7 +45,7 @@ impl IdeApp {
             let edits = infrastructure::batch_edits(&problems, None, Some(&fix.title), false);
             if edits.is_empty()
                 || edits == fix.edits
-                || refactor::try_apply_edits(&tab.state.doc.text(), &edits).is_err()
+                || rustphp_syntax::printer::apply_text_edits(&tab.state.doc.text(), &edits).is_err()
             {
                 continue;
             }
@@ -114,17 +114,20 @@ impl IdeApp {
                     }
                 }
             }
-            let caret = state.primary().head();
             let source = state.doc.text();
-            if let Some((analysis, file)) = self.analysis_file(index) {
-                available.extend(
-                    rustphp_analysis::intentions::intentions_at(&analysis, &file, caret)
-                        .into_iter()
-                        .map(|intention| QuickFix {
-                            title: intention.title,
-                            edits: intention.edits,
-                        }),
-                );
+            #[cfg(feature = "python")]
+            {
+                let caret = state.primary().head();
+                if let Some((analysis, file)) = self.analysis_file(index) {
+                    available.extend(
+                        rustphp_analysis::intentions::intentions_at(&analysis, &file, caret)
+                            .into_iter()
+                            .map(|intention| QuickFix {
+                                title: intention.title,
+                                edits: intention.edits,
+                            }),
+                    );
+                }
             }
             source
         });
@@ -190,7 +193,7 @@ impl IdeApp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     fn fixture() -> IdeApp {
@@ -273,5 +276,58 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&app.settings).unwrap()).unwrap();
         assert!(!loaded.editor.show_intention_bulb);
         assert!(!loaded.editor.show_intention_preview);
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn php_quick_fixes_keep_batch_preview_and_intention_preferences() {
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.push_tab(EditorState::from_text(
+            "<?php\n$a = 1;\n$b = 2;\n",
+            Language::Php,
+        ));
+        let state = &mut app.tabs[0].state;
+        state.semantic_version = Some(state.doc.version());
+        state.quick_fixes = [12u32, 20]
+            .into_iter()
+            .map(|offset| {
+                let range = TextRange::new(TextSize::new(offset), TextSize::new(offset + 1));
+                (
+                    range,
+                    vec![QuickFix {
+                        title: "Remove trailing semicolon".into(),
+                        edits: vec![(range, String::new())],
+                    }],
+                )
+            })
+            .collect();
+        let mut fixes = vec![app.tabs[0].state.quick_fixes[0].1[0].clone()];
+        app.append_fix_all_intentions(&mut fixes);
+        let batch = fixes
+            .iter()
+            .find(|fix| fix.title == "Fix all in file: Remove trailing semicolon")
+            .expect("PHP fixes should be batchable");
+        assert_eq!(
+            preview_text(&app.tabs[0].state.doc.text(), batch).as_deref(),
+            Some("<?php\n$a = 1\n$b = 2\n")
+        );
+        app.settings.disabled_intentions.push(batch.title.clone());
+        app.settings.editor.show_intention_preview = false;
+        let loaded: Settings =
+            serde_json::from_str(&serde_json::to_string(&app.settings).unwrap()).unwrap();
+        assert_eq!(loaded.disabled_intentions, vec![batch.title.clone()]);
+        assert!(!loaded.editor.show_intention_preview);
+        let invalid = QuickFix {
+            title: "Invalid range".into(),
+            edits: vec![(
+                TextRange::new(TextSize::new(0), TextSize::new(100)),
+                String::new(),
+            )],
+        };
+        assert!(preview_text(&app.tabs[0].state.doc.text(), &invalid).is_none());
     }
 }
