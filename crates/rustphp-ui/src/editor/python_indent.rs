@@ -365,7 +365,7 @@ pub fn clause_indent(
     None
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
 
@@ -501,7 +501,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod continuation_policy_tests {
     use super::*;
     #[test]
