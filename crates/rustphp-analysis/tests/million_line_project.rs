@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Run once for the whole Performance item. This is a project workload, not a
 //! claim that one editor document must eagerly inspect a million-line file.
 use rustphp_analysis::inspections::{self, InspectionOptions};

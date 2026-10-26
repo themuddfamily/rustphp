@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Standard protocol invocation, consumption, and exhaustion are distinct events.
 use rustphp_analysis::inspections::{self, InspectionOptions};
 use rustphp_semantic::{

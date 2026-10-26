@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Generated ordering dunders and class-form NamedTuple tuple behaviour must
 //! not produce operator/subscript false positives.
 use rustphp_analysis::inspections::{self, InspectionOptions, Problem};

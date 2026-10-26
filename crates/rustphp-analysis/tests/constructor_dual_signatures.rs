@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Public inspection controls: constructor stages use the same call arguments.
 use rustphp_analysis::inspections::{inspect, InspectionOptions};
 use rustphp_semantic::db::Analysis;

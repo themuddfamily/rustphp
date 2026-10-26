@@ -3,57 +3,70 @@
 //! create-from-usage fixes, call/type checking, version compatibility, code
 //! smells, security and naming checks.
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod batch2_tests;
 #[cfg(feature = "python")]
 mod compat;
 #[cfg(feature = "python")]
 mod core_names;
+#[cfg(feature = "python")]
 mod create_from_usage;
 #[cfg(feature = "python")]
 mod deprecation;
 pub mod framework_tools;
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod install_tests;
 #[cfg(feature = "python")]
 mod naming;
+#[cfg(feature = "python")]
 mod references_names;
 pub(crate) mod secret_names;
 #[cfg(feature = "python")]
 mod security;
 #[cfg(feature = "python")]
 mod smells;
+#[cfg(feature = "python")]
 mod structural_search;
 #[cfg(feature = "python")]
 mod style;
+#[cfg(feature = "python")]
 mod suppress;
 #[cfg(feature = "python")]
 mod type_capability_checks;
 #[cfg(feature = "python")]
+pub use suppress::Suppressions;
+#[cfg(feature = "python")]
 mod type_check;
 
-pub use suppress::Suppressions;
 pub mod infrastructure;
 
+#[cfg(feature = "python")]
 use std::path::PathBuf;
+#[cfg(feature = "python")]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+#[cfg(feature = "python")]
 use rayon::prelude::*;
-use rustphp_core::{
-    CancellationToken, Cancelled, Diagnostic, ProgressReporter, Severity, TextRange, TextSize,
-};
+use rustphp_core::Diagnostic;
+#[cfg(feature = "python")]
+use rustphp_core::{CancellationToken, Cancelled, ProgressReporter, Severity, TextRange, TextSize};
+#[cfg(feature = "python")]
 use rustphp_syntax::ast::{self, AstNode};
+#[cfg(feature = "python")]
 use rustphp_syntax::{SyntaxKind, SyntaxNode};
 
+#[cfg(feature = "python")]
 use rustphp_semantic::db::{Analysis, FileInfo};
+#[cfg(feature = "python")]
 use rustphp_semantic::scope::{BindingKind, ScopeKind};
 
 /// Title used by the rename quick fix and its UI action in both feature modes.
 pub const RENAME_ELEMENT_FIX: &str = "Rename element";
 
-/// A text edit inside the inspected file.
-pub use rustphp_semantic::edit_helpers::Edit;
+/// A text edit inside the inspected file. Kept available to PHP-only clients.
+pub type Edit = (rustphp_core::TextRange, String);
+#[cfg(feature = "python")]
 pub use rustphp_semantic::import_placement::import_insert_offset;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,6 +96,7 @@ impl Problem {
 }
 
 #[derive(Clone, Debug)]
+#[cfg(feature = "python")]
 pub struct InspectionOptions {
     pub policy: Option<infrastructure::Policy>,
     pub max_line_length: usize,
@@ -124,6 +138,7 @@ pub struct InspectionOptions {
     pub python_version: (u32, u32),
 }
 
+#[cfg(feature = "python")]
 impl Default for InspectionOptions {
     fn default() -> Self {
         Self {
@@ -152,11 +167,13 @@ impl Default for InspectionOptions {
     }
 }
 
+#[cfg(feature = "python")]
 pub(crate) fn ts(n: usize) -> TextSize {
     TextSize::new(n as u32)
 }
 
 /// Byte offset of the start of the line containing `off`.
+#[cfg(feature = "python")]
 pub(crate) fn line_start(text: &str, off: usize) -> usize {
     // Callers pass `end - 1` style offsets that can fall inside a multi-byte
     // character; a line break is never part of one.
@@ -168,6 +185,7 @@ pub(crate) fn line_start(text: &str, off: usize) -> usize {
 
 /// Byte offset just after the newline ending the line containing `off`
 /// (or the text length).
+#[cfg(feature = "python")]
 pub(crate) fn line_end_incl(text: &str, off: usize) -> usize {
     let off = rustphp_core::floor_char_boundary(text, off);
     text[off..]
@@ -177,6 +195,7 @@ pub(crate) fn line_end_incl(text: &str, off: usize) -> usize {
 }
 
 /// Leading whitespace of the line containing `off`.
+#[cfg(feature = "python")]
 pub(crate) fn indent_at(text: &str, off: usize) -> String {
     let ls = line_start(text, off);
     text[ls..]
@@ -186,6 +205,7 @@ pub(crate) fn indent_at(text: &str, off: usize) -> String {
 }
 
 /// Range of the whole line(s) spanned by `range`, including the final newline.
+#[cfg(feature = "python")]
 pub(crate) fn full_lines(text: &str, range: TextRange) -> TextRange {
     let s = line_start(text, usize::from(range.start()));
     let last = usize::from(range.end()).max(usize::from(range.start()));
@@ -194,12 +214,14 @@ pub(crate) fn full_lines(text: &str, range: TextRange) -> TextRange {
 }
 
 /// The smallest statement node containing `node` (including itself).
+#[cfg(feature = "python")]
 pub(crate) fn enclosing_stmt(node: &SyntaxNode) -> Option<SyntaxNode> {
     node.ancestors().find(|n| ast::Stmt::can_cast(n.kind()))
 }
 
 /// Scope owning `node`, found through the syntax tree (robust at block
 /// boundaries where offsets are ambiguous).
+#[cfg(feature = "python")]
 pub(crate) fn scope_of_node(
     file: &FileInfo,
     node: &SyntaxNode,
@@ -225,6 +247,7 @@ pub(crate) fn scope_of_node(
 }
 
 /// Token exactly at `range`, if any.
+#[cfg(feature = "python")]
 pub(crate) fn token_at(root: &SyntaxNode, range: TextRange) -> Option<rustphp_syntax::SyntaxToken> {
     let at = rustphp_syntax::token_at_offset(root, range.start());
     at.clone()
@@ -236,6 +259,7 @@ pub(crate) fn token_at(root: &SyntaxNode, range: TextRange) -> Option<rustphp_sy
 /// Where a statement can be inserted at the start of a block (after the
 /// docstring): byte offset of a line start plus the block indentation.
 /// `None` for single-line bodies (`def f(): pass`).
+#[cfg(feature = "python")]
 pub(crate) fn body_insert_point(text: &str, block: &ast::Block) -> Option<(usize, String)> {
     let mut stmts = block.statements();
     let first = stmts.next()?;
@@ -263,10 +287,12 @@ pub(crate) fn body_insert_point(text: &str, block: &ast::Block) -> Option<(usize
 }
 
 /// Collects problems (suppression comments are applied by [`inspect`]).
+#[cfg(feature = "python")]
 pub(crate) struct Sink {
     pub out: Vec<Problem>,
 }
 
+#[cfg(feature = "python")]
 impl Sink {
     pub(crate) fn new() -> Self {
         Self { out: Vec::new() }
@@ -287,12 +313,14 @@ impl Sink {
 }
 
 /// Runs all inspections on `file`.
+#[cfg(feature = "python")]
 pub fn inspect(db: &Analysis, file: &Arc<FileInfo>, opts: &InspectionOptions) -> Vec<Problem> {
     inspect_cancellable(db, file, opts, &CancellationToken::new()).unwrap_or_default()
 }
 
 /// [`inspect`] for background analysis: `token` is checked between the
 /// inspection passes, so an edit that makes the run obsolete stops it early.
+#[cfg(feature = "python")]
 pub fn inspect_cancellable(
     db: &Analysis,
     file: &Arc<FileInfo>,
@@ -442,6 +470,7 @@ pub fn inspect_cancellable(
 /// problems, in the order of `paths`. Reports the files done to `progress`
 /// and stops with `Err(Cancelled)` once it is cancelled (the token is also
 /// checked between the inspection passes of each file).
+#[cfg(feature = "python")]
 pub fn inspect_files(
     db: &Analysis,
     paths: &[PathBuf],
@@ -451,6 +480,7 @@ pub fn inspect_files(
     rustphp_core::parallel::in_background_pool(|| inspect_files_here(db, paths, opts, progress))
 }
 
+#[cfg(feature = "python")]
 fn inspect_files_here(
     db: &Analysis,
     paths: &[PathBuf],
@@ -487,6 +517,7 @@ fn inspect_files_here(
 /// installs (a missing submodule of an installed package is not a missing
 /// package; for a namespace package such as `google.cloud.firestore` that is
 /// the distribution's own subpackage, not the shared `google`).
+#[cfg(feature = "python")]
 #[cfg(feature = "python")]
 fn install_package_fix(db: &Analysis, file: &FileInfo, d: &Diagnostic) -> Option<QuickFix> {
     let module = d
@@ -530,6 +561,7 @@ pub fn install_package_target(title: &str) -> Option<&str> {
 }
 
 /// Unused import bindings after inspection suppression policy.
+#[cfg(feature = "python")]
 fn unused_import_bindings(file: &Arc<FileInfo>) -> Vec<(TextRange, TextRange, String, String)> {
     unused_import_bindings_from(
         file,
@@ -537,6 +569,7 @@ fn unused_import_bindings(file: &Arc<FileInfo>) -> Vec<(TextRange, TextRange, St
     )
 }
 
+#[cfg(feature = "python")]
 fn unused_import_bindings_with(
     db: &Analysis,
     file: &Arc<FileInfo>,
@@ -547,6 +580,7 @@ fn unused_import_bindings_with(
     )
 }
 
+#[cfg(feature = "python")]
 fn unused_import_bindings_from(
     file: &Arc<FileInfo>,
     candidates: Vec<rustphp_semantic::imports::UnusedImport>,
@@ -574,6 +608,7 @@ fn unused_import_bindings_from(
 }
 
 /// Import binding ranges that may be removed, respecting inspection suppressions.
+#[cfg(feature = "python")]
 pub fn unused_import_ranges(file: &Arc<FileInfo>) -> Vec<TextRange> {
     unused_import_bindings(file)
         .into_iter()
@@ -582,6 +617,7 @@ pub fn unused_import_ranges(file: &Arc<FileInfo>) -> Vec<TextRange> {
 }
 
 /// Current imported export facts, retaining the same suppression/optimizer policy.
+#[cfg(feature = "python")]
 pub fn unused_import_ranges_with(db: &Analysis, file: &Arc<FileInfo>) -> Vec<TextRange> {
     unused_import_bindings_with(db, file)
         .into_iter()
@@ -590,14 +626,17 @@ pub fn unused_import_ranges_with(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Tex
 }
 
 #[cfg(test)]
+#[cfg(feature = "python")]
 fn unused_imports(file: &Arc<FileInfo>) -> Vec<Problem> {
     unused_import_problems(file, unused_import_bindings(file))
 }
 
+#[cfg(feature = "python")]
 fn unused_imports_with(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Problem> {
     unused_import_problems(file, unused_import_bindings_with(db, file))
 }
 
+#[cfg(feature = "python")]
 fn unused_import_problems(
     file: &Arc<FileInfo>,
     bindings: Vec<(TextRange, TextRange, String, String)>,
@@ -631,6 +670,7 @@ fn unused_import_problems(
 }
 
 /// Edits removing one import alias (or the whole statement if it is the only one).
+#[cfg(feature = "python")]
 fn remove_import_fix(file: &FileInfo, alias_range: &TextRange) -> Vec<Edit> {
     let root = file.parse.syntax_node();
     let start_node = match root.covering_element(*alias_range) {
@@ -677,6 +717,7 @@ fn remove_import_fix(file: &FileInfo, alias_range: &TextRange) -> Vec<Edit> {
     vec![(TextRange::new(start, end), String::new())]
 }
 
+#[cfg(feature = "python")]
 fn unused_variables(file: &Arc<FileInfo>) -> Vec<Problem> {
     let mut out = Vec::new();
     for (i, b) in file.scopes.bindings.iter().enumerate() {
@@ -1010,6 +1051,7 @@ fn strip_strings_and_comments(line: &str) -> String {
 // Import helpers
 
 /// Quick fixes that import an unresolved `name`.
+#[cfg(feature = "python")]
 pub fn import_fixes(
     db: &Analysis,
     file: &Arc<FileInfo>,
@@ -1057,6 +1099,7 @@ pub fn import_fixes(
     fixes
 }
 
+#[cfg(feature = "python")]
 const STDLIB_SYMBOLS: &[(&str, &[&str])] = &[
     (
         "typing",
@@ -1195,7 +1238,7 @@ const STDLIB_SYMBOLS: &[(&str, &[&str])] = &[
     ("statistics", &["mean", "median", "stdev"]),
 ];
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     use std::path::Path;

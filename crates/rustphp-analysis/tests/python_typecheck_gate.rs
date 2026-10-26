@@ -1,7 +1,10 @@
+#[cfg(feature = "python")]
 use rustphp_analysis::inspections::{inspect, InspectionOptions};
+#[cfg(feature = "python")]
 use rustphp_semantic::db::Analysis;
 use std::path::Path;
 
+#[cfg(feature = "python")]
 fn python_call_diagnostics() -> Vec<String> {
     let db = Analysis::for_project(Path::new("/project"));
     let id = db.set_file_text(
@@ -25,10 +28,12 @@ fn opted_in_python_argument_inspection_runs() {
 
 #[cfg(not(feature = "python"))]
 #[test]
-fn php_only_build_does_not_run_python_argument_inspection() {
-    assert!(!python_call_diagnostics()
-        .iter()
-        .any(|code| code == "PyArgumentList"));
+fn php_only_keeps_shared_problem_and_fix_contract() {
+    let fix = rustphp_analysis::inspections::QuickFix {
+        title: "Replace argument".into(),
+        edits: vec![],
+    };
+    assert!(!fix.is_suppression());
 }
 
 #[test]

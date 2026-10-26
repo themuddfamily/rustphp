@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Source→finding→profile→fix→reanalysis contracts. Fixtures are intentionally
 //! unexecuted during feature implementation; no interpreter/tool is invoked.
 use rustphp_analysis::inspections::{

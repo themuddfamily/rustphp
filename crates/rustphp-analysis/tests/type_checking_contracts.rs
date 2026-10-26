@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! End-to-end inspection contracts. These deliberately exercise existing public
 //! analysis/inference routes, not a parallel checker built for the fixtures.
 use rustphp_analysis::inspections::{self, InspectionOptions, Problem};

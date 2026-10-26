@@ -1,11 +1,17 @@
 //! Shared Python diagnostic composition. Clients own scheduling, dictionary IO,
 //! library-index enrichment, inlays, presentation ordering and protocol mapping.
+#[cfg(feature = "python")]
 use crate::inspections::{self, InspectionOptions};
 pub use crate::inspections::{Problem, QuickFix};
-use rustphp_core::{CancellationToken, Cancelled, Diagnostic, Severity, TextRange, TextSize};
+use rustphp_core::{Diagnostic, Severity, TextRange, TextSize};
+#[cfg(feature = "python")]
+use rustphp_core::{CancellationToken, Cancelled};
+#[cfg(feature = "python")]
 use rustphp_semantic::{Analysis, FileInfo};
+#[cfg(feature = "python")]
 use std::sync::Arc;
 
+#[cfg(feature = "python")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StubSupplementPolicy {
     InspectionOnly,
@@ -17,6 +23,7 @@ pub enum DictionaryActionPolicy {
     IncludeSaveWord,
 }
 
+#[cfg(feature = "python")]
 pub struct FileAnalysisOptions<'a> {
     pub inspections: &'a InspectionOptions,
     pub grammar: bool,
@@ -106,6 +113,7 @@ pub fn spelling_problems(
 /// The legacy docstring supplement remains a separate producer, with shared
 /// final suppression and profile filtering. Cancellation never returns partial data.
 /// Leaf scans currently checkpoint between stages, rather than within a scan.
+#[cfg(feature = "python")]
 pub fn analyze_python(
     analysis: &Analysis,
     file: &Arc<FileInfo>,
@@ -116,6 +124,7 @@ pub fn analyze_python(
 }
 
 /// Applies an explicit validated grammar policy without changing legacy callers.
+#[cfg(feature = "python")]
 pub fn analyze_python_with_grammar_policy(
     analysis: &Analysis,
     file: &Arc<FileInfo>,
@@ -126,6 +135,7 @@ pub fn analyze_python_with_grammar_policy(
     analyze_with_policy_checkpoint(analysis, file, options, cancel, Some(policy), |_| {})
 }
 
+#[cfg(feature = "python")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     Inspections,
@@ -136,6 +146,7 @@ enum Stage {
     Complete,
 }
 
+#[cfg(feature = "python")]
 fn analyze_with_checkpoint(
     analysis: &Analysis,
     file: &Arc<FileInfo>,
@@ -146,6 +157,7 @@ fn analyze_with_checkpoint(
     analyze_with_policy_checkpoint(analysis, file, options, cancel, None, checkpoint)
 }
 
+#[cfg(feature = "python")]
 fn analyze_with_policy_checkpoint(
     analysis: &Analysis,
     file: &Arc<FileInfo>,
@@ -289,7 +301,7 @@ fn analyze_with_policy_checkpoint(
     Ok(problems)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     use std::path::Path;

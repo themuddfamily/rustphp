@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! `typing`/`collections` aliases resolve to their real classes, so their own
 //! members are not reported as unresolved attribute references.
 use rustphp_analysis::inspections::{self, InspectionOptions};

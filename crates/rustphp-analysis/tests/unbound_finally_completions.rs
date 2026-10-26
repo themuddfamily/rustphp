@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Real inspection consumers for the same finite CFG edge requirements.
 use rustphp_analysis::inspections::{self, InspectionOptions};
 use rustphp_semantic::db::Analysis;

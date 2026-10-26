@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 use rustphp_analysis::inspections::{self, InspectionOptions, Problem};
 use rustphp_semantic::db::Analysis;
 use std::path::Path;

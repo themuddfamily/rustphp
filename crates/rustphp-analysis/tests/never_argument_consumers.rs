@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 use rustphp_analysis::inspections::{self, InspectionOptions};
 use rustphp_core::TextRange;
 use rustphp_semantic::{db::Analysis, infer::Inferer, types::Type};

@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Actual inspection consumers for six declared terminal producer families.
 use rustphp_analysis::inspections::{self, InspectionOptions};
 use rustphp_semantic::db::Analysis;
