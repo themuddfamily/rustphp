@@ -1,7 +1,10 @@
 //! Typed extraction choices; all edits pass through the shared refactoring transaction.
 use super::*;
+#[cfg(feature = "python")]
 use crate::a11y::AccessibleCombo;
+#[cfg(feature = "python")]
 use crate::a11y::DialogWindow;
+#[cfg(feature = "python")]
 use rustphp_refactor::{
     extraction::{self, CallableDestination, CallableOptions},
     refactor2::MultiFileRefactoring,
@@ -13,6 +16,7 @@ pub(super) enum ExtractRequest {
     Parameter,
     Superclass,
 }
+#[cfg(feature = "python")]
 pub(super) struct ExtractState {
     request: ExtractRequest,
     path: PathBuf,
@@ -28,6 +32,7 @@ pub(super) struct ExtractState {
     members: Vec<(String, bool)>,
     error: Option<String>,
 }
+#[cfg(feature = "python")]
 impl IdeApp {
     pub(super) fn open_extract_dialog(&mut self, request: ExtractRequest, range: TextRange) {
         let Some(index) = self.active else {
@@ -314,10 +319,12 @@ if ui.button("Cancel").clicked()||ui.input(|input|input.key_pressed(egui::Key::E
         Ok(())
     }
 }
+#[cfg(feature = "python")]
 fn nonempty(value: &str) -> Option<&str> {
     let value = value.trim();
     (!value.is_empty()).then_some(value)
 }
+#[cfg(feature = "python")]
 fn destination_label(destination: CallableDestination) -> &'static str {
     match destination {
         CallableDestination::Automatic => "Automatic method/function",
@@ -328,7 +335,61 @@ fn destination_label(destination: CallableDestination) -> &'static str {
     }
 }
 
-#[cfg(test)]
+// app.rs retains the shared Extract dialog variant and action call sites in
+// PHP-only builds. Native PHP extraction is handled by php_refactor_action;
+// never construct a Python extraction planner without the Python feature.
+#[cfg(not(feature = "python"))]
+pub(super) struct ExtractState;
+
+#[cfg(not(feature = "python"))]
+impl IdeApp {
+    pub(super) fn open_extract_dialog(&mut self, request: ExtractRequest, _range: TextRange) {
+        if self.php_editor_tab().is_some() {
+            let action = match request {
+                ExtractRequest::Callable => Action::ExtractMethod,
+                ExtractRequest::Field => Action::ExtractField,
+                ExtractRequest::Parameter => Action::ExtractParameter,
+                ExtractRequest::Superclass => Action::ExtractSuperclass,
+            };
+            self.php_refactor_action(action);
+        } else {
+            self.set_status("Extraction requires a PHP source file");
+        }
+    }
+
+    pub(super) fn draw_extract_dialog(&mut self, _ctx: &egui::Context, _state: Box<ExtractState>) {
+        // A Python extraction popup cannot be created in a PHP-only build.
+        self.focus_editor = true;
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn extraction_requests_use_native_php_popup() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("main.php");
+        let source = "<?php function run() { $value = 1 + 2; return $value; }";
+        std::fs::write(&path, source).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        let mut app = IdeApp::new(settings, Some(root.path().to_owned()));
+        app.open_file(&path);
+        let start = source.find("1 + 2").unwrap();
+        let end = start + "1 + 2".len();
+        let range = TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32));
+        app.tabs[app.active.unwrap()].state.set_selections(vec![rustphp_text::Selection::new(
+            range.start(),
+            range.end(),
+        )]);
+        app.open_extract_dialog(ExtractRequest::Callable, range);
+        assert!(matches!(app.dialog, Dialog::PhpRefactor(_)));
+    }
+}
+
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     fn app(source: &str) -> (tempfile::TempDir, IdeApp) {
