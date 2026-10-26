@@ -16,7 +16,9 @@ use rustphp_run::php::PhpInterpreterRegistry;
 const IDLE: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// Findings of one analysis of a file, with the fixers' results.
-struct Analysis {
+// Keep external PHP quality results distinct from the Python semantic
+// `Analysis` imported by the parent app when that feature is enabled.
+struct QualityAnalysis {
     findings: Vec<Finding>,
     /// "Fix the file" results: `(tool, fixed text)`.
     fixed: Vec<(QualityTool, String)>,
@@ -27,7 +29,7 @@ struct Job {
     document: rustphp_text::DocumentId,
     version: u64,
     path: PathBuf,
-    handle: TaskHandle<Analysis>,
+    handle: TaskHandle<QualityAnalysis>,
 }
 
 /// State of the PHP quality tools on the app.
@@ -202,7 +204,7 @@ impl IdeApp {
             ))
             .spawn(move |progress| {
                 let registry = PhpInterpreterRegistry::load(&root);
-                let mut analysis = Analysis {
+                let mut analysis = QualityAnalysis {
                     findings: Vec::new(),
                     fixed: Vec::new(),
                     errors: Vec::new(),
@@ -296,7 +298,7 @@ impl IdeApp {
         document: rustphp_text::DocumentId,
         version: u64,
         _path: &Path,
-        analysis: Analysis,
+        analysis: QualityAnalysis,
     ) {
         self.php_quality.last_errors = analysis.errors.clone();
         if let Some(error) = analysis.errors.first() {
@@ -781,6 +783,43 @@ mod tests {
         assert_eq!(slice(finding_range(text, &finding(9, None, None))), "");
         assert!(code_is_quality("phpstan:return.type"));
         assert!(!code_is_quality("intelephense:P1013"));
+    }
+
+    /// PHP quality annotations and their edits must not require Python's
+    /// semantic `Analysis` or `InspectionOptions` in a PHP-only build.
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_quality_findings_keep_external_quick_fixes() {
+        let text = "<?php\n$value = 1;\n";
+        let finding = Finding {
+            tool: QualityTool::PhpCsFixer,
+            path: PathBuf::from("sample.php"),
+            line: 2,
+            column: Some(1),
+            end_line: None,
+            end_column: Some(7),
+            severity: FindingSeverity::Warning,
+            message: "Fix value".into(),
+            rule: "value.rule".into(),
+            fixable: true,
+        };
+        let range = finding_range(text, &finding);
+        let fix = QuickFix {
+            title: "Fix the file with PHP CS Fixer".into(),
+            edits: vec![(range, "$value".into())],
+        };
+        let analysis = QualityAnalysis {
+            findings: vec![finding],
+            fixed: vec![(QualityTool::PhpCsFixer, "$value".into())],
+            errors: Vec::new(),
+        };
+        assert_eq!(analysis.findings[0].tool, QualityTool::PhpCsFixer);
+        assert_eq!(
+            &text[usize::from(range.start())..usize::from(range.end())],
+            "$value"
+        );
+        assert_eq!(fix.edits[0].0, range);
+        assert!(code_is_quality(&analysis.findings[0].code()));
     }
 
     #[cfg(unix)]
