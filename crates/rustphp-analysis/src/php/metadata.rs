@@ -9,7 +9,7 @@ use rustphp_semantic::php::PhpType;
 use rustphp_syntax::php::ast::{self, PhpAstNode};
 use rustphp_syntax::php::PhpSyntaxNode;
 
-use super::registry::UNEXPECTED_ARGUMENT_VALUE;
+use super::registry::{IMMUTABLE_PROPERTY_WRITE, UNEXPECTED_ARGUMENT_VALUE};
 use super::{kind, name_text, signature, Cx, N};
 
 /// Only literal scalar values are compared. Unknown expressions are not guesses.
@@ -88,6 +88,80 @@ fn attribute_values(attr: &ast::Attribute) -> Vec<MetaValue> {
 }
 
 impl Cx<'_> {
+    /// A bare `#[Immutable]` property is writable only during construction.
+    /// Explicit write-scope options are deliberately left to their own rules.
+    fn immutable_property(&self, location: &Location) -> bool {
+        let Some(parse) = self.db.parse(&location.path) else {
+            return false;
+        };
+        let root = parse.syntax_node();
+        let Some(decl) = signature::declaration_at(&root, location.range)
+            .filter(|decl| kind(decl) == Some(N::PropertyDecl))
+        else {
+            return false;
+        };
+        let names = NameContext::at(&root, decl.text_range().start());
+        ast::children::<ast::AttributeGroup>(&decl)
+            .flat_map(|group| group.attributes().collect::<Vec<_>>())
+            .any(|attribute| {
+                attribute_is(&attribute, &names, "Immutable")
+                    && attribute.args().is_none_or(|args| args.args().next().is_none())
+            })
+    }
+
+    pub(super) fn immutable_assignment(&mut self, node: &PhpSyntaxNode) {
+        let Some(assign) = ast::AssignExpr::cast(node.clone()) else {
+            return;
+        };
+        if assign.op().is_none_or(|op| op.text() != "=") || assign.by_ref() {
+            return;
+        }
+        let Some(ast::Expr::PropertyFetch(fetch)) = assign.target() else {
+            return;
+        };
+        let (Some(object), Some(name)) = (fetch.object(), fetch.name()) else {
+            return;
+        };
+        let Some(receiver) = self.type_of(object.syntax()) else {
+            return;
+        };
+        let receiver = receiver.without_null();
+        if self.known_classes(&receiver).is_none_or(|classes| classes.len() != 1) {
+            return;
+        }
+        let Some(member) = self
+            .db
+            .member(&receiver, MemberKind::Property, &name.name())
+            .filter(|member| !member.magic && !member.is_static)
+        else {
+            return;
+        };
+        if !self.immutable_property(&member.location) {
+            return;
+        }
+        // Initializing this instance in its own constructor is permitted.
+        let in_constructor = object.syntax().text().to_string().trim() == "$this"
+            && node
+                .ancestors()
+                .take_while(|ancestor| {
+                    !matches!(kind(ancestor), Some(N::Closure | N::ArrowFunction | N::FunctionDecl))
+                })
+                .find_map(ast::MethodDecl::cast)
+                .is_some_and(|method| {
+                    method.name().is_some_and(|name| name.name().eq_ignore_ascii_case("__construct"))
+                        && self.enclosing_class(method.syntax()).is_some_and(|class| {
+                            class.fqn.eq_ignore_ascii_case(&member.class.fqn)
+                        })
+                });
+        if !in_constructor {
+            self.problem(
+                IMMUTABLE_PROPERTY_WRITE,
+                name.syntax().text_range(),
+                format!("Immutable property '${}' cannot be reassigned here", member.name),
+            );
+        }
+    }
+
     /// Resolved call plus declaration, so names and attributes are bound to
     /// actual symbols rather than matching arbitrary call text.
     fn metadata_callee(&mut self, node: &PhpSyntaxNode) -> Option<(Called, Location)> {

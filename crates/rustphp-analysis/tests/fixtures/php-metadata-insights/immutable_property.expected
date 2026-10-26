@@ -1,0 +1,4 @@
+24:16 PhpImmutablePropertyWriteInspection: Immutable property '$id' cannot be reassigned here
+25:16 PhpImmutablePropertyWriteInspection: Immutable property '$title' cannot be reassigned here
+32:10 PhpImmutablePropertyWriteInspection: Immutable property '$id' cannot be reassigned here
+33:10 PhpImmutablePropertyWriteInspection: Immutable property '$title' cannot be reassigned here
