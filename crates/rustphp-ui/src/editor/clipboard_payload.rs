@@ -92,6 +92,43 @@ mod tests {
     }
 
     #[test]
+    fn php_multicaret_clipboard_keeps_empty_fragment_and_one_undo() {
+        let mut source = EditorState::from_text("<?php\n$x=1+2;\nmarker", Language::Php);
+        let selected_end = source.doc.text().find("marker").unwrap() as u32;
+        source.set_carets(vec![
+            Caret::new(TextSize::new(6), TextSize::new(selected_end)),
+            Caret::at(source.doc.len()),
+        ]);
+        let payload = source.copy_payload();
+        assert_eq!(payload.pieces.as_ref().unwrap(), &["$x=1+2;\n", ""]);
+
+        let original = "<?php\n$before = 0;\n\n$after = 9;\n";
+        let mut dest = EditorState::from_text(original, Language::Php);
+        dest.set_carets(vec![
+            Caret::at(dest.doc.line_range(2).start()),
+            Caret::at(dest.doc.len()),
+        ]);
+        let before = dest.carets.clone();
+        let opts = EditOptions {
+            paste_reformat: true,
+            paste_indent_block: false,
+            ..Default::default()
+        };
+        dest.paste_payload(&payload.text, Some(&payload), &opts);
+        let expected = "<?php\n$before = 0;\n$x=1+2;\n\n$after = 9;\n";
+        assert_eq!(dest.doc.text(), expected);
+        let after = dest.carets.clone();
+        assert!(dest.undo());
+        assert_eq!(dest.doc.text(), original);
+        assert_eq!(dest.carets, before);
+        assert!(!dest.doc.can_undo());
+        assert!(dest.redo());
+        assert_eq!(dest.doc.text(), expected);
+        assert_eq!(dest.carets, after);
+    }
+
+    #[cfg(feature = "python")]
+    #[test]
     fn rich_clipboard_reformat_preserves_empty_fragment_and_one_undo() {
         let mut source = EditorState::from_text("x=1+2\nmarker", Language::Python);
         source.set_carets(vec![

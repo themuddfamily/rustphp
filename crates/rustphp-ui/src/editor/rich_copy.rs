@@ -87,9 +87,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn colors_keywords_and_escapes_markup() {
-        let text = "if a < b:\n    pass\n";
-        let spans = rustphp_highlight::highlight_python(text);
+    fn colors_php_keywords_and_escapes_markup() {
+        let text = "<?php\nif ($a < $b) { echo \"π & <tag>\"; }\n";
+        let spans = rustphp_highlight::php::highlight_php(text);
         let scheme = ColorScheme::darcula();
         let html = to_html(text, 0, text.len(), &spans, &scheme, "rustphp Mono", 12.0);
         assert!(html.starts_with("<pre style=\"background-color:#"));
@@ -103,7 +103,7 @@ mod tests {
             "no raw '<' in content: {html}"
         );
         let kw = scheme
-            .style(rustphp_highlight::HighlightTag::Keyword)
+            .style(rustphp_highlight::HighlightTag::PhpKeyword)
             .fg
             .unwrap();
         assert!(
@@ -115,9 +115,18 @@ mod tests {
 
     #[test]
     fn respects_the_selection_bounds() {
-        let text = "import os\nprint(os.name)\n";
-        let spans = rustphp_highlight::highlight_python(text);
-        let html = to_html(text, 10, 15, &spans, &ColorScheme::darcula(), "Mono", 10.0);
-        assert!(html.contains("print") && !html.contains("import") && !html.contains("name"));
+        let text = "<?php\nprint($value);\n";
+        let spans = rustphp_highlight::php::highlight_php(text);
+        let start = text.find("print").unwrap();
+        let html = to_html(
+            text,
+            start,
+            start + "print".len(),
+            &spans,
+            &ColorScheme::darcula(),
+            "Mono",
+            10.0,
+        );
+        assert!(html.contains("print") && !html.contains("&lt;?php") && !html.contains("$value"));
     }
 }
