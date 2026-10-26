@@ -651,6 +651,73 @@ pub(crate) mod tests {
         assert_eq!(ContextAction::for_path(Path::new("/p/a.py")).len(), 7);
     }
 
+    #[test]
+    fn php_test_gutters_and_project_paths_keep_root_relative_targets() {
+        use rustphp_project::configuration_types::ConfigurationType;
+
+        let root = tempfile::tempdir().unwrap();
+        let tests = root.path().join("tests/Unit");
+        std::fs::create_dir_all(&tests).unwrap();
+        std::fs::write(
+            root.path().join("composer.json"),
+            r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#,
+        )
+        .unwrap();
+        let path = tests.join("CalcTest.php");
+        let source = "<?php\nnamespace Tests\\Unit;\nuse PHPUnit\\Framework\\TestCase;\nclass CalcTest extends TestCase {\n    public function testAdds(): void { self::assertSame(2, 1 + 1); }\n}\n";
+        std::fs::write(&path, source).unwrap();
+        let class = "tests/Unit/CalcTest.php::Tests\\Unit\\CalcTest";
+        let method = format!("{class}::testAdds");
+        let targets = php_gutter_targets(root.path(), &path, source);
+        assert!(targets.iter().any(|(_, target)| {
+            matches!(target, GutterTarget::Test { id, kind: TestKind::Class, .. } if id == class)
+        }));
+        assert!(targets.iter().any(|(_, target)| {
+            matches!(target, GutterTarget::Test { id, kind: TestKind::Function, .. } if id == &method)
+        }));
+        let method_cfg = context_config(root.path(), &path, source, 4);
+        let method_spec = method_cfg.type_options.as_ref().unwrap();
+        assert_eq!(method_spec.kind, ConfigurationType::PhpUnit);
+        assert_eq!(method_spec.target, method);
+        let file_cfg = file_config(root.path(), &path, source);
+        assert_eq!(
+            file_cfg.type_options.as_ref().unwrap().target,
+            "tests/Unit/CalcTest.php"
+        );
+        let dir_cfg = config_for_path(root.path(), &tests);
+        assert_eq!(
+            dir_cfg.type_options.as_ref().unwrap().kind,
+            ConfigurationType::PhpUnit
+        );
+        assert_eq!(dir_cfg.type_options.as_ref().unwrap().target, "tests/Unit");
+
+        let pest_path = tests.join("FeatureTest.php");
+        let pest = "<?php\nit('loads', fn () => expect(true)->toBeTrue());\n";
+        std::fs::write(&pest_path, pest).unwrap();
+        let pest_target = php_gutter_targets(root.path(), &pest_path, pest)
+            .into_iter()
+            .find_map(|(_, target)| match target {
+                GutterTarget::Test { id, .. } => Some(id),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(pest_target, "tests/Unit/FeatureTest.php::loads");
+        let pest_cfg = config_for_target(
+            root.path(),
+            &pest_path,
+            &GutterTarget::Test {
+                id: pest_target,
+                name: "loads".into(),
+                kind: TestKind::Function,
+            },
+        );
+        assert_eq!(
+            pest_cfg.type_options.as_ref().unwrap().kind,
+            ConfigurationType::Pest
+        );
+    }
+
+    #[cfg(feature = "python")]
     const TESTS: &str = r#"import unittest
 import pytest
 
@@ -688,6 +755,7 @@ if __name__ == "__main__":
     unittest.main()
 "#;
 
+    #[cfg(feature = "python")]
     fn ids(targets: &[(usize, GutterTarget)]) -> Vec<(usize, String)> {
         targets
             .iter()
@@ -707,6 +775,7 @@ if __name__ == "__main__":
             .collect()
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn gutter_marks_methods_nested_classes_and_test_cases() {
         let root = Path::new("/proj");
@@ -768,6 +837,7 @@ if __name__ == "__main__":
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn context_configuration_follows_the_caret() {
         let root = Path::new("/proj");
@@ -847,6 +917,7 @@ if __name__ == "__main__":
         }
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn project_view_runs_directories_and_test_files_with_pytest() {
         let dir = ScratchDir::new("ctx");

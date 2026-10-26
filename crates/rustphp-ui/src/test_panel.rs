@@ -1697,6 +1697,54 @@ mod tests {
     }
 
     #[test]
+    fn php_planned_tree_keeps_root_relative_class_method_and_pest_ids() {
+        let root = tempfile::tempdir().unwrap();
+        let tests = root.path().join("tests/Unit");
+        std::fs::create_dir_all(&tests).unwrap();
+        let path = tests.join("CalcTest.php");
+        std::fs::write(
+            &path,
+            "<?php\nnamespace Tests\\Unit;\nuse PHPUnit\\Framework\\TestCase;\nclass CalcTest extends TestCase { public function testAdds(): void {} }\n",
+        )
+        .unwrap();
+        let file = "tests/Unit/CalcTest.php";
+        let class = format!("{file}::Tests\\Unit\\CalcTest");
+        let method = format!("{class}::testAdds");
+        assert_eq!(
+            ids(&php_planned_nodes(root.path(), "tests/Unit")),
+            [class.clone(), method.clone()]
+        );
+        assert_eq!(
+            ids(&php_planned_nodes(root.path(), file)),
+            [class.clone(), method.clone()]
+        );
+        assert_eq!(
+            ids(&php_planned_nodes(root.path(), &method)),
+            [class.clone(), method.clone()]
+        );
+        let absolute = format!("{}::Tests\\Unit\\CalcTest::testAdds", path.display());
+        assert_eq!(
+            ids(&php_planned_nodes(root.path(), &absolute)),
+            [class, method]
+        );
+
+        let pest_path = tests.join("FeatureTest.php");
+        std::fs::write(
+            &pest_path,
+            "<?php\nit('loads', fn () => expect(true)->toBeTrue());\n",
+        )
+        .unwrap();
+        assert_eq!(
+            ids(&php_planned_nodes(
+                root.path(),
+                "tests/Unit/FeatureTest.php"
+            )),
+            ["tests/Unit/FeatureTest.php::loads"]
+        );
+    }
+
+    #[cfg(feature = "python")]
+    #[test]
     fn planned_tree_uses_root_relative_ids() {
         let dir = ScratchDir::new("plan");
         let root = dir.0.as_path();
