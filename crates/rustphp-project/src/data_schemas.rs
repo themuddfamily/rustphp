@@ -196,9 +196,9 @@ mod fixtures {
     #[test]
     fn composer_lock_has_offline_nested_schema_with_mapping_precedence() {
         let path = Path::new("/work/composer.lock");
-        let resource = resource("{\"packages\": []}", path, &[], None).unwrap();
-        assert_eq!(resource, "rustphp://schemas/composer-lock");
-        let schema = schema(&resource, &builtin_values()).unwrap();
+        let schema_uri = resource("{\"packages\": []}", path, &[], None).unwrap();
+        assert_eq!(schema_uri, "rustphp://schemas/composer-lock");
+        let schema = schema(&schema_uri, &builtin_values()).unwrap();
         assert_eq!(schema["properties"]["packages"]["type"], "array");
         assert!(completion_schema(&schema, "/packages/0")["properties"]
             .get("require")
