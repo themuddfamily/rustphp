@@ -6,6 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: Language Server Protocol server exposing the Python intelligence to other editors (`rustphp lsp`)"
 
+[features]
+default = []
+python = ["rustphp-semantic/python", "rustphp-analysis/python"]
+
 [dependencies]
 rustphp-core.workspace = true
 rustphp-text.workspace = true
@@ -37,6 +41,4 @@ log.workspace = true
 anyhow.workspace = true
 
 [dev-dependencies]
-# Python fixtures resolve builtins through the bundled typeshed stubs.
-rustphp-semantic = { workspace = true, features = ["python"] }
 tempfile.workspace = true
