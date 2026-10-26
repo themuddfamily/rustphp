@@ -1,12 +1,16 @@
-//! Target-bound Safe Delete: one captured preview, one shared undoable transaction.
+//! Python target-bound Safe Delete: one captured preview, one shared undoable transaction.
 use super::*;
+#[cfg(feature = "python")]
 use crate::a11y::DialogWindow;
+#[cfg(feature = "python")]
 use rustphp_core::vfs::{ContentRevision, ReadLimits, Vfs};
+#[cfg(feature = "python")]
 use rustphp_refactor::{
     refactor2::FileOp,
     safe_delete::{self, Plan},
 };
 
+#[cfg(feature = "python")]
 pub(super) struct SafeDeleteState {
     plan: Plan,
     editors: Vec<(PathBuf, rustphp_text::Document, u64)>,
@@ -15,6 +19,7 @@ pub(super) struct SafeDeleteState {
 
 /// Capture the destructive target too: source dependencies alone cannot detect
 /// a new binary/resource or directory entry added while confirmation is open.
+#[cfg(feature = "python")]
 fn deletion_tree(operations: &[FileOp]) -> Result<Vec<(PathBuf, Option<ContentRevision>)>, String> {
     let mut pending: Vec<_> = operations
         .iter()
@@ -73,6 +78,7 @@ fn deletion_tree(operations: &[FileOp]) -> Result<Vec<(PathBuf, Option<ContentRe
     result.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(result)
 }
+#[cfg(feature = "python")]
 impl IdeApp {
     pub(super) fn safe_delete_at_caret(&mut self) {
         self.sync_open_tabs_now();
@@ -156,7 +162,7 @@ impl IdeApp {
                 for operation in &plan.operations {
                     match operation {
                         FileOp::Edit(path, edits) => { ui.collapsing(format!("{} ({} edits)",path.display(),edits.len()), |ui| {
-                            for (range,text) in edits { ui.monospace(format!("{range:?} → {}", if text.is_empty() { "<remove>" } else { text })); }
+                            for (range,text) in edits { ui.monospace(format!("{range:?} → {}", if text.is_empty() { "<remove>" } else { text.as_str() })); }
                         }); },
                         other => { ui.monospace(format!("{other:?}")); }
                     }
@@ -210,7 +216,7 @@ impl IdeApp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     #[test]
@@ -239,5 +245,32 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).unwrap();
         assert!(deletion_tree(&[FileOp::Delete(link.clone())]).is_err());
         assert!(deletion_tree(&[FileOp::Delete(link.join("data"))]).is_err());
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn php_safe_delete_uses_native_planner_and_shared_preview() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("unused.php");
+        let source = "<?php\nfunction discard() { return 1; }\n";
+        std::fs::write(&path, source).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        settings.refactoring.preview_refactoring = true;
+        let mut app = IdeApp::new(settings, Some(root.path().to_owned()));
+        app.open_file(&path);
+        let index = app.active.unwrap();
+        app.tabs[index].state.set_carets(vec![crate::editor::Caret::at(
+            TextSize::new(source.find("discard").unwrap() as u32),
+        )]);
+
+        assert!(app.php_refactor_action(Action::SafeDelete));
+        assert!(matches!(&app.dialog, Dialog::RefactoringPreview(_)));
+        assert_eq!(app.tabs[index].state.doc.text(), source);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), source);
     }
 }
