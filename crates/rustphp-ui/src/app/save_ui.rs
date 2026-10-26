@@ -50,7 +50,11 @@ pub(super) fn prepare_save_cleanup(
     if language == Language::Markdown {
         keep.extend((0..doc.line_count()).filter(|&line| doc.line_text(line).ends_with("  ")));
     }
-    let strings = if policy.strip != StripTrailing::None && language.is_pythonic() {
+    let strings = if policy.strip == StripTrailing::None {
+        Vec::new()
+    } else if language == Language::Php {
+        save_actions::php_string_ranges(&doc.text())
+    } else if language.is_pythonic() {
         save_actions::python_string_ranges(&doc.text())
     } else {
         Vec::new()
@@ -218,6 +222,34 @@ mod tests {
         assert_eq!(app.tabs.len(), 1);
         assert_eq!(app.tabs[0].state.path.as_deref(), Some(path.as_path()));
         (dir, app, path)
+    }
+
+    #[test]
+    fn php_save_preserves_literal_whitespace_and_strips_code_and_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.php");
+        let source = "<?php\r\n$nowdoc = <<<'BODY'\r\nline π  \r\nBODY;\r\n$heredoc = <<<TEXT\r\nline $value  \r\nTEXT;\r\n$double = \"first π  \r\nsecond\";\r\n$single = 'first π  \r\nsecond';\r\n$code = 1;  \r\n// trim comment  \r\n";
+        std::fs::write(&path, source).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(dir.path());
+        settings.editor.strip_trailing_spaces_on_save = StripTrailing::All;
+        settings.editor.keep_trailing_spaces_on_caret_line = false;
+        let mut app = IdeApp::new(settings, Some(dir.path().to_path_buf()));
+        app.open_file(&path);
+        assert_eq!(app.tabs[0].state.language, Language::Php);
+        let original = source.replace("\r\n", "\n");
+        let cleaned = original
+            .replace("$code = 1;  \n", "$code = 1;\n")
+            .replace("// trim comment  \n", "// trim comment\n");
+        assert!(app.save_tab(0));
+        assert_eq!(app.tabs[0].state.doc.text(), cleaned);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            cleaned.replace('\n', "\r\n")
+        );
+        assert!(app.tabs[0].state.undo());
+        assert_eq!(app.tabs[0].state.doc.text(), original);
+        assert!(!app.tabs[0].state.doc.can_undo());
     }
 
     #[test]

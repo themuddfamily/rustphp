@@ -102,6 +102,29 @@ pub fn python_string_ranges(text: &str) -> Vec<TextRange> {
         .collect()
 }
 
+/// Ranges of PHP string content and delimiters whose line-ending whitespace
+/// must survive save actions, including heredoc and nowdoc bodies.
+pub fn php_string_ranges(text: &str) -> Vec<TextRange> {
+    use rustphp_syntax::php::PhpTokenKind as K;
+
+    rustphp_syntax::php::tokenize(text)
+        .0
+        .into_iter()
+        .filter(|token| {
+            matches!(
+                token.kind,
+                K::ConstantEncapsedString
+                    | K::EncapsedAndWhitespace
+                    | K::DoubleQuote
+                    | K::Backtick
+                    | K::StartHeredoc
+                    | K::EndHeredoc
+            )
+        })
+        .map(|token| token.range)
+        .collect()
+}
+
 /// Deletions of trailing spaces and tabs on `lines` (every line when `None`),
 /// except on the `keep` lines (the caret lines) and where the whitespace lies
 /// inside one of the sorted `strings` ranges (multi-line string literals).
