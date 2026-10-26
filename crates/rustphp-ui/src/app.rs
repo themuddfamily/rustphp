@@ -296,7 +296,7 @@ mod push_dialog;
 mod python_console_accessibility_tests;
 mod python_stubs;
 mod python_style_ui;
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod quick_documentation_connected_tests;
 mod quick_documentation_ui;
 mod refactor_ui;
