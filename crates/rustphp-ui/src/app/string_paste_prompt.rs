@@ -5,6 +5,7 @@ use crate::editor::{string_paste, Caret};
 
 pub(super) struct Prompt {
     document: rustphp_text::DocumentId,
+    language: Language,
     version: u64,
     carets: Vec<Caret>,
     text: String,
@@ -27,21 +28,24 @@ impl IdeApp {
         if !matches!(self.dialog, Dialog::None) {
             return false;
         }
-        // Harmless literal text keeps the ordinary paste path without prompting.
-        if !text
-            .chars()
-            .any(|c| c == '\\' || c == '\'' || c == '"' || c.is_control())
-        {
-            return false;
-        }
         let Some(tab) = self.tabs.get(index) else {
             return false;
         };
+        // Harmless text keeps the ordinary paste path without prompting.
+        let php_dollar = tab.state.language == Language::Php && text.contains('$');
+        if !php_dollar
+            && !text
+                .chars()
+                .any(|c| c == '\\' || c == '\'' || c == '"' || c.is_control())
+        {
+            return false;
+        }
         let Some(plan) = string_paste::prepare(&tab.state, text) else {
             return false;
         };
         self.dialog = Dialog::StringPaste(Prompt {
             document: tab.state.doc.identity(),
+            language: tab.state.language,
             version: tab.state.doc.version(),
             carets: tab.state.carets.clone(),
             text: text.to_owned(),
@@ -108,6 +112,7 @@ impl IdeApp {
         };
         let state = &self.tabs[index].state;
         if state.doc.version() != prompt.version
+            || state.language != prompt.language
             || state.carets != prompt.carets
             || string_paste::prepare(state, &prompt.text).is_none()
         {
@@ -158,38 +163,50 @@ impl IdeApp {
                 selected = Some(Choice::Escaped);
             }
         });
-        egui::Window::new("Paste into Python String")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .open(&mut open)
-            .show_modal(ctx, |ui| {
-                ui.label("Treat clipboard text as literal string content?");
-                ui.label(format!(
-                    "Value preview: {}",
-                    prompt.plan.value.chars().take(80).collect::<String>()
-                ));
-                ui.label(
-                    "Escaped preserves the pasted value; Raw converts the whole string when safe.",
-                );
-                ui.horizontal(|ui| {
-                    if ui.button("Normal (N)").clicked() {
-                        selected = Some(Choice::Normal);
-                    }
-                    if ui.button("Escaped (Enter / E)").clicked() {
-                        selected = Some(Choice::Escaped);
-                    }
-                    if ui
+        egui::Window::new(if prompt.language == Language::Php {
+            "Paste into PHP String"
+        } else {
+            "Paste into Python String"
+        })
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .open(&mut open)
+        .show_modal(ctx, |ui| {
+            ui.label("Treat clipboard text as literal string content?");
+            ui.label(format!(
+                "{} preview: {}",
+                if prompt.language == Language::Php {
+                    "Pasted value"
+                } else {
+                    "Value"
+                },
+                prompt.plan.value.chars().take(80).collect::<String>()
+            ));
+            ui.label(if prompt.language == Language::Php {
+                "Escaped preserves the literal value; Normal pastes the clipboard unchanged."
+            } else {
+                "Escaped preserves the pasted value; Raw converts the whole string when safe."
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Normal (N)").clicked() {
+                    selected = Some(Choice::Normal);
+                }
+                if ui.button("Escaped (Enter / E)").clicked() {
+                    selected = Some(Choice::Escaped);
+                }
+                if prompt.language != Language::Php
+                    && ui
                         .add_enabled(raw_available, egui::Button::new("Raw (R)"))
                         .clicked()
-                    {
-                        selected = Some(Choice::Raw);
-                    }
-                    if ui.button("Cancel (Esc)").clicked() {
-                        selected = Some(Choice::Cancel);
-                    }
-                });
+                {
+                    selected = Some(Choice::Raw);
+                }
+                if ui.button("Cancel (Esc)").clicked() {
+                    selected = Some(Choice::Cancel);
+                }
             });
+        });
         if !open {
             selected = Some(Choice::Cancel);
         }
@@ -223,6 +240,66 @@ mod tests {
         );
         assert!(app.tabs[0].state.undo());
         assert_eq!(app.tabs[0].state.doc.text(), source);
+    }
+
+    #[test]
+    fn php_prompt_offers_escaped_or_normal_paste_and_refuses_stale_targets() {
+        let source = "<?php\n$text = \"πEND\";\n";
+        let fixture = || {
+            let mut app = IdeApp::new(Settings::default(), None);
+            let mut state = EditorState::from_text(source, Language::Php);
+            state.set_carets(vec![Caret::at(TextSize::new(
+                source.find("END").unwrap() as u32
+            ))]);
+            app.push_tab(state);
+            app
+        };
+        let mut app = fixture();
+        app.paste_captured_for_tab(0, "$name\"\\");
+        let Dialog::StringPaste(prompt) = std::mem::replace(&mut app.dialog, Dialog::None) else {
+            panic!("PHP string paste did not offer an escape choice")
+        };
+        assert_eq!(prompt.language, Language::Php);
+        assert!(prompt.plan.raw.is_none());
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.draw_string_paste(ui.ctx(), prompt)
+        });
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text().contains("Paste into PHP String"))));
+        output.drop_without_applying_deltas();
+        let Dialog::StringPaste(prompt) = std::mem::replace(&mut app.dialog, Dialog::None) else {
+            panic!("PHP paste chooser did not remain open")
+        };
+        app.finish_string_paste(prompt, Choice::Escaped);
+        let escaped = "<?php\n$text = \"π\\$name\\\"\\\\END\";\n";
+        assert_eq!(app.tabs[0].state.doc.text(), escaped);
+        assert!(app.tabs[0].state.undo());
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+
+        let mut normal = fixture();
+        normal.paste_captured_for_tab(0, "$name");
+        let Dialog::StringPaste(prompt) = std::mem::replace(&mut normal.dialog, Dialog::None)
+        else {
+            panic!("PHP dollar interpolation did not offer a choice")
+        };
+        normal.finish_string_paste(prompt, Choice::Normal);
+        assert_eq!(
+            normal.tabs[0].state.doc.text(),
+            "<?php\n$text = \"π$nameEND\";\n"
+        );
+        assert!(normal.tabs[0].state.undo());
+        assert_eq!(normal.tabs[0].state.doc.text(), source);
+
+        let mut stale = fixture();
+        stale.paste_captured_for_tab(0, "\"");
+        let Dialog::StringPaste(prompt) = std::mem::replace(&mut stale.dialog, Dialog::None) else {
+            panic!("PHP quote paste did not offer a choice")
+        };
+        stale.tabs[0].state.doc.set_read_only(true);
+        stale.finish_string_paste(prompt, Choice::Escaped);
+        assert_eq!(stale.tabs[0].state.doc.text(), source);
+        assert!(!stale.tabs[0].state.doc.can_undo());
     }
 
     #[cfg(feature = "python")]
