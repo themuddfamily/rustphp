@@ -182,6 +182,14 @@ struct FindJob {
 #[cfg(feature = "python")]
 type CachedFiles = (u64, Arc<Vec<PathBuf>>, Arc<[PathBuf]>);
 
+type PhpVisionEditorStamp = (std::path::PathBuf, rustphp_text::DocumentId, u64);
+type PhpImplementorJob = (
+    u64,
+    Vec<PhpVisionEditorStamp>,
+    rustphp_core::TaskHandle<Vec<PhpImplementorLens>>,
+    Option<Vec<PhpImplementorLens>>,
+);
+
 #[derive(Default)]
 pub(super) struct Runtime {
     #[cfg(feature = "python")]
@@ -194,12 +202,7 @@ pub(super) struct Runtime {
     request: Option<Request>,
     display: Option<Display>,
     /// Editor identities/versions and index generation invalidate hierarchy counts.
-    php_implementors: Option<(
-        u64,
-        Vec<(std::path::PathBuf, rustphp_text::DocumentId, u64)>,
-        rustphp_core::TaskHandle<Vec<PhpImplementorLens>>,
-        Option<Vec<PhpImplementorLens>>,
-    )>,
+    php_implementors: Option<PhpImplementorJob>,
     #[cfg(feature = "python")]
     find: Option<FindJob>,
     #[cfg(feature = "python")]

@@ -28,13 +28,17 @@ fn php_vision_index(mut index: PhpIndex, open: &[(PathBuf, String)]) -> PhpIndex
     index
 }
 
+/// A navigable hierarchy hit, including the expected name for stale-index checks.
+type PhpImplementorLocation = (PathBuf, TextRange, String);
+type PhpImplementationResults = Vec<(PhpImplementorLens, Vec<PhpImplementorLocation>)>;
+
 /// One source of truth for the number painted and the locations opened on click.
 fn php_implementations(
     index: &PhpIndex,
     filter: &PhpIndexFilter,
     path: &std::path::Path,
     text: &str,
-) -> Vec<(PhpImplementorLens, Vec<(PathBuf, TextRange, String)>)> {
+) -> PhpImplementationResults {
     use rustphp_semantic::php::usages::{self, DeclKind};
     let graph = TypeGraph::build(index, filter);
     let Some(file) = index.files().iter().find(|file| file.path == path) else {
