@@ -458,6 +458,7 @@ use crate::terminal_panel::TerminalPanel;
 use crate::test_panel::{TestPanel, TestPanelEvent};
 use rustphp_debug::DebugSession;
 use rustphp_highlight::ColorScheme;
+#[cfg(feature = "python")]
 use rustphp_semantic::hierarchy;
 use rustphp_settings::{Settings, Workspace};
 mod live_template_management;
@@ -992,6 +993,7 @@ pub struct IdeApp {
     #[cfg(not(feature = "python"))]
     import_completion: Option<()>,
     completion_worker: completion_worker::CompletionWorker,
+    #[cfg(feature = "python")]
     import_workflows: import_workflows::State,
     documentation: quick_documentation_ui::DocumentationUi,
     scientific: scientific_ui::State,
@@ -1259,7 +1261,8 @@ pub struct IdeApp {
     project_navigation: project_navigation_ui::ProjectNavigationUi,
     project_view: project_view_features::ProjectViewUi,
     last_edit_time: f64,
-    /// When the active document editor's framework inputs were last refreshed.
+    /// When the active Python document editor's framework inputs were last refreshed.
+    #[cfg(feature = "python")]
     document_inputs_time: f64,
     status: Option<(String, f64)>,
     focus_editor: bool,
@@ -1362,6 +1365,7 @@ impl IdeApp {
             php_plugin_inspected: None,
             import_completion: None,
             completion_worker: Default::default(),
+            #[cfg(feature = "python")]
             import_workflows: Default::default(),
             documentation,
             scientific: Default::default(),
@@ -1471,7 +1475,7 @@ impl IdeApp {
             csv_routes: Default::default(),
             svg_jobs: crate::editor::svg_preview::SvgJobs::bundled(),
             directory_comparison: None,
-            native_skeleton_ui: native_skeleton_ui::NativeSkeletonUi::default(),
+            native_skeleton_ui: native_skeleton_ui::NativeSkeletonUi,
             interpreter_management: interpreter_management::State::default(),
             run_workflows: run_configuration_workflows::State::default(),
             measured_sessions: run_configuration_sessions::State::default(),
@@ -1554,6 +1558,7 @@ impl IdeApp {
             line_changes: None,
             next_session_id: 1,
             last_edit_time: 0.0,
+            #[cfg(feature = "python")]
             document_inputs_time: f64::NEG_INFINITY,
             status: None,
             focus_editor: true,
@@ -2924,6 +2929,7 @@ impl IdeApp {
             });
             self.php_inspections_tick(i, now, dictionary);
             self.php_editor_tick(i, now);
+            #[cfg(feature = "python")]
             return;
         }
         #[cfg(feature = "python")]
@@ -3489,6 +3495,7 @@ impl IdeApp {
                     .collect();
             }
             self.endpoints_panel.scanned = true;
+            #[cfg(feature = "python")]
             return;
         }
         #[cfg(feature = "python")]
@@ -3709,6 +3716,7 @@ impl IdeApp {
             return;
         }
         if self.web_navigation(offset) {
+            #[cfg(feature = "python")]
             return;
         }
         #[cfg(feature = "python")]
@@ -3824,6 +3832,7 @@ impl IdeApp {
             self.completion.visible = false;
             self.completion.items.clear();
             self.completion.imports.clear();
+            #[cfg(feature = "python")]
             return;
         }
         #[cfg(feature = "python")]
@@ -4535,6 +4544,7 @@ impl IdeApp {
     }
 
     /// Applies file operations from multi-file refactorings (edits to open tabs or disk, create/move/delete).
+    #[cfg(feature = "python")]
     fn apply_file_ops(&mut self, ops: Vec<rustphp_refactor::refactor2::FileOp>, title: &str) {
         if self.settings.refactoring.preview_refactoring {
             self.preview_file_ops(ops, title);
@@ -5118,6 +5128,7 @@ impl IdeApp {
         }
         if tab.state.language != Language::Python {
             self.data_format_active();
+            #[cfg(feature = "python")]
             return;
         }
         #[cfg(feature = "python")]
@@ -7701,6 +7712,7 @@ impl IdeApp {
                 let Some(i) = self.active else { return };
                 if self.tabs[i].state.language == Language::Php {
                     self.open_php_generate(i, php_editor_ui::GenerateMode::Implement);
+                    #[cfg(feature = "python")]
                     return;
                 }
                 #[cfg(feature = "python")]
@@ -8025,6 +8037,7 @@ impl IdeApp {
             }
             GotoSuperMethod => {
                 if self.php_native_super_method() {
+                    #[cfg(feature = "python")]
                     return;
                 }
                 #[cfg(feature = "python")]
