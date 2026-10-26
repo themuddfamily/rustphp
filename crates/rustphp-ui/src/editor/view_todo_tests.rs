@@ -83,6 +83,30 @@ fn frame(
 }
 
 #[test]
+fn php_todo_color_keeps_unicode_comments_without_highlighting_strings() {
+    let source =
+        "<?php\n$label = '# REVIEW string';\n// REVIEW π😀\n//  continuation Ω\n$label = 'done';\n";
+    let mut state = EditorState::from_text(source, super::super::Language::Php);
+    state.set_todo_settings(&policy());
+    let version = state.doc.version();
+    let ctx = context();
+    let mut view = EditorView::new(Id::new("php-todo-color"));
+    let output = frame(&ctx, &mut state, &mut view, false, 0.0, vec![]).0;
+    let color = Color32::from_rgb(COLOR[0], COLOR[1], COLOR[2]);
+    let found = [
+        painted(&output, "REVIEW π😀", color),
+        painted(&output, "continuation Ω", color),
+        painted(&output, "REVIEW string", color),
+    ];
+    output.drop_without_applying_deltas();
+    assert_eq!(found, [true, true, false]);
+    assert_eq!(state.doc.text(), source);
+    assert_eq!(state.doc.version(), version);
+    assert!(!state.doc.can_undo());
+}
+
+#[cfg(feature = "python")]
+#[test]
 fn actual_custom_color_unicode_continuation_and_string_exclusion_preserve_document() {
     let source = "x = '# REVIEW string'\n# review lower\n# REVIEW π😀\n#  continuation Ω\nx=2\n";
     let mut state = EditorState::from_text(source, super::super::Language::Python);
@@ -92,30 +116,36 @@ fn actual_custom_color_unicode_continuation_and_string_exclusion_preserve_docume
     let mut view = EditorView::new(Id::new("todo-color"));
     let output = frame(&ctx, &mut state, &mut view, false, 0.0, vec![]).0;
     let color = Color32::from_rgb(COLOR[0], COLOR[1], COLOR[2]);
-    assert!(painted(&output, "REVIEW π😀", color));
-    assert!(painted(&output, "continuation Ω", color));
-    assert!(!painted(&output, "REVIEW string", color));
-    assert!(!painted(&output, "review lower", color));
-    assert!(!painted(&output, "x=2", color));
+    let found = [
+        painted(&output, "REVIEW π😀", color),
+        painted(&output, "continuation Ω", color),
+        painted(&output, "REVIEW string", color),
+        painted(&output, "review lower", color),
+        painted(&output, "x=2", color),
+    ];
+    output.drop_without_applying_deltas();
+    assert_eq!(found, [true, true, false, false, false]);
     assert_eq!(state.doc.text(), source);
     assert_eq!(state.doc.version(), version);
     assert!(!state.doc.can_undo());
-    output.drop_without_applying_deltas();
 }
 #[test]
 fn actual_empty_policy_neutralizes_legacy_todo_tags_and_cache_rebuilds_only_on_change() {
-    let mut state =
-        EditorState::from_text("# TODO old\n# REVIEW new\n", super::super::Language::Python);
+    let mut state = EditorState::from_text(
+        "<?php\n// TODO old\n// REVIEW new\n",
+        super::super::Language::Php,
+    );
     state.set_todo_settings(&policy());
     let ctx = context();
     let mut view = EditorView::new(Id::new("todo-cache"));
     let output = frame(&ctx, &mut state, &mut view, false, 0.0, vec![]).0;
-    assert!(painted(
+    let has_review = painted(
         &output,
         "REVIEW new",
-        Color32::from_rgb(COLOR[0], COLOR[1], COLOR[2])
-    ));
+        Color32::from_rgb(COLOR[0], COLOR[1], COLOR[2]),
+    );
     output.drop_without_applying_deltas();
+    assert!(has_review);
     let builds = state.todo_cache_builds();
     state.set_todo_settings(&policy());
     frame(&ctx, &mut state, &mut view, false, 0.02, vec![])
@@ -132,21 +162,26 @@ fn actual_empty_policy_neutralizes_legacy_todo_tags_and_cache_rebuilds_only_on_c
         .style(HighlightTag::Comment)
         .fg
         .unwrap());
-    assert!(painted(&output, "TODO old", comment));
-    assert!(painted(&output, "REVIEW new", comment));
-    assert_eq!(state.todo_cache_builds(), builds + 1);
+    let neutral = [
+        painted(&output, "TODO old", comment),
+        painted(&output, "REVIEW new", comment),
+    ];
     output.drop_without_applying_deltas();
-    state.doc.reset("# REVIEW replacement\n");
+    assert_eq!(neutral, [true, true]);
+    assert_eq!(state.todo_cache_builds(), builds + 1);
+    state.doc.reset("<?php\n// REVIEW replacement\n");
     state.set_todo_settings(&policy());
     let output = frame(&ctx, &mut state, &mut view, false, 0.06, vec![]).0;
-    assert!(painted(
+    let has_replacement = painted(
         &output,
         "REVIEW replacement",
-        Color32::from_rgb(COLOR[0], COLOR[1], COLOR[2])
-    ));
-    assert_eq!(state.todo_cache_builds(), builds + 2);
+        Color32::from_rgb(COLOR[0], COLOR[1], COLOR[2]),
+    );
     output.drop_without_applying_deltas();
+    assert!(has_replacement);
+    assert_eq!(state.todo_cache_builds(), builds + 2);
 }
+#[cfg(feature = "python")]
 #[test]
 fn actual_fold_and_soft_wrap_keep_todo_color_without_hidden_line_paint() {
     let source = format!(
@@ -159,21 +194,25 @@ fn actual_fold_and_soft_wrap_keep_todo_color_without_hidden_line_paint() {
     let mut view = EditorView::new(Id::new("todo-wrap-fold"));
     let output = frame(&ctx, &mut state, &mut view, true, 0.0, vec![]).0;
     let color = Color32::from_rgb(COLOR[0], COLOR[1], COLOR[2]);
-    assert!(painted(&output, "REVIEW", color));
-    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("REVIEW") && text.galley.rows.len() > 1)));
+    let visible = painted(&output, "REVIEW", color);
+    let wrapped = output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("REVIEW") && text.galley.rows.len() > 1));
     output.drop_without_applying_deltas();
+    assert!(visible);
+    assert!(wrapped);
     state.toggle_fold_at_line(0);
     assert!(state
         .hidden_line_ranges()
         .iter()
         .any(|&(start, end)| start <= 1 && end > 1));
     let output = frame(&ctx, &mut state, &mut view, true, 0.02, vec![]).0;
-    assert!(!painted(&output, "REVIEW", color));
+    let hidden = painted(&output, "REVIEW", color);
     output.drop_without_applying_deltas();
+    assert!(!hidden);
     state.expand_all_folds();
     let output = frame(&ctx, &mut state, &mut view, true, 0.04, vec![]).0;
-    assert!(painted(&output, "REVIEW", color));
+    let revealed = painted(&output, "REVIEW", color);
+    output.drop_without_applying_deltas();
+    assert!(revealed);
     assert_eq!(state.doc.text(), source);
     assert!(!state.doc.can_undo());
-    output.drop_without_applying_deltas();
 }
