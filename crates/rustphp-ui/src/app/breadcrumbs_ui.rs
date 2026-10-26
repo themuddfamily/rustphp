@@ -149,6 +149,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn php_editor_keeps_file_breadcrumb_without_python_syntax() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("fixture.php");
+        std::fs::write(&path, "<?php\nfunction example(): void {}\n").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(directory.path());
+        let mut app = IdeApp::new(settings, Some(directory.path().to_path_buf()));
+        app.open_file(&path);
+        assert_eq!(app.tabs[0].state.language, Language::Php);
+        let context = egui::Context::default();
+        let output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.editor_breadcrumbs(ui, 0),
+        );
+        assert!(output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "fixture.php")
+        }));
+        output.drop_without_applying_deltas();
+    }
+
+    #[cfg(feature = "python")]
+    #[test]
     fn sibling_choices_follow_lexical_parent_and_preserve_duplicate_names() {
         let source = "class A:\n    def first(self):\n        pass\n    async def second(self):\n        pass\nclass B:\n    def first(self):\n        pass\ndef outer():\n    def inner():\n        pass\n    def other():\n        pass\n";
         let parse = rustphp_syntax::parse(source);
