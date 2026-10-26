@@ -165,7 +165,8 @@ pub struct PhpTest {
     pub kind: TestKind,
     /// 1-based line.
     pub line: usize,
-    /// PHPUnit: data provider method names; Pest: `->with(...)` present.
+    /// PHPUnit: data provider method names; Pest: named `->with('dataset')`
+    /// references or `"with"` for inline datasets.
     pub data_providers: Vec<String>,
     pub groups: Vec<String>,
 }
@@ -417,8 +418,9 @@ pub fn discover_pest(source: &str, rel: &str) -> Vec<PhpTest> {
                         }
                         id.push_str("::");
                         id.push_str(&name);
-                        // `->with(` after the call's closing parenthesis (same statement).
-                        let mut with = false;
+                        // Dataset chains are attached to this test call, not
+                        // unrelated `with` identifiers in its closure body.
+                        let mut providers = Vec::new();
                         let mut nesting = 0i32;
                         let mut j = i + 1;
                         while let Some((t, _)) = tokens.get(j) {
@@ -430,7 +432,30 @@ pub fn discover_pest(source: &str, rel: &str) -> Vec<PhpTest> {
                                     nesting -= 1
                                 }
                                 Token::Punct(';') if nesting <= 0 => break,
-                                Token::Word(w) if w == "with" && nesting == 0 => with = true,
+                                Token::Word(w)
+                                    if w == "with"
+                                        && nesting == 0
+                                        && j >= 2
+                                        && matches!(&tokens[j - 2].0, Token::Punct('-'))
+                                        && matches!(&tokens[j - 1].0, Token::Punct('>'))
+                                        && matches!(
+                                            tokens.get(j + 1),
+                                            Some((Token::Punct('('), _))
+                                        ) =>
+                                {
+                                    let provider = match tokens.get(j + 2) {
+                                        Some((Token::Str(name), _))
+                                            if matches!(
+                                                tokens.get(j + 3),
+                                                Some((Token::Punct(')'), _))
+                                            ) =>
+                                        {
+                                            name.clone()
+                                        }
+                                        _ => "with".into(),
+                                    };
+                                    providers.push(provider);
+                                }
                                 _ => {}
                             }
                             if nesting < 0 {
@@ -443,11 +468,7 @@ pub fn discover_pest(source: &str, rel: &str) -> Vec<PhpTest> {
                             name,
                             kind: TestKind::Function,
                             line: line_of(source, tokens[i].1),
-                            data_providers: if with {
-                                vec!["with".into()]
-                            } else {
-                                Vec::new()
-                            },
+                            data_providers: providers,
                             groups: Vec::new(),
                         });
                     }
@@ -667,5 +688,25 @@ $x->it('not a test');
         let item = discover_php_file(Path::new("/p"), Path::new("/p/tests/P.php"), source).unwrap();
         assert_eq!(item.children[2].id, "tests/P.php::division");
         assert_eq!(item.children[2].children[1].children[0].name, "deep");
+    }
+
+    #[test]
+    fn pest_dataset_chains_keep_names_and_ignore_unrelated_with_calls() {
+        let source = r#"<?php
+            dataset('numbers', [[1], [2]]);
+            it('named', fn ($n) => expect($n)->toBeInt())->with('numbers');
+            test('inline', function ($n) { with($n); })->with([[1], [2]]);
+            it('multiple', fn ($x) => expect($x)->toBeTruthy())
+                ->with('first')->with('second');
+            it('without dataset', function () { with('not a dataset'); });
+            test('not a chain', function () {}); with('also not a dataset');
+        "#;
+        let tests = discover_pest(source, "tests/Datasets.php");
+        assert_eq!(tests.len(), 5);
+        assert_eq!(tests[0].data_providers, ["numbers"]);
+        assert_eq!(tests[1].data_providers, ["with"]);
+        assert_eq!(tests[2].data_providers, ["first", "second"]);
+        assert!(tests[3].data_providers.is_empty());
+        assert!(tests[4].data_providers.is_empty());
     }
 }
