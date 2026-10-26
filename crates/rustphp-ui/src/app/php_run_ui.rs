@@ -4,8 +4,53 @@
 //! themselves run through the ordinary process pipeline (Run tool window,
 //! Services) after `ConfigurationSpec::materialize` lowers them to `php …`.
 use super::*;
-use rustphp_project::configuration_types::ConfigurationType;
+use rustphp_project::configuration_types::{ConfigurationSpec, ConfigurationType};
+use rustphp_project::php::{PhpProjectSettings, PhpServerDebugger};
 use rustphp_run::php::{BuiltinServer, ServerPoll};
+
+fn web_debugger(spec: &ConfigurationSpec, settings: &PhpProjectSettings) -> PhpServerDebugger {
+    let named = spec.php.server_name.trim();
+    if !named.is_empty() {
+        return settings
+            .servers
+            .iter()
+            .find(|server| server.name == named)
+            .map_or(PhpServerDebugger::Xdebug, |server| server.debugger);
+    }
+    let url = rustphp_run::php::web_page_url(spec, false).ok();
+    let parsed = url.as_deref().and_then(|url| url::Url::parse(url).ok());
+    let Some(parsed) = parsed else {
+        return PhpServerDebugger::Xdebug;
+    };
+    let host = parsed.host_str().unwrap_or_default();
+    settings
+        .servers
+        .iter()
+        .find(|server| server.matches(None, Some(host), parsed.port_or_known_default()))
+        .map_or(PhpServerDebugger::Xdebug, |server| server.debugger)
+}
+
+fn zend_web_debug_url(spec: &ConfigurationSpec, port: u16) -> Result<String, String> {
+    let plain = rustphp_run::php::web_page_url(spec, false)?;
+    let parsed = url::Url::parse(&plain).map_err(|error| error.to_string())?;
+    if !matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "::1")) {
+        return Err("For remote Zend web servers, enter the server-reachable IDE host in Tools › PHP Browser Debugger Helper before opening the debug URL".into());
+    }
+    rustphp_run::php::web::zend_web_page_url(spec, "127.0.0.1", port)
+}
+
+fn zend_http_request_text(spec: &ConfigurationSpec, port: u16) -> Result<String, String> {
+    let text = rustphp_run::php::http_request_text(spec, false)?;
+    let request_line = text.lines().nth(1).ok_or("Missing HTTP request URL")?;
+    let original = request_line
+        .split_once(' ')
+        .map(|(_, url)| url)
+        .ok_or("Missing HTTP request URL")?;
+    let mut target = spec.clone();
+    target.target = original.to_string();
+    let triggered = zend_web_debug_url(&target, port)?;
+    Ok(text.replacen(original, &triggered, 1))
+}
 
 impl IdeApp {
     /// The PHP interpreters of the open project (Settings › PHP › CLI Interpreter).
@@ -131,21 +176,41 @@ impl IdeApp {
             ConfigurationType::PhpWebPage => {
                 // Bind before opening: a fast local server can connect as soon as
                 // the browser sends its triggered request.
+                let root = self.project.as_ref().map(|project| project.root.as_path());
+                self.settings_ui.php.ensure_loaded(root);
+                let zend = debug
+                    && web_debugger(spec, &self.settings_ui.php.project)
+                        == PhpServerDebugger::ZendDebugger;
                 if debug && self.prepare_php_web_debug().is_none() {
                     return true;
                 }
-                match rustphp_run::php::web_page_url(spec, debug) {
+                if zend && self.php_debug.zend.is_none() {
+                    self.set_status(
+                        "The Zend Debugger listener did not start; check Settings › PHP › Debug",
+                    );
+                    return true;
+                }
+                let url = if zend {
+                    zend_web_debug_url(spec, self.settings_ui.php.project.debug.zend_port)
+                } else {
+                    rustphp_run::php::web_page_url(spec, debug)
+                };
+                match url {
                     Ok(url) => {
                         let profile = Some(spec.php.browser.trim())
                             .filter(|browser| !browser.is_empty())
                             .map(str::to_string);
                         self.open_web_url(&url, profile, false);
                         if debug {
-                            if let Some(port) = self.php_debug_listening {
-                                self.set_status(format!(
-                                    "Opened {url} with the Xdebug trigger; listening for PHP debug connections on {port}"
-                                ));
-                            }
+                            let port = if zend {
+                                self.settings_ui.php.project.debug.zend_port
+                            } else {
+                                self.php_debug_listening.unwrap_or_default()
+                            };
+                            self.set_status(format!(
+                                "Opened {url} with the {} trigger; listening for PHP debug connections on {port}",
+                                if zend { "Zend Debugger" } else { "Xdebug" }
+                            ));
                         }
                     }
                     Err(error) => self.set_status(error),
@@ -153,11 +218,27 @@ impl IdeApp {
                 true
             }
             ConfigurationType::PhpHttpRequest => {
+                let root = self.project.as_ref().map(|project| project.root.as_path());
+                self.settings_ui.php.ensure_loaded(root);
+                let zend = debug
+                    && web_debugger(spec, &self.settings_ui.php.project)
+                        == PhpServerDebugger::ZendDebugger;
                 if debug && self.prepare_php_web_debug().is_none() {
                     return true;
                 }
+                if zend && self.php_debug.zend.is_none() {
+                    self.set_status(
+                        "The Zend Debugger listener did not start; check Settings › PHP › Debug",
+                    );
+                    return true;
+                }
                 let root = self.project_root();
-                let text = match rustphp_run::php::http_request_text(spec, debug) {
+                let text = if zend {
+                    zend_http_request_text(spec, self.settings_ui.php.project.debug.zend_port)
+                } else {
+                    rustphp_run::php::http_request_text(spec, debug)
+                };
+                let text = match text {
                     Ok(text) => text,
                     Err(error) => {
                         self.set_status(error);
@@ -266,6 +347,49 @@ pub(super) mod tests {
             git_branch: None,
         });
         app
+    }
+
+    #[test]
+    fn configured_zend_web_server_uses_zend_trigger_not_xdebug_cookie() {
+        let mut settings = PhpProjectSettings::default();
+        settings.servers.push(rustphp_project::php::PhpServer {
+            name: "local-zend".into(),
+            host: "localhost".into(),
+            port: 8080,
+            debugger: PhpServerDebugger::ZendDebugger,
+            ..Default::default()
+        });
+        let mut spec = ConfigurationSpec::new(ConfigurationType::PhpWebPage);
+        spec.php.server_url = "http://localhost:8080/".into();
+        spec.target = "shop/?page=2#cart".into();
+        assert_eq!(
+            web_debugger(&spec, &settings),
+            PhpServerDebugger::ZendDebugger
+        );
+        assert_eq!(
+            zend_web_debug_url(&spec, 10137).unwrap(),
+            "http://localhost:8080/shop/?page=2&start_debug=1&debug_host=127.0.0.1&debug_port=10137&debug_stop=1#cart"
+        );
+        spec.php.server_name = "other".into();
+        assert_eq!(web_debugger(&spec, &settings), PhpServerDebugger::Xdebug);
+        spec.php.server_name = "local-zend".into();
+        spec.php.server_url = "https://remote.example/".into();
+        assert!(zend_web_debug_url(&spec, 10137)
+            .unwrap_err()
+            .contains("remote"));
+    }
+
+    #[test]
+    fn zend_http_request_preserves_query_and_body_without_xdebug_cookie() {
+        let mut spec = ConfigurationSpec::new(ConfigurationType::PhpHttpRequest);
+        spec.php.method = "post".into();
+        spec.target = "api/items".into();
+        spec.php.query = "?page=2".into();
+        spec.php.body = "{\"item\": 1}".into();
+        let text = zend_http_request_text(&spec, 10137).unwrap();
+        assert!(text.contains("POST http://localhost:8000/api/items?page=2&start_debug=1&debug_host=127.0.0.1&debug_port=10137&debug_stop=1\n"));
+        assert!(text.contains("Content-Type: application/json\n\n{\"item\": 1}\n"));
+        assert!(!text.contains("XDEBUG_SESSION"));
     }
 
     #[test]
