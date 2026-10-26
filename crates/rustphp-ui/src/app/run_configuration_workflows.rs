@@ -919,16 +919,24 @@ mod tests {
             },
             ..Default::default()
         };
-        composer.workflow.before_launch.push(run_workflow::BeforeLaunch {
-            enabled: true,
-            task: Task::Command {
-                program: "prepare".into(),
-                arguments: String::new(),
-                directory: PathBuf::new(),
-            },
-        });
+        composer
+            .workflow
+            .before_launch
+            .push(run_workflow::BeforeLaunch {
+                enabled: true,
+                task: Task::Command {
+                    program: "prepare".into(),
+                    arguments: String::new(),
+                    directory: PathBuf::new(),
+                },
+            });
         let plan = run_workflow::before_plan(&composer, &[]).unwrap();
-        assert_eq!(app.prepare_before_steps(&composer, plan, None).unwrap().len(), 1);
+        assert_eq!(
+            app.prepare_before_steps(&composer, plan, None)
+                .unwrap()
+                .len(),
+            1
+        );
         assert!(app.run_workflows.pending.is_empty());
     }
     #[test]

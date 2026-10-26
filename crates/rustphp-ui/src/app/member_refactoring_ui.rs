@@ -299,9 +299,11 @@ mod php_only_tests {
         let mut app = IdeApp::new(settings, Some(root.path().to_owned()));
         app.open_file(&path);
         let index = app.active.unwrap();
-        app.tabs[index].state.set_carets(vec![crate::editor::Caret::at(
-            TextSize::new(source.find("Member").unwrap() as u32),
-        )]);
+        app.tabs[index]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(
+                source.find("Member").unwrap() as u32,
+            ))]);
 
         assert!(app.php_refactor_action(Action::MoveRefactoring));
         assert!(matches!(
