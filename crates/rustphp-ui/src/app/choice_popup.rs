@@ -130,6 +130,7 @@ impl IdeApp {
             return;
         }
         if consume(ui, egui::Key::Escape) {
+            #[cfg(feature = "python")]
             if matches!(
                 self.choice.as_ref().map(|c| c.kind),
                 Some(ChoiceKind::ExtractOccurrences(..))
