@@ -23,6 +23,7 @@ pub(super) struct PreviewState {
     ops: Vec<FileOp>,
     baselines: BTreeMap<PathBuf, Baseline>,
     tree: RefactorPreview,
+    #[cfg(feature = "python")]
     single: Option<SinglePreview>,
     error: Option<String>,
 }
@@ -220,11 +221,14 @@ impl IdeApp {
             "Resolve these before applying",
             conflicts,
         );
+        #[cfg(not(feature = "python"))]
+        let _ = single;
         self.dialog = Dialog::RefactoringPreview(Box::new(PreviewState {
             title: title.into(),
             ops,
             baselines,
             tree,
+            #[cfg(feature = "python")]
             single,
             error: None,
         }));

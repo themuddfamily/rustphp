@@ -192,15 +192,6 @@ impl IdeApp {
             &formatted.edits,
         ))
     }
-    #[cfg(not(feature = "python"))]
-    pub(super) fn prepare_format_edits(
-        &self,
-        _index: usize,
-        _candidate: &Document,
-        _carets: &[Caret],
-    ) -> anyhow::Result<Vec<Edit>> {
-        anyhow::bail!("Python formatting is unavailable in this build")
-    }
     fn prepare_tab_save(
         &self,
         index: usize,
