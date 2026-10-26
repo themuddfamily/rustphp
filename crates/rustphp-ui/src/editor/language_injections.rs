@@ -791,6 +791,7 @@ mod tests {
     fn state(text: &str) -> EditorState {
         EditorState::from_text(text, super::super::Language::Python)
     }
+    #[cfg(feature = "python")]
     #[test]
     fn injected_python_line_map_owns_escaped_source_and_version() {
         let mut editor = state("code = \"a = 1\\nb = a + 1\\nprint(b)\"\n");
@@ -811,6 +812,7 @@ mod tests {
         assert_eq!(Language::parse("Python"), Some(Language::Python));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn comments_all_languages_sql_regex_and_literal_authority() {
         for name in ["sql", "html", "json", "yaml", "markdown", "regex"] {
@@ -832,6 +834,7 @@ mod tests {
         assert_eq!(found[0].language, Language::Sql);
         assert_eq!(found[1].language, Language::Regex);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn temporary_overrides_and_expires_on_change_or_document_swap() {
         let mut state = state("x='{}'");
@@ -847,6 +850,7 @@ mod tests {
             super::super::state::EditorState::from_text("x='{}'", super::super::Language::Python);
         assert!(!temp.current(&other));
     }
+    #[cfg(feature = "python")]
     #[test]
     fn fragment_quotes_backslashes_newlines_unicode_apply_single_undo() {
         let text = "before=1\nx=r'''old'''\nafter=2";
@@ -875,6 +879,7 @@ mod tests {
         assert!(state.redo());
         assert_eq!(state.doc.text(), changed);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn fragment_readonly_stale_and_reference_do_not_modify_host() {
         let mut state = state("x='dir/π🙂.json'");
@@ -900,6 +905,7 @@ mod tests {
         assert!(fragment.apply(&mut state).is_err());
         assert_eq!(state.doc.text(), text);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn all_highlights_stay_inside_literal_source_content() {
         for (name, value) in [
@@ -926,6 +932,7 @@ mod tests {
                 .all(|s| i.content.start() <= s.range.start() && s.range.end() <= i.content.end()));
         }
     }
+    #[cfg(feature = "python")]
     #[test]
     fn decoded_escape_offsets_and_octal_fragment_value_are_source_authoritative() {
         let raw = r#"{\"π\":\u0031}\n"#;
@@ -946,6 +953,7 @@ mod tests {
         .unwrap();
         assert_eq!(Fragment::open(&state, i).unwrap().text, "\n");
     }
+    #[cfg(feature = "python")]
     #[test]
     fn directives_use_real_comments_and_cover_parenthesized_statement_only() {
         let text = "# language=json\nx=(\n    '{}'\n)\ny='not injected'\n";
@@ -983,6 +991,7 @@ mod tests {
         assert!(valid_decoding(r"\u03c0\x41\012", false));
         assert!(valid_decoding(r"\uD800", true));
     }
+    #[cfg(feature = "python")]
     #[test]
     fn captured_fragment_and_temporary_path_cannot_follow_renamed_host() {
         let mut editor = state("x='{}'");
@@ -997,5 +1006,43 @@ mod tests {
         assert_eq!(editor.doc.text(), "x='{}'");
         assert!(!editor.doc.can_undo());
         assert_eq!(fragment.injection().content, temp.injection().content);
+    }
+
+    #[test]
+    fn php_sql_regex_and_html_injections_preserve_host_ranges_and_fragment_undo() {
+        let source = "<?php\n$pdo->query('SELECT π FROM users');\npreg_match('/^foo$/', $subject);\n$html = '<div>ok</div>';\n";
+        let mut editor = EditorState::from_text(source, super::super::Language::Php);
+        editor.path = Some("/project/config.php".into());
+        let injections = discover_php(source, &editor.preferences, editor.path.as_deref());
+        assert_eq!(
+            injections
+                .iter()
+                .map(|injection| injection.language)
+                .collect::<Vec<_>>(),
+            [Language::Sql, Language::Regex, Language::Html]
+        );
+        for injection in &injections {
+            assert!(injection.php.is_some());
+            assert!(source.is_char_boundary(usize::from(injection.content.start())));
+            assert!(source.is_char_boundary(usize::from(injection.content.end())));
+            assert!(highlights(source, injection).iter().all(|span| {
+                injection.content.start() <= span.range.start()
+                    && span.range.end() <= injection.content.end()
+            }));
+        }
+        let caret = TextSize::new((source.find("SELECT").unwrap() + 2) as u32);
+        editor.set_carets(vec![crate::editor::Caret::at(caret)]);
+        assert_eq!(editor.current_injection().unwrap().language, Language::Sql);
+        let mut fragment = Fragment::open(&editor, injections[0].clone()).unwrap();
+        assert_eq!(fragment.text, "SELECT π FROM users");
+        fragment.text = "SELECT 'π' FROM users".into();
+        assert!(fragment.apply(&mut editor).unwrap());
+        let changed = editor.doc.text();
+        assert!(changed.contains("SELECT \\'π\\' FROM users"), "{changed}");
+        assert!(fragment.apply(&mut editor).is_err());
+        assert!(editor.undo());
+        assert_eq!(editor.doc.text(), source);
+        assert!(editor.redo());
+        assert_eq!(editor.doc.text(), changed);
     }
 }
