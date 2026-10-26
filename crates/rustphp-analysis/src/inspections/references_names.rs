@@ -901,6 +901,8 @@ fn import_cycle(db: &Analysis, start: &Arc<FileInfo>, target: &Arc<FileInfo>) ->
     false
 }
 fn imports(db: &Analysis, file: &Arc<FileInfo>, unused: bool, order: bool, sink: &mut Sink) {
+    #[cfg(not(feature = "python"))]
+    let _ = order;
     let root = file.parse.syntax_node();
     let mut duplicates: HashMap<(ScopeId, String, String), TextRange> = HashMap::new();
     for binding in &file.scopes.bindings {
@@ -1080,6 +1082,7 @@ fn imports(db: &Analysis, file: &Arc<FileInfo>, unused: bool, order: bool, sink:
             }
         }
     }
+    #[cfg(feature = "python")]
     if order {
         let edits = rustphp_format::imports::optimize_imports(file, &[]);
         if !edits.is_empty() {

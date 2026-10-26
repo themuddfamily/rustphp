@@ -293,13 +293,16 @@ pub(super) fn isolated_statement(file: &FileInfo, stmt: &ast::Stmt) -> bool {
 
 pub fn at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Intention> {
     let mut out = Vec::new();
-    let ranges = crate::inspections::unused_import_ranges_with(db, file);
-    let optimized = rustphp_format::imports::optimize_imports(file, &ranges);
-    if !optimized.is_empty() && apply_edits(&file.text, &optimized) != file.text.as_ref() {
-        out.push(Intention {
-            title: "Optimize imports".into(),
-            edits: optimized,
-        });
+    #[cfg(feature = "python")]
+    {
+        let ranges = crate::inspections::unused_import_ranges_with(db, file);
+        let optimized = rustphp_format::imports::optimize_imports(file, &ranges);
+        if !optimized.is_empty() && apply_edits(&file.text, &optimized) != file.text.as_ref() {
+            out.push(Intention {
+                title: "Optimize imports".into(),
+                edits: optimized,
+            });
+        }
     }
     if let Some(stmt) = statement(file, offset) {
         let all = aliases(&stmt);
@@ -882,6 +885,16 @@ mod whole_item_tests {
         }
     }
     #[test]
+    #[cfg(not(feature = "python"))]
+    fn import_intentions_skip_optimizer_without_python() {
+        let (db, file) = source("import sys\nimport os\nprint(os.name)\n");
+        assert!(!at(&db, &file, TextSize::new(8))
+            .iter()
+            .any(|intention| intention.title == "Optimize imports"));
+    }
+
+    #[test]
+    #[cfg(feature = "python")]
     fn optimize_and_update_all_use_shared_usage_facts() {
         let (db, file) = source("import sys\nimport os\nprint(os.name)\n");
         let optimized = at(&db, &file, TextSize::new(8))

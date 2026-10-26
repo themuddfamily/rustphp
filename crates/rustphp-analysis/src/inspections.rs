@@ -588,8 +588,13 @@ fn unused_import_problems(
     bindings: Vec<(TextRange, TextRange, String, String)>,
 ) -> Vec<Problem> {
     let mut out = Vec::new();
-    let ranges: Vec<TextRange> = bindings.iter().map(|(range, _, _, _)| *range).collect();
-    let optimize = rustphp_format::imports::optimize_imports(file, &ranges);
+    #[cfg(feature = "python")]
+    let optimize = {
+        let ranges: Vec<TextRange> = bindings.iter().map(|(range, _, _, _)| *range).collect();
+        rustphp_format::imports::optimize_imports(file, &ranges)
+    };
+    #[cfg(not(feature = "python"))]
+    let optimize: Vec<Edit> = Vec::new();
     for (range, node_range, what, name) in bindings {
         let fix = remove_import_fix(file, &node_range);
         let mut fixes = vec![QuickFix {
@@ -1246,15 +1251,29 @@ mod tests {
         let fixed = apply(src, &p.fixes[0].edits);
         assert!(fixed.starts_with("import sys, json\n"), "{fixed}");
         // Optimize imports: removes unused, sorts, groups.
-        let edits = rustphp_format::imports::optimize_imports(&f, &unused_import_ranges(&f));
-        let fixed = apply(src, &edits);
-        assert!(
-            fixed.starts_with("import sys\nfrom typing import List\n"),
-            "{fixed}"
-        );
+        #[cfg(feature = "python")]
+        {
+            let edits = rustphp_format::imports::optimize_imports(&f, &unused_import_ranges(&f));
+            let fixed = apply(src, &edits);
+            assert!(
+                fixed.starts_with("import sys\nfrom typing import List\n"),
+                "{fixed}"
+            );
+        }
     }
 
     #[test]
+    #[cfg(not(feature = "python"))]
+    fn unused_import_still_offers_remove_fix_without_python_formatter() {
+        let (_, file) = setup("import unused\n");
+        let problems = unused_imports(&file);
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].fixes.len(), 1);
+        assert_eq!(problems[0].fixes[0].title, "Remove unused import 'unused'");
+    }
+
+    #[test]
+    #[cfg(feature = "python")]
     fn unused_import_policy_filters_facts_before_formatting() {
         let src = "import os  # noqa: F401\nimport sys  # noqa\n# noinspection PyUnusedImports\nimport json\n# noinspection PyUnresolvedReferences\nimport decimal\nimport pathlib\n";
         let (_, file) = setup(src);
