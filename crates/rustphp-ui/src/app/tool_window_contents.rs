@@ -1,5 +1,12 @@
 //! Existing left-tool content authority, shared by docked and native hosts.
 use super::*;
+
+/// PHP retains source/test roots and PSR-4 namespace properties, but PEP 420
+/// namespace-package markings belong to Python projects only.
+fn tree_mark_supported(kind: Option<rustphp_project::project::RootKind>) -> bool {
+    cfg!(feature = "python") || kind != Some(rustphp_project::project::RootKind::NamespacePackage)
+}
+
 impl IdeApp {
     pub(super) fn left_tool_contents(&mut self, ui: &mut egui::Ui) {
         self.tool_window_gear(ui, layout::ToolRef::Left(self.left_tool));
@@ -124,12 +131,15 @@ impl IdeApp {
                 // A single click keeps the keyboard in the Project view.
                 self.focus_editor = false;
             }
+            #[cfg(feature = "python")]
             Some(TreeAction::GenerateNativeStub(path)) => {
                 if let Some(project) = &mut self.project {
                     project.tree.selected = Some(path);
                 }
                 self.generate_native_stub();
             }
+            #[cfg(not(feature = "python"))]
+            Some(TreeAction::GenerateNativeStub(_)) => {}
             Some(TreeAction::OpenInRightSplit(path)) => self.open_in_right_split(&path),
             Some(TreeAction::FocusEditor) => self.focus_editor = true,
             Some(TreeAction::OpenFileDoubleClick(path)) => {
@@ -157,6 +167,7 @@ impl IdeApp {
                     name: "new_dir".into(),
                 }
             }
+            #[cfg(feature = "python")]
             Some(TreeAction::NewPackage(dir)) => {
                 self.dialog = Dialog::NewFileKind {
                     dir,
@@ -164,6 +175,8 @@ impl IdeApp {
                     name: "new_package".into(),
                 }
             }
+            #[cfg(not(feature = "python"))]
+            Some(TreeAction::NewPackage(_)) => {}
             Some(TreeAction::Rename(path)) => {
                 if self.dumb_mode_admits_with(Action::Rename, |_| {
                     crate::dumb_mode::Target::Path(path.clone())
@@ -235,7 +248,11 @@ impl IdeApp {
                     }
                 }
             }
-            Some(TreeAction::MarkAs(path, kind)) => self.mark_directory(&path, kind),
+            Some(TreeAction::MarkAs(path, kind)) if tree_mark_supported(kind) => {
+                self.mark_directory(&path, kind)
+            }
+            Some(TreeAction::MarkAs(_, _)) => {}
+            // PHP source roots use this to edit their PSR-4 namespace prefix.
             Some(TreeAction::EditRootProperties(path)) => self.open_root_properties(&path),
             Some(TreeAction::RevealInFiles(path)) => {
                 let dir = if path.is_dir() {
@@ -261,5 +278,23 @@ impl IdeApp {
             }
             Some(TreeAction::SelectDir(_)) | None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustphp_project::project::RootKind;
+
+    #[test]
+    fn project_tree_keeps_php_source_and_test_root_actions() {
+        assert!(tree_mark_supported(None));
+        assert!(tree_mark_supported(Some(RootKind::Sources)));
+        assert!(tree_mark_supported(Some(RootKind::Tests)));
+        assert!(tree_mark_supported(Some(RootKind::Excluded)));
+        assert_eq!(
+            tree_mark_supported(Some(RootKind::NamespacePackage)),
+            cfg!(feature = "python"),
+        );
     }
 }
