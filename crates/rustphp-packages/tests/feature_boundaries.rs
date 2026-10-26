@@ -1,0 +1,71 @@
+//! Run under both default (PHP-only) and `--features python` configurations.
+//! Neither case starts an interpreter or makes a network request.
+
+use rustphp_packages::{composer, vuln};
+
+#[test]
+fn composer_and_packagist_remain_available_in_both_feature_sets() {
+    let manifest = include_str!("fixtures/composer/tiny/composer.json");
+    assert!(composer::editing::validate(manifest, None).is_empty());
+    assert_eq!(
+        vuln::Ecosystem::Packagist.normalize(" Symfony/HTTP_Kernel "),
+        "symfony/http_kernel"
+    );
+    assert!(
+        vuln::check_vulnerabilities_in(vuln::Ecosystem::Packagist, &[])
+            .unwrap()
+            .is_empty()
+    );
+    let task = rustphp_packages::pip::PipTaskKind::Command {
+        label: "Composer install".into(),
+    };
+    assert_eq!(task.label(), "Composer install");
+}
+
+#[cfg(feature = "python")]
+#[test]
+fn python_opt_in_exposes_manager_and_project_implementations() {
+    use rustphp_packages::{project, pypi, requirements_file, PipTaskKind};
+
+    let args = rustphp_packages::uv_pip_args(
+        std::path::Path::new("/project/.venv/bin/python"),
+        &["install".into(), "requests".into()],
+    );
+    assert_eq!(
+        args,
+        [
+            "pip",
+            "install",
+            "--python",
+            "/project/.venv/bin/python",
+            "requests"
+        ]
+    );
+    assert_eq!(
+        PipTaskKind::Install {
+            spec: "requests".into()
+        }
+        .label(),
+        "Installing requests"
+    );
+    assert!(!requirements_file::parse("requests>=2\n").records.is_empty());
+    assert_eq!(
+        pypi::rank_search_names("requests", &["requests".into()], 1),
+        ["requests"]
+    );
+    let prefs = project::Preferences::default();
+    assert_eq!(prefs.manager, project::Manager::Auto);
+}
+
+#[cfg(not(feature = "python"))]
+#[test]
+fn php_only_keeps_shared_osv_and_composer_task_support() {
+    assert_eq!(
+        vuln::Ecosystem::PyPI.normalize("Zope.Interface"),
+        "zope-interface"
+    );
+    let task = rustphp_packages::pip::PipTaskKind::Command {
+        label: "Composer update".into(),
+    };
+    assert_eq!(task.label(), "Composer update");
+}

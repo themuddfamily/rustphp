@@ -1,20 +1,37 @@
 //! Background pip operations with streamed output.
 
 use std::io::{BufRead, BufReader};
+#[cfg(feature = "python")]
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, Context, Result};
+#[cfg(feature = "python")]
+use anyhow::bail;
+use anyhow::{Context, Result};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PipTaskKind {
-    Command { label: String },
-    Install { spec: String },
-    Uninstall { name: String },
-    Upgrade { name: String },
-    InstallRequirements { path: PathBuf },
+    Command {
+        label: String,
+    },
+    #[cfg(feature = "python")]
+    Install {
+        spec: String,
+    },
+    #[cfg(feature = "python")]
+    Uninstall {
+        name: String,
+    },
+    #[cfg(feature = "python")]
+    Upgrade {
+        name: String,
+    },
+    #[cfg(feature = "python")]
+    InstallRequirements {
+        path: PathBuf,
+    },
 }
 
 impl PipTaskKind {
@@ -22,9 +39,13 @@ impl PipTaskKind {
     pub fn label(&self) -> String {
         match self {
             PipTaskKind::Command { label } => label.clone(),
+            #[cfg(feature = "python")]
             PipTaskKind::Install { spec } => format!("Installing {spec}"),
+            #[cfg(feature = "python")]
             PipTaskKind::Uninstall { name } => format!("Uninstalling {name}"),
+            #[cfg(feature = "python")]
             PipTaskKind::Upgrade { name } => format!("Upgrading {name}"),
+            #[cfg(feature = "python")]
             PipTaskKind::InstallRequirements { path } => {
                 format!("Installing requirements from {}", path.display())
             }
@@ -46,6 +67,7 @@ pub struct PipTask {
 }
 
 impl PipTask {
+    #[cfg(feature = "python")]
     fn spawn(kind: PipTaskKind, interpreter: &Path, args: &[String]) -> Result<PipTask> {
         crate::python_managers()?;
         let manager = crate::package_manager(interpreter);
@@ -84,9 +106,12 @@ impl PipTask {
         mut cmd: Command,
         command_line: String,
     ) -> Result<Self> {
-        cmd.env("PIP_DISABLE_PIP_VERSION_CHECK", "1");
-        cmd.env("PYTHONIOENCODING", "utf-8");
-        cmd.env("PYTHONUNBUFFERED", "1");
+        #[cfg(feature = "python")]
+        {
+            cmd.env("PIP_DISABLE_PIP_VERSION_CHECK", "1");
+            cmd.env("PYTHONIOENCODING", "utf-8");
+            cmd.env("PYTHONUNBUFFERED", "1");
+        }
         cmd.env("NO_COLOR", "1");
         cmd.env("TERM", "dumb");
         // A manual proxy (Settings › HTTP Proxy) reaches pip / uv as http(s)_proxy.
@@ -229,6 +254,7 @@ extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
 }
 
+#[cfg(feature = "python")]
 fn non_empty(s: &str, what: &str) -> Result<String> {
     let s = s.trim();
     if s.is_empty() {
@@ -239,6 +265,7 @@ fn non_empty(s: &str, what: &str) -> Result<String> {
 
 /// pip's PEP 668 refusal ("externally-managed-environment"): the interpreter
 /// is a distro-managed one; retry with `--break-system-packages` or use a venv.
+#[cfg(feature = "python")]
 pub fn is_externally_managed_error(output_lines: &[String]) -> bool {
     output_lines
         .iter()
@@ -246,9 +273,11 @@ pub fn is_externally_managed_error(output_lines: &[String]) -> bool {
 }
 
 /// The pip flag that overrides the PEP 668 refusal.
+#[cfg(feature = "python")]
 pub const BREAK_SYSTEM_PACKAGES: &str = "--break-system-packages";
 
 /// `pip install <spec> [extra args]`, e.g. spec `requests>=2` or `./path`.
+#[cfg(feature = "python")]
 pub fn install(interpreter: &Path, spec: &str, extra_args: &[String]) -> Result<PipTask> {
     let spec = non_empty(spec, "package specification")?;
     let mut args = vec!["install".to_string(), "--progress-bar".into(), "off".into()];
@@ -258,11 +287,13 @@ pub fn install(interpreter: &Path, spec: &str, extra_args: &[String]) -> Result<
 }
 
 /// `pip uninstall -y <name>`.
+#[cfg(feature = "python")]
 pub fn uninstall(interpreter: &Path, name: &str) -> Result<PipTask> {
     uninstall_with(interpreter, name, &[])
 }
 
 /// `pip uninstall -y <name> [extra args]` (e.g. `--break-system-packages`).
+#[cfg(feature = "python")]
 pub fn uninstall_with(interpreter: &Path, name: &str, extra_args: &[String]) -> Result<PipTask> {
     let name = non_empty(name, "package name")?;
     let mut args = vec!["uninstall".to_string(), "-y".into()];
@@ -272,11 +303,13 @@ pub fn uninstall_with(interpreter: &Path, name: &str, extra_args: &[String]) -> 
 }
 
 /// `pip install --upgrade <name>`.
+#[cfg(feature = "python")]
 pub fn upgrade(interpreter: &Path, name: &str) -> Result<PipTask> {
     upgrade_with(interpreter, name, &[])
 }
 
 /// `pip install --upgrade <name> [extra args]`.
+#[cfg(feature = "python")]
 pub fn upgrade_with(interpreter: &Path, name: &str, extra_args: &[String]) -> Result<PipTask> {
     let name = non_empty(name, "package name")?;
     let mut args = vec![
@@ -291,11 +324,13 @@ pub fn upgrade_with(interpreter: &Path, name: &str, extra_args: &[String]) -> Re
 }
 
 /// `pip install -r <path>`.
+#[cfg(feature = "python")]
 pub fn install_requirements(interpreter: &Path, path: &Path) -> Result<PipTask> {
     install_requirements_with(interpreter, path, &[])
 }
 
 /// `pip install -r <path> [extra args]`.
+#[cfg(feature = "python")]
 pub fn install_requirements_with(
     interpreter: &Path,
     path: &Path,

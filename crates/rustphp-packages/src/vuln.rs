@@ -24,8 +24,11 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::requirements::{normalize_name, Requirement};
+use crate::requirements::normalize_name;
+#[cfg(feature = "python")]
+use crate::requirements::Requirement;
 use crate::version::{parse_version, specifier_matches, Version};
+#[cfg(feature = "python")]
 use crate::InstalledPackage;
 
 const OSV_QUERYBATCH_URL: &str = "https://api.osv.dev/v1/querybatch";
@@ -1067,6 +1070,7 @@ fn check_indexed(
 /// when the service is unreachable or timed out), HTTP errors (`OSV returned
 /// HTTP <code>`) and malformed batch responses; failed or capped detail
 /// lookups degrade to id-only entries instead.
+#[cfg(feature = "python")]
 pub fn check_vulnerabilities(
     packages: &[(String, String)],
 ) -> Result<Vec<(String, Vec<Vulnerability>)>> {
@@ -1094,6 +1098,7 @@ pub fn check_vulnerabilities_in(
 /// `(requirement, checked version, vulnerabilities)` for the requirements
 /// with known vulnerabilities, in input order; errors as for
 /// [`check_vulnerabilities`].
+#[cfg(feature = "python")]
 pub fn check_requirements(
     reqs: &[Requirement],
     installed: &[InstalledPackage],
@@ -1115,6 +1120,7 @@ pub fn check_requirements(
 /// The exact version a requirement pins: the operand of an `==` or `===`
 /// clause without a `.*` wildcard (other clauses beside it cannot widen a
 /// pin). `None` for unpinned requirements.
+#[cfg(feature = "python")]
 pub fn pinned_version(req: &Requirement) -> Option<&str> {
     req.specifier.as_deref()?.split(',').find_map(|clause| {
         let clause = clause.trim();
@@ -1127,6 +1133,7 @@ pub fn pinned_version(req: &Requirement) -> Option<&str> {
 }
 
 /// The version to check for each requirement: the pin, else the installed version.
+#[cfg(feature = "python")]
 fn requirement_versions(
     reqs: &[Requirement],
     installed: &[InstalledPackage],
@@ -1152,6 +1159,7 @@ fn requirement_versions(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "python")]
     use crate::requirements::parse_requirements;
 
     // Real OSV API responses (fetched 2026-10-09), verbatim: the batch answer
@@ -1586,6 +1594,7 @@ mod tests {
         assert_eq!(shorten("ab cdef", 5), "ab…");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn finds_pinned_versions() {
         let reqs = parse_requirements("a==1.2\nb===1.2.3\nc==1.*\nd>=1\ne>=1.0,==1.2\nf\ng~=1.0\nh!=1.0\ni == 2.0 ; python_version < \"3.8\"\n");
@@ -1606,6 +1615,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn maps_requirements_to_versions() {
         let reqs = parse_requirements("requests==2.19.0\nDjango>=3\nzope.interface\nmissing-pkg\nurllib3==1.24 ; python_version < \"3.8\"\n");
@@ -1682,16 +1692,22 @@ mod tests {
             serde_json::json!({"package": {"name": "requests", "ecosystem": "PyPI"}, "version": "2.19.0", "page_token": "tok"})
         );
         // No queries, no request.
-        assert!(check_vulnerabilities(&[]).unwrap().is_empty());
-        assert!(check_vulnerabilities(&[
-            (" ".to_string(), "1.0".to_string()),
-            ("x".to_string(), "".to_string())
-        ])
-        .unwrap()
-        .is_empty());
-        assert!(check_requirements(&parse_requirements("flask>=2\n"), &[])
+        assert!(check_vulnerabilities_in(Ecosystem::Packagist, &[])
             .unwrap()
             .is_empty());
+        #[cfg(feature = "python")]
+        {
+            assert!(check_vulnerabilities(&[]).unwrap().is_empty());
+            assert!(check_vulnerabilities(&[
+                (" ".to_string(), "1.0".to_string()),
+                ("x".to_string(), "".to_string())
+            ])
+            .unwrap()
+            .is_empty());
+            assert!(check_requirements(&parse_requirements("flask>=2\n"), &[])
+                .unwrap()
+                .is_empty());
+        }
     }
 
     #[test]

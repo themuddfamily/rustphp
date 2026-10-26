@@ -1,4 +1,5 @@
 //! Live check against the OSV API (skipped when OSV cannot be reached).
+#![cfg(feature = "python")]
 
 use rustphp_packages::{
     check_requirements, check_vulnerabilities, parse_requirements, parse_version, severity_rank,

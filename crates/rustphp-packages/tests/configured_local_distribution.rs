@@ -1,6 +1,7 @@
 //! Opt-in offline acceptance using an explicitly admitted disposable venv.
 //! The venv must already contain pip and the `build` frontend. The owned PEP517
 //! backend needs no build dependencies and produces real installable artifacts.
+#![cfg(feature = "python")]
 use rustphp_packages::{
     project::{command_plan, Manager, Operation, Preferences},
     PipTask, PipTaskKind,

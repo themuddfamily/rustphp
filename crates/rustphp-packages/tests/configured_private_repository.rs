@@ -1,6 +1,7 @@
 //! Opt-in real pip acceptance against an owned authenticated loopback PEP503 index.
 //! Requires RUSTPHP_REQUIRE_PROVIDER_TESTS=1, an absolute disposable-venv
 //! RUSTPHP_PROVIDER_PYTHON, and RUSTPHP_PRIVATE_INDEX_PASSWORD=rustphp-fixture-… .
+#![cfg(feature = "python")]
 use rustphp_packages::{
     project::{command_plan, CommandPlan, Manager, Operation, Preferences, Repository},
     PipTask,

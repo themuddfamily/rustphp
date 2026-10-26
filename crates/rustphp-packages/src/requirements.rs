@@ -1,11 +1,15 @@
 //! `requirements.txt` parsing and "is this requirement satisfied" checks.
 
+#[cfg(feature = "python")]
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "python")]
 use crate::version::{parse_version, specifier_matches};
+#[cfg(feature = "python")]
 use crate::InstalledPackage;
 
 /// One requirement line of a `requirements.txt`.
+#[cfg(feature = "python")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Requirement {
     pub name: String,
@@ -39,6 +43,7 @@ pub fn normalize_name(name: &str) -> String {
 }
 
 /// Extract only syntactically valid named dependencies; preserve the existing consumer API.
+#[cfg(feature = "python")]
 pub fn parse_requirements(text: &str) -> Vec<Requirement> {
     crate::requirements_file::parse(text)
         .records
@@ -59,6 +64,7 @@ pub fn parse_requirements(text: &str) -> Vec<Requirement> {
 }
 
 /// Parse one named PEP 508 dependency without performing URL or include I/O.
+#[cfg(feature = "python")]
 pub fn parse_requirement(raw: &str, line: usize) -> Option<Requirement> {
     use pep508_rs::VersionOrUrl;
     let raw = raw.trim();
@@ -102,6 +108,7 @@ pub fn parse_requirement(raw: &str, line: usize) -> Option<Requirement> {
 }
 
 /// True when an installed version satisfies the requirement's specifier.
+#[cfg(feature = "python")]
 pub fn is_satisfied_by(req: &Requirement, installed_version: &str) -> bool {
     match &req.specifier {
         None => true,
@@ -111,6 +118,7 @@ pub fn is_satisfied_by(req: &Requirement, installed_version: &str) -> bool {
 
 /// Requirements that are missing (`None`) or installed in a version that does
 /// not match the specifier (`Some(installed version)`).
+#[cfg(feature = "python")]
 pub fn unsatisfied(
     reqs: &[Requirement],
     installed: &[InstalledPackage],
@@ -132,6 +140,7 @@ pub fn unsatisfied(
 
 /// Evaluate markers against the selected interpreter's captured PEP508 world.
 /// Missing fields or malformed data are unknown, never evidence for installation.
+#[cfg(feature = "python")]
 pub fn applies_in_environment(
     req: &Requirement,
     values: &[(String, String)],
@@ -169,7 +178,7 @@ pub fn applies_in_environment(
     Some(parsed.evaluate_markers(&environment, &extras))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     use std::path::PathBuf;

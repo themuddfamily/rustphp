@@ -1,4 +1,5 @@
 //! Feature fixtures; execution is deferred to the final verification stage.
+#![cfg(feature = "python")]
 use rustphp_packages::project::*;
 use std::path::Path;
 
