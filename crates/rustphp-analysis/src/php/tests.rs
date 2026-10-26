@@ -153,7 +153,7 @@ fn quick_fixes_apply_cleanly() {
             .find(|p| p.diagnostic.code == code)
             .and_then(|p| p.fixes.first())
             .unwrap();
-        rustphp_semantic::edit_helpers::apply_edits(text, &fix.edits)
+        rustphp_refactor::php::apply_edits(text, &fix.edits)
     };
     assert_eq!(
         apply(UNUSED_IMPORT),
