@@ -1,10 +1,15 @@
 //! Explicit trusted action; all interpreter execution belongs to a managed task.
 use super::*;
+#[cfg(feature = "python")]
 use rustphp_core::{CancellationToken, TaskHandle, TaskManager};
+#[cfg(feature = "python")]
 use rustphp_semantic::native_skeletons::{Catalogue, InterpreterBinding, Record};
+#[cfg(feature = "python")]
 use rustphp_semantic::native_state::{NativeState, VerifiedNativeIndex};
+#[cfg(feature = "python")]
 use std::collections::BTreeMap;
 
+#[cfg(feature = "python")]
 #[derive(Clone)]
 struct Capture {
     project: PathBuf,
@@ -17,12 +22,14 @@ struct Capture {
     selection: Option<PathBuf>,
     active_path: Option<PathBuf>,
 }
+#[cfg(feature = "python")]
 struct Publication {
     state: NativeState,
     records: Vec<Record>,
     identities: Vec<(PathBuf, FileIdentity)>,
 }
 
+#[cfg(feature = "python")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FileIdentity {
     len: u64,
@@ -32,6 +39,7 @@ struct FileIdentity {
     #[cfg(windows)]
     windows: (u64, u64, u32),
 }
+#[cfg(feature = "python")]
 impl FileIdentity {
     fn read(path: &Path) -> std::io::Result<Self> {
         let metadata = std::fs::symlink_metadata(path)?;
@@ -63,6 +71,7 @@ impl FileIdentity {
         })
     }
 }
+#[cfg(feature = "python")]
 struct Job {
     manager: TaskManager,
     handle: TaskHandle<Publication>,
@@ -71,6 +80,7 @@ struct Job {
     generation: u64,
     validated: bool,
 }
+#[cfg(feature = "python")]
 impl Job {
     fn poll(&mut self) {
         if self.result.is_none() {
@@ -84,6 +94,7 @@ impl Job {
         self.result.is_none() || self.manager.is_running(self.handle.id())
     }
 }
+#[cfg(feature = "python")]
 #[derive(Default)]
 pub(super) struct NativeSkeletonUi {
     domain: CancellationToken,
@@ -92,6 +103,7 @@ pub(super) struct NativeSkeletonUi {
     draining: Vec<Job>,
     records: Vec<Record>,
 }
+#[cfg(feature = "python")]
 impl NativeSkeletonUi {
     /// Already published, trusted catalogue only; browsing never starts a target process.
     pub(super) fn published_module_names(&self) -> Vec<String> {
@@ -274,6 +286,7 @@ impl NativeSkeletonUi {
     }
 }
 
+#[cfg(feature = "python")]
 fn verify_publication(
     mut publication: Publication,
     generation: u64,
@@ -358,6 +371,7 @@ fn verify_publication(
     token.check()?;
     Ok(publication)
 }
+#[cfg(feature = "python")]
 impl IdeApp {
     fn capture_native_stub(&self) -> Result<Capture, &'static str> {
         let project_safe_mode = self.project_safe_mode();
@@ -594,6 +608,7 @@ impl IdeApp {
     }
 }
 
+#[cfg(feature = "python")]
 impl Drop for NativeSkeletonUi {
     fn drop(&mut self) {
         self.domain.cancel();
@@ -603,10 +618,68 @@ impl Drop for NativeSkeletonUi {
     }
 }
 
-#[cfg(test)]
+// Native extension skeletons are Python-only. PHP's native stubs, Composer
+// declarations, and symbol index have their own independent UI and lifecycle.
+#[cfg(not(feature = "python"))]
+#[derive(Default)]
+pub(super) struct NativeSkeletonUi;
+
+#[cfg(not(feature = "python"))]
+impl NativeSkeletonUi {
+    pub(super) fn published_module_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+#[cfg(not(feature = "python"))]
+impl IdeApp {
+    pub(super) fn generate_native_stub(&mut self) {
+        self.set_status("Python native module stubs require Python support");
+    }
+
+    pub(super) fn poll_native_skeletons(&mut self, _ctx: &egui::Context) {}
+
+    pub(super) fn cancel_native_skeletons(&mut self) {}
+
+    pub(super) fn native_skeletons_pending(&self) -> bool {
+        false
+    }
+
+    pub(super) fn native_skeleton_paths(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    pub(super) fn is_native_skeleton_event(&self, _path: &Path) -> bool {
+        false
+    }
+
+    pub(super) fn native_skeleton_stamps(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn python_native_skeletons_have_no_pending_work_or_external_watches() {
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.poll_native_skeletons(&egui::Context::default());
+        assert!(!app.native_skeletons_pending());
+        assert!(app.native_skeleton_paths().is_empty());
+        assert!(!app.is_native_skeleton_event(Path::new("/project/index.php")));
+        assert!(app.native_skeleton_stamps().is_empty());
+        assert!(app.native_skeleton_ui.published_module_names().is_empty());
+        app.cancel_native_skeletons();
+        assert!(!app.native_skeletons_pending());
+    }
+}
+
+#[cfg(all(test, feature = "python"))]
 #[path = "native_skeleton_ui_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 #[path = "native_skeleton_actual_success_tests.rs"]
 mod actual_success_tests;
