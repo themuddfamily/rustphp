@@ -2490,6 +2490,7 @@ def test_teardown_error(broken_teardown):
             .unwrap_or_else(|| panic!("no done event: {events:#?}"))
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn trial_end_to_end() {
         let Some(py) = python() else { return };
@@ -2569,6 +2570,7 @@ def test_teardown_error(broken_teardown):
         assert!(!events.iter().any(|e| matches!(e, TestEvent::Failed(_))));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn trial_runs_selected_tests() {
         let Some(py) = python() else { return };

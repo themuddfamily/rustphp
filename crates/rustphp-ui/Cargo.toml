@@ -26,6 +26,7 @@ python = [
     "rustphp-debug/python",
     "rustphp-packages/python",
     "rustphp-cli/python",
+    "rustphp-test/python",
 ]
 # Genuine embedded WebView: WebView2 / WKWebView / WebKitGTK (X11 child hosting).
 native-web-preview = ["dep:wry", "dep:gtk"]

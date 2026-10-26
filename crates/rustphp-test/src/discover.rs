@@ -383,6 +383,7 @@ pub fn node_id_to_unittest_name(root: &Path, id: &str) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "python")]
     const SAMPLE: &str = r#"import unittest
 import pytest
 
@@ -436,6 +437,7 @@ class AsyncCase(unittest.IsolatedAsyncioTestCase):
         pass
 "#;
 
+    #[cfg(feature = "python")]
     #[test]
     fn discovers_functions_classes_and_unittest_cases() {
         let items = discover_file(Path::new("tests/test_sample.py"), SAMPLE);
@@ -472,6 +474,7 @@ class AsyncCase(unittest.IsolatedAsyncioTestCase):
         assert_eq!(items[2].path, Path::new("tests/test_sample.py"));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn discover_file_in_uses_relative_ids() {
         let root = Path::new("/proj");
@@ -484,6 +487,7 @@ class AsyncCase(unittest.IsolatedAsyncioTestCase):
         assert_eq!(items[0].path, Path::new("/proj/tests/test_a.py"));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn discovery_on_an_existing_parse_tree() {
         let root = Path::new("/proj");
@@ -507,6 +511,7 @@ class AsyncCase(unittest.IsolatedAsyncioTestCase):
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn conditional_tests_are_found() {
         let items = discover_file(
@@ -530,6 +535,7 @@ class AsyncCase(unittest.IsolatedAsyncioTestCase):
         assert!(!is_test_file(Path::new("main.py")));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn project_discovery_walks_test_files_only() {
         let dir = tempfile::tempdir().unwrap();
