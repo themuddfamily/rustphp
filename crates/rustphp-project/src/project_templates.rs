@@ -273,6 +273,7 @@ fn identifier(name: &str) -> Result<(), String> {
 fn py(text: &str) -> String {
     serde_json::to_string(text).expect("string serialization")
 }
+#[cfg(feature = "python")]
 fn html(title: &str) -> String {
     format!("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title}</title></head><body><h1>{title}</h1></body></html>\n")
 }
