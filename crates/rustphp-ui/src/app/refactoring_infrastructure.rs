@@ -2,7 +2,9 @@
 use super::*;
 use crate::a11y::DialogWindow;
 use crate::refactor_preview::{GroupKind, PreviewItem, RefactorPreview};
-use rustphp_refactor::refactor2::{FileOp, MultiFileRefactoring};
+use rustphp_refactor::refactor2::FileOp;
+#[cfg(feature = "python")]
+use rustphp_refactor::refactor2::MultiFileRefactoring;
 use std::collections::BTreeMap;
 
 struct Baseline {
@@ -11,12 +13,17 @@ struct Baseline {
     bytes: Option<Vec<u8>>,
     metadata: Option<(bool, u64, Option<std::time::SystemTime>)>,
 }
+#[cfg(feature = "python")]
+type SinglePreview = (egui::Id, Refactoring);
+#[cfg(not(feature = "python"))]
+type SinglePreview = ();
+
 pub(super) struct PreviewState {
     title: String,
     ops: Vec<FileOp>,
     baselines: BTreeMap<PathBuf, Baseline>,
     tree: RefactorPreview,
-    single: Option<(egui::Id, Refactoring)>,
+    single: Option<SinglePreview>,
     error: Option<String>,
 }
 fn disk_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
@@ -41,6 +48,7 @@ fn metadata(path: &Path) -> Option<(bool, u64, Option<std::time::SystemTime>)> {
         .map(|m| (m.is_dir(), m.len(), m.modified().ok()))
 }
 impl IdeApp {
+    #[cfg(feature = "python")]
     pub(super) fn preview_multi(&mut self, m: MultiFileRefactoring) {
         self.preview_file_ops(
             m.changes
@@ -53,6 +61,7 @@ impl IdeApp {
     pub(super) fn preview_file_ops(&mut self, ops: Vec<FileOp>, title: &str) {
         self.open_refactoring_preview(ops, title, None);
     }
+    #[cfg(feature = "python")]
     pub(super) fn preview_single_refactoring(&mut self, r: Refactoring) {
         let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else {
             return;
@@ -72,7 +81,7 @@ impl IdeApp {
         &mut self,
         ops: Vec<FileOp>,
         title: &str,
-        single: Option<(egui::Id, Refactoring)>,
+        single: Option<SinglePreview>,
     ) {
         let mut baselines = BTreeMap::new();
         let mut code = Vec::new();
@@ -317,12 +326,14 @@ impl IdeApp {
                 .checked()
                 .map(|i| (i.path.clone(), i.range))
                 .collect();
+            #[cfg(feature = "python")]
             let all = state.ops.iter().all(|op| match op {
                 FileOp::Edit(path, edits) => edits
                     .iter()
                     .all(|(range, _)| selected.contains(&(path.clone(), *range))),
                 _ => true,
             });
+            #[cfg(feature = "python")]
             if all {
                 if let Some((view, refactoring)) = state.single.take() {
                     if let Some(i) = self.tabs.iter().position(|t| t.view.id == view) {
@@ -624,6 +635,7 @@ mod tests {
             .apply_text_edits(vec![(edit(), "changed".into())], "Typing");
         assert!(app.refactoring_baselines_current(&state).is_err());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn inplace_typing_commits_one_tagged_history_unit() {
         let mut app = app();
@@ -730,7 +742,8 @@ impl IdeApp {
                             .map_err(|e| e.to_string())?
                             .0
                     };
-                    refactor::try_apply_edits(&text, edits).map_err(|e| e.to_string())?;
+                    rustphp_syntax::printer::apply_text_edits(&text, edits)
+                        .map_err(|e| e.to_string())?;
                 }
                 FileOp::Create(path, _) if path.exists() => {
                     return Err(format!("{} already exists", path.display()))
@@ -1140,7 +1153,7 @@ impl IdeApp {
             FileOp::Edit(path, edits) => {
                 if let Some(index) = self.tab_of(path) {
                     let before = self.tabs[index].state.doc.text();
-                    let expected = refactor::try_apply_edits(&before, edits)
+                    let expected = rustphp_syntax::printer::apply_text_edits(&before, edits)
                         .map_err(|error| error.to_string())?;
                     self.snapshot(index, &format!("Before {title}"));
                     self.tabs[index]
