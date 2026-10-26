@@ -174,23 +174,54 @@ impl IdeApp {
         action: DotenvAction,
         offset: TextSize,
     ) -> bool {
-        let Some(index) = self.active else {
+        let Some(path) = self
+            .active
+            .and_then(|index| self.tabs.get(index))
+            .and_then(|tab| tab.state.path.clone())
+        else {
             return false;
         };
-        let tab = &self.tabs[index];
-        let Some(path) = tab.state.path.clone() else {
-            return false;
-        };
+        self.start_dotenv_references_at(action, &path, offset, None)
+    }
+
+    /// Re-run at the original source without switching tabs or moving the caret.
+    pub(super) fn start_dotenv_references_at(
+        &mut self,
+        action: DotenvAction,
+        path: &Path,
+        offset: TextSize,
+        expected_key: Option<&str>,
+    ) -> bool {
         let Some(root) = self.project.as_ref().map(|project| project.root.clone()) else {
             return false;
         };
-        if !path.starts_with(&root) || usize::from(tab.state.doc.len()) > 1024 * 1024 {
+        if !path.starts_with(&root) {
             return false;
         }
-        let text = tab.state.doc.text();
-        let Some(key) = dotenv::key_at(&text, &path, usize::from(offset)) else {
+        let text = if let Some(tab) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.state.path.as_deref() == Some(path))
+        {
+            if usize::from(tab.state.doc.len()) > 1024 * 1024 {
+                return false;
+            }
+            tab.state.doc.text()
+        } else {
+            if !std::fs::metadata(path).is_ok_and(|meta| meta.len() <= 1024 * 1024) {
+                return false;
+            }
+            let Ok(text) = std::fs::read_to_string(path) else {
+                return false;
+            };
+            text
+        };
+        let Some(key) = dotenv::key_at(&text, path, usize::from(offset)) else {
             return false;
         };
+        if expected_key.is_some_and(|expected| expected != key) {
+            return false;
+        }
         if let Some(old) = self.dotenv_job.take() {
             old.cancelled.store(true, Ordering::Relaxed);
         }
@@ -222,7 +253,7 @@ impl IdeApp {
         });
         self.dotenv_job = Some(DotenvJob {
             root,
-            source: path,
+            source: path.to_path_buf(),
             offset,
             key,
             action,
