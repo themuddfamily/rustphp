@@ -215,7 +215,6 @@ fn read(path: &Path) -> Option<String> {
         .ok()?;
     (source.len() <= 262144).then_some(source)
 }
-#[cfg(feature = "python")]
 fn position(source: &str, line: usize) -> TextRange {
     let start = source
         .split_inclusive('\n')
