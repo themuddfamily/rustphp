@@ -1,8 +1,8 @@
 //! Concrete App owner for row101: real watcher/buffer generations, background
 //! repository HEAD refresh, producer scheduling and exact-declaration clicks.
-use super::inlay_code_vision::{Options, RepoSnapshot, Scheduler};
 #[cfg(feature = "python")]
 use super::inlay_code_vision::{Availability, Lenses, ProjectSnapshot, Request, Stamp};
+use super::inlay_code_vision::{Options, RepoSnapshot, Scheduler};
 use super::*;
 use crate::editor::code_vision_view::{Display, FindUsagesTarget};
 use rustphp_core::{TaskError, TaskHandle, TaskManager};
@@ -506,11 +506,7 @@ impl IdeApp {
         let _ = runtime;
     }
     #[cfg(feature = "python")]
-    fn python_code_vision_find_usages(
-        &mut self,
-        runtime: &mut Runtime,
-        target: FindUsagesTarget,
-    ) {
+    fn python_code_vision_find_usages(&mut self, runtime: &mut Runtime, target: FindUsagesTarget) {
         let Some(request) = runtime.request.clone() else {
             return;
         };
