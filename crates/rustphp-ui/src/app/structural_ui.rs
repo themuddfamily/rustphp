@@ -175,6 +175,7 @@ impl IdeApp {
                     continue;
                 }
             };
+            #[cfg(feature = "python")]
             let matches = if let Some(db) = self.analysis_handle() {
                 if self
                     .tabs
@@ -190,6 +191,8 @@ impl IdeApp {
             } else {
                 structural::search_text(&pattern, &text)
             };
+            #[cfg(not(feature = "python"))]
+            let matches = structural::search_text(&pattern, &text);
             for m in matches {
                 let start = usize::from(m.range.start()).min(text.len());
                 let line = text[..start].matches('\n').count();
@@ -229,6 +232,7 @@ impl IdeApp {
                     continue;
                 }
                 let text = self.tabs[i].state.doc.text();
+                #[cfg(feature = "python")]
                 let edits = if let Some(db) = self.analysis_handle() {
                     db.set_file_text(&path, &text);
                     db.file_for_path(&path)
@@ -239,6 +243,8 @@ impl IdeApp {
                 } else {
                     structural::replace_text(&pattern, &st.replacement, &text)
                 };
+                #[cfg(not(feature = "python"))]
+                let edits = structural::replace_text(&pattern, &st.replacement, &text);
                 if edits.is_empty() {
                     continue;
                 }
@@ -248,12 +254,16 @@ impl IdeApp {
                     .state
                     .apply_text_edits(edits, "Structural replace");
             } else {
-                match replace_closed_structural_filtered(
+                #[cfg(feature = "python")]
+                let result = replace_closed_structural_filtered(
                     &path,
                     &pattern,
                     &st.replacement,
                     self.analysis_handle().as_deref(),
-                ) {
+                );
+                #[cfg(not(feature = "python"))]
+                let result = replace_closed_structural_filtered(&path, &pattern, &st.replacement);
+                match result {
                     Ok(count) => n += count,
                     Err(error) => st.error = Some(error),
                 }
@@ -455,17 +465,22 @@ fn replace_closed_structural(
     replacement: &str,
 ) -> Result<usize, String> {
     let pattern = structural::compile(pattern, &PatternOptions::default())?;
-    replace_closed_structural_filtered(path, &pattern, replacement, None)
+    #[cfg(feature = "python")]
+    let result = replace_closed_structural_filtered(path, &pattern, replacement, None);
+    #[cfg(not(feature = "python"))]
+    let result = replace_closed_structural_filtered(path, &pattern, replacement);
+    result
 }
 
 fn replace_closed_structural_filtered(
     path: &Path,
     pattern: &structural::Pattern,
     replacement: &str,
-    db: Option<&Analysis>,
+    #[cfg(feature = "python")] db: Option<&Analysis>,
 ) -> Result<usize, String> {
     super::refactor_ui::transform_closed_file(path, true, |text| {
         // Real Python source must satisfy the same policy as open/index/semantic readers.
+        #[cfg(feature = "python")]
         let edits = if let Some(db) = db {
             let file = db
                 .file_for_path(path)
@@ -477,6 +492,8 @@ fn replace_closed_structural_filtered(
         } else {
             structural::replace_text(pattern, replacement, text)
         };
+        #[cfg(not(feature = "python"))]
+        let edits = structural::replace_text(pattern, replacement, text);
         let count = edits.len();
         Ok((structural::apply_edits(text, &edits), count))
     })
@@ -560,6 +577,42 @@ mod encoding_tests {
             std::fs::read(&path).unwrap(),
             b"# coding: latin-1\r\nx = 2\r\n"
         );
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn php_structural_search_and_replace_preserve_non_php_files() {
+        let root = tempfile::tempdir().unwrap();
+        let php = root.path().join("sample.php");
+        let python = root.path().join("sample.py");
+        let original = "<?php\n$user->save();\n";
+        std::fs::write(&php, original).unwrap();
+        std::fs::write(&python, "user.save()\n").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        let mut app = IdeApp::new(settings, Some(root.path().to_path_buf()));
+        app.open_file(&php);
+        let mut state = StructuralState {
+            pattern: "$o$->save()".into(),
+            replacement: "$o$->persist()".into(),
+            ..Default::default()
+        };
+        app.structural_search(&mut state);
+        assert_eq!(state.files_searched, 1);
+        assert_eq!(state.results.len(), 1);
+        assert_eq!(state.results[0].0, php);
+        assert_eq!(state.results[0].1, 1);
+        assert_eq!(app.structural_replace_all(&mut state), 1);
+        assert_eq!(
+            app.tabs[app.active.unwrap()].state.doc.text(),
+            "<?php\n$user->persist();\n"
+        );
+        assert_eq!(std::fs::read_to_string(&php).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(&python).unwrap(), "user.save()\n");
     }
 }
 
