@@ -1,8 +1,26 @@
 //! Find Usages options and presentation-independent result sessions.
-use super::*;
+use rustphp_core::{Cancelled, ProgressReporter, TextRange};
+use rustphp_semantic::usages::Usage;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+#[cfg(feature = "python")]
+use super::search_usages;
+#[cfg(feature = "python")]
+use rustphp_core::TextSize;
+#[cfg(feature = "python")]
 use rustphp_semantic::features;
+#[cfg(feature = "python")]
+use rustphp_semantic::hierarchy;
+#[cfg(feature = "python")]
+use rustphp_semantic::usages::UsageQuery;
+#[cfg(feature = "python")]
+use rustphp_semantic::{Analysis, FileInfo};
+#[cfg(feature = "python")]
+use rustphp_syntax::ast::{self, AstNode};
+#[cfg(feature = "python")]
 use rustphp_syntax::SyntaxKind;
-use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub enum Scope {
@@ -133,6 +151,7 @@ impl Hit {
 
 /// Semantic references and explicitly requested non-code candidates are never conflated.
 /// Scope is applied to seed files too, not merely to newly loaded project candidates.
+#[cfg(feature = "python")]
 pub fn search(
     db: &Analysis,
     file: &Arc<FileInfo>,
@@ -323,6 +342,43 @@ pub fn search(
     Ok(hits)
 }
 
+/// Turn native PHP usage results into the same scoped presentation hits as Python.
+/// The PHP frontend owns symbol resolution; this layer only filters and presents it.
+#[cfg(not(feature = "python"))]
+pub fn search(
+    usages: &[Usage],
+    options: &Options,
+    progress: &ProgressReporter,
+) -> Result<Vec<Hit>, Cancelled> {
+    progress.check()?;
+    let mut seen = HashSet::new();
+    let mut hits = Vec::new();
+    if options.usages {
+        for usage in usages {
+            progress.check()?;
+            if !usage.is_definition
+                && (options.dynamic || !usage.dynamic)
+                && options.scope.contains(&usage.path)
+                && seen.insert((usage.path.clone(), usage.range))
+            {
+                hits.push(Hit::from_usage(usage.clone()));
+                if hits.len() == 10_000 {
+                    break;
+                }
+            }
+        }
+    }
+    hits.sort_by(|a, b| {
+        (&a.usage.path, a.usage.range.start(), a.kind).cmp(&(
+            &b.usage.path,
+            b.usage.range.start(),
+            b.kind,
+        ))
+    });
+    Ok(hits)
+}
+
+#[cfg(feature = "python")]
 fn dynamic_string_references(db: &Analysis, file: &Arc<FileInfo>, name: &str) -> Vec<Usage> {
     let mut out = Vec::new();
     for call in file
@@ -537,7 +593,7 @@ impl Session {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     fn setup(files: &[(&str, &str)]) -> (Analysis, Vec<PathBuf>) {
@@ -760,5 +816,45 @@ mod tests {
         assert!(export.contains("π") && export.contains("\ttrue\t"));
         session.set_line_excluded(&path, 0, false);
         assert!(session.excluded.is_empty());
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_tests {
+    use super::{search, Hit, Kind, Options, Scope, Session, View};
+    use rustphp_core::{ProgressReporter, TextRange, TextSize};
+    use rustphp_semantic::usages::Usage;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn php_results_remain_available_without_python_analysis() {
+        let path = PathBuf::from("/project/index.php");
+        let usage = Usage {
+            path: path.clone(),
+            range: TextRange::new(TextSize::new(6), TextSize::new(9)),
+            line: 0,
+            column: 6,
+            line_text: "<?php run();".into(),
+            is_write: false,
+            is_definition: false,
+            dynamic: false,
+            non_code: false,
+        };
+        let options = Options {
+            scope: Scope::File(path.clone()),
+            ..Default::default()
+        };
+        let hits: Vec<Hit> = search(&[usage], &options, &ProgressReporter::new()).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].kind, Kind::Read);
+        let session = Session {
+            hits,
+            ..Default::default()
+        };
+        assert_eq!(
+            session.grouped(Default::default(), View::default()).len(),
+            1
+        );
+        assert!(options.scope.contains(Path::new("/project/index.php")));
     }
 }
