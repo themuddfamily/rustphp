@@ -1678,7 +1678,27 @@ pub(crate) mod tests {
         b.finish(IndexMeta::default())
     }
 
+    #[test]
+    fn php_declarations_remain_available_without_python_lookup_tests() {
+        use crate::php::{parse_scan, PhpSymbolKind};
+
+        let symbols = parse_scan(
+            "<?php namespace App; class Order { public function total(): int { return 1; } } function helper(): void {}",
+        )
+        .symbols;
+        assert!(symbols
+            .iter()
+            .any(|symbol| symbol.kind == PhpSymbolKind::Class && symbol.fqn == "App\\Order"));
+        assert!(symbols.iter().any(|symbol| {
+            symbol.kind == PhpSymbolKind::Method && symbol.fqn == "App\\Order::total"
+        }));
+        assert!(symbols
+            .iter()
+            .any(|symbol| symbol.kind == PhpSymbolKind::Function && symbol.fqn == "App\\helper"));
+    }
+
     /// Simple scorer for tests: case-insensitive prefix (100) or substring (50).
+    #[cfg(feature = "python")]
     pub(crate) fn score(name: &str, q: &str) -> Option<i32> {
         let (n, q) = (name.to_lowercase(), q.to_lowercase());
         if n == q {
@@ -1692,6 +1712,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(feature = "python")]
     fn names(hits: &[SymbolHit]) -> Vec<String> {
         hits.iter()
             .map(|h| {
@@ -1704,6 +1725,7 @@ pub(crate) mod tests {
             .collect()
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn search_ranks_and_filters() {
         let idx = index_of(
@@ -1830,6 +1852,7 @@ pub(crate) mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn stubs_next_to_sources_are_not_listed_twice() {
         let idx = index_of(
@@ -1844,6 +1867,7 @@ pub(crate) mod tests {
         assert!(hits[0].path.ends_with("m.py"));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn import_candidates_prefer_public_reexports() {
         let idx = index_of(
@@ -1946,6 +1970,7 @@ pub(crate) mod tests {
         assert!(!pairs.contains(&("a".into(), "Other".into())), "{pairs:?}");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn exact_import_candidates_for_quick_fixes() {
         let idx = index_of(
@@ -1977,6 +2002,7 @@ pub(crate) mod tests {
         assert_eq!(idx.exact_import_candidates("Path", 1).len(), 1);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn every_star_import_of_a_package_reexports() {
         let idx = index_of(
@@ -2000,6 +2026,7 @@ pub(crate) mod tests {
 
     /// `count` modules of package `pkg`, each star-importing all the others
     /// and defining `defs` functions `alpha_<module>_<n>`.
+    #[cfg(feature = "python")]
     fn star_web(count: usize, defs: usize) -> SymbolIndex {
         let sources: Vec<(String, String)> = (0..count)
             .map(|i| {
@@ -2022,6 +2049,7 @@ pub(crate) mod tests {
         index_of(&[RootKind::Site], &files)
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn dense_star_imports_cost_their_size_not_a_power_of_it() {
         // 40 modules star-importing each other: following every path three
@@ -2065,6 +2093,7 @@ pub(crate) mod tests {
     /// Module `root` defining `count` functions `alpha_<n>`, star-imported by
     /// a tree of plain modules (each a top-level module of its own), `fan`
     /// importers per module, three levels deep.
+    #[cfg(feature = "python")]
     fn star_tree(count: usize, fan: usize) -> SymbolIndex {
         let mut sources: Vec<(String, String)> = vec![(
             "root.py".to_string(),
@@ -2091,6 +2120,7 @@ pub(crate) mod tests {
         index_of(&[RootKind::Site], &files)
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn capped_star_fanout_keeps_public_reexport_rank_improvements() {
         let mut sources = vec![(
@@ -2132,6 +2162,7 @@ pub(crate) mod tests {
         assert!(modules.len() <= 1 + MAX_STAR_OFFERS);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn star_import_trees_offer_a_name_from_a_few_modules() {
         // 1,110 modules re-export one module's names through star imports,
@@ -2181,6 +2212,7 @@ pub(crate) mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn top_level_declarations_leave_out_members_and_other_kinds() {
         let idx = index_of(&[RootKind::Project], &[(0, "app/models.py", "import os\nLIMIT = 3\nvalue = 1\nclass Order(Base):\n    TOTAL = 1\n    def total(self): pass\ndef helper(): pass\n"), (0, "main.py", "def main(): pass\n")]);
@@ -2248,6 +2280,7 @@ pub(crate) mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn top_level_declaration_ids_resolve_to_the_same_hits() {
         let idx = index_of(&[RootKind::Project], &[(0, "app/models.py", "import os\nLIMIT = 3\nclass Order(Base):\n    def total(self): pass\ndef helper(): pass\n"), (0, "main.py", "def main(): pass\n")]);
@@ -2285,6 +2318,7 @@ pub(crate) mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn exact_dunder_all_limits_exports() {
         let idx = index_of(
@@ -2308,6 +2342,7 @@ pub(crate) mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn bundles_drop_local_paths_and_other_roots() {
         let idx = index_of(
@@ -2331,6 +2366,7 @@ pub(crate) mod tests {
         assert_eq!(bundle.meta().symbols, 1);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn bundles_carry_no_trace_of_the_users_own_projects() {
         // sys.path of an interpreter with editable installs: the project's
@@ -2437,7 +2473,7 @@ pub(crate) mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod basic_class_import_tests {
     use super::*;
     #[test]
