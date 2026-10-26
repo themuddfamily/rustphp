@@ -86,9 +86,26 @@ fn owned_routes_child() {
     app.tabs[index].state.redo();
     assert_eq!(app.tabs[index].state.doc.text(), "buffer λ🙂");
 
+    app.handle_action(Action::NewScratchFile, &ctx);
+    assert!(matches!(&app.dialog, Dialog::NewScratch(_, _)));
+    assert!(crate::scratches::offered_languages().any(|(_, ext)| ext == "php"));
+    app.dialog = Dialog::None;
+    app.create_scratch("php");
+    let scratch = &app.tabs[app.active.unwrap()].state;
+    assert_eq!(scratch.language, Language::Php);
+    assert_eq!(
+        scratch
+            .path
+            .as_ref()
+            .unwrap()
+            .extension()
+            .and_then(|ext| ext.to_str()),
+        Some("php")
+    );
+
     let project = tempfile::tempdir().unwrap();
-    let file = project.path().join("fixture.py");
-    let source = "# REVIEW: λ\n#   continue 🙂\ntext = 'REVIEW: string'\n# review: wrong case\n# TODO: disabled\n";
+    let file = project.path().join("fixture.php");
+    let source = "<?php\n// REVIEW: λ\n//   continue 🙂\n$text = 'REVIEW: string';\n// review: wrong case\n// TODO: disabled\n";
     std::fs::write(&file, source).unwrap();
     let mut app = IdeApp::new_welcome(Settings::default());
     app.open_project(project.path());
@@ -109,7 +126,7 @@ fn owned_routes_child() {
     }
     assert_eq!(
         app.todo_items,
-        vec![(file.clone(), 0, "REVIEW: λ\ncontinue 🙂".into())]
+        vec![(file.clone(), 1, "REVIEW: λ\ncontinue 🙂".into())]
     );
     assert_eq!(app.todo_colors, vec![[222, 33, 144]]);
     let output = ctx.run_ui(
@@ -119,8 +136,9 @@ fn owned_routes_child() {
         },
         |ui| app.todo_view(ui),
     );
-    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("REVIEW: λ") && text.galley.job.sections.iter().any(|section| section.format.color == Color32::from_rgb(222,33,144)))));
+    let highlighted = output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("REVIEW: λ") && text.galley.job.sections.iter().any(|section| section.format.color == Color32::from_rgb(222,33,144))));
     output.drop_without_applying_deltas();
+    assert!(highlighted);
     app.settings.todo.patterns.clear();
     app.request_todo_scan(1.0);
     assert!(app.todo_items.is_empty() && app.todo_colors.is_empty());
