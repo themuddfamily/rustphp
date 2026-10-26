@@ -77,7 +77,10 @@ mod php_only_tests {
         assert!(plan.edits_for(&path).is_empty());
         assert!(matches!(&plan.ops[0], FileOp::Create(p, _) if p == &path));
 
-        let edit = (rustphp_core::TextRange::new(0.into(), 0.into()), "<?php".into());
+        let edit = (
+            rustphp_core::TextRange::new(0.into(), 0.into()),
+            "<?php".into(),
+        );
         let edited = PhpRefactoring {
             ops: vec![FileOp::Edit(path.clone(), vec![edit.clone()])],
             ..plan

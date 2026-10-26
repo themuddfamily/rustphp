@@ -451,7 +451,9 @@ mod tests {
             .state
             .set_carets(vec![crate::editor::Caret::at(TextSize::new(at as u32))]);
         let fixes = app.php_doc_intentions(i);
-        assert!(fixes.iter().any(|fix| fix.title == "Generate PHPDoc comment"));
+        assert!(fixes
+            .iter()
+            .any(|fix| fix.title == "Generate PHPDoc comment"));
 
         let declaration = rustphp_semantic::php::usages::declarations(CODE)
             .into_iter()
@@ -466,7 +468,10 @@ mod tests {
             name: declaration.name,
         };
         app.php_code_vision_find(target);
-        assert!(app.usages.iter().any(|usage| usage.line_text.contains("Repo $r")));
+        assert!(app
+            .usages
+            .iter()
+            .any(|usage| usage.line_text.contains("Repo $r")));
         assert!(matches!(app.bottom, Some(BottomTool::Find)));
     }
 

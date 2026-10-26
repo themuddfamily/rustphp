@@ -36,7 +36,8 @@ pub(super) struct State {
     archive: Option<crate::data_archive::Archive>,
     archive_job: Option<TaskHandle<crate::data_archive::Archive>>,
     patch_job: Option<TaskHandle<PathBuf>>,
-    xml_seen: std::collections::HashMap<egui::Id, (rustphp_text::DocumentId, u64, PathBuf, Instant)>,
+    xml_seen:
+        std::collections::HashMap<egui::Id, (rustphp_text::DocumentId, u64, PathBuf, Instant)>,
     xml_jobs: std::collections::HashMap<egui::Id, XmlValidation>,
     xml_complete: std::collections::HashSet<egui::Id>,
     retired: bool,
@@ -57,7 +58,8 @@ impl State {
             job.cancel();
         }
         for job in self.xml_jobs.values() {
-            job.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+            job.cancelled
+                .store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
     pub fn busy(&self) -> bool {
@@ -225,21 +227,30 @@ impl IdeApp {
         let mut visible = std::collections::HashSet::new();
         for tab in &mut self.tabs {
             let id = tab.view.id;
-            let Some(path) = tab.state.path.as_ref().filter(|path| {
-                rustphp_project::php_config::xml::tool_of(path).is_some()
-            }).cloned() else {
+            let Some(path) = tab
+                .state
+                .path
+                .as_ref()
+                .filter(|path| rustphp_project::php_config::xml::tool_of(path).is_some())
+                .cloned()
+            else {
                 continue;
             };
             visible.insert(id);
             let document = tab.state.doc.identity();
             let version = tab.state.doc.version();
-            let unchanged = self.data_files.xml_seen.get(&id).is_some_and(|(old_doc, old_version, old_path, _)| {
-                *old_doc == document && *old_version == version && *old_path == path
-            });
+            let unchanged = self.data_files.xml_seen.get(&id).is_some_and(
+                |(old_doc, old_version, old_path, _)| {
+                    *old_doc == document && *old_version == version && *old_path == path
+                },
+            );
             if !unchanged {
-                self.data_files.xml_seen.insert(id, (document, version, path.clone(), now));
+                self.data_files
+                    .xml_seen
+                    .insert(id, (document, version, path.clone(), now));
                 if let Some(job) = self.data_files.xml_jobs.get(&id) {
-                    job.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+                    job.cancelled
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
                 }
                 self.data_files.xml_complete.remove(&id);
                 // Preserve other external annotators when refreshing XML findings.
@@ -252,26 +263,39 @@ impl IdeApp {
             if let Some(job) = self.data_files.xml_jobs.get(&id) {
                 if let Ok(diagnostics) = job.receiver.try_recv() {
                     if job.document == document && job.version == version && job.path == path {
-                        let existing = tab.state.external_diagnostics.as_ref()
+                        let existing = tab
+                            .state
+                            .external_diagnostics
+                            .as_ref()
                             .filter(|(old_version, _)| *old_version == version)
-                            .map(|(_, rows)| rows.iter().filter(|d| d.code != "php-xml-xsd").cloned().collect::<Vec<_>>())
+                            .map(|(_, rows)| {
+                                rows.iter()
+                                    .filter(|d| d.code != "php-xml-xsd")
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                            })
                             .unwrap_or_default();
-                        tab.state.external_diagnostics = Some((version, existing.into_iter().chain(diagnostics).collect()));
+                        tab.state.external_diagnostics =
+                            Some((version, existing.into_iter().chain(diagnostics).collect()));
                         self.data_files.xml_complete.insert(id);
                     }
                     self.data_files.xml_jobs.remove(&id);
                 } else if job.started.elapsed() > Duration::from_secs(8) {
-                    job.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+                    job.cancelled
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             }
-            let Some((_, _, _, changed_at)) = self.data_files.xml_seen.get(&id) else { continue };
+            let Some((_, _, _, changed_at)) = self.data_files.xml_seen.get(&id) else {
+                continue;
+            };
             if self.data_files.xml_jobs.contains_key(&id)
                 || self.data_files.xml_complete.contains(&id)
                 || now.duration_since(*changed_at) < XML_DEBOUNCE
             {
                 continue;
             }
-            if tab.state.is_large_file() || usize::from(tab.state.doc.len()) > XML_DIAGNOSTIC_LIMIT {
+            if tab.state.is_large_file() || usize::from(tab.state.doc.len()) > XML_DIAGNOSTIC_LIMIT
+            {
                 continue;
             }
             let source = tab.state.doc.text();
@@ -280,7 +304,9 @@ impl IdeApp {
             }
             // Missing and remote schemas are not errors on open; explicit Validate
             // remains available to explain those cases to the user.
-            let Ok(schema) = rustphp_project::php_config::xml::validation_schema(&source, &path, "") else {
+            let Ok(schema) =
+                rustphp_project::php_config::xml::validation_schema(&source, &path, "")
+            else {
                 self.data_files.xml_complete.insert(id);
                 continue;
             };
@@ -289,28 +315,55 @@ impl IdeApp {
             let worker_cancelled = cancelled.clone();
             let program = self.settings.data_files.xmllint.clone();
             let worker_path = path.clone();
-            if std::thread::Builder::new().name("php-xml-xsd-check".into()).spawn(move || {
-                let result = check_xml_snapshot(&program, &schema, &source, &worker_cancelled);
-                let _ = sender.send(result);
-            }).is_ok() {
-                self.data_files.xml_jobs.insert(id, XmlValidation {
-                    document, version, path: worker_path, started: now, receiver, cancelled,
-                });
+            if std::thread::Builder::new()
+                .name("php-xml-xsd-check".into())
+                .spawn(move || {
+                    let result = check_xml_snapshot(&program, &schema, &source, &worker_cancelled);
+                    let _ = sender.send(result);
+                })
+                .is_ok()
+            {
+                self.data_files.xml_jobs.insert(
+                    id,
+                    XmlValidation {
+                        document,
+                        version,
+                        path: worker_path,
+                        started: now,
+                        receiver,
+                        cancelled,
+                    },
+                );
             } else {
                 self.data_files.xml_complete.insert(id);
             }
         }
         for (id, job) in &self.data_files.xml_jobs {
             if !visible.contains(id) {
-                job.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+                job.cancelled
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
             }
         }
         self.data_files.xml_jobs.retain(|id, job| {
-            visible.contains(id) && !matches!(job.receiver.try_recv(), Err(mpsc::TryRecvError::Disconnected))
+            visible.contains(id)
+                && !matches!(
+                    job.receiver.try_recv(),
+                    Err(mpsc::TryRecvError::Disconnected)
+                )
         });
-        self.data_files.xml_seen.retain(|id, _| visible.contains(id));
-        self.data_files.xml_complete.retain(|id| visible.contains(id));
-        if !self.data_files.xml_jobs.is_empty() || self.data_files.xml_seen.values().any(|(_, _, _, at)| now.duration_since(*at) < XML_DEBOUNCE) {
+        self.data_files
+            .xml_seen
+            .retain(|id, _| visible.contains(id));
+        self.data_files
+            .xml_complete
+            .retain(|id| visible.contains(id));
+        if !self.data_files.xml_jobs.is_empty()
+            || self
+                .data_files
+                .xml_seen
+                .values()
+                .any(|(_, _, _, at)| now.duration_since(*at) < XML_DEBOUNCE)
+        {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
@@ -1088,8 +1141,12 @@ fn check_xml_snapshot(
     // A temporary stderr file avoids pipe backpressure if a malformed document
     // produces many errors. No XML source is written into the project or read
     // from a stale on-disk copy; xmllint only receives the editor snapshot.
-    let Ok(mut errors) = tempfile::tempfile() else { return Vec::new() };
-    let Ok(stderr) = errors.try_clone() else { return Vec::new() };
+    let Ok(mut errors) = tempfile::tempfile() else {
+        return Vec::new();
+    };
+    let Ok(stderr) = errors.try_clone() else {
+        return Vec::new();
+    };
     let Ok(mut child) = Command::new(program)
         .args(["--nonet", "--noout", "--schema"])
         .arg(schema)
@@ -1098,7 +1155,10 @@ fn check_xml_snapshot(
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::from(stderr))
-        .spawn() else { return Vec::new() };
+        .spawn()
+    else {
+        return Vec::new();
+    };
     // Writing 2 MiB to stdin can block if xmllint stalls. Give the writer
     // its own thread so this worker can enforce the timeout and cancellation.
     let stdin = child.stdin.take();
@@ -1118,7 +1178,11 @@ fn check_xml_snapshot(
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => std::thread::sleep(Duration::from_millis(25)),
-            Err(_) => { let _ = child.kill(); let _ = child.wait(); return Vec::new(); }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Vec::new();
+            }
         }
     };
     let _ = writer.join();
@@ -1134,24 +1198,50 @@ fn check_xml_snapshot(
 fn xml_schema_diagnostics(source: &str, stderr: &str) -> Vec<rustphp_core::Diagnostic> {
     let mut diagnostics = Vec::new();
     for entry in stderr.lines() {
-        if diagnostics.len() == 32 { break; }
-        let Some((_, rest)) = entry.split_once(':') else { continue };
-        let Some((line, message)) = rest.split_once(':') else { continue };
-        let Ok(line) = line.trim().parse::<usize>() else { continue };
+        if diagnostics.len() == 32 {
+            break;
+        }
+        let Some((_, rest)) = entry.split_once(':') else {
+            continue;
+        };
+        let Some((line, message)) = rest.split_once(':') else {
+            continue;
+        };
+        let Ok(line) = line.trim().parse::<usize>() else {
+            continue;
+        };
         let message = message.trim();
-        if message.is_empty() || message == "^" || message == "validates" { continue; }
-        let offset = source.split_inclusive('\n').take(line.saturating_sub(1)).map(str::len).sum::<usize>().min(source.len());
+        if message.is_empty() || message == "^" || message == "validates" {
+            continue;
+        }
+        let offset = source
+            .split_inclusive('\n')
+            .take(line.saturating_sub(1))
+            .map(str::len)
+            .sum::<usize>()
+            .min(source.len());
         let offset = rustphp_core::floor_char_boundary(source, offset);
-        let end = source[offset..].chars().next().map_or(offset, |ch| offset + ch.len_utf8());
+        let end = source[offset..]
+            .chars()
+            .next()
+            .map_or(offset, |ch| offset + ch.len_utf8());
         diagnostics.push(rustphp_core::Diagnostic::error(
-            rustphp_core::TextRange::new(rustphp_core::TextSize::new(offset as u32), rustphp_core::TextSize::new(end as u32)),
-            "php-xml-xsd", message,
+            rustphp_core::TextRange::new(
+                rustphp_core::TextSize::new(offset as u32),
+                rustphp_core::TextSize::new(end as u32),
+            ),
+            "php-xml-xsd",
+            message,
         ));
     }
     if diagnostics.is_empty() {
         diagnostics.push(rustphp_core::Diagnostic::error(
             rustphp_core::TextRange::empty(rustphp_core::TextSize::new(0)),
-            "php-xml-xsd", stderr.lines().find(|line| !line.trim().is_empty()).unwrap_or("XML schema validation failed"),
+            "php-xml-xsd",
+            stderr
+                .lines()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or("XML schema validation failed"),
         ));
     }
     diagnostics
@@ -1166,26 +1256,45 @@ mod xml_diagnostic_tests {
         let source = "<phpunit>\n  <testsuite name='π'/>\n</phpunit>";
         let diagnostics = xml_schema_diagnostics(source, "-:2: element testsuite: Schemas validity error : attribute name is invalid\n-:3: parser error : premature end\n^");
         assert_eq!(diagnostics.len(), 2);
-        assert_eq!(diagnostics[0].range.start(), rustphp_core::TextSize::new(10));
+        assert_eq!(
+            diagnostics[0].range.start(),
+            rustphp_core::TextSize::new(10)
+        );
         assert_eq!(diagnostics[0].code, "php-xml-xsd");
-        assert_eq!(diagnostics[1].range.start(), rustphp_core::TextSize::new(source.find("</phpunit>").unwrap() as u32));
+        assert_eq!(
+            diagnostics[1].range.start(),
+            rustphp_core::TextSize::new(source.find("</phpunit>").unwrap() as u32)
+        );
     }
 
     #[test]
     fn validates_unsaved_php_tool_xml_against_local_xsd_without_network() {
-        if which::which("xmllint").is_err() { return; }
+        if which::which("xmllint").is_err() {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let schema = root.path().join("tool.xsd");
         std::fs::write(&schema, r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="phpunit"><xs:complexType><xs:attribute name="version" type="xs:integer" use="required"/></xs:complexType></xs:element></xs:schema>"#).unwrap();
         let document = root.path().join("phpunit.xml.dist");
         std::fs::write(&document, "<phpunit version='1'/>").unwrap();
         let source = "<phpunit version='bad'/>";
-        let resolved = rustphp_project::php_config::xml::validation_schema(source, &document, "tool.xsd").unwrap();
+        let resolved =
+            rustphp_project::php_config::xml::validation_schema(source, &document, "tool.xsd")
+                .unwrap();
         let cancelled = std::sync::atomic::AtomicBool::new(false);
         let diagnostics = check_xml_snapshot("xmllint", &resolved, source, &cancelled);
-        assert!(diagnostics.iter().any(|d| d.code == "php-xml-xsd"), "{diagnostics:?}");
-        assert!(check_xml_snapshot("xmllint", &resolved, "<phpunit version='1'/>", &cancelled).is_empty());
-        assert_eq!(std::fs::read_to_string(document).unwrap(), "<phpunit version='1'/>");
+        assert!(
+            diagnostics.iter().any(|d| d.code == "php-xml-xsd"),
+            "{diagnostics:?}"
+        );
+        assert!(
+            check_xml_snapshot("xmllint", &resolved, "<phpunit version='1'/>", &cancelled)
+                .is_empty()
+        );
+        assert_eq!(
+            std::fs::read_to_string(document).unwrap(),
+            "<phpunit version='1'/>"
+        );
     }
 }
 

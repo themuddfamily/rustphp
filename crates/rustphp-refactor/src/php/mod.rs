@@ -25,8 +25,8 @@ use std::path::{Path, PathBuf};
 use rustphp_core::TextRange;
 use rustphp_semantic::php::PhpDb;
 
-use crate::TextEdit;
 pub use crate::refactor2::FileOp;
+use crate::TextEdit;
 
 /// A PSR-4 root: classes of namespace `prefix` live under `dir`.
 #[derive(Clone, Debug, PartialEq, Eq)]

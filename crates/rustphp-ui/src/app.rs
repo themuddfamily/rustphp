@@ -7749,7 +7749,7 @@ impl IdeApp {
                 self.move_refactoring();
                 #[cfg(not(feature = "python"))]
                 self.set_status("Move refactoring requires Python support");
-            },
+            }
             ChangeSignature => self.open_change_signature(),
             RunAllTests => self.run_tests(self.default_test_targets(), ""),
             RunDoctests => {

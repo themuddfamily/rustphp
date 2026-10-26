@@ -4,9 +4,9 @@
 //! and Delete in the Project view, and Move (F6).
 
 use super::*;
-use rustphp_refactor::refactor2::FileOp;
 #[cfg(feature = "python")]
 use rustphp_refactor::refactor2;
+use rustphp_refactor::refactor2::FileOp;
 
 /// Paths touched by planned file operations.
 pub(super) fn file_op_paths(ops: &[FileOp]) -> Vec<PathBuf> {

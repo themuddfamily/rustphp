@@ -276,7 +276,8 @@ impl IdeApp {
                 self.set_status("Search source no longer exists");
                 return;
             };
-            let name = features::ident_at(&file, target.offset).map(|token| token.text().to_owned());
+            let name =
+                features::ident_at(&file, target.offset).map(|token| token.text().to_owned());
             if name.as_deref() != Some(target.name.as_str()) {
                 self.set_status("Search target changed; invoke Find Usages on the symbol again");
                 return;
@@ -802,7 +803,9 @@ mod tests {
         app.open_file(&path);
         let i = app.active.unwrap();
         let at = TextSize::new(source.find("greet();").unwrap() as u32);
-        app.tabs[i].state.set_carets(vec![crate::editor::Caret::at(at)]);
+        app.tabs[i]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(at)]);
         assert!(app.php_native_find_usages());
         assert!(app.usage_ui.target.is_some());
         assert!(!app.usages.is_empty());
