@@ -181,7 +181,9 @@ impl IdeApp {
                             *document == tab.state.doc.identity()
                                 && *version == tab.state.doc.version()
                         })
-                        .and_then(|(_, markers)| markers.iter().find(|m| m.offset == intent.offset))
+                        .and_then(|(_, markers)| {
+                            markers.iter().find(|m| m.offset == intent.offset)
+                        })
                     else {
                         return;
                     };
@@ -196,15 +198,14 @@ impl IdeApp {
                     self.navigate_locations(locations, "No current gutter destination");
                 }
                 Kind::QuickFix => {
-                    if !analysis_jobs::current_quick_fixes(&tab.state)
-                        .iter()
-                        .any(|(range, fixes)| {
+                    if !analysis_jobs::current_quick_fixes(&tab.state).iter().any(
+                        |(range, fixes)| {
                             !fixes.is_empty()
                                 && range.end() <= tab.state.doc.len()
                                 && tab.state.doc.line_of(range.start())
                                     == tab.state.doc.line_of(intent.offset)
-                        })
-                    {
+                        },
+                    ) {
                         return;
                     }
                     self.active = Some(index);
@@ -390,18 +391,29 @@ mod tests {
             range: TextRange::empty(offset),
             is_stub: false,
         };
-        app.php_gutter = Some(((doc, version, 1), vec![Marker {
-            offset,
-            supers: vec![destination],
-            implementations: vec![],
-        }]));
+        app.php_gutter = Some((
+            (doc, version, 1),
+            vec![Marker {
+                offset,
+                supers: vec![destination],
+                implementations: vec![],
+            }],
+        ));
         let (markers, fixes) = app.gutter_view_inputs(0);
         assert_eq!(markers.len(), 1);
         assert!(markers[0].has_super);
         assert_eq!(fixes, vec![offset]);
-        app.gutter_actions_intent(0, Intent { offset, kind: Kind::QuickFix });
-        assert!(app.intentions.as_ref().is_some_and(|(fixes, _)|
-            fixes.iter().any(|fix| fix.title == "Fix PHP method")));
+        app.gutter_actions_intent(
+            0,
+            Intent {
+                offset,
+                kind: Kind::QuickFix,
+            },
+        );
+        assert!(app
+            .intentions
+            .as_ref()
+            .is_some_and(|(fixes, _)| fixes.iter().any(|fix| fix.title == "Fix PHP method")));
         assert_eq!(app.tabs[0].state.doc.text(), source);
         assert!(!app.tabs[0].state.doc.can_undo());
     }
