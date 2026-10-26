@@ -3,12 +3,14 @@
 use super::*;
 use crate::a11y::AccessibleCombo;
 use crate::a11y::DialogWindow;
+#[cfg(feature = "python")]
 use rustphp_core::{TaskHandle, TaskManager};
 use rustphp_settings::scopes::{PredefinedScope, ScopeSelection};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
-/// Captured source locations and finding text for the Project View report.
+/// Captured source locations and finding text for the Python Project View report.
+#[cfg(feature = "python")]
 type ProjectAnalysisRows = Vec<(PathBuf, TextRange, String)>;
 
 #[derive(Default)]
@@ -18,12 +20,17 @@ pub(super) struct ProjectViewUi {
     transfer_name: Option<String>,
     transfer: Option<(Vec<PathBuf>, String, bool)>,
     delete: Option<Vec<PathBuf>>,
+    #[cfg(feature = "python")]
     report: Option<(String, ProjectAnalysisRows)>,
+    #[cfg(feature = "python")]
     analysis_job: Option<TaskHandle<(ProjectAnalysisRows, u64)>>,
+    #[cfg(feature = "python")]
     analysis_title: String,
+    #[cfg(feature = "python")]
     project_owner: Option<std::sync::Weak<Analysis>>,
     queued_format: std::collections::VecDeque<(PathBuf, Action)>,
     queued_delete: std::collections::VecDeque<PathBuf>,
+    #[cfg(feature = "python")]
     analysis_owner: Option<(std::sync::Weak<Analysis>, u64)>,
     filter_stamp: Option<u64>,
     /// The library roots shown, for the (project root, interpreter sys.path) they came from.
@@ -37,6 +44,7 @@ impl ProjectViewUi {
         self.transfer.is_some() || self.delete.is_some() || self.error.is_some()
     }
 }
+#[cfg(feature = "python")]
 impl Drop for ProjectViewUi {
     fn drop(&mut self) {
         if let Some(job) = &self.analysis_job {
@@ -105,26 +113,28 @@ impl IdeApp {
     }
 
     pub(super) fn project_view_toolbar(&mut self, ui: &mut egui::Ui) {
-        let Some(analysis) = self
-            .project
-            .as_ref()
-            .map(|project| project.analysis.clone())
-        else {
+        let Some(project) = self.project.as_ref() else {
             return;
         };
-        if self
-            .project_view
-            .project_owner
-            .as_ref()
-            .is_some_and(|owner| {
-                owner
-                    .upgrade()
-                    .is_none_or(|owner| !Arc::ptr_eq(&owner, &analysis))
-            })
+        #[cfg(not(feature = "python"))]
+        let _ = project;
+        #[cfg(feature = "python")]
         {
-            self.project_view = ProjectViewUi::default();
+            let analysis = project.analysis.clone();
+            if self
+                .project_view
+                .project_owner
+                .as_ref()
+                .is_some_and(|owner| {
+                    owner
+                        .upgrade()
+                        .is_none_or(|owner| !Arc::ptr_eq(&owner, &analysis))
+                })
+            {
+                self.project_view = ProjectViewUi::default();
+            }
+            self.project_view.project_owner = Some(Arc::downgrade(&analysis));
         }
-        self.project_view.project_owner = Some(Arc::downgrade(&analysis));
         let mut changed = false;
         ui.horizontal(|ui| {
             let selected = self.settings.editor.project_view.view.clone();
@@ -310,17 +320,22 @@ impl IdeApp {
             return;
         }
         self.project_view.filter_stamp = Some(stamp);
-        for name in &published_native {
-            let _ = project.analysis.module(name);
+        #[cfg(feature = "python")]
+        {
+            for name in &published_native {
+                let _ = project.analysis.module(name);
+            }
+            project.tree.extended_definitions = project
+                .analysis
+                .files_with_limit(4096)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|file| file.path.starts_with("<typeshed>/@compiled"))
+                .map(|file| file.path.clone())
+                .collect();
         }
-        project.tree.extended_definitions = project
-            .analysis
-            .files_with_limit(4096)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|file| file.path.starts_with("<typeshed>/@compiled"))
-            .map(|file| file.path.clone())
-            .collect();
+        #[cfg(not(feature = "python"))]
+        project.tree.extended_definitions.clear();
 
         let name = &self.settings.editor.project_view.view;
         let selection = match name.as_str() {
@@ -522,28 +537,33 @@ impl IdeApp {
             return;
         }
         if action == Action::FindUsages {
-            let Some(project) = &self.project else { return };
-            let analysis = project.analysis.clone();
-            let root = project.root.clone();
-            self.sync_open_tabs_now();
-            let usages = rustphp_refactor::refactor2::module_import_sites(
-                &analysis,
-                &root,
-                &path,
-                &self.project_files(),
-            );
-            let title = format!("Imports of {}", path.display());
-            self.usage_ui.adopt(
-                title.clone(),
-                usages
-                    .iter()
-                    .cloned()
-                    .map(rustphp_search::usages::results::Hit::from_usage)
-                    .collect(),
-            );
-            self.usages = usages;
-            self.usages_title = title;
-            self.select_usage_results();
+            #[cfg(feature = "python")]
+            {
+                let Some(project) = &self.project else { return };
+                let analysis = project.analysis.clone();
+                let root = project.root.clone();
+                self.sync_open_tabs_now();
+                let usages = rustphp_refactor::refactor2::module_import_sites(
+                    &analysis,
+                    &root,
+                    &path,
+                    &self.project_files(),
+                );
+                let title = format!("Imports of {}", path.display());
+                self.usage_ui.adopt(
+                    title.clone(),
+                    usages
+                        .iter()
+                        .cloned()
+                        .map(rustphp_search::usages::results::Hit::from_usage)
+                        .collect(),
+                );
+                self.usages = usages;
+                self.usages_title = title;
+                self.select_usage_results();
+            }
+            #[cfg(not(feature = "python"))]
+            self.set_status("Python module import search is unavailable in PHP-only mode");
             return;
         }
         if matches!(action, Action::InspectCode | Action::RunInspectionByName) {
@@ -819,6 +839,7 @@ impl IdeApp {
         self.project_view.queued_format = files.into_iter().map(|path| (path, action)).collect();
     }
 
+    #[cfg(feature = "python")]
     pub(super) fn project_analyze(&mut self, path: PathBuf, kind: &'static str) {
         let Some(analysis) = self
             .project
@@ -1079,6 +1100,11 @@ impl IdeApp {
             }));
     }
 
+    #[cfg(not(feature = "python"))]
+    pub(super) fn project_analyze(&mut self, _path: PathBuf, _kind: &'static str) {
+        self.set_status("Python project analysis is unavailable in PHP-only mode");
+    }
+
     pub(super) fn project_view_dialog(&mut self, ctx: &egui::Context) {
         if self.coordinated_quit_active() {
             return;
@@ -1094,59 +1120,62 @@ impl IdeApp {
                 project.tree.request_focus();
             }
         }
-        let owner_valid = self
-            .project_view
-            .project_owner
-            .as_ref()
-            .is_none_or(|owner| {
-                self.project.as_ref().is_some_and(|project| {
-                    owner
-                        .upgrade()
-                        .is_some_and(|owner| Arc::ptr_eq(&owner, &project.analysis))
-                })
-            });
-        if !owner_valid {
-            if let Some(job) = self.project_view.analysis_job.take() {
-                job.cancel();
-            }
-            self.project_view.analysis_owner = None;
-            self.project_view.report = None;
-            self.project_view.transfer = None;
-            self.project_view.queued_format.clear();
-            self.project_view.queued_delete.clear();
-            self.project_view.project_owner = None;
-        }
-        if let Some(result) = self
-            .project_view
-            .analysis_job
-            .as_mut()
-            .and_then(|job| job.try_result())
+        #[cfg(feature = "python")]
         {
-            self.project_view.analysis_job = None;
-            match result {
-                Ok((rows, epoch)) => {
-                    let fresh =
-                        self.project_view
-                            .analysis_owner
-                            .as_ref()
-                            .is_some_and(|(owner, _)| {
-                                owner.upgrade().is_some_and(|owner| {
-                                    owner.revision_excluding(Path::new("")) == epoch
-                                })
-                            });
-                    if fresh {
-                        self.project_view.report =
-                            Some((self.project_view.analysis_title.clone(), rows));
-                    } else {
-                        self.project_view.error =
-                            Some("Sources changed during analysis; run it again".into());
-                    }
+            let owner_valid = self
+                .project_view
+                .project_owner
+                .as_ref()
+                .is_none_or(|owner| {
+                    self.project.as_ref().is_some_and(|project| {
+                        owner
+                            .upgrade()
+                            .is_some_and(|owner| Arc::ptr_eq(&owner, &project.analysis))
+                    })
+                });
+            if !owner_valid {
+                if let Some(job) = self.project_view.analysis_job.take() {
+                    job.cancel();
                 }
-                Err(error) => self.project_view.error = Some(error.to_string()),
+                self.project_view.analysis_owner = None;
+                self.project_view.report = None;
+                self.project_view.transfer = None;
+                self.project_view.queued_format.clear();
+                self.project_view.queued_delete.clear();
+                self.project_view.project_owner = None;
             }
-        }
-        if self.project_view.analysis_job.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            if let Some(result) = self
+                .project_view
+                .analysis_job
+                .as_mut()
+                .and_then(|job| job.try_result())
+            {
+                self.project_view.analysis_job = None;
+                match result {
+                    Ok((rows, epoch)) => {
+                        let fresh =
+                            self.project_view
+                                .analysis_owner
+                                .as_ref()
+                                .is_some_and(|(owner, _)| {
+                                    owner.upgrade().is_some_and(|owner| {
+                                        owner.revision_excluding(Path::new("")) == epoch
+                                    })
+                                });
+                        if fresh {
+                            self.project_view.report =
+                                Some((self.project_view.analysis_title.clone(), rows));
+                        } else {
+                            self.project_view.error =
+                                Some("Sources changed during analysis; run it again".into());
+                        }
+                    }
+                    Err(error) => self.project_view.error = Some(error.to_string()),
+                }
+            }
+            if self.project_view.analysis_job.is_some() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
         }
         if self.bg.external_formatter.is_none()
             && self.bg.reformat.is_none()
@@ -1202,6 +1231,7 @@ impl IdeApp {
                 self.project_view.delete = Some(paths);
             }
         }
+        #[cfg(feature = "python")]
         if let Some((title, rows)) = self.project_view.report.take() {
             let mut open = true;
             let mut navigate = None;
@@ -1268,6 +1298,7 @@ impl IdeApp {
         }
         let project = self.project.as_ref().ok_or("No project")?;
         let root = project.root.clone();
+        #[cfg(feature = "python")]
         let analysis = project.analysis.clone();
         let target = std::fs::canonicalize(target).map_err(|error| error.to_string())?;
         if !target.is_dir() {
@@ -1304,6 +1335,7 @@ impl IdeApp {
             }
         }
         self.sync_open_tabs_now();
+        #[cfg(feature = "python")]
         let files = self.project_files();
         let mut operations = Vec::new();
         if copy {
@@ -1388,24 +1420,32 @@ impl IdeApp {
                     name.map(std::ffi::OsStr::new)
                         .unwrap_or(source.file_name().unwrap()),
                 );
-                let module = source
-                    .extension()
-                    .is_some_and(|extension| extension == "py")
-                    || source.join("__init__.py").is_file();
-                if module || (source.is_dir() && source.starts_with(&root)) {
-                    operations.extend(rustphp_refactor::refactor2::move_module(
-                        &analysis,
-                        &root,
-                        source,
-                        &destination,
-                        &files,
-                    )?);
-                } else {
-                    operations.push(rustphp_refactor::refactor2::FileOp::Move(
-                        source.clone(),
-                        destination,
-                    ));
+                #[cfg(feature = "python")]
+                {
+                    let module = source
+                        .extension()
+                        .is_some_and(|extension| extension == "py")
+                        || source.join("__init__.py").is_file();
+                    if module || (source.is_dir() && source.starts_with(&root)) {
+                        operations.extend(rustphp_refactor::refactor2::move_module(
+                            &analysis,
+                            &root,
+                            source,
+                            &destination,
+                            &files,
+                        )?);
+                    } else {
+                        operations.push(rustphp_refactor::refactor2::FileOp::Move(
+                            source.clone(),
+                            destination,
+                        ));
+                    }
                 }
+                #[cfg(not(feature = "python"))]
+                operations.push(rustphp_refactor::refactor2::FileOp::Move(
+                    source.clone(),
+                    destination,
+                ));
             }
             let mut edits = std::collections::BTreeMap::<PathBuf, Vec<(TextRange, String)>>::new();
             let mut moves = Vec::new();
@@ -1516,6 +1556,7 @@ mod tests {
         IdeApp::new(settings, Some(root.into()))
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn tree_bookmark_and_inspection_context_do_not_mutate_an_unrelated_editor() {
         let root = tempfile::tempdir().unwrap();
@@ -1569,6 +1610,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn module_drag_move_updates_import_aliases_and_preserves_source_relative_imports() {
         let root = tempfile::tempdir().unwrap();
@@ -1702,6 +1744,28 @@ mod tests {
             .is_err());
         assert!(source.exists());
     }
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_project_tree_keeps_bookmarks_and_generic_file_moves() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("service.php");
+        let destination = root.path().join("moved");
+        std::fs::write(&source, "<?php function service() {}\n").unwrap();
+        std::fs::create_dir(&destination).unwrap();
+        let mut app = app(root.path());
+        app.settings.refactoring.preview_refactoring = false;
+        let ctx = egui::Context::default();
+        app.project_path_action(source.clone(), Action::ToggleBookmark, &ctx);
+        assert!(app.bookmarks.iter().any(|bookmark| bookmark.path == source));
+        app.project_transfer(std::slice::from_ref(&source), &destination, false)
+            .unwrap();
+        assert!(!source.exists());
+        assert_eq!(
+            std::fs::read_to_string(destination.join("service.php")).unwrap(),
+            "<?php function service() {}\n"
+        );
+    }
+
     #[test]
     fn copying_to_a_new_name_in_the_same_directory_uses_the_captured_target() {
         let root = tempfile::tempdir().unwrap();
