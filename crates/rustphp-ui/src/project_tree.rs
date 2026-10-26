@@ -430,12 +430,13 @@ impl ProjectTree {
 
     /// The top-level node `path` is under: the project root or an extra content root.
     fn top_of(&self, path: &Path) -> Option<PathBuf> {
+        #[cfg(feature = "python")]
         if self.show_python_stubs && path.starts_with("<typeshed>") {
             return Some(PathBuf::from("<typeshed>"));
         }
         std::iter::once(&self.root)
             .chain(self.content_roots.iter())
-            .chain(self.python_stub_roots.iter())
+            .chain(self.python_stub_roots.iter().filter(|_| cfg!(feature = "python")))
             .chain(self.library_roots.iter())
             .filter(|r| path.starts_with(r))
             .max_by_key(|r| r.components().count())
@@ -466,10 +467,13 @@ impl ProjectTree {
         }
         if self.options.show_libraries && self.is_stub_library_path(path) {
             self.expanded.insert(PathBuf::from("<external-libraries>"));
-            self.expanded.insert(PathBuf::from("<python-stubs>"));
-            if path.starts_with("<typeshed>/@compiled") {
-                self.expanded
-                    .insert(PathBuf::from("<extended-definitions>"));
+            #[cfg(feature = "python")]
+            {
+                self.expanded.insert(PathBuf::from("<python-stubs>"));
+                if path.starts_with("<typeshed>/@compiled") {
+                    self.expanded
+                        .insert(PathBuf::from("<extended-definitions>"));
+                }
             }
         }
         if let Some(top) = self.top_of(path) {
@@ -503,6 +507,7 @@ impl ProjectTree {
             if let Some(stubs) = self.stub_library_entry() {
                 entries.push(stubs);
             }
+            #[cfg(feature = "python")]
             if !self.extended_definitions.is_empty() {
                 entries.push(Entry {
                     path: "<extended-definitions>".into(),
@@ -512,6 +517,7 @@ impl ProjectTree {
             }
             return entries;
         }
+        #[cfg(feature = "python")]
         if dir == Path::new("<extended-definitions>") {
             return self
                 .extended_definitions
@@ -825,26 +831,35 @@ impl ProjectTree {
     }
 
     fn stub_library_entry(&self) -> Option<Entry> {
-        self.show_python_stubs.then(|| Entry {
-            path: PathBuf::from("<python-stubs>"),
-            name: "Python Stubs".into(),
-            is_dir: true,
-        })
+        #[cfg(feature = "python")]
+        {
+            self.show_python_stubs.then(|| Entry {
+                path: PathBuf::from("<python-stubs>"),
+                name: "Python Stubs".into(),
+                is_dir: true,
+            })
+        }
+        #[cfg(not(feature = "python"))]
+        {
+            None
+        }
     }
 
     fn is_stub_library_path(&self, path: &Path) -> bool {
         path.starts_with("<external-libraries>")
-            || path.starts_with("<extended-definitions>")
+            || (cfg!(feature = "python") && path.starts_with("<extended-definitions>"))
             || self.library_roots.iter().any(|root| path.starts_with(root))
-            || path.starts_with("<typeshed>")
+            || (cfg!(feature = "python") && path.starts_with("<typeshed>"))
             || crate::archive_path::is_phar_url(path)
-            || path.starts_with("<python-stubs>")
-            || self
-                .python_stub_roots
-                .iter()
-                .any(|root| path.starts_with(root))
+            || (cfg!(feature = "python") && path.starts_with("<python-stubs>"))
+            || (cfg!(feature = "python")
+                && self
+                    .python_stub_roots
+                    .iter()
+                    .any(|root| path.starts_with(root)))
     }
 
+    #[cfg(feature = "python")]
     fn stub_children(&self, dir: &Path) -> Option<Vec<Entry>> {
         if dir == Path::new("<python-stubs>") {
             return Some(
@@ -912,6 +927,11 @@ impl ProjectTree {
             );
         }
         Some(entries.into_values().collect())
+    }
+
+    #[cfg(not(feature = "python"))]
+    fn stub_children(&self, _dir: &Path) -> Option<Vec<Entry>> {
+        None
     }
 
     /// The rows as shown, top to bottom.
@@ -1020,8 +1040,8 @@ impl ProjectTree {
         if self.options.show_libraries
             && self.options.view == "Project"
             && (!self.library_roots.is_empty()
-                || self.show_python_stubs
-                || !self.extended_definitions.is_empty())
+                || (cfg!(feature = "python")
+                    && (self.show_python_stubs || !self.extended_definitions.is_empty())))
         {
             let external = Entry {
                 path: "<external-libraries>".into(),
@@ -2082,6 +2102,7 @@ impl ProjectTree {
             }
             if stub_library {
                 ui.label("External library (read-only tree operations)");
+                #[cfg(feature = "python")]
                 if !entry.is_dir
                     && entry
                         .path
@@ -2099,6 +2120,7 @@ impl ProjectTree {
                 }
                 return;
             }
+            #[cfg(feature = "python")]
             if !entry.is_dir
                 && entry
                     .path
@@ -2298,6 +2320,9 @@ impl ProjectTree {
                 ui.menu_button("Mark Directory as", |ui| {
                     let current = self.kind_of(&entry.path);
                     for kind in RootKind::ALL {
+                        if !cfg!(feature = "python") && kind == RootKind::NamespacePackage {
+                            continue;
+                        }
                         let on = current == Some(kind);
                         if ui
                             .selectable_label(on, kind.label())
@@ -2425,6 +2450,9 @@ pub fn root_kind_color(kind: RootKind, theme: &UiTheme) -> Option<Color32> {
 /// What marking a directory does (tooltip in Mark Directory as).
 pub fn root_kind_hint(kind: RootKind) -> &'static str {
     match kind {
+        RootKind::Sources if !cfg!(feature = "python") => {
+            "PSR-4 source root; set its namespace prefix with Edit Properties"
+        }
         RootKind::Sources => "Imports resolve from here; added to PYTHONPATH of runs",
         RootKind::Tests => "Test code: imports resolve from here and Run All Tests runs it",
         RootKind::Resources => "Data files (templates, static files, fixtures)",
@@ -2551,6 +2579,31 @@ mod tests {
         let rebuilt = tree.model();
         assert_eq!(rebuilt.python_frameworks, model.python_frameworks);
         assert_eq!(rebuilt.template_dirs, model.template_dirs);
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_tree_shows_composer_libraries_without_python_stub_roots() {
+        let root = PathBuf::from("/php-project");
+        let vendor = root.join("vendor");
+        let mut tree = ProjectTree::new(root.clone());
+        tree.scratches_dir = None;
+        tree.options.view = "Project".into();
+        tree.options.show_libraries = true;
+        tree.library_roots.push(vendor.clone());
+        tree.show_python_stubs = true;
+        tree.python_stub_roots.push(root.join("python-stubs"));
+        tree.extended_definitions.push(root.join("generated.pyi"));
+        tree.source_roots.insert(root.join("src"));
+        tree.expanded.insert("<external-libraries>".into());
+
+        let rows = tree.visible_rows();
+        assert!(rows.iter().any(|row| row.path == vendor));
+        assert!(!rows.iter().any(|row| row.path == Path::new("<python-stubs>")));
+        assert!(!rows.iter().any(|row| row.path == Path::new("<extended-definitions>")));
+        assert!(tree.stub_children(Path::new("<typeshed>")).is_none());
+        assert_eq!(tree.kind_of(&root.join("src")), Some(RootKind::Sources));
+        assert!(root_kind_hint(RootKind::Sources).contains("PSR-4"));
     }
 
     #[cfg(feature = "python")]
