@@ -87,6 +87,17 @@ pub enum Language {
     Other,
 }
 
+#[cfg(not(feature = "python"))]
+#[derive(Clone, Copy)]
+pub struct PhpCompletionContext(bool);
+
+#[cfg(not(feature = "python"))]
+impl PhpCompletionContext {
+    pub fn allows_auto_popup(self) -> bool {
+        self.0
+    }
+}
+
 /// The Smarty delimiters of the open project (Settings › PHP › Smarty).
 static SMARTY_OPTIONS: std::sync::RwLock<Option<rustphp_syntax::smarty::Options>> =
     std::sync::RwLock::new(None);
@@ -1297,6 +1308,7 @@ impl EditorState {
                         })
                         .unwrap_or_default()
                 }
+                #[cfg(feature = "python")]
                 Language::Python if self.reparses_in_background() => {
                     let base = self.reparse_base();
                     let mut spans = self.background_python_spans(&base);
@@ -1310,6 +1322,7 @@ impl EditorState {
                     }
                     spans
                 }
+                #[cfg(feature = "python")]
                 Language::Python => {
                     let parse = self.syntax().clone();
                     let document = self.doc.identity();
@@ -1326,6 +1339,8 @@ impl EditorState {
                     }
                     spans
                 }
+                #[cfg(not(feature = "python"))]
+                Language::Python => Vec::new(),
                 Language::GitIgnore => {
                     rustphp_highlight::highlight_for("gitignore", &self.doc.text())
                 }
@@ -1643,6 +1658,7 @@ impl EditorState {
     }
 
     /// Rainbow spans for local variables and parameters (semantic highlighting).
+    #[cfg(feature = "python")]
     fn rainbow_spans(parse: &rustphp_syntax::Parse) -> Vec<Span> {
         use rustphp_semantic::scope::{BindingKind, ScopeKind};
         let model = rustphp_semantic::scope::build(parse);
@@ -1962,6 +1978,7 @@ impl EditorState {
     /// The completion context at `offset` (see
     /// [`rustphp_semantic::completion_ctx::completion_context`]), lexing a
     /// large file from [`Self::lex_restart`] only.
+    #[cfg(feature = "python")]
     pub fn completion_context_at(
         &mut self,
         offset: TextSize,
@@ -1973,6 +1990,25 @@ impl EditorState {
             TextSize::new(end as u32),
         ));
         rustphp_semantic::features::completion_context(&text, TextSize::new((end - restart) as u32))
+    }
+
+    #[cfg(not(feature = "python"))]
+    pub fn completion_context_at(&mut self, offset: TextSize) -> PhpCompletionContext {
+        use rustphp_templates::live::TemplateContext;
+        let allowed = match self.language {
+            Language::Php => matches!(
+                rustphp_templates::php_context::php_scope_at(&self.doc.text(), usize::from(offset))
+                    .context,
+                TemplateContext::Html
+                    | TemplateContext::PhpStatement
+                    | TemplateContext::PhpExpression
+                    | TemplateContext::PhpClassMember
+                    | TemplateContext::PhpDoc
+            ),
+            Language::Python | Language::PlainText => false,
+            _ => true,
+        };
+        PhpCompletionContext(allowed)
     }
 
     /// The parse tree for per-frame consumers: see [`Self::refresh_frame_syntax`].
@@ -3568,6 +3604,23 @@ mod background_highlight_tests {
         assert_eq!(state.syntax().syntax_node().text().len(), state.doc.len());
     }
 
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_completion_popup_skips_comments_and_strings_but_keeps_code_and_html() {
+        let source = "<?php\n// comment\n$value = 'text';\n?>html";
+        let mut state = EditorState::from_text(source, Language::Php);
+        let at = |text: &str| TextSize::new(source.find(text).unwrap() as u32 + 2);
+        assert!(!state
+            .completion_context_at(at("comment"))
+            .allows_auto_popup());
+        assert!(!state.completion_context_at(at("text")).allows_auto_popup());
+        assert!(state
+            .completion_context_at(at("$value"))
+            .allows_auto_popup());
+        assert!(state.completion_context_at(at("html")).allows_auto_popup());
+    }
+
+    #[cfg(feature = "python")]
     #[test]
     fn a_large_file_classifies_the_caret_by_lexing_its_line_only() {
         use rustphp_semantic::completion_ctx::CompletionContext;
@@ -3593,6 +3646,7 @@ mod background_highlight_tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn a_large_file_gets_rainbow_spans_from_the_background_and_keeps_them_while_typing() {
         let source = large_module();
