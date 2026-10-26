@@ -303,9 +303,18 @@ impl IdeApp {
                 } else if language == Language::Php {
                     // PHP: native inspections and parser errors, spelling from the native PHP lexer.
                     let mut found=Vec::new();
-                    if let Some(php_db)=&php_db {php_db.set_overlay(path.clone(),&text);let problems=super::php_inspections_ui::inspect_php(php_db,path,None,&selected_code,&php_options);for problem in &problems {if rustphp_analysis::inspections::infrastructure::matches_inspection(&selected_code,&problem.diagnostic.code){for fix in &problem.fixes {if !fix.edits.is_empty()&&fix_titles.len()<1000 {fix_titles.insert(fix.title.clone());}}}}found.extend(problems);php_db.remove_overlay(path);}
+                    if let Some(php_db)=&php_db {php_db.set_overlay(path.clone(),&text);found.extend(super::php_inspections_ui::inspect_php(php_db,path,None,&selected_code,&php_options));php_db.remove_overlay(path);}
                     if let Some(dictionary)=dictionary.as_deref(){found.extend(rustphp_analysis::file_analysis::spelling_problems(&rustphp_spell::check_php(&text,dictionary,rustphp_spell::CheckOptions::default()),rustphp_analysis::file_analysis::DictionaryActionPolicy::ReplacementsOnly));}
                     if let Some(policy)=&policy{policy.apply(path,&mut found);}
+                    for problem in &found {
+                        if rustphp_analysis::inspections::infrastructure::matches_inspection(&selected_code,&problem.diagnostic.code) {
+                            for fix in &problem.fixes {
+                                if !fix.edits.is_empty() && fix_titles.len() < 1000 {
+                                    fix_titles.insert(fix.title.clone());
+                                }
+                            }
+                        }
+                    }
                     found.into_iter().map(|problem|problem.diagnostic).collect()
                 } else {
                     #[cfg(feature = "python")]

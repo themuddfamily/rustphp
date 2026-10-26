@@ -68,7 +68,10 @@ fn arms(tokens: &[Token<'_>]) -> HashSet<String> {
             .position(|token| matches!(token, Token::Arrow))
             .map(|offset| at + offset)
             .expect("match arm missing =>");
-        let pattern = &tokens[at..arrow];
+        let mut pattern = &tokens[at..arrow];
+        while let [Token::Punct(b'#'), Token::Group(b'[', _), rest @ ..] = pattern {
+            pattern = rest;
+        }
         let guard = pattern
             .iter()
             .position(|token| matches!(token, Token::Word("if")));
@@ -290,6 +293,18 @@ mod tests {
         assert_eq!(inspect(wrapped), expected);
         let qualified = "Action::Cut | Copy | Action::Paste if enabled(action) => call(action), Action::Save => {}, other => fallback(),";
         assert_eq!(inspect(qualified), expected);
+    }
+    #[test]
+    fn cfg_attributes_keep_both_feature_mode_action_variants() {
+        let source = r#"#[cfg(feature = "python")] GenerateNativeStub => {}, #[cfg(not(feature = "python"))] SafeDelete => {}, Save => {}"#;
+        assert_eq!(
+            inspect(source),
+            HashSet::from([
+                "GenerateNativeStub".into(),
+                "SafeDelete".into(),
+                "Save".into(),
+            ])
+        );
     }
     #[test]
     fn comments_literals_nested_bodies_and_guards_do_not_invent_arms() {
