@@ -720,6 +720,7 @@ fn unused_variables(file: &Arc<FileInfo>) -> Vec<Problem> {
     out
 }
 
+#[cfg(feature = "python")]
 fn pep8(file: &Arc<FileInfo>, max_len: usize) -> Vec<Problem> {
     let text: &str = &file.text;
     let mut out = Vec::new();
@@ -940,6 +941,7 @@ fn pep8(file: &Arc<FileInfo>, max_len: usize) -> Vec<Problem> {
 }
 
 /// Position of an inline `#` comment (outside strings), if any.
+#[cfg(feature = "python")]
 pub(crate) fn find_inline_comment(line: &str) -> Option<usize> {
     let mut quote: Option<char> = None;
     let mut prev = '\0';
@@ -968,6 +970,7 @@ pub(crate) fn find_inline_comment(line: &str) -> Option<usize> {
 }
 
 /// Replaces string contents and comments with spaces (keeps byte offsets).
+#[cfg(feature = "python")]
 fn strip_strings_and_comments(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut quote: Option<char> = None;
@@ -1310,6 +1313,7 @@ mod tests {
         assert!(!output.contains("pathlib"), "{output}");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn pep8_checks_and_fixes() {
         let src = "import os,sys\nx=1 \nif x == None:  # c\n    y = [1,2]\ndef g():\n    return x # comment\n";
