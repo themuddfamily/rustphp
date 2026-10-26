@@ -59,22 +59,76 @@ pub fn ranges(
     regex: &regex::Regex,
     options: &SearchOptions,
 ) -> Vec<std::ops::Range<usize>> {
+    ranges_with_path(None, text, regex, options)
+}
+
+/// Match ranges using the file's lexer when a path is available.
+pub fn ranges_in(
+    path: &Path,
+    text: &str,
+    regex: &regex::Regex,
+    options: &SearchOptions,
+) -> Vec<std::ops::Range<usize>> {
+    ranges_with_path(Some(path), text, regex, options)
+}
+
+fn ranges_with_path(
+    path: Option<&Path>,
+    text: &str,
+    regex: &regex::Regex,
+    options: &SearchOptions,
+) -> Vec<std::ops::Range<usize>> {
     let mut regions = Vec::new();
     if options.context != ContextFilter::Anywhere {
-        for token in rustphp_syntax::parse(text)
-            .syntax_node()
-            .descendants_with_tokens()
-            .filter_map(|element| element.into_token())
-        {
-            let kind = match token.kind() {
-                SyntaxKind::COMMENT => 1,
-                SyntaxKind::STRING | SyntaxKind::FSTRING_MIDDLE | SyntaxKind::TSTRING_MIDDLE => 2,
-                _ => continue,
-            };
-            regions.push((
-                usize::from(token.text_range().start())..usize::from(token.text_range().end()),
-                kind,
-            ));
+        if path.is_some_and(|path| {
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    ["php", "phtml", "inc"]
+                        .iter()
+                        .any(|php_ext| ext.eq_ignore_ascii_case(php_ext))
+                })
+        }) {
+            use rustphp_syntax::php::PhpTokenKind as K;
+            regions.extend(
+                rustphp_syntax::php::tokenize(text)
+                    .0
+                    .into_iter()
+                    .filter_map(|token| {
+                        let kind = match token.kind {
+                            K::Comment | K::DocComment => 1,
+                            K::ConstantEncapsedString
+                            | K::EncapsedAndWhitespace
+                            | K::DoubleQuote
+                            | K::Backtick
+                            | K::StartHeredoc
+                            | K::EndHeredoc => 2,
+                            _ => return None,
+                        };
+                        Some((
+                            usize::from(token.range.start())..usize::from(token.range.end()),
+                            kind,
+                        ))
+                    }),
+            );
+        } else {
+            for token in rustphp_syntax::parse(text)
+                .syntax_node()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+            {
+                let kind = match token.kind() {
+                    SyntaxKind::COMMENT => 1,
+                    SyntaxKind::STRING
+                    | SyntaxKind::FSTRING_MIDDLE
+                    | SyntaxKind::TSTRING_MIDDLE => 2,
+                    _ => continue,
+                };
+                regions.push((
+                    usize::from(token.text_range().start())..usize::from(token.text_range().end()),
+                    kind,
+                ));
+            }
         }
     }
     let accepts = |range: &std::ops::Range<usize>| {
@@ -148,7 +202,7 @@ pub fn matches(
     options: &SearchOptions,
 ) -> Vec<SearchMatch> {
     let starts = line_starts(text);
-    ranges(text, regex, options)
+    ranges_in(path, text, regex, options)
         .into_iter()
         .map(|range| {
             let line = starts
@@ -247,6 +301,66 @@ mod tests {
             let regex = build_regex("needle", &options).unwrap();
             assert_eq!(ranges(text, &regex, &options).len(), count, "{context:?}");
         }
+    }
+
+    #[test]
+    fn php_contexts_respect_utf8_html_interpolation_and_phpdoc() {
+        let text = "<p>π needle</p>\r\n<?php\r\n$needle = 'needle'; // needle\r\n/** needle */\r\n$label = \"needle $needle\";\r\n?>needle";
+        let path = Path::new("view.phtml");
+        let regex = regex::Regex::new("needle").unwrap();
+        let ranges = |context| {
+            ranges_in(
+                path,
+                text,
+                &regex,
+                &SearchOptions {
+                    context,
+                    ..Default::default()
+                },
+            )
+        };
+        let comment = text.find("// needle").unwrap() + 3;
+        let doc = text.find("/** needle").unwrap() + 4;
+        assert_eq!(
+            ranges(ContextFilter::Comments),
+            [comment..comment + 6, doc..doc + 6]
+        );
+        assert_eq!(ranges(ContextFilter::Strings).len(), 2);
+        let code = ranges(ContextFilter::Code);
+        assert!(code.contains(&(text.find("needle").unwrap()..text.find("needle").unwrap() + 6)));
+        assert!(
+            code.contains(&(text.find("$needle").unwrap() + 1..text.find("$needle").unwrap() + 7))
+        );
+        assert!(code
+            .contains(&(text.rfind("$needle").unwrap() + 1..text.rfind("$needle").unwrap() + 7)));
+        assert!(!code
+            .iter()
+            .any(|range| range.start == comment || range.start == doc));
+        assert!(ranges(ContextFilter::ExceptComments)
+            .iter()
+            .all(|range| range.start != comment && range.start != doc));
+        assert!(ranges(ContextFilter::Strings)
+            .iter()
+            .all(|range| text.is_char_boundary(range.start) && text.is_char_boundary(range.end)));
+    }
+
+    #[test]
+    fn php_file_replacement_keeps_string_literals_outside_comment_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.php");
+        std::fs::write(&path, "<?php\n$x = 'needle'; // needle\n").unwrap();
+        let options = SearchOptions {
+            context: ContextFilter::Comments,
+            ..Default::default()
+        };
+        assert_eq!(
+            replace_in_file(&path, "needle", "fixed", &options).unwrap(),
+            1
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "<?php\n$x = 'needle'; // fixed\n"
+        );
     }
 
     #[test]
