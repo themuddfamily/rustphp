@@ -271,6 +271,7 @@ fn regex_live_preview_tracks_replacement_and_exclusion_without_mutating_buffer()
     assert_eq!(app.tabs[0].state.doc.text(), source);
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn actual_context_selector_restricts_navigation_preview_and_replace_to_comments() {
     let source = "needle = 1\ntext = 'needle'\n# needle";
@@ -314,6 +315,32 @@ fn actual_context_selector_restricts_navigation_preview_and_replace_to_comments(
         app.tabs[0].state.doc.text(),
         "needle = 1\ntext = 'needle'\n# changed"
     );
+}
+
+#[test]
+fn php_find_replace_keeps_plain_context_when_python_parser_is_unavailable() {
+    let source = "<?php\n$needle = 1;\n$text = 'needle';\n// needle";
+    let (mut app, ctx) = fixture(source, Language::Php);
+    open_replace(&mut app, &ctx);
+    assert_eq!(app.find.filter, find::SearchFilter::Anywhere);
+    let painted = query(&mut app, &ctx, "needle");
+    assert_eq!(app.find.matches.len(), 3);
+    click(&mut app, &ctx, 0.4, painted.point("Replace with"));
+    let painted = frame(
+        &mut app,
+        &ctx,
+        0.5,
+        vec![egui::Event::Text("changed".into())],
+    );
+    assert_eq!(app.find.preview.as_ref().unwrap().rows.len(), 3);
+    assert_eq!(app.tabs[0].state.doc.text(), source);
+    click(&mut app, &ctx, 0.6, painted.point("Replace All"));
+    assert_eq!(
+        app.tabs[0].state.doc.text(),
+        "<?php\n$changed = 1;\n$text = 'changed';\n// changed"
+    );
+    assert!(app.tabs[0].state.undo());
+    assert_eq!(app.tabs[0].state.doc.text(), source);
 }
 
 #[test]
