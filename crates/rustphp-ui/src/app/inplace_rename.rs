@@ -617,11 +617,11 @@ mod tests {
                 TextSize::new(14),
                 RenameCheck::identifier_only("message"),
             );
-            type_text(&mut state, &mut sess, "for");
+            type_text(&mut state, &mut sess, "1for");
             if refuse {
                 assert!(matches!(sess.finish(&mut state), Finish::Refused { .. }));
             } else {
-                assert_eq!(sess.revert(&mut state), "for");
+                assert_eq!(sess.revert(&mut state), "1for");
             }
             assert_eq!(state.doc.text(), original);
             assert!(state.doc.is_modified());
@@ -658,7 +658,7 @@ mod tests {
                 TextSize::new(14),
                 RenameCheck::identifier_only("message"),
             );
-            type_text(&mut state, &mut sess, "for");
+            type_text(&mut state, &mut sess, "1for");
             if refuse {
                 assert!(matches!(sess.finish(&mut state), Finish::Refused { .. }));
             } else {
@@ -679,7 +679,7 @@ mod tests {
     fn restoring_a_refused_name_preserves_undo_and_redo_dirty_states() {
         let (mut state, mut sess) =
             session(SRC, "message", 1, RenameCheck::identifier_only("message"));
-        type_text(&mut state, &mut sess, "for");
+        type_text(&mut state, &mut sess, "1for");
         let typed = state.doc.text();
         let typed_carets = state.carets.clone();
         assert!(matches!(sess.finish(&mut state), Finish::Refused { .. }));
@@ -749,7 +749,7 @@ mod tests {
             0,
             Caret::new(sess.segments[0].start(), sess.segments[0].end()),
         ));
-        type_text(&mut state, &mut sess, "for");
+        type_text(&mut state, &mut sess, "1for");
         assert!(matches!(sess.finish(&mut state), Finish::Refused { .. }));
         assert_eq!(state.doc.text(), SRC);
         assert!(!state.doc.is_modified());
@@ -968,6 +968,40 @@ mod tests {
         assert!(check.check("café").is_ok());
         assert!(check.check("1value").is_err());
         assert!(check.check("bad-name").is_err());
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_dirty_rename_refusal_preserves_prior_edits_and_undo() {
+        let source = "<?php\n$value = 1;\necho $value;\n";
+        let mut state = EditorState::from_text(source, Language::Php);
+        let end = state.doc.len();
+        state.apply(
+            vec![Edit::insert(end, "// unsaved\n")],
+            vec![Caret::at(end)],
+            EditGroup::Separate,
+            Some("Earlier edit"),
+        );
+        let before = state.doc.text();
+        let ranges: Vec<_> = before
+            .match_indices("value")
+            .map(|(offset, _)| r(offset as u32, (offset + 5) as u32))
+            .collect();
+        let (mut state, mut session) = session_on_state(
+            state,
+            ranges.clone(),
+            ranges[0].end(),
+            RenameCheck::identifier_only("value"),
+        );
+        type_text(&mut state, &mut session, "1for");
+        assert!(matches!(session.finish(&mut state), Finish::Refused { .. }));
+        assert_eq!(state.doc.text(), before);
+        assert!(state.doc.is_modified());
+        assert!(state.undo());
+        assert!(state.doc.is_modified());
+        assert!(state.redo());
+        assert_eq!(state.doc.text(), before);
+        assert!(state.doc.is_modified());
     }
 
     #[test]
