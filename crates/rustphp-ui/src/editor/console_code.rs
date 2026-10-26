@@ -274,6 +274,7 @@ mod tests {
     use super::*;
     use crate::editor::Caret;
 
+    #[cfg(feature = "python")]
     fn state_at(text: &str, line: u32, column: u32) -> EditorState {
         let mut s = EditorState::from_text(text, Language::Python);
         s.move_primary_to(Position::new(line, column));
@@ -410,6 +411,7 @@ mod tests {
         assert_eq!(fragment_at_caret(&mut s), sent("a + 1", None));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn caret_line_sends_the_whole_statement() {
         let text = "import math\n\n@decorate\ndef area(r):\n    return math.pi * r ** 2\n\nvalues = [\n    1,\n    2,\n]\nif values:\n    print(1)\nelse:\n    print(2)\n# trailing comment\n";
@@ -460,6 +462,26 @@ mod tests {
         let f = fragment_at_caret(&mut s);
         s.move_primary_to(f.next_caret.unwrap());
         assert_eq!(s.primary_position(), Position::new(1, 2));
+    }
+
+    #[test]
+    fn php_caret_line_and_selection_keep_unicode_and_source_unchanged() {
+        let source = "<?php\n$label = 'π🙂';\n// note\n$label .= 'more';\n";
+        let mut state = EditorState::from_text(source, Language::Php);
+        state.move_primary_to(Position::new(1, 5));
+        assert_eq!(
+            fragment_at_caret(&mut state),
+            sent("$label = 'π🙂';", Some((2, 5)))
+        );
+        let start = state.doc.line_range(1).start();
+        let end = state.doc.line_range(2).end();
+        state.set_carets(vec![Caret::new(start, end)]);
+        assert_eq!(
+            fragment_at_caret(&mut state),
+            sent("$label = 'π🙂';\n// note", None)
+        );
+        assert_eq!(state.doc.text(), source);
+        assert!(!state.doc.can_undo());
     }
 
     #[test]
