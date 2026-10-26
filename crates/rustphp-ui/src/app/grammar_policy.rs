@@ -56,7 +56,6 @@ mod tests {
             ..Default::default()
         };
         for (context, text) in [
-            (Context::Python, "# the the answer happens alot"),
             (Context::Markdown, "the the answer happens alot"),
             (Context::Prose, "the the answer happens alot"),
             (Context::CommitMessage, "the the answer happens alot"),
@@ -73,8 +72,22 @@ mod tests {
             .is_empty());
     }
 
+    #[cfg(feature = "python")]
     #[test]
-    fn actual_app_inputs_invalidate_cache_and_actual_commit_checker_obeys_settings() {
+    fn python_policy_checks_comments() {
+        let settings = InspectionSettings {
+            grammar_language: "en-GB".into(),
+            grammar_disabled_categories: vec!["grammar".into()],
+            ..Default::default()
+        };
+        let issues = check(&settings, "# the the answer happens alot", Context::Python).unwrap();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].rule, "common-mistake");
+    }
+
+    #[cfg(feature = "python")]
+    #[test]
+    fn actual_app_inputs_invalidate_cache() {
         let mut app = super::super::IdeApp::new(rustphp_settings::Settings::default(), None);
         let original = app.analysis_inputs();
         app.settings.inspections.grammar_disabled_categories = vec!["grammar".into()];
@@ -82,6 +95,15 @@ mod tests {
         assert_ne!(original.fingerprint(), filtered.fingerprint());
         app.settings.inspections.grammar_language = "en-GB".into();
         assert_ne!(filtered.fingerprint(), app.analysis_inputs().fingerprint());
+        app.settings.inspections.grammar_language = "fr-FR".into();
+        assert!(!app.analysis_inputs().grammar);
+    }
+
+    #[test]
+    fn actual_commit_checker_obeys_settings() {
+        let mut app = super::super::IdeApp::new(rustphp_settings::Settings::default(), None);
+        app.settings.inspections.grammar_disabled_categories = vec!["grammar".into()];
+        app.settings.inspections.grammar_language = "en-GB".into();
         app.configure_git_grammar();
         app.git_panel.message = "the the answer happens alot".into();
         assert_eq!(app.git_panel.grammar_issues().unwrap().len(), 1);
@@ -92,7 +114,6 @@ mod tests {
         app.settings.inspections.grammar_language = "fr-FR".into();
         app.configure_git_grammar();
         assert!(app.git_panel.grammar_issues().is_err());
-        assert!(!app.analysis_inputs().grammar);
         app.settings.inspections.grammar = false;
         app.configure_git_grammar();
         assert!(app.git_panel.grammar_issues().unwrap().is_empty());

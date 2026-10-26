@@ -1,6 +1,8 @@
 //! Add/show-all interpreter workflows, with all environment tools off the UI thread.
 use super::*;
+#[cfg(feature = "python")]
 use crate::a11y::DialogWindow;
+#[cfg(feature = "python")]
 use rustphp_project::environment_manager::{
     self as manager, Event, Manager, Registry, Request, Task,
 };
@@ -9,23 +11,40 @@ pub(super) struct State {
     #[cfg(feature = "python")]
     skeletons: Option<SkeletonBatch>,
     pub(super) open: bool,
+    #[cfg(feature = "python")]
     manager: Manager,
+    #[cfg(feature = "python")]
     existing: bool,
+    #[cfg(feature = "python")]
     executable: String,
+    #[cfg(feature = "python")]
     base: String,
+    #[cfg(feature = "python")]
     location: String,
+    #[cfg(feature = "python")]
     version: String,
+    #[cfg(feature = "python")]
     name: String,
+    #[cfg(feature = "python")]
     shared: bool,
+    #[cfg(feature = "python")]
     inherit: bool,
+    #[cfg(feature = "python")]
     install: bool,
+    #[cfg(feature = "python")]
     path_input: String,
+    #[cfg(feature = "python")]
     selected: Option<PathBuf>,
+    #[cfg(feature = "python")]
     registry: Registry,
+    #[cfg(feature = "python")]
     task: Option<(PathBuf, Task)>,
+    #[cfg(feature = "python")]
     message: Option<String>,
+    #[cfg(feature = "python")]
     prompted: std::collections::HashSet<PathBuf>,
 }
+#[cfg(feature = "python")]
 const LOCAL_PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 impl Default for State {
     fn default() -> Self {
@@ -33,26 +52,43 @@ impl Default for State {
             #[cfg(feature = "python")]
             skeletons: None,
             open: false,
+            #[cfg(feature = "python")]
             manager: Manager::Virtualenv,
+            #[cfg(feature = "python")]
             existing: false,
             // On Windows `python3` is usually the Microsoft Store alias.
+            #[cfg(feature = "python")]
             executable: LOCAL_PYTHON.into(),
+            #[cfg(feature = "python")]
             base: LOCAL_PYTHON.into(),
+            #[cfg(feature = "python")]
             location: String::new(),
+            #[cfg(feature = "python")]
             version: "3.12".into(),
+            #[cfg(feature = "python")]
             name: String::new(),
+            #[cfg(feature = "python")]
             shared: false,
+            #[cfg(feature = "python")]
             inherit: false,
+            #[cfg(feature = "python")]
             install: true,
+            #[cfg(feature = "python")]
             path_input: String::new(),
+            #[cfg(feature = "python")]
             selected: None,
+            #[cfg(feature = "python")]
             registry: Registry::default(),
+            #[cfg(feature = "python")]
             task: None,
+            #[cfg(feature = "python")]
             message: None,
+            #[cfg(feature = "python")]
             prompted: Default::default(),
         }
     }
 }
+#[cfg(feature = "python")]
 fn registry_path() -> PathBuf {
     manager::registry_path()
 }
