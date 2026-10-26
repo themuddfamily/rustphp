@@ -845,21 +845,45 @@ mod selected_inspection_tests {
         let mut app = IdeApp::new(settings, Some(root.path().to_owned()));
         app.inspect_project();
         wait(&mut app);
-        let php_rows = &app.bg.problems.results.iter().find(|(path, _)| path == &php)
-            .expect("PHP spelling should reach project results").1;
-        assert!(php_rows.iter().any(|(line, _, d)| *line == 1
-            && d.code == "SpellCheckingInspection" && d.message.contains("Recieve")),
-            "{php_rows:?}");
-        assert!(php_rows.iter().any(|(line, _, d)| *line == 2
-            && d.code == "SpellCheckingInspection" && d.message.contains("Helo")),
-            "{php_rows:?}");
-        assert!(app.bg.problems.results.iter().any(|(path, rows)| path == &py
-            && rows.iter().any(|(_, _, d)| d.severity == rustphp_core::Severity::Error)));
+        let php_rows = &app
+            .bg
+            .problems
+            .results
+            .iter()
+            .find(|(path, _)| path == &php)
+            .expect("PHP spelling should reach project results")
+            .1;
+        assert!(
+            php_rows.iter().any(|(line, _, d)| *line == 1
+                && d.code == "SpellCheckingInspection"
+                && d.message.contains("Recieve")),
+            "{php_rows:?}"
+        );
+        assert!(
+            php_rows.iter().any(|(line, _, d)| *line == 2
+                && d.code == "SpellCheckingInspection"
+                && d.message.contains("Helo")),
+            "{php_rows:?}"
+        );
+        assert!(app
+            .bg
+            .problems
+            .results
+            .iter()
+            .any(|(path, rows)| path == &py
+                && rows
+                    .iter()
+                    .any(|(_, _, d)| d.severity == rustphp_core::Severity::Error)));
 
         app.settings.inspections.spelling = false;
         app.inspect_project();
         wait(&mut app);
-        assert!(!app.bg.problems.results.iter().flat_map(|(_, rows)| rows)
+        assert!(!app
+            .bg
+            .problems
+            .results
+            .iter()
+            .flat_map(|(_, rows)| rows)
             .any(|(_, _, d)| d.code == "SpellCheckingInspection"));
     }
 

@@ -1157,7 +1157,10 @@ mod tests {
     #[test]
     fn project_batch_reports_php_spelling_without_losing_python_inspections() {
         let dir = project_with(&[
-            ("src/example.php", "<?php\n// Recieve the payload\necho 'Hello wrold';\n"),
+            (
+                "src/example.php",
+                "<?php\n// Recieve the payload\necho 'Hello wrold';\n",
+            ),
             ("main.py", "import os\n"),
         ]);
         let php_path = dir.path().join("src/example.php");
@@ -1172,30 +1175,69 @@ mod tests {
         };
         let profile = Profile::from_groups("Default", "test", groups);
         let opts = inspection_options(&profile.groups, 120, (3, 12));
-        let found = inspect_files(&analysis, dir.path(), &files, &profile, &opts, Some(&php), |_| {})
-            .unwrap();
-        assert!(found.iter().any(|f| f.path == php_path
-            && f.inspection == "SpellCheckingInspection"
-            && f.message.contains("Recieve")
-            && f.line == 2
-            && f.snippet == "Recieve"), "{found:?}");
-        assert!(found.iter().any(|f| f.path == php_path
-            && f.inspection == "SpellCheckingInspection"
-            && f.message.contains("wrold")
-            && f.line == 3), "{found:?}");
-        assert!(found.iter().any(|f| f.path == py_path && f.inspection == "PyUnusedImports"),
-            "{found:?}");
+        let found = inspect_files(
+            &analysis,
+            dir.path(),
+            &files,
+            &profile,
+            &opts,
+            Some(&php),
+            |_| {},
+        )
+        .unwrap();
+        assert!(
+            found.iter().any(|f| f.path == php_path
+                && f.inspection == "SpellCheckingInspection"
+                && f.message.contains("Recieve")
+                && f.line == 2
+                && f.snippet == "Recieve"),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().any(|f| f.path == php_path
+                && f.inspection == "SpellCheckingInspection"
+                && f.message.contains("wrold")
+                && f.line == 3),
+            "{found:?}"
+        );
+        assert!(
+            found
+                .iter()
+                .any(|f| f.path == py_path && f.inspection == "PyUnusedImports"),
+            "{found:?}"
+        );
 
-        let disabled = Profile::from_groups("Default", "test", rustphp_settings::InspectionSettings {
-            spelling: false,
-            grammar: false,
-            ..Default::default()
-        });
-        let found = inspect_files(&analysis, dir.path(), &files, &disabled, &opts, Some(&php), |_| {})
-            .unwrap();
-        assert!(!found.iter().any(|f| f.inspection == "SpellCheckingInspection"), "{found:?}");
-        assert!(found.iter().any(|f| f.path == py_path && f.inspection == "PyUnusedImports"),
-            "{found:?}");
+        let disabled = Profile::from_groups(
+            "Default",
+            "test",
+            rustphp_settings::InspectionSettings {
+                spelling: false,
+                grammar: false,
+                ..Default::default()
+            },
+        );
+        let found = inspect_files(
+            &analysis,
+            dir.path(),
+            &files,
+            &disabled,
+            &opts,
+            Some(&php),
+            |_| {},
+        )
+        .unwrap();
+        assert!(
+            !found
+                .iter()
+                .any(|f| f.inspection == "SpellCheckingInspection"),
+            "{found:?}"
+        );
+        assert!(
+            found
+                .iter()
+                .any(|f| f.path == py_path && f.inspection == "PyUnusedImports"),
+            "{found:?}"
+        );
     }
 
     fn project_with(files: &[(&str, &str)]) -> tempfile::TempDir {
