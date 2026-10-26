@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct CopyTarget {
     path: PathBuf,
     line: Option<usize>,
+    #[cfg(feature = "python")]
     definitions: Vec<String>,
 }
 impl CopyTarget {
@@ -13,6 +14,7 @@ impl CopyTarget {
         Self {
             path,
             line,
+            #[cfg(feature = "python")]
             definitions: Vec::new(),
         }
     }
@@ -99,6 +101,7 @@ impl IdeApp {
         let tab = self.tabs.get_mut(index)?;
         let path = tab.state.path.clone()?;
         let line = tab.state.doc.line_of(tab.state.primary().head()) + 1;
+        #[cfg(feature = "python")]
         let definitions = if tab.state.language == Language::Python {
             tab.state
                 .breadcrumbs()
@@ -111,6 +114,7 @@ impl IdeApp {
         Some(CopyTarget {
             path,
             line: Some(line),
+            #[cfg(feature = "python")]
             definitions,
         })
     }
@@ -251,6 +255,7 @@ mod tests {
         let target = CopyTarget {
             path: "/p/extra/src/深/é.py".into(),
             line: Some(12),
+            #[cfg(feature = "python")]
             definitions: Vec::new(),
         };
         let items = path_items(
