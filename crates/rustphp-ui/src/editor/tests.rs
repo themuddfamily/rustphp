@@ -245,6 +245,7 @@ fn occurrences_and_extend_selection() {
     assert_eq!(e.doc.slice(e.primary().range()), "hello world");
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn syntax_aware_extend_and_navigation() {
     let mut e = ed("def f(x):\n    return g(x + 1)\n\nclass C:\n    pass\n");
@@ -567,6 +568,7 @@ fn folded_lines(e: &mut EditorState) -> Vec<(usize, usize)> {
     e.hidden_line_ranges()
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn folds_follow_edits_and_undo() {
     let mut e = ed("x = 1\ndef f():\n    a = 1\n    b = 2\nz = 3\n");
@@ -589,6 +591,7 @@ fn folds_follow_edits_and_undo() {
     assert_eq!(folded_lines(&mut e), vec![(4, 5)]);
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn collapsing_moves_the_caret_out_and_arrows_skip_folds() {
     let mut e = ed("x = 1\ndef f():\n    a = 1\n    b = 2\nz = 3\n");
@@ -632,6 +635,7 @@ fn collapsing_moves_the_caret_out_and_arrows_skip_folds() {
     assert_eq!(folded_lines(&mut t), vec![(1, 2)]);
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn imports_and_docstrings_collapse_by_default_once() {
     let src = "import os\nimport sys\n\ndef f():\n    \"\"\"Doc\n    more.\"\"\"\n    return 1\n";
@@ -663,6 +667,30 @@ fn php_imports_and_phpdoc_follow_collapse_defaults() {
     let mut e = EditorState::from_text(src, Language::Php);
     e.apply_default_folds(false, true);
     assert_eq!(folded_lines(&mut e), vec![(5, 6)]);
+}
+
+#[test]
+fn php_function_fold_survives_prefix_edit_undo_and_caret_reveal() {
+    let source = "<?php\nfunction run(): void {\n    echo 1;\n    echo 2;\n}\necho 3;\n";
+    let mut editor = EditorState::from_text(source, Language::Php);
+    editor.toggle_fold_at_line(1);
+    let hidden = folded_lines(&mut editor);
+    assert!(!hidden.is_empty());
+    editor.set_carets(vec![Caret::at(ts(0))]);
+    editor.paste("\n", &opts());
+    assert_eq!(
+        folded_lines(&mut editor),
+        hidden
+            .iter()
+            .map(|(start, end)| (start + 1, end + 1))
+            .collect::<Vec<_>>()
+    );
+    assert!(editor.undo());
+    assert_eq!(editor.doc.text(), source);
+    assert_eq!(folded_lines(&mut editor), hidden);
+    let inside = editor.doc.position_to_offset(Position::new(3, 4));
+    editor.reveal_offset(inside);
+    assert!(folded_lines(&mut editor).is_empty());
 }
 
 #[test]
@@ -780,6 +808,7 @@ fn shrink_selection_forgets_steps_after_the_caret_moved() {
     assert_eq!(e.primary_position(), Position::new(3, 0));
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn line_commands_take_collapsed_folds_along() {
     let src = "def f():\n    a = 1\n    b = 2\nx = 0\n";
@@ -806,6 +835,7 @@ fn line_commands_take_collapsed_folds_along() {
     assert_eq!(e.doc.text(), "x = 0\ndef f():\n    a = 1\n    b = 2\n");
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn breadcrumbs_at_column_one_of_a_class_name_it() {
     let src = "def greet():\n    return 1\n\n\nclass Greeter:\n    def say(self):\n        pass\n";
