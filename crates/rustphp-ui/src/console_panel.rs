@@ -750,6 +750,7 @@ impl PythonConsole {
 
     /// Isolated bounded overlay: runtime-only globals remain Any, then successful
     /// statements refine names before the current input is inspected.
+    #[cfg(feature = "python")]
     pub fn update_semantic_inspections(
         &mut self,
         project: &rustphp_semantic::Analysis,
@@ -2233,6 +2234,7 @@ mod scientific_console_tests {
             .iter()
             .any(|diagnostic| diagnostic.message.contains("unknown_attribute")));
     }
+    #[cfg(feature = "python")]
     #[test]
     fn oversized_console_input_is_not_analyzed() {
         let root = Path::new("/rustphp-console-overlay-fixture");

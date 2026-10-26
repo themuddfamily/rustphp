@@ -600,6 +600,7 @@ mod tests {
         assert_eq!(app.tabs[0].state.doc.text(), before);
         assert_eq!(app.tabs[0].state.doc.version(), version);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn actual_diagram_activation_moves_keyboard_focus_and_enter_navigates() {
         let (root, mut app, ctx) = fixture();
