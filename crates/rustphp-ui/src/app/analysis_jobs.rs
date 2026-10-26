@@ -1,22 +1,25 @@
-//! Background analysis of the active editor (roadmap §2.2 "Performance").
+//! Editor analysis jobs and shared, version-safe quick-fix access.
 //!
-//! Inspections, grammar and spelling checks, docstring and regex checks and
-//! inlay hints used to run on the UI thread 0.3 s after the last keystroke;
-//! they now run on a worker (a hidden background task). An edit cancels the
-//! run it makes obsolete — the token is checked between inspections — and
-//! finished results are cached by file, content hash, settings and the
-//! analysis database's revision of everything else, so undoing an edit (or
-//! coming back to any analysed state) shows its results at once. The cache
-//! holds at most [`CACHE_CAPACITY`] results and [`CACHE_BYTES`] retained bytes
-//! (least recently used first out).
+//! Python inference runs on a cancellable worker and caches results by file,
+//! contents, settings and database revision. PHP diagnostics are produced by
+//! the native editor and quality-tool pipelines, not this Python scheduler;
+//! their external quick fixes still use [`current_quick_fixes`] so stale edits
+//! cannot be applied to newer text.
 
+#[cfg(feature = "python")]
 use std::collections::hash_map::DefaultHasher;
+#[cfg(feature = "python")]
 use std::collections::HashMap;
+#[cfg(feature = "python")]
 use std::hash::{Hash, Hasher};
+#[cfg(feature = "python")]
 use std::sync::Weak;
+#[cfg(feature = "python")]
 use std::time::Instant;
 
+#[cfg(feature = "python")]
 use rustphp_core::{CancellationToken, Cancelled, TaskError, TaskHandle, TaskManager};
+#[cfg(feature = "python")]
 use rustphp_semantic::FileInfo;
 
 use super::*;
@@ -25,17 +28,21 @@ use super::*;
 /// never a document version, so the editor shows syntax errors meanwhile
 /// (as it always did between an edit and the analysis), and a reset to
 /// `None` while the run is in flight marks its result stale.
+#[cfg(feature = "python")]
 pub(super) const PENDING: u64 = u64::MAX;
 
 /// Analysis results kept by the cache.
+#[cfg(feature = "python")]
 const CACHE_CAPACITY: usize = 48;
 /// Retained result payloads, including quick-fix replacement strings.
+#[cfg(feature = "python")]
 const CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Quiet time after the last edit before the analysis starts (seconds).
 pub(super) const DEBOUNCE: f64 = 0.3;
 
 /// Everything the editor shows from one analysis run.
+#[cfg(feature = "python")]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct FileAnalysis {
     pub diagnostics: Vec<rustphp_core::Diagnostic>,
@@ -44,6 +51,7 @@ pub(super) struct FileAnalysis {
 }
 
 /// What a run depends on besides the file and the analysis database.
+#[cfg(feature = "python")]
 #[derive(Clone)]
 pub(super) struct AnalysisInputs {
     pub inspections: InspectionOptions,
@@ -58,6 +66,7 @@ pub(super) struct AnalysisInputs {
     pub index: crate::symbol_index::IndexSnapshot,
 }
 
+#[cfg(feature = "python")]
 impl AnalysisInputs {
     /// Hash of the settings that change the results; the shared symbol list
     /// and dictionary are compared by identity ([`SharedId`]).
@@ -144,23 +153,28 @@ impl AnalysisInputs {
 /// the allocation outlives the key and a later `Arc` cannot reuse its
 /// address while the key exists (only the counters and the value's inline
 /// part stay allocated; a `Vec`'s or a dictionary's heap data is freed).
+#[cfg(feature = "python")]
 #[derive(Clone, Debug)]
 struct SharedId<T>(Weak<T>);
 
+#[cfg(feature = "python")]
 impl<T> SharedId<T> {
     fn of(arc: &Arc<T>) -> Self {
         Self(Arc::downgrade(arc))
     }
 }
 
+#[cfg(feature = "python")]
 impl<T> PartialEq for SharedId<T> {
     fn eq(&self, other: &Self) -> bool {
         Weak::ptr_eq(&self.0, &other.0)
     }
 }
 
+#[cfg(feature = "python")]
 impl<T> Eq for SharedId<T> {}
 
+#[cfg(feature = "python")]
 impl<T> Hash for SharedId<T> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         (self.0.as_ptr() as *const () as usize).hash(state);
@@ -171,6 +185,7 @@ impl<T> Hash for SharedId<T> {
 /// the next check of `token` once it is cancelled. Inference started by the
 /// checks stops as soon as the token is cancelled too, so an edit ends the
 /// obsolete run within milliseconds rather than after its current check.
+#[cfg(feature = "python")]
 pub(super) fn analyze_file(
     analysis: &Analysis,
     file: &Arc<FileInfo>,
@@ -182,6 +197,7 @@ pub(super) fn analyze_file(
     })
 }
 
+#[cfg(feature = "python")]
 fn analyze_file_inner(
     analysis: &Analysis,
     file: &Arc<FileInfo>,
@@ -258,8 +274,9 @@ fn analyze_file_inner(
 }
 
 /// The quick fixes of `state` when they were computed for its current text.
-/// After an edit their ranges point at other text (applying one would
-/// corrupt the file); in Power Save Mode nothing recomputes them at all.
+/// PHP external annotators use this same versioned editor action path without
+/// Python inference. After an edit their ranges point at other text (applying
+/// one would corrupt the file); in Power Save Mode nothing recomputes them.
 pub(super) fn current_quick_fixes(
     state: &crate::editor::EditorState,
 ) -> std::borrow::Cow<'_, [(TextRange, Vec<inspections::QuickFix>)]> {
@@ -284,6 +301,7 @@ pub(super) fn current_quick_fixes(
     }
 }
 
+#[cfg(feature = "python")]
 fn content_hash(text: &str) -> u64 {
     let mut h = DefaultHasher::new();
     text.hash(&mut h);
@@ -291,6 +309,7 @@ fn content_hash(text: &str) -> u64 {
 }
 
 /// An LRU with independent entry-count and retained-payload limits.
+#[cfg(feature = "python")]
 pub(super) struct LruCache<K, V> {
     map: HashMap<K, (V, u64, usize)>,
     tick: u64,
@@ -298,6 +317,7 @@ pub(super) struct LruCache<K, V> {
     max_bytes: usize,
     bytes: usize,
 }
+#[cfg(feature = "python")]
 impl<K: Hash + Eq, V: Clone> LruCache<K, V> {
     #[cfg(test)]
     pub fn new(capacity: usize) -> Self {
@@ -374,6 +394,7 @@ impl<K: Hash + Eq, V: Clone> LruCache<K, V> {
     }
 }
 
+#[cfg(feature = "python")]
 impl FileAnalysis {
     fn retained_bytes(&self) -> usize {
         let mut bytes =
@@ -422,6 +443,7 @@ impl FileAnalysis {
     }
 }
 
+#[cfg(feature = "python")]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct CacheKey {
     path: PathBuf,
@@ -437,6 +459,7 @@ struct CacheKey {
     editorconfig: rustphp_settings::editorconfig::EditorConfigProps,
 }
 
+#[cfg(feature = "python")]
 struct Job {
     measurement: u64,
     path: PathBuf,
@@ -449,6 +472,7 @@ struct Job {
 }
 
 /// Outcome of [`AnalysisScheduler::request`].
+#[cfg(feature = "python")]
 #[derive(Debug)]
 pub(super) enum Request {
     /// A cached result for exactly this state.
@@ -460,6 +484,7 @@ pub(super) enum Request {
 }
 
 /// Runs the active editor's analysis in the background and caches results.
+#[cfg(feature = "python")]
 pub(super) struct AnalysisScheduler {
     cache: LruCache<CacheKey, Arc<FileAnalysis>>,
     /// The analysis database the cache belongs to (a new one, after an
@@ -472,6 +497,7 @@ pub(super) struct AnalysisScheduler {
     pub cache_hits: u64,
 }
 
+#[cfg(feature = "python")]
 impl Default for AnalysisScheduler {
     fn default() -> Self {
         Self {
@@ -485,6 +511,7 @@ impl Default for AnalysisScheduler {
     }
 }
 
+#[cfg(feature = "python")]
 impl AnalysisScheduler {
     /// Whether a run for `path` at `version` is in flight.
     pub fn is_running(&self, path: &Path, version: u64) -> bool {
@@ -656,6 +683,7 @@ impl AnalysisScheduler {
 pub(super) const BACKGROUND_SYNC_BYTES: usize = 48 * 1024;
 
 /// A push of editor text into the analysis database running off the UI thread.
+#[cfg(feature = "python")]
 struct TextPush {
     path: PathBuf,
     document: rustphp_text::DocumentId,
@@ -669,6 +697,7 @@ struct TextPush {
 /// newest text. Until a push lands, analysis consumers see the previous,
 /// complete version of the file (stale but consistent), and features that
 /// need the current text push it synchronously ([`TextSync::push_now`]).
+#[cfg(feature = "python")]
 #[derive(Default)]
 pub(super) struct TextSync {
     job: std::sync::Mutex<Option<TextPush>>,
@@ -676,6 +705,7 @@ pub(super) struct TextSync {
     seen: HashMap<PathBuf, (rustphp_text::DocumentId, u64)>,
 }
 
+#[cfg(feature = "python")]
 impl TextSync {
     /// Notes the document version of `path`: true when it is new (an edit).
     pub fn observe(
@@ -767,16 +797,19 @@ impl TextSync {
 }
 
 /// Usages of the identifier under the caret, `(range, is_write)`.
+#[cfg(feature = "python")]
 type UsageRanges = Vec<(TextRange, bool)>;
 
 /// Finds the usages of the identifier under the caret of a large file off
 /// the UI thread (resolving a name runs the flow analysis of its scope).
+#[cfg(feature = "python")]
 #[derive(Default)]
 pub(super) struct UsageHighlightJob {
     /// `(path, (document version, caret), run)`.
     job: Option<(PathBuf, (u64, TextSize), TaskHandle<UsageRanges>)>,
 }
 
+#[cfg(feature = "python")]
 impl UsageHighlightJob {
     /// Starts finding the usages at `caret` of `file` (replacing any run).
     pub fn start(&mut self, analysis: &Arc<Analysis>, file: Arc<FileInfo>, key: (u64, TextSize)) {
@@ -814,6 +847,7 @@ impl UsageHighlightJob {
     }
 }
 
+#[cfg(feature = "python")]
 impl IdeApp {
     pub(super) fn analysis_inputs_for(&self, path: &Path) -> AnalysisInputs {
         let mut inputs = self.analysis_inputs();
@@ -1269,6 +1303,35 @@ fn apply_framework_catalog(
     inputs.fixtures_complete |= catalog.fixtures_complete;
 }
 
+// Shared editor actions must remain available in the PHP-only build: native
+// PHP inspections publish versioned external fixes, not Python DB results.
+#[cfg(test)]
+mod editor_fix_tests {
+    use super::*;
+    use crate::editor::{Caret, EditOptions, EditorState, Language};
+
+    #[test]
+    fn php_external_fixes_survive_without_python_analysis_and_expire_on_edit() {
+        let mut state = EditorState::from_text("<?php $value = 1;", Language::Php);
+        let range = TextRange::new(TextSize::new(6), TextSize::new(12));
+        state.external_fixes = Some((
+            state.doc.version(),
+            vec![(
+                range,
+                vec![inspections::QuickFix {
+                    title: "Fix PHP diagnostic".into(),
+                    edits: vec![(range, "$updated".into())],
+                }],
+            )],
+        ));
+        assert_eq!(current_quick_fixes(&state).len(), 1);
+        state.set_carets(vec![Caret::at(TextSize::new(0))]);
+        state.insert_text(" ", &EditOptions::default());
+        assert!(current_quick_fixes(&state).is_empty());
+    }
+}
+
+#[cfg(feature = "python")]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2030,6 +2093,7 @@ mod tests {
     }
 }
 
+#[cfg(feature = "python")]
 #[cfg(test)]
 #[path = "typing_latency_tests.rs"]
 mod typing_latency_tests;
