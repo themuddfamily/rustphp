@@ -14,10 +14,6 @@ pub(super) struct InlineState {
     options: InlineOptions,
     error: Option<String>,
 }
-/// `Dialog::Inline` is retained for shared dialog dispatch, but PHP uses
-/// `Dialog::PhpRefactor` and never constructs this Python planner state.
-#[cfg(not(feature = "python"))]
-pub(super) struct InlineState;
 impl IdeApp {
     #[cfg(feature = "python")]
     pub(super) fn open_inline(&mut self) {
@@ -106,11 +102,6 @@ impl IdeApp {
         if !self.php_refactor_action(Action::Inline) {
             self.set_status("Inline is unavailable for this file");
         }
-    }
-    #[cfg(not(feature = "python"))]
-    pub(super) fn inline_dialog(&mut self, _ctx: &egui::Context, _state: impl AsRef<InlineState>) {
-        self.set_status("Inline source changed; reopen the action");
-        self.focus_editor = true;
     }
 }
 

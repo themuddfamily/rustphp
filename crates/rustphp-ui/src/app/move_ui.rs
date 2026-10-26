@@ -281,11 +281,7 @@ fn kind_label(kind: MoveKind) -> &'static str {
     }
 }
 
-// app.rs retains its shared Move dialog variant and Move Symbol action in
-// PHP-only builds. Route those requests to the native PHP Move refactoring.
-#[cfg(not(feature = "python"))]
-pub(super) struct MoveState;
-
+// The PHP-only Move action routes to the native PHP refactoring dialog.
 #[cfg(not(feature = "python"))]
 impl IdeApp {
     pub(super) fn open_move_dialog(&mut self) {
@@ -294,11 +290,6 @@ impl IdeApp {
         } else {
             self.set_status("Move Symbol requires a PHP source file");
         }
-    }
-
-    pub(super) fn draw_move_dialog(&mut self, _ctx: &egui::Context, _state: impl AsRef<MoveState>) {
-        // The Python Move dialog cannot be opened in a PHP-only build.
-        self.focus_editor = true;
     }
 }
 

@@ -337,12 +337,7 @@ fn destination_label(destination: CallableDestination) -> &'static str {
     }
 }
 
-// app.rs retains the shared Extract dialog variant and action call sites in
-// PHP-only builds. Native PHP extraction is handled by php_refactor_action;
-// never construct a Python extraction planner without the Python feature.
-#[cfg(not(feature = "python"))]
-pub(super) struct ExtractState;
-
+// Native PHP extraction uses PhpRefactor, not the Python Extract dialog.
 #[cfg(not(feature = "python"))]
 impl IdeApp {
     pub(super) fn open_extract_dialog(&mut self, request: ExtractRequest, _range: TextRange) {
@@ -355,15 +350,6 @@ impl IdeApp {
         } else {
             self.set_status("Extraction requires a PHP source file");
         }
-    }
-
-    pub(super) fn draw_extract_dialog(
-        &mut self,
-        _ctx: &egui::Context,
-        _state: impl std::ops::Deref<Target = ExtractState>,
-    ) {
-        // A Python extraction popup cannot be created in a PHP-only build.
-        self.focus_editor = true;
     }
 }
 

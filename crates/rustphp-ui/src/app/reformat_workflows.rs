@@ -47,10 +47,6 @@ pub(super) struct ReformatState {
     silent: bool,
     error: Option<String>,
 }
-// Kept for the app's dialog variant; PHP formatting bypasses the Python dialog.
-#[cfg(not(feature = "python"))]
-pub(super) struct ReformatState;
-
 #[cfg(feature = "python")]
 struct Input {
     path: PathBuf,
@@ -1316,14 +1312,6 @@ impl IdeApp {
 
     pub(super) fn reformat_directory_dialog(&mut self, _path: PathBuf, _action: Action) {
         self.set_status("Directory reformatting is not available in this build");
-    }
-
-    pub(super) fn draw_reformat_dialog(
-        &mut self,
-        _ctx: &egui::Context,
-        _state: impl std::ops::Deref<Target = ReformatState>,
-    ) {
-        self.set_status("Reformat File uses the native PHP formatter");
     }
 
     pub(super) fn poll_reformat_workflow(&mut self) {}
