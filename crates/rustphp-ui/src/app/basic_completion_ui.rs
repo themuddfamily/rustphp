@@ -697,7 +697,7 @@ impl IdeApp {
         }
         #[cfg(feature = "python")]
         {
-            return self.open_python_basic_completion(explicit);
+            self.open_python_basic_completion(explicit)
         }
         #[cfg(not(feature = "python"))]
         {

@@ -197,7 +197,7 @@ impl IdeApp {
         };
         #[cfg(feature = "python")]
         {
-            inputs.grammar_policy = grammar_policy.clone();
+            inputs.grammar_policy = grammar_policy;
         }
         let dictionary = (code == "SpellCheckingInspection"
             || (code == "*" && self.settings.inspections.spelling))

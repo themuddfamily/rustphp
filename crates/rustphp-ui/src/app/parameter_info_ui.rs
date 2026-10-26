@@ -90,7 +90,7 @@ impl ParameterInfoUi {
     pub(super) fn lookup_pending(&self) -> bool {
         #[cfg(feature = "python")]
         {
-            return self.job.is_some();
+            self.job.is_some()
         }
         #[cfg(not(feature = "python"))]
         {

@@ -737,7 +737,7 @@ impl IdeApp {
                 }
                 inputs.inspections.policy = self.bg.problems.infrastructure.policy.clone();
                 inputs.grammar = grammar;
-                inputs.grammar_policy = grammar_policy.clone();
+                inputs.grammar_policy = grammar_policy;
                 inputs.dictionary = dictionary.clone();
             }
             let language = self.tabs[index].state.language;
