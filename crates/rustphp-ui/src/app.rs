@@ -9390,7 +9390,11 @@ impl IdeApp {
             {
                 self.toggle_php_listening();
             }
-            if ui.button("Browser helper…").on_hover_text("PHP debug bookmarklets and browser extensions").clicked() {
+            if ui
+                .button("Browser helper…")
+                .on_hover_text("PHP debug bookmarklets and browser extensions")
+                .clicked()
+            {
                 self.open_php_browser_helper();
             }
             if ui
