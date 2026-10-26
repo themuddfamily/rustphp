@@ -118,6 +118,7 @@ fn project_live_flag_roundtrips_and_disabled_tokens_remain_literal() {
     );
     assert!(app.template_session.is_none());
 }
+#[cfg(feature = "python")]
 #[test]
 fn nested_editorconfig_controls_new_file_formatter_and_project_override() {
     let mut template = FileTemplate::new(
@@ -316,6 +317,7 @@ fn real_project_settings_checkbox_and_save_publish_live_flag_with_description() 
 
 // Native transport frames retain the complete InputPlayer input, including
 // focused/modifiers/time. Existing event-only fixtures keep their old helper.
+#[cfg(feature = "python")]
 fn transport_frame(app: &mut IdeApp, ctx: &egui::Context, raw: egui::RawInput) {
     ctx.run_ui(raw, |ui| {
         app.global_shortcuts(ui);
@@ -325,6 +327,7 @@ fn transport_frame(app: &mut IdeApp, ctx: &egui::Context, raw: egui::RawInput) {
     .drop_without_applying_deltas();
 }
 
+#[cfg(feature = "python")]
 fn transport_input(time: f64) -> egui::RawInput {
     egui::RawInput {
         time: Some(time),
@@ -336,6 +339,7 @@ fn transport_input(time: f64) -> egui::RawInput {
     }
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn native_transport_live_end_after_expression_uses_nested_style_and_separate_final_edit() {
     let mut template = FileTemplate::new(
@@ -419,6 +423,7 @@ fn native_transport_live_end_after_expression_uses_nested_style_and_separate_fin
     );
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn live_end_formatting_after_number_and_within_unicode_literal_has_exact_caret() {
     for (body, expected, end) in [
