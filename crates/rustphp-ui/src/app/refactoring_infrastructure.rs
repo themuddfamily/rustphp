@@ -1083,6 +1083,7 @@ impl IdeApp {
                 errors.push(format!("Rollback could not restore all files: {error}"));
             }
             self.invalidate_analysis_paths(&touched_paths);
+            #[cfg(feature = "python")]
             self.sync_analysis_now();
             if let Some(project) = &mut self.project {
                 project.tree.invalidate_all();
@@ -1143,6 +1144,7 @@ impl IdeApp {
         }
         self.invalidate_analysis_paths(&touched_paths);
         self.reload_changed_files();
+        #[cfg(feature = "python")]
         self.sync_analysis_now();
         self.set_status(format!("{title}: {} file operation(s) applied", ops.len()));
         Vec::new()
@@ -1367,6 +1369,7 @@ impl IdeApp {
             self.invalidate_analysis_paths(&fs.roots);
         }
         self.reload_changed_files();
+        #[cfg(feature = "python")]
         self.sync_analysis_now();
         if let Some(project) = &mut self.project {
             project.tree.invalidate_all();
