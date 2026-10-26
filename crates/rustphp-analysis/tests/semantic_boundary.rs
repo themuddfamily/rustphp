@@ -11,7 +11,8 @@ fn shared_fixes_and_native_php_inspections_work_in_both_modes() {
         edits: vec![],
     };
     assert!(!fix.is_suppression());
-    let _: Vec<Problem> = file_analysis::spelling_problems(&[], DictionaryActionPolicy::ReplacementsOnly);
+    let _: Vec<Problem> =
+        file_analysis::spelling_problems(&[], DictionaryActionPolicy::ReplacementsOnly);
 
     let path = Path::new("/project/boundary.php");
     let source = MemorySource::new();
@@ -19,7 +20,8 @@ fn shared_fixes_and_native_php_inspections_work_in_both_modes() {
     let db = PhpDb::new(Arc::new(source));
     assert!(rustphp_analysis::php::inspect(&db, path)
         .iter()
-        .any(|problem| problem.diagnostic.code == rustphp_analysis::php::registry::UNDEFINED_VARIABLE));
+        .any(|problem| problem.diagnostic.code
+            == rustphp_analysis::php::registry::UNDEFINED_VARIABLE));
 }
 
 #[cfg(feature = "python")]
@@ -29,7 +31,10 @@ fn python_analysis_remains_available_when_opted_in() {
     use rustphp_semantic::Analysis;
 
     let db = Analysis::for_project(Path::new("/project"));
-    let id = db.set_file_text(Path::new("/project/boundary.py"), "def f():\n    missing = 1\n");
+    let id = db.set_file_text(
+        Path::new("/project/boundary.py"),
+        "def f():\n    missing = 1\n",
+    );
     let file = db.file(id).expect("Python semantic file");
     assert!(inspect(&db, &file, &InspectionOptions::default())
         .iter()

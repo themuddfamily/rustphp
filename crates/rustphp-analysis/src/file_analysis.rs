@@ -3,9 +3,9 @@
 #[cfg(feature = "python")]
 use crate::inspections::{self, InspectionOptions};
 pub use crate::inspections::{Problem, QuickFix};
-use rustphp_core::{Diagnostic, Severity, TextRange, TextSize};
 #[cfg(feature = "python")]
 use rustphp_core::{CancellationToken, Cancelled};
+use rustphp_core::{Diagnostic, Severity, TextRange, TextSize};
 #[cfg(feature = "python")]
 use rustphp_semantic::{Analysis, FileInfo};
 #[cfg(feature = "python")]
