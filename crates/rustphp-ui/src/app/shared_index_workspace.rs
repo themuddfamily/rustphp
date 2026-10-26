@@ -1,13 +1,19 @@
 //! Global cache transfer ownership, independent of the currently selected project.
 use super::*;
+#[cfg(feature = "python")]
 use crate::shared_index_download::{self, Ready, Request};
+#[cfg(feature = "python")]
 use rustphp_core::{TaskHandle, TaskManager};
 #[derive(Default)]
 pub(super) struct State {
+    #[cfg(feature = "python")]
     job: Option<TaskHandle<Ready>>,
+    #[cfg(feature = "python")]
     host: String,
+    #[cfg(feature = "python")]
     pub notice: String,
 }
+#[cfg(feature = "python")]
 impl Drop for State {
     fn drop(&mut self) {
         if let Some(job) = &self.job {
@@ -16,6 +22,7 @@ impl Drop for State {
     }
 }
 impl IdeApp {
+    #[cfg(feature = "python")]
     pub(super) fn shared_index_download_ui(&mut self, ui: &mut egui::Ui) {
         ui.separator();
         ui.strong("Download prebuilt standard-library and package indexes");
@@ -63,6 +70,7 @@ impl IdeApp {
             self.stop_shared_index_download(None);
         }
     }
+    #[cfg(feature = "python")]
     fn start_shared_index_download(&mut self) {
         if self.shared_index_download.job.is_some() {
             return;
@@ -87,6 +95,7 @@ impl IdeApp {
         self.shared_index_download.host = host;
         self.shared_index_download.notice.clear();
     }
+    #[cfg(feature = "python")]
     pub(super) fn poll_shared_index_download(&mut self, ctx: &egui::Context) {
         let result = self
             .shared_index_download
@@ -127,12 +136,14 @@ impl IdeApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
     }
+    #[cfg(feature = "python")]
     pub(super) fn shared_index_download_owner(&self) -> Option<(u64, String)> {
         self.shared_index_download
             .job
             .as_ref()
             .map(|job| (job.id(), self.shared_index_download.host.clone()))
     }
+    #[cfg(feature = "python")]
     pub(super) fn shared_index_download_stamp(&self) -> String {
         format!(
             "{:?}",
@@ -142,6 +153,7 @@ impl IdeApp {
                 .map(|job| (job.id(), job.is_cancelled()))
         )
     }
+    #[cfg(feature = "python")]
     pub(super) fn stop_shared_index_download(&mut self, id: Option<u64>) {
         if let Some(job) = self
             .shared_index_download
@@ -152,4 +164,18 @@ impl IdeApp {
             job.cancel();
         }
     }
+
+    // PHP still queries task ownership and stamps from the generic window/task UI.
+    #[cfg(not(feature = "python"))]
+    pub(super) fn shared_index_download_owner(&self) -> Option<(u64, String)> {
+        None
+    }
+
+    #[cfg(not(feature = "python"))]
+    pub(super) fn shared_index_download_stamp(&self) -> String {
+        "None".into()
+    }
+
+    #[cfg(not(feature = "python"))]
+    pub(super) fn stop_shared_index_download(&mut self, _id: Option<u64>) {}
 }

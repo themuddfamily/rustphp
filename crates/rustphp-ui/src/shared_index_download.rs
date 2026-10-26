@@ -1,5 +1,6 @@
 //! Downloaded bundles are checked and staged by the worker; the UI publishes only
 //! its still-owned successful result. Cancellation drops the staged replacement.
+#![cfg(feature = "python")]
 #[cfg(test)]
 mod configured_https_tests;
 use rustphp_core::{ProgressReporter, TaskError};
