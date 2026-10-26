@@ -1314,19 +1314,29 @@ mod editor_fix_tests {
     fn php_external_fixes_survive_without_python_analysis_and_expire_on_edit() {
         let mut state = EditorState::from_text("<?php $value = 1;", Language::Php);
         let range = TextRange::new(TextSize::new(6), TextSize::new(12));
+        state.quick_fixes = vec![(
+            range,
+            vec![inspections::QuickFix {
+                title: "Fix native PHP diagnostic".into(),
+                edits: vec![(range, "$native".into())],
+            }],
+        )];
+        state.semantic_version = Some(state.doc.version());
         state.external_fixes = Some((
             state.doc.version(),
             vec![(
                 range,
                 vec![inspections::QuickFix {
-                    title: "Fix PHP diagnostic".into(),
-                    edits: vec![(range, "$updated".into())],
+                    title: "Fix PHP quality-tool diagnostic".into(),
+                    edits: vec![(range, "$external".into())],
                 }],
             )],
         ));
-        assert_eq!(current_quick_fixes(&state).len(), 1);
+        assert_eq!(current_quick_fixes(&state).len(), 2);
         state.set_carets(vec![Caret::at(TextSize::new(0))]);
         state.insert_text(" ", &EditOptions::default());
+        assert!(!state.quick_fixes.is_empty());
+        assert!(state.external_fixes.is_some());
         assert!(current_quick_fixes(&state).is_empty());
     }
 }
