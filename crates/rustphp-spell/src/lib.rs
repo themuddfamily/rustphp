@@ -6,18 +6,18 @@
 //!   vocabulary and programming jargon) and user/project words, with
 //!   case-insensitive lookups that understand `camelCase` and `snake_case`,
 //!   and "Change to…" suggestions ([`Dictionary::suggest`]).
-//! * [`check_text`] / [`check_php`] / [`check_plain_text`]: the [`Typo`]s of
-//!   Python source, PHP source (native PHP lexer) or prose, with byte ranges
-//!   and suggestions.
+//! * `check_text` (with `python`), [`check_php`] and [`check_plain_text`]:
+//!   the [`Typo`]s of Python source, PHP source (native PHP lexer) or prose,
+//!   with byte ranges and suggestions.
 //! * [`split_identifier`]: camel-case, snake-case and digit word splitting.
 //! * [`load_user_words`], [`add_user_word`], [`remove_user_word`]: the
 //!   persisted user dictionary ("Save to dictionary").
 //!
 //! ```
-//! use rustphp_spell::{check_text, CheckOptions, Dictionary};
+//! use rustphp_spell::{check_php, CheckOptions, Dictionary};
 //!
 //! let dict = Dictionary::bundled();
-//! let typos = check_text("# Recieve the data\nx = 1\n", &dict, CheckOptions::default());
+//! let typos = check_php("<?php // Recieve the data\n", &dict, CheckOptions::default());
 //! assert_eq!(typos[0].word, "Recieve");
 //! assert_eq!(typos[0].suggestions[0], "Receive");
 //! ```
@@ -28,6 +28,7 @@
 
 mod bundled;
 mod check;
+#[cfg(feature = "python")]
 mod decl;
 mod dictionary;
 mod distance;
@@ -35,8 +36,10 @@ mod split;
 mod user_dict;
 mod vocab;
 
+#[cfg(feature = "python")]
+pub use check::check_text;
 pub use check::{
-    check_php, check_plain_text, check_text, CheckOptions, Typo, TypoKind, DEFAULT_MAX_SUGGESTIONS,
+    check_php, check_plain_text, CheckOptions, Typo, TypoKind, DEFAULT_MAX_SUGGESTIONS,
 };
 pub use dictionary::{Dictionary, MAX_SUGGESTION_DISTANCE};
 pub use rustphp_core::{TextRange, TextSize};

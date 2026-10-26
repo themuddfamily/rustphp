@@ -1,13 +1,15 @@
-//! Finding typos: [`check_text`] for Python source and [`check_plain_text`]
-//! for Markdown documents, commit messages and other prose.
+//! Finding typos: `check_text` for Python source (when enabled) and
+//! [`check_plain_text`] for Markdown documents, commit messages and other prose.
 
 use std::collections::HashMap;
 use std::ops::Range;
 
 use rustphp_core::{TextRange, TextSize};
+#[cfg(feature = "python")]
 use rustphp_syntax::SyntaxKind::*;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "python")]
 use crate::decl::declared_identifiers;
 use crate::dictionary::{recase, Dictionary};
 use crate::split::{
@@ -19,7 +21,7 @@ use crate::vocab;
 /// Number of suggestions attached to each [`Typo`].
 pub const DEFAULT_MAX_SUGGESTIONS: usize = 5;
 
-/// What [`check_text`] looks at.
+/// What the source-language spelling scanners look at.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CheckOptions {
@@ -89,6 +91,7 @@ pub struct Typo {
 /// jargon (`kwargs`, `repr`, `json`, …); words with non-ASCII letters; text in
 /// backticks, HTML tags and doctest lines; tool directives such as
 /// `# type: ignore` or `# noqa`.
+#[cfg(feature = "python")]
 pub fn check_text(text: &str, dict: &Dictionary, opts: CheckOptions) -> Vec<Typo> {
     let (tokens, _) = rustphp_syntax::tokenize(text);
     let declared = if opts.check_identifiers {
@@ -196,13 +199,14 @@ pub fn check_text(text: &str, dict: &Dictionary, opts: CheckOptions) -> Vec<Typo
 /// Fenced and indented code blocks, inline code, link destinations, HTML
 /// tags and `Signed-off-by:`-style trailers are skipped; the word rules
 /// (URLs, paths, dotted names, options, acronyms, jargon, …) are those of
-/// [`check_text`] with the default minimum length.
+/// (`check_text` in Python-enabled builds) with the default minimum length.
 pub fn check_plain_text(text: &str, dict: &Dictionary) -> Vec<Typo> {
     let mut checker = Checker::new(dict, CheckOptions::default().min_word_len);
     checker.check_prose(text, 0, Prose::PlainText, TypoKind::PlainText);
     checker.finish()
 }
 
+#[cfg(feature = "python")]
 #[derive(Copy, Clone, Debug)]
 enum Frame {
     /// An f-/t-string; `raw` for `rf"..."`.
@@ -215,6 +219,7 @@ enum Frame {
 /// The text of a comment to check (after the `#`), or `None` for a shebang,
 /// an encoding declaration or a tool directive. A trailing directive
 /// (`# text  # noqa: E501`) is cut off.
+#[cfg(feature = "python")]
 fn comment_prose<'t>(text: &str, start: usize, comment: &'t str) -> Option<&'t str> {
     let content = comment.strip_prefix('#')?;
     let shebang = start == 0 && content.starts_with('!');
@@ -237,6 +242,7 @@ fn comment_prose<'t>(text: &str, start: usize, comment: &'t str) -> Option<&'t s
 
 /// Byte range of the contents of a string literal token (without prefix and
 /// quotes) and whether it is raw.
+#[cfg(feature = "python")]
 fn string_content(token: &str) -> (Range<usize>, bool) {
     let b = token.as_bytes();
     let prefix = b.iter().take_while(|c| c.is_ascii_alphabetic()).count();
@@ -257,6 +263,7 @@ fn string_content(token: &str) -> (Range<usize>, bool) {
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Prose {
     Comment,
+    #[cfg(feature = "python")]
     String,
     RawString,
     PlainText,
@@ -366,6 +373,7 @@ impl<'a> Checker<'a> {
         let mut bytes = text.as_bytes().to_vec();
         match mode {
             Prose::Comment => {}
+            #[cfg(feature = "python")]
             Prose::String => {
                 mask_escapes(&mut bytes);
                 mask_doctest(&mut bytes);
@@ -478,6 +486,7 @@ fn blank(bytes: &mut [u8], range: Range<usize>) {
 
 /// Blanks the escape sequences of a (non-raw) Python string literal, except
 /// `\\`, which stays a backslash (so that Windows paths are recognised).
+#[cfg(feature = "python")]
 fn mask_escapes(b: &mut [u8]) {
     let hex = |b: &[u8], max: usize| {
         b.iter()
@@ -765,6 +774,7 @@ mod tests {
     }
 
     /// `(word, kind)` of every typo, checking that ranges point at the word.
+    #[cfg(feature = "python")]
     fn typos(src: &str, opts: CheckOptions) -> Vec<(String, TypoKind)> {
         let found = check_text(src, &dict(), opts);
         for t in &found {
@@ -777,6 +787,7 @@ mod tests {
         found.into_iter().map(|t| (t.word, t.kind)).collect()
     }
 
+    #[cfg(feature = "python")]
     fn words(src: &str) -> Vec<String> {
         typos(src, CheckOptions::default())
             .into_iter()
@@ -796,6 +807,7 @@ mod tests {
         found.into_iter().map(|t| t.word).collect()
     }
 
+    #[cfg(feature = "python")]
     const SNIPPET: &str = r#"# Recieve the data from the servr.
 def recieve_data(buffer_szie, timeout=None):
     """Retrun the mesage that was sent."""
@@ -803,6 +815,7 @@ def recieve_data(buffer_szie, timeout=None):
     return mesage
 "#;
 
+    #[cfg(feature = "python")]
     #[test]
     fn finds_typos_in_comments_identifiers_and_strings() {
         use TypoKind::*;
@@ -822,6 +835,7 @@ def recieve_data(buffer_szie, timeout=None):
         assert_eq!(got, expected);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn typos_carry_ranges_and_suggestions() {
         let found = check_text(SNIPPET, &dict(), CheckOptions::default());
@@ -848,6 +862,7 @@ def recieve_data(buffer_szie, timeout=None):
         assert_eq!(retrun.suggestions[0], "Return");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn options_select_what_is_checked() {
         let only = |identifiers, comments, strings| CheckOptions {
@@ -888,10 +903,12 @@ def recieve_data(buffer_szie, timeout=None):
         assert_eq!(words("# fix teh bug\n"), Vec::<std::string::String>::new());
     }
 
+    #[cfg(feature = "python")]
     fn words_with(src: &str, opts: CheckOptions) -> Vec<std::string::String> {
         typos(src, opts).into_iter().map(|(w, _)| w).collect()
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn only_declarations_are_checked() {
         let src = "import numpy as np\nvalues = np.linspace(0, 1)\nresult = frobnicate(values, recieve=True)\nobj.recieve_count = 1\nself.recieve_count = 2\n";
@@ -905,6 +922,7 @@ def recieve_data(buffer_szie, timeout=None):
         assert_eq!(words(src), ["itme", "fyle", "nubmer"]);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn identifier_rules() {
         // Acronyms in mixed-case names, dunders, builtins, jargon, digits.
@@ -921,6 +939,7 @@ def recieve_data(buffer_szie, timeout=None):
         assert_eq!(words("def getUserNmae(): pass\nnaïveValue = 1\n"), ["Nmae"]);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn prose_skipping_rules() {
         let src = r#"# See https://exmaple.com/recieve and www.exmaple.org, mail recieve@exmaple.com
@@ -947,6 +966,7 @@ def recieve_data(buffer_szie, timeout=None):
         assert_eq!(words("# isn't recieven't userr's\n"), ["recieven", "userr"]);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn identifier_like_words_in_prose() {
         assert_eq!(
@@ -965,6 +985,7 @@ def recieve_data(buffer_szie, timeout=None):
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn comment_directives() {
         let src = "#!/usr/bin/env pythnon\n# -*- coding: utf-8 -*-\nx = 1  # type: ignore[recieve-error]\ny = 2  # noqa: RECIEVE\nz = 3  # pylint: disable=recieve\nw = 4  # trailing commment  # noqa: E501\n";
@@ -972,6 +993,7 @@ def recieve_data(buffer_szie, timeout=None):
         assert_eq!(words("# coding=utf-8\n"), Vec::<std::string::String>::new());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn string_handling() {
         // Escapes do not glue onto words; raw strings keep regexes intact.
@@ -997,6 +1019,7 @@ def recieve_data(buffer_szie, timeout=None):
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn fstring_text_but_not_format_specs() {
         let src = "s = f'Recieved {count:recievex} itmes {value!r:>{widht}} {d[\"key\"]:%Y-%m}'\n";
@@ -1030,13 +1053,18 @@ def recieve_data(buffer_szie, timeout=None):
         assert_eq!(plain(commit), Vec::<std::string::String>::new());
     }
 
+    #[cfg(feature = "python")]
     #[test]
-    fn helpers() {
+    fn python_string_contents_exclude_prefixes_and_quotes() {
         assert_eq!(string_content("'abc'"), (1..4, false));
         assert_eq!(string_content("rb'''x'''"), (5..6, true));
         assert_eq!(string_content("''"), (1..1, false));
         assert_eq!(string_content("'''unterminated"), (3..15, false));
         assert_eq!(string_content("Rb\"\""), (3..3, true));
+    }
+
+    #[test]
+    fn helpers() {
         assert!(skip_chunk("(https://exmaple.com)."));
         assert!(skip_chunk("me@exmaple.com,"));
         assert!(skip_chunk("/etc/passwd"));
@@ -1109,6 +1137,7 @@ def recieve_data(buffer_szie, timeout=None):
             "日本語 = '漢字テキスト' # コメント",
         ];
         for src in inputs {
+            #[cfg(feature = "python")]
             for t in check_text(
                 src,
                 &dict(),
@@ -1135,6 +1164,7 @@ def recieve_data(buffer_szie, timeout=None):
 
     /// Inputs that a careless implementation handles in quadratic time or
     /// with unbounded recursion; each must finish promptly.
+    #[cfg(feature = "python")]
     #[test]
     fn pathological_inputs_stay_linear() {
         let banner = format!("{} recieve\n", "#".repeat(100_000));

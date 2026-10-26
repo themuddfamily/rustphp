@@ -287,7 +287,7 @@ mod tests {
         assert!(d.contains(&chain));
         assert!(!d.contains(&(chain.clone() + "'recieve")));
         let src = format!("# {chain}'recieve\n");
-        let typos = crate::check_text(&src, &d, crate::CheckOptions::default());
+        let typos = crate::check_plain_text(&src, &d);
         assert_eq!(
             typos.iter().map(|t| t.word.as_str()).collect::<Vec<_>>(),
             ["recieve"]
