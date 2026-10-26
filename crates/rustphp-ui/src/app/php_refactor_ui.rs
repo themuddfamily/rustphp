@@ -286,7 +286,7 @@ impl IdeApp {
                         ranges,
                         offset,
                         inplace_rename::InplaceKind::Rename,
-                        rustphp_refactor::rename::RenameCheck::identifier_only(&old),
+                        inplace_rename::RenameCheck::identifier_only(&old),
                     );
                     return true;
                 }

@@ -14,7 +14,28 @@
 use super::*;
 use crate::editor::state::{map_offset, LastOp};
 use crate::editor::Caret;
-use rustphp_refactor::rename::RenameCheck;
+#[cfg(feature = "python")]
+pub(super) use rustphp_refactor::rename::RenameCheck;
+#[cfg(not(feature = "python"))]
+#[derive(Clone, Debug)]
+pub(super) struct RenameCheck {
+    pub old_name: String,
+}
+
+#[cfg(not(feature = "python"))]
+impl RenameCheck {
+    pub fn identifier_only(old_name: &str) -> Self {
+        Self {
+            old_name: old_name.into(),
+        }
+    }
+
+    pub fn check(&self, new_name: &str) -> Result<(), String> {
+        rustphp_refactor::php::is_identifier(new_name)
+            .then_some(())
+            .ok_or_else(|| format!("'{new_name}' is not a valid PHP variable name"))
+    }
+}
 use rustphp_text::{ContentCheckpoint, Edit, EditGroup};
 
 /// What an in-place session renames.
@@ -796,6 +817,7 @@ mod tests {
         assert_eq!(state.primary().head(), TextSize::new(0));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn a_refused_name_restores_the_old_one() {
         let check = || RenameCheck::identifier_only("message");
@@ -824,6 +846,7 @@ mod tests {
         assert_eq!(state.doc.text(), SRC);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn a_name_taken_in_the_scope_is_refused_with_the_rename_check() {
         // QA: renaming `excited` to `name` in place gave `def greet(name, name=False)`.
@@ -922,6 +945,19 @@ mod tests {
             state.doc.text(),
             "def greet(name, loud=False):\n    return name\n"
         );
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_variable_rename_uses_php_identifier_rules() {
+        let check = RenameCheck::identifier_only("value");
+        assert!(
+            check.check("for").is_ok(),
+            "PHP permits reserved words as variable names"
+        );
+        assert!(check.check("café").is_ok());
+        assert!(check.check("1value").is_err());
+        assert!(check.check("bad-name").is_err());
     }
 
     #[test]
