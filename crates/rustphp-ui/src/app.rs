@@ -331,6 +331,7 @@ mod stub_edit_connected_tests;
 #[cfg(test)]
 mod svg_preview_connected_tests;
 mod svg_preview_ui;
+#[cfg(feature = "python")]
 mod template_catalog_ui;
 #[cfg(test)]
 mod terminal_accessibility_tests;

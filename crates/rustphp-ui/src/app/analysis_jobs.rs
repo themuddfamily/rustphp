@@ -192,6 +192,7 @@ fn analyze_file_inner(
         self, DictionaryActionPolicy, FileAnalysisOptions, StubSupplementPolicy,
     };
     let mut inspection_options = inputs.inspections.clone();
+    #[cfg(feature = "python")]
     if let (Some(root), Some(interpreter)) = (
         &inputs.inspections.framework.root,
         &inputs.inspections.framework.interpreter,
@@ -957,6 +958,7 @@ impl IdeApp {
                 .as_ref()
                 .map(|project| project.tree.template_dirs.iter().cloned().collect())
                 .unwrap_or_default(),
+            #[cfg(feature = "python")]
             static_directories: self
                 .project
                 .as_ref()
@@ -977,16 +979,24 @@ impl IdeApp {
                         .collect()
                 })
                 .unwrap_or_default(),
+            #[cfg(not(feature = "python"))]
+            static_directories: Vec::new(),
+            #[cfg(feature = "python")]
             template_engine: self
                 .project
                 .as_ref()
                 .map(|project| project.tree.model().frameworks.template_engine)
                 .unwrap_or_default(),
+            #[cfg(not(feature = "python"))]
+            template_engine: String::new(),
+            #[cfg(feature = "python")]
             template_data_language: self
                 .project
                 .as_ref()
                 .map(|project| project.tree.model().frameworks.template_data_language)
                 .unwrap_or_default(),
+            #[cfg(not(feature = "python"))]
+            template_data_language: String::new(),
             schemas: rustphp_analysis::inspections::framework_tools::SchemaSnapshot {
                 generation: schema_generation,
                 values: schema_values,
@@ -1027,6 +1037,7 @@ impl IdeApp {
             copyright_user: std::env::var("USER").unwrap_or_default(),
             ..Default::default()
         };
+        #[cfg(feature = "python")]
         if framework.trusted {
             if let (Some(root), Some(interpreter), Some(project)) =
                 (&framework.root, &framework.interpreter, &self.project)
@@ -1201,6 +1212,7 @@ impl IdeApp {
     }
 }
 
+#[cfg(feature = "python")]
 impl IdeApp {
     /// Render-thread-safe framework catalogue (template libraries, tags,
     /// filters, URL names) for completion. Queues trusted discovery on a miss.
@@ -1226,6 +1238,7 @@ impl IdeApp {
     }
 }
 
+#[cfg(feature = "python")]
 fn apply_framework_catalog(
     inputs: &mut rustphp_analysis::inspections::framework_tools::Inputs,
     catalog: rustphp_project::framework_catalog::Catalog,

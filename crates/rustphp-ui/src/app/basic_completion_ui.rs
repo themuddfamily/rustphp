@@ -768,10 +768,13 @@ impl IdeApp {
             }
             let editor = tab.view.id;
             let version = tab.state.doc.version();
+            #[cfg(feature = "python")]
             let installed = self
                 .framework_catalog_snapshot()
                 .installed
                 .unwrap_or_default();
+            #[cfg(not(feature = "python"))]
+            let installed = Vec::new();
             let (tx, rx) = crossbeam_channel::bounded(1);
             let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let token = cancelled.clone();
@@ -799,11 +802,14 @@ impl IdeApp {
         }
         // Inside a `{% url %}`/`{% load %}`/template-name/`url_for` argument
         // only catalogue names apply, not the tag/value vocabulary.
+        #[cfg(feature = "python")]
         let slot = if template {
             self.template_slot_items(&text, end)
         } else {
             None
         };
+        #[cfg(not(feature = "python"))]
+        let slot: Option<(usize, Vec<CompletionItem>)> = None;
         let in_slot = slot.is_some();
         // Jinja2 macro imports, `alias.` macros and render-context members.
         let jinja = if template && !in_slot {

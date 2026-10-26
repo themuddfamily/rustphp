@@ -80,6 +80,7 @@ impl IdeApp {
     /// re-inspected, so "No module named …" clears without Invalidate Caches.
     pub(super) fn packages_changed(&mut self) {
         if let Some(p) = &self.project {
+            #[cfg(feature = "python")]
             rustphp_project::framework_catalog::invalidate(
                 &p.root,
                 p.interpreter.as_ref().map(|i| i.path.as_path()),
