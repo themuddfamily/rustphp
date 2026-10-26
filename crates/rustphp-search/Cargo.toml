@@ -6,6 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: find in files, file finder, structural search and fuzzy matching"
 
+[features]
+default = ["python"]
+python = ["rustphp-semantic/python", "rustphp-syntax/python", "rustphp-project/python"]
+
 [dependencies]
 rustphp-core.workspace = true
 rustphp-text.workspace = true

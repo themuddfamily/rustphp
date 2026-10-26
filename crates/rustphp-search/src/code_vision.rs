@@ -1,8 +1,11 @@
 //! Batched resolver-backed Code Vision, using an owned project-index snapshot.
 //! No disk walk and no textual-name counts: names only prune semantic queries.
 use rustphp_core::{Cancelled, ProgressReporter, TextRange};
+#[cfg(feature = "python")]
 use rustphp_semantic::{infer::Inferer, types::Type, usages::UsageQuery, Analysis, FileInfo};
+#[cfg(feature = "python")]
 use rustphp_syntax::ast::{AstNode, ClassDef, FuncDef};
+#[cfg(feature = "python")]
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     path::PathBuf,
@@ -49,6 +52,7 @@ impl From<Cancelled> for Unavailable {
 /// A missing/incomplete scan returns an error, never misleading zero/partial
 /// counts. Call only in a trusted background job, with the actual scoped index's
 /// complete Python candidate list and the active editor's analysis snapshot.
+#[cfg(feature = "python")]
 pub fn usage_lenses(
     db: &Analysis,
     file: &Arc<FileInfo>,
@@ -218,7 +222,7 @@ pub fn usage_lenses(
         .collect())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     use std::path::Path;
