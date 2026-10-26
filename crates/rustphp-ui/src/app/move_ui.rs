@@ -1,12 +1,17 @@
 //! Move destinations and compatibility choices over the shared preview/Undo API.
 use super::*;
+#[cfg(feature = "python")]
 use crate::a11y::AccessibleCombo;
+#[cfg(feature = "python")]
 use crate::a11y::DialogWindow;
+#[cfg(feature = "python")]
 use rustphp_refactor::{
     movement::{self, MoveOptions},
     refactor2::{self, FileOp},
 };
+#[cfg(feature = "python")]
 use rustphp_syntax::ast::{self, AstNode};
+#[cfg(feature = "python")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MoveKind {
     Symbol,
@@ -17,6 +22,7 @@ enum MoveKind {
     ClassVariable,
     NestedFunction,
 }
+#[cfg(feature = "python")]
 pub(super) struct MoveState {
     path: PathBuf,
     source: String,
@@ -32,6 +38,7 @@ pub(super) struct MoveState {
     browser: FileBrowser,
     error: Option<String>,
 }
+#[cfg(feature = "python")]
 impl IdeApp {
     pub(super) fn open_move_dialog(&mut self) {
         let Some(index) = self.active else {
@@ -261,6 +268,7 @@ if ui.button("Use shown directory").clicked(){state.target=state.browser.path_in
         }
     }
 }
+#[cfg(feature = "python")]
 fn kind_label(kind: MoveKind) -> &'static str {
     match kind {
         MoveKind::Symbol => "Top-level declaration and dependencies",
@@ -273,7 +281,46 @@ fn kind_label(kind: MoveKind) -> &'static str {
     }
 }
 
-#[cfg(test)]
+// app.rs retains its shared Move dialog variant and Move Symbol action in
+// PHP-only builds. Route those requests to the native PHP Move refactoring.
+#[cfg(not(feature = "python"))]
+pub(super) struct MoveState;
+
+#[cfg(not(feature = "python"))]
+impl IdeApp {
+    pub(super) fn open_move_dialog(&mut self) {
+        if self.php_editor_tab().is_some() {
+            self.php_refactor_action(Action::MoveRefactoring);
+        } else {
+            self.set_status("Move Symbol requires a PHP source file");
+        }
+    }
+
+    pub(super) fn draw_move_dialog(&mut self, _ctx: &egui::Context, _state: Box<MoveState>) {
+        // The Python Move dialog cannot be opened in a PHP-only build.
+        self.focus_editor = true;
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn move_symbol_uses_native_php_dialog() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("main.php");
+        std::fs::write(&path, "<?php namespace Acme; class Widget {}\n").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        let mut app = IdeApp::new(settings, Some(root.path().to_owned()));
+        app.open_file(&path);
+        app.open_move_dialog();
+        assert!(matches!(app.dialog, Dialog::PhpRefactor(_)));
+    }
+}
+
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     #[test]
