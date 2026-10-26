@@ -350,7 +350,10 @@ mod tests {
         let draft = app.live_template_management.draft.as_ref().unwrap();
         assert!(draft.template.contains("$$greeting"));
         assert!(draft.template.ends_with("$END$"));
-        assert_eq!(templates::expand(draft, &ExpandContext::default()).text, source);
+        assert_eq!(
+            templates::expand(draft, &ExpandContext::default()).text,
+            source
+        );
         assert_eq!(app.tabs[0].state.doc.text(), source);
         assert!(app
             .live_template_inputs(0, TextSize::new(0))
