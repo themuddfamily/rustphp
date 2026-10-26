@@ -15,28 +15,47 @@
 //! ever written to stdout (logs go to stderr and the IDE log file).
 
 mod caps;
+#[cfg(feature = "python")]
 mod code_actions;
+#[cfg(feature = "python")]
 mod completion;
+#[cfg(feature = "python")]
 mod config;
+#[cfg(feature = "python")]
 mod diagnostics;
 mod docs;
+#[cfg(feature = "python")]
 mod formatting;
 pub mod gateway;
+#[cfg(feature = "python")]
 mod handlers;
 mod line_index;
 mod paths;
 mod php;
+#[cfg(feature = "python")]
 mod project;
+#[cfg(feature = "python")]
 mod semantic_tokens;
+#[cfg(feature = "python")]
 mod server;
+#[cfg(not(feature = "python"))]
+#[path = "server_php.rs"]
+mod server;
+#[cfg(feature = "python")]
 mod snapshot;
+#[cfg(not(feature = "python"))]
+#[path = "snapshot_php.rs"]
+mod snapshot;
+#[cfg(feature = "python")]
 mod symbols;
+#[cfg(feature = "python")]
 mod syntax;
+#[cfg(feature = "python")]
 mod watcher;
 
 #[cfg(test)]
 mod php_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests;
 
 pub use server::{run, run_stdio, ServerOptions};

@@ -1,6 +1,8 @@
 //! Gateway protocol over an authenticated, owned stdio transport. No listener,
 //! project hooks, interpreter discovery, plugin execution or package installation.
-use rustphp_core::{CancellationToken, TextSize};
+use rustphp_core::CancellationToken;
+#[cfg(feature = "python")]
+use rustphp_core::TextSize;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -214,9 +216,11 @@ impl Session {
             }
             self.admitted = true;
             self.python = python;
-            return Ok(
-                json!({"version":env!("CARGO_PKG_VERSION"),"protocol":PROTOCOL,"root":self.root,"capabilities":["list","read","checked_write","analysis","completion","definition","loopback_forward"]}),
-            );
+            #[cfg(feature = "python")]
+            let capabilities = ["list", "read", "checked_write", "analysis", "completion", "definition", "loopback_forward"];
+            #[cfg(not(feature = "python"))]
+            let capabilities = ["list", "read", "checked_write", "loopback_forward"];
+            return Ok(json!({"version":env!("CARGO_PKG_VERSION"),"protocol":PROTOCOL,"root":self.root,"capabilities":capabilities}));
         }
         if !self.admitted {
             return Err("Initialize and admit this remote workspace first".into());
@@ -400,6 +404,7 @@ impl Session {
             Request::Cancel { .. } | Request::Hello { .. } => Err("Invalid session request".into()),
         }
     }
+    #[cfg(feature = "python")]
     fn analyze(
         &self,
         path: &str,
@@ -479,13 +484,27 @@ impl Session {
         cancel.check().map_err(|e| e.to_string())?;
         Ok(json!({"version":version,"query":query,"truncated":truncated,"payload":result}))
     }
+    #[cfg(not(feature = "python"))]
+    fn analyze(
+        &self,
+        _path: &str,
+        _text: &str,
+        _version: u64,
+        _cursor: u32,
+        _query: Query,
+        _cancel: &CancellationToken,
+    ) -> Result<Value, String> {
+        Err("Remote Python analysis requires the python feature".into())
+    }
 }
 /// One request's admitted root, analysis snapshot builder and cancellation.
+#[cfg(feature = "python")]
 struct Catalogue<'a> {
     root: &'a Path,
     db: &'a rustphp_semantic::Analysis,
     cancel: &'a CancellationToken,
 }
+#[cfg(feature = "python")]
 impl Catalogue<'_> {
     fn collect(
         &self,
@@ -792,6 +811,21 @@ mod tests {
             "value=1\n"
         );
     }
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn remote_python_analysis_is_unavailable_without_python_feature() {
+        let root = tempfile::tempdir().unwrap();
+        let session = Session {
+            root: root.path().canonicalize().unwrap(),
+            admitted: true,
+            python: (3, 12),
+            forwards: HashMap::new(),
+            next_forward: 0,
+        };
+        assert!(session.analyze("main.py", "<?php", 1, 0, Query::Completion, &CancellationToken::new())
+            .unwrap_err().contains("python feature"));
+    }
+    #[cfg(feature = "python")]
     #[test]
     fn actual_remote_engine_completes_and_finds_project_definitions() {
         let root = tempfile::tempdir().unwrap();

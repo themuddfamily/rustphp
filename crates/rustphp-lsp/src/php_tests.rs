@@ -183,6 +183,59 @@ fn position(text: &str, needle: &str, delta: usize) -> Value {
 const USER: &str = "<?php\n\nnamespace App\\Models;\n\nclass User\n{\n    /** The display name. */\n    public function displayName(string $prefix): string\n    {\n        return $prefix;\n    }\n}\n";
 const SERVICE: &str = "<?php\n\nnamespace App;\n\nuse App\\Models\\User;\n\nclass Service\n{\n    public function greet(User $user): string\n    {\n        new Missing();\n        return $user->displayName('Hi ');\n    }\n}\n";
 
+/// Runs with both the PHP-only default and `--features python`: the shared
+/// PHP engine must survive a ranged edit and publish diagnostics for the new version.
+#[test]
+fn php_incremental_edit_preserves_native_diagnostics_in_both_modes() {
+    let mut client = PhpClient::start(&[("main.php", "<?php\nclass Example {}\n")]);
+    let uri = client.open("main.php");
+    let updated = "<?php\nclass Example {\n";
+    client.notify("textDocument/didChange", json!({
+        "textDocument": {"uri": uri, "version": 2},
+        "contentChanges": [{"range": {"start": {"line": 1, "character": 15}, "end": {"line": 1, "character": 16}}, "text": "{\n"}]
+    }));
+    // A full replacement following an incremental edit must use the latest buffer.
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": uri, "version": 3},
+            "contentChanges": [{"text": updated}]
+        }),
+    );
+    let diagnostics = client.diagnostics(&uri, |items| !items.is_empty());
+    assert!(
+        diagnostics.iter().any(|item| item["message"].is_string()),
+        "{diagnostics:?}"
+    );
+    client.shutdown();
+}
+
+/// In both feature modes PHP requests stay on the native server; the Python
+/// formatter's organize-imports action must never run on a PHP document.
+#[test]
+fn php_code_actions_do_not_invoke_python_import_optimizer_in_either_mode() {
+    let mut client = PhpClient::start(&[(
+        "main.php",
+        "<?php\nuse Missing\\Thing;\nclass Example {}\n",
+    )]);
+    let uri = client.open("main.php");
+    let actions = client.request("textDocument/codeAction", json!({
+        "textDocument": {"uri": uri},
+        "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 0}},
+        "context": {"diagnostics": [], "only": ["source.organizeImports"]}
+    }));
+    assert_eq!(actions, json!([]), "PHP actions must stay native: {actions}");
+    let formatting = client.request("textDocument/formatting", json!({
+        "textDocument": {"uri": uri},
+        "options": {"tabSize": 4, "insertSpaces": true}
+    }));
+    assert!(
+        formatting.is_array(),
+        "PHP formatting remains available: {formatting}"
+    );
+    client.shutdown();
+}
+
 #[test]
 fn php_documents_are_served_by_the_native_engine() {
     let mut c = PhpClient::start(&[
