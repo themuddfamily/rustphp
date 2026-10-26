@@ -87,15 +87,15 @@ fn button(point: Pos2, pressed: bool) -> Vec<egui::Event> {
 }
 #[test]
 fn vcs_only_folded_change_hover_and_click_reveal_actual_readonly_source() {
-    let source = "def f():\n    hidden = 'π😀'\n    return hidden\n\noutside = 1\n";
+    let source = "<?php\nfunction f(): string {\n    $hidden = 'π😀';\n    return $hidden;\n}\n$outside = 1;\n";
     let ctx = context();
-    let mut state = EditorState::from_text(source, Language::Python);
+    let mut state = EditorState::from_text(source, Language::Php);
     state.collapse_all_folds();
     assert!(!state.hidden_line_ranges().is_empty());
     state.doc.set_read_only(true);
     let changes = [rustphp_vcs::LineChange {
         kind: rustphp_vcs::ChangeKind::Modified,
-        start: 1,
+        start: 2,
         count: 2,
         removed: 2,
         old_text: "old".into(),
@@ -130,7 +130,7 @@ fn vcs_only_folded_change_hover_and_click_reveal_actual_readonly_source() {
         .shapes
         .iter()
         .any(|shape| matches!(&shape.shape,egui::Shape::Text(text)
-        if text.galley.text().contains("return hidden") && text.galley.text().contains("π😀"))));
+        if text.galley.text().contains("return $hidden") && text.galley.text().contains("π😀"))));
     frame(
         &ctx,
         &mut state,
@@ -153,7 +153,7 @@ fn vcs_only_folded_change_hover_and_click_reveal_actual_readonly_source() {
         .events
         .iter()
         .any(|event| matches!(event, ViewEvent::OpenProblems)));
-    assert_eq!(state.primary().head(), state.doc.line_range(2).start());
+    assert_eq!(state.primary().head(), state.doc.line_range(3).start());
     assert!(state.hidden_line_ranges().is_empty());
     assert!(!state.primary().has_selection());
     assert_eq!(state.doc.text(), source);
@@ -163,8 +163,8 @@ fn vcs_only_folded_change_hover_and_click_reveal_actual_readonly_source() {
 #[test]
 fn actual_summary_emits_dedicated_problems_intent_without_text_selection() {
     let ctx = context();
-    let source = "π😀 source\n";
-    let mut state = EditorState::from_text(source, Language::PlainText);
+    let source = "<?php\n$value = 'π😀';\n";
+    let mut state = EditorState::from_text(source, Language::Php);
     state.semantic_version = Some(u64::MAX);
     let mut view = EditorView::new(egui::Id::new("inspection-summary-intent"));
     let first = frame(&ctx, &mut state, &mut view, &[], 0.0, vec![], false);

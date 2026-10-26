@@ -243,8 +243,12 @@ fn actual_unicode_header_click_and_drag_never_edit_or_move_source() {
 }
 #[test]
 fn actual_fold_hides_nested_declaration_header_and_unfold_restores_it() {
-    let mut state = state("def outer():\n    def π():\n        return 42\n    return π()\n");
-    let vision = display(&state, &[1]);
+    let mut state = EditorState::from_text(
+        "<?php\nclass Outer {\n    public function π(): void {}\n}\n",
+        super::super::Language::Php,
+    );
+    state.path = Some("/owned/main.php".into());
+    let vision = display(&state, &[2]);
     let ctx = context();
     let mut view = EditorView::new(Id::new("vision-fold"));
     let output = frame(
@@ -259,11 +263,11 @@ fn actual_fold_hides_nested_declaration_header_and_unfold_restores_it() {
     .0;
     text_rect(&output, "7 usages");
     output.drop_without_applying_deltas();
-    state.toggle_fold_at_line(0);
+    state.toggle_fold_at_line(1);
     assert!(state
         .hidden_line_ranges()
         .iter()
-        .any(|&(start, end)| start <= 1 && end > 1));
+        .any(|&(start, end)| start <= 2 && end > 2));
     let output = frame(
         &ctx,
         &mut state,

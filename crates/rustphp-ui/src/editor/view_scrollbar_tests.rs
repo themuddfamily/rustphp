@@ -317,12 +317,12 @@ fn overview_hover_renders_unicode_source_preview_and_click_navigates_readonly_lo
 }
 #[test]
 fn hidden_fold_marker_click_reveals_actual_source_without_a_text_click_or_edit() {
-    let source = "def f():\n    hidden = 'π😀'\n    return hidden\n\noutside = 1\n";
+    let source = "<?php\nfunction f(): string {\n    $hidden = 'π😀';\n    return $hidden;\n}\n$outside = 1;\n";
     let ctx = context();
-    let mut state = EditorState::from_text(source, Language::Python);
+    let mut state = EditorState::from_text(source, Language::Php);
     state.collapse_all_folds();
     assert!(!state.hidden_line_ranges().is_empty());
-    let offset = state.doc.line_range(1).start() + TextSize::new(4);
+    let offset = state.doc.line_range(2).start() + TextSize::new(4);
     let highlights = [TextRange::empty(offset)];
     let mut view = EditorView::new(egui::Id::new("scroll-fold-preview"));
     let settings = EditorSettings {
