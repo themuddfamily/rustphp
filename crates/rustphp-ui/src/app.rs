@@ -144,7 +144,7 @@ mod emacs_editing;
 mod emacs_editing_tests;
 mod emmet_ui;
 mod encoding_ui;
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod endpoint_package_accessibility_tests;
 #[cfg(test)]
 mod error_description_connected_tests;
