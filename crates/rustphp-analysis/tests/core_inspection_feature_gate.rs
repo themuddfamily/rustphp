@@ -29,6 +29,29 @@ fn core_python_passes_follow_feature_flag() {
 }
 
 #[test]
+fn python_package_document_checks_follow_feature_flag() {
+    for (source, path, code) in [
+        (
+            "example==1\nexample==2\n",
+            "/project/requirements.txt",
+            "PyRequirementConflict",
+        ),
+        (
+            "[project]\nversion = '1.0'\n",
+            "/project/pyproject.toml",
+            "PyProjectSchema",
+        ),
+    ] {
+        let problems = framework_tools::documents::inspect(source, Path::new(path));
+        assert_eq!(
+            problems.iter().any(|p| p.diagnostic.code == code),
+            cfg!(feature = "python"),
+            "{code}: {problems:?}"
+        );
+    }
+}
+
+#[test]
 fn shared_framework_and_php_security_remain_available() {
     use rustphp_semantic::php::{MemorySource, PhpDb};
     use std::sync::Arc;

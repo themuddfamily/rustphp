@@ -322,6 +322,7 @@ pub fn inspect_cancellable(
             fixes.extend(import_fixes(db, file, name, &opts.project_symbols));
         }
         if !file.is_stub && d.code == "PyUnresolvedReferences" {
+            #[cfg(feature = "python")]
             fixes.extend(install_package_fix(db, file, &d));
             fixes.extend(create_from_usage::fixes_for(file, &d));
         }
@@ -486,6 +487,7 @@ fn inspect_files_here(
 /// installs (a missing submodule of an installed package is not a missing
 /// package; for a namespace package such as `google.cloud.firestore` that is
 /// the distribution's own subpackage, not the shared `google`).
+#[cfg(feature = "python")]
 fn install_package_fix(db: &Analysis, file: &FileInfo, d: &Diagnostic) -> Option<QuickFix> {
     let module = d
         .message

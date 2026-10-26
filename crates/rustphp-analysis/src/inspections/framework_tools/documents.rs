@@ -99,6 +99,7 @@ pub fn inspect_with_inputs(source: &str, path: &Path, inputs: &Inputs) -> Vec<Pr
         );
     }
 
+    #[cfg(feature = "python")]
     if (name.starts_with("requirements") && name.ends_with(".txt")) || name == "constraints.txt" {
         let parsed = rustphp_packages::requirements_file::parse(source);
         let requirements = rustphp_packages::parse_requirements(source);
@@ -250,6 +251,7 @@ pub fn inspect_with_inputs(source: &str, path: &Path, inputs: &Inputs) -> Vec<Pr
                     error.message(),
                 );
             }
+            #[cfg(feature = "python")]
             Ok(value) if name == "pyproject.toml" => pyproject(source, &value, &mut out),
             _ => {}
         }
@@ -300,6 +302,7 @@ pub fn inspect_with_inputs(source: &str, path: &Path, inputs: &Inputs) -> Vec<Pr
     out.truncate(128);
     out
 }
+#[cfg(feature = "python")]
 fn pyproject(source: &str, value: &toml::Value, out: &mut Vec<Problem>) {
     let zero = TextRange::empty(TextSize::new(0));
     if let Some(project) = value.get("project") {
@@ -826,7 +829,7 @@ fn django_template(source: &str, inputs: &Inputs, out: &mut Vec<Problem>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod data_document_fixtures {
     use super::*;
     #[test]
