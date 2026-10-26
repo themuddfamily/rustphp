@@ -1,5 +1,6 @@
-//! Background row-101 producers. App owns one scheduler and publishes only
-//! `poll(current_request)` results; pending/unavailable lenses have no counts.
+//! Python background row-101 producers. PHP uses native Code Vision in the UI.
+//! `poll(current_request)` publishes only current results; pending lenses have no counts.
+#![cfg(feature = "python")]
 #[cfg(feature = "python")]
 use std::ops::Range;
 use std::{path::PathBuf, sync::Arc};
@@ -350,17 +351,6 @@ fn compute(
     Ok(output)
 }
 
-// The Python Code Vision scheduler has no PHP semantic producer. Native PHP
-// Code Vision is handled by php_doc_ui, not by this legacy Python worker.
-#[cfg(not(feature = "python"))]
-fn compute(
-    request: &Request,
-    progress: &rustphp_core::ProgressReporter,
-) -> Result<Lenses, TaskError> {
-    progress.check()?;
-    Ok(Lenses::unavailable(request.stamp.options))
-}
-
 #[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
@@ -545,51 +535,5 @@ mod tests {
         let ranges = declaration_lines(&snapshot, &request.stamp.path);
         assert_eq!(ranges.len(), 1);
         assert_eq!(ranges[0], 0..2);
-    }
-}
-
-#[cfg(all(test, not(feature = "python")))]
-mod php_only_tests {
-    use super::*;
-    use rustphp_core::{CancellationToken, ProgressReporter};
-
-    #[test]
-    fn legacy_python_lenses_cannot_publish_counts_in_php_only_builds() {
-        let document = rustphp_text::Document::new("<?php function example() {}\n");
-        let path = PathBuf::from("/project/example.php");
-        let request = Request {
-            stamp: Stamp {
-                document: document.identity(),
-                version: document.version(),
-                path: path.clone(),
-                source: "<?php function example() {}\n".into(),
-                semantic_revision: 0,
-                project: ProjectSnapshot {
-                    root: PathBuf::from("/project"),
-                    index_generation: 0,
-                    content_generation: 0,
-                    complete: true,
-                    files: vec![path].into(),
-                },
-                repo: None,
-                options: Options {
-                    returns: true,
-                    usages: true,
-                    authors: true,
-                },
-                trusted: true,
-                large_file: false,
-            },
-        };
-        assert_eq!(
-            compute(&request, &ProgressReporter::new()).unwrap(),
-            Lenses::unavailable(request.stamp.options)
-        );
-        let token = CancellationToken::new();
-        token.cancel();
-        assert_eq!(
-            compute(&request, &ProgressReporter::with_token(token)),
-            Err(TaskError::Cancelled)
-        );
     }
 }
