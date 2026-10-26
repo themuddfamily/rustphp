@@ -107,6 +107,7 @@ impl<T> Drop for Job<T> {
 }
 
 /// What a template request computes from the project's views.
+#[cfg(feature = "python")]
 pub(super) enum TemplateQuery {
     /// Render-context variable names.
     Names,
@@ -476,6 +477,7 @@ impl IdeApp {
     /// Template candidates computed from the project's views (render-context
     /// names or members): the latest result for the same query and Python
     /// sources, else a background request (`None` while it runs).
+    #[cfg(feature = "python")]
     pub(super) fn template_context_candidates(
         &mut self,
         path: &Path,
