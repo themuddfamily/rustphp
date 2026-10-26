@@ -420,6 +420,8 @@ pub struct EditOptions {
     pub visual_guides: Option<Vec<usize>>,
     /// Insert safe physical line breaks while typing at the file margin.
     pub wrap_on_typing: bool,
+    /// Native PHP style for a configured closing-brace on-type reformat.
+    pub php_format_on_type: Option<rustphp_settings::php_style::PhpStyle>,
     /// Smart Keys › PHP.
     pub php: rustphp_settings::editor_pages::PhpSmartKeys,
 }
@@ -452,6 +454,7 @@ impl Default for EditOptions {
             right_margin: 120,
             visual_guides: None,
             wrap_on_typing: false,
+            php_format_on_type: None,
             php: Default::default(),
         }
     }
@@ -488,6 +491,7 @@ impl EditOptions {
             right_margin: e.right_margin,
             visual_guides: None,
             wrap_on_typing: e.wrap_on_typing,
+            php_format_on_type: None,
             php: e.preferences.php_smart_keys.clone(),
         }
     }
@@ -543,6 +547,8 @@ pub struct EditorState {
     /// once; see [`EditorState::take_read_only_refusal`]).
     pub read_only_refused: bool,
     pub last_op: LastOp,
+    /// Last native PHP on-type formatting attempt (limits repeated full parses).
+    pub(super) php_format_on_type_at: Option<std::time::Instant>,
     /// Captured by Undo, consumed by the App confirmation dialog.
     pub pending_refactoring_undo: Option<(rustphp_text::HistoryId, u64)>,
     /// Highlight cache: (document version, spans).
@@ -677,6 +683,7 @@ impl EditorState {
             scroll_to_caret: true,
             read_only_refused: false,
             last_op: LastOp::None,
+            php_format_on_type_at: None,
             pending_refactoring_undo: None,
             highlight: None,
             template_policy: None,

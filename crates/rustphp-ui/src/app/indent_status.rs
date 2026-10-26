@@ -58,6 +58,26 @@ impl IdeApp {
                         opts.paste_reformat = false;
                     }
                 }
+                if tab.state.language == Language::Php
+                    && !tab.state.doc.is_read_only()
+                    && !tab.state.is_large_file()
+                    && usize::from(tab.state.doc.len()) <= 128 * 1024
+                    && tab.state.path.as_deref().is_none_or(|path| {
+                        self.code_style_excludes(path).ok() == Some(false)
+                            && self
+                                .settings
+                                .editor
+                                .editorconfig_for(path)
+                                .ide
+                                .formatter_enabled
+                                != Some(false)
+                    })
+                {
+                    let php_style = self.php_style_for(tab.state.path.as_deref());
+                    if php_style.flag("REFORMAT_ON_TYPING") {
+                        opts.php_format_on_type = Some(php_style);
+                    }
+                }
                 opts
             }
             None => self.base_edit_options(),

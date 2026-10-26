@@ -36,7 +36,18 @@ impl EditorState {
         {
             return;
         }
-        if opts.wrap_on_typing && !text.is_empty() && !text.contains(['\n', '\r']) {
+        let php_format = self.language == Language::Php
+            && text == "}"
+            && opts.php_format_on_type.is_some()
+            && self.carets.len() == 1
+            && !self.has_selection()
+            && !self.is_large_file()
+            && usize::from(self.doc.len()) <= 128 * 1024
+            && self
+                .php_format_on_type_at
+                .is_none_or(|last| last.elapsed() >= std::time::Duration::from_millis(150));
+        let hard_wrap = opts.wrap_on_typing && !text.is_empty() && !text.contains(['\n', '\r']);
+        if php_format || hard_wrap {
             let token = match self.begin_transaction("Typing") {
                 Ok(token) => token,
                 Err(_) => {
@@ -44,8 +55,16 @@ impl EditorState {
                     return;
                 }
             };
+            let version = self.doc.version();
             self.insert_text_unwrapped(text, opts);
-            self.hard_wrap_typed_lines(opts);
+            if hard_wrap {
+                self.hard_wrap_typed_lines(opts);
+            }
+            if php_format && self.doc.version() != version {
+                if let Some(style) = opts.php_format_on_type.as_ref() {
+                    self.php_format_closing_brace(style);
+                }
+            }
             self.commit_transaction(token)
                 .expect("typing owns its transaction");
             return;
@@ -65,6 +84,53 @@ impl EditorState {
         }
         let group = self.group_for(LastOp::Typing);
         self.replace_each_caret(|_, _| text.to_string(), group);
+    }
+
+    fn php_format_closing_brace(&mut self, style: &rustphp_settings::php_style::PhpStyle) {
+        let head = self.primary().head();
+        if head == TextSize::new(0) {
+            return;
+        }
+        let text = self.doc.text();
+        self.php_format_on_type_at = Some(std::time::Instant::now());
+        let parse = rustphp_syntax::php::parse(&text);
+        if !parse.errors().is_empty() {
+            return;
+        }
+        let root = parse.syntax_node();
+        use rustphp_syntax::php::{PhpNodeKind as N, PhpTokenKind as T};
+        if root.descendants_with_tokens().any(|element| {
+            element
+                .as_token()
+                .is_some_and(|token| token.kind().token() == Some(T::InlineHtml))
+        }) {
+            return;
+        }
+        let token = match root.token_at_offset(head - ts(1)) {
+            rustphp_syntax::rowan::TokenAtOffset::Single(token)
+            | rustphp_syntax::rowan::TokenAtOffset::Between(_, token) => token,
+            rustphp_syntax::rowan::TokenAtOffset::None => return,
+        };
+        if token.kind().token() != Some(T::RBrace)
+            || token.text_range().end() != head
+            || token.parent_ancestors().any(|node| {
+                matches!(
+                    node.kind().node(),
+                    Some(N::InterpolatedString | N::Heredoc | N::ShellExec)
+                )
+            })
+        {
+            return;
+        }
+        let Some(edits) = rustphp_format::php::php_on_type_edits(&text, style, head) else {
+            return;
+        };
+        let edits: Vec<Edit> = edits
+            .into_iter()
+            .map(|edit| Edit::replace(edit.range, edit.text))
+            .collect();
+        let caret = map_offset(&edits, head, false);
+        self.apply(edits, vec![Caret::at(caret)], EditGroup::Merge, None);
     }
 
     fn try_smart_char(&mut self, c: char, opts: &EditOptions) -> bool {

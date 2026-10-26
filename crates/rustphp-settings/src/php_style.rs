@@ -240,6 +240,7 @@ options! {
     // ----- Wrapping and Braces ---------------------------------------------
     "RIGHT_MARGIN", Common, WrappingAndBraces, "", "Hard wrap at", number(120);
     "WRAP_ON_TYPING", Common, WrappingAndBraces, "", "Wrap on typing", flag(false);
+    "REFORMAT_ON_TYPING", Php, WrappingAndBraces, "", "Reformat PHP line after typing '}'", flag(false);
     "KEEP_LINE_BREAKS", Common, WrappingAndBraces, "Keep when reformatting", "Line breaks", flag(true);
     "KEEP_FIRST_COLUMN_COMMENT", Common, WrappingAndBraces, "Keep when reformatting", "Comment at first column", flag(true);
     "KEEP_CONTROL_STATEMENT_IN_ONE_LINE", Common, WrappingAndBraces, "Keep when reformatting", "Control statement in one line", flag(true);

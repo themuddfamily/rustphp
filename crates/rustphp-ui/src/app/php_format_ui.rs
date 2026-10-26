@@ -218,6 +218,25 @@ mod tests {
     }
 
     #[test]
+    fn php_on_type_style_is_opt_in_and_respects_editorconfig_disable() {
+        let mut app = app_with("<?php\nif ($a) { foo(); }\n");
+        assert!(app.edit_options_for(0).php_format_on_type.is_none());
+        app.settings
+            .code_style
+            .php
+            .set("REFORMAT_ON_TYPING", "true");
+        assert!(app.edit_options_for(0).php_format_on_type.is_some());
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(".editorconfig"),
+            "root=true\n[*.php]\nij_formatter_enabled=false\n",
+        )
+        .unwrap();
+        app.tabs[0].state.path = Some(dir.path().join("test.php"));
+        assert!(app.edit_options_for(0).php_format_on_type.is_none());
+    }
+
+    #[test]
     fn optimize_imports_and_rearrange_for_php() {
         let mut app = app_with("<?php\nuse B\\Unused;\nuse A\\Used;\nnew Used();\n");
         app.optimize_imports_action();
