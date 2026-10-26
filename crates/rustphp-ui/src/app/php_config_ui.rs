@@ -4,8 +4,28 @@
 //! outline is in `editor::data_documents`. The language support itself is in `rustphp_project::php_config`.
 
 use rustphp_project::php_config::{dotenv, ini, php_files, phpstan};
+use rustphp_search::usages::results::{Hit, Kind};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) enum DotenvAction {
+    Declaration,
+    Usages,
+}
+
+pub(super) struct DotenvJob {
+    root: PathBuf,
+    source: PathBuf,
+    offset: TextSize,
+    key: String,
+    action: DotenvAction,
+    versions: Vec<(PathBuf, u64)>,
+    cancelled: Arc<AtomicBool>,
+    receiver: Receiver<Vec<Hit>>,
+}
 
 /// What kind of PHP configuration a tab holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +93,202 @@ pub(super) fn php_config_documentation(
         PhpConfig::Ini => ini::directive_at(text, offset).map(|d| d.documentation()),
         PhpConfig::Phpstan => phpstan::documentation_at(text, offset),
         PhpConfig::Neon | PhpConfig::PhpFile(_) => None,
+    }
+}
+
+fn dotenv_hits(
+    root: &Path,
+    key: &str,
+    snapshots: &[(PathBuf, String)],
+    cancelled: &AtomicBool,
+) -> Vec<Hit> {
+    let mut references =
+        dotenv::project_references(root, key, || cancelled.load(Ordering::Relaxed));
+    if cancelled.load(Ordering::Relaxed) {
+        return Vec::new();
+    }
+    for (path, text) in snapshots {
+        references.retain(|reference| reference.path != *path);
+        references.extend(dotenv::document_references(text, path, key));
+    }
+    let mut hits = Vec::new();
+    let mut texts = std::collections::HashMap::<PathBuf, String>::new();
+    for reference in references {
+        if cancelled.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
+        let text = texts.entry(reference.path.clone()).or_insert_with(|| {
+            snapshots
+                .iter()
+                .find(|(path, _)| *path == reference.path)
+                .map(|(_, text)| text.clone())
+                .unwrap_or_else(|| std::fs::read_to_string(&reference.path).unwrap_or_default())
+        });
+        let start = reference.range.start;
+        if !text.is_char_boundary(start)
+            || !text.is_char_boundary(reference.range.end)
+            || reference.range.end > text.len()
+        {
+            continue;
+        }
+        let line_start = text[..start].rfind('\n').map_or(0, |index| index + 1);
+        let line_end = text[start..]
+            .find('\n')
+            .map_or(text.len(), |index| start + index);
+        let usage = rustphp_semantic::usages::Usage {
+            path: reference.path,
+            range: TextRange::new(
+                TextSize::new(start as u32),
+                TextSize::new(reference.range.end as u32),
+            ),
+            line: text[..start].bytes().filter(|byte| *byte == b'\n').count(),
+            column: text[line_start..start].chars().count(),
+            line_text: text[line_start..line_end].to_string(),
+            is_write: reference.declaration,
+            is_definition: reference.declaration,
+            dynamic: false,
+            non_code: false,
+        };
+        let mut hit = Hit::from_usage(usage);
+        hit.kind = if reference.declaration {
+            Kind::Definition
+        } else {
+            Kind::Read
+        };
+        hit.class = "Environment".into();
+        hits.push(hit);
+    }
+    hits.sort_by(|a, b| {
+        a.usage
+            .path
+            .cmp(&b.usage.path)
+            .then(a.usage.range.start().cmp(&b.usage.range.start()))
+    });
+    hits
+}
+
+impl IdeApp {
+    /// Start a cancellable background lookup of literal PHP environment reads.
+    pub(super) fn start_dotenv_references(
+        &mut self,
+        action: DotenvAction,
+        offset: TextSize,
+    ) -> bool {
+        let Some(index) = self.active else {
+            return false;
+        };
+        let tab = &self.tabs[index];
+        let Some(path) = tab.state.path.clone() else {
+            return false;
+        };
+        let Some(root) = self.project.as_ref().map(|project| project.root.clone()) else {
+            return false;
+        };
+        if !path.starts_with(&root) || usize::from(tab.state.doc.len()) > 1024 * 1024 {
+            return false;
+        }
+        let text = tab.state.doc.text();
+        let Some(key) = dotenv::key_at(&text, &path, usize::from(offset)) else {
+            return false;
+        };
+        if let Some(old) = self.dotenv_job.take() {
+            old.cancelled.store(true, Ordering::Relaxed);
+        }
+        let snapshots: Vec<_> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                let path = tab.state.path.as_ref()?;
+                (path.starts_with(&root) && usize::from(tab.state.doc.len()) <= 1024 * 1024)
+                    .then(|| (path.clone(), tab.state.doc.text(), tab.state.doc.version()))
+            })
+            .collect();
+        let versions = snapshots
+            .iter()
+            .map(|(path, _, version)| (path.clone(), *version))
+            .collect();
+        let documents = snapshots
+            .into_iter()
+            .map(|(path, text, _)| (path, text))
+            .collect();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (sender, receiver) = mpsc::channel();
+        let scan_root = root.clone();
+        let scan_key = key.clone();
+        let scan_cancelled = cancelled.clone();
+        std::thread::spawn(move || {
+            let hits = dotenv_hits(&scan_root, &scan_key, &documents, &scan_cancelled);
+            let _ = sender.send(hits);
+        });
+        self.dotenv_job = Some(DotenvJob {
+            root,
+            source: path,
+            offset,
+            key,
+            action,
+            versions,
+            cancelled,
+            receiver,
+        });
+        self.set_status("Finding project environment variable references…");
+        true
+    }
+
+    pub(super) fn poll_dotenv_references(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.dotenv_job.as_ref() else {
+            return;
+        };
+        let stale = self.project.as_ref().map(|project| &project.root) != Some(&job.root)
+            || job.versions.iter().any(|(path, version)| {
+                !self.tabs.iter().any(|tab| {
+                    tab.state.path.as_ref() == Some(path) && tab.state.doc.version() == *version
+                })
+            });
+        if stale {
+            if let Some(job) = self.dotenv_job.take() {
+                job.cancelled.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        let result = match job.receiver.try_recv() {
+            Ok(hits) => hits,
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(75));
+                return;
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.dotenv_job = None;
+                self.set_status("Environment variable search ended without results");
+                return;
+            }
+        };
+        let job = self.dotenv_job.take().unwrap();
+        match job.action {
+            DotenvAction::Declaration => {
+                if let Some(definition) = result.iter().find(|hit| hit.kind == Kind::Definition) {
+                    let usage = &definition.usage;
+                    let (path, line, column) = (usage.path.clone(), usage.line, usage.column);
+                    self.mark_nav_jump();
+                    self.open_at(&path, line, column);
+                } else {
+                    self.set_status(format!("No .env declaration found for '{}'", job.key));
+                }
+            }
+            DotenvAction::Usages => {
+                let count = result.iter().filter(|hit| hit.kind == Kind::Read).count();
+                self.usages_title =
+                    format!("Usages of environment variable '{}' ({count})", job.key);
+                self.usages = result.iter().map(|hit| hit.usage.clone()).collect();
+                self.usage_ui.adopt(self.usages_title.clone(), result);
+                self.usage_ui.target = Some(super::usage_results_ui::Target {
+                    path: job.source,
+                    offset: job.offset,
+                    name: job.key,
+                });
+                self.bottom = Some(BottomTool::Find);
+                self.set_status(format!("{count} environment variable usage(s)"));
+            }
+        }
     }
 }
 
@@ -220,6 +436,32 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dotenv_find_usages_replaces_disk_hits_with_unsaved_editor_snapshots() {
+        let project = tempfile::tempdir().unwrap();
+        let env_path = project.path().join(".env");
+        let php_path = project.path().join("config.php");
+        std::fs::write(&env_path, "DB_HOST=disk\n").unwrap();
+        std::fs::write(&php_path, "<?php env('WRONG');").unwrap();
+        let snapshots = [
+            (env_path.clone(), "DB_HOST=unsaved\n".to_string()),
+            (php_path.clone(), "<?php env('DB_HOST');".to_string()),
+        ];
+        let cancelled = AtomicBool::new(false);
+        let hits = dotenv_hits(project.path(), "DB_HOST", &snapshots, &cancelled);
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        assert_eq!(
+            hits.iter()
+                .filter(|hit| hit.kind == Kind::Definition)
+                .count(),
+            1
+        );
+        assert_eq!(hits.iter().filter(|hit| hit.kind == Kind::Read).count(), 1);
+        assert!(hits.iter().any(|hit| hit.usage.path == php_path));
+        cancelled.store(true, Ordering::Relaxed);
+        assert!(dotenv_hits(project.path(), "DB_HOST", &snapshots, &cancelled).is_empty());
+    }
 
     #[test]
     fn kinds_completions_docs_and_outline() {

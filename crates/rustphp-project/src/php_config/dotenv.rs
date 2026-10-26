@@ -342,6 +342,35 @@ pub fn php_references(source: &str, path: &Path) -> Vec<Reference> {
     references
 }
 
+/// Locate one key in an editor snapshot, including unsaved `.env` assignments.
+pub fn document_references(source: &str, path: &Path, key: &str) -> Vec<Reference> {
+    if !valid_key(key) {
+        return Vec::new();
+    }
+    if is_dotenv(path) {
+        assignment_lines(source)
+            .into_iter()
+            .filter(|(_, name)| name == key)
+            .map(|(range, name)| Reference {
+                path: path.to_path_buf(),
+                range,
+                name,
+                declaration: true,
+            })
+            .collect()
+    } else if matches!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some("php" | "phtml" | "inc")
+    ) {
+        php_references(source, path)
+            .into_iter()
+            .filter(|reference| reference.name == key)
+            .collect()
+    } else {
+        Vec::new()
+    }
+}
+
 /// Return the dotenv key under the caret in a declaration or PHP read.
 /// Use this with `project_references` from a background task, not on a UI frame.
 pub fn key_at(source: &str, path: &Path, offset: usize) -> Option<String> {
