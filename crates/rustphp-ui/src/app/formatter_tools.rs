@@ -12,6 +12,9 @@ pub(super) struct Job {
     document: rustphp_text::DocumentId,
     version: u64,
     path: Option<PathBuf>,
+    project_root: Option<PathBuf>,
+    project_session: u64,
+    #[cfg(feature = "python")]
     project: Option<Arc<Analysis>>,
     interpreter: Option<PathBuf>,
     settings: rustphp_settings::CodeStyleSettings,
@@ -308,6 +311,9 @@ impl IdeApp {
             document: tab.state.doc.identity(),
             version: tab.state.doc.version(),
             path: tab.state.path.clone(),
+            project_root: self.project.as_ref().map(|p| p.root.clone()),
+            project_session: self.file_session,
+            #[cfg(feature = "python")]
             project: self.project.as_ref().map(|p| p.analysis.clone()),
             interpreter: self
                 .project
@@ -324,11 +330,17 @@ impl IdeApp {
         let project_safe_mode = self.project_safe_mode();
         let stale = self.bg.external_formatter.as_ref().is_some_and(|job| {
             let tab = self.tabs.iter().find(|tab| tab.view.id == job.tab);
-            let project = match (&job.project, self.project.as_ref()) {
+            #[cfg(feature = "python")]
+            let analysis = match (&job.project, self.project.as_ref()) {
                 (Some(old), Some(current)) => Arc::ptr_eq(old, &current.analysis),
                 (None, None) => true,
                 _ => false,
             };
+            #[cfg(not(feature = "python"))]
+            let analysis = true;
+            let project = analysis
+                && job.project_root == self.project.as_ref().map(|p| p.root.clone())
+                && job.project_session == self.file_session;
             let interpreter = self
                 .project
                 .as_ref()
@@ -362,12 +374,17 @@ impl IdeApp {
                 && tab.state.doc.version() == job.version
                 && tab.state.path == job.path
         });
-        let project = self.project.as_ref().map(|p| &p.analysis);
-        let same_project = match (&job.project, project) {
-            (Some(old), Some(now)) => Arc::ptr_eq(old, now),
+        #[cfg(feature = "python")]
+        let analysis = match (&job.project, self.project.as_ref()) {
+            (Some(old), Some(now)) => Arc::ptr_eq(old, &now.analysis),
             (None, None) => true,
             _ => false,
         };
+        #[cfg(not(feature = "python"))]
+        let analysis = true;
+        let same_project = analysis
+            && job.project_root == self.project.as_ref().map(|p| p.root.clone())
+            && job.project_session == self.file_session;
         let interpreter = self
             .project
             .as_ref()
@@ -552,6 +569,26 @@ fn ruff_diagnostics(json: &str, source: &str) -> anyhow::Result<Vec<rustphp_core
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(not(feature = "python"))]
+    fn php_formatter_masks_keep_php_files_and_reject_nonmatching_paths() {
+        let root = Path::new("/workspace");
+        assert!(matches_masks(
+            "src/*.php; *.blade.php",
+            Path::new("/workspace/src/example.php"),
+            Some(root),
+        ));
+        assert!(matches_masks(
+            "*.blade.php",
+            Path::new("/workspace/views/page.blade.php"),
+            Some(root),
+        ));
+        assert!(!matches_masks(
+            "src/*.php",
+            Path::new("/workspace/tests/example.py"),
+            Some(root),
+        ));
+    }
     #[test]
     fn masks_quoted_options_and_ruff_unicode_coordinates_preserve_protocol() {
         assert!(matches_masks("*.py; *.pyi", Path::new("src/α.pyi"), None));
