@@ -478,7 +478,11 @@ fn scan_todos_with_overrides(
         let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
         if !matches!(
             ext,
-            "py" | "pyi"
+            "php"
+                | "phtml"
+                | "inc"
+                | "py"
+                | "pyi"
                 | "md"
                 | "txt"
                 | "rst"
@@ -538,7 +542,24 @@ fn scan_todos_with_overrides(
             }
             continue;
         }
-        let comments = crate::todo_patterns::contexts(path, text, settings);
+        let comments: Vec<_> = if matches!(ext, "php" | "phtml" | "inc") {
+            use rustphp_syntax::php::PhpTokenKind as K;
+            rustphp_syntax::php::tokenize(text)
+                .0
+                .into_iter()
+                .filter(|token| {
+                    (settings.comments && matches!(token.kind, K::Comment | K::DocComment))
+                        || (settings.strings
+                            && matches!(
+                                token.kind,
+                                K::ConstantEncapsedString | K::EncapsedAndWhitespace
+                            ))
+                })
+                .map(|token| token.range)
+                .collect()
+        } else {
+            crate::todo_patterns::contexts(path, text, settings)
+        };
         let items: Vec<_> = patterns
             .scan(text, &comments)
             .into_iter()
@@ -628,6 +649,7 @@ fn store_todo_items(
 mod tests {
     use super::*;
 
+    #[cfg(feature = "python")]
     #[test]
     fn todo_scan_reads_only_the_given_files() {
         let dir = std::env::temp_dir().join(format!("rustphp-todo-scan-{}", std::process::id()));
@@ -970,6 +992,7 @@ mod tests {
         ]));
         assert!(idx.project_file_changed);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn configured_todo_scan_uses_case_and_continuation_without_string_false_positive() {
         let dir = tempfile::tempdir().unwrap();
@@ -993,6 +1016,7 @@ mod tests {
             vec![(path, 1, "REVIEW π\nmore 😀".into())]
         );
     }
+    #[cfg(feature = "python")]
     #[test]
     fn todo_index_tracks_unsaved_text_settings_and_source_reversion() {
         let dir = tempfile::tempdir().unwrap();
@@ -1013,6 +1037,7 @@ mod tests {
         std::fs::write(&path, "value = 'TODO not a comment'\n").unwrap();
         assert!(scan_todos_with_overrides(&files, &settings, &Default::default()).is_empty());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn todo_scopes_filter_actual_sources_and_keep_unsaved_overrides() {
         use rustphp_settings::scopes::{ScopeContext, ScopeSelection, ScopeSettings};
@@ -1043,5 +1068,82 @@ mod tests {
         assert_eq!(items[0].0 .0, source);
         assert!(items[0].0 .2.contains("edited"));
         assert!(!items.iter().any(|item| item.0 .0 == test));
+    }
+
+    #[test]
+    fn php_todos_ignore_strings_and_vendor_but_track_unsaved_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("Model.php");
+        let vendor = dir.path().join("vendor/Hidden.php");
+        std::fs::create_dir_all(vendor.parent().unwrap()).unwrap();
+        let original = "<?php\n$text = 'TODO not a comment';\n// TODO disk\n/** FIXME docs */\n";
+        std::fs::write(&source, original).unwrap();
+        std::fs::write(&vendor, "<?php // TODO vendored\n").unwrap();
+        let scope = ProjectScope::new(dir.path()).with_excluded([vendor.parent().unwrap()]);
+        let files = rustphp_project::files::project_files_in(&scope);
+        let settings = rustphp_settings::todo::TodoSettings::default();
+        let disk = scan_todos_with_overrides(&files, &settings, &Default::default());
+        assert_eq!(disk.len(), 2, "{disk:?}");
+        assert!(disk.iter().all(|item| item.0 .0 == source));
+        assert!(disk.iter().any(|item| item.0 .2.contains("TODO disk")));
+        assert!(disk.iter().any(|item| item.0 .2.contains("FIXME docs")));
+        let overrides = std::collections::HashMap::from([(
+            source.clone(),
+            "<?php\n$text = 'TODO still not a comment';\n// TODO editor\n".to_string(),
+        )]);
+        let edited = scan_todos_with_overrides(&files, &settings, &overrides);
+        assert_eq!(edited.len(), 1, "{edited:?}");
+        assert!(edited[0].0 .2.contains("TODO editor"));
+        assert_eq!(
+            scan_todos_with_overrides(&files, &settings, &Default::default()),
+            disk
+        );
+    }
+
+    #[test]
+    fn php_todo_rules_keep_unicode_case_and_scope_overrides() {
+        use rustphp_settings::scopes::{ScopeContext, ScopeSelection, ScopeSettings};
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.php");
+        let excluded = dir.path().join("test_source.php");
+        std::fs::write(
+            &source,
+            "<?php\n$text = 'REVIEW fake';\n// REVIEW π\n//  more 😀\n// review lower\n",
+        )
+        .unwrap();
+        std::fs::write(&excluded, "<?php // REVIEW excluded\n").unwrap();
+        let paths = vec![source.clone(), excluded.clone()];
+        let context = ScopeContext {
+            root: dir.path().to_owned(),
+            project_files: Arc::new(paths.clone()),
+            ..Default::default()
+        };
+        let selected = ScopeSettings::default()
+            .filter_paths(
+                &ScopeSelection::Custom("file:*.php&&!file:test*".into()),
+                &paths,
+                &context,
+            )
+            .unwrap();
+        let settings = rustphp_settings::todo::TodoSettings {
+            patterns: vec![rustphp_settings::todo::TodoPattern {
+                regex: r"\bREVIEW\b".into(),
+                case_sensitive: true,
+                color: [1, 2, 3],
+            }],
+            multiline: true,
+            ..Default::default()
+        };
+        let overrides = std::collections::HashMap::from([(
+            source.clone(),
+            "<?php\n// REVIEW edited π\n//  follow-up 😀\n".to_string(),
+        )]);
+        let items = scan_todos_with_overrides(&selected, &settings, &overrides);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].0 .0, source);
+        assert_eq!(items[0].1, [1, 2, 3]);
+        assert!(items[0].0 .2.contains("REVIEW edited π"));
+        assert!(!items[0].0 .2.contains("excluded"));
+        assert!(!items[0].0 .2.contains("fake"));
     }
 }
