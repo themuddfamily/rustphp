@@ -1,9 +1,18 @@
 use super::*;
-#[cfg(feature = "python")]
 use rustphp_settings::documentation::DocstringPreferences;
 
 impl IdeApp {
     #[cfg(feature = "python")]
+    pub(super) fn documentation_preferences(&self) -> DocstringPreferences {
+        self.settings.documentation.effective(
+            self.project.as_ref().map(|project| project.root.as_path()),
+            &self.settings.docstring_format,
+        )
+    }
+
+    // Keep the shared settings page functional without loading Python's
+    // semantic docstring policy. PHPDoc Quick Documentation uses editor settings.
+    #[cfg(not(feature = "python"))]
     pub(super) fn documentation_preferences(&self) -> DocstringPreferences {
         self.settings.documentation.effective(
             self.project.as_ref().map(|project| project.root.as_path()),
@@ -128,6 +137,30 @@ impl IdeApp {
             self.settings.documentation.analyze_doc_comments = preferences.analyze_doc_comments;
         }
         ui.label(egui::RichText::new("Used by Generate Docstring, the triple-quote Enter stub, inference and docstring inspections.").color(self.theme.text_dim).small());
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn settings_page_preferences_do_not_change_phpdoc_quick_documentation() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap();
+        let mut settings = Settings::default();
+        settings.documentation.projects.insert(
+            path.clone(),
+            DocstringPreferences {
+                format: "plain".into(),
+                analyze_doc_comments: false,
+            },
+        );
+        settings.editor.documentation_on_hover = false;
+        let app = IdeApp::new(settings, Some(path));
+        assert_eq!(app.documentation_preferences().format_key(), "plain");
+        assert!(!app.documentation_preferences().analyze_doc_comments);
+        assert!(!app.settings.editor.documentation_on_hover);
     }
 }
 
