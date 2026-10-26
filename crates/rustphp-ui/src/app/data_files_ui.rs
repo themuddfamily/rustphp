@@ -1157,38 +1157,6 @@ fn xml_schema_diagnostics(source: &str, stderr: &str) -> Vec<rustphp_core::Diagn
     diagnostics
 }
 
-#[cfg(test)]
-mod xml_diagnostic_tests {
-    use super::*;
-
-    #[test]
-    fn maps_xmllint_lines_to_utf8_source_and_caps_output() {
-        let source = "<phpunit>\n  <testsuite name='π'/>\n</phpunit>";
-        let diagnostics = xml_schema_diagnostics(source, "-:2: element testsuite: Schemas validity error : attribute name is invalid\n-:3: parser error : premature end\n^");
-        assert_eq!(diagnostics.len(), 2);
-        assert_eq!(diagnostics[0].range.start(), rustphp_core::TextSize::new(10));
-        assert_eq!(diagnostics[0].code, "php-xml-xsd");
-        assert_eq!(diagnostics[1].range.start(), rustphp_core::TextSize::new(source.find("</phpunit>").unwrap() as u32));
-    }
-
-    #[test]
-    fn validates_unsaved_php_tool_xml_against_local_xsd_without_network() {
-        if which::which("xmllint").is_err() { return; }
-        let root = tempfile::tempdir().unwrap();
-        let schema = root.path().join("tool.xsd");
-        std::fs::write(&schema, r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="phpunit"><xs:complexType><xs:attribute name="version" type="xs:integer" use="required"/></xs:complexType></xs:element></xs:schema>"#).unwrap();
-        let document = root.path().join("phpunit.xml.dist");
-        std::fs::write(&document, "<phpunit version='1'/>").unwrap();
-        let source = "<phpunit version='bad'/>";
-        let resolved = rustphp_project::php_config::xml::validation_schema(source, &document, "tool.xsd").unwrap();
-        let cancelled = std::sync::atomic::AtomicBool::new(false);
-        let diagnostics = check_xml_snapshot("xmllint", &resolved, source, &cancelled);
-        assert!(diagnostics.iter().any(|d| d.code == "php-xml-xsd"), "{diagnostics:?}");
-        assert!(check_xml_snapshot("xmllint", &resolved, "<phpunit version='1'/>", &cancelled).is_empty());
-        assert_eq!(std::fs::read_to_string(document).unwrap(), "<phpunit version='1'/>");
-    }
-}
-
 impl IdeApp {
     fn data_source_writable(&mut self, index: usize) -> bool {
         if self.tabs[index].state.doc.is_read_only()
@@ -1239,4 +1207,36 @@ fn read_schema(value: &str, document: &Path) -> Result<String, String> {
         return Err("XSD generation is limited to 2 MiB".into());
     }
     Ok(source)
+}
+
+#[cfg(test)]
+mod xml_diagnostic_tests {
+    use super::*;
+
+    #[test]
+    fn maps_xmllint_lines_to_utf8_source_and_caps_output() {
+        let source = "<phpunit>\n  <testsuite name='π'/>\n</phpunit>";
+        let diagnostics = xml_schema_diagnostics(source, "-:2: element testsuite: Schemas validity error : attribute name is invalid\n-:3: parser error : premature end\n^");
+        assert_eq!(diagnostics.len(), 2);
+        assert_eq!(diagnostics[0].range.start(), rustphp_core::TextSize::new(10));
+        assert_eq!(diagnostics[0].code, "php-xml-xsd");
+        assert_eq!(diagnostics[1].range.start(), rustphp_core::TextSize::new(source.find("</phpunit>").unwrap() as u32));
+    }
+
+    #[test]
+    fn validates_unsaved_php_tool_xml_against_local_xsd_without_network() {
+        if which::which("xmllint").is_err() { return; }
+        let root = tempfile::tempdir().unwrap();
+        let schema = root.path().join("tool.xsd");
+        std::fs::write(&schema, r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="phpunit"><xs:complexType><xs:attribute name="version" type="xs:integer" use="required"/></xs:complexType></xs:element></xs:schema>"#).unwrap();
+        let document = root.path().join("phpunit.xml.dist");
+        std::fs::write(&document, "<phpunit version='1'/>").unwrap();
+        let source = "<phpunit version='bad'/>";
+        let resolved = rustphp_project::php_config::xml::validation_schema(source, &document, "tool.xsd").unwrap();
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let diagnostics = check_xml_snapshot("xmllint", &resolved, source, &cancelled);
+        assert!(diagnostics.iter().any(|d| d.code == "php-xml-xsd"), "{diagnostics:?}");
+        assert!(check_xml_snapshot("xmllint", &resolved, "<phpunit version='1'/>", &cancelled).is_empty());
+        assert_eq!(std::fs::read_to_string(document).unwrap(), "<phpunit version='1'/>");
+    }
 }
