@@ -624,6 +624,7 @@ impl SymbolIndexes {
         &self.store
     }
     /// Publish an independently staged download to the same bundle cache authority.
+    #[cfg(feature = "python")]
     pub(crate) fn shared_bundles_changed(&mut self) {
         self.listing = None;
         BundleCache::invalidate(&self.bundles);

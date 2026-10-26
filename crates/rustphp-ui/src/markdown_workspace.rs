@@ -468,6 +468,7 @@ impl Table {
         }
     }
 }
+#[cfg(feature = "python")]
 pub fn format_tables(source: &str) -> Vec<(Range<usize>, String)> {
     tables(source)
         .into_iter()
