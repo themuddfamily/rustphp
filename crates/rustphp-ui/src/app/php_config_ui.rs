@@ -230,8 +230,11 @@ mod tests {
         let c = php_config_completions(PhpConfig::DotEnv, "APP_DE", 6);
         assert_eq!(c[0].0, "APP_DEBUG");
         assert!(c[0].2.contains("Laravel"));
-        assert!(php_config_documentation(PhpConfig::DotEnv, "COMPOSER_HOME=/tmp", 2)
-            .unwrap().contains("Composer"));
+        assert!(
+            php_config_documentation(PhpConfig::DotEnv, "COMPOSER_HOME=/tmp", 2)
+                .unwrap()
+                .contains("Composer")
+        );
         let ini_path = Path::new("/etc/php/8.4/cli/php.ini");
         assert_eq!(
             php_config_kind(Some(ini_path), Language::Ini),

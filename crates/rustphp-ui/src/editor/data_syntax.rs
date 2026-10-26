@@ -461,13 +461,20 @@ mod tests {
     #[test]
     fn dotenv_editor_reports_parser_errors_with_byte_ranges_and_recovers_on_edit() {
         let source = "APP_ENV=local\nAPP_KEY='secret' trailing\nBAD NAME=one\n";
-        let mut state = EditorState::new(Document::new(source), Some(PathBuf::from("/p/.env.local")));
+        let mut state =
+            EditorState::new(Document::new(source), Some(PathBuf::from("/p/.env.local")));
         assert_eq!(state.language, Language::DotEnv);
         let issues = state.diagnostics();
         assert_eq!(issues.len(), 2, "{issues:?}");
         assert!(issues.iter().all(|d| d.code.as_str() == "dotenv-syntax"));
-        assert_eq!(&source[usize::from(issues[0].range.start())..usize::from(issues[0].range.end())], "APP_KEY='secret' trailing");
-        assert_eq!(&source[usize::from(issues[1].range.start())..usize::from(issues[1].range.end())], "BAD NAME");
+        assert_eq!(
+            &source[usize::from(issues[0].range.start())..usize::from(issues[0].range.end())],
+            "APP_KEY='secret' trailing"
+        );
+        assert_eq!(
+            &source[usize::from(issues[1].range.start())..usize::from(issues[1].range.end())],
+            "BAD NAME"
+        );
         state.doc = Document::new("APP_ENV=local\nAPP_KEY='secret'\nDB_HOST=localhost\n");
         assert!(state.diagnostics().is_empty());
         state.path = Some(PathBuf::from("/p/unrelated.env"));
