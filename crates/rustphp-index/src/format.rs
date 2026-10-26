@@ -457,6 +457,7 @@ mod tests {
         idx
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn round_trip() {
         let idx = sample();
@@ -484,6 +485,7 @@ mod tests {
         assert!(decode(&encode(&empty)).unwrap().same_content(&empty));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn class_bases_round_trip() {
         let idx = crate::index::tests::index_of(
@@ -525,6 +527,62 @@ mod tests {
             ),
             *child
         );
+    }
+
+    #[test]
+    fn php_project_records_round_trip_without_python_extraction() {
+        let mut strings = Strings::default();
+        let empty = strings.push("");
+        let file = strings.push("src/Greeter.php");
+        let name = strings.push("Greeter");
+        let meta = IndexMeta {
+            label: "PHP project".into(),
+            owner: "/project".into(),
+            created: 1,
+            updated: 2,
+            ..Default::default()
+        };
+        let index = SymbolIndex::from_parts(
+            meta,
+            strings,
+            vec![Root {
+                path: "/project".into(),
+                kind: RootKind::Project,
+            }],
+            vec![FileRec {
+                root: 0,
+                rel: file,
+                module: empty,
+                size: 42,
+                mtime_ns: 123,
+                hash: ContentHash(42),
+                flags: 0,
+                all_start: 0,
+                all_len: 0,
+                sym_start: 0,
+                sym_len: 1,
+            }],
+            Vec::new(),
+            vec![SymRec {
+                name,
+                detail: empty,
+                origin: empty,
+                file: 0,
+                line: 3,
+                parent: NONE,
+                kind: SymbolKind::Class,
+                flags: 0,
+                bases: empty,
+            }],
+        );
+        let bytes = encode(&index);
+        assert_eq!(&bytes[..MAGIC.len()], &MAGIC);
+        assert_eq!(read_meta(&bytes[..]).unwrap(), *index.meta());
+        let restored = decode(&bytes).unwrap();
+        assert!(restored.same_content(&index));
+        assert_eq!(restored.meta().files, 1);
+        assert_eq!(restored.meta().symbols, 1);
+        assert_eq!(encode(&restored), bytes);
     }
 
     #[test]
