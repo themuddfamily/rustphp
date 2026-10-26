@@ -393,6 +393,7 @@ mod tests {
         assert!(none.is_empty());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn keeps_whitespace_inside_multiline_strings() {
         let text = "s = \"\"\"line  \nmore \"\"\"  \nx = 1  \n";
@@ -407,6 +408,36 @@ mod tests {
         );
         apply(&mut doc, edits);
         assert_eq!(doc.text(), "s = \"\"\"line  \nmore \"\"\"\nx = 1\n");
+    }
+
+    #[test]
+    fn php_nowdoc_ranges_keep_significant_spaces_when_save_actions_run() {
+        use rustphp_syntax::php::PhpTokenKind;
+
+        let text = "<?php\n$body = <<<'BODY'\nline  \nBODY;\n$tail = 1;  \n";
+        let strings: Vec<_> = rustphp_syntax::php::tokenize(text)
+            .0
+            .into_iter()
+            .filter(|token| token.kind == PhpTokenKind::EncapsedAndWhitespace)
+            .map(|token| token.range)
+            .collect();
+        assert!(strings.iter().any(|range| {
+            usize::from(range.start()) <= text.find("line  ").unwrap()
+                && usize::from(range.end()) >= text.find("line  ").unwrap() + "line  ".len()
+        }));
+        let mut doc = Document::new(text);
+        let edits = save_edits(
+            &doc,
+            &policy(StripTrailing::All, true),
+            None,
+            &HashSet::new(),
+            &strings,
+        );
+        apply(&mut doc, edits);
+        assert_eq!(
+            doc.text(),
+            "<?php\n$body = <<<'BODY'\nline  \nBODY;\n$tail = 1;\n"
+        );
     }
 
     #[test]

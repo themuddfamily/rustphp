@@ -304,14 +304,15 @@ mod ide_tests {
         assert_eq!(opts.indent_size, 2);
         assert_eq!(opts.right_margin, 0);
         assert!(!opts.wrap_on_typing);
-        let mut state = EditorState::from_text("if True:", super::super::Language::Python);
+        let source = "<?php\nif (true) {";
+        let mut state = EditorState::from_text(source, super::super::Language::Php);
         state.move_doc_end(false);
         state.newline(&opts);
-        assert_eq!(state.doc.text(), "if True:\n  ");
+        assert_eq!(state.doc.text(), "<?php\nif (true) {\n  ");
         assert!(state.undo());
-        assert_eq!(state.doc.text(), "if True:");
+        assert_eq!(state.doc.text(), source);
         assert!(state.redo());
-        assert_eq!(state.doc.text(), "if True:\n  ");
+        assert_eq!(state.doc.text(), "<?php\nif (true) {\n  ");
         apply_file_indent(&mut opts, false, None, &ec, Some(IndentStyle::Spaces(3)));
         assert_eq!(opts.indent_size, 3);
     }
