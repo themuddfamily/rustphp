@@ -487,6 +487,99 @@ mod tests {
     }
 
     #[test]
+    fn compose_bind_mounts_use_the_first_file_base_and_explicit_mappings_win() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("infra")).unwrap();
+        for name in ["src", "new_src", "shared", "tests"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        std::fs::write(
+            root.join("infra/compose.yml"),
+            "services:\n  php:\n    volumes:\n      - ../src:/srv/app:ro\n      - pg_data:/var/lib/postgresql/data\n      - type: bind\n        source: ../shared\n        target: /srv/shared\n  worker:\n    volumes:\n      - ../src:/not-php\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("infra/override.yml"),
+            "services:\n  php:\n    volumes:\n      - ../new_src:/srv/app\n      - type: bind\n        source: ../tests\n        target: /srv/tests\n      - type: volume\n        source: database\n        target: /srv/database\n",
+        )
+        .unwrap();
+        let compose = ComposeTarget {
+            service: "php".into(),
+            compose_files: vec!["infra/compose.yml".into(), "infra/override.yml".into()],
+            ..Default::default()
+        };
+        let mut php = PhpInterpreter::remote("Compose", PhpTarget::Compose(compose), "php");
+        assert_eq!(
+            php.mappings(root),
+            vec![
+                PathMapping::new(root.join("shared"), "/srv/shared"),
+                PathMapping::new(root.join("new_src"), "/srv/app"),
+                PathMapping::new(root.join("tests"), "/srv/tests"),
+            ]
+        );
+        assert_eq!(
+            php.map_to_remote(root, &root.join("new_src/index.php")),
+            Some("/srv/app/index.php".into())
+        );
+        assert_eq!(
+            php.map_to_local(root, "/srv/shared/Order.php"),
+            Some(root.join("shared/Order.php"))
+        );
+        assert_eq!(php.map_to_local(root, "/srv/database/table"), None);
+        php.path_mappings = vec![PathMapping::new(root.join("new_src"), "/explicit")];
+        assert_eq!(
+            php.map_to_remote(root, &root.join("new_src/index.php")),
+            Some("/explicit/index.php".into())
+        );
+        let launch = php
+            .command_line(
+                root,
+                &[root.join("new_src/index.php").display().to_string()],
+                Some(&root.join("new_src")),
+            )
+            .unwrap();
+        assert!(launch.args.contains(&"/explicit/index.php".to_string()));
+        assert!(launch.args.contains(&"/explicit".to_string()));
+    }
+
+    #[test]
+    fn compose_defaults_ignore_named_and_interpolated_volumes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("tests")).unwrap();
+        std::fs::write(
+            root.join("compose.yaml"),
+            "services:\n  php:\n    volumes:\n      - .:/srv/app\n      - database:/data\n      - ${MOUNT}:/srv/unknown\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("compose.override.yml"),
+            "services:\n  php:\n    volumes:\n      - ./tests:/srv/tests:ro\n",
+        )
+        .unwrap();
+        let php = PhpInterpreter::remote(
+            "Compose",
+            PhpTarget::Compose(ComposeTarget {
+                service: "php".into(),
+                ..Default::default()
+            }),
+            "php",
+        );
+        assert_eq!(php.mappings(root).len(), 2);
+        assert_eq!(
+            php.map_to_remote(root, &root.join("config.php")),
+            Some("/srv/app/config.php".into())
+        );
+        assert_eq!(
+            php.map_to_remote(root, &root.join("tests/OrderTest.php")),
+            Some("/srv/tests/OrderTest.php".into())
+        );
+        assert_eq!(php.map_to_local(root, "/srv/unknown/secret"), None);
+        assert_eq!(php.map_to_local(root, "/data/table"), None);
+    }
+
+    #[test]
     fn wsl_maps_windows_drives() {
         let php = PhpInterpreter::remote(
             "WSL",

@@ -4,7 +4,7 @@
 
 use crate::interpreter_remote::quote;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Where the project directory appears inside a Docker container when no
 /// explicit mapping is configured (rustphp's default).
@@ -115,6 +115,150 @@ pub struct ComposeTarget {
     pub env_files: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker: Option<PathBuf>,
+}
+
+fn compose_host_path(source: &str) -> bool {
+    (source == "."
+        || source == ".."
+        || source.starts_with("./")
+        || source.starts_with("../")
+        || Path::new(source).is_absolute())
+        && !source.contains('$')
+        && !source.chars().any(char::is_control)
+}
+
+fn compose_local_path(base: &Path, source: &str) -> PathBuf {
+    let path = Path::new(source);
+    let full = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        base.join(path)
+    };
+    let mut clean = PathBuf::new();
+    for component in full.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                clean.pop();
+            }
+            other => clean.push(other.as_os_str()),
+        }
+    }
+    clean
+}
+
+fn compose_volume(value: &serde_json::Value) -> Option<(&str, &str)> {
+    let (source, target) = if let Some(short) = value.as_str() {
+        let mut fields = short.split(':');
+        let pair = (fields.next()?, fields.next()?);
+        let _mode = fields.next();
+        if fields.next().is_some() {
+            return None;
+        }
+        pair
+    } else {
+        let object = value.as_object()?;
+        if object
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|kind| kind != "bind")
+        {
+            return None;
+        }
+        (
+            object.get("source")?.as_str()?,
+            object.get("target")?.as_str()?,
+        )
+    };
+    (compose_host_path(source)
+        && target.starts_with('/')
+        && !target.split('/').any(|part| part == "..")
+        && !target.chars().any(char::is_control))
+    .then_some((source, target))
+}
+
+impl ComposeTarget {
+    /// Read configured service bind mounts without invoking Docker or evaluating
+    /// Compose interpolation. Explicit interpreter mappings may override these.
+    pub fn volume_mappings(&self, project_root: &Path) -> Vec<PathMapping> {
+        if !project_root.is_absolute() || self.service.is_empty() {
+            return Vec::new();
+        }
+        let files: Vec<PathBuf> = if self.compose_files.is_empty() {
+            let Some(default) = [
+                "compose.yaml",
+                "compose.yml",
+                "docker-compose.yaml",
+                "docker-compose.yml",
+            ]
+            .iter()
+            .map(|name| project_root.join(name))
+            .find(|path| path.is_file()) else {
+                return Vec::new();
+            };
+            let stem = if default
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("docker-compose"))
+            {
+                "docker-compose"
+            } else {
+                "compose"
+            };
+            let mut files = vec![default];
+            for extension in ["yaml", "yml"] {
+                let override_file = project_root.join(format!("{stem}.override.{extension}"));
+                if override_file.is_file() {
+                    files.push(override_file);
+                }
+            }
+            files
+        } else {
+            self.compose_files
+                .iter()
+                .map(|path| {
+                    if path.is_absolute() {
+                        path.clone()
+                    } else {
+                        project_root.join(path)
+                    }
+                })
+                .collect()
+        };
+        let base = files[0].parent().unwrap_or(project_root);
+        let mut mappings = Vec::new();
+        for file in files {
+            if !std::fs::metadata(&file).is_ok_and(|metadata| metadata.len() <= 1024 * 1024) {
+                continue;
+            }
+            let Ok(source) = std::fs::read_to_string(&file) else {
+                continue;
+            };
+            let Ok(document) = crate::data_formats::yaml_value(&source) else {
+                continue;
+            };
+            let Some(volumes) = document
+                .get("services")
+                .and_then(|services| services.get(&self.service))
+                .and_then(|service| service.get("volumes"))
+                .and_then(serde_json::Value::as_array)
+            else {
+                continue;
+            };
+            for volume in volumes {
+                let Some((source, target)) = compose_volume(volume) else {
+                    continue;
+                };
+                let local = compose_local_path(base, source);
+                if !local.is_absolute() {
+                    continue;
+                }
+                let target = trim_remote(target);
+                mappings.retain(|mapping: &PathMapping| trim_remote(&mapping.remote) != target);
+                mappings.push(PathMapping::new(local, target));
+            }
+        }
+        mappings
+    }
 }
 
 /// A WSL distribution (Windows hosts).
@@ -249,12 +393,13 @@ impl PhpTarget {
         }
     }
 
-    /// Mappings that apply without configuration: the project mounted at
-    /// `/opt/project` for Docker, the Vagrantfile directory at `/vagrant`,
-    /// Windows drives under `/mnt/<drive>` for WSL.
+    /// Mappings that apply without configuration: Docker's project mount,
+    /// Compose service bind mounts, the Vagrantfile directory at `/vagrant`,
+    /// and Windows drives under `/mnt/<drive>` for WSL.
     pub fn implicit_mappings(&self, project_root: &Path) -> Vec<PathMapping> {
         match self {
             PhpTarget::Docker(_) => vec![PathMapping::new(project_root, DOCKER_PROJECT_ROOT)],
+            PhpTarget::Compose(compose) => compose.volume_mappings(project_root),
             PhpTarget::Vagrant(v) => {
                 vec![PathMapping::new(&v.vagrantfile_dir, VAGRANT_SYNCED_ROOT)]
             }
@@ -279,8 +424,8 @@ impl PhpTarget {
         )
     }
 
-    /// Run a tool through an explicitly configured project path mapping. A
-    /// Compose service's volume mount cannot be inferred from its service name.
+    /// Run a tool through the target's inferred or explicitly configured
+    /// project path mappings.
     pub fn command_line_with_mappings(
         &self,
         project_root: &Path,
