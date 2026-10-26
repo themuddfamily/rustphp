@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Composer lockfile",
+  "type": "object",
+  "required": ["packages", "packages-dev"],
+  "properties": {
+    "_readme": {"type": "array", "items": {"type": "string"}},
+    "content-hash": {"type": "string"},
+    "packages": {"type": "array", "items": {"$ref": "#/$defs/package"}},
+    "packages-dev": {"type": "array", "items": {"$ref": "#/$defs/package"}},
+    "aliases": {"type": "array"},
+    "minimum-stability": {"type": "string", "enum": ["stable", "RC", "beta", "alpha", "dev"]},
+    "stability-flags": {"type": "object", "additionalProperties": {"type": "integer"}},
+    "prefer-stable": {"type": "boolean"},
+    "prefer-lowest": {"type": "boolean"},
+    "platform": {"$ref": "#/$defs/requirements"},
+    "platform-dev": {"$ref": "#/$defs/requirements"},
+    "platform-overrides": {"$ref": "#/$defs/requirements"},
+    "plugin-api-version": {"type": "string"}
+  },
+  "$defs": {
+    "requirements": {"type": "object", "additionalProperties": {"type": "string"}},
+    "package": {
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": {
+        "name": {"type": "string"},
+        "version": {"type": "string"},
+        "version_normalized": {"type": "string"},
+        "type": {"type": "string"},
+        "description": {"type": "string"},
+        "keywords": {"type": "array", "items": {"type": "string"}},
+        "license": {"type": "array", "items": {"type": "string"}},
+        "homepage": {"type": "string"},
+        "time": {"type": "string"},
+        "source": {"$ref": "#/$defs/artifact"},
+        "dist": {"$ref": "#/$defs/artifact"},
+        "require": {"$ref": "#/$defs/requirements"},
+        "require-dev": {"$ref": "#/$defs/requirements"},
+        "conflict": {"$ref": "#/$defs/requirements"},
+        "replace": {"$ref": "#/$defs/requirements"},
+        "provide": {"$ref": "#/$defs/requirements"},
+        "suggest": {"$ref": "#/$defs/requirements"},
+        "autoload": {"type": "object"},
+        "autoload-dev": {"type": "object"},
+        "extra": {"type": "object"},
+        "support": {"type": "object"},
+        "funding": {"type": "array"},
+        "notification-url": {"type": "string"},
+        "bin": {"type": "array", "items": {"type": "string"}},
+        "abandoned": {"type": ["boolean", "string"]},
+        "transport-options": {"type": "object"}
+      }
+    },
+    "artifact": {
+      "type": "object",
+      "properties": {
+        "type": {"type": "string"},
+        "url": {"type": "string"},
+        "reference": {"type": ["string", "null"]},
+        "shasum": {"type": "string"},
+        "mirrors": {"type": "array"}
+      }
+    }
+  }
+}

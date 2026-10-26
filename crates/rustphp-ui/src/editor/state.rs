@@ -153,7 +153,7 @@ impl Language {
         if matches!(name, "Pipfile" | "poetry.lock" | "uv.lock") {
             return Language::Toml;
         }
-        if name == "Pipfile.lock" {
+        if matches!(name, "Pipfile.lock" | "composer.lock") {
             return Language::Json;
         }
         if name == ".flake8" {

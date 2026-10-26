@@ -5,7 +5,7 @@ use std::{
 };
 pub fn builtin_values() -> Arc<Vec<(String, String)>> {
     static VALUES: OnceLock<Arc<Vec<(String, String)>>> = OnceLock::new();
-    VALUES.get_or_init(||{use serde_json::json;let definitions=[("github",json!({"type":"object","properties":{"name":{"type":"string"},"on":{},"permissions":{},"env":{"type":"object"},"concurrency":{},"defaults":{},"jobs":{"type":"object","additionalProperties":{"type":"object","properties":{"name":{"type":"string"},"runs-on":{},"needs":{},"if":{},"strategy":{},"uses":{"type":"string"},"steps":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"uses":{"type":"string"},"run":{"type":"string"},"with":{"type":"object"},"env":{"type":"object"},"working-directory":{"type":"string"},"shell":{"type":"string"}}}}}}}},"required":["jobs"]})),("compose",json!({"type":"object","properties":{"name":{"type":"string"},"version":{"type":"string"},"services":{"type":"object","additionalProperties":{"type":"object","properties":{"image":{"type":"string"},"build":{},"command":{},"ports":{"type":"array"},"environment":{},"volumes":{"type":"array"},"depends_on":{},"networks":{},"healthcheck":{"type":"object"},"restart":{"type":"string"}}}},"volumes":{"type":"object"},"networks":{"type":"object"},"configs":{"type":"object"},"secrets":{"type":"object"}},"required":["services"]})),("kubernetes",json!({"type":"object","properties":{"apiVersion":{"type":"string"},"kind":{"type":"string"},"metadata":{"type":"object","properties":{"name":{"type":"string"},"namespace":{"type":"string"},"labels":{"type":"object"},"annotations":{"type":"object"}}},"spec":{"type":"object"},"data":{"type":"object"},"stringData":{"type":"object"},"items":{"type":"array"},"type":{"type":"string"}},"required":["apiVersion","kind","metadata"]})),("precommit",json!({"type":"object","properties":{"repos":{"type":"array","items":{"type":"object","properties":{"repo":{"type":"string"},"rev":{"type":"string"},"hooks":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"entry":{"type":"string"},"language":{"type":"string"},"args":{"type":"array"},"files":{"type":"string"},"exclude":{"type":"string"},"additional_dependencies":{"type":"array"}}}}},"required":["repo","hooks"]}},"default_language_version":{"type":"object"},"default_stages":{"type":"array"},"fail_fast":{"type":"boolean"}},"required":["repos"]})),("openapi",json!({"type":"object","properties":{"openapi":{"type":"string"},"swagger":{"type":"string"},"info":{"type":"object","properties":{"title":{"type":"string"},"version":{"type":"string"},"description":{"type":"string"}}},"paths":{"type":"object"},"components":{"type":"object"},"servers":{"type":"array"},"tags":{"type":"array"},"security":{"type":"array"},"externalDocs":{"type":"object"}},"required":["info","paths"]}))];Arc::new(definitions.into_iter().map(|(name,value)|(format!("rustphp://schemas/{name}"),value.to_string())).collect())}).clone()
+    VALUES.get_or_init(||{use serde_json::json;let definitions=[("composer-lock",serde_json::from_str(include_str!("php_config/composer_lock.schema.json")).expect("built-in Composer lock schema")),("github",json!({"type":"object","properties":{"name":{"type":"string"},"on":{},"permissions":{},"env":{"type":"object"},"concurrency":{},"defaults":{},"jobs":{"type":"object","additionalProperties":{"type":"object","properties":{"name":{"type":"string"},"runs-on":{},"needs":{},"if":{},"strategy":{},"uses":{"type":"string"},"steps":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"uses":{"type":"string"},"run":{"type":"string"},"with":{"type":"object"},"env":{"type":"object"},"working-directory":{"type":"string"},"shell":{"type":"string"}}}}}}}},"required":["jobs"]})),("compose",json!({"type":"object","properties":{"name":{"type":"string"},"version":{"type":"string"},"services":{"type":"object","additionalProperties":{"type":"object","properties":{"image":{"type":"string"},"build":{},"command":{},"ports":{"type":"array"},"environment":{},"volumes":{"type":"array"},"depends_on":{},"networks":{},"healthcheck":{"type":"object"},"restart":{"type":"string"}}}},"volumes":{"type":"object"},"networks":{"type":"object"},"configs":{"type":"object"},"secrets":{"type":"object"}},"required":["services"]})),("kubernetes",json!({"type":"object","properties":{"apiVersion":{"type":"string"},"kind":{"type":"string"},"metadata":{"type":"object","properties":{"name":{"type":"string"},"namespace":{"type":"string"},"labels":{"type":"object"},"annotations":{"type":"object"}}},"spec":{"type":"object"},"data":{"type":"object"},"stringData":{"type":"object"},"items":{"type":"array"},"type":{"type":"string"}},"required":["apiVersion","kind","metadata"]})),("precommit",json!({"type":"object","properties":{"repos":{"type":"array","items":{"type":"object","properties":{"repo":{"type":"string"},"rev":{"type":"string"},"hooks":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"entry":{"type":"string"},"language":{"type":"string"},"args":{"type":"array"},"files":{"type":"string"},"exclude":{"type":"string"},"additional_dependencies":{"type":"array"}}}}},"required":["repo","hooks"]}},"default_language_version":{"type":"object"},"default_stages":{"type":"array"},"fail_fast":{"type":"boolean"}},"required":["repos"]})),("openapi",json!({"type":"object","properties":{"openapi":{"type":"string"},"swagger":{"type":"string"},"info":{"type":"object","properties":{"title":{"type":"string"},"version":{"type":"string"},"description":{"type":"string"}}},"paths":{"type":"object"},"components":{"type":"object"},"servers":{"type":"array"},"tags":{"type":"array"},"security":{"type":"array"},"externalDocs":{"type":"object"}},"required":["info","paths"]}))];Arc::new(definitions.into_iter().map(|(name,value)|(format!("rustphp://schemas/{name}"),value.to_string())).collect())}).clone()
 }
 pub fn resource(
     source: &str,
@@ -77,7 +77,9 @@ pub fn resource(
         );
     }
     let name = path.file_name()?.to_str()?;
-    let key = if path
+    let key = if name == "composer.lock" {
+        Some("composer-lock")
+    } else if path
         .components()
         .any(|part| part.as_os_str() == "workflows")
         && path.components().any(|part| part.as_os_str() == ".github")
@@ -115,28 +117,52 @@ pub fn schema(resource: &str, values: &[(String, String)]) -> Option<serde_json:
         .and_then(|(_, source)| serde_json::from_str(source).ok())
 }
 pub fn completion_schema<'a>(
-    mut schema: &'a serde_json::Value,
+    schema: &'a serde_json::Value,
     path: &str,
 ) -> &'a serde_json::Value {
+    let root = schema;
+    let mut branch = schema;
     for part in path.split('/').skip(1) {
+        branch = resolve_local_ref(root, branch);
         let part = part.replace("~1", "/").replace("~0", "~");
         if part.parse::<usize>().is_ok() {
-            if let Some(items) = schema.get("items") {
-                schema = items;
+            if let Some(items) = branch.get("items") {
+                branch = items;
             }
-        } else if let Some(property) = schema
+        } else if let Some(property) = branch
             .get("properties")
             .and_then(|properties| properties.get(&part))
-            .or_else(|| {
-                schema
-                    .get("additionalProperties")
-                    .filter(|value| value.is_object())
-            })
+            .or_else(|| branch.get("additionalProperties").filter(|value| value.is_object()))
         {
-            schema = property;
+            branch = property;
         }
     }
-    schema
+    resolve_local_ref(root, branch)
+}
+
+fn resolve_local_ref<'a>(
+    root: &'a serde_json::Value,
+    mut branch: &'a serde_json::Value,
+) -> &'a serde_json::Value {
+    // Completion only follows in-document references; external resources are
+    // loaded separately by the schema store, never on this editor path.
+    for _ in 0..8 {
+        let Some(pointer) = branch
+            .get("$ref")
+            .and_then(|value| value.as_str())
+            .and_then(|reference| reference.strip_prefix('#'))
+        else {
+            break;
+        };
+        let Some(target) = root.pointer(pointer) else {
+            break;
+        };
+        if std::ptr::eq(target, branch) {
+            break;
+        }
+        branch = target;
+    }
+    branch
 }
 
 #[cfg(test)]
@@ -163,6 +189,26 @@ mod fixtures {
                 None
             )
             .as_deref(),
+            Some("file:///work/schema.json")
+        );
+    }
+    #[test]
+    fn composer_lock_has_offline_nested_schema_with_mapping_precedence() {
+        let path = Path::new("/work/composer.lock");
+        let resource = resource("{\"packages\": []}", path, &[], None).unwrap();
+        assert_eq!(resource, "rustphp://schemas/composer-lock");
+        let schema = schema(&resource, &builtin_values()).unwrap();
+        assert_eq!(schema["properties"]["packages"]["type"], "array");
+        assert!(completion_schema(&schema, "/packages/0")["properties"]
+            .get("require")
+            .is_some());
+        assert_eq!(
+            completion_schema(&schema, "/packages-dev/0/dist")["properties"]["url"]["type"],
+            "string"
+        );
+        assert_eq!(
+            resource("{}", path, &[("composer.lock".into(), "schema.json".into())], None)
+                .as_deref(),
             Some("file:///work/schema.json")
         );
     }
