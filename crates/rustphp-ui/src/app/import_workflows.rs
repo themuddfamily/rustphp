@@ -503,10 +503,11 @@ mod php_only_tests {
             "<?php\nuse A\\Used;\nnew Used();\n"
         );
         assert!(app.tabs[0].state.undo());
-        assert_eq!(
-            app.tabs[0].state.doc.text(),
-            "<?php\nuse B\\Unused;\nuse A\\Used;\nnew Used();\n"
-        );
+        let original = "<?php\nuse B\\Unused;\nuse A\\Used;\nnew Used();\n";
+        assert_eq!(app.tabs[0].state.doc.text(), original);
+        app.tabs[0].state.doc.set_read_only(true);
+        app.optimize_imports_action();
+        assert_eq!(app.tabs[0].state.doc.text(), original);
     }
 
     #[test]
