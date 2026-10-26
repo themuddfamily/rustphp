@@ -245,6 +245,7 @@ fn split<'a>(source: &'a str, delimiter: &str) -> Result<Vec<&'a str>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "python")]
     use crate::structural::{self, Constraint};
 
     #[test]
@@ -258,6 +259,7 @@ mod tests {
         assert!(Script::compile("text.contains(\"unclosed)").is_err());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn saved_templates_round_trip_all_filters_and_inspection_state() {
         let dir = tempfile::tempdir().unwrap();
@@ -295,6 +297,7 @@ mod tests {
         assert_eq!(load_library(&path).unwrap().len(), 1);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn semantic_type_filter_cannot_be_bypassed_by_text_only_replacement() {
         let db = rustphp_semantic::Analysis::for_project(Path::new("/"));
@@ -365,6 +368,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn invalid_filter_names_ranges_and_oversized_scripts_are_rejected() {
         let mut options = PatternOptions::default();
