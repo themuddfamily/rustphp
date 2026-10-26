@@ -165,6 +165,7 @@ mod tests {
         ranges.iter().map(|r| &src[*r]).collect()
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn unused_imports_gray_their_alias_or_whole_statement() {
         let src = "import os\nfrom sys import argv as a, path\nx = 1\n";
@@ -209,9 +210,17 @@ mod tests {
         assert_eq!(look(&alias), Look::Unused);
         assert_eq!(look(&local), Look::Unused);
         assert_eq!(
-            texts(src, &unused_ranges(&[alias, local], &parse)),
+            texts(src, &unused_ranges(&[alias.clone(), local.clone()], &parse)),
             vec!["App\\Unused", "$x"]
         );
+        let highlighted = rustphp_highlight::php::highlight_php(src);
+        let painted = with_unused(highlighted, &unused_ranges(&[alias, local], &parse));
+        assert!(painted
+            .iter()
+            .any(|span| { span.tag == HighlightTag::Unused && &src[span.range] == "App\\Unused" }));
+        assert!(painted
+            .iter()
+            .any(|span| { span.tag == HighlightTag::Unused && &src[span.range] == "$x" }));
         assert_eq!(
             look(&diag(src, "$x", 2, "PhpDeprecationInspection")),
             Look::StrikeOut
