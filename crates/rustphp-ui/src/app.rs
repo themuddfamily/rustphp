@@ -31,6 +31,8 @@ mod php_only_query_tests {
         let _: fn(&mut IdeApp, f64) = IdeApp::sync_analysis;
         let _: fn(&mut IdeApp, TextSize) = IdeApp::go_to_declaration;
         let _: fn(&mut IdeApp, bool) = IdeApp::open_completion;
+        let _: fn(&mut IdeApp) = IdeApp::open_smart_completion;
+        let _: fn(&mut IdeApp, bool) = IdeApp::accept_completion;
         let _: fn(&mut IdeApp) = IdeApp::open_intentions;
         let _: fn(&mut IdeApp, usize) = IdeApp::apply_intention;
         let _: fn(&mut IdeApp, usize) = IdeApp::apply_choice;
