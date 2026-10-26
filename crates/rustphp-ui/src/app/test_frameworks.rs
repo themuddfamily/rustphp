@@ -144,6 +144,7 @@ pub(super) fn customize_test_source(
     Ok(source)
 }
 
+#[cfg(feature = "python")]
 pub(super) fn doctest_source(
     module: &str,
     subjects: &[rustphp_refactor::generation::TestSubject],
@@ -177,6 +178,24 @@ pub(super) fn doctest_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_framework_preferences_do_not_inject_pytest_arguments() {
+        let mut settings = Settings::default();
+        settings.testing.default_runner = "PHPUnit".into();
+        settings.python_testing.pytest_arguments = "--python-only".into();
+        let app = IdeApp::new(settings, None);
+        assert_eq!(app.preferred_test_framework(Path::new("/project")), None);
+        for framework in [Framework::PhpUnit, Framework::Pest] {
+            let mut args = vec!["--filter".into(), "AccountTest".into()];
+            let mut options = TestRunOptions::default();
+            app.apply_test_preferences(framework, &mut args, &mut options);
+            assert_eq!(args, ["--filter", "AccountTest"]);
+            assert!(options.env.is_empty());
+        }
+    }
+
     #[test]
     fn create_test_custom_class_and_fixture_methods_follow_framework() {
         let source = "import unittest\n\nclass TestOriginal(unittest.TestCase):\n    def test_selected(self):\n        self.fail('TODO')\n";

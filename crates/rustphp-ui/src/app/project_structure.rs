@@ -304,6 +304,7 @@ impl IdeApp {
     fn use_project_model(&mut self, model: ProjectModel) {
         let Some(p) = &mut self.project else { return };
         p.tree.set_model(&model);
+        #[cfg(feature = "python")]
         if let Some(sdk) = model.sdk.as_deref() {
             p.interpreter = p
                 .interpreters
@@ -312,6 +313,7 @@ impl IdeApp {
                 .cloned();
         }
         p.tree.invalidate_all();
+        #[cfg(feature = "python")]
         self.apply_interpreter_paths();
         self.rebuild_file_index();
         // Open HTML files follow Template Folder marks.
@@ -403,56 +405,59 @@ impl IdeApp {
             }
         });
 
-        let interpreters = self
-            .project
-            .as_ref()
-            .map(|project| {
-                project
-                    .interpreters
+        #[cfg(feature = "python")]
+        {
+            let interpreters = self
+                .project
+                .as_ref()
+                .map(|project| {
+                    project
+                        .interpreters
+                        .iter()
+                        .map(|interpreter| (interpreter.label(), interpreter.path.clone()))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new("Project SDK and language level").strong());
+            changed |= sdk_language_controls(
+                ui,
+                "project-sdk",
+                &interpreters,
+                &mut model.sdk,
+                &mut model.language_level,
+            );
+            ui.label(egui::RichText::new("Attached modules inherit these values unless overridden. SDKs must be configured in Python Interpreter settings; safe mode does not execute them.").color(theme.text_dim));
+            for content_root in model.content_roots.clone() {
+                let mut module = model
+                    .modules
                     .iter()
-                    .map(|interpreter| (interpreter.label(), interpreter.path.clone()))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        ui.add_space(6.0);
-        ui.label(egui::RichText::new("Project SDK and language level").strong());
-        changed |= sdk_language_controls(
-            ui,
-            "project-sdk",
-            &interpreters,
-            &mut model.sdk,
-            &mut model.language_level,
-        );
-        ui.label(egui::RichText::new("Attached modules inherit these values unless overridden. SDKs must be configured in Python Interpreter settings; safe mode does not execute them.").color(theme.text_dim));
-        for content_root in model.content_roots.clone() {
-            let mut module = model
-                .modules
-                .iter()
-                .find(|module| module.content_root == content_root)
-                .cloned()
-                .unwrap_or_else(|| rustphp_project::project::ProjectModule {
-                    content_root: content_root.clone(),
-                    ..Default::default()
+                    .find(|module| module.content_root == content_root)
+                    .cloned()
+                    .unwrap_or_else(|| rustphp_project::project::ProjectModule {
+                        content_root: content_root.clone(),
+                        ..Default::default()
+                    });
+                ui.push_id(&content_root, |ui| {
+                    ui.label(format!(
+                        "Module: {}",
+                        ProjectModel::display_name(&content_root)
+                    ));
+                    if sdk_language_controls(
+                        ui,
+                        "module-sdk",
+                        &interpreters,
+                        &mut module.sdk,
+                        &mut module.language_level,
+                    ) {
+                        model
+                            .modules
+                            .retain(|entry| entry.content_root != content_root);
+                        model.modules.push(module);
+                        changed = true;
+                    }
                 });
-            ui.push_id(&content_root, |ui| {
-                ui.label(format!(
-                    "Module: {}",
-                    ProjectModel::display_name(&content_root)
-                ));
-                if sdk_language_controls(
-                    ui,
-                    "module-sdk",
-                    &interpreters,
-                    &mut module.sdk,
-                    &mut module.language_level,
-                ) {
-                    model
-                        .modules
-                        .retain(|entry| entry.content_root != content_root);
-                    model.modules.push(module);
-                    changed = true;
-                }
-            });
+            }
         }
         ui.add_space(6.0);
         ui.label(egui::RichText::new("Content Roots").strong());
@@ -623,6 +628,7 @@ impl IdeApp {
     }
 }
 
+#[cfg(feature = "python")]
 fn sdk_language_controls(
     ui: &mut egui::Ui,
     id: &str,
@@ -735,6 +741,33 @@ fn structure_tree_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_project_marks_test_roots_without_activating_python_sdk() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let tests = root.join("tests");
+        std::fs::create_dir(&tests).unwrap();
+        let mut app = IdeApp::new(Settings::default(), Some(root.clone()));
+        let sdk = root.join("python");
+        let project = app.project.as_mut().unwrap();
+        project.interpreters.push(rustphp_project::Interpreter {
+            path: sdk.clone(),
+            version: "3.12".into(),
+            prefix: root.clone(),
+            sys_path: Vec::new(),
+            is_venv: false,
+            platform: String::new(),
+            kind: String::new(),
+        });
+        let mut model = project.tree.model();
+        model.sdk = Some(sdk);
+        model.mark(&tests, Some(RootKind::Tests));
+        app.use_project_model(model);
+        assert!(app.project.as_ref().unwrap().interpreter.is_none());
+        assert_eq!(app.default_test_targets(), vec!["tests"]);
+    }
 
     #[test]
     fn project_dictionaries_are_scoped_and_reload_on_disk_changes() {
