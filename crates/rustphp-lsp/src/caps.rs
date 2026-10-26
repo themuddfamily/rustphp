@@ -13,7 +13,9 @@ use lsp_types::{
 
 use crate::line_index::Encoding;
 #[cfg(feature = "python")]
-use lsp_types::{SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensServerCapabilities};
+use lsp_types::{
+    SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensServerCapabilities,
+};
 
 /// The client features that change what the server sends.
 #[derive(Clone, Debug, Default)]

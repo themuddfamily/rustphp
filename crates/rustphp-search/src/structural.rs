@@ -1238,7 +1238,10 @@ mod php_only_tests {
             bindings: vec![
                 (
                     "target".into(),
-                    TextRange::new(TextSize::new(start as u32), TextSize::new((start + 9) as u32)),
+                    TextRange::new(
+                        TextSize::new(start as u32),
+                        TextSize::new((start + 9) as u32),
+                    ),
                 ),
                 (
                     "value".into(),
