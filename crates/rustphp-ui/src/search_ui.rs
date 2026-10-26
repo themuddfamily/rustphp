@@ -497,7 +497,8 @@ impl FindInFiles {
             else {
                 continue;
             };
-            let Ok(edits) = rustphp_search::replace_edits(
+            let Ok(edits) = rustphp_search::replace_edits_in(
+                &path,
                 &text,
                 &self.query,
                 &self.replacement,
@@ -2633,6 +2634,54 @@ mod tests {
         f.query = "(".into();
         f.start(&root, &none);
         assert!(f.job.is_none() && f.error.is_some());
+    }
+
+    #[test]
+    fn php_context_replace_preview_matches_native_find_across_open_and_closed_files() {
+        let source = "<p>π needle</p>\r\n<?php\r\n$needle = 'needle'; // needle\r\n/** needle */\r\n?>needle";
+        let scratch = Scratch::new(
+            "php-context-replace",
+            &[
+                ("view.phtml", source),
+                ("other.php", "<?php $x = 'needle';\n"),
+            ],
+        );
+        let root = scratch.0.clone();
+        let open = root.join("view.phtml");
+        let buffer = source.replace("// needle", "// needle unsaved");
+        let buffers = |path: &Path| (path == open).then(|| buffer.clone());
+        let mut find = FindInFiles {
+            query: "needle".into(),
+            replacement: "fixed".into(),
+            replace_mode: true,
+            options: SearchOptions {
+                context: rustphp_search::ContextFilter::Comments,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        search(&mut find, &root, &buffers);
+        assert_eq!(find.results.matches.len(), 2);
+        assert!(find.results.matches.iter().all(|hit| hit.path == open));
+        let edits = find.replace_edits(&buffers);
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].0, open);
+        let offsets: Vec<_> = edits[0]
+            .1
+            .iter()
+            .map(|(range, replacement)| {
+                (
+                    usize::from(range.start())..usize::from(range.end()),
+                    replacement.clone(),
+                )
+            })
+            .collect();
+        let replaced = rustphp_search::apply_edits(&buffer, &offsets);
+        assert!(replaced.contains("'needle'; // fixed unsaved\r\n/** fixed */"));
+        assert!(replaced.contains("<p>π needle</p>"));
+        assert!(replaced.contains("$needle"));
+        assert!(replaced.ends_with("?>needle"));
+        assert_eq!(std::fs::read_to_string(&open).unwrap(), source);
     }
 
     #[test]

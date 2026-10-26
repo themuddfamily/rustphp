@@ -557,10 +557,37 @@ pub fn replace_edits(
     opts: &SearchOptions,
     keep: &dyn Fn(usize, usize) -> bool,
 ) -> Result<Vec<(std::ops::Range<usize>, String)>, String> {
+    replace_edits_with_path(None, text, query, replacement, opts, keep)
+}
+
+/// Path-aware Replace in Files edits, matching the file context used by Find in Files.
+pub fn replace_edits_in(
+    path: &Path,
+    text: &str,
+    query: &str,
+    replacement: &str,
+    opts: &SearchOptions,
+    keep: &dyn Fn(usize, usize) -> bool,
+) -> Result<Vec<(std::ops::Range<usize>, String)>, String> {
+    replace_edits_with_path(Some(path), text, query, replacement, opts, keep)
+}
+
+fn replace_edits_with_path(
+    path: Option<&Path>,
+    text: &str,
+    query: &str,
+    replacement: &str,
+    opts: &SearchOptions,
+    keep: &dyn Fn(usize, usize) -> bool,
+) -> Result<Vec<(std::ops::Range<usize>, String)>, String> {
     let re = build_regex(query, opts)?;
     let mut out = Vec::new();
     let starts = file_search::line_starts(text);
-    for range in file_search::ranges(text, &re, opts) {
+    let ranges = path.map_or_else(
+        || file_search::ranges(text, &re, opts),
+        |path| file_search::ranges_in(path, text, &re, opts),
+    );
+    for range in ranges {
         let line = starts
             .partition_point(|start| *start <= range.start)
             .saturating_sub(1);
@@ -607,7 +634,7 @@ pub fn replace_in_file(
     opts: &SearchOptions,
 ) -> Result<usize, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let edits = replace_edits(&text, query, replacement, opts, &|_, _| true)?;
+    let edits = replace_edits_in(path, &text, query, replacement, opts, &|_, _| true)?;
     if edits.is_empty() {
         return Ok(0);
     }
