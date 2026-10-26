@@ -584,8 +584,10 @@ enum ChoiceKind {
     Bookmarks,
     Generate,
     /// Choose the expression to extract.
+    #[cfg(feature = "python")]
     Extract(ExtractKind),
     /// Replace this occurrence only / all occurrences of the expression at the range.
+    #[cfg(feature = "python")]
     ExtractOccurrences(ExtractKind, TextRange),
     RefactorThis,
     /// Choose among several declarations / implementations.
@@ -785,6 +787,7 @@ enum Dialog {
     /// Refactor › Rename… (when the rename cannot be done in place).
     #[cfg(feature = "python")]
     Rename(Box<rename_ui::RenameDialogState>),
+    #[cfg(feature = "python")]
     Inline(Box<inline_ui::InlineState>),
     #[cfg(feature = "python")]
     Conversion(Box<conversion_ui::ConversionState>),
@@ -806,6 +809,7 @@ enum Dialog {
         line: usize,
         text: String,
     },
+    #[cfg(feature = "python")]
     Extract(Box<extract_ui::ExtractState>),
     #[cfg(feature = "python")]
     ChangeSignature(Box<signature_ui::ChangeSignatureState>),
@@ -846,7 +850,9 @@ enum Dialog {
     /// Captured member selection and physical destinations.
     #[cfg(feature = "python")]
     Members(Box<member_refactoring_ui::MemberState>),
+    #[cfg(feature = "python")]
     Reformat(Box<reformat_workflows::ReformatState>),
+    #[cfg(feature = "python")]
     Move(Box<move_ui::MoveState>),
     /// Very large clipboard paste awaiting confirmation.
     ConfirmPaste(String),
@@ -887,6 +893,7 @@ enum Dialog {
         remote_root: String,
         error: Option<String>,
     },
+    #[cfg(feature = "python")]
     RenameModule {
         path: PathBuf,
         name: String,
@@ -997,6 +1004,7 @@ pub struct IdeApp {
     import_workflows: import_workflows::State,
     documentation: quick_documentation_ui::DocumentationUi,
     scientific: scientific_ui::State,
+    #[cfg(feature = "python")]
     shared_index_download: shared_index_workspace::State,
     emmet_ui: emmet_ui::EmmetUi,
     editor_accessibility: editor_accessibility_ui::EditorAccessibility,
@@ -1369,6 +1377,7 @@ impl IdeApp {
             import_workflows: Default::default(),
             documentation,
             scientific: Default::default(),
+            #[cfg(feature = "python")]
             shared_index_download: Default::default(),
             emmet_ui: Default::default(),
             editor_accessibility: Default::default(),
@@ -5478,20 +5487,16 @@ impl IdeApp {
             }
             ChoiceKind::Generate => self.generate_member(key.clone()),
             ChoiceKind::PhpPasteImports => self.php_paste_imports_chosen(key),
+            #[cfg(feature = "python")]
             ChoiceKind::Extract(kind) => {
-                #[cfg(feature = "python")]
                 if let Some(r) = self.extract_candidates.get(idx).copied() {
                     self.run_extract(kind, r);
                 }
-                #[cfg(not(feature = "python"))]
-                let _ = kind;
             }
+            #[cfg(feature = "python")]
             ChoiceKind::ExtractOccurrences(kind, range) => {
                 self.clear_sticky_highlights();
-                #[cfg(feature = "python")]
                 self.run_extract_with(kind, range, Some(idx == 1));
-                #[cfg(not(feature = "python"))]
-                let _ = (kind, range);
             }
             ChoiceKind::Locations => {
                 if let Some(l) = self.location_choices.get(idx).cloned() {
@@ -11793,6 +11798,7 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
+            #[cfg(feature = "python")]
             Dialog::Extract(state) => self.draw_extract_dialog(ctx, state),
             #[cfg(feature = "python")]
             Dialog::ChangeSignature(st) => self.draw_change_signature(ctx, st),
@@ -11858,6 +11864,7 @@ impl IdeApp {
             }
             #[cfg(feature = "python")]
             Dialog::Rename(st) => self.rename_dialog(ctx, st),
+            #[cfg(feature = "python")]
             Dialog::Inline(state) => self.inline_dialog(ctx, state),
             #[cfg(feature = "python")]
             Dialog::Conversion(state) => self.conversion_dialog(ctx, state),
@@ -12417,8 +12424,11 @@ impl IdeApp {
             }
             #[cfg(feature = "python")]
             Dialog::Members(state) => self.draw_member_refactoring(ctx, state),
+            #[cfg(feature = "python")]
             Dialog::Reformat(state) => self.draw_reformat_dialog(ctx, state),
+            #[cfg(feature = "python")]
             Dialog::Move(state) => self.draw_move_dialog(ctx, state),
+            #[cfg(feature = "python")]
             Dialog::RenameModule { path, mut name } => {
                 let mut open = true;
                 let mut go = false;
@@ -12453,15 +12463,8 @@ impl IdeApp {
                         }
                     });
                 if go && !name.trim().is_empty() {
-                    #[cfg(feature = "python")]
                     if let Err(e) = self.rename_module_from_dialog(&path, &name) {
                         self.set_status(format!("Cannot rename: {e}"));
-                    }
-                    #[cfg(not(feature = "python"))]
-                    {
-                        // Legacy workspace dialogs cannot run Python import rewrites;
-                        // offer the native file rename instead.
-                        self.dialog = Dialog::RenamePath { path, name };
                     }
                     self.focus_editor = true;
                 } else if open && !cancel {
