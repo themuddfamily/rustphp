@@ -5,5 +5,6 @@
 
 pub mod ini;
 pub mod neon;
+pub mod php_files;
 pub mod phpstan;
 pub mod xml;

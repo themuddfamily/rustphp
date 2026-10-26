@@ -346,6 +346,23 @@ impl IdeApp {
             }
             Command::Format => self.data_format_active(),
             Command::Validate => {
+                if rustphp_project::php_config::php_files::kind(&path).is_some() {
+                    if !self.data_owner_current() {
+                        self.data_files.message =
+                            "Document changed; reopen its data tools before validation".into();
+                    } else if let Some(diagnostics) =
+                        rustphp_project::php_config::php_files::syntax_diagnostics(&source, &path)
+                    {
+                        self.data_files.message = if diagnostics.is_empty() {
+                            "Valid PHP configuration syntax (not executed)".into()
+                        } else {
+                            format!("{} PHP syntax issue(s): {}", diagnostics.len(),
+                                diagnostics.iter().take(3).map(|d| d.message.as_str())
+                                    .collect::<Vec<_>>().join("; "))
+                        };
+                    }
+                    return;
+                }
                 if rustphp_project::php_config::xml::tool_of(&path).is_some() {
                     if !self.data_owner_current() {
                         self.data_files.message =
