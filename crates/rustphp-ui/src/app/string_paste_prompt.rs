@@ -203,7 +203,29 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "python")]
     use crate::editor::view::{self, ViewConfig};
+
+    #[test]
+    fn php_string_paste_keeps_normal_fallback_and_one_undo() {
+        let source = "<?php\n$text = 'πEND';\n";
+        let mut app = IdeApp::new(Settings::default(), None);
+        let mut state = EditorState::from_text(source, Language::Php);
+        state.set_carets(vec![Caret::at(TextSize::new(
+            source.find("END").unwrap() as u32
+        ))]);
+        app.push_tab(state);
+        app.paste_captured_for_tab(0, "C:\\temp");
+        assert!(matches!(app.dialog, Dialog::None));
+        assert_eq!(
+            app.tabs[0].state.doc.text(),
+            "<?php\n$text = 'πC:\\tempEND';\n"
+        );
+        assert!(app.tabs[0].state.undo());
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+    }
+
+    #[cfg(feature = "python")]
     fn frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Event>) {
         ctx.run_ui(
             egui::RawInput {
@@ -259,6 +281,7 @@ mod tests {
         .drop_without_applying_deltas();
     }
 
+    #[cfg(feature = "python")]
     fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
         vec![
             egui::Event::ModifiersChanged(modifiers),
@@ -278,10 +301,12 @@ mod tests {
             },
         ]
     }
+    #[cfg(feature = "python")]
     fn plain(keycode: egui::Key) -> Vec<egui::Event> {
         key(keycode, egui::Modifiers::NONE)
     }
 
+    #[cfg(feature = "python")]
     fn fixture() -> (IdeApp, egui::Context) {
         let mut app = IdeApp::new(Settings::default(), None);
         app.push_tab(EditorState::from_text("x = 'πEND'", Language::Python));
@@ -294,12 +319,14 @@ mod tests {
         assert!(app.tabs[0].view.focused);
         (app, ctx)
     }
+    #[cfg(feature = "python")]
     fn paste(app: &mut IdeApp, ctx: &egui::Context) {
         frame(app, ctx, 0.1, vec![egui::Event::Paste("C:\temp".into())]);
         assert!(matches!(app.dialog, Dialog::StringPaste(_)));
         assert_eq!(app.tabs[0].state.doc.text(), "x = 'πEND'");
         assert!(!app.tabs[0].state.doc.can_undo());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn real_paste_frame_escape_choice_is_one_undo_and_preserves_literal_value() {
         let (mut app, ctx) = fixture();
@@ -315,6 +342,7 @@ mod tests {
         assert!(app.tabs[0].state.redo());
         assert_eq!(app.tabs[0].state.doc.text(), "x = 'πC:\\tempEND'");
     }
+    #[cfg(feature = "python")]
     #[test]
     fn real_raw_choice_converts_whole_string_and_normal_choice_is_explicit() {
         let (mut app, ctx) = fixture();
@@ -326,6 +354,7 @@ mod tests {
         frame(&mut app, &ctx, 0.2, plain(egui::Key::N));
         assert_eq!(app.tabs[0].state.doc.text(), "x = 'πC:\tempEND'");
     }
+    #[cfg(feature = "python")]
     #[test]
     fn real_cancel_owns_keyboard_and_preserves_document_selection_history() {
         let (mut app, ctx) = fixture();
@@ -344,6 +373,7 @@ mod tests {
         assert_eq!(app.tabs[0].state.selections(), selections);
         assert!(!app.tabs[0].state.doc.can_undo());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn stale_version_or_selection_refuses_prepared_choice() {
         for text_mutation in [false, true] {
@@ -369,6 +399,7 @@ mod tests {
                 .is_some_and(|(message, _)| message.contains("changed")));
         }
     }
+    #[cfg(feature = "python")]
     #[test]
     fn replaced_document_or_new_readonly_guard_refuses_choice() {
         for replacement in [false, true] {
@@ -387,6 +418,7 @@ mod tests {
             assert!(!app.tabs[0].state.doc.can_undo());
         }
     }
+    #[cfg(feature = "python")]
     fn context_frame(
         app: &mut IdeApp,
         ctx: &egui::Context,
@@ -455,6 +487,7 @@ mod tests {
         shapes
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn actual_inactive_editor_context_menu_paste_targets_rendered_document() {
         let (mut app, ctx) = fixture();
