@@ -1,6 +1,7 @@
 //! Quick Documentation controller and popup/docked content, using semantic hover
 //! and the existing multi-format docstring/Markdown renderer.
 use super::*;
+#[cfg(feature = "python")]
 use rustphp_semantic::Inferer;
 use rustphp_text::DocumentId;
 
@@ -79,6 +80,7 @@ impl DocumentationUi {
     }
 }
 
+#[cfg(feature = "python")]
 fn keyword(word: &str) -> Option<(String, Vec<u16>)> {
     let (text, peps) = match word {
         "False" | "True" => ("Boolean constants represent false and true truth values.", vec![]),
@@ -156,6 +158,7 @@ fn split_hover(contents: &str) -> (String, String) {
     let rest = format!("{}{}", &contents[..open], &body[close + 3..]);
     (signature, rest.trim().to_owned())
 }
+#[cfg(feature = "python")]
 fn markdown(doc: &str) -> String {
     // Existing renderer detects Google/NumPy/reST/Epytext; retain Markdown links.
     let mut end = doc.len().min(128 * 1024);
@@ -204,62 +207,69 @@ impl IdeApp {
                 doc_owner: None,
             });
         }
-        let (analysis, file) = self.analysis_file(i)?;
-        let token = features::ident_at(&file, offset)?;
-        let word = token.text();
-        let semantic = features::hover_at(&analysis, &file, offset);
-        let (info, external, peps) = if semantic.is_none() {
-            let (description, peps) = keyword(word)?;
-            (
-                HoverInfo {
-                    signature: format!("Python keyword: {word}"),
-                    docstring: Some(description),
-                    origin: Some("Python language reference".into()),
-                    kind: Some("keyword"),
-                },
-                Some("https://docs.python.org/3/reference/index.html".into()),
-                peps,
-            )
-        } else {
-            let info = semantic?;
-            let python = self
-                .project
-                .as_ref()
-                .and_then(|project| project.interpreter.as_ref())
-                .map(|interpreter| interpreter.major_minor())
-                .unwrap_or((3, 12));
-            let patterns = self
-                .settings
-                .external_doc_urls
-                .iter()
-                .map(|entry| (entry.module.clone(), entry.url.clone()))
-                .collect::<Vec<_>>();
-            let external = rustphp_semantic::external_docs::external_doc_url(
-                &analysis, &file, offset, python, &patterns,
-            );
-            (info, external, vec![])
-        };
-        let path = features::definition_at(&analysis, &file, offset)
-            .first()
-            .map(|location| location.path.clone())
-            .unwrap_or_else(|| file.path.clone());
-        let doc_owner = analysis
-            .file_for_path(&path)
-            .and_then(|owner| documentation_owner(&owner, info.docstring.as_deref()?));
-        Some(Entry {
-            doc_owner,
-            info,
-            external,
-            path,
-            offset,
-            context: file.path.clone(),
-            context_text: file.text.clone(),
-            problems: crate::editor::diag_style::messages_at(
-                &self.tabs[i].state.diagnostics(),
+        #[cfg(feature = "python")]
+        {
+            let (analysis, file) = self.analysis_file(i)?;
+            let token = features::ident_at(&file, offset)?;
+            let word = token.text();
+            let semantic = features::hover_at(&analysis, &file, offset);
+            let (info, external, peps) = if semantic.is_none() {
+                let (description, peps) = keyword(word)?;
+                (
+                    HoverInfo {
+                        signature: format!("Python keyword: {word}"),
+                        docstring: Some(description),
+                        origin: Some("Python language reference".into()),
+                        kind: Some("keyword"),
+                    },
+                    Some("https://docs.python.org/3/reference/index.html".into()),
+                    peps,
+                )
+            } else {
+                let info = semantic?;
+                let python = self
+                    .project
+                    .as_ref()
+                    .and_then(|project| project.interpreter.as_ref())
+                    .map(|interpreter| interpreter.major_minor())
+                    .unwrap_or((3, 12));
+                let patterns = self
+                    .settings
+                    .external_doc_urls
+                    .iter()
+                    .map(|entry| (entry.module.clone(), entry.url.clone()))
+                    .collect::<Vec<_>>();
+                let external = rustphp_semantic::external_docs::external_doc_url(
+                    &analysis, &file, offset, python, &patterns,
+                );
+                (info, external, vec![])
+            };
+            let path = features::definition_at(&analysis, &file, offset)
+                .first()
+                .map(|location| location.path.clone())
+                .unwrap_or_else(|| file.path.clone());
+            let doc_owner = analysis
+                .file_for_path(&path)
+                .and_then(|owner| documentation_owner(&owner, info.docstring.as_deref()?));
+            Some(Entry {
+                doc_owner,
+                info,
+                external,
+                path,
                 offset,
-            ),
-            peps,
-        })
+                context: file.path.clone(),
+                context_text: file.text.clone(),
+                problems: crate::editor::diag_style::messages_at(
+                    &self.tabs[i].state.diagnostics(),
+                    offset,
+                ),
+                peps,
+            })
+        }
+        #[cfg(not(feature = "python"))]
+        {
+            None
+        }
     }
     /// CtrlQ: uses actual active document/semantic snapshot, including keywords.
     pub(super) fn show_quick_documentation(&mut self) {
@@ -387,9 +397,16 @@ impl IdeApp {
         let start = if php {
             self.php_hover_target(i, offset)
         } else {
-            self.analysis_file(i)
-                .and_then(|(_, file)| features::ident_at(&file, offset))
-                .map(|token| token.text_range().start())
+            #[cfg(feature = "python")]
+            {
+                self.analysis_file(i)
+                    .and_then(|(_, file)| features::ident_at(&file, offset))
+                    .map(|token| token.text_range().start())
+            }
+            #[cfg(not(feature = "python"))]
+            {
+                None
+            }
         };
         let Some(start) = start else {
             self.documentation.hover = None;
@@ -447,10 +464,12 @@ impl IdeApp {
         offset: TextSize,
         url: &str,
     ) {
+        #[cfg(feature = "python")]
         self.sync_analysis_now();
-        let Some((_, file)) = self.analysis_file(index) else {
+        let Some(path) = self.tabs[index].state.path.clone() else {
             return;
         };
+        let context_text = self.tabs[index].state.doc.text();
         self.documentation.push(Entry {
             info: HoverInfo {
                 signature: String::new(),
@@ -459,10 +478,10 @@ impl IdeApp {
                 kind: None,
             },
             external: None,
-            path: file.path.clone(),
+            path: path.clone(),
             offset,
-            context: file.path.clone(),
-            context_text: file.text.clone(),
+            context: path,
+            context_text: context_text.into(),
             problems: vec![],
             peps: vec![],
             doc_owner: None,
@@ -480,6 +499,13 @@ impl IdeApp {
             self.open_url(url);
             return;
         }
+        #[cfg(feature = "python")]
+        self.follow_python_documentation_link(url);
+        #[cfg(not(feature = "python"))]
+        self.set_status("Unsupported documentation link");
+    }
+    #[cfg(feature = "python")]
+    fn follow_python_documentation_link(&mut self, url: &str) {
         let name = url
             .strip_prefix("python:")
             .or_else(|| url.strip_prefix('#'));
@@ -702,22 +728,30 @@ impl IdeApp {
                 .color(self.theme.text_dim),
         );
         if let Some(doc) = &entry.info.docstring {
+            #[cfg(feature = "python")]
             let md = markdown(doc);
+            #[cfg(not(feature = "python"))]
+            let md = doc.as_str();
             if self.documentation.rendered {
-                let mut end = doc.len().min(128 * 1024);
-                while !doc.is_char_boundary(end) {
-                    end -= 1;
+                #[cfg(feature = "python")]
+                {
+                    let mut end = doc.len().min(128 * 1024);
+                    while !doc.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    let blocks = rustphp_semantic::doc_blocks::render_text(&doc[..end]);
+                    if let Some(url) = crate::documentation_view::show(
+                        ui,
+                        &blocks,
+                        entry.doc_owner.as_ref().map(|(path, _, _)| path.as_path()),
+                        &self.scheme,
+                        font,
+                    ) {
+                        follow = Some(url);
+                    }
                 }
-                let blocks = rustphp_semantic::doc_blocks::render_text(&doc[..end]);
-                if let Some(url) = crate::documentation_view::show(
-                    ui,
-                    &blocks,
-                    entry.doc_owner.as_ref().map(|(path, _, _)| path.as_path()),
-                    &self.scheme,
-                    font,
-                ) {
-                    follow = Some(url);
-                }
+                #[cfg(not(feature = "python"))]
+                ui.label(egui::RichText::new(doc).size(font));
             } else {
                 ui.label(egui::RichText::new(doc).monospace().size(font));
             }
@@ -814,7 +848,7 @@ impl IdeApp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 pub(super) mod tests {
     use super::*;
     use crate::editor::Caret;
@@ -1257,6 +1291,7 @@ pub(super) mod tests {
     }
 }
 
+#[cfg(feature = "python")]
 fn documentation_definition(
     db: &rustphp_semantic::Analysis,
     file: &Arc<rustphp_semantic::FileInfo>,
@@ -1301,6 +1336,7 @@ fn documentation_definition(
     Some(rustphp_semantic::usages::name_origin(&inf, &def))
 }
 
+#[cfg(feature = "python")]
 fn documentation_owner(
     file: &Arc<rustphp_semantic::FileInfo>,
     doc: &str,
@@ -1322,7 +1358,7 @@ fn documentation_owner(
     (matches.len() == 1).then(|| (file.path.clone(), file.text.clone(), matches[0]))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod rendered_documentation_ownership_tests {
     use super::*;
     use rustphp_semantic::Analysis;
@@ -1362,7 +1398,7 @@ mod rendered_documentation_ownership_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod inline_reference_controller_tests {
     use super::*;
     #[test]
@@ -1395,5 +1431,47 @@ mod inline_reference_controller_tests {
             std::fs::read_to_string(dir.path().join("main.py")).unwrap(),
             source
         );
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn native_php_hover_keeps_signature_documentation_and_history() {
+        let source = "<?php\nfunction greet(string $name): string { return $name; }\n";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.php");
+        std::fs::write(&path, source).unwrap();
+        let mut app = IdeApp::new_welcome(Settings::default());
+        app.open_file(&path);
+        let i = app.active.unwrap();
+        let offset = TextSize::new(source.find("greet").unwrap() as u32);
+        app.show_language_server_documentation(
+            i,
+            offset,
+            "```php\n<?php\nfunction greet(string $name): string\n```\n\nGreets a caller.",
+            "PHP".into(),
+        );
+        let entry = app.documentation.current().unwrap();
+        assert_eq!(entry.info.signature, "function greet(string $name): string");
+        assert_eq!(entry.info.docstring.as_deref(), Some("Greets a caller."));
+        assert_eq!(entry.path, path);
+        assert_eq!(app.quick_doc.as_ref(), Some(&entry.info));
+        assert_eq!(app.documentation.history.len(), 1);
+    }
+
+    #[test]
+    fn php_only_inline_links_do_not_require_python_analysis() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.php");
+        std::fs::write(&path, "<?php\n").unwrap();
+        let mut app = IdeApp::new_welcome(Settings::default());
+        app.open_file(&path);
+        let i = app.active.unwrap();
+        app.follow_inline_documentation_link(i, TextSize::new(0), "python:missing");
+        assert_eq!(app.documentation.current().unwrap().path, path);
+        assert_eq!(app.documentation.history.len(), 1);
     }
 }
