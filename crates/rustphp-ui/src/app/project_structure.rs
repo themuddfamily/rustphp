@@ -4,6 +4,7 @@
 //! structure is saved in the shareable `.rustphp/project.json`.
 
 use super::*;
+#[cfg(feature = "python")]
 use crate::a11y::AccessibleCombo;
 use rustphp_project::project::{ProjectModel, RootKind};
 
