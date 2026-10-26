@@ -837,8 +837,11 @@ mod connected_tests {
         ]
     }
     pub(super) fn fixture(source: &str) -> (IdeApp, egui::Context) {
+        fixture_for(source, Language::Python)
+    }
+    pub(super) fn fixture_for(source: &str, language: Language) -> (IdeApp, egui::Context) {
         let mut app = IdeApp::new(Settings::default(), None);
-        app.push_tab(EditorState::from_text(source, Language::Python));
+        app.push_tab(EditorState::from_text(source, language));
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx);
         frame(&mut app, &ctx, 0.0, vec![]);
@@ -904,6 +907,7 @@ mod connected_tests {
         assert!(app.tabs[0].state.undo());
         assert_eq!(app.tabs[0].state.doc.text(), "α = α");
     }
+    #[cfg(feature = "python")]
     #[test]
     fn surround_selection_context_is_direction_independent_at_eof_and_keeps_custom_guards() {
         for (source, abbreviation) in [("print('π🙂')\nkeep()", "if"), ("π + value", "(")] {
@@ -926,6 +930,49 @@ mod connected_tests {
                 let choices = &app.choice.as_ref().unwrap().items;
                 assert!(choices.iter().any(|(key, _)| key == abbreviation));
                 assert!(!choices.iter().any(|(key, _)| key == "only_comment"));
+                assert_eq!(app.tabs[0].state.doc.text(), source);
+                assert!(!app.tabs[0].state.doc.can_undo());
+                app.choice = None;
+            }
+        }
+    }
+    #[test]
+    fn php_surround_context_survives_reverse_selection_and_excludes_comment_templates() {
+        for (source, start, expected) in [
+            ("<?php\n$total++;", "<?php\n".len(), "if"),
+            ("<p>π🙂</p>", 0, "php"),
+        ] {
+            let (mut app, ctx) = fixture_for(source, Language::Php);
+            app.templates.push(LiveTemplate::new(
+                "comment_only",
+                "",
+                "$SELECTION$",
+                &[TemplateContext::PhpComment],
+                "Team",
+            ));
+            app.templates.push(LiveTemplate::new(
+                "custom_php",
+                "",
+                "wrap($SELECTION$)$END$",
+                &[TemplateContext::PhpStatement],
+                "Team",
+            ));
+            for reversed in [false, true] {
+                let end = TextSize::of(source);
+                let start = TextSize::new(start as u32);
+                app.tabs[0].state.set_carets(vec![if reversed {
+                    crate::editor::Caret::new(end, start)
+                } else {
+                    crate::editor::Caret::new(start, end)
+                }]);
+                app.handle_action(Action::SurroundWith, &ctx);
+                let choices = &app.choice.as_ref().unwrap().items;
+                assert!(choices.iter().any(|(key, _)| key == expected));
+                assert!(!choices.iter().any(|(key, _)| key == "comment_only"));
+                assert_eq!(
+                    choices.iter().any(|(key, _)| key == "custom_php"),
+                    expected == "if",
+                );
                 assert_eq!(app.tabs[0].state.doc.text(), source);
                 assert!(!app.tabs[0].state.doc.can_undo());
                 app.choice = None;
