@@ -1,8 +1,8 @@
 //! Background semantic gutter destinations. App must capture complete current authority.
 use rustphp_core::TextSize;
-use rustphp_semantic::features::Location;
 #[cfg(feature = "python")]
 use rustphp_core::{ProgressReporter, TaskError, TaskHandle, TaskManager};
+use rustphp_semantic::features::Location;
 #[cfg(feature = "python")]
 use rustphp_semantic::{hierarchy, Analysis};
 #[cfg(feature = "python")]

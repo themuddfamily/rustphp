@@ -1320,7 +1320,11 @@ impl IdeApp {
         self.set_status("Directory reformatting is not available in this build");
     }
 
-    pub(super) fn draw_reformat_dialog(&mut self, _ctx: &egui::Context, _state: Box<ReformatState>) {
+    pub(super) fn draw_reformat_dialog(
+        &mut self,
+        _ctx: &egui::Context,
+        _state: Box<ReformatState>,
+    ) {
         self.set_status("Reformat File uses the native PHP formatter");
     }
 

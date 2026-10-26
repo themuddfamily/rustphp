@@ -499,7 +499,10 @@ mod php_only_tests {
         ));
         app.active = Some(0);
         app.optimize_imports_action();
-        assert_eq!(app.tabs[0].state.doc.text(), "<?php\nuse A\\Used;\nnew Used();\n");
+        assert_eq!(
+            app.tabs[0].state.doc.text(),
+            "<?php\nuse A\\Used;\nnew Used();\n"
+        );
         assert!(app.tabs[0].state.undo());
         assert_eq!(
             app.tabs[0].state.doc.text(),

@@ -650,8 +650,7 @@ mod php_format_save_tests {
         std::fs::write(&path, source).unwrap();
         let mut settings = Settings::default();
         settings.trust_project(dir.path());
-        settings.code_style.php =
-            rustphp_settings::php_style::PhpStyle::preset("PSR-12").unwrap();
+        settings.code_style.php = rustphp_settings::php_style::PhpStyle::preset("PSR-12").unwrap();
         settings.code_style.format_on_save = true;
         settings.code_style.cleanup_on_save = true;
         settings.code_style.optimize_imports_on_save = true;

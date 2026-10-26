@@ -380,10 +380,12 @@ mod php_only_tests {
         let start = source.find("1 + 2").unwrap();
         let end = start + "1 + 2".len();
         let range = TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32));
-        app.tabs[app.active.unwrap()].state.set_selections(vec![rustphp_text::Selection::new(
-            range.start(),
-            range.end(),
-        )]);
+        app.tabs[app.active.unwrap()]
+            .state
+            .set_selections(vec![rustphp_text::Selection::new(
+                range.start(),
+                range.end(),
+            )]);
         app.open_extract_dialog(ExtractRequest::Callable, range);
         assert!(matches!(app.dialog, Dialog::PhpRefactor(_)));
     }
