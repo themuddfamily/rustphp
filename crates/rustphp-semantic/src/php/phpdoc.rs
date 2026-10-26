@@ -17,7 +17,9 @@ pub struct DocBlock {
     pub properties: Vec<DocProperty>,
     pub methods: Vec<DocMethod>,
     pub mixins: Vec<PhpType>,
-    /// `@template T [of Bound]` (also `-covariant`/`-contravariant`).
+    /// `@template T [of Bound] [= Default]` (also `-covariant`/`-contravariant`).
+    /// The optional type is the effective fallback: the default, or the bound
+    /// when no default was declared.
     pub templates: Vec<(String, Option<PhpType>)>,
     /// `@extends Parent<A, B>` / `@implements I<A>` / `@use Trait<A>`.
     pub extends: Vec<PhpType>,
@@ -87,12 +89,31 @@ fn strip_prefixes(tag: &str) -> &str {
         .unwrap_or(tag)
 }
 
+/// Bind explicit generic arguments, then fill omitted ones with defaults (or
+/// bounds). A later default can reference an earlier, already-bound template.
+pub fn bind_template_arguments(
+    templates: &[(String, Option<PhpType>)],
+    args: &[PhpType],
+) -> Vec<(String, PhpType)> {
+    let mut bindings = Vec::with_capacity(templates.len());
+    for (i, (name, fallback)) in templates.iter().enumerate() {
+        let ty = args
+            .get(i)
+            .cloned()
+            .or_else(|| fallback.as_ref().map(|ty| ty.substitute(None, &bindings)))
+            .unwrap_or(PhpType::Mixed);
+        bindings.push((name.clone(), ty));
+    }
+    bindings
+}
+
 /// Parses a doc comment's tags; types are resolved with `names`.
 pub fn parse(doc: &str, names: &dyn TypeNames) -> DocBlock {
     let mut block = DocBlock::default();
     // Prefixed tags (`@psalm-return`) win: remember which plain ones to skip.
     let mut prefixed_return = false;
     let mut prefixed_params: Vec<String> = Vec::new();
+    let mut prefixed_templates: Vec<String> = Vec::new();
     let mut prefixed_var = false;
     let mut description = Vec::new();
     // Join continuation lines of multi-line types (`@return array{\n a: int\n}`).
@@ -180,19 +201,30 @@ pub fn parse(doc: &str, names: &dyn TypeNames) -> DocBlock {
                 }
             }
             "template" | "template-covariant" | "template-contravariant" => {
-                let mut words = body.split_whitespace();
-                if let Some(name) = words.next() {
-                    let bound = match (
-                        words.next(),
-                        body.find(" of ").or_else(|| body.find(" as ")),
-                    ) {
-                        (Some("of" | "as"), Some(i)) => {
-                            parse_doc_type(body[i + 4..].trim_start(), names).map(|(t, _)| t)
+                if let Some(name) = body.split_whitespace().next() {
+                    if prefixed {
+                        if !prefixed_templates.iter().any(|n| n.as_str() == name) {
+                            prefixed_templates.push(name.to_string());
                         }
-                        _ => None,
-                    };
+                    } else if prefixed_templates.iter().any(|n| n.as_str() == name) {
+                        continue;
+                    }
+                    let mut rest = body[name.len()..].trim_start();
+                    let mut fallback = None;
+                    if let Some(("of" | "as", after)) = rest.split_once(char::is_whitespace) {
+                        let after = after.trim_start();
+                        if let Some((bound, used)) = parse_doc_type(after, names) {
+                            fallback = Some(bound);
+                            rest = &after[used..];
+                        }
+                    }
+                    if let Some(default) = rest.trim_start().strip_prefix('=') {
+                        fallback = parse_doc_type(default.trim_start(), names)
+                            .map(|(ty, _)| ty)
+                            .or(fallback);
+                    }
                     block.templates.retain(|(n, _)| n != name);
-                    block.templates.push((name.to_string(), bound));
+                    block.templates.push((name.to_string(), fallback));
                 }
             }
             "extends" | "template-extends" => {
@@ -343,6 +375,54 @@ mod tests {
         assert_eq!(b.throws.len(), 1);
         assert!(b.deprecated);
         assert_eq!(template_names(doc), ["TModel"]);
+    }
+
+    #[test]
+    fn template_defaults_fill_only_missing_generic_arguments() {
+        // /** @template TModel = \App\User */ class Box { /** @return TModel */ function get() {} }
+        let doc = "/**\n * @template TModel = \\App\\User\n * @return TModel\n */";
+        let block = parse(doc, &Ns);
+        assert_eq!(template_names(doc), ["TModel"]);
+        assert_eq!(
+            block.templates,
+            [("TModel".into(), Some(PhpType::named("App\\User")))]
+        );
+        let return_type = block.return_type.unwrap();
+        let implicit = bind_template_arguments(&block.templates, &[]);
+        assert_eq!(
+            return_type.substitute(None, &implicit),
+            PhpType::named("App\\User")
+        );
+        let explicit = bind_template_arguments(&block.templates, &[PhpType::String]);
+        assert_eq!(return_type.substitute(None, &explicit), PhpType::String);
+    }
+
+    #[test]
+    fn template_default_takes_priority_over_bound_and_prefixed_tag_wins() {
+        let doc = "/**\n * @template TModel of object = string\n * @phpstan-template TModel as object = int\n * @template TModel = bool\n */";
+        let block = parse(doc, &Ns);
+        assert_eq!(block.templates, [("TModel".into(), Some(PhpType::Int))]);
+        assert_eq!(
+            bind_template_arguments(&block.templates, &[])[0].1,
+            PhpType::Int
+        );
+        let bounded = parse("/** @psalm-template TModel of object */", &Ns);
+        assert_eq!(
+            bounded.templates,
+            [("TModel".into(), Some(PhpType::Object))]
+        );
+    }
+
+    #[test]
+    fn later_template_default_substitutes_earlier_argument() {
+        let doc =
+            "/**\n * @template TModel = string\n * @template TValue = array<int, TModel>\n */";
+        let block = parse(doc, &Ns);
+        assert_eq!(block.templates.len(), 2);
+        let implicit = bind_template_arguments(&block.templates, &[]);
+        assert_eq!(implicit[1].1, PhpType::array(PhpType::Int, PhpType::String));
+        let explicit = bind_template_arguments(&block.templates, &[PhpType::Bool]);
+        assert_eq!(explicit[1].1, PhpType::array(PhpType::Int, PhpType::Bool));
     }
 
     #[test]
