@@ -1911,6 +1911,7 @@ mod tests {
 #[cfg(all(test, unix))]
 mod rerun_tests {
     use super::*;
+    #[cfg(feature = "python")]
     use crate::run_anything::Popup;
 
     /// A scratch project directory with a script, removed on drop.
@@ -1926,6 +1927,8 @@ mod rerun_tests {
         let dir = std::env::temp_dir().join(format!("rustphp-rerun-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("srv.php"), "<?php echo 'serving';\n").unwrap();
+        #[cfg(feature = "python")]
         std::fs::write(dir.join("srv.py"), "print('serving')\n").unwrap();
         Scratch(dir.canonicalize().unwrap())
     }
@@ -1941,6 +1944,7 @@ mod rerun_tests {
         app.project = Some(Project {
             root: root.to_path_buf(),
             tree: ProjectTree::new(root.to_path_buf()),
+            #[cfg(feature = "python")]
             analysis: Arc::new(Analysis::for_project(root)),
             run_configs: RunConfigStore::load(root),
             interpreters: Vec::new(),
@@ -1994,8 +1998,8 @@ mod rerun_tests {
             output.drop_without_applying_deltas();
         }
         assert_eq!(
-            std::fs::read_to_string(dir.0.join("srv.py")).unwrap(),
-            "print('serving')\n"
+            std::fs::read_to_string(dir.0.join("srv.php")).unwrap(),
+            "<?php echo 'serving';\n"
         );
     }
 
@@ -2097,6 +2101,7 @@ mod rerun_tests {
         assert!(!state.doc.can_undo());
     }
 
+    #[cfg(feature = "python")]
     /// A running Run session started from `cfg` (a long `sleep` stands in for its process).
     fn running(app: &mut IdeApp, cfg: &RunConfig) -> u64 {
         let id = app.next_session_id;
@@ -2113,6 +2118,7 @@ mod rerun_tests {
         id
     }
 
+    #[cfg(feature = "python")]
     fn poll_replacement(app: &mut IdeApp) {
         let ctx = egui::Context::default();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
@@ -2123,6 +2129,7 @@ mod rerun_tests {
         }
     }
 
+    #[cfg(feature = "python")]
     fn is_running(app: &IdeApp, id: u64) -> bool {
         app.run_panel
             .sessions
@@ -2130,6 +2137,7 @@ mod rerun_tests {
             .any(|s| s.id == id && s.is_running())
     }
 
+    #[cfg(feature = "python")]
     fn stop_all(app: &mut IdeApp) {
         for s in &mut app.run_panel.sessions {
             s.stop();
@@ -2140,6 +2148,7 @@ mod rerun_tests {
     /// parameter asks first: cancelling the prompt keeps the session (it
     /// used to be stopped and its tab and output removed before the prompt
     /// opened); the answer replaces it with the new run.
+    #[cfg(feature = "python")]
     #[test]
     fn rerun_replaces_a_session_only_when_the_new_run_starts() {
         let dir = scratch("prompt");
@@ -2205,6 +2214,7 @@ mod rerun_tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn server_rerun_releases_socket_before_replacement_executes() {
         let dir = scratch("server-socket");

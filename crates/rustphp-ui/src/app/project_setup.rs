@@ -422,7 +422,7 @@ impl IdeApp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     use rustphp_project::setup::plan;
@@ -542,7 +542,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod workspace_choice_tests {
     use super::*;
     #[test]
