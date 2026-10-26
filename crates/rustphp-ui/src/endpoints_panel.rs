@@ -4,9 +4,7 @@ use std::path::PathBuf;
 
 use egui::Color32;
 #[cfg(feature = "python")]
-pub use rustphp_semantic::endpoints::Endpoint;
-#[cfg(feature = "python")]
-use rustphp_semantic::endpoints::ParamLocation;
+pub use rustphp_semantic::endpoints::{Endpoint, EndpointParam, ParamLocation};
 
 use crate::theme::UiTheme;
 
