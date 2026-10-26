@@ -124,6 +124,7 @@ fn tab_and_unindent() {
     assert_eq!(e.doc.text(), "a   b", "tab fills to next stop");
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn duplicate_delete_move_join() {
     let o = opts();
@@ -150,6 +151,25 @@ fn duplicate_delete_move_join() {
     e.join_lines();
     assert_eq!(e.doc.text(), "# a b");
     let _ = o;
+}
+
+#[test]
+fn php_line_commands_and_import_join_preserve_undo() {
+    let source = "<?php\none();\ntwo();\n";
+    let mut editor = EditorState::from_text(source, Language::Php);
+    caret_at(&mut editor, 2, 1);
+    editor.duplicate();
+    assert_eq!(editor.doc.text(), "<?php\none();\ntwo();\ntwo();\n");
+    assert!(editor.undo());
+    assert_eq!(editor.doc.text(), source);
+
+    let source = "<?php\nuse App\\A;\nuse App\\B;\n";
+    let mut editor = EditorState::from_text(source, Language::Php);
+    caret_at(&mut editor, 1, 0);
+    editor.join_lines();
+    assert_eq!(editor.doc.text(), "<?php\nuse App\\A, App\\B;\n");
+    assert!(editor.undo());
+    assert_eq!(editor.doc.text(), source);
 }
 
 #[test]
@@ -533,6 +553,7 @@ fn enter_in_the_indentation_keeps_the_line_indented() {
     );
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn enter_aligns_with_brackets_and_multi_line_headers() {
     let o = opts();
@@ -570,6 +591,24 @@ fn enter_aligns_with_brackets_and_multi_line_headers() {
     t.move_doc_end(false);
     t.newline(&o);
     assert_eq!(t.doc.text(), "    note:\n    ");
+}
+
+#[test]
+fn php_newline_and_plain_text_preserve_indentation() {
+    let mut php = EditorState::from_text("<?php\nfunction f(): void {\n    $x = 1;", Language::Php);
+    php.move_doc_end(false);
+    php.newline(&opts());
+    assert_eq!(
+        php.doc.text(),
+        "<?php\nfunction f(): void {\n    $x = 1;\n    "
+    );
+    assert!(php.undo());
+    assert_eq!(php.doc.text(), "<?php\nfunction f(): void {\n    $x = 1;");
+
+    let mut plain = EditorState::from_text("    note:", Language::PlainText);
+    plain.move_doc_end(false);
+    plain.newline(&opts());
+    assert_eq!(plain.doc.text(), "    note:\n    ");
 }
 
 // ----- Tab -------------------------------------------------------------------------
@@ -808,6 +847,7 @@ fn occurrences_from_the_caret_are_whole_words_in_order() {
     assert_eq!(e.doc.text(), "a = x\nb = Y\nc = Y\n");
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn join_lines_handles_blank_lines_and_continuations() {
     // A whitespace-only line inside the selection.
