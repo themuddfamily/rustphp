@@ -6,6 +6,7 @@ use rustphp_project::environment_manager::{
 };
 
 pub(super) struct State {
+    #[cfg(feature = "python")]
     skeletons: Option<SkeletonBatch>,
     pub(super) open: bool,
     manager: Manager,
@@ -29,6 +30,7 @@ const LOCAL_PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 impl Default for State {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "python")]
             skeletons: None,
             open: false,
             manager: Manager::Virtualenv,
@@ -54,6 +56,7 @@ impl Default for State {
 fn registry_path() -> PathBuf {
     manager::registry_path()
 }
+#[cfg(feature = "python")]
 impl IdeApp {
     pub(super) fn open_interpreter_management(&mut self) {
         if self.settings_ui.snapshot.is_some() {
@@ -372,6 +375,7 @@ impl IdeApp {
     }
 }
 
+#[cfg(feature = "python")]
 struct SkeletonBatch {
     root: PathBuf,
     interpreter: PathBuf,
@@ -385,11 +389,13 @@ struct SkeletonBatch {
     failed: usize,
     total: usize,
 }
+#[cfg(feature = "python")]
 impl Drop for SkeletonBatch {
     fn drop(&mut self) {
         self.cancel.cancel();
     }
 }
+#[cfg(feature = "python")]
 impl IdeApp {
     fn start_interpreter_skeleton_batch(&mut self, rebuild: bool) {
         let project_safe_mode = self.project_safe_mode();
@@ -591,6 +597,7 @@ impl IdeApp {
     }
 }
 
+#[cfg(feature = "python")]
 impl IdeApp {
     pub(super) fn interpreter_management_active(&self) -> bool {
         self.interpreter_management.open
@@ -606,7 +613,49 @@ impl IdeApp {
     }
 }
 
-#[cfg(test)]
+#[cfg(not(feature = "python"))]
+impl IdeApp {
+    // This is the Python environment manager. PHP interpreter configuration is
+    // provided independently by the PHP settings page and status widget.
+    pub(super) fn open_interpreter_management(&mut self) {
+        self.set_status("Python interpreter management requires Python support");
+    }
+
+    pub(super) fn remember_managed_interpreter(&mut self, _interpreter: &mut Interpreter) {}
+
+    pub(super) fn interpreter_management_frame(&mut self, _ctx: &egui::Context) {}
+
+    pub(super) fn interpreter_configuration_banner(&mut self, _ui: &mut egui::Ui) {}
+
+    pub(super) fn interpreter_management_stamps(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    pub(super) fn interpreter_management_active(&self) -> bool {
+        false
+    }
+
+    pub(super) fn cancel_interpreter_management(&mut self) {
+        self.interpreter_management.open = false;
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn python_interpreter_selector_stays_closed_without_python() {
+        let mut app = IdeApp::new_welcome(Settings::default());
+        app.open_interpreter_management();
+        app.interpreter_management_frame(&egui::Context::default());
+        assert!(!app.interpreter_management_active());
+        assert!(!app.interpreter_management.open);
+        assert!(app.interpreter_management_stamps().is_empty());
+    }
+}
+
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     #[test]
@@ -623,6 +672,6 @@ mod tests {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, feature = "python", target_os = "linux"))]
 #[path = "interpreter_management/configured_tests.rs"]
 mod configured_tests;

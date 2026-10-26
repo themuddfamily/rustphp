@@ -1,5 +1,6 @@
 //! Completion inside real docstring prompt code, in an isolated analysis world.
 use super::*;
+#[cfg(feature = "python")]
 impl IdeApp {
     pub(super) fn open_doctest_completion(&mut self, explicit: bool) -> bool {
         let Some(index) = self.active else {
@@ -130,6 +131,15 @@ impl IdeApp {
         true
     }
 }
+
+#[cfg(not(feature = "python"))]
+impl IdeApp {
+    pub(super) fn open_doctest_completion(&mut self, _explicit: bool) -> bool {
+        false
+    }
+}
+
+#[cfg(feature = "python")]
 /// [`is_doctest_prompt`] for an editor: only a `>>>`/`...` line is parsed.
 pub(super) fn is_doctest_prompt_at(state: &crate::editor::EditorState, caret: TextSize) -> bool {
     let caret = caret.min(state.doc.len());
@@ -144,6 +154,12 @@ pub(super) fn is_doctest_prompt_at(state: &crate::editor::EditorState, caret: Te
     is_doctest_prompt(&state.doc.text(), caret)
 }
 
+#[cfg(not(feature = "python"))]
+pub(super) fn is_doctest_prompt_at(_state: &crate::editor::EditorState, _caret: TextSize) -> bool {
+    false
+}
+
+#[cfg(feature = "python")]
 pub(super) fn is_doctest_prompt(text: &str, caret: TextSize) -> bool {
     if text.len() > 1024 * 1024 {
         return false;
@@ -168,6 +184,18 @@ pub(super) fn is_doctest_prompt(text: &str, caret: TextSize) -> bool {
                 .iter()
                 .any(|line| line.code.contains_inclusive(caret))
         })
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn python_doctest_completion_is_not_started_in_php_only_builds() {
+        let mut app = IdeApp::new_welcome(Settings::default());
+        assert!(!app.open_doctest_completion(true));
+        assert!(!app.completion.visible);
+    }
 }
 
 #[cfg(all(test, feature = "python"))]
