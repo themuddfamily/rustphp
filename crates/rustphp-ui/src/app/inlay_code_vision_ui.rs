@@ -5,7 +5,7 @@ use super::inlay_code_vision::{Availability, Lenses, ProjectSnapshot, Request, S
 #[cfg(feature = "python")]
 use super::inlay_code_vision::{Options, RepoSnapshot, Scheduler};
 use super::*;
-use crate::editor::code_vision_view::{Display, FindUsagesTarget};
+use crate::editor::code_vision_view::{Display, FindUsagesTarget, PhpImplementorLens};
 #[cfg(feature = "python")]
 use rustphp_core::{TaskError, TaskHandle, TaskManager};
 #[cfg(feature = "python")]
@@ -193,6 +193,13 @@ pub(super) struct Runtime {
     #[cfg(feature = "python")]
     request: Option<Request>,
     display: Option<Display>,
+    /// Editor identities/versions and index generation invalidate hierarchy counts.
+    php_implementors: Option<(
+        u64,
+        Vec<(std::path::PathBuf, rustphp_text::DocumentId, u64)>,
+        rustphp_core::TaskHandle<Vec<PhpImplementorLens>>,
+        Option<Vec<PhpImplementorLens>>,
+    )>,
     #[cfg(feature = "python")]
     find: Option<FindJob>,
     #[cfg(feature = "python")]
@@ -249,6 +256,9 @@ impl Runtime {
                 job.handle.cancel();
             }
         }
+        if let Some((_, _, job, _)) = self.php_implementors.take() {
+            job.cancel();
+        }
         self.display = None;
     }
     pub fn display_for(&self, state: &EditorState) -> Option<&Display> {
@@ -296,6 +306,7 @@ impl Runtime {
             source: stamp.source.clone(),
             returns: ready(lenses.returns),
             usages: ready(lenses.usages),
+            php_implementors: Vec::new(),
             authors: ready(lenses.authors),
             repo_head: stamp.repo.as_ref().and_then(|repo| repo.head.clone()),
         });
@@ -484,14 +495,69 @@ impl IdeApp {
             runtime.cancel();
             return;
         };
-        match self.php_code_vision_usages(index) {
+        let index_tab = index;
+        let mut editors: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|t| t.state.language == Language::Php)
+            .filter_map(|t| {
+                Some((
+                    t.state.path.clone()?,
+                    t.state.doc.identity(),
+                    t.state.doc.version(),
+                ))
+            })
+            .collect();
+        editors.push((
+            path.clone(),
+            self.tabs[index].state.doc.identity(),
+            self.tabs[index].state.doc.version(),
+        ));
+        let generation = self.php_index.generation();
+        if runtime
+            .php_implementors
+            .as_ref()
+            .is_none_or(|(g, open, _, _)| *g != generation || *open != editors)
+        {
+            if let Some((_, _, job, _)) = runtime.php_implementors.take() {
+                job.cancel();
+            }
+            let (build, open) = self.php_vision_inputs();
+            let text = self.tabs[index_tab].state.doc.text();
+            let path_for_job = path.clone();
+            let job = rustphp_core::TaskManager::global()
+                .task("PHP implementor counts")
+                .hidden()
+                .spawn(move |progress| {
+                    progress.check()?;
+                    let result = Self::php_implementor_lenses(build, open, path_for_job, text);
+                    progress.check()?;
+                    Ok(result)
+                });
+            runtime.php_implementors = Some((generation, editors, job, None));
+        }
+        if let Some((_, _, job, cached)) = runtime.php_implementors.as_mut() {
+            if cached.is_none() {
+                if let Some(result) = job.try_result() {
+                    *cached = Some(result.unwrap_or_default());
+                }
+            }
+        }
+        let implementations = runtime
+            .php_implementors
+            .as_ref()
+            .and_then(|(_, _, _, cached)| cached.clone());
+        let pending = implementations.is_none();
+        match self.php_code_vision_usages(index_tab) {
             Some(usages) => {
-                let state = &self.tabs[index].state;
-                if runtime
-                    .display
-                    .as_ref()
-                    .is_some_and(|d| d.matches(state) && d.usages == usages)
-                {
+                let state = &self.tabs[index_tab].state;
+                let php_implementors = implementations.unwrap_or_default();
+                if runtime.display.as_ref().is_some_and(|d| {
+                    d.matches(state) && d.usages == usages && d.php_implementors == php_implementors
+                }) {
+                    if pending {
+                        ctx.request_repaint_after(Duration::from_millis(150));
+                    }
                     return;
                 }
                 let display = Display {
@@ -501,13 +567,17 @@ impl IdeApp {
                     source: Arc::from(state.doc.text()),
                     returns: Vec::new(),
                     usages,
+                    php_implementors,
                     authors: Vec::new(),
                     repo_head: None,
                 };
                 if runtime.display.as_ref() != Some(&display) {
                     runtime.display = Some(display);
-                    self.tabs[index].view.wrap_cache = None;
+                    self.tabs[index_tab].view.wrap_cache = None;
                     ctx.request_repaint();
+                }
+                if pending {
+                    ctx.request_repaint_after(Duration::from_millis(150));
                 }
             }
             None => ctx.request_repaint_after(Duration::from_millis(150)),
@@ -525,7 +595,19 @@ impl IdeApp {
             return;
         }
         if rustphp_syntax::php::is_php_file(&target.path.to_string_lossy()) {
-            self.php_code_vision_find(target);
+            if runtime.display.as_ref().is_some_and(|display| {
+                display.document == target.document
+                    && display.version == target.version
+                    && display.path == target.path
+                    && display
+                        .php_implementors
+                        .iter()
+                        .any(|lens| lens.declaration == target.range && lens.name == target.name)
+            }) {
+                self.php_code_vision_find_implementors(target);
+            } else {
+                self.php_code_vision_find(target);
+            }
             return;
         }
         #[cfg(feature = "python")]

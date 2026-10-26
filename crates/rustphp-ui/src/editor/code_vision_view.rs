@@ -17,6 +17,8 @@ pub struct Display {
     pub source: Arc<str>,
     pub returns: Vec<InlayHint>,
     pub usages: Vec<UsageLens>,
+    /// PHP subtype and overriding-method counts, separate from references.
+    pub php_implementors: Vec<PhpImplementorLens>,
     pub authors: Vec<AuthorLens>,
     pub repo_head: Option<String>,
 }
@@ -37,6 +39,18 @@ impl Display {
         hints
     }
 }
+/// A bounded native PHP subtype or method-override lens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhpImplementorLens {
+    pub range: TextRange,
+    /// Whole declaration range differentiates this click from a usage click.
+    pub declaration: TextRange,
+    pub line: usize,
+    pub name: String,
+    pub count: usize,
+    pub bounded: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FindUsagesTarget {
     pub document: DocumentId,
@@ -100,6 +114,12 @@ pub fn reserve_rows_with_extra(
     }
     for usage in display.into_iter().flat_map(|display| &display.usages) {
         lines.insert(usage.line, ());
+    }
+    for lens in display
+        .into_iter()
+        .flat_map(|display| &display.php_implementors)
+    {
+        lines.insert(lens.line, ());
     }
     for author in display.into_iter().flat_map(|display| &display.authors) {
         lines.insert(author.lines.start, ());
@@ -263,6 +283,51 @@ pub fn paint(
             }
             x = rect.right() + 16.0;
         }
+        for lens in display
+            .php_implementors
+            .iter()
+            .filter(|lens| lens.line == header.line)
+        {
+            let label = format!(
+                "{}{} {}",
+                lens.count,
+                if lens.bounded { "+" } else { "" },
+                if lens.count == 1 {
+                    "implementor"
+                } else {
+                    "implementors"
+                }
+            );
+            let galley = ui.painter().layout_no_wrap(label, font.clone(), color);
+            let rect = Rect::from_min_size(Pos2::new(x, y), galley.size());
+            let response = ui.interact(
+                rect,
+                ui.id().with((
+                    display.document,
+                    display.version,
+                    lens.range.start(),
+                    "php-implementors",
+                )),
+                Sense::CLICK,
+            );
+            ui.painter().galley(rect.min, galley, color);
+            if response
+                .on_hover_text(format!(
+                    "PHP subtypes or method overrides of {}\nClick to find implementations",
+                    lens.name
+                ))
+                .clicked()
+            {
+                events.push(FindUsagesTarget {
+                    document: display.document,
+                    version: display.version,
+                    path: display.path.clone(),
+                    range: lens.declaration,
+                    name: lens.name.clone(),
+                });
+            }
+            x = rect.right() + 16.0;
+        }
         for author in display
             .authors
             .iter()
@@ -313,6 +378,7 @@ mod tests {
                 label: " -> int".into(),
                 kind: rustphp_semantic::features::InlayKind::Type,
             }],
+            php_implementors: vec![],
             usages: vec![UsageLens {
                 range,
                 declaration: TextRange::new(TextSize::new(0), TextSize::new(22)),
