@@ -216,6 +216,7 @@ mod tests {
         app.project = Some(Project {
             root: root.clone(),
             tree: ProjectTree::new(root.clone()),
+            #[cfg(feature = "python")]
             analysis: Arc::new(Analysis::for_project(&root)),
             run_configs: RunConfigStore::default(),
             interpreters: vec![],
@@ -330,6 +331,7 @@ mod tests {
         app.project = Some(Project {
             root: root.clone(),
             tree,
+            #[cfg(feature = "python")]
             analysis: Arc::new(Analysis::for_project(&root)),
             run_configs: RunConfigStore::default(),
             interpreters: vec![],

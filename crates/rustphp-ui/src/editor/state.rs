@@ -580,6 +580,7 @@ pub struct EditorState {
     /// (rebuilding it from the tree walked the whole file per keystroke).
     syntax_text: String,
     /// Built-in Python highlighting before overlays: (document, version, spans).
+    #[cfg(feature = "python")]
     python_base: Option<(DocumentId, u64, Vec<Span>)>,
     /// Rainbow (semantic) spans of a large file, computed off the UI thread.
     rainbow: BackgroundSpans,
@@ -704,6 +705,7 @@ impl EditorState {
             injection_cache: None,
             syntax: None,
             syntax_text: String::new(),
+            #[cfg(feature = "python")]
             python_base: None,
             rainbow: BackgroundSpans::default(),
             injections: BackgroundSpans::default(),
@@ -1505,6 +1507,7 @@ impl EditorState {
     /// unoptimised build). Until the run for this version is in, the newest
     /// result moved through the edits stands in, with the lines of the carets
     /// (where the typing is) lexed on their own to fill the gaps the edits left.
+    #[cfg(feature = "python")]
     fn background_python_spans(&mut self, base: &(Parse, String)) -> Vec<Span> {
         let doc = &self.doc;
         let (spans, current) = self.python_spans.spans_for(doc, "Highlighting", || {
@@ -2831,6 +2834,7 @@ mod map_tests {
 }
 
 /// Replaces the parts of `spans` inside `range` with `overlay` (sorted, non-overlapping result).
+#[cfg(feature = "python")]
 fn overlay_spans(spans: Vec<Span>, range: TextRange, overlay: Vec<Span>) -> Vec<Span> {
     let mut out: Vec<Span> = Vec::with_capacity(spans.len() + overlay.len());
     for s in spans {
@@ -3108,6 +3112,7 @@ fn injected_spans(
 
 /// Built-in Python highlighting: tokens and syntax roles, with the regex
 /// patterns inside `re.*` calls (a language injection) highlighted too.
+#[cfg(feature = "python")]
 fn python_syntax_spans(text: &str, parse: &Parse) -> Vec<Span> {
     let mut spans = rustphp_highlight::highlight_python_with_parse(text, parse);
     // Language injections: regex patterns inside `re.*` calls.
@@ -3153,6 +3158,7 @@ fn python_syntax_spans(text: &str, parse: &Parse) -> Vec<Span> {
 }
 
 /// `base` (sorted, disjoint) with the spans of `extra` that overlap none of it.
+#[cfg(feature = "python")]
 fn fill_gaps(base: Vec<Span>, extra: Vec<Span>) -> Vec<Span> {
     if extra.is_empty() {
         return base;
