@@ -53,6 +53,20 @@ pub fn grammar_problems(issues: &[rustphp_grammar::Issue]) -> Vec<Problem> {
         .collect()
 }
 
+/// PHP spelling diagnostics use the PHP lexer, which skips code syntax while
+/// checking comments, strings and identifier parts. The caller applies its
+/// inspection profile and file policy to these problems with other PHP results.
+pub fn php_spelling_problems(
+    text: &str,
+    dictionary: &rustphp_spell::Dictionary,
+    actions: DictionaryActionPolicy,
+) -> Vec<Problem> {
+    spelling_problems(
+        &rustphp_spell::check_php(text, dictionary, rustphp_spell::CheckOptions::default()),
+        actions,
+    )
+}
+
 pub fn spelling_problems(
     typos: &[rustphp_spell::Typo],
     actions: DictionaryActionPolicy,
