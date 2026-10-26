@@ -12,8 +12,8 @@ struct Fixture {
 
 fn fixture() -> Fixture {
     let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("main.py");
-    std::fs::write(&path, "value = 1\n").unwrap();
+    let path = root.path().join("main.php");
+    std::fs::write(&path, "<?php\n$value = 1;\n").unwrap();
     let mut settings = Settings::default();
     settings.trust_project(root.path());
     let mut app = IdeApp::new(settings, Some(root.path().into()));
@@ -331,8 +331,8 @@ fn tab_and_shift_tab_stay_inside_modal_dialogs() {
             "Rename file",
             Box::new(move |app| {
                 app.dialog = Dialog::RenamePath {
-                    path: root.join("main.py"),
-                    name: "main.py".into(),
+                    path: root.join("main.php"),
+                    name: "main.php".into(),
                 }
             }),
         ),
@@ -356,6 +356,7 @@ fn tab_and_shift_tab_stay_inside_modal_dialogs() {
             "Invalidate Caches",
             Box::new(|app| app.dialog_workspace.maintenance = true),
         ),
+        #[cfg(feature = "python")]
         (
             "Add Interpreter",
             Box::new(|app| app.interpreter_management.open = true),
