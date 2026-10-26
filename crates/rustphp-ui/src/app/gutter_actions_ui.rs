@@ -220,6 +220,7 @@ impl IdeApp {
                 }
                 Kind::ReviewComment(_) => unreachable!(),
             }
+            #[cfg(feature = "python")]
             return;
         }
         #[cfg(feature = "python")]
