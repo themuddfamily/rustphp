@@ -198,13 +198,15 @@ fn safe_segment(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::editor::Caret;
+    use crate::editor::{Caret, EditOptions};
+    #[cfg(feature = "python")]
     fn at(source: &str, needle: &str) -> EditorState {
         let mut state = EditorState::from_text(source, Language::Python);
         let offset = source.find(needle).unwrap();
         state.set_carets(vec![Caret::at(TextSize::new(offset as u32))]);
         state
     }
+    #[cfg(feature = "python")]
     fn apply(state: &mut EditorState, choice: StringPasteChoice) {
         assert!(state.apply(
             vec![choice.edit],
@@ -213,6 +215,33 @@ mod tests {
             Some("Paste")
         ));
     }
+    #[test]
+    fn php_safe_literal_paste_preserves_quotes_unicode_and_one_undo() {
+        for (source, text, expected) in [
+            (
+                "<?php\n$a = 'πEND';\n",
+                "$price",
+                "<?php\n$a = 'π$priceEND';\n",
+            ),
+            (
+                "<?php\n$b = \"πEND\";\n",
+                "cool",
+                "<?php\n$b = \"πcoolEND\";\n",
+            ),
+        ] {
+            let mut state = EditorState::from_text(source, Language::Php);
+            let offset = source.find("END").unwrap();
+            state.set_carets(vec![Caret::at(TextSize::new(offset as u32))]);
+            assert!(prepare(&state, text).is_none());
+            state.paste(text, &EditOptions::default());
+            assert_eq!(state.doc.text(), expected);
+            assert!(state.undo());
+            assert_eq!(state.doc.text(), source);
+            assert!(state.redo());
+            assert_eq!(state.doc.text(), expected);
+        }
+    }
+    #[cfg(feature = "python")]
     #[test]
     fn escaped_clipboard_preserves_unicode_quotes_backslashes_and_one_undo() {
         let original = "x = 'π-end'\n";
@@ -230,6 +259,7 @@ mod tests {
         assert!(state.redo());
         assert_eq!(state.doc.text(), result);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn raw_conversion_preserves_decoded_existing_escape_and_actual_payload() {
         let mut state = at("x = \"a\\tbEND\"", "END");
@@ -238,6 +268,7 @@ mod tests {
         apply(&mut state, plan.raw.unwrap());
         assert_eq!(state.doc.text(), "x = r\"a\tbC:\\tempEND\"");
     }
+    #[cfg(feature = "python")]
     #[test]
     fn selection_and_triple_quotes_preserve_surrounding_decoded_value() {
         let mut state = at("x = u'''αreplaceω'''", "replace");
@@ -249,6 +280,7 @@ mod tests {
         apply(&mut state, plan.raw.unwrap());
         assert_eq!(state.doc.text(), "x = r'''αone\ntwoω'''");
     }
+    #[cfg(feature = "python")]
     #[test]
     fn raw_availability_rejects_delimiters_odd_slashes_and_single_line_newlines() {
         for text in ["'", "tail\\", "a\nb"] {
@@ -261,6 +293,7 @@ mod tests {
         state.set_carets(vec![Caret::at(TextSize::new(8))]);
         assert!(prepare(&state, "tail\\\\").unwrap().raw.is_some());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn ambiguous_escapes_unsupported_contexts_and_guarded_editors_keep_normal_paste() {
         for source in [
