@@ -830,18 +830,30 @@ mod tests {
         app.push_tab(state);
         app.settings.editor.structure.show_inherited = false;
         let rows = app.structure_rows();
-        let class = rows.iter().position(|row| row.item.name == "Square").unwrap();
+        let class = rows
+            .iter()
+            .position(|row| row.item.name == "Square")
+            .unwrap();
         let method = rows.iter().find(|row| row.item.name == "area()").unwrap();
         assert_eq!(method.parent, Some(class));
         assert_eq!(method.path, path);
         assert!(rows.iter().any(|row| row.item.name.starts_with("helper(")));
         let choices = visible(&rows, &app.settings.editor.structure, "ar", &HashSet::new());
-        assert!(choices.iter().any(|&index| rows[index].item.name == "area()"));
+        assert!(choices
+            .iter()
+            .any(|&index| rows[index].item.name == "area()"));
         app.structure_jump(method, true);
-        assert_eq!(app.tabs[app.active.unwrap()].state.primary().range(), method.item.name_range);
+        assert_eq!(
+            app.tabs[app.active.unwrap()].state.primary().range(),
+            method.item.name_range
+        );
 
         let changed = source.replace("area()", "volume()");
-        app.tabs[app.active.unwrap()].state.doc.set_text(&changed, &[], &[]).unwrap();
+        app.tabs[app.active.unwrap()]
+            .state
+            .doc
+            .set_text(&changed, &[], &[])
+            .unwrap();
         let updated = app.structure_rows();
         assert!(updated.iter().any(|row| row.item.name == "volume()"));
         assert!(!updated.iter().any(|row| row.item.name == "area()"));
