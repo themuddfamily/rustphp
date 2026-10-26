@@ -1,19 +1,10 @@
 //! PHP-only handlers for Python framework panel actions.
 use super::*;
 
-#[derive(Default)]
-pub(super) struct State;
-
 impl IdeApp {
     pub(super) fn open_frameworks(&mut self) {
         self.set_status("Python framework support requires the python feature");
     }
-
-    pub(super) fn frameworks_dialog(&mut self, _ctx: &egui::Context) {
-        self.dialog = Dialog::None;
-    }
-
-    pub(super) fn framework_manage_task(&mut self, _task: &str) {}
 
     pub(super) fn framework_run_policy(&self, _cfg: &mut RunConfig) {}
 
@@ -48,15 +39,5 @@ impl IdeApp {
 
     pub(super) fn template_link_navigation(&mut self, _offset: TextSize) -> bool {
         false
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn php_framework_state_carries_no_python_policy() {
-        assert_eq!(std::mem::size_of::<State>(), 0);
     }
 }

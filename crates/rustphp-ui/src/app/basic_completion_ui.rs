@@ -394,6 +394,7 @@ fn pyproject_items(text: &str, caret: usize) -> Option<(usize, Vec<CompletionIte
     ))
 }
 /// True inside `{{ … }}` or after a statement's tag name, where a macro call fits.
+#[cfg(feature = "python")]
 fn template_expression_position(text: &str, start: usize) -> bool {
     let before = &text[..start];
     match (before.rfind("{{"), before.rfind("{%")) {
@@ -914,6 +915,7 @@ impl IdeApp {
         true
     }
     /// Python sources (with unsaved buffers) for static render-context inference.
+    #[cfg(feature = "python")]
     pub(super) fn template_context_analysis(&self) -> Option<(Analysis, Vec<PathBuf>)> {
         let project = self.project.as_ref()?;
         let scope = self.project_scope()?;
@@ -1275,9 +1277,12 @@ mod basic_document_tests {
         let text = "{{ this";
         let (_, items) = template_items(text, text.len()).unwrap();
         assert!(!items.iter().any(|item| item.detail == "Jinja test"));
-        assert!(template_expression_position("{{ fo", 3));
-        assert!(template_expression_position("{% call fo", 8));
-        assert!(!template_expression_position("{%- ca", 4));
-        assert!(!template_expression_position("plain", 2));
+        #[cfg(feature = "python")]
+        {
+            assert!(template_expression_position("{{ fo", 3));
+            assert!(template_expression_position("{% call fo", 8));
+            assert!(!template_expression_position("{%- ca", 4));
+            assert!(!template_expression_position("plain", 2));
+        }
     }
 }

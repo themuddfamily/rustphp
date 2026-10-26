@@ -1,11 +1,17 @@
 use super::*;
-use models::{Kind, Link, ModelFact};
+#[cfg(any(test, feature = "python"))]
+use models::Kind;
+#[cfg(feature = "python")]
+use models::Link;
+use models::ModelFact;
+#[cfg(feature = "python")]
+use std::sync::atomic::AtomicU64;
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
     path::Path,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
         Arc,
     },
 };
@@ -60,6 +66,7 @@ pub struct Workspace {
     pub job: Option<Job>,
     pub request: Option<u8>,
 }
+#[cfg(feature = "python")]
 static NEXT_CAPTURE: AtomicU64 = AtomicU64::new(1);
 pub struct Job {
     pub id: u64,
@@ -119,6 +126,7 @@ impl DiagramPanel {
             .get(path)
             .is_none_or(|stamp| *stamp == fingerprint(text))
     }
+    #[cfg(feature = "python")]
     pub(crate) fn request_django(
         &mut self,
         root: PathBuf,
@@ -580,6 +588,7 @@ impl DiagramPanel {
         graph
     }
 }
+#[cfg(feature = "python")]
 fn relation_metadata(
     file: &rustphp_semantic::FileInfo,
     range: rustphp_core::TextRange,
@@ -664,7 +673,7 @@ mod tests {
                 target: "left".into(),
                 label: "back".into(),
                 cardinality: "1 → 1".into(),
-                kind: Kind::OneToOne,
+                kind: Kind::ForeignKey,
             },
         ];
         panel.workspace.preferences.labels = true;
