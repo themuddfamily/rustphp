@@ -1,22 +1,30 @@
 //! Captured Reformat File/directory workflows. Owned background candidates are
 //! published only through the common checked Preview/Undo transaction.
 use super::*;
+#[cfg(feature = "python")]
 use crate::a11y::DialogWindow;
+#[cfg(feature = "python")]
 use rustphp_core::{CancellationToken, TaskError, TaskHandle, TaskManager};
+#[cfg(feature = "python")]
 use rustphp_format::{
     candidate::{external_command_output, FormatterLimits},
     FormatOptions,
 };
+#[cfg(feature = "python")]
 use rustphp_refactor::refactor2::FileOp;
-use rustphp_semantic::{module::ModuleResolver, FileInfo};
+#[cfg(feature = "python")]
+use rustphp_semantic::{module::ModuleResolver, Analysis, FileInfo};
+#[cfg(feature = "python")]
 use std::process::Command;
 
+#[cfg(feature = "python")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Scope {
     File,
     Selection,
     Directory,
 }
+#[cfg(feature = "python")]
 #[derive(Clone, Debug)]
 struct Choices {
     scope: Scope,
@@ -29,6 +37,7 @@ struct Choices {
     vcs: bool,
     keep_breaks: bool,
 }
+#[cfg(feature = "python")]
 pub(super) struct ReformatState {
     path: PathBuf,
     selection: Option<TextRange>,
@@ -38,6 +47,11 @@ pub(super) struct ReformatState {
     silent: bool,
     error: Option<String>,
 }
+// Kept for the app's dialog variant; PHP formatting bypasses the Python dialog.
+#[cfg(not(feature = "python"))]
+pub(super) struct ReformatState;
+
+#[cfg(feature = "python")]
 struct Input {
     path: PathBuf,
     text: String,
@@ -49,18 +63,21 @@ struct Input {
     ending: Option<rustphp_text::LineEnding>,
     editorconfig: Option<Arc<rustphp_settings::editorconfig::EditorConfigProps>>,
 }
+#[cfg(feature = "python")]
 struct Guard {
     path: PathBuf,
     text: String,
     document: Option<(rustphp_text::Document, u64)>,
     revision: Option<rustphp_core::vfs::ContentRevision>,
 }
+#[cfg(feature = "python")]
 struct Output {
     operations: Vec<FileOp>,
     lines: usize,
     files: usize,
     bytes: usize,
 }
+#[cfg(feature = "python")]
 pub(super) struct Job {
     handle: TaskHandle<Output>,
     guards: Vec<Guard>,
@@ -75,14 +92,20 @@ pub(super) struct Job {
     silent: bool,
     label: String,
 }
+#[cfg(not(feature = "python"))]
+pub(super) struct Job;
+
+#[cfg(feature = "python")]
 impl Drop for Job {
     fn drop(&mut self) {
         self.handle.cancel();
     }
 }
+#[cfg(feature = "python")]
 fn task_error(error: impl std::fmt::Display) -> TaskError {
     TaskError::Failed(error.to_string())
 }
+#[cfg(feature = "python")]
 fn workflow_label(choices: &Choices) -> &'static str {
     if choices.cleanup {
         "Code Cleanup"
@@ -94,6 +117,7 @@ fn workflow_label(choices: &Choices) -> &'static str {
         "Reformat Code"
     }
 }
+#[cfg(feature = "python")]
 fn unused_import_cleanup_enabled(options: &InspectionOptions, path: &Path) -> bool {
     options.unused_imports
         && options
@@ -101,12 +125,14 @@ fn unused_import_cleanup_enabled(options: &InspectionOptions, path: &Path) -> bo
             .as_ref()
             .is_none_or(|policy| policy.enabled(path, "PyUnusedImports"))
 }
+#[cfg(feature = "python")]
 fn apply(text: &str, edits: &[(TextRange, String)]) -> Result<String, String> {
     rustphp_semantic::edit_helpers::try_apply_edits(text, edits).map_err(|e| e.to_string())
 }
 fn whole(text: &str) -> TextRange {
     TextRange::new(TextSize::new(0), TextSize::new(text.len() as u32))
 }
+#[cfg(feature = "python")]
 fn selection_lines(text: &str, range: TextRange) -> Vec<(usize, usize)> {
     let start = text[..usize::from(range.start())]
         .bytes()
@@ -126,6 +152,7 @@ fn selection_lines(text: &str, range: TextRange) -> Vec<(usize, usize)> {
         .max(1),
     )]
 }
+#[cfg(feature = "python")]
 /// Offset-aware fenced blocks: formatting never rewrites Markdown prose,
 /// unsupported languages, fence delimiters or a parser-normalized host slice.
 pub(super) fn markdown_edits(
@@ -199,6 +226,7 @@ pub(super) fn markdown_edits(
     }
     Ok(edits)
 }
+#[cfg(feature = "python")]
 pub(super) fn options_for(
     settings: &rustphp_settings::EditorSettings,
     style: &rustphp_settings::CodeStyleSettings,
@@ -235,12 +263,14 @@ pub(super) fn options_for(
     }
     options
 }
+#[cfg(feature = "python")]
 fn candidate_file(analysis: &Analysis, path: &Path, text: &str) -> Result<Arc<FileInfo>, String> {
     let id = analysis.set_file_text(path, text);
     analysis
         .file(id)
         .ok_or_else(|| "Candidate source was evicted".into())
 }
+#[cfg(feature = "python")]
 pub(super) fn cleanup_edits(
     analysis: &Analysis,
     file: &Arc<FileInfo>,
@@ -274,6 +304,7 @@ pub(super) fn cleanup_edits(
     }
     edits
 }
+#[cfg(feature = "python")]
 fn transform(
     analysis: &Analysis,
     input: &mut Input,
@@ -406,6 +437,7 @@ fn transform(
     Ok(output)
 }
 
+#[cfg(feature = "python")]
 impl IdeApp {
     pub(super) fn silent_cleanup(&mut self) {
         let Some(index) = self.active.filter(|index| *index < self.tabs.len()) else {
@@ -1250,6 +1282,52 @@ impl IdeApp {
     }
 }
 
+// PHP's Reformat Code/File actions are synchronous native formatter operations.
+// Retain the app's cross-feature entry points without linking Python Analysis.
+#[cfg(not(feature = "python"))]
+impl IdeApp {
+    pub(super) fn request_reformat(&mut self, force_dialog: bool) {
+        if let Some(index) = self.active_php_tab() {
+            if force_dialog {
+                self.php_reformat(index, false);
+            } else {
+                self.reformat_code();
+            }
+        } else if self.web_format() {
+            return;
+        } else {
+            self.reformat_code();
+        }
+    }
+
+    pub(super) fn request_cleanup(&mut self) {
+        self.set_status("Code Cleanup is available for Python files");
+    }
+
+    pub(super) fn silent_cleanup(&mut self) {
+        self.request_cleanup();
+    }
+
+    pub(super) fn request_rearrange(&mut self) {
+        if let Some(index) = self.active_php_tab() {
+            self.php_rearrange(index);
+        } else {
+            self.set_status("Rearrange Code is available for PHP files");
+        }
+    }
+
+    pub(super) fn reformat_directory_dialog(&mut self, _path: PathBuf, _action: Action) {
+        self.set_status("Directory reformatting is not available in this build");
+    }
+
+    pub(super) fn draw_reformat_dialog(&mut self, _ctx: &egui::Context, _state: Box<ReformatState>) {
+        self.set_status("Reformat File uses the native PHP formatter");
+    }
+
+    pub(super) fn poll_reformat_workflow(&mut self) {}
+}
+
+#[cfg(feature = "python")]
 /// Extra transformations never cross a formatter-control region. A compound
 /// import/class rewrite overlapping one is retained as a whole, not split.
 pub(super) fn policy_edits(
@@ -1286,6 +1364,7 @@ pub(super) fn policy_edits(
         })
         .collect()
 }
+#[cfg(feature = "python")]
 /// Cleanup/import changes deliberately change the syntax fingerprint. Retain
 /// complete zero-context diff hunks in HEAD-selected lines and revalidate syntax,
 /// rather than pretending those actions are whitespace-only formatting.
@@ -1456,6 +1535,7 @@ pub(super) fn format_fragment_editor(editor: &mut EditorState) -> Result<usize, 
                 .map_err(|error| error.to_string())?
         }
         Language::Json => json_layout(&text)?,
+        #[cfg(feature = "python")]
         Language::Markdown => apply(&text, &markdown_edits(&text, &FormatOptions::pep8(), None)?)?,
         #[cfg(feature = "python")]
         Language::Python => rustphp_format::format_source(&text, &FormatOptions::pep8())
@@ -1477,6 +1557,36 @@ pub(super) fn format_fragment_editor(editor: &mut EditorState) -> Result<usize, 
         "Reformat injected fragment",
     );
     Ok(lines)
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn native_reformat_code_and_file_keep_selection_and_psr12_style() {
+        let original = "<?php\n$a=1;\n$b=2;\n";
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.settings.code_style.php =
+            rustphp_settings::php_style::PhpStyle::preset("PSR-12").unwrap();
+        app.push_tab(EditorState::from_text(original, Language::Php));
+        app.active = Some(0);
+        app.tabs[0].state.carets = vec![crate::editor::Caret::new(
+            TextSize::new(12),
+            TextSize::new(15),
+        )];
+
+        app.request_reformat(false);
+        assert_eq!(app.tabs[0].state.doc.text(), "<?php\n$a=1;\n$b = 2;\n");
+        assert!(app.tabs[0].state.undo());
+        assert_eq!(app.tabs[0].state.doc.text(), original);
+
+        app.request_reformat(true);
+        assert_eq!(app.tabs[0].state.doc.text(), "<?php\n$a = 1;\n$b = 2;\n");
+        assert!(matches!(app.dialog, Dialog::None));
+        assert!(app.tabs[0].state.undo());
+        assert_eq!(app.tabs[0].state.doc.text(), original);
+    }
 }
 
 #[cfg(all(test, feature = "python"))]
