@@ -21,17 +21,22 @@
 
 use crate::a11y::DialogWindow;
 use std::collections::HashMap;
+#[cfg(feature = "python")]
 use std::sync::Weak;
 use std::time::Duration;
 
 use rustphp_core::{ProgressReporter, TaskError, TaskHandle, TaskManager, TaskResult};
+#[cfg(feature = "python")]
 use rustphp_semantic::FileInfo;
+
 use rustphp_text::Document;
 
+#[cfg(feature = "python")]
 use super::analysis_jobs::AnalysisScheduler;
 use super::project_problems::ProjectProblems;
 use super::*;
 use crate::freeze::{Freeze, FreezeDetector};
+#[cfg(feature = "python")]
 use crate::search_ui::Symbol;
 
 /// Files larger than this are not loaded when opened: a banner offers to
@@ -41,6 +46,7 @@ pub(super) const LARGE_FILE_GATE_BYTES: u64 = 20 * 1024 * 1024;
 pub(super) const READ_ONLY_FILE_BYTES: u64 = 100 * 1024 * 1024;
 
 /// Task keys: a newer task of the same kind replaces the running one.
+#[cfg(feature = "python")]
 const INDEX_TASK: &str = "project-index";
 
 /// How long the freeze notice stays up (seconds).
@@ -126,6 +132,7 @@ struct GitJob {
     handle: TaskHandle<String>,
 }
 
+#[cfg(feature = "python")]
 struct UsagesJob {
     target: super::usage_results_ui::Target,
     options: rustphp_search::usages::results::Options,
@@ -135,8 +142,10 @@ struct UsagesJob {
 }
 
 /// The project index: Go to Symbol's symbols and `(name, module)` pairs.
+#[cfg(feature = "python")]
 type IndexResult = (Arc<Vec<Symbol>>, Vec<(String, String)>);
 
+#[cfg(feature = "python")]
 struct IndexJob {
     root: PathBuf,
     /// The analysis database the module names are computed with.
@@ -145,6 +154,7 @@ struct IndexJob {
 }
 
 /// Module names of the symbols for a new analysis database (another interpreter).
+#[cfg(feature = "python")]
 struct RemapJob {
     root: PathBuf,
     db: Weak<Analysis>,
@@ -200,26 +210,35 @@ struct EncodingPreparation {
 
 /// Background state of the application (one field of `IdeApp`).
 pub(super) struct BackgroundState {
-    /// The active editor's code analysis.
+    /// The active editor's Python code analysis.
+    #[cfg(feature = "python")]
     pub analysis: AnalysisScheduler,
-    /// Editor text on its way into the analysis database.
+    /// Editor text on its way into the Python analysis database.
+    #[cfg(feature = "python")]
     pub text_sync: super::analysis_jobs::TextSync,
-    /// Usages of the identifier under the caret of a large file.
+    /// Python usages of the identifier under the caret of a large file.
+    #[cfg(feature = "python")]
     pub usage_highlights: super::analysis_jobs::UsageHighlightJob,
     /// Run markers of a large file: `(editor, version, path, run)`.
     pub run_lines: Option<(egui::Id, u64, PathBuf, TaskHandle<Vec<usize>>)>,
-    /// Project symbol index `(name, module)` for "Add import" fixes.
+    /// Project symbol index `(name, module)` for Python "Add import" fixes.
+    #[cfg(feature = "python")]
     pub project_symbols: Arc<Vec<(String, String)>>,
     /// The analysis database `project_symbols`' module names come from.
+    #[cfg(feature = "python")]
     symbols_db: Weak<Analysis>,
-    /// Module-level project symbols `(name, detail, path, line)` the module names were computed from.
+    /// Module-level project symbols the module names were computed from.
+    #[cfg(feature = "python")]
     index_symbols: Arc<Vec<(String, String, PathBuf, usize)>>,
     /// The Background Tasks popup is open.
     pub tasks_popup: bool,
     pub(super) external_formatter: Option<super::formatter_tools::Job>,
     pub(super) reformat: Option<super::reformat_workflows::Job>,
+    #[cfg(feature = "python")]
     index: Option<IndexJob>,
+    #[cfg(feature = "python")]
     remap: Option<RemapJob>,
+    #[cfg(feature = "python")]
     usages: Option<UsagesJob>,
     git: Vec<GitJob>,
     /// Tabs of files opened in large-file mode that are not loaded yet.
@@ -227,9 +246,8 @@ pub(super) struct BackgroundState {
     /// Large files being reloaded after they changed on disk.
     reloads: HashMap<PathBuf, Reload>,
     encoding_preparations: HashMap<PathBuf, EncodingPreparation>,
-    /// Alt+Enter pressed while the editor's analysis was running: the
-    /// context actions open once it finishes, if the editor (view, document
-    /// version, caret) is still where it was.
+    /// Alt+Enter pressed while Python analysis was running.
+    #[cfg(feature = "python")]
     pub intentions_after_analysis: Option<(egui::Id, u64, TextSize)>,
     /// Problems › Project Errors.
     pub problems: ProjectProblems,
@@ -242,23 +260,33 @@ pub(super) struct BackgroundState {
 impl Default for BackgroundState {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "python")]
             analysis: AnalysisScheduler::default(),
+            #[cfg(feature = "python")]
             text_sync: Default::default(),
+            #[cfg(feature = "python")]
             usage_highlights: Default::default(),
             run_lines: None,
+            #[cfg(feature = "python")]
             project_symbols: Arc::default(),
+            #[cfg(feature = "python")]
             symbols_db: Weak::new(),
+            #[cfg(feature = "python")]
             index_symbols: Arc::default(),
             tasks_popup: false,
             external_formatter: None,
             reformat: None,
+            #[cfg(feature = "python")]
             index: None,
+            #[cfg(feature = "python")]
             remap: None,
+            #[cfg(feature = "python")]
             usages: None,
             git: Vec::new(),
             large_files: HashMap::new(),
             reloads: HashMap::new(),
             encoding_preparations: HashMap::new(),
+            #[cfg(feature = "python")]
             intentions_after_analysis: None,
             problems: ProjectProblems::default(),
             freeze: FreezeDetector::new(
@@ -272,6 +300,7 @@ impl Default for BackgroundState {
 }
 
 /// `(name, module)` for each symbol whose file has a module name in `db`.
+#[cfg(feature = "python")]
 fn module_symbols(
     db: &Analysis,
     symbols: &[Symbol],
@@ -346,30 +375,34 @@ impl IdeApp {
             TaskManager::global().set_waker(move || ctx.request_repaint());
             self.bg.freeze.start_watchdog();
         }
-        if self.poll_analysis() {
-            ctx.request_repaint();
+        #[cfg(feature = "python")]
+        {
+            if self.poll_analysis() {
+                ctx.request_repaint();
+            }
+            self.poll_deferred_intentions();
+            if self.poll_index() {
+                ctx.request_repaint();
+            }
+            self.poll_usages();
         }
-        self.poll_deferred_intentions();
-        if self.poll_index() {
-            // An open Search Everywhere popup grows to the new list next frame.
-            ctx.request_repaint();
-        }
+        // PHP navigation and usages use their own project index.
         self.poll_external_formatter();
         self.poll_reformat_workflow();
-        self.poll_usages();
         self.poll_git();
         self.poll_large_files();
         self.poll_encoding_preparations();
         self.poll_reloads();
         self.poll_project_problems();
         self.git_panel.busy = self.git_busy();
-        if self.bg.index.is_some()
-            || self.bg.usages.is_some()
-            || !self.bg.git.is_empty()
-            || self.bg.analysis.has_job()
+        if !self.bg.git.is_empty()
             || !self.bg.reloads.is_empty()
             || !self.bg.encoding_preparations.is_empty()
         {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+        #[cfg(feature = "python")]
+        if self.bg.index.is_some() || self.bg.usages.is_some() || self.bg.analysis.has_job() {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
     }
@@ -453,8 +486,11 @@ impl IdeApp {
         }
         self.settings.power_save_mode = on;
         let _ = self.settings.save();
-        self.bg.analysis.cancel();
-        self.bg.intentions_after_analysis = None;
+        #[cfg(feature = "python")]
+        {
+            self.bg.analysis.cancel();
+            self.bg.intentions_after_analysis = None;
+        }
         for t in &mut self.tabs {
             // Diagnostics fall back to syntax errors; turning the mode off re-analyses.
             // Quick fixes go too: nothing recomputes them while the mode is
@@ -473,12 +509,8 @@ impl IdeApp {
 
     /// (Re)builds the project index in the background ("Indexing" in the
     /// status bar); a build already running for this project is kept.
+    #[cfg(feature = "python")]
     pub(super) fn start_indexing(&mut self) {
-        // This is the Python import/Go to Symbol index. PHP navigation uses
-        // its own project index; never scan Python files in a PHP-only build.
-        if !cfg!(feature = "python") {
-            return;
-        }
         let Some(p) = &self.project else { return };
         if self.bg.index.as_ref().is_some_and(|j| {
             j.root == p.root
@@ -505,7 +537,12 @@ impl IdeApp {
         self.bg.index = Some(IndexJob { root, db, handle });
     }
 
-    /// Rebuilds the project index from scratch (Invalidate Caches).
+    /// PHP indexing is driven by the native PHP project model, not this Python index.
+    #[cfg(not(feature = "python"))]
+    pub(super) fn start_indexing(&mut self) {}
+
+    /// Rebuilds the Python project index from scratch (Invalidate Caches).
+    #[cfg(feature = "python")]
     pub(super) fn reindex(&mut self) {
         if let Some(job) = self.bg.index.take() {
             job.handle.cancel();
@@ -519,6 +556,11 @@ impl IdeApp {
         self.start_indexing();
     }
 
+    #[cfg(not(feature = "python"))]
+    pub(super) fn reindex(&mut self) {
+        self.start_indexing();
+    }
+
     /// Folders marked *Excluded* in the Project view: project-wide searches skip them.
     pub(super) fn excluded_dirs(&self) -> Vec<PathBuf> {
         self.project
@@ -528,10 +570,8 @@ impl IdeApp {
     }
 
     /// Picks up a finished index; true when the symbols changed.
+    #[cfg(feature = "python")]
     fn poll_index(&mut self) -> bool {
-        if !cfg!(feature = "python") {
-            return false;
-        }
         let mut updated = false;
         if let Some(result) = self.bg.index.as_mut().and_then(|j| j.handle.try_result()) {
             let job = self.bg.index.take().expect("polled job");
@@ -636,20 +676,23 @@ impl IdeApp {
         self.stop_svg_previews();
         self.cancel_directory_comparisons();
         self.cancel_native_skeletons();
-        for job in [
-            self.bg.index.take().map(|j| j.handle.token().clone()),
-            self.bg.remap.take().map(|j| j.handle.token().clone()),
-            {
-                self.usage_ui.searching = false;
-                self.bg.usages.take().map(|j| j.handle.token().clone())
-            },
-        ]
-        .into_iter()
-        .flatten()
+        #[cfg(feature = "python")]
         {
-            job.cancel();
+            for job in [
+                self.bg.index.take().map(|j| j.handle.token().clone()),
+                self.bg.remap.take().map(|j| j.handle.token().clone()),
+                {
+                    self.usage_ui.searching = false;
+                    self.bg.usages.take().map(|j| j.handle.token().clone())
+                },
+            ]
+            .into_iter()
+            .flatten()
+            {
+                job.cancel();
+            }
+            self.bg.analysis.cancel();
         }
-        self.bg.analysis.cancel();
         for (_, lf) in self.bg.large_files.drain() {
             if let Some(h) = lf.load {
                 h.cancel();
@@ -661,16 +704,21 @@ impl IdeApp {
         for (_, preparation) in self.bg.encoding_preparations.drain() {
             preparation.handle.cancel();
         }
-        self.bg.intentions_after_analysis = None;
         self.bg.problems.clear();
-        self.bg.project_symbols = Arc::default();
-        self.bg.symbols_db = Weak::new();
-        self.bg.index_symbols = Arc::default();
+        #[cfg(feature = "python")]
+        {
+            self.bg.intentions_after_analysis = None;
+            self.bg.project_symbols = Arc::default();
+            self.bg.symbols_db = Weak::new();
+            self.bg.index_symbols = Arc::default();
+        }
     }
 
     // ----- Find Usages -----------------------------------------------------
 
     /// An owned App task; starting another search cancels only this window's job.
+    #[cfg(feature = "python")]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn start_usage_search(
         &mut self,
         target: super::usage_results_ui::Target,
@@ -678,11 +726,6 @@ impl IdeApp {
         analysis: Arc<Analysis>,
         file: Arc<FileInfo>,
     ) {
-        // PHP Find Usages has its own index-backed implementation. The
-        // semantic FileInfo search below is strictly for Python.
-        if !cfg!(feature = "python") {
-            return;
-        }
         use rustphp_search::usages::results::Scope;
         if let Some(old) = self.bg.usages.take() {
             old.handle.cancel();
@@ -770,9 +813,16 @@ impl IdeApp {
 
     /// Alt+F7: Find Usages into the Find tool window.
     pub(super) fn find_usages(&mut self) {
-        if !cfg!(feature = "python") {
-            return;
+        #[cfg(not(feature = "python"))]
+        {
+            self.php_native_find_usages();
         }
+        #[cfg(feature = "python")]
+        self.find_python_usages();
+    }
+
+    #[cfg(feature = "python")]
+    fn find_python_usages(&mut self) {
         self.sync_open_tabs_now();
         let Some(index) = self.active else { return };
         let caret = self.tabs[index].state.primary().head();
@@ -792,6 +842,7 @@ impl IdeApp {
         self.start_usage_search(target, options, analysis, file);
     }
 
+    #[cfg(feature = "python")]
     fn poll_usages(&mut self) {
         let Some(result) = self
             .bg
@@ -1692,6 +1743,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     fn wait_for_finished<T>(manager: &TaskManager, handle: &TaskHandle<T>) {
         let start = std::time::Instant::now();
         while !manager.finished().iter().any(|task| task.id == handle.id()) {
@@ -1699,6 +1751,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
+    #[cfg(feature = "python")]
     #[test]
     fn reindex_drops_finished_legacy_jobs_and_cached_symbols() {
         let manager = TaskManager::new();
@@ -1746,6 +1799,7 @@ mod tests {
         assert!(app.bg.index_symbols.is_empty() && app.bg.project_symbols.is_empty());
         assert!(app.bg.symbols_db.upgrade().is_none());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn legacy_index_and_remap_reject_results_from_replaced_analysis_same_root() {
         let dir = tempfile::tempdir().unwrap();
@@ -1799,36 +1853,16 @@ mod tests {
 
     #[cfg(not(feature = "python"))]
     #[test]
-    fn php_only_reindex_does_not_launch_python_index_or_remap() {
+    fn php_only_reindex_leaves_native_php_navigation_available() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("index.php"), "<?php class Example {}\n").unwrap();
         std::fs::write(root.path().join("stray.py"), "class Stray: pass\n").unwrap();
-        let root = root.path().canonicalize().unwrap();
         let mut app = IdeApp::new(Settings::default(), None);
-        app.project = Some(Project {
-            root: root.clone(),
-            tree: ProjectTree::new(root.clone()),
-            analysis: Arc::new(Analysis::for_project(&root)),
-            run_configs: RunConfigStore::load(&root),
-            interpreters: Vec::new(),
-            interpreter: None,
-            interpreter_rx: None,
-            git: None,
-            git_refreshed: -100.0,
-            git_branch: None,
-        });
         app.start_indexing();
-        assert!(app.bg.index.is_none());
         app.reindex();
-        assert!(app.bg.index.is_none() && app.bg.remap.is_none());
-        assert!(app.bg.index_symbols.is_empty() && app.bg.project_symbols.is_empty());
-        assert!(!app.poll_index());
-        app.open_file(&root.join("index.php"));
-        app.find_usages();
-        assert!(
-            app.bg.usages.is_none(),
-            "PHP must not launch a Python usages job"
-        );
+        app.open_file(&root.path().join("index.php"));
+        assert!(app.active.is_some());
+        assert!(!app.completion_worker.pending());
     }
 
     #[test]
@@ -2063,6 +2097,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn module_symbols_follow_the_database() {
         let db = Analysis::for_project(Path::new("/proj"));

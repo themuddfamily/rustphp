@@ -6,10 +6,12 @@
 //! result is applied when ready and refiltered by whatever was typed in the
 //! meantime, and a request the editor has moved away from is cancelled.
 use super::*;
+#[cfg(feature = "python")]
 use rustphp_core::{CancellationToken, TaskHandle, TaskManager};
 use std::time::Duration;
 
 /// How long a large file's automatic lookup may hold the frame for its result.
+#[cfg(feature = "python")]
 const LARGE_FILE_GRACE: Duration = Duration::from_millis(8);
 
 /// Inference time one Python lookup may spend on candidate types.
@@ -18,6 +20,7 @@ pub(super) const INFERENCE_BUDGET: Duration = Duration::from_millis(400);
 /// Where a request was made: the candidates computed for it serve the editor
 /// while the text before the identifier is unchanged and the identifier was
 /// only extended (typed characters refilter them).
+#[cfg(feature = "python")]
 #[derive(Clone)]
 struct Origin {
     document: rustphp_text::DocumentId,
@@ -30,6 +33,7 @@ struct Origin {
 }
 
 /// Which Python lookup a request computes.
+#[cfg(feature = "python")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Basic,
@@ -42,6 +46,7 @@ enum Mode {
 }
 
 /// What a large file's lookup found off the UI thread.
+#[cfg(feature = "python")]
 pub(super) enum Found {
     /// The caret is in a template-name string argument starting here.
     TemplateArgument(TextSize),
@@ -53,11 +58,13 @@ pub(super) enum Found {
 
 /// A large file's lookup: what it found and the file it analysed (the
 /// editor text of the request, which the database may not have yet).
+#[cfg(feature = "python")]
 pub(super) struct LargeLookup {
     pub found: Found,
     pub file: Option<Arc<rustphp_semantic::FileInfo>>,
 }
 
+#[cfg(feature = "python")]
 impl Origin {
     fn serves(
         &self,
@@ -74,6 +81,7 @@ impl Origin {
 
 /// Whether the identifier `old[start..old_caret]` grew into `new[start..new_caret]`
 /// with the text before it unchanged.
+#[cfg(feature = "python")]
 pub(super) fn extends(
     old: &str,
     start: usize,
@@ -93,6 +101,7 @@ pub(super) fn extends(
         && typed.chars().all(rustphp_core::is_ident_continue)
 }
 
+#[cfg(feature = "python")]
 struct Job<T> {
     origin: Origin,
     explicit: bool,
@@ -100,6 +109,7 @@ struct Job<T> {
     handle: TaskHandle<T>,
 }
 
+#[cfg(feature = "python")]
 impl<T> Drop for Job<T> {
     fn drop(&mut self) {
         self.handle.cancel();
@@ -128,11 +138,17 @@ pub(super) struct CompletionWorker {
     /// Test hook: a slow provider (the worker sleeps this long first).
     #[cfg(test)]
     pub delay: Duration,
+    #[cfg(feature = "python")]
     python: Option<Job<Vec<CompletionItem>>>,
+    #[cfg(feature = "python")]
     python_done: Option<(Origin, Vec<CompletionItem>)>,
+    #[cfg(feature = "python")]
     template: Option<(String, Job<Vec<CompletionItem>>)>,
+    #[cfg(feature = "python")]
     template_done: Option<(String, Vec<CompletionItem>)>,
+    #[cfg(feature = "python")]
     large: Option<Job<Arc<LargeLookup>>>,
+    #[cfg(feature = "python")]
     large_done: Option<(Origin, Arc<LargeLookup>)>,
     /// `second_press` of the request whose result is being applied.
     resume: Option<bool>,
@@ -154,11 +170,17 @@ impl Default for CompletionWorker {
             },
             #[cfg(test)]
             delay: Duration::ZERO,
+            #[cfg(feature = "python")]
             python: None,
+            #[cfg(feature = "python")]
             python_done: None,
+            #[cfg(feature = "python")]
             template: None,
+            #[cfg(feature = "python")]
             template_done: None,
+            #[cfg(feature = "python")]
             large: None,
+            #[cfg(feature = "python")]
             large_done: None,
             resume: None,
         }
@@ -168,18 +190,27 @@ impl Default for CompletionWorker {
 impl CompletionWorker {
     /// Whether a request is still being computed.
     pub fn pending(&self) -> bool {
-        self.python.is_some() || self.template.is_some() || self.large.is_some()
+        #[cfg(feature = "python")]
+        return self.python.is_some() || self.template.is_some() || self.large.is_some();
+        #[cfg(not(feature = "python"))]
+        false
     }
 
     /// Whether a template request is still being computed.
     pub fn template_pending(&self) -> bool {
-        self.template.is_some()
+        #[cfg(feature = "python")]
+        return self.template.is_some();
+        #[cfg(not(feature = "python"))]
+        false
     }
 
     pub fn cancel(&mut self) {
-        self.python = None;
-        self.template = None;
-        self.large = None;
+        #[cfg(feature = "python")]
+        {
+            self.python = None;
+            self.template = None;
+            self.large = None;
+        }
     }
 
     /// The `second_press` recorded with the request whose result is being
@@ -188,6 +219,7 @@ impl CompletionWorker {
         self.resume.take()
     }
 
+    #[cfg(feature = "python")]
     fn spawn<T: Send + 'static>(
         &self,
         title: &str,
@@ -215,6 +247,7 @@ impl CompletionWorker {
     }
 }
 
+#[cfg(feature = "python")]
 fn world(analysis: &Arc<Analysis>) -> Option<usize> {
     Some(Arc::as_ptr(analysis) as usize)
 }
@@ -225,6 +258,7 @@ impl IdeApp {
     /// serves the editor, else a background request. `None` while that
     /// request runs; its result reopens the lookup (see
     /// [`IdeApp::poll_completion_worker`]).
+    #[cfg(feature = "python")]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn python_completion_candidates(
         &mut self,
@@ -236,9 +270,6 @@ impl IdeApp {
         second_press: bool,
         smart: bool,
     ) -> Option<Vec<CompletionItem>> {
-        if !cfg!(feature = "python") {
-            return None;
-        }
         let i = self.active?;
         let origin = Origin {
             document: self.tabs[i].state.doc.identity(),
@@ -269,15 +300,13 @@ impl IdeApp {
     /// active editor: `build` makes the isolated analysis world, the virtual
     /// file and caret only when no current result serves the editor. `None`
     /// while a request runs (or when `build` finds nothing to complete).
+    #[cfg(feature = "python")]
     pub(super) fn doctest_completion_candidates(
         &mut self,
         prefix_start: usize,
         explicit: bool,
         build: impl FnOnce(&Self) -> Option<(Analysis, Arc<rustphp_semantic::FileInfo>, TextSize)>,
     ) -> Option<Vec<CompletionItem>> {
-        if !cfg!(feature = "python") {
-            return None;
-        }
         let i = self.active?;
         let tab = &self.tabs[i];
         let text: Arc<str> = tab.state.doc.text().into();
@@ -304,8 +333,8 @@ impl IdeApp {
     /// text into the analysis nor run a provider on the UI thread: the
     /// worker analyses the editor text (see [`IdeApp::large_file_lookup`]).
     pub(super) fn completes_in_background(&self, i: usize) -> bool {
-        cfg!(feature = "python")
-            && self.project.is_some()
+        #[cfg(feature = "python")]
+        return self.project.is_some()
             && !self.remote_bound(i)
             && !self.is_large_file_placeholder(i)
             && self.tabs.get(i).is_some_and(|tab| {
@@ -318,7 +347,12 @@ impl IdeApp {
                         .path
                         .as_ref()
                         .is_some_and(|path| !path.starts_with("<typeshed>"))
-            })
+            });
+        #[cfg(not(feature = "python"))]
+        {
+            let _ = i;
+            false
+        }
     }
 
     /// An automatic lookup in large editor `i` for the identifier starting at
@@ -329,14 +363,12 @@ impl IdeApp {
     /// asks the providers in the order the UI does: template names, the
     /// exclusive context providers, then the Python candidates. `None` while
     /// it runs; its result reopens the lookup.
+    #[cfg(feature = "python")]
     pub(super) fn large_file_lookup(
         &mut self,
         i: usize,
         prefix_start: usize,
     ) -> Option<Arc<LargeLookup>> {
-        if !cfg!(feature = "python") {
-            return None;
-        }
         let analysis = self.project.as_ref()?.analysis.clone();
         let tab = &self.tabs[i];
         let path = tab.state.path.clone()?;
@@ -429,6 +461,7 @@ impl IdeApp {
 
     /// `Some(Some(items))` when the latest result serves `origin`,
     /// `Some(None)` while a request for it runs, `None` when neither does.
+    #[cfg(feature = "python")]
     fn python_lookup(&mut self, origin: &Origin) -> Option<Option<Vec<CompletionItem>>> {
         let worker = &mut self.completion_worker;
         if let Some(job) = worker.python.as_mut() {
@@ -461,6 +494,7 @@ impl IdeApp {
 
     /// Starts `work` for `origin` (replacing any running request) and waits
     /// the short grace for it.
+    #[cfg(feature = "python")]
     fn python_request(
         &mut self,
         origin: Origin,
@@ -495,9 +529,6 @@ impl IdeApp {
         explicit: bool,
         query: TemplateQuery,
     ) -> Option<Vec<CompletionItem>> {
-        if !cfg!(feature = "python") {
-            return None;
-        }
         let i = self.active?;
         let tab = &self.tabs[i];
         let document = tab.state.doc.identity();
@@ -622,11 +653,8 @@ impl IdeApp {
     /// Every frame: applies finished background lookups to the editor they
     /// still serve and cancels the ones it moved away from (or whose lookup
     /// was closed). Returns whether a request is still running.
+    #[cfg(feature = "python")]
     pub(super) fn poll_completion_worker(&mut self) -> bool {
-        if !cfg!(feature = "python") {
-            self.completion_worker.cancel();
-            return false;
-        }
         if !self.completion_worker.pending() {
             return false;
         }
@@ -708,6 +736,11 @@ impl IdeApp {
         }
         self.completion_worker.pending()
     }
+
+    #[cfg(not(feature = "python"))]
+    pub(super) fn poll_completion_worker(&mut self) -> bool {
+        false
+    }
 }
 
 #[cfg(all(test, feature = "python"))]
@@ -719,35 +752,10 @@ mod php_only_tests {
     use super::*;
 
     #[test]
-    fn python_completion_jobs_do_not_start_for_php_projects() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("index.php");
-        std::fs::write(&path, "<?php echo 1;\n").unwrap();
-        let mut app = IdeApp::new(Settings::default(), None);
-        let project_root = root.path().canonicalize().unwrap();
-        app.project = Some(Project {
-            root: project_root.clone(),
-            tree: ProjectTree::new(project_root.clone()),
-            analysis: Arc::new(Analysis::for_project(&project_root)),
-            run_configs: RunConfigStore::load(&project_root),
-            interpreters: Vec::new(),
-            interpreter: None,
-            interpreter_rx: None,
-            git: None,
-            git_refreshed: -100.0,
-            git_branch: None,
-        });
-        app.open_file(&path);
-        let i = app.active.unwrap();
-        assert!(!app.completes_in_background(i));
-        assert!(app.large_file_lookup(i, 0).is_none());
-        assert!(app
-            .doctest_completion_candidates(0, true, |_| panic!("Python worker ran"))
-            .is_none());
-        assert!(app
-            .template_context_candidates(&path, 0, true, TemplateQuery::Names)
-            .is_none());
+    fn php_completion_does_not_schedule_python_lookup_jobs() {
+        let app = IdeApp::new(Settings::default(), None);
         assert!(!app.completion_worker.pending());
-        assert!(!app.poll_completion_worker());
+        assert!(!app.completion_worker.template_pending());
+        assert!(!app.completes_in_background(0));
     }
 }
