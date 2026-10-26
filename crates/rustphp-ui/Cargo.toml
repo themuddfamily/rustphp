@@ -14,6 +14,7 @@ default = ["python"]
 python = [
     "dep:rustphp-notebook",
     "rustphp-semantic/python",
+    "rustphp-format/python",
     "rustphp-analysis/python",
     "rustphp-syntax/python",
     "rustphp-project/python",

@@ -39,6 +39,7 @@ impl IdeApp {
             self.editor_format_notification("Imports optimized");
         }
     }
+    #[cfg(feature = "python")]
     fn import_workflow_edits(
         &self,
         analysis: &rustphp_semantic::Analysis,
@@ -75,6 +76,14 @@ impl IdeApp {
             ),
             &options,
         )
+    }
+    #[cfg(not(feature = "python"))]
+    fn import_workflow_edits(
+        &self,
+        _analysis: &rustphp_semantic::Analysis,
+        _file: &Arc<rustphp_semantic::FileInfo>,
+    ) -> Vec<rustphp_semantic::edit_helpers::Edit> {
+        Vec::new()
     }
     pub(super) fn import_workflow_frame(
         &mut self,
@@ -457,7 +466,7 @@ pub(super) fn static_import_candidates(
     output
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     #[cfg(feature = "python")]
