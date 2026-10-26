@@ -455,12 +455,16 @@ mod tests {
         app.fill_paragraph();
         let result = app.tabs[0].state.doc.text();
         assert!(result.contains(
-            " * alpha beta gamma delta\r\n * epsilon zeta eta theta\r\n * @param int $x unchanged description"
+            " * alpha beta gamma delta\n * epsilon zeta eta theta\n * @param int $x unchanged description"
         ), "{result}");
+        assert_eq!(
+            app.tabs[0].state.doc.line_ending(),
+            rustphp_text::LineEnding::CrLf
+        );
         assert!(app.tabs[0].state.undo());
-        assert_eq!(app.tabs[0].state.doc.text(), source);
+        assert_eq!(app.tabs[0].state.doc.text(), source.replace("\r\n", "\n"));
         let mut tag = fixture_for(source, "@param", Language::Php);
         tag.fill_paragraph();
-        assert_eq!(tag.tabs[0].state.doc.text(), source);
+        assert_eq!(tag.tabs[0].state.doc.text(), source.replace("\r\n", "\n"));
     }
 }
