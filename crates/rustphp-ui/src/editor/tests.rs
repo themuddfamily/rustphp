@@ -58,6 +58,7 @@ fn surround_selection_with_quotes() {
     );
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn newline_auto_indent_python() {
     let o = opts();
@@ -334,6 +335,7 @@ fn go_to_line_and_clone_caret() {
 
 // ----- smart paste (reformat on paste: indent block) ---------------------------
 
+#[cfg(feature = "python")]
 #[test]
 fn paste_moves_blocks_to_the_caret_indentation() {
     let o = opts();
@@ -362,6 +364,7 @@ fn paste_moves_blocks_to_the_caret_indentation() {
     );
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn paste_whole_lines_after_code_and_inside_strings() {
     let o = opts();
@@ -391,7 +394,7 @@ fn paste_whole_lines_after_code_and_inside_strings() {
         e.doc.text(),
         "def f():\n    \"\"\"Doc.one\n        two\n    \"\"\"\n"
     );
-    // Disabled, or not Python: verbatim.
+    // Without auto-indent the Python paste is verbatim.
     let off = EditOptions {
         paste_indent_block: false,
         ..opts()
@@ -400,12 +403,60 @@ fn paste_whole_lines_after_code_and_inside_strings() {
     caret_at(&mut e, 1, 4);
     e.paste("if x:\n    y()", &off);
     assert_eq!(e.doc.text(), "def f():\n    if x:\n    y()\n");
-    let mut t = EditorState::from_text("    \n", Language::PlainText);
-    caret_at(&mut t, 0, 4);
-    t.paste("a\n    b", &o);
-    assert_eq!(t.doc.text(), "    a\n    b\n");
 }
 
+#[test]
+fn plain_text_multiline_paste_keeps_existing_indentation() {
+    let mut editor = EditorState::from_text("    \n", Language::PlainText);
+    caret_at(&mut editor, 0, 4);
+    editor.paste("a\n    b", &opts());
+    assert_eq!(editor.doc.text(), "    a\n    b\n");
+    assert!(editor.undo());
+    assert_eq!(editor.doc.text(), "    \n");
+}
+
+#[test]
+fn php_paste_in_mixed_html_indents_code_and_keeps_nowdoc_bytes() {
+    let source = "<h1>π</h1>\n<?php\nfunction f(): void {\n    \n}\n";
+    let mut editor = EditorState::from_text(source, Language::Php);
+    let at = source.find("    \n").unwrap() + 4;
+    editor.set_carets(vec![Caret::at(ts(at as u32))]);
+    editor.paste("$a = 1;\n$b = 2;", &opts());
+    let expected = "<h1>π</h1>\n<?php\nfunction f(): void {\n    $a = 1;\n    $b = 2;\n}\n";
+    assert_eq!(editor.doc.text(), expected);
+    assert_eq!(
+        usize::from(editor.primary().head()),
+        expected.find("$b = 2;").unwrap() + "$b = 2;".len()
+    );
+    assert!(editor.undo());
+    assert_eq!(editor.doc.text(), source);
+    assert!(editor.redo());
+    assert_eq!(editor.doc.text(), expected);
+
+    let mut html = EditorState::from_text(source, Language::Php);
+    html.set_carets(vec![Caret::at(ts(0))]);
+    html.paste("<p>new</p>\n", &opts());
+    assert_eq!(html.doc.text(), format!("<p>new</p>\n{source}"));
+    assert_eq!(usize::from(html.primary().head()), "<p>new</p>\n".len());
+    assert!(html.undo());
+    assert_eq!(html.doc.text(), source);
+
+    let source = "<?php\n$body = <<<'BODY'\nfirst\nBODY;\n";
+    let mut editor = EditorState::from_text(source, Language::Php);
+    let at = source.find("first").unwrap() + 3;
+    editor.set_carets(vec![Caret::at(ts(at as u32))]);
+    editor.paste("π\n  kept", &opts());
+    let expected = "<?php\n$body = <<<'BODY'\nfirπ\n  keptst\nBODY;\n";
+    assert_eq!(editor.doc.text(), expected);
+    assert_eq!(
+        usize::from(editor.primary().head()),
+        expected.find("  kept").unwrap() + "  kept".len()
+    );
+    assert!(editor.undo());
+    assert_eq!(editor.doc.text(), source);
+}
+
+#[cfg(feature = "python")]
 #[test]
 fn paste_with_tabs_and_multiple_carets() {
     let tabs = EditOptions {
@@ -429,6 +480,7 @@ fn paste_with_tabs_and_multiple_carets() {
     assert_eq!(e.doc.text(), "def f():\n    a()\ndef g():\n        b()\n");
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn paste_at_column_zero_at_the_end_stays_top_level() {
     let o = opts();
