@@ -5,9 +5,11 @@ use rustphp_core::vfs::{ReadLimits, Vfs};
 use std::sync::atomic::Ordering;
 impl IdeApp {
     pub(super) fn file_vfs(&self) -> Arc<Vfs> {
-        self.analysis_handle()
-            .map(|a| a.vfs.clone())
-            .unwrap_or_else(|| self.vfs.clone())
+        #[cfg(feature = "python")]
+        if let Some(analysis) = self.analysis_handle() {
+            return analysis.vfs.clone();
+        }
+        self.vfs.clone()
     }
     pub(super) fn editor_read_limits(&self) -> ReadLimits {
         ReadLimits {
@@ -152,6 +154,7 @@ impl IdeApp {
         let mut history_events = Vec::new();
         let mut open_paths = Vec::new();
         let mut rescan = self.fs_overflow.swap(false, Ordering::AcqRel);
+        #[cfg(feature = "python")]
         let mut packages_changed = false;
         let mut templates_changed = false;
         let mut native_changed = false;
@@ -215,7 +218,10 @@ impl IdeApp {
                                     )
                                 )
                             }) {
-                                packages_changed |= code_insight::is_installed_package_entry(&path);
+                                #[cfg(feature = "python")]
+                                {
+                                    packages_changed |= code_insight::is_installed_package_entry(&path);
+                                }
                             } else {
                                 if let Some(kind) = &history_kind {
                                     history_events.push(crate::history_store::HistoryEvent {
@@ -255,8 +261,8 @@ impl IdeApp {
         if templates_changed || rescan {
             self.project_template_store_changed();
         }
+        #[cfg(feature = "python")]
         if packages_changed {
-            #[cfg(feature = "python")]
             self.packages_changed();
         }
         if rescan {
@@ -449,6 +455,34 @@ fn forwards_watcher_event(event: &notify::Result<notify::Event>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_disk_refresh_reloads_clean_buffer_and_prompts_for_unsaved_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("index.php");
+        std::fs::write(&path, "<?php echo 1;\n").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        let mut app = IdeApp::new(settings, Some(root.path().to_path_buf()));
+        app.open_file(&path);
+        assert!(Arc::ptr_eq(&app.file_vfs(), &app.vfs));
+        std::fs::write(&path, "<?php echo 2;\n").unwrap();
+        app.queue_open_file_reconciliation();
+        app.reconcile_external_changes();
+        assert_eq!(app.tabs[0].state.doc.text(), "<?php echo 2;\n");
+        app.tabs[0].state.apply_text_edits(
+            vec![(TextRange::empty(TextSize::new(0)), "// unsaved\n".into())],
+            "Edit PHP buffer",
+        );
+        let editor = app.tabs[0].state.doc.text();
+        std::fs::write(&path, "<?php echo 3;\n").unwrap();
+        app.queue_open_file_reconciliation();
+        app.reconcile_external_changes();
+        assert!(matches!(&app.dialog, Dialog::ExternalChange(changed) if changed == &path));
+        assert_eq!(app.tabs[0].state.doc.text(), editor);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "<?php echo 3;\n");
+    }
 
     #[test]
     fn watcher_drops_access_events_before_queueing() {
