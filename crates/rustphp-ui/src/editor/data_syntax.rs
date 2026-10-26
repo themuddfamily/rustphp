@@ -21,6 +21,11 @@ pub(super) struct Cache {
     pub(super) fixes: Vec<(TextRange, Vec<rustphp_analysis::inspections::QuickFix>)>,
 }
 pub(super) fn supports(language: Language) -> bool {
+    // Plain text has no parser. Keep it on the language-neutral route when
+    // Python syntax is unavailable, rather than parsing it as Python code.
+    if cfg!(not(feature = "python")) && language == Language::PlainText {
+        return true;
+    }
     matches!(
         language,
         Language::Json
@@ -92,7 +97,9 @@ impl Cache {
         self.fixes.clear();
         // Refuse before rope flattening; large-file and binary/viewer presentation
         // must not cause synchronous parsing of arbitrary source sizes.
-        let diagnostics = if usize::from(doc.len()) > MAX_BYTES {
+        let diagnostics = if language == Language::PlainText {
+            Vec::new()
+        } else if usize::from(doc.len()) > MAX_BYTES {
             vec![Diagnostic::warning(
                 TextRange::empty(TextSize::new(0)),
                 "data-syntax-limit",
@@ -724,6 +731,27 @@ mod tests {
         assert_eq!(state.diagnostics()[0].code.as_str(), "json-syntax");
         state.set_language(Language::PlainText);
         assert!(state.diagnostics().is_empty());
+    }
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_composer_json_errors_survive_plain_text_switch_without_python_diagnostics() {
+        let mut state = EditorState::new(
+            Document::new("{invalid"),
+            Some(PathBuf::from("/project/composer.json")),
+        );
+        assert_eq!(state.language, Language::Json);
+        assert!(state
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.code.as_str() == "json-syntax"));
+        state.set_language(Language::PlainText);
+        assert!(state.diagnostics().is_empty());
+        assert!(state.data_syntax_current());
+        state.set_language(Language::Json);
+        assert!(state
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.code.as_str() == "json-syntax"));
     }
     #[test]
     fn source_limit_precedes_flattening_and_reports_instead_of_false_clean_result() {
