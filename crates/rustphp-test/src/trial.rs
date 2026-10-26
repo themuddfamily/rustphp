@@ -1158,6 +1158,7 @@ mod tests {
         assert_eq!(todo_reason("Reason: \"it's\""), Some("it's".into()));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn module_names_follow_packages() {
         let dir = tempfile::tempdir().unwrap();
@@ -1204,6 +1205,7 @@ mod tests {
         assert!(!file_uses_trial("import unittest"));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn plans_targets_and_keywords() {
         let dir = tempfile::tempdir().unwrap();

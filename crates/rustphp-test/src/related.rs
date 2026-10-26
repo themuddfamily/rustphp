@@ -434,6 +434,7 @@ fn camel(snake: &str) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "python")]
     fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         for (name, text) in files {
@@ -465,6 +466,7 @@ mod tests {
         assert_eq!(subject_module_name(Path::new("test_.py")), None);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn finds_tests_for_a_source_file_and_symbol() {
         let dir = project(&[
@@ -520,6 +522,7 @@ mod tests {
         assert_eq!(test_candidates(root, &src, &[])[0].symbol, None);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn finds_the_subject_of_a_test() {
         let dir = project(&[
@@ -560,6 +563,7 @@ mod tests {
         assert!(!is_test_module(root, &root.join("src/shop/cart.py")));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn new_test_location_and_source() {
         let dir = project(&[("app/core.py", "def run():\n    pass\n")]);
