@@ -139,20 +139,39 @@ impl IdeApp {
                         self.set_status("Cannot read refactoring target");
                         return;
                     };
-                    let syntax = rustphp_syntax::parse(text).syntax_node();
-                    let noncode_ranges: Vec<_> = syntax
-                        .descendants_with_tokens()
-                        .filter_map(|n| n.into_token())
-                        .filter(|t| {
-                            matches!(
-                                t.kind(),
-                                rustphp_syntax::SyntaxKind::COMMENT
-                                    | rustphp_syntax::SyntaxKind::STRING
-                                    | rustphp_syntax::SyntaxKind::FSTRING_MIDDLE
-                            )
-                        })
-                        .map(|t| t.text_range())
-                        .collect();
+                    let noncode_ranges: Vec<_> = if rustphp_index::php::index::is_php_path(path) {
+                        use rustphp_syntax::php::PhpTokenKind as K;
+                        rustphp_syntax::php::tokenize(text)
+                            .0
+                            .into_iter()
+                            .filter(|token| {
+                                matches!(
+                                    token.kind,
+                                    K::Comment
+                                        | K::DocComment
+                                        | K::ConstantEncapsedString
+                                        | K::EncapsedAndWhitespace
+                                        | K::InlineHtml
+                                )
+                            })
+                            .map(|token| token.range)
+                            .collect()
+                    } else {
+                        rustphp_syntax::parse(text)
+                            .syntax_node()
+                            .descendants_with_tokens()
+                            .filter_map(|node| node.into_token())
+                            .filter(|token| {
+                                matches!(
+                                    token.kind(),
+                                    rustphp_syntax::SyntaxKind::COMMENT
+                                        | rustphp_syntax::SyntaxKind::STRING
+                                        | rustphp_syntax::SyntaxKind::FSTRING_MIDDLE
+                                )
+                            })
+                            .map(|token| token.text_range())
+                            .collect()
+                    };
                     let mut previous = None;
                     let mut sorted: Vec<_> = edits.iter().collect();
                     sorted.sort_by_key(|(r, _)| r.start());
@@ -604,17 +623,24 @@ mod tests {
     }
     #[test]
     fn generic_preview_separates_noncode_and_refuses_stale_open_editor() {
-        let mut app = app();
+        let source = "<?php\n$old = 1;\n// old\n";
+        let path = PathBuf::from("/preview.php");
+        let mut app = IdeApp::new(Settings::default(), None);
+        let mut editor = EditorState::from_text(source, Language::Php);
+        editor.path = Some(path.clone());
+        app.push_tab(editor);
+        let code = TextRange::new(
+            TextSize::new(source.find("$old").unwrap() as u32),
+            TextSize::new((source.find("$old").unwrap() + 4) as u32),
+        );
+        let comment = TextRange::new(
+            TextSize::new(source.rfind("old").unwrap() as u32),
+            TextSize::new((source.rfind("old").unwrap() + 3) as u32),
+        );
         app.preview_file_ops(
             vec![FileOp::Edit(
-                PathBuf::from("/preview.py"),
-                vec![
-                    (edit(), "new".into()),
-                    (
-                        TextRange::new(TextSize::new(10), TextSize::new(13)),
-                        "new".into(),
-                    ),
-                ],
+                path,
+                vec![(code, "$new".into()), (comment, "new".into())],
             )],
             "Rename",
         );
@@ -636,7 +662,7 @@ mod tests {
         assert!(app.refactoring_baselines_current(&state).is_ok());
         app.tabs[0]
             .state
-            .apply_text_edits(vec![(edit(), "changed".into())], "Typing");
+            .apply_text_edits(vec![(code, "$changed".into())], "Typing");
         assert!(app.refactoring_baselines_current(&state).is_err());
     }
     #[cfg(feature = "python")]

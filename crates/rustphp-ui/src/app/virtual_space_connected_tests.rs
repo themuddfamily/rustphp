@@ -263,6 +263,7 @@ fn readonly_virtual_completion_and_template_never_publish_padding_or_session() {
     }
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn real_virtual_autoimport_completion_maps_unicode_caret_and_undo_as_one_edit() {
     let directory = tempfile::tempdir().unwrap();
@@ -314,4 +315,38 @@ fn real_virtual_autoimport_completion_maps_unicode_caret_and_undo_as_one_edit() 
         rustphp_core::Position::new(1, 10)
     );
     assert!(app.template_session.is_none());
+}
+
+#[test]
+fn php_virtual_completion_keeps_unicode_gap_and_one_undo() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("main.php");
+    let original = "<?php\n// π";
+    std::fs::write(&path, original).unwrap();
+    let mut settings = Settings::default();
+    settings.trust_project(directory.path());
+    settings.editor.allow_caret_after_end_of_line = true;
+    let mut app = IdeApp::new(settings, Some(directory.path().to_path_buf()));
+    app.open_file(&path);
+    assert_eq!(app.tabs[0].state.language, Language::Php);
+    app.tabs[0].state.set_virtual_space_policy(true, true);
+    app.tabs[0].state.set_virtual_carets(vec![position(1, 8)]);
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx);
+    frame(&mut app, &ctx, 0.0, vec![]);
+    completion(&mut app, CompletionKind::Class, "Widget");
+    frame(&mut app, &ctx, 0.1, plain(egui::Key::Tab));
+    let expected = "<?php\n// π    Widget";
+    assert_eq!(app.tabs[0].state.doc.text(), expected);
+    assert_eq!(
+        app.tabs[0].state.primary_position(),
+        rustphp_core::Position::new(1, 14)
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    assert!(app.dispatch_editor_action(Action::Undo));
+    assert_eq!(app.tabs[0].state.doc.text(), original);
+    assert_eq!(app.tabs[0].state.virtual_caret(0), position(1, 8));
+    assert!(!app.tabs[0].state.doc.can_undo());
+    assert!(app.dispatch_editor_action(Action::Redo));
+    assert_eq!(app.tabs[0].state.doc.text(), expected);
 }
