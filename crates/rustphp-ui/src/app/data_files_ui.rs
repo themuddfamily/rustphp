@@ -346,6 +346,15 @@ impl IdeApp {
             }
             Command::Format => self.data_format_active(),
             Command::Validate => {
+                if rustphp_project::php_config::xml::tool_of(&path).is_some() {
+                    if !self.data_owner_current() {
+                        self.data_files.message =
+                            "Document changed; reopen its data tools before validation".into();
+                    } else {
+                        self.validate_xml_schema(path, &source, "");
+                    }
+                    return;
+                }
                 if !matches!(
                     path.extension().and_then(|extension| extension.to_str()),
                     Some(
@@ -510,18 +519,7 @@ impl IdeApp {
             }
             Command::XmlSchema => {
                 let schema = self.data_files.schema.clone();
-                self.data_external(
-                    "Validate XML schema",
-                    self.settings.data_files.xmllint.clone(),
-                    vec![
-                        "--nonet".into(),
-                        "--noout".into(),
-                        "--schema".into(),
-                        schema,
-                        "$FilePath$".into(),
-                    ],
-                    path,
-                );
+                self.validate_xml_schema(path, &source, &schema);
             }
             Command::Dtd => self.data_external(
                 "Validate XML DTD",
@@ -603,6 +601,23 @@ impl IdeApp {
                 }
             }
             Command::Plugin(query) => self.data_find_plugin(query.into()),
+        }
+    }
+    fn validate_xml_schema(&mut self, path: PathBuf, source: &str, override_schema: &str) {
+        match rustphp_project::php_config::xml::validation_schema(source, &path, override_schema) {
+            Ok(schema) => self.data_external(
+                "Validate XML schema",
+                self.settings.data_files.xmllint.clone(),
+                vec![
+                    "--nonet".into(),
+                    "--noout".into(),
+                    "--schema".into(),
+                    schema.to_string_lossy().into_owned(),
+                    "$FilePath$".into(),
+                ],
+                path,
+            ),
+            Err(error) => self.data_files.message = error,
         }
     }
     fn data_external(&mut self, name: &str, program: String, args: Vec<String>, path: PathBuf) {
@@ -850,7 +865,7 @@ impl IdeApp {
                     enabled: true,
                 });
         }
-        ui.label("Schema: SchemaStore HTTPS URL or local JSON schema / XSD path. XML completion uses mapped XSD declarations; DTD/XPath validation uses xmllint. Relative paths resolve against the project. Local references stay within the selected schema directory; schema validation never performs arbitrary network retrieval.");
+        ui.label("Schema: SchemaStore HTTPS URL or local JSON schema / XSD path. PHP tool XML Validate resolves a local declared or vendor XSD and checks it with xmllint; the XML tools accept an explicit local XSD. Remote XSD validation is disabled. DTD/XPath use xmllint. Explicit relative XSD paths resolve against the XML file.");
         for (label, value) in [
             ("ShellCheck executable", &mut settings.shellcheck),
             ("shfmt executable", &mut settings.shfmt),
