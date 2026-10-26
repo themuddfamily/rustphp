@@ -809,25 +809,28 @@ mod tests {
         assert!(md.contains("``array<int, User> $users`` The users"), "{md}");
         assert!(md.contains("``Collection<int, User>``"), "{md}");
         assert!(md.contains("``Collection<int, User>`` Reference"), "{md}");
-        let blocks = crate::doc_blocks::render_text(&md);
-        let code: Vec<&str> = blocks
-            .iter()
-            .filter_map(|b| match &b.kind {
-                crate::doc_blocks::BlockKind::Item { spans, .. } => Some(spans.as_slice()),
-                _ => None,
-            })
-            .flatten()
-            .filter(|span| span.style == crate::doc_blocks::SpanStyle::Code)
-            .map(|span| span.text.as_str())
-            .collect();
-        assert_eq!(
-            code,
-            [
-                "array<int, User> $users",
-                "Collection<int, User>",
-                "Collection<int, User>"
-            ]
-        );
+        #[cfg(feature = "python")]
+        {
+            let blocks = crate::doc_blocks::render_text(&md);
+            let code: Vec<&str> = blocks
+                .iter()
+                .filter_map(|b| match &b.kind {
+                    crate::doc_blocks::BlockKind::Item { spans, .. } => Some(spans.as_slice()),
+                    _ => None,
+                })
+                .flatten()
+                .filter(|span| span.style == crate::doc_blocks::SpanStyle::Code)
+                .map(|span| span.text.as_str())
+                .collect();
+            assert_eq!(
+                code,
+                [
+                    "array<int, User> $users",
+                    "Collection<int, User>",
+                    "Collection<int, User>"
+                ]
+            );
+        }
     }
 
     #[test]
