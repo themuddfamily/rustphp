@@ -273,6 +273,212 @@ impl PhpType {
     }
 }
 
+/// Variance of a declared template or a generic type argument. An invariant
+/// argument cannot contain a covariant or contravariant template.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TemplateVariance {
+    Invariant,
+    Covariant,
+    Contravariant,
+}
+
+impl TemplateVariance {
+    fn compose(self, nested: Self) -> Self {
+        match (self, nested) {
+            (Self::Invariant, _) | (_, Self::Invariant) => Self::Invariant,
+            (Self::Covariant, other) => other,
+            (Self::Contravariant, Self::Contravariant) => Self::Covariant,
+            (Self::Contravariant, Self::Covariant) => Self::Contravariant,
+        }
+    }
+}
+
+/// The containing declaration determines how a type may use its templates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TemplateTypePosition {
+    Parameter,
+    Return,
+    ReadOnlyProperty,
+    WriteOnlyProperty,
+    Property,
+    Extends,
+    Implements,
+    Uses,
+    Bound,
+}
+
+impl TemplateTypePosition {
+    fn variance(self) -> TemplateVariance {
+        match self {
+            Self::Parameter | Self::WriteOnlyProperty => TemplateVariance::Contravariant,
+            Self::Return | Self::ReadOnlyProperty | Self::Extends | Self::Implements => {
+                TemplateVariance::Covariant
+            }
+            Self::Property | Self::Uses | Self::Bound => TemplateVariance::Invariant,
+        }
+    }
+}
+
+/// A route through a `PhpType` to a template occurrence, usable by a
+/// diagnostic emitter to identify which nested argument caused the conflict.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TemplateTypePath {
+    NamedArgument { fqn: String, index: usize },
+    ArrayKey,
+    ArrayValue,
+    IterableKey,
+    IterableValue,
+    ShapeField(String),
+    ClassString,
+    UnionMember(usize),
+    IntersectionMember(usize),
+}
+
+/// A variance error with enough context to attach a diagnostic to the
+/// containing PHPDoc/native type and explain the offending occurrence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TemplateVarianceViolation {
+    pub template: String,
+    pub declared: TemplateVariance,
+    pub actual: TemplateVariance,
+    pub position: TemplateTypePosition,
+    pub path: Vec<TemplateTypePath>,
+}
+
+/// Find invalid uses of templates within a class, interface, or method type.
+/// `templates` contains the declarations in scope (method templates can
+/// shadow class templates). `argument_variance` supplies the declared variance
+/// of each nested generic argument, or `None` for unknown/invariant classes.
+/// Variance is composed through nested types, so a contravariant template in
+/// the parameter of a contravariant generic is correctly covariant overall.
+/// The caller attaches the returned results to its own source ranges.
+pub fn check_template_variance(
+    ty: &PhpType,
+    position: TemplateTypePosition,
+    templates: &[(String, TemplateVariance)],
+    argument_variance: &impl Fn(&str, usize) -> Option<TemplateVariance>,
+) -> Vec<TemplateVarianceViolation> {
+    fn visit(
+        ty: &PhpType,
+        position: TemplateTypePosition,
+        polarity: TemplateVariance,
+        templates: &[(String, TemplateVariance)],
+        argument_variance: &impl Fn(&str, usize) -> Option<TemplateVariance>,
+        path: &mut Vec<TemplateTypePath>,
+        out: &mut Vec<TemplateVarianceViolation>,
+    ) {
+        if let PhpType::Template(name) = ty {
+            // A method declaration shadows a class declaration of the same name.
+            if let Some((_, declared)) = templates.iter().rev().find(|(n, _)| n == name) {
+                if *declared != TemplateVariance::Invariant && *declared != polarity {
+                    out.push(TemplateVarianceViolation {
+                        template: name.clone(),
+                        declared: *declared,
+                        actual: polarity,
+                        position,
+                        path: path.clone(),
+                    });
+                }
+            }
+            return;
+        }
+        let mut descend = |child: &PhpType, variance, segment| {
+            path.push(segment);
+            visit(
+                child,
+                position,
+                polarity.compose(variance),
+                templates,
+                argument_variance,
+                path,
+                out,
+            );
+            path.pop();
+        };
+        match ty {
+            PhpType::Named { fqn, args } => {
+                for (index, arg) in args.iter().enumerate() {
+                    descend(
+                        arg,
+                        argument_variance(fqn, index).unwrap_or(TemplateVariance::Invariant),
+                        TemplateTypePath::NamedArgument {
+                            fqn: fqn.clone(),
+                            index,
+                        },
+                    );
+                }
+            }
+            PhpType::Array { key, value } => {
+                descend(key, TemplateVariance::Covariant, TemplateTypePath::ArrayKey);
+                descend(
+                    value,
+                    TemplateVariance::Covariant,
+                    TemplateTypePath::ArrayValue,
+                );
+            }
+            PhpType::Iterable { key, value } => {
+                descend(
+                    key,
+                    TemplateVariance::Covariant,
+                    TemplateTypePath::IterableKey,
+                );
+                descend(
+                    value,
+                    TemplateVariance::Covariant,
+                    TemplateTypePath::IterableValue,
+                );
+            }
+            PhpType::Shape(fields) => {
+                for (name, ty, _) in fields {
+                    descend(
+                        ty,
+                        TemplateVariance::Covariant,
+                        TemplateTypePath::ShapeField(name.clone()),
+                    );
+                }
+            }
+            PhpType::ClassString(Some(inner)) => {
+                descend(
+                    inner,
+                    TemplateVariance::Covariant,
+                    TemplateTypePath::ClassString,
+                );
+            }
+            PhpType::Union(items) => {
+                for (index, inner) in items.iter().enumerate() {
+                    descend(
+                        inner,
+                        TemplateVariance::Covariant,
+                        TemplateTypePath::UnionMember(index),
+                    );
+                }
+            }
+            PhpType::Intersection(items) => {
+                for (index, inner) in items.iter().enumerate() {
+                    descend(
+                        inner,
+                        TemplateVariance::Covariant,
+                        TemplateTypePath::IntersectionMember(index),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut out = Vec::new();
+    visit(
+        ty,
+        position,
+        position.variance(),
+        templates,
+        argument_variance,
+        &mut Vec::new(),
+        &mut out,
+    );
+    out
+}
+
 fn push_unique(out: &mut Vec<PhpType>, t: PhpType) {
     if !out.contains(&t) {
         out.push(t);
@@ -947,6 +1153,126 @@ mod tests {
         let (ty, used) = parse_doc_type("int | null $x", &Ns).unwrap();
         assert_eq!(ty.to_string(), "int|null");
         assert_eq!(&"int | null $x"[used..], " $x");
+    }
+
+    #[test]
+    fn covariant_template_is_valid_in_returns_but_not_parameters() {
+        let templates = [("T".into(), TemplateVariance::Covariant)];
+        let ty = parse_doc_type_str("T|list<T>", &Ns).unwrap();
+        let lookup = |_: &str, _: usize| None;
+        assert!(
+            check_template_variance(&ty, TemplateTypePosition::Return, &templates, &lookup)
+                .is_empty()
+        );
+        let errors =
+            check_template_variance(&ty, TemplateTypePosition::Parameter, &templates, &lookup);
+        assert_eq!(errors.len(), 2);
+        assert_eq!(errors[0].template, "T");
+        assert_eq!(errors[0].declared, TemplateVariance::Covariant);
+        assert_eq!(errors[0].actual, TemplateVariance::Contravariant);
+        assert_eq!(errors[0].position, TemplateTypePosition::Parameter);
+        assert_eq!(errors[0].path, vec![TemplateTypePath::UnionMember(0)]);
+        assert_eq!(
+            errors[1].path,
+            vec![
+                TemplateTypePath::UnionMember(1),
+                TemplateTypePath::ArrayValue,
+            ]
+        );
+    }
+
+    #[test]
+    fn contravariant_template_is_valid_in_parameters_but_not_returns() {
+        let templates = [("T".into(), TemplateVariance::Contravariant)];
+        let ty = parse_doc_type_str("array{value: T}", &Ns).unwrap();
+        let lookup = |_: &str, _: usize| None;
+        assert!(
+            check_template_variance(&ty, TemplateTypePosition::Parameter, &templates, &lookup)
+                .is_empty()
+        );
+        let errors =
+            check_template_variance(&ty, TemplateTypePosition::Return, &templates, &lookup);
+        assert_eq!(
+            errors,
+            vec![TemplateVarianceViolation {
+                template: "T".into(),
+                declared: TemplateVariance::Contravariant,
+                actual: TemplateVariance::Covariant,
+                position: TemplateTypePosition::Return,
+                path: vec![TemplateTypePath::ShapeField("value".into())],
+            }]
+        );
+    }
+
+    #[test]
+    fn nested_generic_variance_composes_for_class_and_interface_types() {
+        let templates = [("T".into(), TemplateVariance::Covariant)];
+        let lookup = |fqn: &str, index: usize| {
+            (fqn == "App\\Consumer" && index == 0).then_some(TemplateVariance::Contravariant)
+        };
+        let ty = parse_doc_type_str("Consumer<T>", &Ns).unwrap();
+        assert!(
+            check_template_variance(&ty, TemplateTypePosition::Parameter, &templates, &lookup)
+                .is_empty()
+        );
+        let errors =
+            check_template_variance(&ty, TemplateTypePosition::Return, &templates, &lookup);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].actual, TemplateVariance::Contravariant);
+        assert_eq!(
+            errors[0].path,
+            vec![TemplateTypePath::NamedArgument {
+                fqn: "App\\Consumer".into(),
+                index: 0,
+            }]
+        );
+        // Unannotated and unknown generic arguments are invariant, including
+        // those inside an inherited class/interface or a method signature.
+        assert_eq!(
+            check_template_variance(
+                &ty,
+                TemplateTypePosition::Implements,
+                &templates,
+                &|_, _| None
+            )[0]
+            .actual,
+            TemplateVariance::Invariant
+        );
+        assert_eq!(
+            check_template_variance(&ty, TemplateTypePosition::Extends, &templates, &|_, _| None)
+                [0]
+            .actual,
+            TemplateVariance::Invariant
+        );
+    }
+
+    #[test]
+    fn invariant_property_and_method_template_shadowing() {
+        let ty = PhpType::Template("T".into());
+        let templates = [("T".into(), TemplateVariance::Covariant)];
+        let lookup = |_: &str, _: usize| None;
+        assert_eq!(
+            check_template_variance(&ty, TemplateTypePosition::Property, &templates, &lookup)[0]
+                .actual,
+            TemplateVariance::Invariant
+        );
+        assert!(check_template_variance(
+            &ty,
+            TemplateTypePosition::ReadOnlyProperty,
+            &templates,
+            &lookup
+        )
+        .is_empty());
+        assert!(check_template_variance(
+            &ty,
+            TemplateTypePosition::Parameter,
+            &[
+                ("T".into(), TemplateVariance::Covariant),
+                ("T".into(), TemplateVariance::Invariant)
+            ],
+            &lookup
+        )
+        .is_empty());
     }
 
     #[test]
