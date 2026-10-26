@@ -1,4 +1,8 @@
 //! Shared QuickDoc/inline block rendering, with source-owned image resolution.
+//!
+//! Structured docstring blocks belong to Python. PHPDoc Quick Documentation
+//! uses the shared viewer pane's PHP text rendering instead.
+#![cfg(feature = "python")]
 use crate::editor::doc_render::{self, DocStyle};
 use rustphp_semantic::doc_blocks::{BlockKind, DocBlock};
 use std::path::Path;
