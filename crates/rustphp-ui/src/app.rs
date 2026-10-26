@@ -32,6 +32,10 @@ mod php_only_query_tests {
         let _: fn(&mut IdeApp, TextSize) = IdeApp::go_to_declaration;
         let _: fn(&mut IdeApp, bool) = IdeApp::open_completion;
         let _: fn(&mut IdeApp) = IdeApp::open_intentions;
+        let _: fn(&mut IdeApp, usize) = IdeApp::apply_intention;
+        let _: fn(&mut IdeApp, usize) = IdeApp::apply_choice;
+        let _: fn(&mut IdeApp, std::path::PathBuf) = IdeApp::open_tree_rename;
+        let _: fn(&IdeApp) -> &super::usage_results_ui::UsageUi = |app| &app.usage_ui;
         let _: fn(&IdeApp) -> bool = IdeApp::python_analysis_idle;
         let _: fn(&Project) -> &std::path::PathBuf = |project| &project.root;
     }
@@ -4582,6 +4586,7 @@ impl IdeApp {
         }
     }
 
+    #[cfg(feature = "python")]
     fn run_extract(&mut self, kind: ExtractKind, range: TextRange) {
         // Asks "this occurrence / all occurrences" first when the expression repeats.
         self.run_extract_with(kind, range, None);
@@ -5395,13 +5400,19 @@ impl IdeApp {
             ChoiceKind::Generate => self.generate_member(key.clone()),
             ChoiceKind::PhpPasteImports => self.php_paste_imports_chosen(key),
             ChoiceKind::Extract(kind) => {
+                #[cfg(feature = "python")]
                 if let Some(r) = self.extract_candidates.get(idx).copied() {
                     self.run_extract(kind, r);
                 }
+                #[cfg(not(feature = "python"))]
+                let _ = kind;
             }
             ChoiceKind::ExtractOccurrences(kind, range) => {
                 self.clear_sticky_highlights();
+                #[cfg(feature = "python")]
                 self.run_extract_with(kind, range, Some(idx == 1));
+                #[cfg(not(feature = "python"))]
+                let _ = (kind, range);
             }
             ChoiceKind::Locations => {
                 if let Some(l) = self.location_choices.get(idx).cloned() {
@@ -5960,7 +5971,9 @@ impl IdeApp {
     /// Alt+Enter: collect quick fixes for problems at the caret (or on its line).
     fn open_intentions(&mut self) {
         let Some(i) = self.active else { return };
-        // Quick fixes need the analysis of this very text: it may still be running.
+        // Only Python analysis needs to finish before its quick fixes appear;
+        // PHP diagnostics and intentions are already available from the editor.
+        #[cfg(feature = "python")]
         if self.defer_intentions_until_analyzed(i) {
             return;
         }
@@ -7686,11 +7699,16 @@ impl IdeApp {
                     .and_then(|t| t.state.path.clone());
                 match path {
                     Some(p) => {
-                        let name = p
-                            .file_stem()
-                            .map(|s| s.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        self.dialog = Dialog::RenameModule { path: p, name };
+                        #[cfg(feature = "python")]
+                        {
+                            let name = p
+                                .file_stem()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            self.dialog = Dialog::RenameModule { path: p, name };
+                        }
+                        #[cfg(not(feature = "python"))]
+                        self.open_tree_rename(p);
                     }
                     None => self.set_status("Open the module to rename first"),
                 }
@@ -7726,7 +7744,12 @@ impl IdeApp {
                     self.safe_delete_at_caret();
                 }
             }
-            MoveRefactoring => self.move_refactoring(),
+            MoveRefactoring => {
+                #[cfg(feature = "python")]
+                self.move_refactoring();
+                #[cfg(not(feature = "python"))]
+                self.set_status("Move refactoring requires Python support");
+            },
             ChangeSignature => self.open_change_signature(),
             RunAllTests => self.run_tests(self.default_test_targets(), ""),
             RunDoctests => {
@@ -12298,8 +12321,15 @@ impl IdeApp {
                         }
                     });
                 if go && !name.trim().is_empty() {
+                    #[cfg(feature = "python")]
                     if let Err(e) = self.rename_module_from_dialog(&path, &name) {
                         self.set_status(format!("Cannot rename: {e}"));
+                    }
+                    #[cfg(not(feature = "python"))]
+                    {
+                        // Legacy workspace dialogs cannot run Python import rewrites;
+                        // offer the native file rename instead.
+                        self.dialog = Dialog::RenamePath { path, name };
                     }
                     self.focus_editor = true;
                 } else if open && !cancel {
