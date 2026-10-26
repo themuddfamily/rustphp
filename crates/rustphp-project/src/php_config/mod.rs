@@ -3,6 +3,7 @@
 //! PHP_CodeSniffer ([`xml`]). `composer.json` lives in
 //! `rustphp_packages::composer`.
 
+pub mod dotenv;
 pub mod ini;
 pub mod neon;
 pub mod php_files;
