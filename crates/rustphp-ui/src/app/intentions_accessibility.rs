@@ -64,7 +64,7 @@ impl IdeApp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     use crate::editor::Caret;

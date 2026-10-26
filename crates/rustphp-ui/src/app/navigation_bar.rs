@@ -691,8 +691,8 @@ mod tests {
             let root =
                 std::env::temp_dir().join(format!("rustphp-nav-bar-{}-{n}", std::process::id()));
             std::fs::create_dir_all(root.join("pkg")).unwrap();
-            for file in ["main.py", "sibling.py", "pkg/child.py"] {
-                std::fs::write(root.join(file), "value = 1\n").unwrap();
+            for file in ["main.php", "sibling.php", "pkg/child.php"] {
+                std::fs::write(root.join(file), "<?php $value = 1;\n").unwrap();
             }
             Self(root.canonicalize().unwrap())
         }
@@ -701,6 +701,7 @@ mod tests {
             app.project = Some(Project {
                 root: self.0.clone(),
                 tree: ProjectTree::new(self.0.clone()),
+                #[cfg(feature = "python")]
                 analysis: Arc::new(Analysis::for_project(&self.0)),
                 run_configs: RunConfigStore::default(),
                 interpreters: Vec::new(),
@@ -710,8 +711,8 @@ mod tests {
                 git_refreshed: -100.0,
                 git_branch: None,
             });
-            let mut editor = EditorState::from_text("value = 1\n", Language::Python);
-            editor.path = Some(self.0.join("main.py"));
+            let mut editor = EditorState::from_text("<?php $value = 1;\n", Language::Php);
+            editor.path = Some(self.0.join("main.php"));
             app.push_tab(editor);
             app
         }
@@ -808,12 +809,12 @@ mod tests {
         let dir = Scratch::new();
         let mut app = dir.app();
         let ctx = egui::Context::default();
-        click(&mut app, &ctx, &dir.0.join("main.py"), true);
-        click(&mut app, &ctx, &dir.0.join("sibling.py"), false);
-        assert_eq!(active_path(&app), dir.0.join("sibling.py"));
+        click(&mut app, &ctx, &dir.0.join("main.php"), true);
+        click(&mut app, &ctx, &dir.0.join("sibling.php"), false);
+        assert_eq!(active_path(&app), dir.0.join("sibling.php"));
         assert_eq!(
             app.project.as_ref().unwrap().tree.selected,
-            Some(dir.0.join("sibling.py"))
+            Some(dir.0.join("sibling.php"))
         );
         assert!(app.focus_editor);
         assert!(!app.nav_bar_state(&ctx).focused);
@@ -827,8 +828,8 @@ mod tests {
         click(&mut app, &ctx, &dir.0, true);
         click(&mut app, &ctx, &dir.0.join("pkg"), false);
         assert_eq!(app.nav_bar_state(&ctx).browse, Some(dir.0.join("pkg")));
-        click(&mut app, &ctx, &dir.0.join("pkg/child.py"), false);
-        assert_eq!(active_path(&app), dir.0.join("pkg/child.py"));
+        click(&mut app, &ctx, &dir.0.join("pkg/child.php"), false);
+        assert_eq!(active_path(&app), dir.0.join("pkg/child.php"));
     }
 
     #[test]
@@ -845,7 +846,7 @@ mod tests {
         frame(&mut app, &ctx, vec![egui::Event::Text("sibling".into())]);
         assert_eq!(app.nav_bar_state(&ctx).matches().len(), 1);
         key(&mut app, &ctx, egui::Key::Enter);
-        assert_eq!(active_path(&app), dir.0.join("sibling.py"));
+        assert_eq!(active_path(&app), dir.0.join("sibling.php"));
     }
 
     #[test]
@@ -859,7 +860,7 @@ mod tests {
         assert!(!frame(&mut app, &ctx, vec![]).is_empty());
         key(&mut app, &ctx, egui::Key::ArrowDown);
         key(&mut app, &ctx, egui::Key::Escape);
-        assert_eq!(active_path(&app), dir.0.join("main.py"));
+        assert_eq!(active_path(&app), dir.0.join("main.php"));
         assert!(frame(&mut app, &ctx, vec![]).is_empty());
         assert!(app.focus_editor);
     }
@@ -903,14 +904,14 @@ mod tests {
         );
         assert!(!app.nav_bar_state(&ctx).focused);
         assert!(!app.navigation_bar_keys(&ctx));
-        assert_eq!(active_path(&app), dir.0.join("main.py"));
+        assert_eq!(active_path(&app), dir.0.join("main.php"));
     }
 
     #[test]
     fn manual_wheel_offset_survives_idle_frames_and_keyboard_reveals_selection() {
         let dir = Scratch::new();
         for n in 0..100 {
-            std::fs::write(dir.0.join(format!("zfile_{n:03}.py")), "value = 1\n").unwrap();
+            std::fs::write(dir.0.join(format!("zfile_{n:03}.php")), "<?php $value = 1;\n").unwrap();
         }
         let mut app = dir.app();
         let ctx = egui::Context::default();
@@ -931,7 +932,7 @@ mod tests {
         );
         assert!(
             initial_offset < 100.0,
-            "selected main.py begins near the top"
+            "selected main.php begins near the top"
         );
         // egui reports the pre-shrink inner rect, while wheel hit testing uses
         // the area shrunk to content width. Use a real visible row's x position.
@@ -942,7 +943,7 @@ mod tests {
             .unwrap()
             .iter()
             .find(|(path, crumb, rect)| {
-                !crumb && *path == dir.0.join("main.py") && viewport.intersects(*rect)
+                !crumb && *path == dir.0.join("main.php") && viewport.intersects(*rect)
             })
             .unwrap()
             .2
@@ -1105,7 +1106,7 @@ mod tests {
             egui::Modifiers::NONE,
         );
         dispatch_key(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
-        assert_eq!(active_path(&app), dir.0.join("sibling.py"));
+        assert_eq!(active_path(&app), dir.0.join("sibling.php"));
         assert!(app.focus_editor);
         assert!(!app.nav_bar_state(&ctx).focused);
 
@@ -1125,12 +1126,12 @@ mod tests {
         );
         assert!(!app.nav_bar_state(&ctx).focused);
         assert!(app.focus_editor);
-        assert_eq!(active_path(&app), dir.0.join("sibling.py"));
+        assert_eq!(active_path(&app), dir.0.join("sibling.php"));
         assert_eq!(app.bottom, bottom_before);
         assert!(matches!(app.dialog, Dialog::None));
         assert_eq!(
             app.tabs[app.active.unwrap()].state.doc.text(),
-            "value = 1\n"
+            "<?php $value = 1;\n"
         );
     }
 
@@ -1271,7 +1272,7 @@ mod tests {
         let ctx = egui::Context::default();
         app.focus_navigation_bar(&ctx);
         let mut state = app.nav_bar_state(&ctx);
-        state.browse = Some(dir.0.join("missing/child.py"));
+        state.browse = Some(dir.0.join("missing/child.php"));
         state.crumb = 2;
         app.nav_bar_choices(&mut state);
         assert!(state.error.as_deref().unwrap().contains("Cannot list"));
