@@ -86,6 +86,10 @@ pub(super) fn highlight_label(
     job
 }
 
+fn is_keyword_argument(item: &CompletionItem) -> bool {
+    item.kind == CompletionKind::Parameter && item.label.ends_with('=')
+}
+
 impl IdeApp {
     pub(super) fn order_completion_items(
         &self,
@@ -146,7 +150,7 @@ impl IdeApp {
                             .filter(|_| item.label.starts_with(prefix))
                             .unwrap_or(0),
                     ),
-                    !features::is_keyword_argument(item),
+                    !is_keyword_argument(item),
                     item.kind != CompletionKind::Module,
                     item.label.chars().count(),
                 )
@@ -321,6 +325,7 @@ impl IdeApp {
         self.completion_ui.due = None;
         true
     }
+    #[cfg(feature = "python")]
     fn prepare_completion_help(&mut self) {
         let Some(index) = self.active else {
             return;
@@ -455,6 +460,18 @@ impl IdeApp {
                 ));
             }
         }
+    }
+    #[cfg(not(feature = "python"))]
+    fn prepare_completion_help(&mut self) {
+        let Some(item) = self.completion.items.get(self.completion.selected) else {
+            self.completion_ui.reset_help();
+            return;
+        };
+        self.completion_ui.help = Some(HoverInfo {
+            signature: format!("{} {}", item.label, item.detail),
+            ..Default::default()
+        });
+        self.completion_ui.definition = None;
     }
     pub(super) fn draw_completion_documentation(&mut self, ui: &mut egui::Ui, lookup: Rect) {
         if !self.editor_keyboard() {
@@ -721,7 +738,7 @@ impl IdeApp {
             CompletionKind::Function | CompletionKind::Method | CompletionKind::Class
         );
         if commit == "(" && !callable
-            || commit == "=" && !html_attribute && !features::is_keyword_argument(item)
+            || commit == "=" && !html_attribute && !is_keyword_argument(item)
         {
             return;
         }
@@ -759,6 +776,33 @@ impl IdeApp {
     }
 }
 
+fn camel_hump_match(label: &str, prefix: &str) -> bool {
+    #[cfg(feature = "python")]
+    {
+        rustphp_semantic::completion2::camel_hump_match(label, prefix)
+    }
+    #[cfg(not(feature = "python"))]
+    {
+        let mut wanted = prefix.chars().peekable();
+        let mut previous = None;
+        for (index, ch) in label.chars().enumerate() {
+            let starts_hump = index == 0
+                || previous == Some('_')
+                || ch.is_uppercase()
+                || ch.is_ascii_digit() && previous.is_some_and(|prev: char| !prev.is_ascii_digit());
+            if starts_hump
+                && wanted
+                    .peek()
+                    .is_some_and(|want| ch.to_lowercase().eq(want.to_lowercase()))
+            {
+                wanted.next();
+            }
+            previous = Some(ch);
+        }
+        wanted.peek().is_none()
+    }
+}
+
 /// Prefix match quality of `label` for `prefix` (lower is better): 0 exact-case
 /// prefix, 1 case-insensitive prefix, 2 camel humps, 3 any other (fuzzy) match.
 fn prefix_match_tier(label: &str, prefix: &str) -> u8 {
@@ -766,7 +810,7 @@ fn prefix_match_tier(label: &str, prefix: &str) -> u8 {
         0
     } else if label.to_lowercase().starts_with(&prefix.to_lowercase()) {
         1
-    } else if rustphp_semantic::completion2::camel_hump_match(label, prefix) {
+    } else if camel_hump_match(label, prefix) {
         2
     } else {
         3
@@ -942,6 +986,17 @@ mod tests {
             vec!["path", "pardir", "pathsep", "Pa", "anext"]
         );
     }
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_popup_keeps_parameter_commits_and_camel_hump_ranking() {
+        let mut named_argument = item("limit=");
+        named_argument.kind = CompletionKind::Parameter;
+        assert!(is_keyword_argument(&named_argument));
+        assert!(context_commit_matches("getValue", "gV"));
+        assert_eq!(prefix_match_tier("getValue", "gV"), 2);
+        let _: fn(&mut IdeApp) = IdeApp::prepare_completion_help;
+    }
+
     #[cfg(feature = "python")]
     #[test]
     fn path_completion_works_explicitly_with_auto_popup_disabled_and_preserves_quotes() {
