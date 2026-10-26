@@ -371,6 +371,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn typing_else_dedents_to_its_if() {
         let o = EditOptions::default();
@@ -452,6 +453,7 @@ mod tests {
         assert_eq!(x.doc.text(), "class C:\n    def m()");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn triple_quotes_close() {
         let o = EditOptions::default();
@@ -489,6 +491,7 @@ mod tests {
         assert_eq!(p.doc.text(), "\"\"\"");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn existing_docstrings_get_no_stub_and_closing_quotes_are_not_doubled() {
         let o = EditOptions::default();
@@ -519,6 +522,7 @@ mod tests {
         assert_eq!(e.doc.line_text(2), "    else:");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn enter_in_an_empty_docstring_asks_for_a_stub() {
         let o = EditOptions::default();
@@ -547,6 +551,7 @@ mod tests {
             "a string assignment is no docstring"
         );
     }
+    #[cfg(feature = "python")]
     #[test]
     fn code_generation_self_hints_are_quoted_and_cls_hints_keep_class_semantics() {
         let mut options = EditOptions::default();
@@ -569,6 +574,20 @@ mod tests {
             assert!(rustphp_syntax::parse(&completed).errors().is_empty());
         }
     }
+    #[test]
+    fn php_opening_tag_closes_with_one_undo_step() {
+        let options = EditOptions::default();
+        let mut editor = EditorState::from_text("<", Language::Php);
+        editor.move_doc_end(false);
+        editor.insert_text("?", &options);
+        assert_eq!(editor.doc.text(), "<??>");
+        assert_eq!(editor.primary_position(), Position::new(0, 2));
+        assert!(editor.undo());
+        assert_eq!(editor.doc.text(), "<");
+        assert!(editor.redo());
+        assert_eq!(editor.doc.text(), "<??>");
+    }
+
     #[test]
     fn line_comment_generation_preferences_round_trip_original_indentation() {
         let source = "    first()\n    second()\n";
