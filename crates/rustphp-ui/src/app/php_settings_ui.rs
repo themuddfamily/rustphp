@@ -10,7 +10,7 @@ use crate::a11y::AccessibleCombo;
 use crate::i18n::tr_static;
 use rustphp_project::php::composer_autoload::ComposerAutoload;
 use rustphp_project::php::probe::{
-    parse_phpinfo, phpinfo_text, probe_in_background, PhpInfoSection,
+    parse_phpinfo, phpinfo_text, probe_in_background, PhpInfo, PhpInfoSection,
 };
 use rustphp_project::php::project_settings::{CORE_EXTENSIONS, KNOWN_EXTENSIONS};
 use rustphp_project::php::{
@@ -191,6 +191,31 @@ impl PhpSettingsPage {
             ..Self::default()
         };
     }
+    pub(super) fn selected_probe(&self, root: Option<&Path>) -> Option<(&str, &PhpInfo)> {
+        if self.loaded.as_ref()?.as_deref() != root {
+            return None;
+        }
+        let name = self.project.interpreter.as_deref()?;
+        self.interpreters.find(name)?;
+        match self.states.get(name)? {
+            InterpreterState::Valid(info) => Some((name, info.as_ref())),
+            InterpreterState::Invalid(_) => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn cache_probe_for_test(&mut self, root: &Path, name: &str, info: PhpInfo) {
+        self.loaded = Some(Some(root.to_path_buf()));
+        self.project.interpreter = Some(name.to_string());
+        if self.interpreters.find(name).is_none() {
+            self.interpreters
+                .interpreters
+                .push(PhpInterpreter::local(name, "/unused/php"));
+        }
+        self.states
+            .insert(name.to_string(), InterpreterState::Valid(Box::new(info)));
+    }
+
     fn save_interpreters(&mut self, root: Option<&Path>) {
         self.message = self
             .interpreters
@@ -1561,6 +1586,34 @@ impl PhpSection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_probe_is_scoped_to_selected_project_and_interpreter() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let mut page = PhpSettingsPage {
+            loaded: Some(Some(root.path().to_path_buf())),
+            ..Default::default()
+        };
+        page.interpreters
+            .interpreters
+            .push(PhpInterpreter::local("PHP 8.3", "/usr/bin/php"));
+        page.project.interpreter = Some("PHP 8.3".into());
+        page.states.insert(
+            "PHP 8.3".into(),
+            InterpreterState::Valid(Box::new(PhpInfo {
+                version_id: 80300,
+                ..Default::default()
+            })),
+        );
+        assert_eq!(
+            page.selected_probe(Some(root.path())).unwrap().1.version_id,
+            80300
+        );
+        assert!(page.selected_probe(Some(other.path())).is_none());
+        page.project.interpreter = Some("PHP 8.4".into());
+        assert!(page.selected_probe(Some(root.path())).is_none());
+    }
 
     #[test]
     fn add_form_builds_each_target() {

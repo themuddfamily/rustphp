@@ -539,6 +539,7 @@ pub struct EditorState {
     /// PHP lexer / encoding diagnostics of a document version.
     pub(super) php_diagnostics_cache: Option<(u64, Vec<Diagnostic>)>,
     data_syntax: data_syntax::Cache,
+    php_ini_probe: Option<Arc<data_syntax::IniInterpreter>>,
     pub framework_inputs: std::sync::Arc<rustphp_analysis::inspections::framework_tools::Inputs>,
     pub doc: Document,
     pub(super) shared_anchors: Option<super::shared_views::Anchors>,
@@ -680,6 +681,7 @@ impl EditorState {
             preferences: Default::default(),
             php_diagnostics_cache: None,
             data_syntax: Default::default(),
+            php_ini_probe: None,
             framework_inputs: Default::default(),
             doc,
             shared_anchors: None,
@@ -2187,6 +2189,31 @@ impl EditorState {
 
     /// Diagnostics for the current version: semantic ones when up to date
     /// (they include syntax errors), otherwise syntax errors only.
+    /// Changes php.ini diagnostic authority only when a cached interpreter
+    /// probe or its owning project changes; no probing occurs in the editor.
+    pub(crate) fn set_php_ini_probe(
+        &mut self,
+        selected: Option<(&Path, &str, &rustphp_project::php::probe::PhpInfo)>,
+    ) {
+        let same = match (self.php_ini_probe.as_deref(), selected) {
+            (None, None) => true,
+            (Some(old), Some((root, name, info))) => {
+                old.root.as_path() == root && old.name == name && &old.info == info
+            }
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        self.php_ini_probe = selected.map(|(root, name, info)| {
+            Arc::new(data_syntax::IniInterpreter {
+                root: root.to_path_buf(),
+                name: name.to_string(),
+                info: info.clone(),
+            })
+        });
+    }
+
     /// Structured data syntax has a maintained parser independent of Python analysis.
     pub fn has_data_syntax(&self) -> bool {
         data_syntax::supports(self.language)
@@ -2200,6 +2227,7 @@ impl EditorState {
                 self.language,
                 self.path.as_deref(),
                 &self.framework_inputs,
+                self.php_ini_probe.as_ref(),
             )
     }
 
@@ -2272,6 +2300,7 @@ impl EditorState {
                 self.language,
                 self.path.as_deref(),
                 &self.framework_inputs,
+                self.php_ini_probe.as_ref(),
             );
             if self.inspection_level == HighlightingLevel::Syntax {
                 diagnostics.retain(|d| {
