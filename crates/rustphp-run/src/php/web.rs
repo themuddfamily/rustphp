@@ -105,6 +105,80 @@ pub fn browser_helper(ide_key: &str) -> Result<BrowserHelper, String> {
     Ok(BrowserHelper { html, bookmarklets })
 }
 
+/// Generate start/stop bookmarklets for a cookie copied from a Zend Debugger
+/// toolbar. Different toolbar versions use different cookie values, so the
+/// caller provides the exact name and value rather than guessing the format.
+/// The value is assigned verbatim (not percent-encoded a second time).
+pub fn zend_toolbar_helper(cookie_name: &str, cookie_value: &str) -> Result<BrowserHelper, String> {
+    let name = cookie_name.trim();
+    if name.is_empty()
+        || name.len() > 128
+        || !name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+        || cookie_value.is_empty()
+        || cookie_value.len() > 4096
+        || cookie_value.chars().any(|c| c.is_control() || c == ';')
+    {
+        return Err("Enter a valid Zend toolbar cookie name and value".into());
+    }
+    let literal = serde_json::to_string(cookie_value).map_err(|err| err.to_string())?;
+    let start = format!("document.cookie={name:?}+'='+{literal}+';Path=/;SameSite=Lax';");
+    let stop = format!("document.cookie={name:?}+'=;Path=/;Max-Age=0;SameSite=Lax';");
+    let bookmarklets = [
+        (
+            "Start Zend debugger",
+            format!("javascript:(function(){{{start}}})()"),
+        ),
+        (
+            "Stop Zend debugger",
+            format!("javascript:(function(){{{stop}}})()"),
+        ),
+        (
+            "Debug this page with Zend",
+            format!("javascript:(function(){{{start}location.reload();}})()"),
+        ),
+    ];
+    let escape = |value: &str| {
+        value
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&#39;")
+    };
+    let mut html = format!(
+        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>RustPHP Zend Debugger browser helper</title></head>\n<body><h1>Zend Debugger browser helper</h1><p>Toolbar cookie: <code>{}</code></p><p>Start listening for Zend Debugger in RustPHP, then drag these links to bookmarks. Run them on the site being debugged. Copy the exact cookie name and value from your Zend toolbar; no cookie format is assumed.</p>\n<ul>\n",
+        escape(name)
+    );
+    for (label, script) in &bookmarklets {
+        html.push_str(&format!(
+            "<li><a href=\"{}\">{}</a></li>\n",
+            escape(script),
+            escape(label)
+        ));
+    }
+    html.push_str("</ul><p>The stop bookmarklet expires this host's cookie only. The helper page never connects to or writes files on the web server.</p></body></html>\n");
+    Ok(BrowserHelper { html, bookmarklets })
+}
+
 /// The URL a configuration opens: a Web Page's server URL + start path, or a
 /// built-in server's `http://host:port/`. In debug mode the Xdebug trigger
 /// `XDEBUG_SESSION_START=<ide key>` is added (the listener itself is P3).
@@ -130,6 +204,39 @@ pub fn web_page_url(spec: &ConfigurationSpec, debug: bool) -> Result<String, Str
     } else {
         url
     })
+}
+
+/// Start a Zend Debugger web request with its legacy query parameters.
+/// `client_host` must be an IDE address reachable from the web server.
+/// The caller starts the Zend listener before opening the returned URL.
+pub fn zend_web_page_url(
+    spec: &ConfigurationSpec,
+    client_host: &str,
+    client_port: u16,
+) -> Result<String, String> {
+    let host = validate_zend_client(client_host, client_port)?;
+    let url = web_page_url(spec, false)?;
+    Ok(with_query(
+        &url,
+        &format!(
+            "start_debug=1&debug_host={}&debug_port={client_port}&debug_stop=1",
+            encode_cookie_or_query_value(host)
+        ),
+    ))
+}
+
+fn validate_zend_client(host: &str, port: u16) -> Result<&str, String> {
+    let host = host.trim();
+    if port == 0
+        || host.is_empty()
+        || host.len() > 255
+        || !host.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b':' | b'[' | b']')
+        })
+    {
+        return Err("Enter a reachable Zend Debugger host and nonzero port".into());
+    }
+    Ok(host)
 }
 
 /// The legacy PHP HTTP Request as HTTP Client (`.http`) text: method, URL
@@ -331,6 +438,49 @@ mod tests {
         );
         assert!(browser_helper("\n").is_err());
         assert!(browser_helper("key\rvalue").is_err());
+    }
+
+    #[test]
+    fn zend_web_page_debug_trigger_keeps_existing_query_and_fragment() {
+        let mut spec = ConfigurationSpec::new(ConfigurationType::PhpWebPage);
+        spec.php.server_url = "https://example.test/".into();
+        spec.target = "/shop/?page=2#details".into();
+        assert_eq!(
+            zend_web_page_url(&spec, "ide.internal", 10137).unwrap(),
+            "https://example.test/shop/?page=2&start_debug=1&debug_host=ide.internal&debug_port=10137&debug_stop=1#details"
+        );
+        let mut server = ConfigurationSpec::new(ConfigurationType::PhpBuiltInServer);
+        server.port = 8123;
+        assert_eq!(
+            zend_web_page_url(&server, "[::1]", 10137).unwrap(),
+            "http://localhost:8123/?start_debug=1&debug_host=%5B%3A%3A1%5D&debug_port=10137&debug_stop=1"
+        );
+        assert!(zend_web_page_url(&spec, "ide\r\nInjected:1", 10137).is_err());
+        assert!(zend_web_page_url(&spec, "ide.internal", 0).is_err());
+        assert!(zend_web_page_url(
+            &ConfigurationSpec::new(ConfigurationType::PhpScript),
+            "ide.internal",
+            10137,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn zend_toolbar_bookmarklets_preserve_cookie_and_escape_html() {
+        let helper = zend_toolbar_helper("ZendDebuggerCookie", "token%2Fvalue'\"<&").unwrap();
+        let start = &helper.bookmarklets[0].1;
+        let stop = &helper.bookmarklets[1].1;
+        let page = &helper.bookmarklets[2].1;
+        assert!(start.contains("ZendDebuggerCookie"));
+        assert!(start.contains("token%2Fvalue'\\\"<&"));
+        assert!(!start.contains("encodeURIComponent"));
+        assert!(stop.contains("Max-Age=0"));
+        assert!(page.contains("location.reload()"));
+        assert!(helper.html.contains("&lt;&amp;"));
+        assert!(!helper.html.contains("token%2Fvalue'\"<&"));
+        assert!(zend_toolbar_helper("bad;name", "value").is_err());
+        assert!(zend_toolbar_helper("ZendDebuggerCookie", "value\r\nSet-Cookie: bad").is_err());
+        assert!(zend_toolbar_helper("ZendDebuggerCookie", "value;Path=/").is_err());
     }
 
     #[test]
