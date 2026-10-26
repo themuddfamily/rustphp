@@ -74,7 +74,8 @@ impl IdeApp {
         }
     }
 }
-/// Customize generated declarations without changing the selected subject set.
+/// Customize generated Python declarations without changing the selected subject set.
+#[cfg(feature = "python")]
 pub(super) fn customize_test_source(
     mut source: String,
     framework: &str,
@@ -196,6 +197,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn create_test_custom_class_and_fixture_methods_follow_framework() {
         let source = "import unittest\n\nclass TestOriginal(unittest.TestCase):\n    def test_selected(self):\n        self.fail('TODO')\n";

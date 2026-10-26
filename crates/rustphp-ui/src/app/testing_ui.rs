@@ -7,6 +7,7 @@ pub(super) struct State {
     pending_main: Option<(RunConfig, run_context::RunMode)>,
     remember: bool,
 }
+#[cfg(feature = "python")]
 pub(super) fn manager_executable(
     settings: &rustphp_settings::testing::TestingSettings,
     manager: rustphp_project::environment_manager::Manager,

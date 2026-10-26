@@ -596,11 +596,12 @@ impl IdeApp {
         }
         match self.laravel_project() {
             Some(project) => {
+                let routes = self.laravel_endpoints().len();
+                let route_files = self.laravel_route_files();
                 let index = self.laravel_index();
-                let (routes, configs, views) = index
+                let (configs, views) = index
                     .map(|i| {
                         (
-                            i.routes.len(),
                             i.of_kind(KeyKind::Config).count(),
                             i.of_kind(KeyKind::View).count(),
                         )
@@ -608,7 +609,7 @@ impl IdeApp {
                     .unwrap_or_default();
                 ui.label(
                     egui::RichText::new(format!(
-                        "Laravel {} · {routes} routes · {configs} config keys · {views} views",
+                        "Laravel {} · {routes} routes in {route_files} files · {configs} config keys · {views} views",
                         project.version.as_deref().unwrap_or("(version unknown)")
                     ))
                     .color(dim),
