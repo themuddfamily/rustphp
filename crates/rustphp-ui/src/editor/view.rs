@@ -3911,8 +3911,8 @@ mod clone_caret_gesture_tests {
     #[test]
     fn reader_documentation_remains_visible_when_default_docstring_folding_is_enabled() {
         let mut state = EditorState::from_text(
-            "def f():\n    \"\"\"First line.\n    More documentation.\n    \"\"\"\n    return 1\n",
-            super::super::Language::Python,
+            "<?php\nclass Demo {\n    /**\n     * First line.\n     * More documentation.\n     */\n    public function f(): int { return 1; }\n}\n",
+            super::super::Language::Php,
         );
         state.doc.set_read_only(true);
         let settings = EditorSettings {
@@ -4174,11 +4174,11 @@ mod clone_caret_gesture_tests {
 
     #[test]
     fn actual_reader_view_hides_comments_and_reveals_caret_line() {
-        let source = "# hidden whole-line marker\nα = '# visible string'  # hidden inline marker\nresult = α\n";
-        let mut state = EditorState::from_text(source, super::super::Language::Python);
+        let source = "<?php\n// hidden whole-line marker\n$alpha = '// visible π string'; // hidden inline marker\n$result = $alpha;\n";
+        let mut state = EditorState::from_text(source, super::super::Language::Php);
         state.doc.set_read_only(true);
         state.set_carets(vec![super::super::Caret::at(
-            state.doc.line_range(2).start(),
+            state.doc.line_range(3).start(),
         )]);
         let settings = EditorSettings::default();
         let scheme = ColorScheme::darcula();
@@ -4240,7 +4240,7 @@ mod clone_caret_gesture_tests {
             .iter()
             .find(|job| job.text.contains("hidden inline marker"))
             .unwrap();
-        let comment = egui::text::ByteIndex(inline.text.find("# hidden inline").unwrap());
+        let comment = egui::text::ByteIndex(inline.text.find("// hidden inline").unwrap());
         assert!(inline
             .sections
             .iter()
@@ -4252,7 +4252,7 @@ mod clone_caret_gesture_tests {
             .filter(|section| section.byte_range.end <= comment)
             .all(|section| section.format.color != Color32::TRANSPARENT));
         state.set_carets(vec![super::super::Caret::at(
-            state.doc.line_range(1).start(),
+            state.doc.line_range(2).start(),
         )]);
         let jobs = paint(&mut state, &mut view);
         let inline = jobs
