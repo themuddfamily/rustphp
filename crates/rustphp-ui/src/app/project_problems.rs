@@ -119,10 +119,13 @@ impl IdeApp {
             return;
         };
         let root = project.root.clone();
+        #[cfg(feature = "python")]
         let db = project.analysis.clone();
         let excluded = self.excluded_dirs();
         self.sync_open_tabs_now();
+        #[cfg(feature = "python")]
         let mut inputs = self.analysis_inputs();
+        #[cfg(feature = "python")]
         inputs.disabled_inspections.clear(); // Explicit Run can inspect a disabled profile entry.
         let mut profiles = self.settings.inspections.profiles.clone();
         if std::mem::take(&mut self.bg.problems.infrastructure.rerun_policy) {
@@ -144,6 +147,7 @@ impl IdeApp {
                 return;
             }
         };
+        #[cfg(feature = "python")]
         if code != "*" {
             inputs.inspections = InspectionOptions {
                 max_line_length: inputs.inspections.max_line_length,
@@ -158,36 +162,39 @@ impl IdeApp {
                 ..Default::default()
             };
         }
-        inputs.inspections.policy = policy;
-        if let Some(policy) = inputs.inspections.policy.as_mut() {
+        let mut policy = policy;
+        if let Some(policy) = policy.as_mut() {
             policy.batch = true;
             if code != "*" {
-                policy
-                    .profile
-                    .inspections
-                    .entry(code.clone())
-                    .or_default()
-                    .enabled = true;
+                policy.profile.inspections.entry(code.clone()).or_default().enabled = true;
             }
         }
-        self.bg.problems.infrastructure.policy = inputs.inspections.policy.clone();
-        inputs.grammar = code == "Grammar" || (code == "*" && self.settings.inspections.grammar);
-        if inputs.grammar {
+        #[cfg(feature = "python")]
+        { inputs.inspections.policy = policy.clone(); }
+        self.bg.problems.infrastructure.policy = policy.clone();
+        let grammar = code == "Grammar" || (code == "*" && self.settings.inspections.grammar);
+        #[cfg(feature = "python")]
+        { inputs.grammar = grammar; }
+        let grammar_policy = if grammar {
             match grammar_policy::configured(&self.settings.inspections) {
-                Ok(policy) => inputs.grammar_policy = Some(policy),
+                Ok(policy) => Some(policy),
                 Err(error) => {
                     self.set_status(error.to_string());
                     return;
                 }
             }
-        }
-        inputs.dictionary = (code == "SpellCheckingInspection"
+        } else { None };
+        #[cfg(feature = "python")]
+        { inputs.grammar_policy = grammar_policy.clone(); }
+        let dictionary = (code == "SpellCheckingInspection"
             || (code == "*" && self.settings.inspections.spelling))
-            .then(|| {
-                spell_dictionary_for(self.project.as_ref().map(|project| project.root.as_path()))
-            });
-        inputs.parameter_hints = false;
-        inputs.type_hints = false;
+            .then(|| spell_dictionary_for(Some(&root)));
+        #[cfg(feature = "python")]
+        {
+            inputs.dictionary = dictionary.clone();
+            inputs.parameter_hints = false;
+            inputs.type_hints = false;
+        }
         let open_text: std::collections::BTreeMap<PathBuf, String> = self
             .tabs
             .iter()
@@ -232,9 +239,9 @@ impl IdeApp {
             pause_scan(scan_gate)?;
             let explicit_boundary=selected_file.clone();
             let mut files:Vec<PathBuf> = match selected_file {
-                Some(file) if file.is_dir()=>rustphp_search::project_files_with_progress(&file,&excluded,progress).into_iter().filter(|p|p.extension().and_then(|extension|extension.to_str()).is_some_and(|extension|matches!(extension,"py"|"pyi"|"md"|"markdown"|"txt"|"rst"|"php"))).collect(),
+                Some(file) if file.is_dir()=>rustphp_search::project_files_with_progress(&file,&excluded,progress).into_iter().filter(|p|p.extension().and_then(|extension|extension.to_str()).is_some_and(|extension|matches!(extension,"md"|"markdown"|"txt"|"rst"|"php") || (cfg!(feature = "python") && matches!(extension,"py"|"pyi")))).collect(),
                 Some(file) => vec![file],
-                None => captured_project_scope.as_ref().map(|scope|rustphp_project::files::project_files_in_with_cancel(scope,&||progress.is_cancelled())).unwrap_or_else(||rustphp_search::project_files_with_progress(&root, &excluded, progress)).into_iter().filter(|p| p.extension().and_then(|s| s.to_str()).is_some_and(|extension|matches!(extension,"py"|"pyi"|"md"|"markdown"|"txt"|"rst"|"php"))).collect(),
+                None => captured_project_scope.as_ref().map(|scope|rustphp_project::files::project_files_in_with_cancel(scope,&||progress.is_cancelled())).unwrap_or_else(||rustphp_search::project_files_with_progress(&root, &excluded, progress)).into_iter().filter(|p| p.extension().and_then(|s| s.to_str()).is_some_and(|extension|matches!(extension,"md"|"markdown"|"txt"|"rst"|"php") || (cfg!(feature = "python") && matches!(extension,"py"|"pyi")))).collect(),
             };
             // Project membership comes from this run's actual ProjectScope enumeration,
             // even if the asynchronous editor file catalogue was not ready at launch.
@@ -259,27 +266,42 @@ impl IdeApp {
             let mut fix_titles=std::collections::BTreeSet::new();
             for path in &files {
                 progress.check()?; progress.set_text(path.display().to_string());
-                let text = open_text.get(path).cloned().or_else(||db.current_text(path).map(|text|text.to_string())).ok_or_else(|| format!("Cannot read {}", path.display()))?;
+                let text = open_text.get(path).cloned()
+                    .or_else(|| {
+                        #[cfg(feature = "python")]
+                        if let Some(text) = db.current_text(path) { return Some(text.to_string()); }
+                        std::fs::read_to_string(path).ok()
+                    })
+                    .ok_or_else(|| format!("Cannot read {}", path.display()))?;
                 let language = Language::from_path(path);
+                #[cfg(feature = "python")]
                 let diagnostics = if matches!(language, Language::Python | Language::Cython) {
                     let file = db.file_for_path(path).ok_or_else(|| format!("Cannot analyze {}", path.display()))?;
                     let result=analysis_jobs::analyze_file(&db, &file, &inputs, progress.token())?;
                     for (range,fixes) in &result.quick_fixes {if result.diagnostics.iter().any(|diagnostic|diagnostic.range==*range&&rustphp_analysis::inspections::infrastructure::matches_inspection(&selected_code,&diagnostic.code)) {for fix in fixes {if !fix.is_suppression()&&!fix.edits.is_empty()&&fix_titles.len()<1000 {fix_titles.insert(fix.title.clone());}}}}
                     result.diagnostics
-                } else if matches!(language, Language::Markdown | Language::PlainText) {
+                } else { Vec::new() };
+                let diagnostics = if matches!(language, Language::Markdown | Language::PlainText) {
                     let mut found=Vec::new();
-                    if inputs.grammar {let context=if language==Language::Markdown {rustphp_grammar::policy::Context::Markdown}else{rustphp_grammar::policy::Context::Prose};if let Some(policy)=inputs.grammar_policy {found.extend(rustphp_analysis::file_analysis::grammar_problems(&rustphp_grammar::policy::check(&text,context,policy)));}}
-                    if let Some(dictionary)=inputs.dictionary.as_deref(){found.extend(rustphp_analysis::file_analysis::spelling_problems(&rustphp_spell::check_plain_text(&text,dictionary),rustphp_analysis::file_analysis::DictionaryActionPolicy::ReplacementsOnly));}
-                    if let Some(policy)=&inputs.inspections.policy{policy.apply(path,&mut found);}
+                    if grammar {let context=if language==Language::Markdown {rustphp_grammar::policy::Context::Markdown}else{rustphp_grammar::policy::Context::Prose};if let Some(grammar_policy)=grammar_policy {found.extend(rustphp_analysis::file_analysis::grammar_problems(&rustphp_grammar::policy::check(&text,context,grammar_policy)));}}
+                    if let Some(dictionary)=dictionary.as_deref(){found.extend(rustphp_analysis::file_analysis::spelling_problems(&rustphp_spell::check_plain_text(&text,dictionary),rustphp_analysis::file_analysis::DictionaryActionPolicy::ReplacementsOnly));}
+                    if let Some(policy)=&policy{policy.apply(path,&mut found);}
                     found.into_iter().map(|problem|problem.diagnostic).collect()
                 } else if language == Language::Php {
                     // PHP: native inspections and parser errors, spelling from the native PHP lexer.
                     let mut found=Vec::new();
                     if let Some(php_db)=&php_db {php_db.set_overlay(path.clone(),&text);let problems=super::php_inspections_ui::inspect_php(php_db,path,None,&selected_code,&php_options);for problem in &problems {if rustphp_analysis::inspections::infrastructure::matches_inspection(&selected_code,&problem.diagnostic.code){for fix in &problem.fixes {if !fix.edits.is_empty()&&fix_titles.len()<1000 {fix_titles.insert(fix.title.clone());}}}}found.extend(problems);php_db.remove_overlay(path);}
-                    if let Some(dictionary)=inputs.dictionary.as_deref(){found.extend(rustphp_analysis::file_analysis::spelling_problems(&rustphp_spell::check_php(&text,dictionary,rustphp_spell::CheckOptions::default()),rustphp_analysis::file_analysis::DictionaryActionPolicy::ReplacementsOnly));}
-                    if let Some(policy)=&inputs.inspections.policy{policy.apply(path,&mut found);}
+                    if let Some(dictionary)=dictionary.as_deref(){found.extend(rustphp_analysis::file_analysis::spelling_problems(&rustphp_spell::check_php(&text,dictionary,rustphp_spell::CheckOptions::default()),rustphp_analysis::file_analysis::DictionaryActionPolicy::ReplacementsOnly));}
+                    if let Some(policy)=&policy{policy.apply(path,&mut found);}
                     found.into_iter().map(|problem|problem.diagnostic).collect()
-                } else { return Err(format!("Inspection {selected_code} does not support {}", path.display()).into()); };
+                } else {
+                    #[cfg(feature = "python")]
+                    if matches!(language, Language::Python | Language::Cython) { diagnostics } else {
+                        return Err(format!("Inspection {selected_code} does not support {}", path.display()).into());
+                    }
+                    #[cfg(not(feature = "python"))]
+                    return Err(format!("Inspection {selected_code} does not support {}", path.display()).into());
+                };
                 let matches: Vec<_> = diagnostics.into_iter().filter(|d| rustphp_analysis::inspections::infrastructure::matches_inspection(&selected_code,&d.code)).map(|d| { let (line,col)=line_col(&text, usize::from(d.range.start())); (line,col,d) }).collect();
                 if !matches.is_empty() { results.push((path.clone(),matches)); }
             }
@@ -293,21 +315,29 @@ impl IdeApp {
     /// Inspects every Python file of the project in the background.
     pub(super) fn inspect_project(&mut self) {
         let Some(p) = &self.project else { return };
-        let (root, db) = (p.root.clone(), p.analysis.clone());
+        let root = p.root.clone();
+        #[cfg(feature = "python")]
+        let db = p.analysis.clone();
         let scope = self
             .project_scope()
             .unwrap_or_else(|| rustphp_project::ProjectScope::new(root));
         // Open editors' texts are what gets inspected.
         self.sync_open_tabs_now();
+        #[cfg(feature = "python")]
         let inputs = self.analysis_inputs();
+        #[cfg(feature = "python")]
         let mut opts = inputs.inspections;
+        #[cfg(feature = "python")]
         if let Some(policy) = opts.policy.as_mut() {
             policy.batch = true;
         }
-        let disabled = inputs.disabled_inspections;
+        let disabled = self.settings.inspections.disabled_inspections.clone();
+        let dictionary = self.settings.inspections.spelling.then(|| spell_dictionary_for(Some(&root)));
+        let php_policy = rustphp_analysis::inspections::infrastructure::Policy::from_settings(
+            &self.settings.inspections.profiles, Some(&root), true,
+        ).ok();
         let php_db = self.php_index_db();
         let php_options = self.php_options();
-        let php_policy = opts.policy.clone();
         let open_php: std::collections::BTreeMap<PathBuf, String> = self
             .tabs
             .iter()
@@ -326,6 +356,7 @@ impl IdeApp {
                     rustphp_project::files::project_files_in_with_cancel(&scope, &|| {
                         progress.is_cancelled()
                     });
+                #[cfg(feature = "python")]
                 let files: Vec<PathBuf> = all_files
                     .iter()
                     .filter(|p| {
@@ -374,7 +405,7 @@ impl IdeApp {
                     }
                     // Project Errors normally lists errors only, but Inspect Code's
                     // PHP spelling pass must also expose its Typo diagnostics.
-                    if let Some(dictionary) = inputs.dictionary.as_deref() {
+                    if let Some(dictionary) = dictionary.as_deref() {
                         let mut spelling = rustphp_analysis::file_analysis::php_spelling_problems(
                             &text,
                             dictionary,
@@ -402,7 +433,10 @@ impl IdeApp {
                     }
                 }
                 progress.check()?;
+                #[cfg(feature = "python")]
                 let found = inspections::inspect_files(&db, &files, &opts, progress)?;
+                #[cfg(not(feature = "python"))]
+                let found: Vec<(PathBuf, Vec<inspections::Problem>)> = Vec::new();
                 let fix_titles: Vec<_> = found
                     .iter()
                     .flat_map(|(_, problems)| problems.iter())
@@ -414,6 +448,7 @@ impl IdeApp {
                     .into_iter()
                     .take(1000)
                     .collect();
+                #[cfg(feature = "python")]
                 let errors: Vec<FileErrors> = found
                     .into_iter()
                     .filter_map(|(path, problems)| {
@@ -426,13 +461,19 @@ impl IdeApp {
                         (!errors.is_empty()).then_some((path, errors))
                     })
                     .collect();
+                #[cfg(not(feature = "python"))]
+                let errors: Vec<FileErrors> = Vec::new();
                 let mut errors = errors;
                 errors.extend(php_errors);
                 // Quality-tool findings are for the same PHP files counted above.
                 if let Some(batch) = php_batch {
                     errors.extend(batch(progress));
                 }
-                Ok((errors, files.len() + php_files.len(), fix_titles))
+                #[cfg(feature = "python")]
+                let inspected_python = files.len();
+                #[cfg(not(feature = "python"))]
+                let inspected_python = 0;
+                Ok((errors, inspected_python + php_files.len(), fix_titles))
             });
         self.bg.problems.job = Some(handle);
     }
@@ -774,6 +815,7 @@ mod tests {
         assert_eq!(line_col(text, 1000), (2, 0));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn only_errors_are_listed() {
         let db = Analysis::for_project(Path::new("/proj"));
@@ -836,13 +878,15 @@ mod selected_inspection_tests {
     }
 
     /// Code › Inspect Code's project scan preserves PHP typo positions and
-    /// still reports Python errors; disabling spelling leaves PHP prose alone.
+    /// respects the spelling setting even in PHP-only builds.
     #[test]
     fn project_scan_includes_php_spelling_with_profile_control() {
         let root = tempfile::tempdir().unwrap();
         let php = root.path().join("index.php");
         std::fs::write(&php, "<?php\n// Recieve the request\necho 'Helo';\n").unwrap();
+        #[cfg(feature = "python")]
         let py = root.path().join("main.py");
+        #[cfg(feature = "python")]
         std::fs::write(&py, "value = missing_reference\n").unwrap();
         let mut settings = Settings::default();
         settings.trust_project(root.path());
@@ -870,6 +914,7 @@ mod selected_inspection_tests {
                 && d.message.contains("Helo")),
             "{php_rows:?}"
         );
+        #[cfg(feature = "python")]
         assert!(app
             .bg
             .problems
