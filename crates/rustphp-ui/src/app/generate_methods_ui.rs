@@ -1,17 +1,21 @@
 //! Generate selections are captured from the current document, never inferred
 //! from display labels or reapplied to a different tab after a popup opens.
 use super::*;
-use crate::a11y::AccessibleCombo;
-use crate::a11y::DialogWindow;
+#[cfg(feature = "python")]
+use crate::a11y::{AccessibleCombo, DialogWindow};
+#[cfg(feature = "python")]
 use rustphp_refactor::generation::{
     self, ClassTarget, InheritedMethod, Property, Request, TestSubject,
 };
+#[cfg(feature = "python")]
 use std::collections::BTreeSet;
 
 #[derive(Default)]
 pub(super) struct GenerateMethodsUi {
+    #[cfg(feature = "python")]
     session: Option<Session>,
 }
+#[cfg(feature = "python")]
 struct Session {
     document: rustphp_text::DocumentId,
     version: u64,
@@ -20,6 +24,7 @@ struct Session {
     kind: Kind,
     error: Option<String>,
 }
+#[cfg(feature = "python")]
 enum Kind {
     Members {
         target: Box<ClassTarget>,
@@ -42,12 +47,34 @@ enum Kind {
         teardown: bool,
     },
 }
+#[cfg(feature = "python")]
 impl GenerateMethodsUi {
     pub(super) fn active(&self) -> bool {
         self.session.is_some()
     }
 }
+#[cfg(not(feature = "python"))]
+impl GenerateMethodsUi {
+    pub(super) fn active(&self) -> bool {
+        false
+    }
+}
 
+#[cfg(not(feature = "python"))]
+impl IdeApp {
+    pub(super) fn open_generate_members(&mut self, _key: &str) {
+        self.set_status("Generate Python methods requires Python support");
+    }
+    pub(super) fn open_generate_test_picker(&mut self, _source_path: PathBuf) {
+        self.set_status("Generate Python tests requires Python support");
+    }
+    pub(super) fn generate_methods_keys(&mut self, _ctx: &egui::Context) -> bool {
+        false
+    }
+    pub(super) fn generate_methods_popup(&mut self, _ctx: &egui::Context) {}
+}
+
+#[cfg(feature = "python")]
 impl IdeApp {
     pub(super) fn open_generate_members(&mut self, key: &str) {
         let Some(i) = self.active.filter(|i| *i < self.tabs.len()) else {
@@ -570,7 +597,36 @@ impl IdeApp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn php_generate_constructor_retains_editor_undo_without_python_picker() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.php");
+        let source = "<?php\nclass User\n{\n    private string $name;\n}\n";
+        std::fs::write(&path, source).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(dir.path());
+        let mut app = IdeApp::new(settings, Some(dir.path().to_path_buf()));
+        app.open_file(&path);
+        let index = app.active.unwrap();
+        app.tabs[index].state.set_carets(vec![crate::editor::Caret::at(TextSize::new(
+            source.find("private string").unwrap() as u32,
+        ))]);
+        app.generate_member("Constructor".into());
+        assert!(app.php_editor.generate.is_some());
+        assert!(!app.generate_methods.active());
+        app.apply_php_generate();
+        assert!(app.tabs[index].state.doc.text().contains("function __construct"));
+        assert!(app.tabs[index].state.undo());
+        assert_eq!(app.tabs[index].state.doc.text(), source);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+    }
+}
+
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     fn fixture(source: &str) -> (IdeApp, tempfile::TempDir, PathBuf) {
