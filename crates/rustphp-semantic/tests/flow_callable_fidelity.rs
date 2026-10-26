@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Public producer fidelity first; does not revise prior private guard inputs.
 use rustphp_semantic::{db::Analysis, flow, infer::Inferer, types::Type};
 use rustphp_syntax::ast::{self, AstNode};

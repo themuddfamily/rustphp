@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 use rustphp_semantic::{db::Analysis, infer::Inferer, types::Type};
 use rustphp_syntax::ast::{self, AstNode};
 use std::{collections::BTreeSet, path::Path};

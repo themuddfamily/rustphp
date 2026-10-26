@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Member reference narrowing (roadmap "Narrowing"): `self.x`, `a.b.c`,
 //! `d["k"]` and `t[0]` narrow like names, keyed structurally; writes to the
 //! reference or a prefix retire the narrowing, calls keep it (pyright).

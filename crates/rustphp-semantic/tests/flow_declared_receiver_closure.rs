@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Finite standard receiver routes; no arbitrary runtime descriptor emulation.
 use rustphp_semantic::{db::Analysis, flow, infer::Inferer, types::Type};
 use rustphp_syntax::ast::{self, AstNode};

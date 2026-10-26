@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Public inference premises and flow consumers; Python source is not executed.
 use rustphp_semantic::{db::Analysis, flow, infer::Inferer, types::Type};
 use rustphp_syntax::ast::{self, AstNode};

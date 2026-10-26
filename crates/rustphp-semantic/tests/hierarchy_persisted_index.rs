@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Hierarchy queries (subclasses, Go to Implementation, method hierarchy)
 //! answer the same whether or not the persisted project index supplies class
 //! bases, including for files edited since they were indexed.

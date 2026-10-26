@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Fixed tuple Callable contracts: public inference premise before real flow assertion.
 use rustphp_semantic::{
     db::Analysis,

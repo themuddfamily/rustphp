@@ -11,6 +11,10 @@ pub mod diagnostics;
 pub mod format;
 pub mod help;
 mod http;
+#[cfg(feature = "python")]
+pub mod inspect;
+#[cfg(not(feature = "python"))]
+#[path = "inspect_php_only.rs"]
 pub mod inspect;
 pub mod instance;
 pub mod ipc;

@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Nested handler boundaries: real public semantic flow consumer.
 use rustphp_semantic::{db::Analysis, flow};
 use std::path::Path;

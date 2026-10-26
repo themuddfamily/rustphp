@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 use rustphp_semantic::{db::Analysis, module::ModuleResolver};
 #[test]
 fn attached_interpreter_libraries_survive_excluded_project_venv_with_nested_exclusion_respected() {

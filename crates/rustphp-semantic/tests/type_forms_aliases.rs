@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! `type[X]` class-object forms, generic type-alias specialisation and the
 //! real `collections` classes behind `typing.Counter`/`Deque`/... annotations.
 use rustphp_semantic::{db::Analysis, infer::Inferer};

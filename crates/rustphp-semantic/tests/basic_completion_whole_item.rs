@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Public Basic-completion providers and metadata needed by actual lookup acceptance.
 use rustphp_core::TextSize;
 use rustphp_semantic::{

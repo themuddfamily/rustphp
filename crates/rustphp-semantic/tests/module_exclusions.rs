@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 use rustphp_semantic::{db::Analysis, module::ModuleResolver};
 use std::path::Path;
 fn touch(path: &Path) {

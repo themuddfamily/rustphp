@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Fixture-only canonical declared Never shapes. Inferer premise precedes Flow.
 use rustphp_semantic::{db::Analysis, flow, infer::Inferer, types::Type};
 use rustphp_syntax::ast::{self, AstNode};

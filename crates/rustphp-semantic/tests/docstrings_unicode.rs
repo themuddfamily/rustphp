@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Structured documentation must retain Python Unicode names in every format.
 use rustphp_semantic::docstrings::{parse, render_markdown, DocstringFormat};
 

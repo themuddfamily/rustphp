@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Real bound overload producers before flow authority; Python source is not run.
 use rustphp_semantic::{db::Analysis, flow, infer::Inferer, types::Type};
 use rustphp_syntax::ast::{self, AstNode};

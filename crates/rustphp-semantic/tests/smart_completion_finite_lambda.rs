@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 use rustphp_core::TextSize;
 use rustphp_semantic::{
     completion2::{expected_type, smart_complete},

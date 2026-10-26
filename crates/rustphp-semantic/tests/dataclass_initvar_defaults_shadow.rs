@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 use rustphp_semantic::{db::Analysis, infer::Inferer, types::Type};
 use std::path::Path;
 fn with_class(source: &str, name: &str, check: impl FnOnce(&Inferer<'_>, Type)) {

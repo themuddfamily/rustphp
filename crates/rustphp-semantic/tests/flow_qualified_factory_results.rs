@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 use rustphp_semantic::{db::Analysis, flow, infer::Inferer, types::Type};
 use rustphp_syntax::ast::{self, AstNode};
 fn check(source: &str, modules: &[(&str, &str)], callee: &str, never: bool, reachable: bool) {

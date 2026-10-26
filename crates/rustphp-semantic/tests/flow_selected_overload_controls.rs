@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 use rustphp_semantic::{db::Analysis, flow};
 use std::path::Path;
 const PREFIX: &str="from typing import overload,Never\n@overload\ndef stop(value:int)->Never: ...\n@overload\ndef stop(value:str)->str: ...\ndef stop(value:int|str):\n    if isinstance(value,int): raise RuntimeError\n    return value\n";

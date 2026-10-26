@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Source-only proposals: premise failures must be reported separately from Flow gaps.
 use rustphp_semantic::{db::Analysis, flow, infer::Inferer, types::Type};
 use rustphp_syntax::ast::{self, AstNode};

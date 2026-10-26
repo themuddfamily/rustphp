@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 use rustphp_semantic::{db::Analysis, flow};
 use std::path::Path;
 fn check(source: &str, name: &str, visited: bool, bound: bool) {

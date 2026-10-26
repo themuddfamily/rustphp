@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 use rustphp_semantic::types::{Param, ParamKind, Signature, Type};
 use std::{path::Path, sync::Arc};
 fn signature() -> Arc<Signature> {

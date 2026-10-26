@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Public Never premise and actual flow consumer, not arbitrary metaclass execution.
 use rustphp_semantic::{
     db::Analysis,

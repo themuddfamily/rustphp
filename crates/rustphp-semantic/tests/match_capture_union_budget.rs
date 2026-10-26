@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Positional class-pattern captures on a union subject keep their projection
 //! when the class's authority is proved once per class rather than per arm.
 use rustphp_semantic::{db::Analysis, infer::Inferer};

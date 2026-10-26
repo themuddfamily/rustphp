@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! PEP 695 class header uses its own type parameter, not a later outer local.
 use rustphp_semantic::{db::Analysis, flow};
 use std::path::Path;

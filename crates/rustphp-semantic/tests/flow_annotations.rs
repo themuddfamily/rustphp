@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Runtime reaching definitions must distinguish annotation declarations from stores.
 use rustphp_semantic::{db::Analysis, flow, scope::BindingKind};
 use std::path::Path;

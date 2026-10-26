@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Whole Stubs feature: package ownership, explicit roots, and bundled fallback.
 use rustphp_semantic::module::{ModuleResolver, ModuleSource};
 use std::path::Path;

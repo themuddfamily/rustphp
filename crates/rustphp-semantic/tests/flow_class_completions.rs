@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Class construction is eager; its namespace is distinct from outer locals.
 use rustphp_semantic::{db::Analysis, flow};
 use std::path::Path;

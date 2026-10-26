@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Negative authority controls for canonical stacked descriptor overloads.
 use rustphp_semantic::{db::Analysis, flow, infer::Inferer, types::Type};
 use rustphp_syntax::ast::{self, AstNode};

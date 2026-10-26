@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Public premises for finite remaining declared terminal producers; unexecuted.
 use rustphp_semantic::{db::Analysis, flow, infer::Inferer, types::Type};
 use rustphp_syntax::ast::{self, AstNode};

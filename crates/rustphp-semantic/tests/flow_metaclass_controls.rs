@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Additive captured-authority controls; original public Never-premise tests unchanged.
 use rustphp_semantic::{
     db::Analysis,

@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Impossible constant branches must neither record reads nor publish exit edges.
 use rustphp_semantic::{db::Analysis, flow};
 use std::path::Path;

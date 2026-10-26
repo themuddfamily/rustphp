@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Standard protocol invocation, consumption, and exhaustion are distinct events.
 use rustphp_semantic::{
     db::Analysis,

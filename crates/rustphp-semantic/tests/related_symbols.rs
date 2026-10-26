@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 use rustphp_semantic::{db::Analysis, template_context, TextSize};
 use std::path::Path;
 #[test]

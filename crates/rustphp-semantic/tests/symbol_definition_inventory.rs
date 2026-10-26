@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 use rustphp_semantic::{db::Analysis, scope::BindingKind};
 use std::path::Path;
 #[test]

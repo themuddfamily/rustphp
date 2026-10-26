@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! TypeVar solving through protocols, truthiness-aware `and`/`or` values and
 //! iteration through the legacy `__getitem__` protocol and canonical classes.
 use rustphp_semantic::{db::Analysis, infer::Inferer};

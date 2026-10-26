@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 //! Constructor result authority through maintained public APIs; baseline fixtures.
 use rustphp_semantic::{
     db::Analysis,
