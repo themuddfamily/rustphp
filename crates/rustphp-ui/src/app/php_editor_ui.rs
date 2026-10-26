@@ -677,9 +677,13 @@ impl IdeApp {
             Some(template_set.render(template, &vars))
         };
         let edits: Vec<(TextRange, String)> = match dialog.mode {
-            GenerateMode::Constructor => {
-                generate::constructor(facts, &fields, dialog.parent_params.as_deref(), &options)
-            }
+            GenerateMode::Constructor => generate::constructor_with(
+                facts,
+                &fields,
+                dialog.parent_params.as_deref(),
+                &options,
+                &render,
+            ),
             GenerateMode::Getters | GenerateMode::Setters | GenerateMode::GettersSetters => {
                 let getters = dialog.mode != GenerateMode::Setters;
                 let setters = dialog.mode != GenerateMode::Getters;
@@ -913,6 +917,51 @@ mod tests {
             keys.contains(&"Implement Methods…".to_string())
                 && keys.contains(&"PHPDoc Comment".to_string())
         );
+    }
+
+    #[test]
+    fn project_code_template_override_generates_undoable_psr12_constructor_and_accessors() {
+        use rustphp_templates::file::{self as ft, FileTemplate, TemplateStore};
+        let (mut app, dir, _) = php_app(CODE);
+        let mut store = TemplateStore::default();
+        store.upsert(true, FileTemplate::new(
+            "PHP Constructor", "php", "",
+            "public function __construct(${PARAM_LIST})\n{\n    // project constructor\n${BODY}\n}", "",
+        ));
+        store.upsert(true, FileTemplate::new(
+            "PHP Getter Method", "php", "",
+            "public function ${GET_OR_IS}${NAME}(): ${RETURN_TYPE}\n{\n    // project getter\n    return \\$this->${FIELD_NAME};\n}", "",
+        ));
+        store.upsert(true, FileTemplate::new(
+            "PHP Setter Method", "php", "",
+            "public function set${NAME}(${TYPE_HINT} \\$${PARAM_NAME}): ${RETURN_TYPE}\n{\n    // project setter\n    \\$this->${FIELD_NAME} = \\$${PARAM_NAME};\n}", "",
+        ));
+        ft::save_store(&ft::project_store_path(dir.path()), &store).unwrap();
+        let i = app.active.unwrap();
+        caret(&mut app, CODE.find("private string").unwrap());
+        assert!(app.php_generate("Constructor"));
+        app.php_editor.generate.as_mut().unwrap().fields[1].1 = false;
+        app.apply_php_generate();
+        let text = app.tabs[i].state.doc.text();
+        assert!(text.contains("    public function __construct(string $name)\n    {\n        // project constructor\n        $this->name = $name;\n    }"), "{text}");
+        assert!(app.tabs[i].state.undo());
+        assert_eq!(app.tabs[i].state.doc.text(), CODE);
+        assert!(app.php_generate("Getters and Setters"));
+        app.php_editor.generate.as_mut().unwrap().options.fluent = true;
+        app.apply_php_generate();
+        let text = app.tabs[i].state.doc.text();
+        assert!(
+            text.contains("        // project getter\n        return $this->name;"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "        // project setter\n        $this->name = $name;\n        return $this;"
+            ),
+            "{text}"
+        );
+        assert!(app.tabs[i].state.undo());
+        assert_eq!(app.tabs[i].state.doc.text(), CODE);
     }
 
     #[test]
