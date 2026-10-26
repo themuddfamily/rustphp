@@ -29,11 +29,27 @@ struct WorklogOwner {
     request: u64,
     root: PathBuf,
     session: u64,
+    #[cfg(feature = "python")]
     analysis: std::sync::Weak<Analysis>,
     tracker: Tracker,
     task: String,
     remote: String,
     item: WorkItem,
+}
+impl WorklogOwner {
+    fn belongs_to(&self, project: Option<&Project>, session: u64) -> bool {
+        let Some(project) = project else {
+            return false;
+        };
+        if self.root != project.root || self.session != session {
+            return false;
+        }
+        #[cfg(feature = "python")]
+        if !std::sync::Weak::ptr_eq(&self.analysis, &Arc::downgrade(&project.analysis)) {
+            return false;
+        }
+        true
+    }
 }
 impl Drop for Workspace {
     fn drop(&mut self) {
@@ -449,6 +465,7 @@ if let Some(url)=&task.url{ui.hyperlink_to("Open issue",url);}});
                     request: 0,
                     root: root.clone(),
                     session: self.file_session,
+                    #[cfg(feature = "python")]
                     analysis: Arc::downgrade(&self.project.as_ref().unwrap().analysis),
                     tracker: server.clone(),
                     task: task.clone(),
@@ -538,11 +555,7 @@ if let Some(url)=&task.url{ui.hyperlink_to("Open issue",url);}});
             })
     }
     fn worklog_request_current(&self, owner: &WorklogOwner) -> bool {
-        self.file_session == owner.session
-            && self.project.as_ref().is_some_and(|project| {
-                project.root == owner.root
-                    && std::sync::Weak::ptr_eq(&owner.analysis, &Arc::downgrade(&project.analysis))
-            })
+        owner.belongs_to(self.project.as_ref(), self.file_session)
             && self.tasks.as_ref().is_some_and(|store| {
                 store
                     .tasks
@@ -576,6 +589,29 @@ if let Some(url)=&task.url{ui.hyperlink_to("Open issue",url);}});
                 work.sending_owner = None;
             }
         }
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn php_worklog_owner_rejects_previous_project_and_session() {
+        let root = tempfile::tempdir().unwrap();
+        let app = IdeApp::new(Settings::default(), Some(root.path().to_path_buf()));
+        let owner = WorklogOwner {
+            request: 1,
+            root: root.path().to_path_buf(),
+            session: app.file_session,
+            tracker: Tracker::default(),
+            task: "composer-task".into(),
+            remote: "1".into(),
+            item: WorkItem::default(),
+        };
+        assert!(owner.belongs_to(app.project.as_ref(), app.file_session));
+        assert!(!owner.belongs_to(app.project.as_ref(), app.file_session.wrapping_add(1)));
+        assert!(!owner.belongs_to(None, app.file_session));
     }
 }
 
