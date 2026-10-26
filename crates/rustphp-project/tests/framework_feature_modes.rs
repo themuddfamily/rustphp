@@ -22,16 +22,28 @@ fn php_frontend_templates_remain_available_in_both_feature_modes() {
 #[test]
 fn python_framework_scaffolds_and_project_policy_remain_available() {
     let options = TemplateOptions::default();
-    for kind in [ProjectKind::Django, ProjectKind::Flask, ProjectKind::FastApi] {
+    for kind in [
+        ProjectKind::Django,
+        ProjectKind::Flask,
+        ProjectKind::FastApi,
+    ] {
         let template = plan(kind, &options).expect("opt-in framework scaffold");
         assert!(!template.entry_files.is_empty());
-        assert!(template.files.iter().any(|file| file.path.extension().is_some_and(|ext| ext == "py")));
+        assert!(template
+            .files
+            .iter()
+            .any(|file| file.path.extension().is_some_and(|ext| ext == "py")));
     }
     let mut model = ProjectModel::default();
     model.frameworks.django = true;
     let serialized = serde_json::to_value(&model).unwrap();
     assert_eq!(serialized["frameworks"]["django"], true);
-    assert!(serde_json::from_value::<ProjectModel>(serialized).unwrap().frameworks.django);
+    assert!(
+        serde_json::from_value::<ProjectModel>(serialized)
+            .unwrap()
+            .frameworks
+            .django
+    );
 }
 
 #[cfg(not(feature = "python"))]
@@ -39,9 +51,19 @@ fn python_framework_scaffolds_and_project_policy_remain_available() {
 fn php_only_mode_rejects_python_scaffolds_without_losing_python_policy() {
     assert_eq!(
         ProjectKind::all(),
-        &[ProjectKind::Empty, ProjectKind::Angular, ProjectKind::React, ProjectKind::Vue, ProjectKind::Html5]
+        &[
+            ProjectKind::Empty,
+            ProjectKind::Angular,
+            ProjectKind::React,
+            ProjectKind::Vue,
+            ProjectKind::Html5
+        ]
     );
-    for kind in [ProjectKind::Django, ProjectKind::Flask, ProjectKind::FastApi] {
+    for kind in [
+        ProjectKind::Django,
+        ProjectKind::Flask,
+        ProjectKind::FastApi,
+    ] {
         let message = plan(kind, &TemplateOptions::default()).unwrap_err();
         assert!(message.contains("python feature"));
     }

@@ -53,7 +53,13 @@ impl ProjectKind {
     pub fn all() -> &'static [Self] {
         #[cfg(not(feature = "python"))]
         {
-            return &[Self::Empty, Self::Angular, Self::React, Self::Vue, Self::Html5];
+            return &[
+                Self::Empty,
+                Self::Angular,
+                Self::React,
+                Self::Vue,
+                Self::Html5,
+            ];
         }
         #[cfg(feature = "python")]
         &[
