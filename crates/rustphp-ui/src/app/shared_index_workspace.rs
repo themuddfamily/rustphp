@@ -4,6 +4,7 @@ use super::*;
 use crate::shared_index_download::{self, Ready, Request};
 #[cfg(feature = "python")]
 use rustphp_core::{TaskHandle, TaskManager};
+#[cfg(feature = "python")]
 #[derive(Default)]
 pub(super) struct State {
     #[cfg(feature = "python")]
