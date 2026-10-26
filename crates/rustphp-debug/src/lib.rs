@@ -1,7 +1,8 @@
-//! RustPHP IDE — debugger: DAP client speaking to `debugpy` (roadmap §3.3).
+//! RustPHP debugger: shared DAP client, PHP DBGp bridge, and optional Python backend.
 
 pub mod backend_tasks;
 pub mod backend_workspace;
+#[cfg(feature = "python")]
 mod bootstrap;
 pub mod dap;
 pub mod model;
@@ -47,6 +48,38 @@ mod feature_gate_tests {
             .unwrap()
             .to_string()
             .contains("requires the python feature"));
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_build_rejects_debugpy_before_opening_a_transport() {
+        let error = crate::DebugSession::attach_adapter(
+            "127.0.0.1",
+            65535,
+            crate::DebugOptions::default(),
+            Default::default(),
+            "debugpy",
+        )
+        .err()
+        .expect("debugpy must not connect in a PHP-only build");
+        assert_eq!(error.to_string(), crate::session::PYTHON_UNAVAILABLE);
+
+        let error = crate::DebugSession::launch(
+            1,
+            &rustphp_project::RunConfig::default(),
+            None,
+            std::path::Path::new("."),
+            crate::LaunchSetup::default(),
+        )
+        .err()
+        .expect("debugpy must not spawn in a PHP-only build");
+        assert_eq!(error.to_string(), crate::session::PYTHON_UNAVAILABLE);
+    }
+
+    #[cfg(feature = "python")]
+    #[test]
+    fn python_build_embeds_debugpy_bootstrap() {
+        assert!(crate::bootstrap::PYTHON.contains("debugpy.listen"));
     }
 
     #[test]

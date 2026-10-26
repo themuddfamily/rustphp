@@ -1,15 +1,19 @@
-//! A debug session: launches the debuggee under debugpy and drives the DAP
-//! state machine (breakpoints, stepping, threads, frames, variables, watches,
-//! the debug console).
+//! A debug session: drives the shared DAP state machine (breakpoints, stepping,
+//! threads, frames, variables and watches) and optionally launches debugpy.
 
 use crate::port::DebugPortLease;
 use std::collections::{HashMap, HashSet};
+#[cfg(any(feature = "python", test))]
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::Child;
+#[cfg(any(feature = "python", test))]
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{unbounded, Receiver, Sender};
+use crossbeam_channel::{unbounded, Receiver};
+#[cfg(any(feature = "python", test))]
+use crossbeam_channel::Sender;
 use rustphp_project::{Interpreter, RunConfig};
 use rustphp_run::{OutputChunk, OutputKind};
 use serde_json::{json, Value};
@@ -238,6 +242,7 @@ pub struct DebugSession {
     completion_seq: u64,
     /// "Process finished with exit code N" was printed.
     exit_reported: bool,
+    #[cfg(feature = "python")]
     endpoint: Option<crate::bootstrap::PendingEndpoint>,
     // Last field: release after transport/child fields and explicit teardown.
     _port_lease: DebugPortLease,
@@ -246,8 +251,6 @@ pub struct DebugSession {
 /// Collects runtime types in the debuggee (Settings › Debugger › "Collect run-time types").
 #[cfg(feature = "python")]
 const RUNTIME_TYPES_SOURCE: &str = include_str!("backend_runtime_types.py");
-#[cfg(not(feature = "python"))]
-const RUNTIME_TYPES_SOURCE: &str = "";
 
 /// The error of the debugpy / pydevd entry points in a build without the
 /// `python` feature (the PHP-only `rustphp` binary).
@@ -323,6 +326,11 @@ impl DebugSession {
         listen: bool,
         shared_lease: Option<DebugPortLease>,
     ) -> anyhow::Result<Self> {
+        #[cfg(not(feature = "python"))]
+        anyhow::ensure!(
+            !matches!(adapter_id, "debugpy" | "pydevd" | "pydevd-legacy"),
+            PYTHON_UNAVAILABLE
+        );
         anyhow::ensure!(
             !host.trim().is_empty() && port != 0,
             "Specify adapter host and nonzero port"
@@ -403,12 +411,14 @@ impl DebugSession {
             errors: Vec::new(),
             completion_seq: 0,
             exit_reported: false,
+            #[cfg(feature = "python")]
             endpoint: None,
             _port_lease: lease,
         })
     }
 
     /// Launches `cfg` under `python -m debugpy --listen` and connects.
+    #[cfg(feature = "python")]
     pub fn launch(
         id: u64,
         cfg: &RunConfig,
@@ -427,6 +437,19 @@ impl DebugSession {
         )
     }
 
+    /// Refuses Python launches in a PHP-only build before opening a port or spawning.
+    #[cfg(not(feature = "python"))]
+    pub fn launch(
+        _id: u64,
+        _cfg: &RunConfig,
+        _interpreter: Option<&Interpreter>,
+        _project_root: &Path,
+        _setup: LaunchSetup,
+    ) -> anyhow::Result<DebugSession> {
+        anyhow::bail!(PYTHON_UNAVAILABLE)
+    }
+
+    #[cfg(feature = "python")]
     fn launch_on_port(
         id: u64,
         cfg: &RunConfig,
@@ -564,6 +587,7 @@ impl DebugSession {
             errors: Vec::new(),
             completion_seq: 0,
             exit_reported: false,
+            #[cfg(feature = "python")]
             endpoint: None,
             _port_lease: port_lease,
         };
@@ -666,6 +690,7 @@ impl DebugSession {
             push_chunk(&mut self.output, chunk);
             changed = true;
         }
+        #[cfg(feature = "python")]
         if let Some(result) =
             self.endpoint
                 .as_ref()
@@ -721,6 +746,7 @@ impl DebugSession {
         }
         // debugpy ended before the debugger could connect (an option it does not
         // accept, debugpy not installed…): say why now, not when connecting times out.
+        #[cfg(feature = "python")]
         if self.state == DebugState::Starting
             && self.client.as_ref().is_none_or(|c| !c.is_connected())
         {
@@ -2342,6 +2368,7 @@ impl DebugSession {
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
+        #[cfg(feature = "python")]
         self.endpoint = None;
         if let Some(child) = &mut self.child {
             let _ = child.kill();
@@ -2371,6 +2398,7 @@ impl DebugSession {
     }
 
     /// The debuggee exited before the debugger connected: the session failed.
+    #[cfg(feature = "python")]
     fn fail_before_connecting(&mut self, code: Option<i32>) {
         // Its last output (the reason) is in the pipes, which close at the exit.
         let deadline = Instant::now() + Duration::from_millis(300);
@@ -2387,6 +2415,7 @@ impl DebugSession {
         self.state = DebugState::Failed(message);
         // No adapter is coming: stop connecting.
         self.client = None;
+        #[cfg(feature = "python")]
         self.endpoint = None;
     }
 }
@@ -2394,6 +2423,7 @@ impl DebugSession {
 impl Drop for DebugSession {
     fn drop(&mut self) {
         self.stop_javascript_children();
+        #[cfg(feature = "python")]
         self.endpoint = None;
         self.client = None;
         if let Some(mut child) = self.child.take() {
@@ -2436,6 +2466,7 @@ fn unquote_python_str(s: &str) -> Option<String> {
     Some(out)
 }
 
+#[cfg(any(feature = "python", test))]
 fn spawn_reader<R: std::io::Read + Send + 'static>(
     reader: R,
     kind: OutputKind,
@@ -2487,6 +2518,7 @@ fn push_chunk(output: &mut Vec<OutputChunk>, chunk: OutputChunk) {
 /// Why a debuggee that exited before the debugger connected failed (`code`:
 /// its exit code), from the last line it wrote to stderr; and, when debugpy is
 /// missing, how to install it.
+#[cfg(any(feature = "python", test))]
 fn startup_failure(code: Option<i32>, output: &[OutputChunk]) -> (String, Option<&'static str>) {
     let stderr: String = output
         .iter()
@@ -2658,6 +2690,7 @@ mod tests {
         false
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn failed_spawn_releases_its_port_lease() {
         let dir = tempfile::tempdir().unwrap();
@@ -3930,7 +3963,7 @@ mod tests {
 #[cfg(test)]
 mod port_handoff_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod bootstrap_tests;
 
 mod protocol_requests;
