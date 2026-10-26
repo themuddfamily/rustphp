@@ -29,6 +29,7 @@ pub fn inspect_with_inputs(source: &str, path: &Path, inputs: &Inputs) -> Vec<Pr
     }
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    #[cfg(feature = "python")]
     if matches!(ext, "j2" | "jinja" | "jinja2" | "djhtml" | "html" | "txt") {
         if let Some(root) = &inputs.root {
             for link in rustphp_semantic::framework_templates::links(source) {
