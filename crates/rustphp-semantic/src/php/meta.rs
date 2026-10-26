@@ -386,11 +386,17 @@ impl PhpMeta {
 
     /// The values `expectedReturnValues()` declares for `call`.
     pub fn expected_returns(&self, db: &PhpDb, call: &Called) -> Vec<MetaValue> {
-        self.expected_returns
-            .iter()
-            .filter(|(target, _)| Self::names(db, target, call))
-            .flat_map(|(_, v)| v.iter().cloned())
-            .collect()
+        let mut out = Vec::new();
+        for (target, values) in &self.expected_returns {
+            if Self::names(db, target, call) {
+                for value in values {
+                    if !out.contains(value) {
+                        out.push(value.clone());
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Whether `call` never returns (`exitPoint()`).

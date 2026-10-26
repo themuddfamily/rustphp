@@ -79,6 +79,58 @@ fn directives(text: &str) -> (Options, Vec<String>) {
 }
 
 #[test]
+fn metadata_insights_use_indexed_files_and_resolved_attributes() {
+    let code = include_str!("../../tests/fixtures/php-metadata-insights/metadata_insights.php");
+    let path = PathBuf::from("/project/metadata_insights.php");
+    let meta = PathBuf::from("/project/.rustphp.meta.php");
+    let metadata = "<?php namespace rustphp_META { expectedReturnValues(\\Fixture\\status(), 'ok', 'error'); exitPoint(\\Fixture\\abort()); }";
+    let db = db_with(&[(path.clone(), code.into()), (meta, metadata.into())]);
+    let problems = inspect(&db, &path);
+    let matching = |id| problems.iter().filter(|p| p.diagnostic.code == id).count();
+    assert_eq!(
+        matching(UNEXPECTED_RETURN_VALUE),
+        2,
+        "{}",
+        render(code, &problems)
+    );
+    assert_eq!(matching(UNREACHABLE), 1, "{}", render(code, &problems));
+
+    // Attribute aliases work independently of the .rustphp.meta.php file.
+    let only_attributes = db_with(&[(path.clone(), code.into())]);
+    let problems = inspect(&only_attributes, &path);
+    assert_eq!(
+        problems
+            .iter()
+            .filter(|p| p.diagnostic.code == UNEXPECTED_RETURN_VALUE)
+            .count(),
+        1
+    );
+    assert_eq!(
+        problems
+            .iter()
+            .filter(|p| p.diagnostic.code == UNREACHABLE)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn metadata_insights_ignore_unknown_values_and_unresolved_calls() {
+    let path = PathBuf::from("/project/unknown.php");
+    let code = "<?php namespace Fixture; function status() {} if (status() === 'other') {} missing(); echo 1;";
+    let meta = "<?php namespace rustphp_META { expectedReturnValues(\\Fixture\\status(), SOME_DYNAMIC_CONSTANT); exitPoint(\\Fixture\\missing()); }";
+    let db = db_with(&[
+        (path.clone(), code.into()),
+        (PathBuf::from("/project/.rustphp.meta.php"), meta.into()),
+    ]);
+    let problems = inspect(&db, &path);
+    assert!(!problems.iter().any(|p| matches!(
+        p.diagnostic.code.as_str(),
+        UNEXPECTED_RETURN_VALUE | UNREACHABLE
+    )));
+}
+
+#[test]
 fn golden_fixtures() {
     let mut names: Vec<PathBuf> = std::fs::read_dir(fixtures())
         .unwrap()
