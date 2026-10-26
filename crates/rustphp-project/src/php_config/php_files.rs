@@ -108,7 +108,7 @@ pub fn complete(source: &str, path: &Path, offset: usize) -> Vec<Suggestion> {
         .char_indices()
         .filter(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
         .map(|(i, c)| i + c.len_utf8())
-        .last()
+        .next_back()
         .unwrap_or(0);
     if config == Kind::CsFixer && prefix[..start].ends_with('@') {
         start -= 1;

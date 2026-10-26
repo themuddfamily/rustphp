@@ -356,9 +356,16 @@ impl IdeApp {
                         self.data_files.message = if diagnostics.is_empty() {
                             "Valid PHP configuration syntax (not executed)".into()
                         } else {
-                            format!("{} PHP syntax issue(s): {}", diagnostics.len(),
-                                diagnostics.iter().take(3).map(|d| d.message.as_str())
-                                    .collect::<Vec<_>>().join("; "))
+                            format!(
+                                "{} PHP syntax issue(s): {}",
+                                diagnostics.len(),
+                                diagnostics
+                                    .iter()
+                                    .take(3)
+                                    .map(|d| d.message.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("; ")
+                            )
                         };
                     }
                     return;
