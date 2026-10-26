@@ -333,7 +333,7 @@ impl IdeApp {
         let db = p.analysis.clone();
         let scope = self
             .project_scope()
-            .unwrap_or_else(|| rustphp_project::ProjectScope::new(root));
+            .unwrap_or_else(|| rustphp_project::ProjectScope::new(root.clone()));
         // Open editors' texts are what gets inspected.
         self.sync_open_tabs_now();
         #[cfg(feature = "python")]
