@@ -484,6 +484,7 @@ mod tests {
         let root = PathBuf::from("/rustphp-stripe-test-project");
         app.project = Some(Project {
             tree: ProjectTree::new(root.clone()),
+            #[cfg(feature = "python")]
             analysis: Arc::new(Analysis::for_project(&root)),
             run_configs: RunConfigStore::default(),
             root,
@@ -748,6 +749,21 @@ mod tests {
             },
         )
         .drop_without_applying_deltas();
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_stripes_keep_shared_tools_without_python_tools() {
+        let app = app_with_project();
+        let tools: Vec<_> = (0..4)
+            .flat_map(|edge| app.placed_stripe_tools(edge))
+            .collect();
+        assert!(tools.iter().any(|(tool, _, _)| {
+            *tool == StripeTool::Bottom(BottomTool::Terminal)
+        }));
+        assert!(tools.iter().all(|(tool, _, _)| {
+            !matches!(tool, StripeTool::Bottom(bottom) if bottom.python_only())
+        }));
     }
 
     #[test]
