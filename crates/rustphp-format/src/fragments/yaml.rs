@@ -107,7 +107,9 @@ pub(super) fn format(source: &str) -> Result<String, Error> {
     {
         return Err(Error::Unsafe("Overlapping YAML trivia edits".into()));
     }
-    let output = rustphp_semantic::edit_helpers::try_apply_edits(source, &edits)
+    // Shared syntax edits enforce byte boundaries and avoid pulling in the
+    // Python-only semantic edit helpers for YAML formatting.
+    let output = rustphp_syntax::printer::apply_text_edits(source, &edits)
         .map_err(|error| Error::Unsafe(error.to_string()))?;
     let after =
         rustphp_syntax::yaml::parse(&output).map_err(|error| Error::Unsafe(error.message))?;

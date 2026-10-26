@@ -21,6 +21,16 @@ fn with(pairs: &[(&str, &str)]) -> PhpStyle {
     style
 }
 
+// The PHP formatter must remain usable when Python semantic APIs are absent.
+#[cfg(not(feature = "python"))]
+#[test]
+fn php_formatting_without_python_semantics() {
+    assert_eq!(
+        fmt("<?php\n$a=$b+$c*2;foo($a,$b);\n"),
+        "<?php\n\n$a = $b + $c * 2;\nfoo($a, $b);\n"
+    );
+}
+
 #[test]
 fn spaces_around_operators_and_commas() {
     assert_eq!(
