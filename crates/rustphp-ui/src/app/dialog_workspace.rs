@@ -379,15 +379,19 @@ impl IdeApp {
     fn rebuild_dialog_caches(&mut self) -> bool {
         self.vfs.clear_cached_snapshots();
         let root = self.project.as_ref().map(|project| project.root.clone());
-        if let Some(root) = &root {
+        if let Some(_root) = &root {
             if let Some(project) = &mut self.project {
-                project.analysis = Arc::new(Analysis::for_project(root));
+                #[cfg(feature = "python")]
+                {
+                    project.analysis = Arc::new(Analysis::for_project(_root));
+                }
                 project.tree.invalidate_all();
             }
             for tab in &mut self.tabs {
                 tab.state.semantic_version = None;
                 tab.state.synced_version = None;
             }
+            #[cfg(feature = "python")]
             self.apply_interpreter_paths();
             self.symbol_indexes.rebuild_project();
             self.symbol_indexes.rebuild_library();
