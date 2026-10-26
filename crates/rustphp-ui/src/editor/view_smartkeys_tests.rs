@@ -102,6 +102,7 @@ fn actual_double_click_uses_effective_camel_humps_and_preserves_source_history()
     }
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn ctrl_w_mixed_carets_use_hump_and_syntax_fallback_with_one_shrink_history() {
     let ctx = context();
@@ -190,6 +191,7 @@ fn end_and_shift_end_honor_effective_setting_and_keep_selection_anchor() {
     }
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn actual_paste_reformat_is_opt_in_and_one_undo_redo_preserves_unrelated_bytes() {
     for mode in [
@@ -228,6 +230,7 @@ fn actual_paste_reformat_is_opt_in_and_one_undo_redo_preserves_unrelated_bytes()
     }
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn connected_multicaret_reformat_keeps_column_literal_and_readonly_paste_safe() {
     let settings = EditorSettings {
@@ -294,4 +297,55 @@ fn connected_multicaret_reformat_keeps_column_literal_and_readonly_paste_safe() 
     );
     assert_eq!(literal.doc.text(), before);
     assert_eq!(literal.doc.version(), version);
+}
+
+#[test]
+fn php_view_multicaret_paste_is_one_undo_and_respects_readonly() {
+    let source = "<?php\n$a = old;\n$b = old;\n";
+    let mut state = EditorState::from_text(source, Language::Php);
+    state.set_carets(
+        source
+            .match_indices("old")
+            .map(|(start, _)| {
+                Caret::new(
+                    TextSize::new(start as u32),
+                    TextSize::new((start + 3) as u32),
+                )
+            })
+            .collect(),
+    );
+    let ctx = context();
+    let mut view = EditorView::new(egui::Id::new("php-multicaret-paste"));
+    let settings = EditorSettings {
+        reformat_on_paste: rustphp_settings::ReformatOnPaste::IndentBlock,
+        ..Default::default()
+    };
+    frame(&ctx, &mut state, &mut view, &settings, 0.0, vec![]);
+    frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        &settings,
+        0.1,
+        vec![egui::Event::Paste("1+2".into())],
+    );
+    let expected = "<?php\n$a = 1+2;\n$b = 1+2;\n";
+    assert_eq!(state.doc.text(), expected);
+    assert!(state.undo());
+    assert_eq!(state.doc.text(), source);
+    assert!(state.redo());
+    assert_eq!(state.doc.text(), expected);
+
+    state.doc.set_read_only(true);
+    let version = state.doc.version();
+    frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        &settings,
+        0.2,
+        vec![egui::Event::Paste("changed".into())],
+    );
+    assert_eq!(state.doc.text(), expected);
+    assert_eq!(state.doc.version(), version);
 }
