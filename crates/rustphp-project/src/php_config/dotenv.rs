@@ -3,7 +3,9 @@
 //! project-specific suggestions without changing how files are loaded.
 
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use rustphp_syntax::php::{self, PhpToken, PhpTokenKind as K};
 
 use crate::config::parse_env_file;
 
@@ -244,9 +246,265 @@ pub fn documentation_at(text: &str, offset: usize) -> Option<String> {
         .map(|(key, source, doc)| format!("**{key}** ({source})\n\n{doc}"))
 }
 
+/// A dotenv declaration or a statically known PHP read of the same key.
+/// Ranges cover the key itself, excluding PHP string quotes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reference {
+    pub path: PathBuf,
+    pub range: Range<usize>,
+    pub name: String,
+    pub declaration: bool,
+}
+
+fn valid_key(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+/// The literal key in a PHP string token, without evaluating interpolation or
+/// escape sequences. Dynamic expressions cannot be linked to one declaration.
+fn literal_key(source: &str, token: &PhpToken) -> Option<(String, Range<usize>)> {
+    if token.kind != K::ConstantEncapsedString {
+        return None;
+    }
+    let text = token.text(source);
+    let quote = *text.as_bytes().first()?;
+    if !matches!(quote, b'\'' | b'"') || text.as_bytes().last() != Some(&quote) {
+        return None;
+    }
+    let name = text.get(1..text.len().checked_sub(1)?)?;
+    valid_key(name).then(|| {
+        let start = usize::from(token.range.start()) + 1;
+        (name.to_string(), start..start + name.len())
+    })
+}
+
+/// Resolve literal `env('KEY')`, `getenv('KEY')`, and `$_ENV['KEY']` reads.
+/// PHP tokens prevent comments, inline HTML, and unrelated string contents
+/// from appearing as references. Member calls and namespaced helpers are not
+/// assumed to read dotenv values.
+pub fn php_references(source: &str, path: &Path) -> Vec<Reference> {
+    let (tokens, _) = php::tokenize(source);
+    let significant: Vec<_> = tokens
+        .iter()
+        .filter(|token| !matches!(token.kind, K::Whitespace | K::Comment | K::DocComment))
+        .collect();
+    let mut references = Vec::new();
+    for (index, token) in significant.iter().enumerate() {
+        let text = token.text(source);
+        let previous = index.checked_sub(1).and_then(|i| significant.get(i));
+        let next = significant.get(index + 1);
+        let array_access = token.kind == K::Variable
+            && text == "$_ENV"
+            && next.is_some_and(|next| next.kind == K::LBracket);
+        let function_call = matches!(token.kind, K::String | K::NameFullyQualified)
+            && matches!(
+                text.trim_start_matches('\\').to_ascii_lowercase().as_str(),
+                "env" | "getenv"
+            )
+            && next.is_some_and(|next| next.kind == K::LParen)
+            && !previous.is_some_and(|prev| {
+                matches!(
+                    prev.kind,
+                    K::Function
+                        | K::ObjectOperator
+                        | K::NullsafeObjectOperator
+                        | K::DoubleColon
+                        | K::New
+                        | K::NsSeparator
+                )
+            });
+        if !(array_access || function_call) {
+            continue;
+        }
+        let (Some(literal), Some(close)) = (significant.get(index + 2), significant.get(index + 3))
+        else {
+            continue;
+        };
+        if !matches!(close.kind, K::RParen | K::Comma) && !array_access {
+            continue;
+        }
+        if array_access && close.kind != K::RBracket {
+            continue;
+        }
+        if let Some((name, range)) = literal_key(source, literal) {
+            references.push(Reference {
+                path: path.to_path_buf(),
+                range,
+                name,
+                declaration: false,
+            });
+        }
+    }
+    references
+}
+
+/// Return the dotenv key under the caret in a declaration or PHP read.
+/// Use this with `project_references` from a background task, not on a UI frame.
+pub fn key_at(source: &str, path: &Path, offset: usize) -> Option<String> {
+    let references = if is_dotenv(path) {
+        assignment_lines(source)
+            .into_iter()
+            .filter(|(_, name)| valid_key(name))
+            .map(|(range, name)| Reference {
+                path: path.to_path_buf(),
+                range,
+                name,
+                declaration: true,
+            })
+            .collect()
+    } else if matches!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some("php" | "phtml" | "inc")
+    ) {
+        php_references(source, path)
+    } else {
+        Vec::new()
+    };
+    references
+        .into_iter()
+        .find(|reference| reference.range.contains(&offset))
+        .map(|reference| reference.name)
+}
+
+/// Find matching `.env*` declarations and literal PHP reads in project files.
+/// Walks respect ignore rules and skip vendor/build output, oversized files and
+/// symlinks; callers can cancel between files. Open editor buffers may override
+/// disk results at the UI boundary before showing Find Usages.
+pub fn project_references(root: &Path, key: &str, cancelled: impl Fn() -> bool) -> Vec<Reference> {
+    if !valid_key(key) {
+        return Vec::new();
+    }
+    let mut references = Vec::new();
+    let mut visited = 0usize;
+    for entry in ignore::WalkBuilder::new(root)
+        .hidden(false)
+        .git_ignore(false) // `.env` is normally ignored by Git but still belongs to this project.
+        .follow_links(false)
+        .filter_entry(|entry| {
+            !entry.path().components().any(|part| {
+                matches!(
+                    part.as_os_str().to_str(),
+                    Some("vendor" | "node_modules" | "target" | ".git")
+                )
+            })
+        })
+        .build()
+        .filter_map(Result::ok)
+    {
+        if cancelled() || visited >= 20_000 {
+            break;
+        }
+        let path = entry.path();
+        if entry.file_type().is_none_or(|kind| !kind.is_file())
+            || path.components().any(|part| {
+                matches!(
+                    part.as_os_str().to_str(),
+                    Some("vendor" | "node_modules" | "target" | ".git")
+                )
+            })
+        {
+            continue;
+        }
+        let dotenv = is_dotenv(path);
+        if !dotenv
+            && !matches!(
+                path.extension().and_then(|ext| ext.to_str()),
+                Some("php" | "phtml" | "inc")
+            )
+        {
+            continue;
+        }
+        visited += 1;
+        if std::fs::metadata(path).is_err_or(|meta| meta.len() > 1024 * 1024) {
+            continue;
+        }
+        let Ok(source) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        if dotenv {
+            references.extend(
+                assignment_lines(&source)
+                    .into_iter()
+                    .filter(|(_, name)| name == key)
+                    .map(|(range, name)| Reference {
+                        path: path.to_path_buf(),
+                        range,
+                        name,
+                        declaration: true,
+                    }),
+            );
+        } else {
+            references.extend(
+                php_references(&source, path)
+                    .into_iter()
+                    .filter(|r| r.name == key),
+            );
+        }
+    }
+    references.sort_by(|a, b| a.path.cmp(&b.path).then(a.range.start.cmp(&b.range.start)));
+    references
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn literal_php_reads_have_precise_ranges_without_dynamic_or_member_false_positives() {
+        let source = "<?php\n// env('DB_HOST')\n$x = env('DB_HOST', 'localhost');\n$y = getenv(\"DB_HOST\");\n$z = $_ENV['DB_HOST'];\n$other = $service->env('DB_HOST');\n$dynamic = env($name);\n$string = \"getenv('DB_HOST')\";\n$qualified = \\getenv('DB_HOST');\n";
+        let path = Path::new("/project/config/database.php");
+        let references = php_references(source, path);
+        assert_eq!(references.len(), 4, "{references:?}");
+        for reference in &references {
+            assert_eq!(&source[reference.range.clone()], "DB_HOST");
+            assert_eq!(reference.name, "DB_HOST");
+            assert_eq!(
+                key_at(source, path, reference.range.start),
+                Some("DB_HOST".into())
+            );
+        }
+        assert_eq!(key_at(source, path, source.find("$name").unwrap()), None);
+        assert!(php_references("<?php env('DB_' . $suffix);", path).is_empty());
+    }
+
+    #[test]
+    fn project_references_link_dotenv_declarations_to_php_reads() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        std::fs::create_dir_all(root.join("vendor/library")).unwrap();
+        std::fs::write(root.join(".gitignore"), ".env\n").unwrap();
+        std::fs::write(root.join(".env"), "# DB_HOST=wrong\nDB_HOST=localhost\n").unwrap();
+        std::fs::write(root.join(".env.testing"), "DB_HOST=test\n").unwrap();
+        std::fs::write(
+            root.join("config/database.php"),
+            "<?php\nreturn env('DB_HOST');\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("vendor/library/config.php"),
+            "<?php env('DB_HOST');",
+        )
+        .unwrap();
+        let references = project_references(root, "DB_HOST", || false);
+        assert_eq!(references.len(), 3, "{references:?}");
+        assert_eq!(references.iter().filter(|r| r.declaration).count(), 2);
+        for reference in &references {
+            let source = std::fs::read_to_string(&reference.path).unwrap();
+            assert_eq!(&source[reference.range.clone()], "DB_HOST");
+        }
+        assert_eq!(
+            key_at("DB_HOST=localhost", &root.join(".env"), 2),
+            Some("DB_HOST".into())
+        );
+        assert!(project_references(root, "DB_HOST", || true).is_empty());
+        assert!(project_references(root, "DB_HOST;", || false).is_empty());
+    }
+
     #[test]
     fn php_composer_laravel_fixture_uses_inherited_parser() {
         let fixture = include_str!("dotenv_fixture.env.example");
