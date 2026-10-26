@@ -6,6 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: inspections, quick fixes and code intentions"
 
+[[example]]
+name = "corpus_probe"
+required-features = ["python"]
+
 [features]
 default = ["python"]
 # Python-only code smells, deprecation, argument/type and version compatibility
