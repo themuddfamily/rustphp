@@ -268,11 +268,11 @@ impl IdeApp {
         prefix_start: usize,
     ) -> Vec<CompletionItem> {
         let prefs = &self.settings.editor.preferences;
-        if !prefs.postfix_enabled
-            || prefix_start == 0
-            || text.as_bytes().get(prefix_start - 1) != Some(&b'.')
-            || postfix::expression_before_dot(text, prefix_start - 1).is_none()
-        {
+        let receiver = prefix_start
+            .checked_sub(1)
+            .and_then(|dot| rustphp_templates::postfix::php_expression_before_dot(text, dot))
+            .is_some_and(|(start, dot)| postfix::expression_before_dot(text, dot) == Some(start));
+        if !prefs.postfix_enabled || !receiver {
             return Vec::new();
         }
         let prefix = &text[prefix_start..];
@@ -847,6 +847,30 @@ mod tests {
     }
 
     const CODE: &str = "<?php\nnamespace App;\n\nclass User\n{\n    private string $name;\n    private bool $active = false;\n\n    public function rename(string $to): void\n    {\n        $this->name = $to;\n    }\n}\n\nfunction run(User $u): void\n{\n    $u->rename('x');\n}\n";
+
+    #[test]
+    fn php_postfix_popup_requires_a_real_php_code_receiver() {
+        let (mut app, _dir, _) = php_app(CODE);
+        for (source, offered) in [
+            ("<?php\n$svc->fetch($ids[0])->items[1].if", true),
+            ("<?php\n($label['π']).if", true),
+            ("<?php\nnew Order().if", true),
+            ("<p>$value.if</p>", false),
+            ("<?php\n// $value.if", false),
+            ("<?php\n$text = '$value.if';", false),
+            ("<?php\n$text = \"{$value.if}\";", false),
+            ("<?php\n$value .if", false),
+        ] {
+            let dot = source.find(".if").unwrap();
+            assert_eq!(
+                app.php_postfix_items(source, dot + 1)
+                    .iter()
+                    .any(|item| item.label == "if"),
+                offered,
+                "{source}"
+            );
+        }
+    }
 
     #[test]
     fn inlay_hints_and_exit_points_in_a_php_editor() {

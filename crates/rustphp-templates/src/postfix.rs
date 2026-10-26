@@ -174,6 +174,124 @@ pub fn expression_before_dot(
         .map(|(s, e, k)| (s + base, e + base, k))
 }
 
+/// Finds a PHP expression immediately before a postfix dot without parsing it
+/// as Python. The dot must be PHP code, not inline HTML, a comment, or a string.
+/// Returns the receiver's byte range; incomplete or separated chains are not
+/// offered as postfix completions.
+pub fn php_expression_before_dot(source: &str, dot: usize) -> Option<(usize, usize)> {
+    use rustphp_syntax::php::{self, PhpToken, PhpTokenKind as K};
+
+    if dot == 0
+        || !source.is_char_boundary(dot)
+        || source.as_bytes().get(dot) != Some(&b'.')
+        || !matches!(
+            crate::php_context::php_scope_at(source, dot).context,
+            crate::live::TemplateContext::PhpExpression
+                | crate::live::TemplateContext::PhpStatement
+                | crate::live::TemplateContext::PhpClassMember
+        )
+    {
+        return None;
+    }
+    let (tokens, _) = php::tokenize(source);
+    let dot_index = tokens
+        .iter()
+        .position(|token| token.kind == K::Dot && usize::from(token.range.start()) == dot)?;
+    let tokens: Vec<PhpToken> = tokens[..dot_index]
+        .iter()
+        .copied()
+        .filter(|token| !matches!(token.kind, K::Whitespace | K::Comment | K::DocComment))
+        .collect();
+    let mut index = tokens.len().checked_sub(1)?;
+    if usize::from(tokens[index].range.end()) != dot {
+        return None;
+    }
+    let mut start;
+    loop {
+        let token = tokens[index];
+        let mut first = index;
+        match token.kind {
+            K::RParen | K::RBracket => {
+                let (open, close) = if token.kind == K::RParen {
+                    (K::LParen, K::RParen)
+                } else {
+                    (K::LBracket, K::RBracket)
+                };
+                let mut depth = 0;
+                for candidate in (0..=index).rev() {
+                    match tokens[candidate].kind {
+                        kind if kind == close => depth += 1,
+                        kind if kind == open => {
+                            depth -= 1;
+                            if depth == 0 {
+                                first = candidate;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if depth != 0 {
+                    return None;
+                }
+                // Calls and array access include their receiver; a bare pair
+                // of brackets remains a parenthesized expression/array literal.
+                if first > 0 {
+                    let before = tokens[first - 1];
+                    if matches!(
+                        before.kind,
+                        K::Variable
+                            | K::String
+                            | K::NameQualified
+                            | K::NameFullyQualified
+                            | K::NameRelative
+                            | K::RParen
+                            | K::RBracket
+                    ) {
+                        if before.range.end() != tokens[first].range.start() {
+                            return None;
+                        }
+                        index = first - 1;
+                        continue;
+                    }
+                }
+            }
+            K::Variable
+            | K::String
+            | K::NameQualified
+            | K::NameFullyQualified
+            | K::NameRelative
+            | K::Class
+            | K::LNumber
+            | K::DNumber
+            | K::ConstantEncapsedString => {}
+            _ => return None,
+        }
+        start = usize::from(tokens[first].range.start());
+        if first > 0 {
+            let previous = tokens[first - 1];
+            if matches!(
+                previous.kind,
+                K::ObjectOperator | K::NullsafeObjectOperator | K::DoubleColon
+            ) {
+                if first < 2 || previous.range.end() != tokens[first].range.start() {
+                    return None;
+                }
+                if tokens[first - 2].range.end() != previous.range.start() {
+                    return None;
+                }
+                index = first - 2;
+                continue;
+            }
+            if matches!(previous.kind, K::New | K::Clone) {
+                start = usize::from(previous.range.start());
+            }
+        }
+        break;
+    }
+    (start < dot).then_some((start, dot))
+}
+
 /// Parses `text` and returns the outermost expression whose range ends
 /// exactly at byte offset `at`.
 fn longest_expression_ending_at(text: &str, at: usize) -> Option<(usize, usize, SyntaxKind)> {
@@ -289,6 +407,49 @@ pub fn apply_postfix(
         text,
         caret,
     })
+}
+
+#[cfg(test)]
+mod php_tests {
+    use super::php_expression_before_dot;
+
+    #[test]
+    fn php_receivers_keep_chains_groups_and_utf8_byte_offsets() {
+        for (source, receiver) in [
+            (
+                "<?php\n$svc->fetch($ids[0])->items[1].if",
+                "$svc->fetch($ids[0])->items[1]",
+            ),
+            ("<?php\n($label['π']).if", "($label['π'])"),
+            ("<?php\nnew Order().if", "new Order()"),
+            ("<?php\nFoo::class.if", "Foo::class"),
+        ] {
+            let dot = source.rfind(".if").unwrap();
+            let start = source.find(receiver).unwrap();
+            assert_eq!(
+                php_expression_before_dot(source, dot),
+                Some((start, dot)),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn php_receivers_refuse_markup_comments_strings_and_broken_chains() {
+        for source in [
+            "<p>$value.if</p>",
+            "<?php\n// $value.if\n",
+            "<?php\n/* $value.if */",
+            "<?php\n$text = '$value.if';",
+            "<?php\n$text = \"{$value.if}\";",
+            "<?php\n$value .if",
+            "<?php\n$value->.if",
+            "<?php\n$items[0).if",
+        ] {
+            let dot = source.find(".if").unwrap();
+            assert_eq!(php_expression_before_dot(source, dot), None, "{source}");
+        }
+    }
 }
 
 #[cfg(all(test, feature = "python"))]
