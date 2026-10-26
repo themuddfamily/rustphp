@@ -420,11 +420,16 @@ impl IdeApp {
                             #[cfg(not(feature = "python"))]
                             if let Some(path) = owner.path.clone() {
                                 self.preview_file_ops(
-                                    vec![rustphp_refactor::refactor2::FileOp::Edit(path, vec![edit])],
+                                    vec![rustphp_refactor::refactor2::FileOp::Edit(
+                                        path,
+                                        vec![edit],
+                                    )],
                                     "Refactor injected fragment",
                                 );
                             } else {
-                                self.set_status("Save the host file before previewing the injected fragment");
+                                self.set_status(
+                                    "Save the host file before previewing the injected fragment",
+                                );
                                 self.injection_ui = InjectionUi::Fragment {
                                     owner,
                                     fragment,
@@ -433,7 +438,7 @@ impl IdeApp {
                                 };
                                 return;
                             }
-                        },
+                        }
                         Ok(None) => self.set_status("Injected fragment unchanged"),
                         Err(error) => self.set_status(error),
                     }
@@ -678,12 +683,22 @@ mod php_only_tests {
         app.push_tab(state);
         let owner = app.injection_owner().unwrap();
         let index = app.injection_owner_index(&owner).unwrap();
-        let injection = app.tabs[index].state.current_injection().expect("PHP SQL injection");
+        let injection = app.tabs[index]
+            .state
+            .current_injection()
+            .expect("PHP SQL injection");
         assert_eq!(injection.language, InjectedLanguage::Sql);
         let mut fragment = Fragment::open(&app.tabs[index].state, injection).unwrap();
         fragment.text = "SELECT name FROM users".into();
-        assert!(fragment.refactoring_edit(&app.tabs[index].state).unwrap().is_some());
-        app.tabs[index].state.doc.set_text("<?php", &[], &[]).unwrap();
+        assert!(fragment
+            .refactoring_edit(&app.tabs[index].state)
+            .unwrap()
+            .is_some());
+        app.tabs[index]
+            .state
+            .doc
+            .set_text("<?php", &[], &[])
+            .unwrap();
         assert!(app.injection_owner_index(&owner).is_none());
     }
 }

@@ -343,12 +343,29 @@ mod tests {
         )]);
         app.save_selection_as_live_template();
         assert!(matches!(app.dialog, Dialog::Settings));
-        assert_eq!(app.settings_ui.page, settings_ui::SettingsPage::LiveTemplates);
-        assert_eq!(app.live_template_management.draft.as_ref().unwrap().template, source);
+        assert_eq!(
+            app.settings_ui.page,
+            settings_ui::SettingsPage::LiveTemplates
+        );
+        assert_eq!(
+            app.live_template_management
+                .draft
+                .as_ref()
+                .unwrap()
+                .template,
+            source
+        );
         assert_eq!(app.tabs[0].state.doc.text(), source);
-        assert!(app.live_template_inputs(0, TextSize::new(0)).completion.is_empty());
-        assert!(contexts().iter().any(|(_, context)| *context == TemplateContext::Php));
-        assert!(contexts().iter().any(|(_, context)| *context == TemplateContext::Html));
+        assert!(app
+            .live_template_inputs(0, TextSize::new(0))
+            .completion
+            .is_empty());
+        assert!(contexts()
+            .iter()
+            .any(|(_, context)| *context == TemplateContext::Php));
+        assert!(contexts()
+            .iter()
+            .any(|(_, context)| *context == TemplateContext::Html));
     }
 
     #[test]
