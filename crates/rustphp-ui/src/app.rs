@@ -2902,7 +2902,9 @@ impl IdeApp {
             return;
         };
         let tab = &self.tabs[i];
-        let Some(path) = tab.state.path.clone() else { return };
+        let Some(path) = tab.state.path.clone() else {
+            return;
+        };
         if tab.state.language != Language::Python || path.starts_with("<typeshed>") {
             return;
         }
@@ -7617,7 +7619,8 @@ impl IdeApp {
                         return;
                     };
                     let caret = self.tabs[i].state.primary().head();
-                    let r = rustphp_refactor::refactor2::convert_to_dataclass(&analysis, &file, caret);
+                    let r =
+                        rustphp_refactor::refactor2::convert_to_dataclass(&analysis, &file, caret);
                     self.apply_refactoring(r);
                 }
             }
@@ -7643,11 +7646,16 @@ impl IdeApp {
                     };
                     let k = self.tabs[i].state.primary();
                     if !k.has_selection() {
-                        self.set_status("Select a type annotation expression to introduce an alias");
+                        self.set_status(
+                            "Select a type annotation expression to introduce an alias",
+                        );
                         return;
                     }
-                    let r =
-                        rustphp_refactor::refactor2::introduce_type_alias(&file, k.range(), "Alias");
+                    let r = rustphp_refactor::refactor2::introduce_type_alias(
+                        &file,
+                        k.range(),
+                        "Alias",
+                    );
                     self.apply_refactoring(r);
                 }
             }
