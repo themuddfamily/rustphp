@@ -47,6 +47,109 @@ fn wrapped(words: &[&str], first: &str, continuation: &str, margin: usize, tab: 
     result
 }
 
+fn php_paragraph(state: &EditorState, margin: usize, tab: usize) -> Option<(TextRange, String)> {
+    use rustphp_syntax::php::PhpTokenKind as K;
+
+    let source = state.doc.text();
+    let caret = state.primary().head();
+    let line = state.doc.line_of(caret);
+    let (tokens, _) = rustphp_syntax::php::tokenize(&source);
+    let token = tokens.iter().find(|token| {
+        matches!(token.kind, K::Comment | K::DocComment) && token.range.contains(caret)
+    })?;
+    let eol = if source.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    if token.kind == K::DocComment
+        && state.doc.line_of(token.range.start())
+            == state.doc.line_of(token.range.end() - TextSize::new(1))
+    {
+        let literal =
+            source.get(usize::from(token.range.start())..usize::from(token.range.end()))?;
+        let words = literal.strip_prefix("/**")?.strip_suffix("*/")?.trim();
+        if !prose(words) || words.starts_with('$') || words.contains("=>") {
+            return None;
+        }
+        let indent = leading_whitespace(&state.doc.line_text(line)).to_string();
+        let prefix = format!("{indent} * ");
+        let body = wrapped(
+            &words.split_whitespace().collect::<Vec<_>>(),
+            &prefix,
+            &prefix,
+            margin,
+            tab,
+        )
+        .replace('\n', eol);
+        return Some((token.range, format!("/**{eol}{body}{eol}{indent} */")));
+    }
+
+    let indent = leading_whitespace(&state.doc.line_text(line)).to_string();
+    let prefix = match token.kind {
+        K::Comment
+            if state
+                .doc
+                .line_text(line)
+                .starts_with(&format!("{indent}// ")) =>
+        {
+            format!("{indent}// ")
+        }
+        K::DocComment
+            if state
+                .doc
+                .line_text(line)
+                .starts_with(&format!("{indent}* ")) =>
+        {
+            format!("{indent}* ")
+        }
+        _ => return None,
+    };
+    let starts: std::collections::HashSet<_> = tokens
+        .iter()
+        .filter(|token| token.kind == K::Comment)
+        .map(|token| token.range.start())
+        .collect();
+    let content = |at: usize| -> Option<String> {
+        let range = state.doc.line_range(at);
+        let text = state.doc.line_text(at);
+        if !text.starts_with(&prefix) {
+            return None;
+        }
+        if token.kind == K::Comment {
+            let start = range.start() + TextSize::new(indent.len() as u32);
+            if !starts.contains(&start)
+                || crate::editor::hard_wrap::protected_comment(text.trim_start())
+            {
+                return None;
+            }
+        } else if range.intersect(token.range).is_none() {
+            return None;
+        }
+        let body = text[prefix.len()..].trim();
+        (prose(body) && !body.starts_with('$') && !body.contains("=>")).then(|| body.to_string())
+    };
+    content(line)?;
+    let (mut first, mut last) = (line, line);
+    while first > 0 && content(first - 1).is_some() {
+        first -= 1;
+    }
+    while last + 1 < state.doc.line_count() && content(last + 1).is_some() {
+        last += 1;
+    }
+    let bodies: Vec<_> = (first..=last).filter_map(content).collect();
+    let words: Vec<_> = bodies
+        .iter()
+        .flat_map(|body| body.split_whitespace())
+        .collect();
+    let replacement = wrapped(&words, &prefix, &prefix, margin, tab).replace('\n', eol);
+    let range = TextRange::new(
+        state.doc.line_range(first).start(),
+        state.doc.line_range(last).end(),
+    );
+    Some((range, replacement))
+}
+
 impl IdeApp {
     pub(super) fn fill_paragraph(&mut self) {
         let Some(index) = self.active.filter(|index| *index < self.tabs.len()) else {
@@ -59,6 +162,24 @@ impl IdeApp {
         }
         let state = &mut self.tabs[index].state;
         if state.is_large_file() {
+            return;
+        }
+        if state.language == Language::Php {
+            let Some((range, replacement)) =
+                php_paragraph(state, options.right_margin, options.tab_size)
+            else {
+                return;
+            };
+            if state.doc.slice(range) == replacement {
+                return;
+            }
+            state.apply(
+                vec![rustphp_text::Edit::replace(range, replacement)],
+                vec![crate::editor::Caret::at(range.start())],
+                rustphp_text::EditGroup::Separate,
+                Some("Fill paragraph"),
+            );
+            state.last_op = crate::editor::state::LastOp::Other;
             return;
         }
         let caret = state.primary().head();
@@ -296,14 +417,50 @@ mod tests {
     }
 
     #[test]
-    fn php_fill_paragraph_preserves_code_literals_and_unsupported_comments() {
+    fn php_fill_paragraph_wraps_comments_and_phpdoc_without_touching_code() {
         let source = "<?php\n// alpha beta gamma delta epsilon zeta eta theta\n/** alpha beta gamma delta epsilon zeta eta theta */\n$text = 'alpha beta gamma delta epsilon zeta eta theta';\n";
-        for caret in ["// alpha", "/** alpha", "$text", "'alpha"] {
+        let mut comment = fixture_for(source, "// alpha", Language::Php);
+        comment.fill_paragraph();
+        assert!(comment.tabs[0]
+            .state
+            .doc
+            .text()
+            .contains("// alpha beta gamma delta\n// epsilon zeta eta theta"));
+        assert!(comment.tabs[0].state.undo());
+        assert_eq!(comment.tabs[0].state.doc.text(), source);
+
+        let mut doc = fixture_for(source, "/** alpha", Language::Php);
+        doc.fill_paragraph();
+        assert!(doc.tabs[0]
+            .state
+            .doc
+            .text()
+            .contains("/**\n * alpha beta gamma delta\n * epsilon zeta eta theta\n */"));
+        assert!(doc.tabs[0].state.undo());
+        assert_eq!(doc.tabs[0].state.doc.text(), source);
+
+        for caret in ["$text", "'alpha"] {
             let mut app = fixture_for(source, caret, Language::Php);
             let history = app.tabs[0].state.doc.current_history();
             app.fill_paragraph();
             assert_eq!(app.tabs[0].state.doc.text(), source);
             assert_eq!(app.tabs[0].state.doc.current_history(), history);
         }
+    }
+
+    #[test]
+    fn php_fill_paragraph_keeps_doc_tags_sections_and_crlf() {
+        let source = "<?php\r\n/**\r\n * alpha beta gamma delta epsilon zeta eta theta\r\n * @param int $x unchanged description\r\n */\r\n";
+        let mut app = fixture_for(source, "alpha", Language::Php);
+        app.fill_paragraph();
+        let result = app.tabs[0].state.doc.text();
+        assert!(result.contains(
+            " * alpha beta gamma delta\r\n * epsilon zeta eta theta\r\n * @param int $x unchanged description"
+        ), "{result}");
+        assert!(app.tabs[0].state.undo());
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+        let mut tag = fixture_for(source, "@param", Language::Php);
+        tag.fill_paragraph();
+        assert_eq!(tag.tabs[0].state.doc.text(), source);
     }
 }
