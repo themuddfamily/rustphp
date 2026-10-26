@@ -83,6 +83,7 @@ impl ProjectSetup {
         self.running = None;
         self.managed = None;
     }
+    #[cfg(feature = "python")]
     pub fn waits_for_pip(&self) -> bool {
         self.service.waits_for_pip()
     }
@@ -426,6 +427,7 @@ mod tests {
     use super::*;
     use rustphp_project::setup::plan;
 
+    #[cfg(feature = "python")]
     #[test]
     fn setup_problems_offer_the_fitting_links() {
         use crate::notifications::NotificationAction;
