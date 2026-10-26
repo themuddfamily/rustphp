@@ -160,16 +160,16 @@ fn lanes_coexist_and_pointer_clicks_emit_exact_intents_without_caret_or_edit_cha
 #[test]
 fn folded_nested_markers_are_hidden_without_aliasing_the_header() {
     let ctx = context();
-    let source = "class Outer:\n    def inner(self):\n        pass\n";
-    let mut state = EditorState::from_text(source, Language::Python);
+    let source = "<?php\nclass Outer {\n    public function inner(): void {}\n}\n";
+    let mut state = EditorState::from_text(source, Language::Php);
     let mut view = EditorView::new(egui::Id::new("gutter-fold"));
     let markers = [
-        marker(TextSize::new(0)),
-        marker(TextSize::new(source.find("def").unwrap() as u32)),
+        marker(TextSize::new(source.find("class Outer").unwrap() as u32)),
+        marker(TextSize::new(source.find("function inner").unwrap() as u32)),
     ];
     let (expanded, _) = frame(&ctx, &mut state, &mut view, &markers, vec![], 0.0);
     assert_eq!(glyph(&expanded, "↑").len(), 2);
-    state.toggle_fold_at_line(0);
+    state.toggle_fold_at_line(1);
     let (folded, _) = frame(&ctx, &mut state, &mut view, &markers, vec![], 0.1);
     assert_eq!(glyph(&folded, "↑").len(), 1);
     assert_eq!(glyph(&folded, "↓").len(), 1);

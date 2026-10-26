@@ -4391,8 +4391,8 @@ mod session_scroll_tests {
     #[test]
     fn wraps_and_rendered_documentation_restore_logical_source_lines() {
         for wrapped in [false, true] {
-            let source = format!("def documented():\n    \"\"\"Heading.\n\n    Detailed documentation with enough text to wrap and change visual height.\n    \"\"\"\n    pass\n{}", (0..100).map(|i| format!("# line {i} {}\n", "long comment ".repeat(15))).collect::<String>());
-            let mut state = EditorState::from_text(&source, Language::Python);
+            let source = format!("<?php\n/**\n * Heading.\n *\n * Detailed documentation with enough text to wrap and change visual height.\n */\nfunction documented(): void {{}}\n{}", (0..100).map(|i| format!("// line {i} {}\n", "long comment ".repeat(15))).collect::<String>());
+            let mut state = EditorState::from_text(&source, Language::Php);
             let settings = EditorSettings {
                 soft_wrap: wrapped,
                 render_doc_comments: true,
