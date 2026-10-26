@@ -406,6 +406,28 @@ fn template_expression_position(text: &str, start: usize) -> bool {
         _ => false,
     }
 }
+// The basic template popup remains available without Python's semantic engine.
+#[cfg(feature = "python")]
+use rustphp_semantic::template_jinja::{test_position as template_test_position, TESTS as TEMPLATE_TESTS};
+
+#[cfg(not(feature = "python"))]
+const TEMPLATE_TESTS: &[&str] = &[
+    "boolean", "callable", "defined", "divisibleby", "eq", "equalto", "escaped", "even",
+    "false", "filter", "float", "ge", "greaterthan", "gt", "in", "integer", "iterable",
+    "le", "lessthan", "lower", "lt", "mapping", "ne", "none", "number", "odd", "sameas",
+    "sequence", "string", "test", "true", "undefined", "upper",
+];
+
+#[cfg(not(feature = "python"))]
+fn template_test_position(context: &str) -> bool {
+    let mut words = context.split_whitespace().rev();
+    match words.next() {
+        Some("is") => true,
+        Some("not") => words.next() == Some("is"),
+        _ => false,
+    }
+}
+
 fn template_items(text: &str, caret: usize) -> Option<(usize, Vec<CompletionItem>)> {
     let before = text.get(..caret)?;
     let (open, statement) = match (before.rfind("{{"), before.rfind("{%")) {
@@ -430,8 +452,8 @@ fn template_items(text: &str, caret: usize) -> Option<(usize, Vec<CompletionItem
             at + before[at..].chars().next().map_or(0, char::len_utf8)
         });
     let prefix = &before[start..];
-    if rustphp_semantic::template_jinja::test_position(&before[open + 2..start]) {
-        let items = rustphp_semantic::template_jinja::TESTS
+    if template_test_position(&before[open + 2..start]) {
+        let items = TEMPLATE_TESTS
             .iter()
             .filter(|name| name.starts_with(prefix))
             .map(|name| lookup_item(name, "Jinja test"))
@@ -642,6 +664,18 @@ impl IdeApp {
         if self.open_document_completion(explicit) {
             return true;
         }
+        #[cfg(feature = "python")]
+        {
+            return self.open_python_basic_completion(explicit);
+        }
+        #[cfg(not(feature = "python"))]
+        {
+            false
+        }
+    }
+
+    #[cfg(feature = "python")]
+    fn open_python_basic_completion(&mut self, explicit: bool) -> bool {
         let Some(index) = self.active else {
             return false;
         };
@@ -719,7 +753,8 @@ impl IdeApp {
         true
     }
 
-    /// Shows the lookup of an exclusive context provider.
+    /// Shows the lookup of an exclusive Python context provider.
+    #[cfg(feature = "python")]
     fn show_basic_completion(
         &mut self,
         index: usize,
@@ -1256,6 +1291,39 @@ mod basic_document_tests {
         let (start, items) = template_items(source, source.len()).unwrap();
         assert_eq!(&source[start..], "prod");
         assert!(items.iter().any(|item| item.label == "product"));
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_basic_provider_does_not_replace_native_popup() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("main.php");
+        let source = "<?php\n$counter = 1;\n$cou";
+        std::fs::write(&path, source).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        let mut app = IdeApp::new(settings, Some(root.path().to_owned()));
+        app.open_file(&path);
+        let caret = TextSize::new(source.len() as u32);
+        app.tabs[app.active.unwrap()]
+            .state
+            .set_selections(vec![rustphp_text::Selection::caret(caret)]);
+        assert!(app.open_php_completion(true, false));
+        let labels: Vec<_> = app
+            .completion
+            .items
+            .iter()
+            .map(|item| item.label.clone())
+            .collect();
+        assert!(!app.open_basic_completion(true));
+        assert_eq!(
+            app.completion
+                .items
+                .iter()
+                .map(|item| item.label.clone())
+                .collect::<Vec<_>>(),
+            labels
+        );
     }
 
     #[test]
