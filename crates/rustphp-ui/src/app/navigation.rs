@@ -59,10 +59,12 @@ const TOOL_WINDOWS: &[(&str, Action)] = &[
 /// What a row of a navigation chooser (`ChoiceKind::Nav`) does.
 #[derive(Clone, Debug)]
 pub(super) enum NavChoice {
+    #[cfg(feature = "python")]
     Go(PathBuf, TextRange),
     /// 0-based line and character column.
     GoLine(PathBuf, usize, usize),
     /// Show Usages: move the popup's results into the Find tool window.
+    #[cfg(feature = "python")]
     UsagesInFindWindow,
     /// Go to Test: write a new test module and open it.
     CreateTest,
@@ -88,8 +90,11 @@ pub(super) struct NavState {
     /// Rows of the open `ChoiceKind::Nav` popup.
     pub(super) choices: Vec<NavChoice>,
     /// Show Usages results for "Open in Find Window": `(title, usages)`.
+    #[cfg(feature = "python")]
     popup_usages: Option<(String, Vec<Usage>)>,
+    #[cfg(feature = "python")]
     popup_usage_target: Option<super::usage_results_ui::Target>,
+    #[cfg(feature = "python")]
     popup_usage_hits: Option<Vec<rustphp_search::usages::results::Hit>>,
     /// Source file and symbols at the caret for *Create New Test…*.
     pub(super) create_test: Option<(PathBuf, Vec<String>)>,
@@ -589,6 +594,7 @@ impl IdeApp {
     }
 
     /// Goes to the only location, or offers a chooser titled `title`.
+    #[cfg(feature = "python")]
     fn choose_locations(&mut self, locs: Vec<features::Location>, title: &str, empty: &str) {
         match locs.len() {
             0 => self.set_status(empty),
@@ -722,11 +728,13 @@ impl IdeApp {
     /// A row of a `ChoiceKind::Nav` popup was chosen.
     pub(super) fn apply_nav_choice(&mut self, idx: usize) {
         match self.nav.choices.get(idx).cloned() {
+            #[cfg(feature = "python")]
             Some(NavChoice::Go(path, range)) => self.navigate_to(&path, range),
             Some(NavChoice::GoLine(path, line, col)) => {
                 self.mark_nav_jump();
                 self.open_at(&path, line, col);
             }
+            #[cfg(feature = "python")]
             Some(NavChoice::UsagesInFindWindow) => {
                 if let Some((title, list)) = self.nav.popup_usages.take() {
                     self.usages_title = title.clone();
