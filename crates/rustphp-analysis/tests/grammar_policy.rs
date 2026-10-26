@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 use rustphp_analysis::{
     file_analysis::{self, DictionaryActionPolicy, FileAnalysisOptions, StubSupplementPolicy},
     inspections::InspectionOptions,

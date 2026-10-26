@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Actual inspection consumers; these Python functions are inspected, not run.
 use rustphp_analysis::inspections::{self, InspectionOptions};
 use rustphp_semantic::db::Analysis;

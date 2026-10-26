@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Complete bundled style-rule golden corpus. No process is launched unless the
 //! central verification stage explicitly enables this ignored suite and supplies
 //! RUSTPHP_INSPECTION_PYTHON. Source examples retain upstream pycodestyle's rule

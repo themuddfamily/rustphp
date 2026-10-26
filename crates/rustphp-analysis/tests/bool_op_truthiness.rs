@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! `x or default` drops the falsy `None` arm, so consumers see no Optional.
 use rustphp_analysis::inspections::{self, InspectionOptions};
 use rustphp_semantic::db::Analysis;

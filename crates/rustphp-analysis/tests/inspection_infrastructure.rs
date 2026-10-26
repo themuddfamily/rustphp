@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 use rustphp_analysis::inspections::{
     self,
     infrastructure::{self, Finding, GroupBy, Policy},

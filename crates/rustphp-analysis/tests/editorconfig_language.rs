@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! File-level language selection reaches the shared UI/CLI/LSP diagnostic pipeline.
 use rustphp_analysis::{
     file_analysis::{self, DictionaryActionPolicy, FileAnalysisOptions, StubSupplementPolicy},

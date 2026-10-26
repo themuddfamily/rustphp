@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Explicit comparative probe: run this unchanged on both source revisions.
 //! Uses the real inspect -> unbound_locals -> Inferer flow consumer. No timing
 //! threshold: retain elapsed/result counts and compare equivalent hardware.

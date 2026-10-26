@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Additive actual-inspection checks; the original ten CFG fixtures stay exact.
 use rustphp_analysis::inspections::{self, InspectionOptions};
 use rustphp_semantic::db::Analysis;

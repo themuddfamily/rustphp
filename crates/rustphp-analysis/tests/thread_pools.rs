@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Background scans (Problems › Project Errors, the usage searches of Find
 //! Usages and Rename) and the usage searches the UI thread waits for (Show
 //! Usages, Go to Declaration on a definition, Call Hierarchy, Safe Delete,

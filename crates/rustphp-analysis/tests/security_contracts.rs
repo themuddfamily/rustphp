@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Public inspection fixtures; execution is deferred to the final feature gate.
 use rustphp_analysis::inspections::{self, InspectionOptions, Problem};
 use rustphp_semantic::db::Analysis;

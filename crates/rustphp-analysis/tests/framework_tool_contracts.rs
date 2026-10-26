@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Framework/tool consumers through public analysis and document APIs.
 //! Test execution is intentionally deferred to the central final feature gate.
 use rustphp_analysis::inspections::{

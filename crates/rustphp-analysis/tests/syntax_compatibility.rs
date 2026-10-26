@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Compiler-context, migration and selected-interpreter compatibility contracts.
 use rustphp_analysis::inspections::{self, InspectionOptions, Problem};
 use rustphp_semantic::db::Analysis;

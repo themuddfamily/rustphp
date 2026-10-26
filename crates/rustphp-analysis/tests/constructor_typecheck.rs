@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Actual type-check consumer must use constructor dispatch, not init-first selection.
 use rustphp_analysis::inspections::{inspect, InspectionOptions};
 use rustphp_semantic::db::Analysis;

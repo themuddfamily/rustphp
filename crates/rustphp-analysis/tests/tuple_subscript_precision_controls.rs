@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 use rustphp_analysis::inspections::{inspect, InspectionOptions};
 use rustphp_semantic::{db::Analysis, infer::Inferer, types::Type};
 use rustphp_syntax::ast::{self, AstNode};

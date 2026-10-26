@@ -1,8 +1,12 @@
 //! Feature-boundary contract: Python passes opt in; PHP and shared APIs do not.
-use rustphp_analysis::inspections::{self, framework_tools, inspect, InspectionOptions};
+use rustphp_analysis::inspections::{self, framework_tools};
+#[cfg(feature = "python")]
+use rustphp_analysis::inspections::{inspect, InspectionOptions};
+#[cfg(feature = "python")]
 use rustphp_semantic::db::Analysis;
 use std::path::Path;
 
+#[cfg(feature = "python")]
 const PYTHON_ONLY: &[&str] = &[
     "PyUnboundLocalVariable",
     "PyPep8Naming",
@@ -10,6 +14,7 @@ const PYTHON_ONLY: &[&str] = &[
     "PEP8:W291",
 ];
 
+#[cfg(feature = "python")]
 #[test]
 fn core_python_passes_follow_feature_flag() {
     let db = Analysis::for_project(Path::new("/project"));

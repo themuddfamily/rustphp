@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Class objects passed to `type[X]` parameters follow the numeric tower.
 use rustphp_analysis::inspections::{self, InspectionOptions};
 use rustphp_semantic::db::Analysis;

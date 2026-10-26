@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! A project using an installed (non-stub) Django from an in-project virtual
 //! environment: real `Model` with a metaclass, dynamic `contribute_to_class`
 //! members, `path = partial(_path, ...)` and hundreds of library modules.

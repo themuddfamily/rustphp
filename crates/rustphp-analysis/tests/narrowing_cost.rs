@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Keep the complete inspection/inlay/diagnostic scan bounded after its
 //! inspection stage moved out of the semantic crate. This binary has one
 //! test, so inference counters are not shared with other tests.
