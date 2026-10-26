@@ -1,10 +1,17 @@
 //! Background row-101 producers. App owns one scheduler and publishes only
 //! `poll(current_request)` results; pending/unavailable lenses have no counts.
-use std::{ops::Range, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
+#[cfg(feature = "python")]
+use std::ops::Range;
 
 use rustphp_core::{TaskError, TaskHandle, TaskManager};
-use rustphp_search::code_vision::{usage_lenses, Limits, UsageLens};
-use rustphp_semantic::{db::AnalysisSnapshot, features::InlayHint, Analysis};
+use rustphp_search::code_vision::UsageLens;
+#[cfg(feature = "python")]
+use rustphp_search::code_vision::{usage_lenses, Limits};
+use rustphp_semantic::features::InlayHint;
+#[cfg(feature = "python")]
+use rustphp_semantic::{db::AnalysisSnapshot, Analysis};
+#[cfg(feature = "python")]
 use rustphp_syntax::ast::{AstNode, ClassDef, FuncDef};
 use rustphp_text::DocumentId;
 use rustphp_vcs::{code_vision::AuthorLens, GitRepo};
@@ -49,15 +56,27 @@ pub(super) struct Stamp {
 }
 #[derive(Clone)]
 pub(super) struct Request {
+    #[cfg(feature = "python")]
     pub analysis: Arc<Analysis>,
     pub stamp: Stamp,
 }
 impl Request {
     fn matches(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.analysis, &other.analysis) && self.stamp == other.stamp
+        #[cfg(feature = "python")]
+        if !Arc::ptr_eq(&self.analysis, &other.analysis) {
+            return false;
+        }
+        self.stamp == other.stamp
     }
     fn current(&self) -> bool {
-        self.analysis.revision_excluding(&self.stamp.path) == self.stamp.semantic_revision
+        #[cfg(feature = "python")]
+        {
+            self.analysis.revision_excluding(&self.stamp.path) == self.stamp.semantic_revision
+        }
+        #[cfg(not(feature = "python"))]
+        {
+            true // PHP-only stamps are checked by the UI; no Python analysis exists.
+        }
     }
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -203,6 +222,7 @@ impl Scheduler {
     }
 }
 
+#[cfg(feature = "python")]
 fn declaration_lines(snapshot: &AnalysisSnapshot, path: &std::path::Path) -> Vec<Range<usize>> {
     let Some(file) = snapshot.analysis().file_for_path(path) else {
         return Vec::new();
@@ -232,6 +252,7 @@ fn declaration_lines(snapshot: &AnalysisSnapshot, path: &std::path::Path) -> Vec
         .take(129)
         .collect()
 }
+#[cfg(feature = "python")]
 fn compute(
     request: &Request,
     progress: &rustphp_core::ProgressReporter,
@@ -329,7 +350,18 @@ fn compute(
     Ok(output)
 }
 
-#[cfg(test)]
+// The Python Code Vision scheduler has no PHP semantic producer. Native PHP
+// Code Vision is handled by php_doc_ui, not by this legacy Python worker.
+#[cfg(not(feature = "python"))]
+fn compute(
+    request: &Request,
+    progress: &rustphp_core::ProgressReporter,
+) -> Result<Lenses, TaskError> {
+    progress.check()?;
+    Ok(Lenses::unavailable(request.stamp.options))
+}
+
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     use rustphp_core::{CancellationToken, ProgressReporter};
@@ -513,5 +545,51 @@ mod tests {
         let ranges = declaration_lines(&snapshot, &request.stamp.path);
         assert_eq!(ranges.len(), 1);
         assert_eq!(ranges[0], 0..2);
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+    use rustphp_core::{CancellationToken, ProgressReporter};
+
+    #[test]
+    fn legacy_python_lenses_cannot_publish_counts_in_php_only_builds() {
+        let document = rustphp_text::Document::new("<?php function example() {}\n");
+        let path = PathBuf::from("/project/example.php");
+        let request = Request {
+            stamp: Stamp {
+                document: document.identity(),
+                version: document.version(),
+                path: path.clone(),
+                source: "<?php function example() {}\n".into(),
+                semantic_revision: 0,
+                project: ProjectSnapshot {
+                    root: PathBuf::from("/project"),
+                    index_generation: 0,
+                    content_generation: 0,
+                    complete: true,
+                    files: vec![path].into(),
+                },
+                repo: None,
+                options: Options {
+                    returns: true,
+                    usages: true,
+                    authors: true,
+                },
+                trusted: true,
+                large_file: false,
+            },
+        };
+        assert_eq!(
+            compute(&request, &ProgressReporter::new()).unwrap(),
+            Lenses::unavailable(request.stamp.options)
+        );
+        let token = CancellationToken::new();
+        token.cancel();
+        assert_eq!(
+            compute(&request, &ProgressReporter::with_token(token)),
+            Err(TaskError::Cancelled)
+        );
     }
 }
