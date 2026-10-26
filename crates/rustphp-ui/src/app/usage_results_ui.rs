@@ -1,7 +1,9 @@
 //! Find Usages sessions: independently pinned results, options, preview and rerun.
 use super::*;
 use crate::a11y::AccessibleCombo;
-use rustphp_search::usages::results::{Group, Hit, Options, Scope, Session, View};
+use rustphp_search::usages::results::{Group, Hit, Options, Session, View};
+#[cfg(feature = "python")]
+use rustphp_search::usages::results::Scope;
 use rustphp_settings::scopes::ScopeSelection;
 
 /// Scope chooser rows; the last one defers to the shared Settings → Scopes model.
@@ -114,6 +116,7 @@ impl UsageUi {
             }
         }
     }
+    #[cfg(feature = "python")]
     pub(super) fn begin_search(&mut self) {
         self.store_active_pin();
         self.active_pin = None;
@@ -153,6 +156,7 @@ impl IdeApp {
         self.usage_ui.settings = true;
         self.select_usage_results();
     }
+    #[cfg(feature = "python")]
     pub(super) fn usage_options(&self, origin: &Path) -> Options {
         let mut options = self.usage_ui.options.clone();
         let root = self
@@ -199,6 +203,7 @@ impl IdeApp {
     }
     /// Resolves the chosen Settings → Scopes selection with the same compiler and
     /// captured context as Find in Files and Rename; an invalid scope admits nothing.
+    #[cfg(feature = "python")]
     fn usage_named_scope(&self) -> Scope {
         let selection = &self.usage_ui.scope_selection;
         let label = self.settings.scopes.label(selection);
@@ -967,6 +972,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(path).unwrap(), source);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn scope_controls_snapshot_open_files_and_custom_paths() {
         let app = IdeApp::new(Settings::default(), None);
@@ -991,6 +997,7 @@ mod tests {
             Scope::OpenFiles(Vec::new())
         );
     }
+    #[cfg(feature = "python")]
     #[test]
     fn named_scope_choice_filters_usages_and_is_remembered_by_pins() {
         use rustphp_settings::scopes::NamedScope;
