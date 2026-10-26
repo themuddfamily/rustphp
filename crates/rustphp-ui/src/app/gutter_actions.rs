@@ -1,9 +1,17 @@
 //! Background semantic gutter destinations. App must capture complete current authority.
-use rustphp_core::{ProgressReporter, TaskError, TaskHandle, TaskManager, TextSize};
-use rustphp_semantic::{features::Location, hierarchy, Analysis};
+use rustphp_core::TextSize;
+use rustphp_semantic::features::Location;
+#[cfg(feature = "python")]
+use rustphp_core::{ProgressReporter, TaskError, TaskHandle, TaskManager};
+#[cfg(feature = "python")]
+use rustphp_semantic::{hierarchy, Analysis};
+#[cfg(feature = "python")]
 use rustphp_syntax::ast::{AstNode, ClassDef, FuncDef};
+#[cfg(feature = "python")]
 use rustphp_text::DocumentId;
+#[cfg(feature = "python")]
 use std::{path::PathBuf, sync::Arc};
+#[cfg(feature = "python")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Stamp {
     pub document: DocumentId,
@@ -18,11 +26,13 @@ pub(super) struct Stamp {
     pub complete: bool,
     pub trusted: bool,
 }
+#[cfg(feature = "python")]
 #[derive(Clone)]
 pub(super) struct Request {
     pub analysis: Arc<Analysis>,
     pub stamp: Stamp,
 }
+#[cfg(feature = "python")]
 impl Request {
     fn matches(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.analysis, &other.analysis) && self.stamp == other.stamp
@@ -37,12 +47,14 @@ pub(super) struct Marker {
     pub supers: Vec<Location>,
     pub implementations: Vec<Location>,
 }
+#[cfg(feature = "python")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Markers {
     Pending,
     Unavailable,
     Ready(Vec<Marker>),
 }
+#[cfg(feature = "python")]
 struct Job {
     request: Request,
     handle: TaskHandle<Markers>,
@@ -50,17 +62,20 @@ struct Job {
 /// At most one running worker, including a cancelled semantic hierarchy computation. Newest
 /// request replaces the queue while cancellation drains; no abandoned workers
 /// accumulate during typing. No persistent cache across project generations.
+#[cfg(feature = "python")]
 #[derive(Default)]
 pub(super) struct Scheduler {
     job: Option<Job>,
     queued: Option<Request>,
     published: Option<(Request, Markers)>,
 }
+#[cfg(feature = "python")]
 impl Drop for Scheduler {
     fn drop(&mut self) {
         self.cancel();
     }
 }
+#[cfg(feature = "python")]
 impl Scheduler {
     /// Clears published authority and requests cooperative cancellation.
     pub fn cancel(&mut self) {
@@ -144,6 +159,7 @@ impl Scheduler {
     }
 }
 
+#[cfg(feature = "python")]
 fn compute(request: &Request, progress: &ProgressReporter) -> Result<Markers, TaskError> {
     progress.check()?;
     let s = &request.stamp;
@@ -278,6 +294,7 @@ pub(super) fn quick_fix_offsets(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "python")]
     fn request(text: &str) -> Request {
         let path = PathBuf::from("/proj/main.py");
         let analysis = Arc::new(Analysis::for_project(std::path::Path::new("/proj")));
@@ -319,6 +336,7 @@ mod tests {
         assert!(!markers.iter().any(|m| m.offset
             == TextSize::new(source.find("work(self):\n        return 3").unwrap() as u32)));
     }
+    #[cfg(feature = "python")]
     #[test]
     fn unavailable_and_stale_authority_never_publishes_destinations() {
         let mut req = request("class A:\n    pass\n");
@@ -334,12 +352,37 @@ mod tests {
             Markers::Unavailable
         );
     }
+    #[cfg(feature = "python")]
     #[test]
     fn cancelled_query_has_no_partial_result() {
         let req = request("class A:\n    pass\n");
         let progress = ProgressReporter::new();
         progress.token().cancel();
         assert!(compute(&req, &progress).is_err());
+    }
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_quick_fix_gutter_keeps_real_fixes_and_skips_empty_or_stale_ranges() {
+        let doc = rustphp_text::Document::new("<?php\n// café\nfunction testIt() {}\n");
+        let offset = TextSize::new(doc.text().find("testIt").unwrap() as u32);
+        let fix = rustphp_analysis::inspections::QuickFix {
+            title: "Fix PHP declaration".into(),
+            edits: vec![],
+        };
+        let fixes = [
+            (rustphp_core::TextRange::empty(offset), vec![fix.clone()]),
+            (
+                rustphp_core::TextRange::empty(TextSize::new(u32::from(offset) + 2)),
+                vec![fix.clone()],
+            ),
+            (rustphp_core::TextRange::empty(TextSize::new(0)), vec![]),
+            (
+                rustphp_core::TextRange::empty(TextSize::new(u32::from(doc.len()) + 1)),
+                vec![fix],
+            ),
+        ];
+        assert_eq!(quick_fix_offsets(&doc, &fixes), vec![offset]);
+        assert!(!doc.can_undo());
     }
     #[test]
     fn bulb_requires_actual_fix_and_deduplicates_source_line() {
