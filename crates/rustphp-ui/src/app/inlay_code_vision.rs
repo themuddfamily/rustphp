@@ -1,8 +1,8 @@
 //! Background row-101 producers. App owns one scheduler and publishes only
 //! `poll(current_request)` results; pending/unavailable lenses have no counts.
-use std::{path::PathBuf, sync::Arc};
 #[cfg(feature = "python")]
 use std::ops::Range;
+use std::{path::PathBuf, sync::Arc};
 
 use rustphp_core::{TaskError, TaskHandle, TaskManager};
 use rustphp_search::code_vision::UsageLens;
