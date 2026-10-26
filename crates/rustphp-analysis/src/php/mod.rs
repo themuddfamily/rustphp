@@ -367,6 +367,7 @@ impl<'a> Cx<'a> {
                 Some(N::Variable) => self.this_in_static(node),
                 Some(N::MatchExpr) => self.match_expr(node),
                 Some(N::ExprStmt) => self.expr_stmt(node),
+                Some(N::AssignExpr) => self.immutable_assignment(node),
                 _ => {}
             }
             if matches!(
