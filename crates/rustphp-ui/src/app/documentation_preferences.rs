@@ -1,7 +1,9 @@
 use super::*;
+#[cfg(feature = "python")]
 use rustphp_settings::documentation::DocstringPreferences;
 
 impl IdeApp {
+    #[cfg(feature = "python")]
     pub(super) fn documentation_preferences(&self) -> DocstringPreferences {
         self.settings.documentation.effective(
             self.project.as_ref().map(|project| project.root.as_path()),
@@ -9,6 +11,7 @@ impl IdeApp {
         )
     }
 
+    #[cfg(feature = "python")]
     pub(super) fn apply_documentation_policy(&self) {
         if let Some(project) = &self.project {
             project
@@ -17,6 +20,7 @@ impl IdeApp {
         }
     }
 
+    #[cfg(feature = "python")]
     pub(super) fn detect_project_docstring_format(
         &self,
     ) -> rustphp_semantic::docstrings::DocstringFormat {
