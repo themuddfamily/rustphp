@@ -127,8 +127,11 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustphp_text::{Document, Edit, EditGroup};
+    #[cfg(feature = "python")]
+    use rustphp_text::{Edit, EditGroup};
+    use rustphp_text::Document;
 
+    #[cfg(feature = "python")]
     fn fixture() -> IdeApp {
         let mut app = IdeApp::new(Settings::default(), None);
         app.push_tab(EditorState::from_text("old = 1\n", Language::Python));
@@ -145,6 +148,7 @@ mod tests {
         app
     }
 
+    #[cfg(feature = "python")]
     fn request(app: &mut IdeApp) -> UndoRequest {
         let options = app.edit_options_for(0);
         assert!(crate::editor::view::handle_editor_action(
@@ -162,6 +166,7 @@ mod tests {
         request
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn actual_refactoring_undo_prompts_then_preserves_redo_and_shared_document_tag() {
         let mut app = fixture();
@@ -175,6 +180,7 @@ mod tests {
         assert_eq!(shared.text(), "new = 1\n");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn cancelled_or_stale_confirmation_cannot_undo_later_typing() {
         let mut app = fixture();
@@ -193,6 +199,7 @@ mod tests {
         assert!(!app.tabs[0].state.doc.undo_is_refactoring());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn preference_disables_prompt_and_restores_from_old_settings() {
         let mut app = fixture();

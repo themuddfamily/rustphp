@@ -77,6 +77,7 @@ fn glob(pattern: &str, text: &str) -> bool {
 }
 
 impl IdeApp {
+    #[cfg(feature = "python")]
     pub(super) fn selected_formatter(&self) -> &str {
         if self.settings.code_style.use_black_default {
             "black"
@@ -84,6 +85,7 @@ impl IdeApp {
             &self.settings.code_style.formatter
         }
     }
+    #[cfg(feature = "python")]
     pub(super) fn external_format_enabled(&self, index: usize, on_save: bool) -> bool {
         let tool = self.selected_formatter();
         self.settings
@@ -273,7 +275,7 @@ impl IdeApp {
                 return;
             }
         }
-        drop(self.bg.reformat.take());
+        let _ = self.bg.reformat.take();
         if let Some(old) = self.bg.external_formatter.take() {
             old.handle.cancel();
         }
@@ -614,7 +616,7 @@ mod tests {
         assert_eq!(diagnostics[0].code.as_str(), "Ruff/F401");
         assert!(ruff_diagnostics(r#"[{"location":{"row":9,"column":1}}]"#, "x\n").is_err());
     }
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "python"))]
     fn fixture(script: &str) -> (tempfile::TempDir, IdeApp, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
@@ -632,7 +634,7 @@ mod tests {
         }
         (directory, app, path)
     }
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "python"))]
     fn finish(app: &mut IdeApp) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while app.bg.external_formatter.is_some() {
@@ -641,10 +643,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "python"))]
     const REAL_TOOLS: [&str; 5] = ["black", "ruff", "isort", "autopep8", "yapf"];
 
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "python"))]
     fn configured_executable(variable: &str) -> PathBuf {
         let path = PathBuf::from(
             std::env::var_os(variable)
@@ -658,7 +660,7 @@ mod tests {
         path
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "python"))]
     fn real_fixture(
         tool: &str,
         module: bool,
@@ -720,7 +722,7 @@ mod tests {
         (directory, app, path, source, expected)
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "python"))]
     fn accept_real_formatters(module: bool) {
         for tool in REAL_TOOLS {
             let (_directory, mut app, path, source, expected) = real_fixture(tool, module);
@@ -801,21 +803,21 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "python"))]
     #[test]
     #[ignore = "configured acceptance: real RUSTPHP_TEST_BLACK/RUFF/ISORT/AUTOPEP8/YAPF executables required"]
     fn installed_formatter_executables_reformat_save_undo_and_refuse_stale_results() {
         accept_real_formatters(false);
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "python"))]
     #[test]
     #[ignore = "configured acceptance: RUSTPHP_TEST_FORMATTER_PYTHON must have all five real formatter modules installed"]
     fn installed_formatter_modules_reformat_save_undo_and_refuse_stale_results() {
         accept_real_formatters(true);
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "python"))]
     #[test]
     #[ignore = "configured acceptance: real RUSTPHP_TEST_RUFF executable required"]
     fn installed_ruff_check_imports_real_diagnostics_without_changing_source() {
@@ -850,8 +852,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(path).unwrap(), "x=1\n");
     }
 
-    #[cfg(unix)]
-    #[cfg(feature = "python")]
+    #[cfg(all(unix, feature = "python"))]
     #[test]
     fn all_five_tools_apply_snapshot_once_and_undo_without_writing_disk() {
         for tool in ["black", "ruff", "isort", "autopep8", "yapf"] {
@@ -869,8 +870,7 @@ mod tests {
             assert_eq!(app.tabs[0].state.doc.text(), "x=1\n");
         }
     }
-    #[cfg(unix)]
-    #[cfg(feature = "python")]
+    #[cfg(all(unix, feature = "python"))]
     #[test]
     fn reformat_and_save_triggers_masks_and_black_default_use_same_runner() {
         let (_directory, mut app, path) = fixture("sed 's/x=1/x = 1/'");
@@ -898,8 +898,7 @@ mod tests {
         assert!(app.save_tab(0));
         assert_eq!(std::fs::read_to_string(path).unwrap(), "x=1\n");
     }
-    #[cfg(unix)]
-    #[cfg(feature = "python")]
+    #[cfg(all(unix, feature = "python"))]
     #[test]
     fn ruff_exit_one_imports_diagnostics_but_edit_discards_stale_worker_output() {
         let (_directory, mut app, _) = fixture(
