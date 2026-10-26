@@ -999,6 +999,7 @@ mod connected_fixtures {
         assert_eq!(app.tabs[index].state.language, Language::Other);
         assert_eq!(app.tabs[index].state.doc.text(), "special = 1");
     }
+    #[cfg(feature = "python")]
     #[test]
     fn persistent_injection_rule_and_language_toggle_reach_real_fragment_authority() {
         let mut app = IdeApp::new(Settings::default(), None);
@@ -1031,6 +1032,46 @@ mod connected_fixtures {
             .push("sql".into());
         app.sync_editor_preferences();
         assert!(app.tabs[index].state.current_injection().is_none());
+    }
+    #[test]
+    fn php_injection_rule_and_language_toggle_reach_native_fragment_authority() {
+        let source = "<?php\n$query = 'QRY::SELECT id FROM people';\n";
+        let mut app = IdeApp::new(Settings::default(), None);
+        let mut state = EditorState::from_text(source, Language::Php);
+        state.path = Some("/project/test.php".into());
+        let caret = source.find("SELECT").unwrap() + 3;
+        state.set_carets(vec![crate::editor::Caret::at((caret as u32).into())]);
+        app.push_tab(state);
+        let index = app.active.unwrap();
+        assert!(app.tabs[index].state.current_injection().is_none());
+
+        app.settings
+            .editor
+            .preferences
+            .injection_rules
+            .push(InjectionRule {
+                language: "sql".into(),
+                file_masks: "*.php".into(),
+                prefix: "QRY::".into(),
+                enabled: true,
+                ..Default::default()
+            });
+        app.sync_editor_preferences();
+        let injection = app.tabs[index].state.current_injection().unwrap();
+        assert_eq!(
+            injection.language,
+            crate::editor::language_injections::Language::Sql
+        );
+        assert!(injection.php.is_some());
+
+        app.settings
+            .editor
+            .preferences
+            .injections_disabled
+            .push("sql".into());
+        app.sync_editor_preferences();
+        assert!(app.tabs[index].state.current_injection().is_none());
+        assert_eq!(app.tabs[index].state.doc.text(), source);
     }
     #[test]
     fn disabled_postfix_cannot_modify_actual_editor_and_perfile_codec_wins() {
