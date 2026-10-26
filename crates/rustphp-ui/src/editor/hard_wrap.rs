@@ -278,7 +278,7 @@ pub(crate) fn protected_comment(comment: &str) -> bool {
     .iter()
     .any(|marker| text.contains(marker))
         || text
-            .trim_start_matches(|ch| matches!(ch, '#' | '/' | '*'))
+            .trim_start_matches(['#', '/', '*'])
             .split_whitespace()
             .next()
             .is_some_and(|word| matches!(word, "region" | "endregion"))

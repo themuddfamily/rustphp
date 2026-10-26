@@ -384,7 +384,7 @@ mod tests {
         assert!(editor.undo());
         assert_eq!(editor.doc.text(), source);
 
-        let caret = source.find("$a").unwrap();
+        let caret = source.find("$a").unwrap() + 1;
         editor.set_carets(vec![super::super::state::Caret::at(TextSize::new(
             caret as u32,
         ))]);
