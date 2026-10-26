@@ -277,18 +277,15 @@ fn js_alias_root(root: &Path) -> Option<PathBuf> {
             let Some(after) = after.strip_prefix(':') else {
                 continue;
             };
-            let open = after.find(['\'', '"'])?;
-            let quote = after.as_bytes()[open] as char;
-            let end = after[open + 1..].find(quote)?;
-            let value = &after[open + 1..open + 1 + end];
-            // Vite's `/resources/js` is project-relative, not a filesystem root.
-            if !value
-                .trim_start_matches("./")
-                .trim_start_matches('/')
-                .starts_with("resources/")
-            {
+            let after = after.trim_start();
+            let quote = after.chars().next()?;
+            if !matches!(quote, '\'' | '"') {
                 return None;
             }
+            let end = after[1..].find(quote)?;
+            let value = &after[1..1 + end];
+            // Vite's leading `/` denotes a project-relative alias, not a
+            // filesystem root. `alias_path` rejects traversal and URL paths.
             declared.push(alias_path(root, value)?);
         }
     }
@@ -314,7 +311,14 @@ pub fn js_alias_target(root: &Path, path: &Path, text: &str, offset: usize) -> O
         return None;
     }
     let canonical_root = root.canonicalize().ok()?;
-    if !path.canonicalize().ok()?.starts_with(&canonical_root) {
+    // Editors can navigate imports from a new, unsaved source file. Resolve
+    // its parent when the file itself is not yet present, while still checking
+    // that the real path (including any symlinks) stays inside the project.
+    let importer = match path.canonicalize() {
+        Ok(importer) => importer,
+        Err(_) => path.parent()?.canonicalize().ok()?.join(path.file_name()?),
+    };
+    if !importer.starts_with(&canonical_root) {
         return None;
     }
     let specifier = js_import_alias_at(text, offset)?.strip_prefix("@/")?;
@@ -1089,6 +1093,17 @@ mod tests {
             js_alias_target(root, &path, source, at),
             Some(root.join("assets/js/lib/item.ts").canonicalize().unwrap())
         );
+        std::fs::write(
+            root.join("vite.config.js"),
+            "resolve: { alias: { '@': path.resolve(__dirname, 'assets/js') } }",
+        )
+        .unwrap();
+        assert!(js_alias_target(root, &path, source, at).is_none());
+        std::fs::write(
+            root.join("vite.config.js"),
+            "resolve: { alias: { '@': '/assets/js' } }",
+        )
+        .unwrap();
         #[cfg(unix)]
         {
             let outside = tempfile::tempdir().unwrap();
