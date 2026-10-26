@@ -306,7 +306,7 @@ mod tests {
         let source = "<?php\nfunction long_function_name($first, $second): void {\n    $first = 1;\n    $second = 2;\n}\n$done = 3;\n";
         let mut state = EditorState::from_text(source, Language::Php);
         state.soft_wrap = Some(WRAP);
-        let header_rows = WrappedLine::new(state.doc.line_text(1), &[], WRAP).rows();
+        let header_rows = WrappedLine::new(&state.doc.line_text(1), &[], WRAP).rows();
         assert!(header_rows > 2);
         state.toggle_fold_at_line(1);
         let hidden = state.hidden_line_ranges();

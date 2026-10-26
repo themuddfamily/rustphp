@@ -88,7 +88,7 @@ fn owned_routes_child() {
 
     app.handle_action(Action::NewScratchFile, &ctx);
     assert!(matches!(&app.dialog, Dialog::NewScratch(_, _)));
-    assert!(crate::scratches::offered_languages().any(|(_, ext)| ext == "php"));
+    assert!(crate::scratches::offered_languages().any(|(_, ext)| *ext == "php"));
     app.dialog = Dialog::None;
     app.create_scratch("php");
     let scratch = &app.tabs[app.active.unwrap()].state;
