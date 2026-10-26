@@ -3444,9 +3444,30 @@ impl IdeApp {
             return;
         }
         if !crate::PYTHON {
-            // Laravel routes (`routes/*.php`).
-            self.endpoints_panel.endpoints = self.laravel_endpoints();
-            self.endpoints_panel.files_scanned = self.laravel_route_files();
+            #[cfg(feature = "python")]
+            {
+                self.endpoints_panel.endpoints = self.laravel_endpoints();
+                self.endpoints_panel.files_scanned = self.laravel_route_files();
+            }
+            #[cfg(not(feature = "python"))]
+            {
+                let routes = self
+                    .project
+                    .as_ref()
+                    .map(|project| {
+                        rustphp_semantic::php::laravel::routes::project_routes(&project.root)
+                    })
+                    .unwrap_or_default();
+                self.endpoints_panel.files_scanned = routes
+                    .iter()
+                    .map(|route| &route.file)
+                    .collect::<std::collections::HashSet<_>>()
+                    .len();
+                self.endpoints_panel.endpoints = routes
+                    .into_iter()
+                    .map(crate::endpoints_panel::Endpoint::from)
+                    .collect();
+            }
             self.endpoints_panel.scanned = true;
             return;
         }
