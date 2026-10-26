@@ -15,6 +15,7 @@ pub(super) enum Request {
     Install(String),
     #[cfg(feature = "python")]
     AddRequirement(String),
+    #[cfg(feature = "python")]
     Replace {
         range: TextRange,
         text: String,
@@ -284,6 +285,7 @@ impl IdeApp {
                     self.set_status(error)
                 }
             }
+            #[cfg(feature = "python")]
             Request::Replace { range, text, title } => {
                 if let Some(index) = self.active {
                     self.tabs[index]
