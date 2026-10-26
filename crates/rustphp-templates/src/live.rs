@@ -342,12 +342,41 @@ pub(crate) fn eval_expression(
             .find(|v| v.element.is_some())?
             .name
             .clone(),
-        "phpElementType" => ctx
-            .php_variables
-            .iter()
-            .find_map(|v| v.element.clone())
-            .filter(|t| !t.is_empty() && t != "mixed")?,
-        "phpSuggestVariableName" => crate::php_live::singular_variable_name(&arg(0)?),
+        "phpElementType" => {
+            let collection = arg(0);
+            ctx.php_variables
+                .iter()
+                .filter(|v| {
+                    collection
+                        .as_ref()
+                        .is_none_or(|name| name.trim_start_matches('$') == v.name)
+                })
+                .find_map(|v| {
+                    v.element
+                        .as_ref()
+                        .filter(|t| !t.is_empty() && *t != "mixed")
+                        .cloned()
+                })?
+        }
+        "phpSuggestVariableName" => {
+            let collection = arg(0)?;
+            let suggested = crate::php_live::singular_variable_name(&collection);
+            if suggested == "value" || suggested.ends_with("Item") {
+                ctx.php_variables
+                    .iter()
+                    .find(|v| v.name == collection.trim_start_matches('$'))
+                    .and_then(|v| v.element.as_deref())
+                    .filter(|ty| ty.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+                    .filter(|ty| !matches!(*ty, "mixed" | "string" | "int" | "float" | "bool"))
+                    .map(|ty| {
+                        let mut chars = ty.chars();
+                        chars.next().unwrap().to_lowercase().collect::<String>() + chars.as_str()
+                    })
+                    .unwrap_or(suggested)
+            } else {
+                suggested
+            }
+        }
         "clipboard" => ctx.clipboard.clone()?,
         "lineNumber" => ctx.line_number.to_string(),
         "suggestVariableName" | "pyVariableName" => arg(0).unwrap_or_else(|| "item".into()),

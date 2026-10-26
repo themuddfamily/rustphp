@@ -446,6 +446,57 @@ mod tests {
     }
 
     #[test]
+    fn source_scope_expansion_keeps_values_and_tab_stops() {
+        let source = include_str!("../tests/fixtures/live_template_scope.php");
+        let at = source.find("<ul>").unwrap();
+        let context = ExpandContext {
+            php_variables: crate::php_context::php_variables_at(source, at),
+            ..ctx()
+        };
+        let fore = expand(find("fore").unwrap(), &context);
+        assert_eq!(fore.text, "foreach ($orders as $order) {\n    \n}");
+        assert_eq!(fore.variables(), ["ARRAY", "VALUE"]);
+        assert_eq!(
+            &fore.text[fore.tab_stops[0].0..fore.tab_stops[0].1],
+            "orders"
+        );
+        assert_eq!(
+            &fore.text[fore.tab_stops[1].0..fore.tab_stops[1].1],
+            "order"
+        );
+        assert_eq!(
+            fore.end_offset,
+            Some("foreach ($orders as $order) {\n    ".len())
+        );
+        assert_eq!(
+            expand(find("sw").unwrap(), &context).text.lines().next(),
+            Some("switch ($total) {")
+        );
+        assert!(expand(find("@var").unwrap(), &context)
+            .text
+            .contains("Order"));
+        assert_eq!(
+            crate::live::eval_expression("phpElementType(\"orders\")", &context, &[]).as_deref(),
+            Some("Order")
+        );
+        assert_eq!(
+            crate::live::eval_expression("phpElementType(\"total\")", &context, &[]),
+            None
+        );
+        let generic = ExpandContext {
+            php_variables: vec![crate::live::PhpVariable {
+                name: "data".into(),
+                ty: "array".into(),
+                element: Some("Order".into()),
+            }],
+            ..ctx()
+        };
+        assert!(expand(find("fore").unwrap(), &generic)
+            .text
+            .starts_with("foreach ($data as $order)"));
+    }
+
+    #[test]
     fn surround_templates_wrap_the_selection() {
         let ctx = ExpandContext {
             selection: Some("$total++;".into()),
