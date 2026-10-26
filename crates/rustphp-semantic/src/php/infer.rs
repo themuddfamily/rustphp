@@ -202,6 +202,10 @@ impl<'a> Analyzer<'a> {
                 (Some(d), _) => d,
                 _ => PhpType::Mixed,
             };
+            ty = super::meta::refine_array_shape(
+                ty,
+                super::meta::array_shape_on_node(p.syntax(), &names),
+            );
             if p.default()
                 .is_some_and(|d| super::model::literal_type(&d) == PhpType::Null)
                 && ty.is_known()
@@ -1031,7 +1035,12 @@ impl<'a> Analyzer<'a> {
                         let name = name.trim();
                         self.db
                             .member(&obj_ty.without_null(), MemberKind::Property, name)
-                            .map_or(PhpType::Mixed, |m| m.ty.erase_templates())
+                            .map_or(PhpType::Mixed, |m| {
+                                super::meta::refine_array_shape(
+                                    m.ty.erase_templates(),
+                                    super::meta::array_shape_at(self.db, &m.location, None),
+                                )
+                            })
                     }
                     None => {
                         if let Some(m) = &member {
@@ -1057,7 +1066,12 @@ impl<'a> Analyzer<'a> {
                 };
                 self.db
                     .member(&class_ty, MemberKind::Property, &name)
-                    .map_or(PhpType::Mixed, |m| m.ty.erase_templates())
+                    .map_or(PhpType::Mixed, |m| {
+                        super::meta::refine_array_shape(
+                            m.ty.erase_templates(),
+                            super::meta::array_shape_at(self.db, &m.location, None),
+                        )
+                    })
             }
             N::ClassConstFetch => {
                 let mut c = node.children();
@@ -1616,6 +1630,10 @@ impl<'a> Analyzer<'a> {
             .return_type
             .substitute(None, &bindings)
             .erase_templates();
+        let ty = super::meta::refine_array_shape(
+            ty,
+            super::meta::array_shape_at(self.db, &func.location, None),
+        );
         if ty.is_known() || func.declared_return.is_some() {
             return ty;
         }
@@ -1666,6 +1684,12 @@ impl<'a> Analyzer<'a> {
             member.ty.substitute(None, &bindings)
         };
         let ty = ty.erase_templates();
+        let ty = super::meta::refine_array_shape(
+            ty,
+            (!method.magic)
+                .then(|| super::meta::array_shape_at(self.db, &method.location, None))
+                .flatten(),
+        );
         if ty.is_known() || method.declared_return.is_some() || method.magic {
             return ty;
         }

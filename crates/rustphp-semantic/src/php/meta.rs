@@ -603,6 +603,149 @@ pub(crate) fn called(
     }
 }
 
+/// Parse a rustphp `#[ArrayShape(['key' => 'type'])]` annotation on a
+/// declaration or its parameter. No PHP expressions are evaluated: all keys
+/// and type specifications must be static syntax.
+pub fn array_shape_at(
+    db: &PhpDb,
+    location: &super::model::Location,
+    parameter: Option<usize>,
+) -> Option<PhpType> {
+    use rustphp_syntax::php::PhpNodeKind as N;
+    let parse = db.parse(&location.path)?;
+    let root = parse.syntax_node();
+    let declaration = root
+        .covering_element(location.range)
+        .ancestors()
+        .find(|node| {
+            matches!(
+                node.kind().node(),
+                Some(N::FunctionDecl | N::MethodDecl | N::PropertyDecl)
+            )
+        })?;
+    let names = NameContext::at(&root, declaration.text_range().start());
+    let target = match parameter {
+        Some(index) => ast::FunctionLike::cast(declaration.clone())?
+            .params()
+            .nth(index)?
+            .syntax()
+            .clone(),
+        None => declaration,
+    };
+    array_shape_on_node(&target, &names)
+}
+
+/// Read an attribute on a declaration/parameter already in the current unit.
+/// Keeping this node-level entry point avoids reparsing the file for params.
+pub fn array_shape_on_node(
+    target: &rustphp_syntax::php::PhpSyntaxNode,
+    names: &NameContext,
+) -> Option<PhpType> {
+    for attribute in ast::children::<ast::AttributeGroup>(target)
+        .flat_map(|group| group.attributes().collect::<Vec<_>>())
+    {
+        let Some(name) = attribute.name() else {
+            continue;
+        };
+        if !names
+            .resolve_class_name(&super::names::compact_text(name.syntax()))
+            .eq_ignore_ascii_case("rustphp\\rustphp\\ArrayShape")
+        {
+            continue;
+        }
+        let Some(args) = attribute.args() else {
+            continue;
+        };
+        let Some(argument) = args.args().find(|arg| {
+            arg.name()
+                .is_none_or(|n| n.name().eq_ignore_ascii_case("shape"))
+        }) else {
+            continue;
+        };
+        let Some(array) = argument
+            .value()
+            .and_then(|value| ast::ArrayExpr::cast(value.syntax().clone()))
+        else {
+            continue;
+        };
+        let mut fields = Vec::new();
+        let mut valid = true;
+        for item in array.items().take(65) {
+            if fields.len() >= 64 {
+                valid = false;
+                break;
+            }
+            let Some(key) = item
+                .key()
+                .and_then(|k| shape_string(&k.syntax().text().to_string()))
+            else {
+                valid = false;
+                break;
+            };
+            let Some(spec) = item.value() else {
+                valid = false;
+                break;
+            };
+            let raw = spec.syntax().text().to_string();
+            let ty = if let Some(type_name) = shape_string(&raw) {
+                if type_name.len() > 256
+                    || type_name.contains("*/")
+                    || type_name.contains(['\r', '\n'])
+                {
+                    None
+                } else {
+                    super::phpdoc::parse(&format!("/** @return {type_name} */"), names).return_type
+                }
+            } else if let Some(class) = raw.trim().strip_suffix("::class") {
+                Some(PhpType::named(names.resolve_class_name(class.trim())))
+            } else {
+                None
+            };
+            let Some(ty) = ty else {
+                valid = false;
+                break;
+            };
+            let optional = key.ends_with('?');
+            let key = key.trim_end_matches('?').to_string();
+            if key.is_empty() || fields.iter().any(|(previous, _, _)| previous == &key) {
+                valid = false;
+                break;
+            }
+            fields.push((key, ty, optional));
+        }
+        if valid && !fields.is_empty() {
+            return Some(PhpType::Shape(fields));
+        }
+    }
+    None
+}
+
+fn shape_string(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let inner = raw
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .or_else(|| raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')))?;
+    // Quote/backslash escapes depend on PHP string syntax; don't guess.
+    if inner.contains('\\') && inner.contains("\\\\") {
+        return None;
+    }
+    Some(inner.into())
+}
+
+/// An existing PHPDoc shape wins. Native `array`/`mixed` and untyped
+/// declarations may be refined, but unrelated or typed generic values win.
+pub fn refine_array_shape(existing: PhpType, attribute: Option<PhpType>) -> PhpType {
+    let Some(shape) = attribute else {
+        return existing;
+    };
+    match &existing {
+        PhpType::Mixed => shape,
+        PhpType::Array { value, .. } if **value == PhpType::Mixed => shape,
+        _ => existing,
+    }
+}
+
 /// Whether `path` is a metadata file (`.rustphp.meta.php`, or inside a
 /// `.rustphp.meta.php` directory).
 pub fn is_meta_file(path: &Path) -> bool {
@@ -729,6 +872,74 @@ namespace rustphp_META {
             "/p/.rustphp.meta.php/laravel.meta.php"
         )));
         assert!(!is_meta_file(Path::new("/p/meta.php")));
+    }
+
+    #[test]
+    fn array_shape_attributes_refine_calls_properties_and_parameters() {
+        const DECLARATIONS: &str =
+            include_str!("../../tests/fixtures/php-array-shape/attributes.php");
+        let source = MemorySource::new();
+        source.insert("/p/attributes.php", DECLARATIONS);
+        let code = "<?php\n$s = new \\Fixture\\Store();\n$v = \\Fixture\\fetch();\n$row = $s->row;\n$static = \\Fixture\\Store::$staticRow;\n$method = $s->get();\n$documented = \\Fixture\\documented();\n$unknown = \\Fixture\\unknownShape();\n$unrelated = \\Fixture\\unrelatedAttribute();\n$v; $row; $static; $method; $documented; $unknown; $unrelated;\n$v[''];\n$row[''];\n";
+        source.insert("/p/use.php", code);
+        let db = PhpDb::new(Arc::new(source));
+        let ty = |needle: &str| {
+            let at = code.find(needle).unwrap() + 1;
+            crate::php::type_at(
+                &db,
+                Path::new("/p/use.php"),
+                rustphp_core::TextSize::new(at as u32),
+            )
+            .map(|t| t.to_string())
+        };
+        assert_eq!(ty("$v;"), Some("array{id: int, label?: string}".into()));
+        assert_eq!(ty("$row;"), Some("array{title: string, age?: int}".into()));
+        assert_eq!(ty("$static;"), Some("array{staticKey: bool}".into()));
+        assert_eq!(ty("$method;"), Some("array{methodKey: string}".into()));
+        assert_eq!(ty("$documented;"), Some("array{documented: int}".into()));
+        assert_eq!(ty("$unknown;"), Some("array".into()));
+        assert_eq!(ty("$unrelated;"), Some("array".into()));
+        let index = DECLARATIONS.find("$arg['input']").unwrap() + 2;
+        assert_eq!(
+            crate::php::type_at(
+                &db,
+                Path::new("/p/attributes.php"),
+                rustphp_core::TextSize::new(index as u32)
+            )
+            .map(|t| t.to_string()),
+            Some("array{input: string}".into()),
+        );
+        let caret = code.find("$v[''").unwrap() + "$v['".len();
+        let result = crate::php::completion::complete(
+            &db,
+            Path::new("/p/use.php"),
+            code,
+            caret,
+            &crate::php::completion::CompletionOptions::default(),
+        );
+        assert!(
+            result.items.iter().any(|item| item.label == "id"),
+            "{:?}",
+            result.items
+        );
+        assert!(
+            result.items.iter().any(|item| item.label == "label"),
+            "{:?}",
+            result.items
+        );
+        let caret = code.find("$row[''").unwrap() + "$row['".len();
+        let result = crate::php::completion::complete(
+            &db,
+            Path::new("/p/use.php"),
+            code,
+            caret,
+            &crate::php::completion::CompletionOptions::default(),
+        );
+        assert!(
+            result.items.iter().any(|item| item.label == "title"),
+            "{:?}",
+            result.items
+        );
     }
 
     #[test]
