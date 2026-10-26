@@ -94,6 +94,33 @@ impl ProfilerPanel {
                     .request_repaint_after(std::time::Duration::from_millis(100));
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Remote Xdebug snapshot");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.remote_path)
+                    .hint_text("/tmp/cachegrind.out.*")
+                    .desired_width(220.0),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut self.remote_interpreter)
+                    .hint_text("Default PHP interpreter")
+                    .desired_width(160.0),
+            );
+            if ui
+                .add_enabled(
+                    !root.as_os_str().is_empty()
+                        && self.remote_path.starts_with('/')
+                        && self.file_rx.is_none(),
+                    egui::Button::new("Fetch remote PHP snapshot"),
+                )
+                .clicked()
+            {
+                self.remote_request = Some((
+                    self.remote_interpreter.trim().to_string(),
+                    self.remote_path.trim().to_string(),
+                ));
+            }
+        });
         let Some(action) = operation else { return };
         let path = PathBuf::from(self.file_path.trim());
         let path = if path.is_absolute() {

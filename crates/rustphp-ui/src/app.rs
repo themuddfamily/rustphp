@@ -11330,6 +11330,9 @@ impl IdeApp {
                 let events = self.profiler_panel.ui(ui, &theme, mono, &root);
                 for ev in events {
                     match ev {
+                        ProfilerEvent::FetchRemote { interpreter, path } => {
+                            self.start_remote_xdebug_snapshot(ui.ctx(), &interpreter, &path);
+                        }
                         ProfilerEvent::Navigate(path, line) => {
                             if path.is_file() {
                                 self.mark_nav_jump();
@@ -13582,6 +13585,7 @@ impl eframe::App for IdeApp {
         self.poll_interpreters();
         self.poll_background(&ctx);
         self.poll_data_files(&ctx);
+        self.poll_remote_xdebug_snapshot(&ctx);
         self.db_panel.set_database_execution_allowed(
             self.builtin_plugin_enabled("database") && !self.project_safe_mode(),
         );

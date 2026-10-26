@@ -24,6 +24,7 @@ enum FileResult {
 
 pub enum ProfilerEvent {
     Navigate(PathBuf, usize),
+    FetchRemote { interpreter: String, path: String },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,6 +47,9 @@ pub struct ProfilerPanel {
     view: ProfileView,
     baseline: Option<ProfileReport>,
     file_path: String,
+    remote_path: String,
+    remote_interpreter: String,
+    remote_request: Option<(String, String)>,
     snapshot_server: Option<String>,
     snapshot_server_root: Option<PathBuf>,
     file_rx: Option<std::sync::mpsc::Receiver<FileResult>>,
@@ -71,6 +75,9 @@ impl Default for ProfilerPanel {
             view: Default::default(),
             baseline: None,
             file_path: String::new(),
+            remote_path: String::new(),
+            remote_interpreter: String::new(),
+            remote_request: None,
             snapshot_server: None,
             snapshot_server_root: None,
             file_rx: None,
@@ -185,6 +192,9 @@ impl ProfilerPanel {
     ) -> Vec<ProfilerEvent> {
         let mut events = Vec::new();
         self.file_controls(ui, root);
+        if let Some((interpreter, path)) = self.remote_request.take() {
+            events.push(ProfilerEvent::FetchRemote { interpreter, path });
+        }
         ui.horizontal(|ui| {
             if self.is_running() {
                 ui.label(egui::RichText::new("Profiling…").color(theme.warning));
@@ -515,6 +525,31 @@ mod tests {
             .available_php_snapshot_servers(first.path())
             .is_empty());
         assert_eq!(panel.snapshot_server, None);
+    }
+
+    #[test]
+    fn remote_xdebug_request_is_emitted_once_with_the_selected_interpreter() {
+        let root = tempfile::tempdir().unwrap();
+        let mut panel = ProfilerPanel {
+            remote_request: Some(("docker-php".into(), "/tmp/cachegrind.out.17".into())),
+            ..Default::default()
+        };
+        let context = egui::Context::default();
+        let mut events = Vec::new();
+        let output = context.run_ui(egui::RawInput::default(), |ui| {
+            events = panel.ui(
+                ui,
+                &UiTheme::dark(),
+                egui::FontId::monospace(12.0),
+                root.path(),
+            );
+        });
+        output.drop_without_applying_deltas();
+        assert!(
+            matches!(events.as_slice(), [ProfilerEvent::FetchRemote { interpreter, path }]
+            if interpreter == "docker-php" && path == "/tmp/cachegrind.out.17")
+        );
+        assert!(panel.remote_request.is_none());
     }
 
     #[test]
