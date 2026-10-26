@@ -24,8 +24,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use rustphp_core::{TextRange, TextSize};
-use rustphp_settings::editor_pages::InjectionRule;
 use rustphp_semantic::php::names::{compact_text, NameContext};
+use rustphp_settings::editor_pages::InjectionRule;
 use rustphp_syntax::php::ast::{self, PhpAstNode};
 use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T};
 
@@ -221,9 +221,8 @@ fn language_attributes(root: &PhpSyntaxNode) -> HashMap<String, Vec<(usize, &'st
                     let language = attribute.args().and_then(|args| {
                         args.args()
                             .find(|arg| {
-                                arg.name().is_none_or(|name| {
-                                    name.name().eq_ignore_ascii_case("language")
-                                })
+                                arg.name()
+                                    .is_none_or(|name| name.name().eq_ignore_ascii_case("language"))
                             })
                             .and_then(|arg| arg.value())
                             .and_then(|value| language_name(&value.syntax().text().to_string()))
@@ -830,7 +829,10 @@ impostor('ordinary string');
 "#;
         assert_eq!(
             found(source),
-            [("json".into(), "{\"ok\":true}".into()), ("xml".into(), "xml body".into())]
+            [
+                ("json".into(), "{\"ok\":true}".into()),
+                ("xml".into(), "xml body".into())
+            ]
         );
     }
 

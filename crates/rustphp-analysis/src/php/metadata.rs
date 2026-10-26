@@ -105,7 +105,9 @@ impl Cx<'_> {
             .flat_map(|group| group.attributes().collect::<Vec<_>>())
             .any(|attribute| {
                 attribute_is(&attribute, &names, "Immutable")
-                    && attribute.args().is_none_or(|args| args.args().next().is_none())
+                    && attribute
+                        .args()
+                        .is_none_or(|args| args.args().next().is_none())
             })
     }
 
@@ -126,7 +128,10 @@ impl Cx<'_> {
             return;
         };
         let receiver = receiver.without_null();
-        if self.known_classes(&receiver).is_none_or(|classes| classes.len() != 1) {
+        if self
+            .known_classes(&receiver)
+            .is_none_or(|classes| classes.len() != 1)
+        {
             return;
         }
         let Some(member) = self
@@ -144,20 +149,28 @@ impl Cx<'_> {
             && node
                 .ancestors()
                 .take_while(|ancestor| {
-                    !matches!(kind(ancestor), Some(N::Closure | N::ArrowFunction | N::FunctionDecl))
+                    !matches!(
+                        kind(ancestor),
+                        Some(N::Closure | N::ArrowFunction | N::FunctionDecl)
+                    )
                 })
                 .find_map(ast::MethodDecl::cast)
                 .is_some_and(|method| {
-                    method.name().is_some_and(|name| name.name().eq_ignore_ascii_case("__construct"))
-                        && self.enclosing_class(method.syntax()).is_some_and(|class| {
-                            class.fqn.eq_ignore_ascii_case(&member.class.fqn)
-                        })
+                    method
+                        .name()
+                        .is_some_and(|name| name.name().eq_ignore_ascii_case("__construct"))
+                        && self
+                            .enclosing_class(method.syntax())
+                            .is_some_and(|class| class.fqn.eq_ignore_ascii_case(&member.class.fqn))
                 });
         if !in_constructor {
             self.problem(
                 IMMUTABLE_PROPERTY_WRITE,
                 name.syntax().text_range(),
-                format!("Immutable property '${}' cannot be reassigned here", member.name),
+                format!(
+                    "Immutable property '${}' cannot be reassigned here",
+                    member.name
+                ),
             );
         }
     }

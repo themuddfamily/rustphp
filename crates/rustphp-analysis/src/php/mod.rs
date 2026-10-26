@@ -1948,6 +1948,7 @@ impl<'a> Cx<'a> {
                     "The created object is not used".into(),
                 );
             }
+        }
         if matches!(
             kind(expr.syntax()),
             Some(N::FuncCall | N::MethodCall | N::NullsafeMethodCall | N::StaticCall)

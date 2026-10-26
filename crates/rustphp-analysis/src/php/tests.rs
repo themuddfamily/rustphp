@@ -177,7 +177,8 @@ fn pure_attribute_reports_only_discarded_resolved_results() {
 #[test]
 fn immutable_property_writes_match_golden_and_respect_write_scope() {
     let code = include_str!("../../tests/fixtures/php-metadata-insights/immutable_property.php");
-    let expected = include_str!("../../tests/fixtures/php-metadata-insights/immutable_property.expected");
+    let expected =
+        include_str!("../../tests/fixtures/php-metadata-insights/immutable_property.expected");
     let path = PathBuf::from("/project/immutable_property.php");
     let db = db_with(&[(path.clone(), code.into())]);
     let problems = inspect(&db, &path);

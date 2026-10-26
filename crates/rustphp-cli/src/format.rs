@@ -492,6 +492,7 @@ pub fn run(args: &FormatArgs, settings: Settings, out: &mut dyn Write, err: &mut
 mod tests {
     use super::*;
 
+    #[cfg(feature = "python")]
     const UGLY: &str = "import os\ndef f( a,b ):\n    return {'x':a,'y':b}\n";
 
     fn project() -> tempfile::TempDir {

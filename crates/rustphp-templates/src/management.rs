@@ -475,7 +475,10 @@ mod tests {
     fn web_contexts_remain_available_without_python() {
         assert_eq!(context_at("html", "<p>", 3), TemplateContext::Html);
         assert_eq!(context_at("django", "{{ x }}", 3), TemplateContext::Django);
-        assert_eq!(context_at("php", "Hello <?= $name ?>", 2), TemplateContext::Html);
+        assert_eq!(
+            context_at("php", "Hello <?= $name ?>", 2),
+            TemplateContext::Html
+        );
         assert_eq!(
             context_at("php", "<?php echo 'hello';", 15),
             TemplateContext::PhpString

@@ -1814,65 +1814,6 @@ impl<'a> Analyzer<'a> {
     }
 }
 
-#[cfg(test)]
-mod iterable_generics_tests {
-    use std::path::Path;
-    use std::sync::Arc;
-
-    use rustphp_core::TextSize;
-
-    use super::super::db::{MemorySource, PhpDb};
-    use super::super::query::type_at;
-
-    #[test]
-    fn generator_doc_generics_bind_foreach_key_and_value_without_stubs() {
-        let source = include_str!("../../tests/fixtures/php-generics/generator-iteration.php");
-        let path = Path::new("/project/generator-iteration.php");
-        let files = MemorySource::new();
-        files.insert(path, source);
-        let db = PhpDb::new(Arc::new(files));
-        let inferred = |needle: &str| {
-            let offset = source.find(needle).unwrap();
-            type_at(&db, path, TextSize::new(offset as u32))
-                .unwrap()
-                .to_string()
-        };
-        assert_eq!(inferred("$key;"), "int");
-        assert_eq!(inferred("$user;"), "\\Fixture\\User");
-        assert_eq!(inferred("$user->name();"), "\\Fixture\\User");
-        assert_eq!(inferred("$otherKey;"), "mixed");
-        assert_eq!(inferred("$otherUser;"), "mixed");
-    }
-
-    #[test]
-    fn indexed_doctrine_and_laravel_collections_bind_foreach_through_hierarchy() {
-        let source = include_str!("../../tests/fixtures/php-generics/collection-iteration.php");
-        let declarations = include_str!("../../tests/fixtures/php-generics/collection-declarations.php");
-        let path = Path::new("/project/collection-iteration.php");
-        let files = MemorySource::new();
-        files.insert("/project/collection-declarations.php", declarations);
-        files.insert(path, source);
-        let db = PhpDb::new(Arc::new(files));
-        let inferred = |needle: &str| {
-            let offset = source.find(needle).unwrap();
-            type_at(&db, path, TextSize::new(offset as u32))
-                .unwrap()
-                .to_string()
-        };
-        for (key, value, expected_key) in [
-            ("$doctrineKey;", "$doctrineUser;", "int"),
-            ("$arrayKey;", "$arrayUser;", "string"),
-            ("$supportKey;", "$supportUser;", "string"),
-            ("$eloquentKey;", "$eloquentUser;", "int"),
-        ] {
-            assert_eq!(inferred(key), expected_key, "{key}");
-            assert_eq!(inferred(value), "\\Fixture\\User", "{value}");
-        }
-        assert_eq!(inferred("$unrelatedKey;"), "mixed");
-        assert_eq!(inferred("$unrelatedUser;"), "mixed");
-    }
-}
-
 trait OrIfNever {
     fn or_if_never(self, other: PhpType) -> PhpType;
 }
@@ -2029,4 +1970,64 @@ pub fn node_key(node: &PhpSyntaxNode) -> (TextRange, u16) {
 /// Types written for declared parameters (used by completion of named args).
 pub fn declared_param_type(ty: &Type, names: &NameContext) -> PhpType {
     declared_type(ty, names)
+}
+
+#[cfg(test)]
+mod iterable_generics_tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use rustphp_core::TextSize;
+
+    use super::super::db::{MemorySource, PhpDb};
+    use super::super::query::type_at;
+
+    #[test]
+    fn generator_doc_generics_bind_foreach_key_and_value_without_stubs() {
+        let source = include_str!("../../tests/fixtures/php-generics/generator-iteration.php");
+        let path = Path::new("/project/generator-iteration.php");
+        let files = MemorySource::new();
+        files.insert(path, source);
+        let db = PhpDb::new(Arc::new(files));
+        let inferred = |needle: &str| {
+            let offset = source.find(needle).unwrap();
+            type_at(&db, path, TextSize::new(offset as u32))
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(inferred("$key;"), "int");
+        assert_eq!(inferred("$user;"), "\\Fixture\\User");
+        assert_eq!(inferred("$user->name();"), "\\Fixture\\User");
+        assert_eq!(inferred("$otherKey;"), "mixed");
+        assert_eq!(inferred("$otherUser;"), "mixed");
+    }
+
+    #[test]
+    fn indexed_doctrine_and_laravel_collections_bind_foreach_through_hierarchy() {
+        let source = include_str!("../../tests/fixtures/php-generics/collection-iteration.php");
+        let declarations =
+            include_str!("../../tests/fixtures/php-generics/collection-declarations.php");
+        let path = Path::new("/project/collection-iteration.php");
+        let files = MemorySource::new();
+        files.insert("/project/collection-declarations.php", declarations);
+        files.insert(path, source);
+        let db = PhpDb::new(Arc::new(files));
+        let inferred = |needle: &str| {
+            let offset = source.find(needle).unwrap();
+            type_at(&db, path, TextSize::new(offset as u32))
+                .unwrap()
+                .to_string()
+        };
+        for (key, value, expected_key) in [
+            ("$doctrineKey;", "$doctrineUser;", "int"),
+            ("$arrayKey;", "$arrayUser;", "string"),
+            ("$supportKey;", "$supportUser;", "string"),
+            ("$eloquentKey;", "$eloquentUser;", "int"),
+        ] {
+            assert_eq!(inferred(key), expected_key, "{key}");
+            assert_eq!(inferred(value), "\\Fixture\\User", "{value}");
+        }
+        assert_eq!(inferred("$unrelatedKey;"), "mixed");
+        assert_eq!(inferred("$unrelatedUser;"), "mixed");
+    }
 }
