@@ -225,10 +225,14 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "python")]
     fn fixture(source: &str, caret: &str) -> IdeApp {
+        fixture_for(source, caret, Language::Python)
+    }
+    fn fixture_for(source: &str, caret: &str, language: Language) -> IdeApp {
         let mut app = IdeApp::new(Settings::default(), None);
         app.settings.editor.right_margin = 26;
-        app.push_tab(EditorState::from_text(source, Language::Python));
+        app.push_tab(EditorState::from_text(source, language));
         app.tabs[0]
             .state
             .set_carets(vec![crate::editor::Caret::at(TextSize::new(
@@ -236,6 +240,7 @@ mod tests {
             ))]);
         app
     }
+    #[cfg(feature = "python")]
     #[test]
     fn ordinary_code_and_non_docstring_literals_are_never_reflowed() {
         for (source, caret) in [
@@ -256,6 +261,7 @@ mod tests {
             assert_eq!(app.tabs[0].state.doc.current_history(), history);
         }
     }
+    #[cfg(feature = "python")]
     #[test]
     fn comment_and_docstring_paragraphs_reflow_without_touching_code_or_sections() {
         for (source, caret) in [
@@ -286,6 +292,18 @@ mod tests {
             }
             assert!(app.tabs[0].state.undo());
             assert_eq!(app.tabs[0].state.doc.text(), source);
+        }
+    }
+
+    #[test]
+    fn php_fill_paragraph_preserves_code_literals_and_unsupported_comments() {
+        let source = "<?php\n// alpha beta gamma delta epsilon zeta eta theta\n/** alpha beta gamma delta epsilon zeta eta theta */\n$text = 'alpha beta gamma delta epsilon zeta eta theta';\n";
+        for caret in ["// alpha", "/** alpha", "$text", "'alpha"] {
+            let mut app = fixture_for(source, caret, Language::Php);
+            let history = app.tabs[0].state.doc.current_history();
+            app.fill_paragraph();
+            assert_eq!(app.tabs[0].state.doc.text(), source);
+            assert_eq!(app.tabs[0].state.doc.current_history(), history);
         }
     }
 }
