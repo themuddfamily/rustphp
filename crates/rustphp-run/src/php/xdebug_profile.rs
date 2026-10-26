@@ -7,11 +7,200 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{bail, Context, Result};
+use rustphp_project::php::remote::{CommandLine, PhpTarget};
+use rustphp_project::php::PhpInterpreter;
 
 use crate::profile::{CallerRef, FunctionStats, ProfileReport};
+
+/// Maximum wire size of one remote cachegrind snapshot (including gzip data).
+pub const REMOTE_SNAPSHOT_LIMIT: usize = 8 * 1024 * 1024;
+/// Deadline for the entire remote transport, including connection and transfer.
+pub const REMOTE_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(30);
+
+// The path is passed as hex data after `--`, never interpolated into PHP or a
+// remote shell. PHP also checks the type and size before it starts streaming.
+const REMOTE_READER: &str = r#"$p=hex2bin($argv[1]??''); if ($p===false || !is_file($p) || !str_starts_with(basename($p),'cachegrind.out')) {fwrite(STDERR,'Invalid cachegrind snapshot'); exit(2);} $f=@fopen($p,'rb'); if ($f===false) {fwrite(STDERR,'Cannot open snapshot'); exit(2);} $n=0; while (!feof($f)) {$b=fread($f,min(65536,8388609-$n)); if ($b===false) {exit(2);} $l=strlen($b); $n+=$l; if ($n>8388608) {fwrite(STDERR,'Snapshot exceeds 8 MiB'); exit(3);} $o=0; while ($o<$l) {$w=fwrite(STDOUT,substr($b,$o)); if ($w===false || $w===0) {exit(2);} $o+=$w;} if (!$l && !feof($f)) {exit(2);}}"#;
+
+/// Execution seam for remote-reader fixtures; implementations must honor the
+/// supplied limit, deadline and cancellation flag while reading stdout.
+pub trait RemoteSnapshotExecutor {
+    fn execute(
+        &self,
+        command: CommandLine,
+        limit: usize,
+        timeout: Duration,
+        cancelled: &AtomicBool,
+    ) -> Result<Vec<u8>>;
+}
+
+/// Streams a remote snapshot with a bounded stdout buffer and kills the child
+/// on cancellation, deadline or excess output. Stderr is drained separately so
+/// a noisy transport cannot block the stdout reader.
+pub struct ProcessSnapshotExecutor;
+
+impl RemoteSnapshotExecutor for ProcessSnapshotExecutor {
+    fn execute(
+        &self,
+        command: CommandLine,
+        limit: usize,
+        timeout: Duration,
+        cancelled: &AtomicBool,
+    ) -> Result<Vec<u8>> {
+        if cancelled.load(Ordering::Relaxed) {
+            bail!("remote snapshot retrieval cancelled");
+        }
+        // SSH password authentication requires the IDE's interactive askpass
+        // bridge, which this noninteractive reader deliberately does not use.
+        if command.password_key.is_some() {
+            bail!("SSH password authentication is unsupported for remote snapshots");
+        }
+        let mut child = command
+            .to_command()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("cannot start remote PHP snapshot reader")?;
+        let stdout = child.stdout.take().context("missing snapshot stdout")?;
+        let stderr = child.stderr.take().context("missing snapshot stderr")?;
+        let oversized = Arc::new(AtomicBool::new(false));
+        let too_large = Arc::clone(&oversized);
+        let output = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let read = stdout.take(limit as u64 + 1).read_to_end(&mut bytes);
+            if bytes.len() > limit {
+                too_large.store(true, Ordering::Relaxed);
+            }
+            read.map(|_| bytes)
+        });
+        let errors = std::thread::spawn(move || {
+            let mut stderr = stderr;
+            let mut message = Vec::new();
+            let read = (&mut stderr).take(4096).read_to_end(&mut message);
+            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+            read.map(|_| message)
+        });
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            if cancelled.load(Ordering::Relaxed)
+                || Instant::now() >= deadline
+                || oversized.load(Ordering::Relaxed)
+            {
+                let _ = child.kill();
+                break child.wait().context("cannot reap remote PHP reader")?;
+            }
+            if let Some(status) = child.try_wait().context("cannot poll remote PHP reader")? {
+                break status;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let bytes = output
+            .join()
+            .map_err(|_| anyhow::anyhow!("snapshot reader panicked"))??;
+        let message = errors
+            .join()
+            .map_err(|_| anyhow::anyhow!("snapshot stderr reader panicked"))??;
+        if cancelled.load(Ordering::Relaxed) {
+            bail!("remote snapshot retrieval cancelled");
+        }
+        if bytes.len() > limit {
+            bail!("remote snapshot exceeds 8 MiB");
+        }
+        if Instant::now() >= deadline {
+            bail!("remote snapshot retrieval timed out");
+        }
+        if !status.success() {
+            bail!(
+                "remote PHP snapshot reader failed: {}",
+                String::from_utf8_lossy(&message).trim()
+            );
+        }
+        Ok(bytes)
+    }
+}
+
+/// Retrieve one remote cachegrind snapshot as raw bytes (plain or gzip).
+/// The caller chooses a configured remote interpreter and its remote path;
+/// it may persist the returned bytes and use the existing local parser.
+pub fn read_remote_snapshot(
+    interpreter: &PhpInterpreter,
+    project_root: &Path,
+    remote_path: &str,
+    cancelled: &AtomicBool,
+) -> Result<Vec<u8>> {
+    read_remote_snapshot_with_executor(
+        interpreter,
+        project_root,
+        remote_path,
+        cancelled,
+        &ProcessSnapshotExecutor,
+    )
+}
+
+/// Executor-injected variant for tests and alternate noninteractive transports.
+pub fn read_remote_snapshot_with_executor(
+    interpreter: &PhpInterpreter,
+    project_root: &Path,
+    remote_path: &str,
+    cancelled: &AtomicBool,
+    executor: &dyn RemoteSnapshotExecutor,
+) -> Result<Vec<u8>> {
+    if !matches!(
+        interpreter.target,
+        PhpTarget::Ssh(_) | PhpTarget::Docker(_) | PhpTarget::Compose(_) | PhpTarget::Wsl(_)
+    ) {
+        bail!("snapshot retrieval requires an SSH, Docker, Compose or WSL interpreter");
+    }
+    if remote_path.len() > 4096
+        || !remote_path.starts_with('/')
+        || remote_path.contains('\0')
+        || !Path::new(remote_path)
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("cachegrind.out"))
+    {
+        bail!("expected an absolute remote cachegrind snapshot path");
+    }
+    if cancelled.load(Ordering::Relaxed) {
+        bail!("remote snapshot retrieval cancelled");
+    }
+    let encoded = remote_path
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let args = [
+        "-dxdebug.mode=off".to_string(),
+        "-r".to_string(),
+        REMOTE_READER.to_string(),
+        "--".to_string(),
+        encoded,
+    ];
+    // Do not pass the raw absolute path to command_line: that API remaps
+    // absolute argv paths intended to be local project files.
+    let command = interpreter
+        .command_line(project_root, &args, None)
+        .map_err(anyhow::Error::msg)?;
+    if command.password_key.is_some() {
+        bail!("SSH password authentication is unsupported for remote snapshots");
+    }
+    let bytes = executor.execute(
+        command,
+        REMOTE_SNAPSHOT_LIMIT,
+        REMOTE_SNAPSHOT_TIMEOUT,
+        cancelled,
+    )?;
+    anyhow::ensure!(
+        bytes.len() <= REMOTE_SNAPSHOT_LIMIT,
+        "remote snapshot exceeds 8 MiB"
+    );
+    Ok(bytes)
+}
 
 /// `-d` options that make PHP write a profile of the whole run into `dir`.
 /// `load_extension`: add `zend_extension=xdebug` (when the interpreter does
@@ -480,6 +669,156 @@ mod tests {
     use super::*;
 
     const SAMPLE: &str = "version: 1\ncreator: xdebug 3.5.3 (PHP 8.4.27)\ncmd: /p/a.php\npart: 1\npositions: line\n\nevents: Time_(10ns) Memory_(bytes)\n\nfl=(1) php:internal\nfn=(1) php::strlen\n3 100 0\n\nfl=(2) /p/a.php\nfn=(2) helper\n3 200 0\ncfl=(1)\ncfn=(1)\ncalls=1 0 0\n3 100 0\n\nfl=(2)\nfn=(3) rec\n5 50 0\n\nfl=(2)\nfn=(3)\n5 70 0\ncfl=(2)\ncfn=(3)\ncalls=1 0 0\n5 50 0\n\nfl=(2)\nfn=(4) {main}\n1 1000 0\ncfl=(2)\ncfn=(2)\ncalls=1 0 0\n7 300 0\ncfl=(2)\ncfn=(3)\ncalls=1 0 0\n8 120 0\n\nsummary: 1420 0\n";
+
+    #[test]
+    fn remote_reader_uses_structured_transport_and_bounded_executor() {
+        use rustphp_project::php::remote::{ComposeTarget, DockerTarget, SshTarget, WslTarget};
+        use std::sync::Mutex;
+
+        struct Fake(Mutex<Vec<CommandLine>>, Vec<u8>);
+        impl RemoteSnapshotExecutor for Fake {
+            fn execute(
+                &self,
+                line: CommandLine,
+                limit: usize,
+                timeout: Duration,
+                _: &AtomicBool,
+            ) -> Result<Vec<u8>> {
+                assert_eq!(limit, REMOTE_SNAPSHOT_LIMIT);
+                assert_eq!(timeout, REMOTE_SNAPSHOT_TIMEOUT);
+                self.0.lock().unwrap().push(line);
+                Ok(self.1.clone())
+            }
+        }
+        let root = Path::new("/project");
+        let path = "/tmp/cachegrind.out.$(touch /tmp/evil)'\\n";
+        let fake = Fake(Mutex::new(Vec::new()), SAMPLE.as_bytes().to_vec());
+        let targets = [
+            PhpTarget::Ssh(SshTarget {
+                host: "example.test".into(),
+                ..Default::default()
+            }),
+            PhpTarget::Docker(DockerTarget {
+                image: "php:8-cli".into(),
+                ..Default::default()
+            }),
+            PhpTarget::Compose(ComposeTarget {
+                service: "php".into(),
+                ..Default::default()
+            }),
+            PhpTarget::Wsl(WslTarget::default()),
+        ];
+        for target in targets {
+            let mut interpreter = PhpInterpreter::remote("remote", target, "php");
+            interpreter
+                .options
+                .push(rustphp_project::php::IniDirective::new(
+                    "memory_limit",
+                    "64M",
+                ));
+            let bytes = read_remote_snapshot_with_executor(
+                &interpreter,
+                root,
+                path,
+                &AtomicBool::new(false),
+                &fake,
+            )
+            .unwrap();
+            assert_eq!(bytes, SAMPLE.as_bytes());
+        }
+        for line in fake.0.lock().unwrap().iter() {
+            let argv = line.args.join(" ");
+            assert!(!argv.contains(path));
+            assert!(!argv.contains("touch /tmp/evil"));
+            assert!(argv.contains("hex2bin"));
+            assert!(argv.contains("-dxdebug.mode=off"));
+            assert!(argv.contains("memory_limit=64M"));
+            assert!(argv.contains("--"));
+            assert!(argv.contains(
+                &path
+                    .as_bytes()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            ));
+        }
+        assert_eq!(fake.0.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn remote_reader_rejects_bad_paths_cancelled_and_unbounded_executors() {
+        use rustphp_project::php::remote::{DockerTarget, SshAuth, SshTarget};
+        struct Oversized;
+        impl RemoteSnapshotExecutor for Oversized {
+            fn execute(
+                &self,
+                _: CommandLine,
+                _: usize,
+                _: Duration,
+                _: &AtomicBool,
+            ) -> Result<Vec<u8>> {
+                Ok(vec![0; REMOTE_SNAPSHOT_LIMIT + 1])
+            }
+        }
+        let root = Path::new("/project");
+        let interpreter = PhpInterpreter::remote(
+            "docker",
+            PhpTarget::Docker(DockerTarget {
+                image: "php:8-cli".into(),
+                ..Default::default()
+            }),
+            "php",
+        );
+        let cancelled = AtomicBool::new(false);
+        for path in [
+            "relative/cachegrind.out.1",
+            "/tmp/other",
+            "/tmp/cachegrind.out.1\0x",
+        ] {
+            assert!(read_remote_snapshot_with_executor(
+                &interpreter,
+                root,
+                path,
+                &cancelled,
+                &Oversized
+            )
+            .is_err());
+        }
+        assert!(read_remote_snapshot_with_executor(
+            &interpreter,
+            root,
+            "/tmp/cachegrind.out.1",
+            &cancelled,
+            &Oversized
+        )
+        .is_err());
+        cancelled.store(true, Ordering::Relaxed);
+        assert!(read_remote_snapshot_with_executor(
+            &interpreter,
+            root,
+            "/tmp/cachegrind.out.1",
+            &cancelled,
+            &Oversized
+        )
+        .is_err());
+        let ssh = PhpInterpreter::remote(
+            "password",
+            PhpTarget::Ssh(SshTarget {
+                host: "example.test".into(),
+                auth: SshAuth::Password,
+                ..Default::default()
+            }),
+            "php",
+        );
+        assert!(read_remote_snapshot_with_executor(
+            &ssh,
+            root,
+            "/tmp/cachegrind.out.1",
+            &AtomicBool::new(false),
+            &Oversized
+        )
+        .is_err());
+    }
 
     #[test]
     fn parses_blocks_edges_and_compressed_names() {
