@@ -474,6 +474,11 @@ impl IdeApp {
     /// (Re)builds the project index in the background ("Indexing" in the
     /// status bar); a build already running for this project is kept.
     pub(super) fn start_indexing(&mut self) {
+        // This is the Python import/Go to Symbol index. PHP navigation uses
+        // its own project index; never scan Python files in a PHP-only build.
+        if !cfg!(feature = "python") {
+            return;
+        }
         let Some(p) = &self.project else { return };
         if self.bg.index.as_ref().is_some_and(|j| {
             j.root == p.root
@@ -524,6 +529,9 @@ impl IdeApp {
 
     /// Picks up a finished index; true when the symbols changed.
     fn poll_index(&mut self) -> bool {
+        if !cfg!(feature = "python") {
+            return false;
+        }
         let mut updated = false;
         if let Some(result) = self.bg.index.as_mut().and_then(|j| j.handle.try_result()) {
             let job = self.bg.index.take().expect("polled job");
@@ -670,6 +678,11 @@ impl IdeApp {
         analysis: Arc<Analysis>,
         file: Arc<FileInfo>,
     ) {
+        // PHP Find Usages has its own index-backed implementation. The
+        // semantic FileInfo search below is strictly for Python.
+        if !cfg!(feature = "python") {
+            return;
+        }
         use rustphp_search::usages::results::Scope;
         if let Some(old) = self.bg.usages.take() {
             old.handle.cancel();
@@ -757,6 +770,9 @@ impl IdeApp {
 
     /// Alt+F7: Find Usages into the Find tool window.
     pub(super) fn find_usages(&mut self) {
+        if !cfg!(feature = "python") {
+            return;
+        }
         self.sync_open_tabs_now();
         let Some(index) = self.active else { return };
         let caret = self.tabs[index].state.primary().head();
@@ -1779,6 +1795,40 @@ mod tests {
         assert!(!app.poll_index());
         assert!(app.bg.index_symbols.is_empty() && app.bg.project_symbols.is_empty());
         assert!(app.bg.symbols_db.upgrade().is_none());
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_reindex_does_not_launch_python_index_or_remap() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("index.php"), "<?php class Example {}\n").unwrap();
+        std::fs::write(root.path().join("stray.py"), "class Stray: pass\n").unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.project = Some(Project {
+            root: root.clone(),
+            tree: ProjectTree::new(root.clone()),
+            analysis: Arc::new(Analysis::for_project(&root)),
+            run_configs: RunConfigStore::load(&root),
+            interpreters: Vec::new(),
+            interpreter: None,
+            interpreter_rx: None,
+            git: None,
+            git_refreshed: -100.0,
+            git_branch: None,
+        });
+        app.start_indexing();
+        assert!(app.bg.index.is_none());
+        app.reindex();
+        assert!(app.bg.index.is_none() && app.bg.remap.is_none());
+        assert!(app.bg.index_symbols.is_empty() && app.bg.project_symbols.is_empty());
+        assert!(!app.poll_index());
+        app.open_file(&root.join("index.php"));
+        app.find_usages();
+        assert!(
+            app.bg.usages.is_none(),
+            "PHP must not launch a Python usages job"
+        );
     }
 
     #[test]

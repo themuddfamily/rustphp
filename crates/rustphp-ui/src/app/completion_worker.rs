@@ -235,6 +235,9 @@ impl IdeApp {
         second_press: bool,
         smart: bool,
     ) -> Option<Vec<CompletionItem>> {
+        if !cfg!(feature = "python") {
+            return None;
+        }
         let i = self.active?;
         let origin = Origin {
             document: self.tabs[i].state.doc.identity(),
@@ -271,6 +274,9 @@ impl IdeApp {
         explicit: bool,
         build: impl FnOnce(&Self) -> Option<(Analysis, Arc<rustphp_semantic::FileInfo>, TextSize)>,
     ) -> Option<Vec<CompletionItem>> {
+        if !cfg!(feature = "python") {
+            return None;
+        }
         let i = self.active?;
         let tab = &self.tabs[i];
         let text: Arc<str> = tab.state.doc.text().into();
@@ -297,7 +303,8 @@ impl IdeApp {
     /// text into the analysis nor run a provider on the UI thread: the
     /// worker analyses the editor text (see [`IdeApp::large_file_lookup`]).
     pub(super) fn completes_in_background(&self, i: usize) -> bool {
-        self.project.is_some()
+        cfg!(feature = "python")
+            && self.project.is_some()
             && !self.remote_bound(i)
             && !self.is_large_file_placeholder(i)
             && self.tabs.get(i).is_some_and(|tab| {
@@ -326,6 +333,9 @@ impl IdeApp {
         i: usize,
         prefix_start: usize,
     ) -> Option<Arc<LargeLookup>> {
+        if !cfg!(feature = "python") {
+            return None;
+        }
         let analysis = self.project.as_ref()?.analysis.clone();
         let tab = &self.tabs[i];
         let path = tab.state.path.clone()?;
@@ -483,6 +493,9 @@ impl IdeApp {
         explicit: bool,
         query: TemplateQuery,
     ) -> Option<Vec<CompletionItem>> {
+        if !cfg!(feature = "python") {
+            return None;
+        }
         let i = self.active?;
         let tab = &self.tabs[i];
         let document = tab.state.doc.identity();
@@ -608,6 +621,10 @@ impl IdeApp {
     /// still serve and cancels the ones it moved away from (or whose lookup
     /// was closed). Returns whether a request is still running.
     pub(super) fn poll_completion_worker(&mut self) -> bool {
+        if !cfg!(feature = "python") {
+            self.completion_worker.cancel();
+            return false;
+        }
         if !self.completion_worker.pending() {
             return false;
         }
@@ -691,6 +708,46 @@ impl IdeApp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 #[path = "completion_worker_tests.rs"]
 mod tests;
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn python_completion_jobs_do_not_start_for_php_projects() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("index.php");
+        std::fs::write(&path, "<?php echo 1;\n").unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        let project_root = root.path().canonicalize().unwrap();
+        app.project = Some(Project {
+            root: project_root.clone(),
+            tree: ProjectTree::new(project_root.clone()),
+            analysis: Arc::new(Analysis::for_project(&project_root)),
+            run_configs: RunConfigStore::load(&project_root),
+            interpreters: Vec::new(),
+            interpreter: None,
+            interpreter_rx: None,
+            git: None,
+            git_refreshed: -100.0,
+            git_branch: None,
+        });
+        app.open_file(&path);
+        let i = app.active.unwrap();
+        assert!(!app.completes_in_background(i));
+        assert!(app.large_file_lookup(i, 0).is_none());
+        assert!(
+            app.doctest_completion_candidates(0, true, |_| panic!("Python worker ran"))
+                .is_none()
+        );
+        assert!(
+            app.template_context_candidates(&path, 0, true, TemplateQuery::Names)
+                .is_none()
+        );
+        assert!(!app.completion_worker.pending());
+        assert!(!app.poll_completion_worker());
+    }
+}
