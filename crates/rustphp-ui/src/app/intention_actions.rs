@@ -3,8 +3,11 @@ use super::*;
 use crate::a11y::DialogWindow;
 use rustphp_text::DocumentId;
 use std::collections::{HashMap, HashSet};
+#[cfg(feature = "python")]
 mod definition_requests;
+#[cfg(feature = "python")]
 mod editor_requests;
+#[cfg(feature = "python")]
 mod import_dialog;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -31,8 +34,11 @@ enum Action {
     EditProfile(String),
     RunInspection(String),
     DisableIntention(String),
+    #[cfg(feature = "python")]
     Import(rustphp_analysis::intentions::import_actions::ImportRequest),
+    #[cfg(feature = "python")]
     Definition(rustphp_analysis::intentions::definition_actions::RequestAction),
+    #[cfg(feature = "python")]
     Editor(editor_requests::Request),
 }
 #[derive(Clone)]
@@ -49,7 +55,9 @@ pub(super) struct IntentionMenu {
     groups: Vec<Group>,
     actions: HashMap<usize, Action>,
     run: Option<(Owner, String)>,
+    #[cfg(feature = "python")]
     import: Option<import_dialog::ImportDialog>,
+    #[cfg(feature = "python")]
     editor: Option<editor_requests::EditorState>,
 }
 impl IntentionMenu {
@@ -57,7 +65,16 @@ impl IntentionMenu {
         self.groups.get(index).copied()
     }
     pub fn dialog_active(&self) -> bool {
-        self.run.is_some() || self.import.is_some() || self.editor.is_some()
+        self.run.is_some() || {
+            #[cfg(feature = "python")]
+            {
+                self.import.is_some() || self.editor.is_some()
+            }
+            #[cfg(not(feature = "python"))]
+            {
+                false
+            }
+        }
     }
 }
 impl IdeApp {
@@ -125,6 +142,7 @@ impl IdeApp {
                 (fix, group, None)
             })
             .collect();
+        #[cfg(feature = "python")]
         if let Some((db, file)) = self.analysis_file(i) {
             for (title, request) in
                 rustphp_analysis::intentions::definition_actions::ui_requests(&db, &file, caret)
@@ -155,6 +173,7 @@ impl IdeApp {
                 }
             }
         }
+        #[cfg(feature = "python")]
         for (title, request) in self.editor_context_requests() {
             if !self.settings.disabled_intentions.contains(&title)
                 && !rows.iter().any(|(fix, _, _)| fix.title == title)
@@ -171,6 +190,8 @@ impl IdeApp {
         }
         // The existing suppression producer supplies the exact inspection ID and
         // scope. Expose its statement directive under the editor-level wording.
+        // Python's statement directive and package installer do not apply to PHP.
+        #[cfg(feature = "python")]
         if !self
             .settings
             .disabled_intentions
@@ -190,6 +211,7 @@ impl IdeApp {
                 ));
             }
         }
+        #[cfg(feature = "python")]
         for title in quick_titles {
             if let Some(distribution) = inspections::install_package_target(title) {
                 let title = format!("Install package '{distribution}' (interpreter/version…)");
@@ -280,8 +302,11 @@ impl IdeApp {
             return true;
         }
         match action {
+            #[cfg(feature = "python")]
             Action::Import(request) => self.begin_import_request(request),
+            #[cfg(feature = "python")]
             Action::Definition(request) => self.apply_definition_request(request),
+            #[cfg(feature = "python")]
             Action::Editor(request) => self.begin_editor_request(request),
             Action::DisableInspection(code) => {
                 if !self
@@ -341,8 +366,11 @@ impl IdeApp {
         }
     }
     pub(super) fn intention_run_dialog(&mut self, ctx: &egui::Context) {
-        self.import_request_dialog(ctx);
-        self.editor_request_dialog(ctx);
+        #[cfg(feature = "python")]
+        {
+            self.import_request_dialog(ctx);
+            self.editor_request_dialog(ctx);
+        }
         let Some((owner, code)) = self.intention_menu.run.take() else {
             return;
         };
@@ -381,6 +409,38 @@ impl IdeApp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "python")))]
+mod php_tests {
+    use super::*;
+
+    #[test]
+    fn php_native_fixes_and_imports_keep_shared_alt_enter_menu() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("sample.php");
+        std::fs::write(&path, "<?php echo missing();\n").unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.open_file(&path);
+        let mut fixes = vec![
+            QuickFix {
+                title: "Fix PHP diagnostic".into(),
+                edits: Vec::new(),
+            },
+            QuickFix {
+                title: "Import PHP symbol".into(),
+                edits: Vec::new(),
+            },
+        ];
+        let quick_titles = fixes.iter().map(|fix| fix.title.clone()).collect();
+        app.prepare_intention_management(&mut fixes, &quick_titles);
+        assert_eq!(fixes[0].title, "Fix PHP diagnostic");
+        assert_eq!(fixes[1].title, "Import PHP symbol");
+        assert_eq!(app.intention_menu.groups[0..2], [Group::QuickFixes; 2]);
+        assert!(!app.intention_menu.dialog_active());
+        assert!(!app.apply_intention_management(0));
+        assert!(!app.apply_intention_management(1));
+    }
+}
+
+#[cfg(all(test, feature = "python"))]
 #[path = "intention_actions_tests.rs"]
 mod tests;
