@@ -8,11 +8,31 @@ pub(super) struct Workspace {
 }
 struct Launch {
     root: PathBuf,
+    project_session: u64,
+    #[cfg(feature = "python")]
     project: std::sync::Weak<Analysis>,
     tool: rustphp_settings::ExternalTool,
     file: Option<PathBuf>,
     synchronized: bool,
     ssh_auth: Option<u64>,
+}
+impl Launch {
+    fn belongs_to(&self, project: Option<&Project>, session: u64) -> bool {
+        let Some(project) = project else {
+            return false;
+        };
+        if self.root != project.root || self.project_session != session {
+            return false;
+        }
+        #[cfg(feature = "python")]
+        if !std::sync::Weak::ptr_eq(
+            &self.project,
+            &std::sync::Arc::downgrade(&project.analysis),
+        ) {
+            return false;
+        }
+        true
+    }
 }
 #[derive(Clone)]
 pub(super) struct Owner {
@@ -129,6 +149,8 @@ impl IdeApp {
                     id,
                     Launch {
                         root,
+                        project_session: self.file_session,
+                        #[cfg(feature = "python")]
                         project: std::sync::Arc::downgrade(
                             &self.project.as_ref().unwrap().analysis,
                         ),
@@ -153,10 +175,7 @@ impl IdeApp {
         let Some(launch) = self.external_tool_sessions.sessions.get(&id) else {
             return false;
         };
-        if !self.project.as_ref().is_some_and(|p| {
-            p.root == launch.root
-                && std::sync::Weak::ptr_eq(&launch.project, &std::sync::Arc::downgrade(&p.analysis))
-        }) {
+        if !launch.belongs_to(self.project.as_ref(), self.file_session) {
             self.set_status("External tool belongs to a previous project context");
             return true;
         }
@@ -194,13 +213,7 @@ impl IdeApp {
                 }
                 launch.synchronized = true;
                 if launch.tool.options.synchronize
-                    && self.project.as_ref().is_some_and(|p| {
-                        p.root == launch.root
-                            && std::sync::Weak::ptr_eq(
-                                &launch.project,
-                                &std::sync::Arc::downgrade(&p.analysis),
-                            )
-                    })
+                    && launch.belongs_to(self.project.as_ref(), self.file_session)
                 {
                     refresh = true;
                 }
@@ -218,5 +231,33 @@ impl IdeApp {
         self.external_tool_sessions
             .sessions
             .retain(|id, launch| live.contains(id) || !launch.synchronized);
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn php_tool_owner_rejects_changed_document_project_and_session() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = IdeApp::new(Settings::default(), Some(root.path().to_path_buf()));
+        let path = root.path().join("example.php");
+        app.push_tab(EditorState::from_text("<?php echo 1;", Language::Php));
+        app.tabs[0].state.path = Some(path.clone());
+        let owner = app.tool_owner(Some(&path));
+        assert!(app.tool_owner_current(&owner));
+        app.tabs[0]
+            .state
+            .doc
+            .set_text("<?php echo 2;", &[], &[])
+            .unwrap();
+        assert!(!app.tool_owner_current(&owner));
+        let owner = app.tool_owner(Some(&path));
+        app.file_session = app.file_session.wrapping_add(1);
+        assert!(!app.tool_owner_current(&owner));
+        let owner = app.tool_owner(Some(&path));
+        app.project = None;
+        assert!(!app.tool_owner_current(&owner));
     }
 }
