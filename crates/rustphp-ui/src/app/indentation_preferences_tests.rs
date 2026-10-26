@@ -1,7 +1,7 @@
 use super::*;
-use crate::editor::indent_options::IndentSource;
 #[cfg(feature = "python")]
 use crate::editor::indent_options::file_edit_options;
+use crate::editor::indent_options::IndentSource;
 use rustphp_text::util::IndentStyle;
 #[cfg(feature = "python")]
 use rustphp_text::Document;
@@ -69,7 +69,8 @@ fn editorconfig_toggle_controls_edit_and_actual_format_options_without_a_restart
 
 #[test]
 fn custom_file_indent_overrides_editorconfig_and_conversion_is_undoable() {
-    let (_directory, mut app, _path) = fixture("main.php", "<?php\nfunction f() {\n    return 1;\n}\n");
+    let (_directory, mut app, _path) =
+        fixture("main.php", "<?php\nfunction f() {\n    return 1;\n}\n");
     app.tabs[0].state.indent_override = Some(IndentStyle::Spaces(3));
     assert_eq!(app.edit_options_for(0).indent_size, 3);
     app.tabs[0].state.indent_override = Some(IndentStyle::Tabs);
@@ -89,7 +90,8 @@ fn custom_file_indent_overrides_editorconfig_and_conversion_is_undoable() {
 fn old_settings_keep_editorconfig_enabled_and_switch_round_trips() {
     let old: rustphp_settings::EditorSettings = serde_json::from_str("{}").unwrap();
     assert!(old.editorconfig_enabled);
-    let (_directory, mut app, _path) = fixture("main.php", "<?php\nfunction f() {\n    return 1;\n}\n");
+    let (_directory, mut app, _path) =
+        fixture("main.php", "<?php\nfunction f() {\n    return 1;\n}\n");
     app.settings.editor.editorconfig_enabled = false;
     let loaded: Settings =
         serde_json::from_str(&serde_json::to_string(&app.settings).unwrap()).unwrap();

@@ -911,7 +911,11 @@ mod tests {
     fn manual_wheel_offset_survives_idle_frames_and_keyboard_reveals_selection() {
         let dir = Scratch::new();
         for n in 0..100 {
-            std::fs::write(dir.0.join(format!("zfile_{n:03}.php")), "<?php $value = 1;\n").unwrap();
+            std::fs::write(
+                dir.0.join(format!("zfile_{n:03}.php")),
+                "<?php $value = 1;\n",
+            )
+            .unwrap();
         }
         let mut app = dir.app();
         let ctx = egui::Context::default();
