@@ -43,6 +43,7 @@ pub const PROMOTION_OUTSIDE_CONSTRUCTOR: &str = "PhpPromotionOutsideConstructorI
 pub const OVERRIDE_WITHOUT_PARENT: &str = "PhpOverrideWithoutParentInspection";
 pub const UNREACHABLE: &str = "PhpUnreachableStatementInspection";
 pub const UNEXPECTED_RETURN_VALUE: &str = "PhpUnexpectedReturnValueInspection";
+pub const UNEXPECTED_ARGUMENT_VALUE: &str = "PhpUnexpectedArgumentValueInspection";
 pub const ASSIGNMENT_IN_CONDITION: &str = "PhpAssignmentInConditionInspection";
 pub const LOOSE_COMPARISON: &str = "PhpLooseComparisonInspection";
 pub const DIVISION_BY_ZERO: &str = "PhpDivisionByZeroInspection";
@@ -162,6 +163,8 @@ pub static PHP_REGISTRY: &[Inspection] = &[
         "<p>Reports a statement after <code>return</code>, <code>throw</code>, <code>break</code>, <code>continue</code>, <code>exit</code>, <code>goto</code>, or a known <code>exitPoint</code>/<code>NoReturn</code> call in the same block.</p>"),
     php!("PhpUnexpectedReturnValueInspection", "Comparison outside expected return values", "PHP|Control flow and probable bugs", WeakWarning,
         "<p>Reports strict comparisons of calls annotated with <code>expectedReturnValues</code> or <code>ExpectedValues</code> against a literal outside the declared set. Only fully literal sets are checked.</p>"),
+    php!("PhpUnexpectedArgumentValueInspection", "Argument outside expected values", "PHP|Control flow and probable bugs", WeakWarning,
+        "<p>Reports a statically known argument outside <code>expectedArguments</code> or parameter <code>ExpectedValues</code> values, or a flags mask containing unsupported bits. Unresolved constants and expressions are not judged.</p>"),
     php!("PhpAssignmentInConditionInspection", "Assignment in condition", "PHP|Control flow and probable bugs", WeakWarning,
         "<p>Reports <code>if ($a = …)</code>, which is often a mistyped comparison. Off in the \"rustphp default\" preset.</p>"),
     php!("PhpLooseComparisonInspection", "Loose comparison ('==' instead of '===')", "PHP|Control flow and probable bugs", WeakWarning,

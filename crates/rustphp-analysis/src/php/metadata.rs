@@ -3,11 +3,13 @@
 
 use rustphp_semantic::php::meta::{Called, MetaValue};
 use rustphp_semantic::php::model::Location;
-use rustphp_semantic::php::names::NameContext;
+use rustphp_semantic::php::names::{NameContext, NameRole};
+use rustphp_semantic::php::MemberKind;
 use rustphp_semantic::php::PhpType;
 use rustphp_syntax::php::ast::{self, PhpAstNode};
 use rustphp_syntax::php::PhpSyntaxNode;
 
+use super::registry::UNEXPECTED_ARGUMENT_VALUE;
 use super::{kind, name_text, signature, Cx, N};
 
 /// Only literal scalar values are compared. Unknown expressions are not guesses.
@@ -178,5 +180,164 @@ impl Cx<'_> {
             || !self
                 .rustphp_attribute(&location, "NoReturn", None)
                 .is_empty()
+    }
+
+    /// Resolve only literal/constant scalar values (and bitwise OR of known
+    /// integer flags). A small depth limit prevents cyclic constants; PHP is
+    /// never evaluated and unknown expressions produce no diagnostic.
+    fn static_scalar(&self, raw: &str, names: &NameContext, depth: u8) -> Option<MetaValue> {
+        if depth == 0 {
+            return None;
+        }
+        let raw = raw.trim();
+        if let Some(value) = literal(raw) {
+            return Some(value);
+        }
+        let number = |text: &str| -> Option<i64> {
+            let text = text.trim();
+            if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+                i64::from_str_radix(hex, 16).ok()
+            } else if let Some(binary) = text.strip_prefix("0b").or_else(|| text.strip_prefix("0B"))
+            {
+                i64::from_str_radix(binary, 2).ok()
+            } else {
+                text.parse::<i64>().ok()
+            }
+        };
+        if let Some(value) = number(raw) {
+            return Some(MetaValue::Expr(value.to_string()));
+        }
+        if raw.contains('|') {
+            let mut bits = 0i64;
+            for part in raw.split('|') {
+                let MetaValue::Expr(value) = self.static_scalar(part, names, depth - 1)? else {
+                    return None;
+                };
+                bits |= number(&value)?;
+            }
+            return Some(MetaValue::Expr(bits.to_string()));
+        }
+        let location = if let Some((class, constant)) = raw.split_once("::") {
+            // `self`/`static` would require the enclosing class; skip rather
+            // than binding a constant to the caller's class incorrectly.
+            if matches!(
+                class.to_ascii_lowercase().as_str(),
+                "self" | "static" | "parent"
+            ) {
+                return None;
+            }
+            let class = names.resolve_class_name(class);
+            self.db
+                .member(&PhpType::named(class), MemberKind::Constant, constant)?
+                .location
+        } else {
+            let candidates = names.resolve_function_or_constant(raw, NameRole::Constant);
+            self.db.first_constant(&candidates)?.location
+        };
+        let parse = self.db.parse(&location.path)?;
+        let root = parse.syntax_node();
+        let item = root
+            .covering_element(location.range)
+            .ancestors()
+            .find_map(ast::ConstItem::cast)?;
+        let value = item.value()?;
+        let context = NameContext::at(&root, item.syntax().text_range().start());
+        self.static_scalar(&value.syntax().text().to_string(), &context, depth - 1)
+    }
+
+    /// Validate only resolved calls and arguments with fully known scalar
+    /// values. Named arguments use the declaration parameter names; unpacked
+    /// and partial calls are deliberately excluded.
+    pub(super) fn expected_parameter_value(&mut self, node: &PhpSyntaxNode) {
+        let Some(args) = node.children().find_map(ast::ArgList::cast) else {
+            return;
+        };
+        if args.is_first_class_callable() || args.is_partial_application() {
+            return;
+        }
+        let arguments: Vec<_> = args.args().collect();
+        if arguments.iter().any(|arg| arg.is_spread()) {
+            return;
+        }
+        let Some((call, location)) = self.metadata_callee(node) else {
+            return;
+        };
+        let Some(sig) = self.signature(&location) else {
+            return;
+        };
+        let names = self.names(node);
+        for (position, arg) in arguments.iter().enumerate() {
+            let Some(value) = arg.value() else { continue };
+            let index = match arg.name() {
+                Some(name) => sig.params.iter().position(|p| p.name == name.name()),
+                None => Some(position),
+            };
+            let Some(index) = index else { continue };
+            let groups = self
+                .db
+                .meta()
+                .expected_argument_groups(self.db, &call, index);
+            if groups.is_empty() {
+                continue;
+            }
+            let Some(actual) = self.static_scalar(&value.syntax().text().to_string(), &names, 5)
+            else {
+                continue;
+            };
+            let mut allowed = false;
+            let mut complete = true;
+            for (flags, choices) in groups {
+                if choices.is_empty() {
+                    complete = false;
+                    break;
+                }
+                let mut expected = Vec::new();
+                for choice in choices {
+                    let raw = match choice {
+                        MetaValue::String(s) if !s.contains('\\') => MetaValue::String(s),
+                        MetaValue::String(_) => {
+                            complete = false;
+                            break;
+                        }
+                        MetaValue::Expr(e) => {
+                            let Some(v) = self.static_scalar(&e, &names, 5) else {
+                                complete = false;
+                                break;
+                            };
+                            v
+                        }
+                    };
+                    expected.push(raw);
+                }
+                if !complete {
+                    break;
+                }
+                if flags {
+                    let Some(mask) = expected.iter().try_fold(0i64, |mask, v| {
+                        let MetaValue::Expr(n) = v else { return None };
+                        Some(mask | n.parse::<i64>().ok()?)
+                    }) else {
+                        complete = false;
+                        break;
+                    };
+                    match &actual {
+                        MetaValue::Expr(n) => match n.parse::<i64>() {
+                            Ok(bits) => allowed |= bits & !mask == 0,
+                            Err(_) => complete = false,
+                        },
+                        MetaValue::String(_) => complete = false,
+                    }
+                } else {
+                    allowed |= expected.contains(&actual);
+                }
+            }
+            if complete && !allowed {
+                self.problem(
+                    UNEXPECTED_ARGUMENT_VALUE,
+                    value.syntax().text_range(),
+                    "Argument is outside the declared expected values".into(),
+                );
+            }
+        }
     }
 }

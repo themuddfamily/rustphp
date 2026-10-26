@@ -339,15 +339,19 @@ fn complete_inner(
 /// argument at the caret (listed first).
 fn expected_argument_completion(file: &File, out: &mut PhpCompletion) {
     let meta = file.db.meta();
-    if meta.expected_arguments.is_empty() {
-        return;
-    }
     let Some((call, index, _)) = call_at(file.root, TextSize::new(file.offset as u32)) else {
         return;
     };
     let Some(called) = super::meta::called(file.db, file.unit, &call) else {
         return;
     };
+    if meta.expected_arguments.is_empty()
+        && meta
+            .expected_parameter_groups(file.db, &called, index)
+            .is_empty()
+    {
+        return;
+    }
     for value in meta.expected_arguments(file.db, &called, index) {
         let insert = value.insert();
         let mut it = item(

@@ -131,6 +131,39 @@ fn metadata_insights_ignore_unknown_values_and_unresolved_calls() {
 }
 
 #[test]
+fn expected_parameter_values_and_flag_masks() {
+    let code = include_str!("../../tests/fixtures/php-metadata-insights/expected_parameters.php");
+    let path = PathBuf::from("/project/expected_parameters.php");
+    let db = db_with(&[(path.clone(), code.into())]);
+    let problems = inspect(&db, &path);
+    let diagnostics: Vec<_> = problems
+        .iter()
+        .filter(|p| p.diagnostic.code == UNEXPECTED_ARGUMENT_VALUE)
+        .map(|p| {
+            let start = usize::from(p.diagnostic.range.start());
+            code[start..usize::from(p.diagnostic.range.end())].to_string()
+        })
+        .collect();
+    assert_eq!(
+        diagnostics,
+        ["'other'", "GREEN", "4"],
+        "{}",
+        render(code, &problems)
+    );
+}
+
+#[test]
+fn expected_parameter_values_ignore_unresolved_constants_and_unpacked_calls() {
+    let path = PathBuf::from("/project/uncertain.php");
+    let code = "<?php namespace Fixture; use rustphp\\rustphp\\ExpectedValues; function f(#[ExpectedValues(values: [UNKNOWN, 'yes'])] $v): void {} f('no'); f(...$args);";
+    let db = db_with(&[(path.clone(), code.into())]);
+    let problems = inspect(&db, &path);
+    assert!(!problems
+        .iter()
+        .any(|p| p.diagnostic.code == UNEXPECTED_ARGUMENT_VALUE));
+}
+
+#[test]
 fn golden_fixtures() {
     let mut names: Vec<PathBuf> = std::fs::read_dir(fixtures())
         .unwrap()
