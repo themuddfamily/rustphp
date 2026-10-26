@@ -51,6 +51,8 @@ use std::sync::Arc;
 
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use rustphp_analysis::inspections::{self, QuickFix};
+#[cfg(feature = "python")]
+use rustphp_analysis::inspections::InspectionOptions;
 use rustphp_core::{TextRange, TextSize};
 use rustphp_project::{Interpreter, RunConfig, RunConfigKind, RunConfigStore};
 #[cfg(feature = "python")]
