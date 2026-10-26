@@ -28,14 +28,134 @@ use egui::text::{CCursor, LayoutJob, TextFormat};
 use egui::{Color32, FontFamily, FontId, Painter, Pos2, Rect, Stroke, Vec2};
 use rustphp_core::TextSize;
 use rustphp_highlight::{ColorScheme, HighlightTag};
+#[cfg(feature = "python")]
 use rustphp_semantic::doc_blocks::{self, BlockKind, DocBlock, Span, SpanStyle};
+#[cfg(not(feature = "python"))]
+use self::php_blocks as doc_blocks;
+#[cfg(not(feature = "python"))]
+pub use self::php_blocks::{BlockKind, DocBlock, Span, SpanStyle};
 use rustphp_semantic::php::{docs as php_docs, MemorySource, PhpDb};
 use rustphp_settings::EditorSettings;
+#[cfg(feature = "python")]
 use rustphp_syntax::ast::{self, AstNode};
 use rustphp_syntax::SyntaxKind;
 
 use super::state::{map_offset, Caret, EditorState, Language};
 use crate::theme::{mono_family, rgb};
+
+// The full reST/Python docstring parser is an optional semantic feature. PHPDoc
+// already reaches the renderer as Markdown from `php_docs::render_doc`; retain
+// its headings, lists, code, links and inline emphasis without importing Python.
+#[cfg(not(feature = "python"))]
+mod php_blocks {
+    #[derive(Clone, Copy)]
+    pub enum SpanStyle { Text, Emphasis, Strong, Code }
+    #[derive(Clone)]
+    pub struct Span {
+        pub text: String,
+        pub style: SpanStyle,
+        pub link: Option<String>,
+    }
+    #[derive(Clone)]
+    pub enum BlockKind {
+        Paragraph(Vec<Span>), Heading(String),
+        Field { name: String, ty: Option<String>, desc: Vec<Span> },
+        Item { marker: String, spans: Vec<Span> }, Term(Vec<Span>),
+        Code { text: String, python: bool }, Image { target: String, alt: String },
+    }
+    #[derive(Clone)]
+    pub struct DocBlock { pub kind: BlockKind, pub depth: u8, pub line: usize }
+
+    pub fn looks_like_url(text: &str) -> bool {
+        text.starts_with("https://") || text.starts_with("http://")
+    }
+    pub fn plain_text(spans: &[Span]) -> String {
+        spans.iter().map(|span| span.text.as_str()).collect()
+    }
+    fn spans(text: &str) -> Vec<Span> {
+        let mut result = Vec::new();
+        let mut rest = text;
+        while !rest.is_empty() {
+            let marker = rest.find(['`', '*', '[']);
+            let Some(at) = marker else {
+                result.push(Span { text: rest.into(), style: SpanStyle::Text, link: None });
+                break;
+            };
+            if at > 0 {
+                result.push(Span { text: rest[..at].into(), style: SpanStyle::Text, link: None });
+                rest = &rest[at..];
+                continue;
+            }
+            let parsed = if let Some(link) = rest.strip_prefix('[') {
+                link.find("](").and_then(|end| {
+                    let url = &link[end + 2..];
+                    url.find(')').map(|close| (
+                        end + close + 4,
+                        Span { text: link[..end].into(), style: SpanStyle::Text, link: Some(url[..close].into()) },
+                    ))
+                })
+            } else {
+                let (delimiter, style) = if rest.starts_with("**") {
+                    ("**", SpanStyle::Strong)
+                } else if rest.starts_with('`') {
+                    ("`", SpanStyle::Code)
+                } else {
+                    ("*", SpanStyle::Emphasis)
+                };
+                rest[delimiter.len()..].find(delimiter).map(|end| (
+                    delimiter.len() * 2 + end,
+                    Span { text: rest[delimiter.len()..delimiter.len() + end].into(), style, link: None },
+                ))
+            };
+            if let Some((length, span)) = parsed {
+                result.push(span);
+                rest = &rest[length..];
+            } else {
+                result.push(Span { text: rest[..1].into(), style: SpanStyle::Text, link: None });
+                rest = &rest[1..];
+            }
+        }
+        result
+    }
+    pub fn render_literal(literal: &str) -> Vec<DocBlock> {
+        render_text(literal.trim().trim_start_matches("/**").trim_end_matches("*/"))
+    }
+    pub fn render_text(text: &str) -> Vec<DocBlock> {
+        let mut blocks = Vec::new();
+        let mut code = None::<(usize, String)>;
+        for (line, raw) in text.lines().enumerate() {
+            let trimmed = raw.trim().trim_start_matches("* ").trim();
+            if trimmed.starts_with("```") {
+                if let Some((start, source)) = code.take() {
+                    blocks.push(DocBlock { kind: BlockKind::Code { text: source, python: false }, depth: 0, line: start });
+                } else {
+                    code = Some((line, String::new()));
+                }
+                continue;
+            }
+            if let Some((_, source)) = &mut code {
+                if !source.is_empty() { source.push('\n'); }
+                source.push_str(raw);
+                continue;
+            }
+            if trimmed.is_empty() { continue; }
+            let kind = if let Some(heading) = trimmed.strip_prefix('#') {
+                BlockKind::Heading(heading.trim_start_matches('#').trim().into())
+            } else if trimmed.starts_with("**") && trimmed.ends_with("**") {
+                BlockKind::Heading(trimmed.trim_matches('*').trim_end_matches(':').into())
+            } else if let Some(item) = trimmed.strip_prefix("- ") {
+                BlockKind::Item { marker: "•".into(), spans: spans(item) }
+            } else {
+                BlockKind::Paragraph(spans(trimmed))
+            };
+            blocks.push(DocBlock { kind, depth: 0, line });
+        }
+        if let Some((line, source)) = code {
+            blocks.push(DocBlock { kind: BlockKind::Code { text: source, python: false }, depth: 0, line });
+        }
+        blocks
+    }
+}
 
 /// A docstring on lines of its own, which can be shown rendered.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,6 +287,7 @@ fn php_regions(state: &EditorState) -> Vec<DocRegion> {
         .collect()
 }
 
+#[cfg(feature = "python")]
 fn compute_regions(state: &mut EditorState) -> Vec<DocRegion> {
     if state.language == Language::Php {
         return php_regions(state);
@@ -226,6 +347,11 @@ fn compute_regions(state: &mut EditorState) -> Vec<DocRegion> {
     out.sort_by_key(|r| r.start);
     out.dedup_by_key(|r| r.start);
     out
+}
+
+#[cfg(not(feature = "python"))]
+fn compute_regions(state: &mut EditorState) -> Vec<DocRegion> {
+    if state.language == Language::Php { php_regions(state) } else { Vec::new() }
 }
 
 /// Per-frame bookkeeping: decides reader mode, applies the "render by
@@ -1477,7 +1603,29 @@ pub fn layout_with_source(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn phpdoc_regions_and_inherited_cards_render_without_python_docstrings() {
+        let source = "<?php\nclass Base {\n    /** Summary from base. */\n    public function show(): void {}\n}\nclass Child extends Base {\n    /** {@inheritDoc} */\n    public function show(): void {}\n}\n";
+        let mut state = EditorState::from_text(source, Language::Php);
+        state.path = Some("/project/Child.php".into());
+        let docs = regions(&mut state);
+        assert_eq!(docs.len(), 2);
+        let inherited = &docs[1];
+        let blocks = blocks_for_region(&mut state, inherited);
+        assert!(blocks.iter().any(|block| match &block.kind {
+            BlockKind::Paragraph(spans) => doc_blocks::plain_text(spans).contains("Summary from base."),
+            _ => false,
+        }));
+        sync(&mut state, &EditorSettings { render_doc_comments: true, ..Default::default() });
+        assert!(shown_regions(&mut state, &[]).iter().any(|region| region.start == inherited.start));
+    }
+}
+
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     use rustphp_text::{Edit, EditGroup};
@@ -2418,7 +2566,7 @@ pub fn navigate_section(state: &mut EditorState, forward: bool) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod section_navigation_tests {
     use super::*;
     #[test]
@@ -2459,7 +2607,7 @@ mod section_navigation_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod rendered_resource_paint_tests {
     use super::*;
     #[test]
