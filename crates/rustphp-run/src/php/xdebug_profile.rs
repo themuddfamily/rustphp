@@ -691,7 +691,7 @@ mod tests {
             }
         }
         let root = Path::new("/project");
-        let path = "/tmp/cachegrind.out.$(touch /tmp/evil)'\\n";
+        let path = "/tmp/cachegrind.out.$(touch-pwned)'\\n";
         let fake = Fake(Mutex::new(Vec::new()), SAMPLE.as_bytes().to_vec());
         let targets = [
             PhpTarget::Ssh(SshTarget {
@@ -729,7 +729,7 @@ mod tests {
         for line in fake.0.lock().unwrap().iter() {
             let argv = line.args.join(" ");
             assert!(!argv.contains(path));
-            assert!(!argv.contains("touch /tmp/evil"));
+            assert!(!argv.contains("touch-pwned"));
             assert!(argv.contains("hex2bin"));
             assert!(argv.contains("-dxdebug.mode=off"));
             assert!(argv.contains("memory_limit=64M"));
