@@ -302,7 +302,7 @@ fn actual_hidden_reader_comments_do_not_publish_whitespace_markers() {
     };
     let hidden = paint(&ctx, &mut state, &mut view, &settings, 0.0, false, false);
     let hidden_count = dots(&hidden).len();
-    state.set_carets(vec![Caret::at(TextSize::new(0))]);
+    state.set_carets(vec![Caret::at(state.doc.line_range(1).start())]);
     let revealed = paint(&ctx, &mut state, &mut view, &settings, 0.1, false, false);
     assert_eq!(
         dots(&revealed).len(),
