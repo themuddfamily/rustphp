@@ -408,6 +408,7 @@ use crate::diagram_panel::{DiagramEvent, DiagramPanel};
 use crate::git_panel::{GitEvent, GitPanel};
 use crate::hierarchy_panel::{HierarchyEvent, HierarchyKind, HierarchyPanel};
 use crate::http_panel::{HttpEvent, HttpPanel};
+#[cfg(feature = "python")]
 use crate::packages_panel::{PackagesEvent, PackagesPanel};
 use crate::profiler_panel::{ProfilerEvent, ProfilerPanel};
 use crate::run_panel::{RunPanel, RunPanelEvent};
@@ -989,6 +990,7 @@ pub struct IdeApp {
     debug_panel: DebugPanel,
     test_panel: TestPanel,
     testing_ui: testing_ui::State,
+    #[cfg(feature = "python")]
     packages_panel: PackagesPanel,
     composer_panel: crate::composer_panel::ComposerPanel,
     composer_ui: composer_ui::ComposerUi,
@@ -1345,6 +1347,7 @@ impl IdeApp {
             debug_panel: DebugPanel::default(),
             test_panel: TestPanel::default(),
             testing_ui: testing_ui::State::default(),
+            #[cfg(feature = "python")]
             packages_panel: PackagesPanel::default(),
             composer_panel: Default::default(),
             composer_ui: Default::default(),
@@ -2490,6 +2493,7 @@ impl IdeApp {
         if matches!(tab.state.language, Language::Shell | Language::Dockerfile) {
             return vec![0];
         }
+        #[cfg(feature = "python")]
         if tab.state.language == Language::Requirements {
             if tab.state.is_large_file() || usize::from(tab.state.doc.len()) > 2 * 1024 * 1024 {
                 return Vec::new();
@@ -5983,10 +5987,12 @@ impl IdeApp {
             self.focus_editor = true;
             return;
         }
+        #[cfg(feature = "python")]
         if fix.title == "Create package requirements file" {
             self.add_package_requirement(None);
             return;
         }
+        #[cfg(feature = "python")]
         if let Some(distribution) = fix
             .title
             .strip_prefix("Add package requirement '")
@@ -6005,6 +6011,7 @@ impl IdeApp {
             self.framework_create_template(&name);
             return;
         }
+        #[cfg(feature = "python")]
         if let Some(dist) = inspections::install_package_target(&fix.title) {
             let dist = dist.to_string();
             self.install_package(&dist);
@@ -7627,7 +7634,12 @@ impl IdeApp {
             ManagePythonPackages
             | RunSetupPyTask
             | BuildPythonDistribution
-            | ShowPythonDependencies => self.package_workflow_action(action),
+            | ShowPythonDependencies => {
+                #[cfg(feature = "python")]
+                self.package_workflow_action(action);
+                #[cfg(not(feature = "python"))]
+                self.set_status("Python package management is unavailable in this build");
+            }
             ToggleHierarchyView => self.toggle_bottom(BottomTool::Hierarchy),
             ToggleServicesView => self.toggle_bottom(BottomTool::Services),
             ToggleCoverageView => self.toggle_bottom(BottomTool::Coverage),
@@ -7752,46 +7764,51 @@ impl IdeApp {
                 self.navigate_locations(locs, "No super method found");
             }
             InstallRequirements => {
-                let path = self
-                    .active
-                    .and_then(|i| self.tabs.get(i))
-                    .and_then(|t| t.state.path.clone())
-                    .filter(|path| {
-                        path.file_name()
-                            .and_then(|name| name.to_str())
-                            .is_some_and(|name| name.starts_with("requirements"))
-                    })
-                    .or_else(|| {
-                        self.settings
-                            .testing
-                            .requirements_file
-                            .as_ref()
-                            .map(|path| {
-                                if path.is_absolute() {
-                                    path.clone()
-                                } else {
-                                    self.project
-                                        .as_ref()
-                                        .map(|project| project.root.join(path))
-                                        .unwrap_or_else(|| path.clone())
-                                }
-                            })
-                    });
-                match path {
-                    Some(p) if p.is_file() => {
-                        self.packages_panel.interpreter = self
-                            .project
-                            .as_ref()
-                            .and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone()));
-                        if let Some(e) = self.packages_panel.install_requirements(&p) {
-                            self.set_status(e);
+                #[cfg(feature = "python")]
+                {
+                    let path = self
+                        .active
+                        .and_then(|i| self.tabs.get(i))
+                        .and_then(|t| t.state.path.clone())
+                        .filter(|path| {
+                            path.file_name()
+                                .and_then(|name| name.to_str())
+                                .is_some_and(|name| name.starts_with("requirements"))
+                        })
+                        .or_else(|| {
+                            self.settings
+                                .testing
+                                .requirements_file
+                                .as_ref()
+                                .map(|path| {
+                                    if path.is_absolute() {
+                                        path.clone()
+                                    } else {
+                                        self.project
+                                            .as_ref()
+                                            .map(|project| project.root.join(path))
+                                            .unwrap_or_else(|| path.clone())
+                                    }
+                                })
+                        });
+                    match path {
+                        Some(p) if p.is_file() => {
+                            self.packages_panel.interpreter = self
+                                .project
+                                .as_ref()
+                                .and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone()));
+                            if let Some(e) = self.packages_panel.install_requirements(&p) {
+                                self.set_status(e);
+                            }
+                            self.bottom = Some(BottomTool::Packages);
                         }
-                        self.bottom = Some(BottomTool::Packages);
+                        _ => self.set_status(
+                            "Open a requirements file or configure it in Python Integrated Tools",
+                        ),
                     }
-                    _ => self.set_status(
-                        "Open a requirements file or configure it in Python Integrated Tools",
-                    ),
                 }
+                #[cfg(not(feature = "python"))]
+                self.set_status("Python package management is unavailable in this build");
             }
             SurroundWith => self.open_surround_with(),
             EmmetPreview => self.open_emmet_preview(false),
@@ -10471,6 +10488,7 @@ impl IdeApp {
             .set_accessibility_owner(terminal_announcement_owner);
         self.endpoints_panel
             .set_accessibility_owner(terminal_announcement_owner);
+        #[cfg(feature = "python")]
         self.packages_panel
             .set_accessibility_owner(terminal_announcement_owner);
         let Some(current) = self.bottom else { return };
@@ -11062,6 +11080,7 @@ impl IdeApp {
             }
             BottomTool::Composer => self.composer_tool_ui(ui),
             BottomTool::Npm => self.npm_tool_ui(ui),
+            #[cfg(feature = "python")]
             BottomTool::Packages => {
                 self.configure_package_context();
                 let mono = egui::FontId::new(
@@ -11074,6 +11093,10 @@ impl IdeApp {
                         PackagesEvent::Status(m) => self.set_status(m),
                     }
                 }
+            }
+            #[cfg(not(feature = "python"))]
+            BottomTool::Packages => {
+                ui.label("Python package management is unavailable in this build");
             }
             BottomTool::Tests => {
                 let mono = egui::FontId::new(
@@ -13238,14 +13261,17 @@ impl eframe::App for IdeApp {
         {
             self.bottom = Some(BottomTool::SciView);
         }
-        self.configure_package_context();
-        if self.packages_panel.poll() {
-            ctx.request_repaint();
+        #[cfg(feature = "python")]
+        {
+            self.configure_package_context();
+            if self.packages_panel.poll() {
+                ctx.request_repaint();
+            }
+            if self.packages_panel.take_packages_changed() {
+                self.packages_changed();
+            }
         }
         self.poll_composer_completion(&ctx);
-        if self.packages_panel.take_packages_changed() {
-            self.packages_changed();
-        }
         self.poll_failure_notifications(&ctx);
         self.poll_project_index(&ctx);
         if self.py_console.poll() {
@@ -13820,6 +13846,7 @@ impl eframe::App for IdeApp {
                 "diagram" => Some(BottomTool::Diagram),
                 "endpoints" => Some(BottomTool::Endpoints),
                 "manage.py" => Some(BottomTool::ManagePy),
+                #[cfg(feature = "python")]
                 "packages-vuln" => {
                     self.packages_panel.vuln_check_pending = true;
                     Some(BottomTool::Packages)

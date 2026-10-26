@@ -209,12 +209,14 @@ impl IdeApp {
     /// Per frame: background work whose failure must not go unnoticed (pip
     /// tasks, Settings › Python Interpreter › Create virtual environment).
     pub(super) fn poll_failure_notifications(&mut self, ctx: &egui::Context) {
+        #[cfg(feature = "python")]
         self.poll_package_failures();
         self.poll_interpreter_venv(ctx);
     }
 
     /// A pip task of the Python Packages tool window that failed. A New Project
     /// setup waiting for its `pip install -r` reports the failure itself.
+    #[cfg(feature = "python")]
     fn poll_package_failures(&mut self) {
         if !crate::PYTHON {
             return;
@@ -367,19 +369,27 @@ impl IdeApp {
                 self.open_settings_page(page)
             }
             NotificationEvent::Action(NotificationAction::InstallRequirements(path)) => {
-                let Some(interpreter) = self
-                    .project
-                    .as_ref()
-                    .and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone()))
-                else {
-                    self.notify_no_interpreter();
-                    return;
-                };
-                self.packages_panel.interpreter = Some(interpreter);
-                if let Some(e) = self.packages_panel.install_requirements(&path) {
-                    self.notify_error("Python Packages", "Cannot install requirements", e);
+                #[cfg(feature = "python")]
+                {
+                    let Some(interpreter) = self
+                        .project
+                        .as_ref()
+                        .and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone()))
+                    else {
+                        self.notify_no_interpreter();
+                        return;
+                    };
+                    self.packages_panel.interpreter = Some(interpreter);
+                    if let Some(e) = self.packages_panel.install_requirements(&path) {
+                        self.notify_error("Python Packages", "Cannot install requirements", e);
+                    }
+                    self.bottom = Some(BottomTool::Packages);
                 }
-                self.bottom = Some(BottomTool::Packages);
+                #[cfg(not(feature = "python"))]
+                {
+                    let _ = path;
+                    self.set_status("Python package management is unavailable in this build");
+                }
             }
             NotificationEvent::Action(NotificationAction::ShowToolWindow(title)) => {
                 if let Some(tool) = layout::bottom_tool_by_title(title) {

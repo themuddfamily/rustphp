@@ -908,9 +908,12 @@ impl IdeApp {
             .as_ref()
             .and_then(|p| p.interpreter.as_ref())
             .map(|i| i.path.clone());
+        #[cfg(feature = "python")]
         let (installed, vulnerabilities) = self
             .packages_panel
             .inspection_snapshot(interpreter.as_deref());
+        #[cfg(not(feature = "python"))]
+        let (installed, vulnerabilities) = (None, Vec::new());
         let policy = rustphp_analysis::inspections::infrastructure::Policy::from_settings(
             &s.inspections.profiles,
             self.project.as_ref().map(|p| p.root.as_path()),

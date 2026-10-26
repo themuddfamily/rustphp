@@ -24,6 +24,7 @@ impl IdeApp {
             return;
         }
         let mut versions_rx = None;
+        #[cfg(feature = "python")]
         if let ImportRequest::Install { distribution } = &request {
             let (tx, rx) = crossbeam_channel::bounded(1);
             let name = distribution.clone();
@@ -222,6 +223,7 @@ impl IdeApp {
                     }
                 }
             }
+            #[cfg(feature = "python")]
             ImportRequest::Install { distribution } => {
                 if self.safe_mode {
                     self.set_status("Trust the project before installing packages");

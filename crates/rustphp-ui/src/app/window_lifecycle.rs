@@ -478,6 +478,7 @@ impl IdeApp {
         self.terminate_processes();
         self.test_panel.stop_quit_process();
         self.py_console.stop_quit_process();
+        #[cfg(feature = "python")]
         self.packages_panel.stop_quit_process();
         for tab in &mut self.tabs {
             if let Some(notebook) = &mut tab.notebook {
@@ -866,6 +867,7 @@ impl IdeApp {
         if self.settings_ui.venv_rx.is_some() {
             labels.push("Interpreter environment setup".into());
         }
+        #[cfg(feature = "python")]
         if self.packages_panel.is_running() {
             labels.push("Package operation".into());
         }
@@ -961,7 +963,12 @@ impl IdeApp {
                     self.http_panel.quit_stamp()
                 ),
                 self.py_console.quit_process_state(),
-                self.packages_panel.quit_process_state(),
+                {
+                    #[cfg(feature = "python")]
+                    { self.packages_panel.quit_process_state() }
+                    #[cfg(not(feature = "python"))]
+                    { "Python packages unavailable" }
+                },
                 (
                     self.svg_jobs.lifecycle_stamp(),
                     (
