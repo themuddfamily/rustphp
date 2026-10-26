@@ -3,11 +3,13 @@
 //! environment inside the project (roadmap §2.2 "Module index").
 
 use super::*;
+#[cfg(feature = "python")]
 use rustphp_semantic::module::ModuleResolver;
 
 /// The resolver for the project `roots` (content root first, then source
 /// roots) and the selected interpreter. Without an interpreter, source roots
 /// still apply (Python 3.12 on the host platform is assumed).
+#[cfg(feature = "python")]
 pub(super) fn resolver_for(
     roots: Vec<PathBuf>,
     interpreter: Option<&Interpreter>,
@@ -23,6 +25,7 @@ pub(super) fn resolver_for(
 /// The dotted module name "Copy Reference" uses for `path`: the importable
 /// name (relative to the deepest source root or interpreter path, as for
 /// imports), else the path below the project `root`.
+#[cfg(feature = "python")]
 pub(super) fn reference_module(
     resolver: &ModuleResolver,
     root: &Path,
@@ -45,6 +48,7 @@ pub(super) fn reference_module(
 /// top-level entry of a `site-packages` / `dist-packages` directory (a
 /// package being installed or uninstalled), e.g. `.venv/lib/python3.12/
 /// site-packages/requests` or `…/site-packages/ujson.cpython-312-x86_64-linux-gnu.so`.
+#[cfg(feature = "python")]
 pub(super) fn is_installed_package_entry(path: &Path) -> bool {
     let in_site = path
         .parent()
@@ -66,6 +70,7 @@ pub(super) fn is_installed_package_entry(path: &Path) -> bool {
 
 /// Whether `path` is a file the module index cares about: Python sources,
 /// stubs and compiled extension modules.
+#[cfg(feature = "python")]
 pub(super) fn is_module_file(path: &Path) -> bool {
     match path.extension().and_then(|e| e.to_str()) {
         Some("py" | "pyi") => true,
@@ -112,8 +117,11 @@ pub(super) fn rename_fix_target(
 #[derive(Default)]
 pub(super) struct DocsState {
     /// Interpreter (path, version) whose docstrings are loaded or loading.
+    #[cfg(feature = "python")]
     for_interpreter: Option<(String, bool)>,
+    #[cfg(feature = "python")]
     docs: Option<Arc<rustphp_semantic::runtime_docs::RuntimeDocs>>,
+    #[cfg(feature = "python")]
     pending: Option<crossbeam_channel::Receiver<rustphp_semantic::runtime_docs::RuntimeDocs>>,
     /// External Documentation URL of the symbol shown by Quick Documentation.
     pub(super) quick_doc_url: Option<String>,
@@ -122,6 +130,7 @@ pub(super) struct DocsState {
 impl IdeApp {
     /// Loads (or dumps) the docstrings of a newly selected interpreter in the
     /// background, and gives them to every new analysis database.
+    #[cfg(feature = "python")]
     pub(super) fn poll_runtime_docs(&mut self) {
         let project_safe_mode = self.project_safe_mode();
         let Some(p) = &self.project else {
@@ -188,6 +197,7 @@ impl IdeApp {
     }
 
     /// The External Documentation page of the symbol at the caret.
+    #[cfg(feature = "python")]
     pub(super) fn external_doc_url_at_caret(&self) -> Option<String> {
         let i = self.active?;
         let (analysis, file) = self.analysis_file(i)?;
@@ -222,10 +232,13 @@ impl IdeApp {
             }
             return;
         }
+        #[cfg(feature = "python")]
         match self.external_doc_url_at_caret() {
             Some(url) => self.open_url(&url),
             None => self.set_status("No external documentation for the symbol at the caret"),
         }
+        #[cfg(not(feature = "python"))]
+        self.set_status("No external documentation for the symbol at the caret");
     }
 
     /// Shared configured browser routing for documentation and source hyperlinks.
@@ -234,6 +247,7 @@ impl IdeApp {
     }
 
     /// Settings › Tools › Python External Documentation: URL patterns per module.
+    #[cfg(feature = "python")]
     pub(super) fn page_external_documentation(&mut self, ui: &mut egui::Ui) {
         let dim = self.theme.text_dim;
         ui.heading("Python External Documentation");
@@ -316,6 +330,7 @@ impl IdeApp {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "python")]
     #[test]
     fn recognizes_package_installs_and_module_files() {
         assert!(is_installed_package_entry(Path::new(
@@ -347,6 +362,7 @@ mod tests {
         assert!(r.search_paths.is_empty());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn copy_reference_names_modules_like_imports() {
         let root = Path::new("/p");
@@ -412,9 +428,30 @@ mod tests {
         // Another line: nothing.
         assert_eq!(rename_fix_target(&fixes, at("return"), line_of), None);
     }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_rename_quick_fix_keeps_shared_caret_target() {
+        let source = "<?php\nclass User {}\n";
+        let start = TextSize::new(source.find("User").unwrap() as u32);
+        let range = TextRange::at(start, TextSize::new(4));
+        let fixes = vec![(
+            range,
+            vec![QuickFix {
+                title: inspections::RENAME_ELEMENT_FIX.into(),
+                edits: Vec::new(),
+            }],
+        )];
+        assert_eq!(
+            rename_fix_target(&fixes, start + TextSize::new(1), |at| {
+                source[..usize::from(at)].matches('\n').count()
+            }),
+            Some(start + TextSize::new(1))
+        );
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod excluded_project_import_regression {
     use super::*;
     #[test]
@@ -452,7 +489,7 @@ mod excluded_project_import_regression {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod selected_interpreter_excluded_container_regression {
     use super::*;
     #[test]
@@ -511,7 +548,7 @@ mod selected_interpreter_excluded_container_regression {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod documentation_interpreter_selection_tests {
     use super::*;
     #[test]
