@@ -1319,6 +1319,7 @@ mod tests {
         assert!(create_file(&set, &root, "No Such Template", "x", vars, &opts).is_err());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn reformat_according_to_style_runs_the_formatter_on_python_templates() {
         let dir = TempDir::new("reformat");
@@ -1342,6 +1343,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(formatted, "x = [1, 2, 3]\n");
+    }
+
+    #[test]
+    fn php_file_template_creates_php_without_python_formatter() {
+        let dir = TempDir::new("php-file");
+        let set = TemplateSet::merged(&TemplateStore::default(), None);
+        let copyright = rustphp_settings::CopyrightSettings::default();
+        let opts = rustphp_format::FormatOptions::pep8();
+        let path = create_file(
+            &set,
+            dir.path(),
+            "PHP File",
+            "index",
+            |path| file_vars(path, Some(dir.path()), &copyright, "jane", now()),
+            &opts,
+        )
+        .unwrap();
+        assert_eq!(path, dir.path().join("index.php"));
+        let code = std::fs::read_to_string(&path).unwrap();
+        assert!(code.starts_with("<?php"), "{code}");
+        assert!(!code.contains("def main()"), "{code}");
     }
 
     fn store_with(name: &str, body: &str) -> TemplateStore {
