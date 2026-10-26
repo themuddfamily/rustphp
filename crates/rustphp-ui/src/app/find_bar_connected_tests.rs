@@ -318,13 +318,27 @@ fn actual_context_selector_restricts_navigation_preview_and_replace_to_comments(
 }
 
 #[test]
-fn php_find_replace_keeps_plain_context_when_python_parser_is_unavailable() {
-    let source = "<?php\n$needle = 1;\n$text = 'needle';\n// needle";
+fn php_comment_context_replaces_only_comment_text_across_inline_html() {
+    let source = "<p>π needle</p>\n<?php\n$needle = 1;\n$text = 'needle';\n// needle\n?>\nneedle";
     let (mut app, ctx) = fixture(source, Language::Php);
-    open_replace(&mut app, &ctx);
-    assert_eq!(app.find.filter, find::SearchFilter::Anywhere);
+    let painted = open_replace(&mut app, &ctx);
+    click(
+        &mut app,
+        &ctx,
+        0.15,
+        painted.point(find::SearchFilter::Anywhere.label()),
+    );
+    let painted = frame(&mut app, &ctx, 0.17, vec![]);
+    click(
+        &mut app,
+        &ctx,
+        0.18,
+        painted.point(find::SearchFilter::Comments.label()),
+    );
+    assert_eq!(app.find.filter, find::SearchFilter::Comments);
     let painted = query(&mut app, &ctx, "needle");
-    assert_eq!(app.find.matches.len(), 3);
+    assert_eq!(app.find.matches.len(), 1);
+    assert_eq!(app.tabs[0].state.primary_position().line, 4);
     click(&mut app, &ctx, 0.4, painted.point("Replace with"));
     let painted = frame(
         &mut app,
@@ -332,12 +346,12 @@ fn php_find_replace_keeps_plain_context_when_python_parser_is_unavailable() {
         0.5,
         vec![egui::Event::Text("changed".into())],
     );
-    assert_eq!(app.find.preview.as_ref().unwrap().rows.len(), 3);
+    assert_eq!(app.find.preview.as_ref().unwrap().rows.len(), 1);
     assert_eq!(app.tabs[0].state.doc.text(), source);
     click(&mut app, &ctx, 0.6, painted.point("Replace All"));
     assert_eq!(
         app.tabs[0].state.doc.text(),
-        "<?php\n$changed = 1;\n$text = 'changed';\n// changed"
+        "<p>π needle</p>\n<?php\n$needle = 1;\n$text = 'needle';\n// changed\n?>\nneedle"
     );
     assert!(app.tabs[0].state.undo());
     assert_eq!(app.tabs[0].state.doc.text(), source);
