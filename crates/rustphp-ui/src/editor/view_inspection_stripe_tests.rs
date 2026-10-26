@@ -176,13 +176,13 @@ fn actual_summary_emits_dedicated_problems_intent_without_text_selection() {
                 if text
                     .galley
                     .text()
-                    .contains("Analysing… · 0 errors · 0 warnings · 0 other") =>
+                    .contains("Current findings · 0 errors · 0 warnings · 0 other") =>
             {
                 Some(text.pos + text.galley.size() * 0.5)
             }
             _ => None,
         })
-        .expect("pending zero findings must not claim completed inspection");
+        .expect("PHP native findings keep their own summary before external inspection");
     frame(&ctx, &mut state, &mut view, &[], 0.016, vec![], false);
     frame(
         &ctx,

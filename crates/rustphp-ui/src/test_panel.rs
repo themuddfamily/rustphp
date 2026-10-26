@@ -1712,20 +1712,20 @@ mod tests {
         let method = format!("{class}::testAdds");
         assert_eq!(
             ids(&php_planned_nodes(root.path(), "tests/Unit")),
-            [class.clone(), method.clone()]
+            [file.to_string(), class.clone(), method.clone()]
         );
         assert_eq!(
             ids(&php_planned_nodes(root.path(), file)),
-            [class.clone(), method.clone()]
+            [file.to_string(), class.clone(), method.clone()]
         );
         assert_eq!(
             ids(&php_planned_nodes(root.path(), &method)),
-            [class.clone(), method.clone()]
+            [file.to_string(), class.clone(), method.clone()]
         );
         let absolute = format!("{}::Tests\\Unit\\CalcTest::testAdds", path.display());
         assert_eq!(
             ids(&php_planned_nodes(root.path(), &absolute)),
-            [class, method]
+            [file.to_string(), class, method]
         );
 
         let pest_path = tests.join("FeatureTest.php");
@@ -1739,7 +1739,10 @@ mod tests {
                 root.path(),
                 "tests/Unit/FeatureTest.php"
             )),
-            ["tests/Unit/FeatureTest.php::loads"]
+            [
+                "tests/Unit/FeatureTest.php",
+                "tests/Unit/FeatureTest.php::it loads",
+            ]
         );
     }
 

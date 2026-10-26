@@ -2291,7 +2291,7 @@ fn badge(ui: &egui::Ui, x: f32, y: f32, text: &str, color: Color32) {
 /// A project symbol for Go to Symbol: `(name, signature detail, path, 0-based line)`.
 pub type Symbol = (String, String, PathBuf, usize);
 
-/// Collects class/function symbols from project Python files (for Go to Symbol).
+/// Collects class/function symbols from project PHP files and optional Python files.
 pub fn scan_symbols(root: &Path) -> Vec<Symbol> {
     scan_symbols_with_progress(root, &ProgressReporter::new())
 }
@@ -2303,7 +2303,11 @@ pub fn scan_symbols_with_progress(root: &Path, progress: &ProgressReporter) -> V
     progress.set_details("Scanning files…");
     let files: Vec<PathBuf> = rustphp_search::project_files_with_progress(root, &[], progress)
         .into_iter()
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py"))
+        .filter(|path| {
+            rustphp_index::php::index::is_php_path(path)
+                || (cfg!(feature = "python")
+                    && path.extension().and_then(|ext| ext.to_str()) == Some("py"))
+        })
         .collect();
     for (done, path) in files.iter().enumerate() {
         if progress.is_cancelled() {

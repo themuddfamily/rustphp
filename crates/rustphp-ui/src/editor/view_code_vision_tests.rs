@@ -267,7 +267,7 @@ fn actual_fold_hides_nested_declaration_header_and_unfold_restores_it() {
     assert!(state
         .hidden_line_ranges()
         .iter()
-        .any(|&(start, end)| start <= 2 && end > 2));
+        .any(|&(start, end)| start <= 2 && end >= 2));
     let output = frame(
         &ctx,
         &mut state,

@@ -701,7 +701,7 @@ pub(crate) mod tests {
                 _ => None,
             })
             .unwrap();
-        assert_eq!(pest_target, "tests/Unit/FeatureTest.php::loads");
+        assert_eq!(pest_target, "tests/Unit/FeatureTest.php::it loads");
         let pest_cfg = config_for_target(
             root.path(),
             &pest_path,

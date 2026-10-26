@@ -140,15 +140,15 @@ fn actual_small_viewport_pages_keep_unicode_goal_and_read_only_selection() {
 fn center_reveals_nested_folds_without_changing_selection_or_history() {
     let ctx = context();
     let source = format!(
-        "{}class Outer {{\n    public function inner(): void {{\n{}    }}\n}}\n",
+        "<?php\n{}class Outer {{\n    public function inner(): void {{\n{}    }}\n}}\n",
         "// preceding\n".repeat(40),
         "        $value = 41;\n".repeat(40)
     );
     let mut state = EditorState::from_text(&source, Language::Php);
+    state.toggle_fold_at_line(42);
     state.toggle_fold_at_line(41);
-    state.toggle_fold_at_line(40);
     assert!(!state.hidden_line_ranges().is_empty());
-    let caret = Caret::new(at(&state, 55, 9), at(&state, 56, 12));
+    let caret = Caret::new(at(&state, 56, 9), at(&state, 57, 12));
     state.set_carets(vec![caret]);
     let mut view = EditorView::new(egui::Id::new("navigation-fold-center"));
     view.request_center(&mut state);
