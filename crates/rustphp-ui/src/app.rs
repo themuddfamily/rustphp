@@ -1484,7 +1484,7 @@ impl IdeApp {
             csv_routes: Default::default(),
             svg_jobs: crate::editor::svg_preview::SvgJobs::bundled(),
             directory_comparison: None,
-            native_skeleton_ui: native_skeleton_ui::NativeSkeletonUi,
+            native_skeleton_ui: native_skeleton_ui::NativeSkeletonUi::default(),
             interpreter_management: interpreter_management::State::default(),
             run_workflows: run_configuration_workflows::State::default(),
             measured_sessions: run_configuration_sessions::State::default(),
