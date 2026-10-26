@@ -1,5 +1,6 @@
 //! Parameter-info overload navigation; Root mounts the input/action/draw hooks.
 use super::*;
+#[cfg(feature = "python")]
 use rustphp_semantic::{call_help, Inferer};
 use rustphp_text::DocumentId;
 
@@ -9,20 +10,23 @@ struct CallKey {
     start: TextSize,
     name: String,
 }
-/// What a background parameter-info lookup finds: the call's `(start, name)`
+/// What a background Python parameter-info lookup finds: the call's `(start, name)`
 /// and its signatures.
+#[cfg(feature = "python")]
 type Lookup = (Option<(TextSize, String)>, Option<SignatureHelp>);
 
 #[derive(Default)]
 pub(super) struct ParameterInfoUi {
     key: Option<CallKey>,
     manual: Option<String>,
-    /// A lookup following the caret through a large file, off the UI thread:
+    /// A Python lookup following the caret through a large file, off the UI thread:
     /// `((view, document version, caret), document, run)`.
+    #[cfg(feature = "python")]
     job: Option<CaretLookupJob>,
 }
 
-/// A caret-following lookup: `((view, document version, caret), document, run)`.
+/// A caret-following Python lookup: `((view, document version, caret), document, run)`.
+#[cfg(feature = "python")]
 type CaretLookupJob = (
     (egui::Id, u64, TextSize),
     DocumentId,
@@ -82,13 +86,21 @@ impl ParameterInfoUi {
         select(help, index);
         self.manual = Some(help.label.clone());
     }
-    /// Whether a background lookup is following the caret.
+    /// Whether a background Python lookup is following the caret.
     pub(super) fn lookup_pending(&self) -> bool {
-        self.job.is_some()
+        #[cfg(feature = "python")]
+        {
+            return self.job.is_some();
+        }
+        #[cfg(not(feature = "python"))]
+        {
+            false
+        }
     }
     fn clear(&mut self) {
         self.key = None;
         self.manual = None;
+        #[cfg(feature = "python")]
         if let Some((_, _, job)) = self.job.take() {
             job.cancel();
         }
@@ -106,6 +118,7 @@ fn select(help: &mut SignatureHelp, index: usize) {
 impl IdeApp {
     /// Replaces the old update_param_info body: actual semantic current-argument
     /// mapping stays authoritative, while manual overload choice survives typing.
+    #[cfg(feature = "python")]
     pub(super) fn update_parameter_info(&mut self, explicit: bool) {
         let Some(i) = self.active else {
             self.close_parameter_info();
@@ -151,8 +164,17 @@ impl IdeApp {
             }
         }
     }
+    /// PHP and web signatures are handled before this fallback in `update_param_info`.
+    #[cfg(not(feature = "python"))]
+    pub(super) fn update_parameter_info(&mut self, explicit: bool) {
+        self.close_parameter_info();
+        if explicit {
+            self.set_status("No parameter info available");
+        }
+    }
     /// Starts the background lookup for editor `i` (see
     /// [`IdeApp::update_parameter_info`]): false when it cannot run there.
+    #[cfg(feature = "python")]
     fn start_parameter_info_lookup(&mut self, i: usize) -> bool {
         let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else {
             return false;
@@ -193,7 +215,8 @@ impl IdeApp {
         true
     }
 
-    /// Shows a finished background lookup if the caret is still where it was.
+    /// Shows a finished background Python lookup if the caret is still where it was.
+    #[cfg(feature = "python")]
     pub(super) fn poll_parameter_info_lookup(&mut self) {
         let Some(result) = self
             .parameter_info_ui
@@ -233,6 +256,9 @@ impl IdeApp {
             Err(_) => {}
         }
     }
+
+    #[cfg(not(feature = "python"))]
+    pub(super) fn poll_parameter_info_lookup(&mut self) {}
 
     pub(super) fn close_parameter_info(&mut self) {
         self.param_info = None;
@@ -327,6 +353,7 @@ mod tests {
     use super::*;
     use crate::editor::state::Caret;
     use rustphp_semantic::features::SignatureLabel;
+    #[cfg(feature = "python")]
     fn fixture() -> (tempfile::TempDir, IdeApp, String) {
         let dir = tempfile::tempdir().unwrap();
         let source = "from typing import overload\n@overload\ndef f(π: str, count: int) -> str: ...\n@overload\ndef f(π: int, count: int) -> int: ...\ndef f(*args): ...\nf('a', 2)\n".to_owned();
@@ -353,6 +380,7 @@ mod tests {
             .set_carets(vec![Caret::at(TextSize::new(offset as u32))]);
         (dir, app, source)
     }
+    #[cfg(feature = "python")]
     fn frame(
         app: &mut IdeApp,
         ctx: &egui::Context,
@@ -376,11 +404,13 @@ mod tests {
             },
         )
     }
+    #[cfg(feature = "python")]
     fn context() -> egui::Context {
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx);
         ctx
     }
+    #[cfg(feature = "python")]
     fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
         vec![
             egui::Event::ModifiersChanged(modifiers),
@@ -399,6 +429,23 @@ mod tests {
                 modifiers,
             },
         ]
+    }
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_native_parameter_info_survives_without_python_lookup() {
+        let source = "<?php\nfunction sum(int $a, int $b): int { return $a + $b; }\nsum(1, 2);\n";
+        let mut app = IdeApp::new_welcome(Settings::default());
+        let mut state = EditorState::from_text(source, Language::Php);
+        let caret = TextSize::new((source.rfind("2);").unwrap() + 1) as u32);
+        state.set_carets(vec![Caret::at(caret)]);
+        app.push_tab(state);
+        app.update_param_info(true);
+        let help = app.param_info.as_ref().expect("native PHP signature help");
+        assert!(help.label.contains("sum"));
+        assert_eq!(help.active, Some(1));
+        assert!(!app.parameter_info_ui.lookup_pending());
+        assert_eq!(app.tabs[app.active.unwrap()].state.doc.text(), source);
+        assert!(!app.tabs[app.active.unwrap()].state.doc.can_undo());
     }
     #[cfg(feature = "python")]
     #[test]
