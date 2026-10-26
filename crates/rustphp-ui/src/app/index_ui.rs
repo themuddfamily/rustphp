@@ -1381,3 +1381,41 @@ mod tests {
         assert_eq!(again[unresolved].fixes.len(), before);
     }
 }
+
+#[cfg(test)]
+mod php_index_tests {
+    use super::*;
+
+    #[test]
+    fn php_workspace_uses_unsaved_members_without_editing_vendor_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = "<?php\nnamespace Fixture;\nclass Model { public function old(): void {} }\n";
+        let path = dir.path().join("src/Model.php");
+        let vendor = dir.path().join("vendor/acme/Hidden.php");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(vendor.parent().unwrap()).unwrap();
+        std::fs::write(&path, source).unwrap();
+        std::fs::write(&vendor, "<?php class Hidden {}\n").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(dir.path());
+        let mut app = IdeApp::new(settings, Some(dir.path().to_path_buf()));
+        app.open_file(&path);
+        let start = source.find("old").unwrap() as u32;
+        app.tabs[app.active.unwrap()].state.apply_text_edits(
+            vec![(
+                TextRange::new(start.into(), (start + 3).into()),
+                "fresh".into(),
+            )],
+            "edit method",
+        );
+        let model = app.php_project_model().unwrap();
+        let workspace = model.ws();
+        assert!(workspace.files.contains(&path));
+        assert!(!workspace.files.contains(&vendor));
+        let class = workspace.db.class("Fixture\\Model").unwrap();
+        assert!(class.methods.iter().any(|method| method.name == "fresh"));
+        assert!(!class.methods.iter().any(|method| method.name == "old"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        assert_eq!(std::fs::read_to_string(&vendor).unwrap(), "<?php class Hidden {}\n");
+    }
+}
