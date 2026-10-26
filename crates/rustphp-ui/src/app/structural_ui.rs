@@ -458,7 +458,7 @@ impl IdeApp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 fn replace_closed_structural(
     path: &Path,
     pattern: &str,
@@ -513,7 +513,7 @@ fn optional_filter(ui: &mut egui::Ui, label: &str, value: &mut Option<String>) {
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod encoding_tests {
     use super::*;
     #[test]
@@ -614,6 +614,33 @@ mod php_only_tests {
         assert_eq!(std::fs::read_to_string(&php).unwrap(), original);
         assert_eq!(std::fs::read_to_string(&python).unwrap(), "user.save()\n");
     }
+    #[test]
+    fn php_closed_structural_replace_preserves_utf8_and_crlf() {
+        let root = tempfile::tempdir().unwrap();
+        let anchor = root.path().join("anchor.php");
+        let target = root.path().join("sample.php");
+        std::fs::write(&anchor, "<?php\n").unwrap();
+        let original = "<?php\r\n$user->save();\r\n$label = 'π';\r\n";
+        std::fs::write(&target, original).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        let mut app = IdeApp::new(settings, Some(root.path().to_path_buf()));
+        app.open_file(&anchor);
+        let mut state = StructuralState {
+            pattern: "$o$->save()".into(),
+            replacement: "$o$->persist()".into(),
+            ..Default::default()
+        };
+        app.structural_search(&mut state);
+        assert_eq!(state.results.len(), 1);
+        assert_eq!(state.results[0].0, target);
+        assert_eq!(app.structural_replace_all(&mut state), 1);
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            "<?php\r\n$user->persist();\r\n$label = 'π';\r\n".as_bytes()
+        );
+        assert_eq!(std::fs::read_to_string(&anchor).unwrap(), "<?php\n");
+    }
 }
 
 #[cfg(test)]
@@ -670,6 +697,7 @@ mod connected_tests {
             );
         }
     }
+    #[cfg(feature = "python")]
     #[test]
     fn structural_action_rendered_find_replace_uses_same_type_and_script_filters() {
         let root = tempfile::tempdir().unwrap();
@@ -727,10 +755,56 @@ mod connected_tests {
     }
 
     #[test]
+    fn php_structural_action_finds_and_replaces_in_the_open_editor() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("sample.php");
+        let original = "<?php\n$user->save();\n$user->load();\n";
+        std::fs::write(&path, original).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        let mut app = IdeApp::new(settings, Some(root.path().to_path_buf()));
+        app.open_file(&path);
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        app.handle_action(Action::ReplaceStructurally, &ctx);
+        let Dialog::Structural(state) = &mut app.dialog else {
+            panic!("actual action did not open structural dialog")
+        };
+        state.pattern = "$o$->save()".into();
+        state.replacement = "$o$->persist()".into();
+        frame(&mut app, &ctx, 0.0, vec![]);
+        let find = frame(&mut app, &ctx, 0.02, vec![])
+            .into_iter()
+            .find(|(label, _)| label == "Find")
+            .expect("rendered Find control")
+            .1;
+        click(&mut app, &ctx, 0.1, find);
+        let Dialog::Structural(state) = &app.dialog else {
+            panic!("structural dialog closed unexpectedly")
+        };
+        assert_eq!(state.results.len(), 1);
+        let replace = frame(&mut app, &ctx, 0.2, vec![])
+            .into_iter()
+            .find(|(label, _)| label == "Replace All")
+            .expect("rendered Replace All control")
+            .1;
+        click(&mut app, &ctx, 0.3, replace);
+        let editor = &mut app.tabs[app.active.unwrap()].state;
+        assert_eq!(
+            editor.doc.text(),
+            "<?php\n$user->persist();\n$user->load();\n"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        assert!(editor.undo());
+        assert_eq!(editor.doc.text(), original);
+    }
+
+    #[test]
     fn read_only_structural_replacement_does_not_claim_or_apply_edits() {
         let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("read_only.py");
-        std::fs::write(&path, "x = 1\n").unwrap();
+        let path = root.path().join("read_only.php");
+        let original = "<?php\n$user->save();\n";
+        std::fs::write(&path, original).unwrap();
         let mut settings = Settings::default();
         settings.trust_project(root.path());
         let mut app = IdeApp::new(settings, Some(root.path().to_path_buf()));
@@ -738,14 +812,15 @@ mod connected_tests {
         let index = app.active.unwrap();
         app.tabs[index].state.doc.set_read_only(true);
         let mut state = StructuralState {
-            pattern: "x = 1".into(),
-            replacement: "x = 2".into(),
+            pattern: "$o$->save()".into(),
+            replacement: "$o$->persist()".into(),
             ..Default::default()
         };
         app.structural_search(&mut state);
         assert_eq!(state.results.len(), 1);
         assert_eq!(app.structural_replace_all(&mut state), 0);
         assert!(state.error.as_deref().unwrap().contains("read-only"));
-        assert_eq!(app.tabs[index].state.doc.text(), "x = 1\n");
+        assert_eq!(app.tabs[index].state.doc.text(), original);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     }
 }
