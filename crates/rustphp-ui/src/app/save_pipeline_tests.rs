@@ -98,6 +98,7 @@ fn dirty_astral(app: &mut IdeApp) {
     app.tabs[0].state.auto_closers.push(TextSize::new(1));
     app.set_sticky_highlights(0, vec![TextRange::new(TextSize::new(0), TextSize::new(4))]);
 }
+#[cfg(feature = "python")]
 #[test]
 fn failed_latin1_save_does_not_publish_builtin_formatting() {
     let (_directory, mut app, path) =
@@ -116,6 +117,7 @@ fn failed_latin1_save_does_not_publish_builtin_formatting() {
         .0
         .contains("cannot be encoded as Latin-1"));
 }
+#[cfg(feature = "python")]
 #[test]
 fn failed_latin1_save_does_not_publish_import_optimization_or_analysis_text() {
     let (_directory, mut app, path) = fixture(
@@ -356,7 +358,7 @@ fn caret_whitespace_toggle_preserves_markdown_and_python_strings_independently()
     assert_eq!(std::fs::read(&path).unwrap(), b"hard break  \ntrim me   ");
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "python"))]
 fn external_provider(app: &mut IdeApp, root: &Path, body: &str) -> bool {
     let python = PathBuf::from("/usr/bin/python3");
     if !python.is_file() {

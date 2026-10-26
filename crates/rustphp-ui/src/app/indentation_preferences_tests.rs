@@ -1,12 +1,16 @@
 use super::*;
-use crate::editor::indent_options::{file_edit_options, IndentSource};
-use rustphp_text::{util::IndentStyle, Document};
+use crate::editor::indent_options::IndentSource;
+#[cfg(feature = "python")]
+use crate::editor::indent_options::file_edit_options;
+use rustphp_text::util::IndentStyle;
+#[cfg(feature = "python")]
+use rustphp_text::Document;
 
-fn fixture() -> (tempfile::TempDir, IdeApp, PathBuf) {
+fn fixture(name: &str, text: &str) -> (tempfile::TempDir, IdeApp, PathBuf) {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("main.py");
+    let path = directory.path().join(name);
     std::fs::write(directory.path().join(".editorconfig"), "root = true\n[*]\nindent_style = space\nindent_size = 2\ntab_width = 4\nmax_line_length = 79\ntrim_trailing_whitespace = true\n").unwrap();
-    std::fs::write(&path, "def f():\n    return 1\n").unwrap();
+    std::fs::write(&path, text).unwrap();
     let mut settings = Settings::default();
     settings.editor.detect_indents = false;
     settings.editor.indent_size = 6;
@@ -16,9 +20,10 @@ fn fixture() -> (tempfile::TempDir, IdeApp, PathBuf) {
     (directory, app, path)
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn editorconfig_toggle_controls_edit_and_actual_format_options_without_a_restart() {
-    let (_directory, mut app, path) = fixture();
+    let (_directory, mut app, path) = fixture("main.py", "def f():\n    return 1\n");
     let (options, source) = file_edit_options(&app.settings.editor, &app.tabs[0].state);
     assert_eq!(
         (options.indent_size, options.right_margin, source),
@@ -64,7 +69,7 @@ fn editorconfig_toggle_controls_edit_and_actual_format_options_without_a_restart
 
 #[test]
 fn custom_file_indent_overrides_editorconfig_and_conversion_is_undoable() {
-    let (_directory, mut app, _path) = fixture();
+    let (_directory, mut app, _path) = fixture("main.php", "<?php\nfunction f() {\n    return 1;\n}\n");
     app.tabs[0].state.indent_override = Some(IndentStyle::Spaces(3));
     assert_eq!(app.edit_options_for(0).indent_size, 3);
     app.tabs[0].state.indent_override = Some(IndentStyle::Tabs);
@@ -73,7 +78,7 @@ fn custom_file_indent_overrides_editorconfig_and_conversion_is_undoable() {
     assert_eq!(options.tab_size, 4);
     let original = app.tabs[0].state.doc.text();
     app.tabs[0].state.convert_indents(true, &options);
-    assert!(app.tabs[0].state.doc.text().contains("\n\treturn 1\n"));
+    assert!(app.tabs[0].state.doc.text().contains("\n\treturn 1;\n"));
     assert!(app.tabs[0].state.undo());
     assert_eq!(app.tabs[0].state.doc.text(), original);
     app.tabs[0].state.indent_override = None;
@@ -84,7 +89,7 @@ fn custom_file_indent_overrides_editorconfig_and_conversion_is_undoable() {
 fn old_settings_keep_editorconfig_enabled_and_switch_round_trips() {
     let old: rustphp_settings::EditorSettings = serde_json::from_str("{}").unwrap();
     assert!(old.editorconfig_enabled);
-    let (_directory, mut app, _path) = fixture();
+    let (_directory, mut app, _path) = fixture("main.php", "<?php\nfunction f() {\n    return 1;\n}\n");
     app.settings.editor.editorconfig_enabled = false;
     let loaded: Settings =
         serde_json::from_str(&serde_json::to_string(&app.settings).unwrap()).unwrap();
