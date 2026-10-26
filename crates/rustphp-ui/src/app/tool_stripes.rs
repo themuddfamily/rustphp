@@ -758,9 +758,9 @@ mod tests {
         let tools: Vec<_> = (0..4)
             .flat_map(|edge| app.placed_stripe_tools(edge))
             .collect();
-        assert!(tools.iter().any(|(tool, _, _)| {
-            *tool == StripeTool::Bottom(BottomTool::Terminal)
-        }));
+        assert!(tools
+            .iter()
+            .any(|(tool, _, _)| { *tool == StripeTool::Bottom(BottomTool::Terminal) }));
         assert!(tools.iter().all(|(tool, _, _)| {
             !matches!(tool, StripeTool::Bottom(bottom) if bottom.python_only())
         }));

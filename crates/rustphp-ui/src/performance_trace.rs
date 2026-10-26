@@ -1,6 +1,8 @@
 //! Opt-in bounded local acceptance measurements, not general telemetry.
 //! No worker, network, process owner or implicit output directory is created.
 use serde_json::{json, Value};
+#[cfg(feature = "python")]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
     collections::BTreeMap,
     fs::File,
@@ -8,8 +10,6 @@ use std::{
     sync::{Mutex, OnceLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-#[cfg(feature = "python")]
-use std::sync::atomic::{AtomicU64, Ordering};
 struct Sink {
     file: File,
     written: usize,
