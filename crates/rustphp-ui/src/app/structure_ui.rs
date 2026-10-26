@@ -2,6 +2,7 @@
 use super::*;
 use crate::a11y::DialogWindow;
 use crate::editor::syntax_support::{StructureItem, StructureKind as K};
+#[cfg(feature = "python")]
 use rustphp_semantic::{classes::MemberKind, infer::Inferer};
 use std::collections::HashSet;
 
@@ -30,7 +31,10 @@ pub(super) struct State {
     caret: Option<(rustphp_text::DocumentId, u64, TextSize)>,
     collapsed: HashSet<Key>,
     cache: Option<(rustphp_text::DocumentId, u64, u64, bool, Vec<Row>)>,
+    #[cfg(feature = "python")]
     cache_owner: Option<std::sync::Weak<Analysis>>,
+    #[cfg(not(feature = "python"))]
+    cache_project: Option<PathBuf>,
 }
 impl State {
     /// Drops the cached rows (a language server sent a new outline).
@@ -216,11 +220,20 @@ impl IdeApp {
         };
         let identity = state.doc.identity();
         let version = state.doc.version();
-        let revision = self
-            .project
-            .as_ref()
-            .map_or(0, |p| p.analysis.revision_excluding(&path));
+        // PHP outlines come from the editor's native PHP parser. Inherited rows also
+        // depend on the PHP index, so its generation belongs in their cache key.
+        #[cfg(feature = "python")]
+        let revision = if state.language == Language::Php {
+            self.php_index.generation()
+        } else {
+            self.project
+                .as_ref()
+                .map_or(0, |p| p.analysis.revision_excluding(&path))
+        };
+        #[cfg(not(feature = "python"))]
+        let revision = self.php_index.generation();
         let inherited = self.settings.editor.structure.show_inherited;
+        #[cfg(feature = "python")]
         let same_owner = match (&self.structure_ui.cache_owner, self.project.as_ref()) {
             (Some(owner), Some(project)) => owner
                 .upgrade()
@@ -228,6 +241,9 @@ impl IdeApp {
             (None, None) => true,
             _ => false,
         };
+        #[cfg(not(feature = "python"))]
+        let same_owner = self.structure_ui.cache_project
+            == self.project.as_ref().map(|project| project.root.clone());
         if let Some((id, v, r, base, rows)) = &self.structure_ui.cache {
             if same_owner
                 && *id == identity
@@ -256,6 +272,7 @@ impl IdeApp {
             });
             stack.push((depth, index));
         }
+        #[cfg(feature = "python")]
         if self.tabs[index].state.language == Language::Python && rows.len() < 16384 {
             self.sync_analysis_now();
             if let Some((db, file)) = self.analysis_file(index) {
@@ -330,10 +347,18 @@ impl IdeApp {
         if self.tabs[index].state.language == Language::Php && inherited && rows.len() < 16384 {
             self.php_inherited_structure_rows(index, &path, &mut rows);
         }
-        self.structure_ui.cache_owner = self
-            .project
-            .as_ref()
-            .map(|project| Arc::downgrade(&project.analysis));
+        #[cfg(feature = "python")]
+        {
+            self.structure_ui.cache_owner = self
+                .project
+                .as_ref()
+                .map(|project| Arc::downgrade(&project.analysis));
+        }
+        #[cfg(not(feature = "python"))]
+        {
+            self.structure_ui.cache_project =
+                self.project.as_ref().map(|project| project.root.clone());
+        }
         self.structure_ui.cache = Some((identity, version, revision, inherited, rows.clone()));
         rows
     }
@@ -781,6 +806,7 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "python")]
     fn app(source: &str) -> (tempfile::TempDir, IdeApp, PathBuf) {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("main.py");
@@ -790,6 +816,35 @@ mod tests {
         let mut app = IdeApp::new(settings, Some(directory.path().to_path_buf()));
         app.open_file(&path);
         (directory, app, path)
+    }
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_native_structure_retains_symbol_selection_and_refreshes_after_edits() {
+        let source = "<?php\nclass Square { public function area(): int { return 1; } }\nfunction helper(): void {}\n";
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("square.php");
+        std::fs::write(&path, source).unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        let mut state = EditorState::from_text(source, Language::Php);
+        state.path = Some(path.clone());
+        app.push_tab(state);
+        app.settings.editor.structure.show_inherited = false;
+        let rows = app.structure_rows();
+        let class = rows.iter().position(|row| row.item.name == "Square").unwrap();
+        let method = rows.iter().find(|row| row.item.name == "area()").unwrap();
+        assert_eq!(method.parent, Some(class));
+        assert_eq!(method.path, path);
+        assert!(rows.iter().any(|row| row.item.name.starts_with("helper(")));
+        let choices = visible(&rows, &app.settings.editor.structure, "ar", &HashSet::new());
+        assert!(choices.iter().any(|&index| rows[index].item.name == "area()"));
+        app.structure_jump(method, true);
+        assert_eq!(app.tabs[app.active.unwrap()].state.primary().range(), method.item.name_range);
+
+        let changed = source.replace("area()", "volume()");
+        app.tabs[app.active.unwrap()].state.doc.set_text(&changed, &[], &[]).unwrap();
+        let updated = app.structure_rows();
+        assert!(updated.iter().any(|row| row.item.name == "volume()"));
+        assert!(!updated.iter().any(|row| row.item.name == "area()"));
     }
     #[test]
     fn tree_details_action_is_canonical_persisted_and_legacy_defaults_preserve_signatures() {
@@ -970,6 +1025,7 @@ mod tests {
             row.item.name_range
         );
     }
+    #[cfg(feature = "python")]
     #[test]
     fn popup_and_tool_controls_are_persistent_without_mutating_source() {
         let source = "class Example:\n    field=1\n    def method(self): pass\n";
