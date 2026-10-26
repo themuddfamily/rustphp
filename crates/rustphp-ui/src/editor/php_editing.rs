@@ -388,6 +388,176 @@ pub fn in_html(text: &str, offset: usize) -> bool {
     }
 }
 
+/// Wrap executable PHP pasted into inline HTML after a PHP closing tag.
+/// This deliberately does not guess from arbitrary prose or convert templates.
+/// Lexing is bounded and runs against the original document, before insertion.
+pub fn inline_html_paste(
+    source: &str,
+    path: Option<&std::path::Path>,
+    range: TextRange,
+    pasted: &str,
+) -> Option<String> {
+    const MAX_PASTE: usize = 256 * 1024;
+    const MAX_SOURCE: usize = 2 * 1024 * 1024;
+    let path = path?.file_name()?.to_str()?.to_ascii_lowercase();
+    if !path.ends_with(".php")
+        || path.ends_with(".blade.php")
+        || path.ends_with(".twig.php")
+        || source.len() > MAX_SOURCE
+        || pasted.len() > MAX_PASTE
+        || pasted.trim().is_empty()
+    {
+        return None;
+    }
+    let start = usize::from(range.start());
+    let end = usize::from(range.end());
+    if start > end
+        || end > source.len()
+        || !source.is_char_boundary(start)
+        || !source.is_char_boundary(end)
+    {
+        return None;
+    }
+    let (tokens, errors) = php::tokenize(source);
+    if !errors.is_empty() {
+        return None;
+    }
+    let html_start = if let Some(html) = tokens.iter().find(|t| {
+        t.kind == K::InlineHtml
+            && usize::from(t.range.start()) <= start
+            && end <= usize::from(t.range.end())
+    }) {
+        usize::from(html.range.start())
+    } else if start == source.len()
+        && end == start
+        && tokens.last().is_some_and(|t| t.kind == K::CloseTag)
+    {
+        start
+    } else {
+        return None;
+    };
+    // An HTML-only document, or a region before its first PHP island, is not
+    // an invitation to turn markup or template expressions into executable PHP.
+    if !tokens
+        .iter()
+        .any(|t| t.kind == K::CloseTag && usize::from(t.range.end()) <= html_start)
+    {
+        return None;
+    }
+    // Never inject PHP delimiters inside an HTML element or attribute. Limit
+    // scanning to the current inline-HTML token (and to a small local window).
+    if start - html_start > MAX_PASTE {
+        return None;
+    }
+    let mut tag = false;
+    let mut quote = None;
+    for c in source[html_start..start].chars() {
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+        } else if tag && (c == '\'' || c == '"') {
+            quote = Some(c);
+        } else if c == '<' {
+            tag = true;
+        } else if c == '>' {
+            tag = false;
+        }
+    }
+    if tag || quote.is_some() {
+        return None;
+    }
+
+    let trimmed = pasted.trim_start();
+    if trimmed.starts_with("<?php") || trimmed.starts_with("<?=") {
+        let (parts, errors) = php::tokenize(pasted);
+        if !errors.is_empty()
+            || !parts
+                .iter()
+                .any(|t| matches!(t.kind, K::OpenTag | K::OpenTagWithEcho))
+        {
+            return None;
+        }
+        // A complete island is already safe. An unclosed one would consume
+        // all subsequent HTML: terminate it unless its last token is a comment
+        // whose trailing newline is needed to keep the closer out of the comment.
+        if parts.last().is_some_and(|t| t.kind == K::CloseTag)
+            || (parts.last().is_some_and(|t| t.kind == K::InlineHtml)
+                && parts.iter().any(|t| t.kind == K::CloseTag))
+        {
+            return None;
+        }
+        let mut result = pasted.to_owned();
+        if parts
+            .last()
+            .is_some_and(|t| t.kind == K::Comment && t.text(pasted).starts_with("//"))
+            && !result.ends_with('\n')
+        {
+            result.push('\n');
+        }
+        result.push_str(" ?>");
+        return Some(result);
+    }
+    let candidate = format!("{PHP_PREFIX}{pasted}");
+    let (parts, errors) = php::tokenize(&candidate);
+    if !errors.is_empty()
+        || parts.iter().skip(1).any(|t| {
+            matches!(
+                t.kind,
+                K::OpenTag | K::OpenTagWithEcho | K::CloseTag | K::InlineHtml
+            )
+        })
+    {
+        return None;
+    }
+    let significant: Vec<_> = parts
+        .iter()
+        .skip(1)
+        .filter(|t| !t.kind.is_trivia())
+        .collect();
+    let first = significant.first()?;
+    // Require a PHP-specific lexical signal. Bare names, markup, ordinary
+    // HTML text and comments are intentionally left alone.
+    let code = first.kind == K::Variable
+        || matches!(
+            first.kind,
+            K::Echo
+                | K::Print
+                | K::If
+                | K::Foreach
+                | K::For
+                | K::While
+                | K::Switch
+                | K::Function
+                | K::Class
+                | K::Return
+                | K::Throw
+                | K::New
+                | K::Namespace
+                | K::Use
+        )
+        || (first.kind.is_name()
+            && significant.get(1).is_some_and(|t| t.kind == K::LParen)
+            && significant.iter().any(|t| t.kind == K::Semicolon));
+    if !code
+        || !significant
+            .iter()
+            .any(|t| matches!(t.kind, K::Semicolon | K::RBrace))
+    {
+        return None;
+    }
+    let mut result = format!("<?php {pasted}");
+    if parts
+        .last()
+        .is_some_and(|t| t.kind == K::Comment && t.text(&candidate).starts_with("//"))
+        && !result.ends_with('\n')
+    {
+        result.push('\n');
+    }
+    result.push_str(" ?>");
+    Some(result)
+}
+
 /// Whether `offset` lies inside a `/* … */` or `/** … */` comment (after its
 /// opening and before its closing delimiter).
 fn in_block_comment(tokens: &[PhpToken], text: &str, offset: usize) -> bool {

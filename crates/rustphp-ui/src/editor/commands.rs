@@ -1457,6 +1457,30 @@ impl EditorState {
         let carets_before = self.carets.clone();
         if whole_lines {
             // Line-wise paste goes above the caret line (like PyCharm copying whole lines).
+            if self.language == super::Language::Php
+                && carets_before.len() == 1
+                && !self.is_large_file()
+            {
+                let at = self
+                    .doc
+                    .line_range(self.doc.line_of(carets_before[0].head()))
+                    .start();
+                if let Some(wrapped) = super::php_editing::inline_html_paste(
+                    &self.doc.text(),
+                    self.path.as_deref(),
+                    rustphp_core::TextRange::new(at, at),
+                    &text,
+                ) {
+                    self.last_paste = Some((at, wrapped.clone()));
+                    self.apply(
+                        vec![Edit::insert(at, wrapped.clone())],
+                        vec![Caret::at(at + rustphp_core::TextSize::of(&wrapped))],
+                        group,
+                        Some("Paste"),
+                    );
+                    return;
+                }
+            }
             let edits: Vec<Edit> = carets_before
                 .iter()
                 .map(|k| {
@@ -1537,11 +1561,32 @@ impl EditorState {
         }
         let group = self.group_for(LastOp::Other);
         let carets_before = self.carets.clone();
+        // Convert before applying the paste, so the wrapper and the pasted code
+        // share one undo step. Never reinterpret distributed/multi-caret paste.
+        let converted = (self.language == super::Language::Php
+            && carets_before.len() == 1
+            && !self.is_large_file())
+        .then(|| {
+            super::php_editing::inline_html_paste(
+                &self.doc.text(),
+                self.path.as_deref(),
+                carets_before[0].range(),
+                &pieces[0],
+            )
+        })
+        .flatten();
+        if let Some(ref wrapped) = converted {
+            self.last_paste = Some((carets_before[0].range().start(), wrapped.clone()));
+        }
+        let pieces: &[String] = converted
+            .as_ref()
+            .map(std::slice::from_ref)
+            .unwrap_or(pieces);
         let mut edits: Vec<Edit> = carets_before
             .iter()
             .zip(pieces)
             .map(|(k, p)| {
-                let (range, t) = if reindent {
+                let (range, t) = if reindent && converted.is_none() {
                     self.reindented_paste(k.range(), p, opts)
                 } else {
                     (k.range(), p.clone())

@@ -1,5 +1,114 @@
 use super::*;
 
+#[test]
+fn inline_html_paste_wraps_code_and_preserves_one_undo_step() {
+    let mut e = ed("<?php $title = 'T'; ?><div>|</div><?php echo $title; ?>");
+    e.path = Some(std::path::PathBuf::from("page.php"));
+    let before = e.doc.text();
+    e.paste("echo $title;", &opts());
+    assert_eq!(
+        show(&e),
+        "<?php $title = 'T'; ?><div><?php echo $title; ?>|</div><?php echo $title; ?>"
+    );
+    assert!(e.undo());
+    assert_eq!(e.doc.text(), before);
+    assert!(e.redo());
+    assert!(e.doc.text().contains("<div><?php echo $title; ?></div>"));
+}
+
+#[test]
+fn inline_html_paste_preserves_markup_templates_and_non_code() {
+    let source = "<?php $x = 1; ?><div class=\"card\">|<span>text</span></div>";
+    for snippet in [
+        "<strong>Hello</strong>",
+        "Hello world",
+        "price $5",
+        "Hello $x;",
+        "<!-- comment -->",
+        "<?= $x ?>",
+    ] {
+        let mut e = ed(source);
+        e.path = Some("page.php".into());
+        e.paste(snippet, &opts());
+        assert!(
+            e.doc
+                .text()
+                .contains(&format!("<div class=\"card\">{snippet}<span>")),
+            "{snippet}"
+        );
+    }
+    for path in ["page.blade.php", "page.html.twig", "page.twig.php"] {
+        let mut e = ed(source);
+        e.path = Some(path.into());
+        e.paste("echo $x;", &opts());
+        assert!(
+            e.doc.text().contains("<div class=\"card\">echo $x;<span>"),
+            "{path}"
+        );
+    }
+    let mut e = ed("<?php $x = 1; ?><div class=\"|\">ok</div>");
+    e.path = Some("page.php".into());
+    e.paste("echo $x;", &opts());
+    assert!(e.doc.text().contains("class=\"echo $x;\""));
+}
+
+#[test]
+fn inline_html_paste_handles_tagged_snippets_and_lexical_delimiters() {
+    let mut e = ed("<?php $x = 1; ?>|");
+    e.path = Some("page.php".into());
+    e.paste("<?php echo '?>';", &opts());
+    assert_eq!(e.doc.text(), "<?php $x = 1; ?><?php echo '?>'; ?>");
+    assert!(e.undo());
+    assert_eq!(e.doc.text(), "<?php $x = 1; ?>");
+    let mut e = ed("<?php $x = 1; ?>|");
+    e.path = Some("page.php".into());
+    e.paste("echo '<?php'; // note", &opts());
+    assert_eq!(
+        e.doc.text(),
+        "<?php $x = 1; ?><?php echo '<?php'; // note\n ?>"
+    );
+    let mut e = ed("<?php $x = 1; ?>|<p>end</p>");
+    e.path = Some("page.php".into());
+    e.paste("<?php echo $x; ?>", &opts());
+    assert_eq!(e.doc.text(), "<?php $x = 1; ?><?php echo $x; ?><p>end</p>");
+}
+
+#[test]
+fn inline_html_paste_whole_line_and_php_context() {
+    let mut e = ed("<?php $x = 1; ?>\n|<p>end</p>");
+    e.path = Some("page.php".into());
+    let before = e.doc.text();
+    e.paste("echo $x;\n", &opts());
+    assert!(e.doc.text().contains("<?php echo $x;\n ?>"));
+    assert!(e.undo());
+    assert_eq!(e.doc.text(), before);
+
+    let mut e = ed("<?php $x = |1; ?>");
+    e.path = Some("page.php".into());
+    e.paste("echo $x;", &opts());
+    assert!(!e.doc.text().contains("<?php echo $x; ?>"));
+}
+
+#[test]
+fn inline_html_paste_rejects_html_only_and_oversized_snippets() {
+    assert!(inline_html_paste(
+        "<div>hello</div>",
+        Some(std::path::Path::new("page.php")),
+        TextRange::new(ts(5), ts(5)),
+        "echo $x;"
+    )
+    .is_none());
+    let source = "<?php $x = 1; ?><p></p>";
+    let at = source.find("</p>").unwrap();
+    assert!(inline_html_paste(
+        source,
+        Some(std::path::Path::new("page.php")),
+        TextRange::new(ts(at), ts(at)),
+        &"echo $x;".repeat(40_000)
+    )
+    .is_none());
+}
+
 /// An editor on `text` with the caret at `|`.
 fn ed(text: &str) -> EditorState {
     let at = text.find('|').expect("caret marker");

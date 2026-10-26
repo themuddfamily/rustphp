@@ -342,7 +342,12 @@ impl IdeApp {
         if s + pasted.len() > text.len() || &text[s..s + pasted.len()] != pasted {
             return;
         }
-        if crate::editor::php_editing::in_html(&text, s) {
+        if crate::editor::php_editing::in_html(&text, s)
+            || pasted.trim_start().starts_with("<?php")
+            || pasted.trim_start().starts_with("<?=")
+        {
+            // A new PHP island has its own scope; importing into another
+            // island here could move an import into executable markup.
             return;
         }
         let db = self.php_db();
