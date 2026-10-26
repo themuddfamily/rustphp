@@ -239,6 +239,7 @@ fn smart_completion_runs_in_the_background() {
     );
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn template_members_arrive_from_the_background() {
     let (_root, mut app, _ctx) = slow_document(
@@ -261,6 +262,44 @@ fn template_members_arrive_from_the_background() {
         "{:?}",
         labels(&app)
     );
+}
+
+#[test]
+fn native_php_completion_does_not_wait_for_the_python_worker() {
+    let (_root, mut app, _ctx) = slow_document(
+        &[("script.php", "<?php\nfunction handler(): void {}\n\nhan")],
+        Duration::from_millis(400),
+    );
+    assert_eq!(app.tabs[app.active.unwrap()].state.language, Language::Php);
+    app.open_completion(true);
+    assert!(!app.completion_worker.pending());
+    assert!(!app.completion_loading());
+    assert!(labels(&app).contains(&"handler".to_string()), "{:?}", labels(&app));
+}
+
+#[cfg(feature = "python")]
+#[test]
+fn stale_python_result_cannot_replace_native_php_completion() {
+    let (root, mut app, _ctx) = slow_document(
+        &[
+            ("script.php", "<?php\nfunction handler(): void {}\n\nhan"),
+            ("views.py", SOURCE),
+        ],
+        Duration::from_millis(400),
+    );
+    app.open_completion(true);
+    assert!(app.completion_worker.pending());
+    app.open_file(&root.path().join("script.php"));
+    let index = app.active.unwrap();
+    let end = app.tabs[index].state.doc.len();
+    app.tabs[index]
+        .state
+        .set_carets(vec![crate::editor::Caret::at(end)]);
+    app.open_completion(true);
+    let php_labels = labels(&app);
+    assert!(php_labels.contains(&"handler".to_string()), "{php_labels:?}");
+    assert!(!app.poll_completion_worker());
+    assert_eq!(labels(&app), php_labels);
 }
 
 #[cfg(feature = "python")]
