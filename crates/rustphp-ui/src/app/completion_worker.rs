@@ -741,14 +741,12 @@ mod php_only_tests {
         let i = app.active.unwrap();
         assert!(!app.completes_in_background(i));
         assert!(app.large_file_lookup(i, 0).is_none());
-        assert!(
-            app.doctest_completion_candidates(0, true, |_| panic!("Python worker ran"))
-                .is_none()
-        );
-        assert!(
-            app.template_context_candidates(&path, 0, true, TemplateQuery::Names)
-                .is_none()
-        );
+        assert!(app
+            .doctest_completion_candidates(0, true, |_| panic!("Python worker ran"))
+            .is_none());
+        assert!(app
+            .template_context_candidates(&path, 0, true, TemplateQuery::Names)
+            .is_none());
         assert!(!app.completion_worker.pending());
         assert!(!app.poll_completion_worker());
     }

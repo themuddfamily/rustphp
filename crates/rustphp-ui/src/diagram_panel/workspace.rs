@@ -721,7 +721,9 @@ mod tests {
         let files = rustphp_semantic::php::MemorySource::new();
         files.insert(path.clone(), source);
         let db = rustphp_semantic::php::PhpDb::new(Arc::new(files));
-        let widget = db.class("Widget").expect("native PHP class remains available");
+        let widget = db
+            .class("Widget")
+            .expect("native PHP class remains available");
         let mut panel = DiagramPanel::default();
         panel.set(
             "PHP classes".into(),
@@ -732,14 +734,23 @@ mod tests {
                 range: widget.location.range,
                 bases: vec![],
                 fields: vec![],
-                methods: widget.methods.iter().map(|method| method.name.clone()).collect(),
+                methods: widget
+                    .methods
+                    .iter()
+                    .map(|method| method.name.clone())
+                    .collect(),
             }],
         );
-        panel.workspace.fingerprints.insert(path.clone(), fingerprint(source));
+        panel
+            .workspace
+            .fingerprints
+            .insert(path.clone(), fingerprint(source));
         assert_eq!(panel.classes[0].name, "Widget");
         assert!(panel.classes[0].methods.iter().any(|name| name == "render"));
-        assert!(matches!(panel.navigation_event(0), DiagramEvent::Navigate(target, range)
-            if target == path && range == widget.location.range));
+        assert!(
+            matches!(panel.navigation_event(0), DiagramEvent::Navigate(target, range)
+            if target == path && range == widget.location.range)
+        );
         assert!(panel.navigation_current(&path, source));
         assert!(!panel.navigation_current(&path, "<?php class Widget {}"));
     }
