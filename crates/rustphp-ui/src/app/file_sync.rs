@@ -220,7 +220,8 @@ impl IdeApp {
                             }) {
                                 #[cfg(feature = "python")]
                                 {
-                                    packages_changed |= code_insight::is_installed_package_entry(&path);
+                                    packages_changed |=
+                                        code_insight::is_installed_package_entry(&path);
                                 }
                             } else {
                                 if let Some(kind) = &history_kind {

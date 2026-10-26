@@ -25,10 +25,7 @@ impl Launch {
             return false;
         }
         #[cfg(feature = "python")]
-        if !std::sync::Weak::ptr_eq(
-            &self.project,
-            &std::sync::Arc::downgrade(&project.analysis),
-        ) {
+        if !std::sync::Weak::ptr_eq(&self.project, &std::sync::Arc::downgrade(&project.analysis)) {
             return false;
         }
         true

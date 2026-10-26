@@ -612,14 +612,20 @@ mod php_only_tests {
         let mut app = IdeApp::new(settings, Some(dir.path().to_path_buf()));
         app.open_file(&path);
         let index = app.active.unwrap();
-        app.tabs[index].state.set_carets(vec![crate::editor::Caret::at(TextSize::new(
-            source.find("private string").unwrap() as u32,
-        ))]);
+        app.tabs[index]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(
+                source.find("private string").unwrap() as u32,
+            ))]);
         app.generate_member("Constructor".into());
         assert!(app.php_editor.generate.is_some());
         assert!(!app.generate_methods.active());
         app.apply_php_generate();
-        assert!(app.tabs[index].state.doc.text().contains("function __construct"));
+        assert!(app.tabs[index]
+            .state
+            .doc
+            .text()
+            .contains("function __construct"));
         assert!(app.tabs[index].state.undo());
         assert_eq!(app.tabs[index].state.doc.text(), source);
         assert_eq!(std::fs::read_to_string(path).unwrap(), source);

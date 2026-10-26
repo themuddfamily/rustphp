@@ -436,7 +436,11 @@ impl ProjectTree {
         }
         std::iter::once(&self.root)
             .chain(self.content_roots.iter())
-            .chain(self.python_stub_roots.iter().filter(|_| cfg!(feature = "python")))
+            .chain(
+                self.python_stub_roots
+                    .iter()
+                    .filter(|_| cfg!(feature = "python")),
+            )
             .chain(self.library_roots.iter())
             .filter(|r| path.starts_with(r))
             .max_by_key(|r| r.components().count())
@@ -2599,8 +2603,12 @@ mod tests {
 
         let rows = tree.visible_rows();
         assert!(rows.iter().any(|row| row.path == vendor));
-        assert!(!rows.iter().any(|row| row.path == Path::new("<python-stubs>")));
-        assert!(!rows.iter().any(|row| row.path == Path::new("<extended-definitions>")));
+        assert!(!rows
+            .iter()
+            .any(|row| row.path == Path::new("<python-stubs>")));
+        assert!(!rows
+            .iter()
+            .any(|row| row.path == Path::new("<extended-definitions>")));
         assert!(tree.stub_children(Path::new("<typeshed>")).is_none());
         assert_eq!(tree.kind_of(&root.join("src")), Some(RootKind::Sources));
         assert!(root_kind_hint(RootKind::Sources).contains("PSR-4"));
