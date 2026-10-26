@@ -175,7 +175,7 @@ fn bounded_text(text: &str, limit: usize) -> String {
     display
 }
 /// Python tokenization distinguishes literal '# TODO' strings from comments.
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 pub(crate) fn python_comments(source: &str) -> Vec<TextRange> {
     rustphp_syntax::lexer::tokenize(source)
         .0
@@ -194,7 +194,29 @@ pub(crate) fn contexts(
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or("txt");
+    if matches!(extension, "php" | "phtml" | "inc") {
+        if source.len() > 1024 * 1024 {
+            return Vec::new();
+        }
+        use rustphp_syntax::php::PhpTokenKind as K;
+        return rustphp_syntax::php::tokenize(source)
+            .0
+            .into_iter()
+            .filter(|token| {
+                (settings.comments && matches!(token.kind, K::Comment | K::DocComment))
+                    || (settings.strings
+                        && matches!(
+                            token.kind,
+                            K::ConstantEncapsedString | K::EncapsedAndWhitespace
+                        ))
+            })
+            .map(|token| token.range)
+            .collect();
+    }
     if matches!(extension, "py" | "pyi" | "pyx") {
+        #[cfg(not(feature = "python"))]
+        return Vec::new();
+        #[cfg(feature = "python")]
         return rustphp_syntax::lexer::tokenize(source)
             .0
             .into_iter()
@@ -245,6 +267,7 @@ pub(crate) fn contexts(
 mod tests {
     use super::*;
     use rustphp_settings::todo::TodoPattern;
+    #[cfg(feature = "python")]
     #[test]
     fn custom_case_color_unicode_and_lexical_comment_authority() {
         let settings = TodoSettings {
@@ -269,6 +292,7 @@ mod tests {
             "REVIEW π😀\n#  continue Ω"
         );
     }
+    #[cfg(feature = "python")]
     #[test]
     fn continuation_stops_on_code_blank_or_new_marker_and_option_off() {
         let source="# TODO first\n#  detail\nx=1\n#  unrelated\n# FIXME second\n#  more\n\n#   unrelated\n";
@@ -293,6 +317,7 @@ mod tests {
             "TODO first"
         );
     }
+    #[cfg(feature = "python")]
     #[test]
     fn malformed_comment_ranges_are_ignored_without_losing_valid_comments() {
         let source = "π\n# TODO valid";
@@ -306,6 +331,7 @@ mod tests {
         assert_eq!(items[0].line, 1);
         assert_eq!(items[0].text, "TODO valid");
     }
+    #[cfg(feature = "python")]
     #[test]
     fn dense_patterns_on_large_unicode_comment_have_bounded_candidates_and_text() {
         let settings = TodoSettings {
@@ -333,6 +359,7 @@ mod tests {
             "😀"
         );
     }
+    #[cfg(feature = "python")]
     #[test]
     fn dense_late_first_pattern_cannot_hide_early_later_pattern() {
         let settings = TodoSettings {
@@ -370,7 +397,10 @@ mod tests {
         settings.patterns.clear();
         assert!(Patterns::compile(&settings)
             .unwrap()
-            .scan("# TODO", &python_comments("# TODO"))
+            .scan(
+                "# TODO",
+                &[TextRange::new(TextSize::new(0), TextSize::new(6))],
+            )
             .is_empty());
     }
 }
@@ -378,8 +408,9 @@ mod tests {
 #[cfg(test)]
 mod context_fixtures {
     use super::*;
+    #[cfg(feature = "python")]
     #[test]
-    fn strings_comments_and_multiline_share_lexical_authority() {
+    fn python_strings_comments_and_multiline_share_lexical_authority() {
         let source="value = '# TODO literal'\n# TODO comment\n#        continued λ\nother = 1 # FIXME end\n";
         let mut settings = TodoSettings::default();
         let scan = |settings: &TodoSettings| {
@@ -399,8 +430,52 @@ mod context_fixtures {
         assert!(strings[0].text.contains("literal"));
         settings.strings = false;
         assert!(scan(&settings).is_empty());
+    }
+    #[test]
+    fn php_comments_docs_and_optional_strings_ignore_inline_html() {
+        let source = "<p>TODO html</p>\n<?php\n$text = 'TODO literal';\n$dynamic = \"prefix $name\";\n// TODO π😀\n//  continuation Ω\n/** FIXME docs */\n?>TODO html";
+        let path = std::path::Path::new("view.phtml");
+        let mut settings = TodoSettings::default();
+        let scan = |settings: &TodoSettings| {
+            Patterns::compile(settings)
+                .unwrap()
+                .scan(source, &contexts(path, source, settings))
+        };
+        let comments = scan(&settings);
+        assert_eq!(comments.len(), 2, "{comments:?}");
+        assert_eq!(comments[0].text, "TODO π😀\ncontinuation Ω");
+        assert_eq!(comments[0].line, 4);
+        assert!(comments[1].text.starts_with("FIXME docs"));
+        assert!(comments.iter().all(|item| {
+            source.is_char_boundary(usize::from(item.range.start()))
+                && source.is_char_boundary(usize::from(item.range.end()))
+        }));
+        settings.comments = false;
+        settings.strings = true;
+        let strings = scan(&settings);
+        assert_eq!(strings.len(), 1, "{strings:?}");
+        assert!(strings[0].text.starts_with("TODO literal"));
+        settings.strings = false;
+        assert!(scan(&settings).is_empty());
+    }
+    #[test]
+    fn php_invalid_byte_ranges_do_not_hide_valid_todos() {
+        let source = "<?php\nπ\n// TODO valid\n";
+        let path = std::path::Path::new("config.inc");
+        let mut ranges = vec![TextRange::new(TextSize::new(7), TextSize::new(8))];
+        ranges.extend(contexts(path, source, &TodoSettings::default()));
+        ranges.push(TextRange::new(TextSize::new(100), TextSize::new(101)));
+        let items = Patterns::compile(&TodoSettings::default())
+            .unwrap()
+            .scan(source, &ranges);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].line, 2);
+        assert_eq!(items[0].text, "TODO valid");
+    }
+    #[test]
+    fn javascript_comment_ranges_remain_language_neutral() {
         let js = "const title = 'TODO string'; // FIXME comment\n";
-        settings.comments = true;
+        let settings = TodoSettings::default();
         let rows = Patterns::compile(&settings).unwrap().scan(
             js,
             &contexts(std::path::Path::new("source.js"), js, &settings),
