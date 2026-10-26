@@ -2849,9 +2849,9 @@ impl IdeApp {
             return;
         }
         let tab = &mut self.tabs[i];
-        let Some(path) = tab.state.path.clone() else {
+        if tab.state.path.is_none() {
             return;
-        };
+        }
         // Prose files: grammar only.
         if matches!(tab.state.language, Language::Markdown | Language::PlainText)
             && !tab.state.is_large_file()
