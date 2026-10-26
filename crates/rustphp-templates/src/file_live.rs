@@ -341,6 +341,7 @@ mod coverage {
         large.body = "$FIELD$".repeat(4097);
         assert!(PreparedLive::render(&set, &large, &BTreeMap::new()).is_err());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn python_end_anchors_preserve_literals_comments_middle_gaps_and_identity() {
         let set = TemplateSet::default();

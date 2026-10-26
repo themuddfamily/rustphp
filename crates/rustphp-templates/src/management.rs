@@ -345,6 +345,7 @@ pub fn selection_contexts(
 mod tests {
     use super::*;
     use crate::TemplateVariable;
+    #[cfg(feature = "python")]
     #[test]
     fn surround_context_uses_selected_statement_start_and_actual_expression_range() {
         let statements = "print('π🙂')\nkeep()";
@@ -449,8 +450,9 @@ mod tests {
             vec![old, t]
         );
     }
+    #[cfg(feature = "python")]
     #[test]
-    fn python_and_web_contexts_do_not_leak_between_strings_comments_and_class_bodies() {
+    fn python_contexts_do_not_leak_between_strings_comments_and_class_bodies() {
         let s = "class C:\n    field\n    def f(self):\n        value = 'abc'\n        # note\n";
         assert_eq!(
             context_at("python", s, s.find("field").unwrap() + 5),
@@ -468,8 +470,16 @@ mod tests {
             context_at("python", "thing = ab", 10),
             TemplateContext::Expression
         );
+    }
+    #[test]
+    fn web_contexts_remain_available_without_python() {
         assert_eq!(context_at("html", "<p>", 3), TemplateContext::Html);
         assert_eq!(context_at("django", "{{ x }}", 3), TemplateContext::Django);
+        assert_eq!(context_at("php", "Hello <?= $name ?>", 2), TemplateContext::Html);
+        assert_eq!(
+            context_at("php", "<?php echo 'hello';", 15),
+            TemplateContext::PhpString
+        );
         assert!(!TemplateContext::Statement.allows(TemplateContext::String));
     }
     #[test]
@@ -492,7 +502,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod fstring_context_tests {
     use super::*;
     #[test]
