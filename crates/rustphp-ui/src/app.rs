@@ -1082,6 +1082,7 @@ pub struct IdeApp {
     /// Xdebug listener, pending PHP debug launches and incoming connections.
     php_debug: php_debug_ui::PhpDebugState,
     php_browser_helper: php_debug_browser_ui::BrowserHelperUi,
+    dotenv_job: Option<php_config_ui::DotenvJob>,
     dialog_workspace: dialog_workspace::State,
     shortcuts_applied: bool,
     /// Remembered active tab (view id) per editor group.
@@ -1445,6 +1446,7 @@ impl IdeApp {
             php_debug_listening: None,
             php_debug: Default::default(),
             php_browser_helper: Default::default(),
+            dotenv_job: None,
             dialog_workspace: Default::default(),
             shortcuts_applied: false,
             exec_point: None,
@@ -3694,6 +3696,9 @@ impl IdeApp {
     }
 
     fn go_to_declaration(&mut self, offset: TextSize) {
+        if self.start_dotenv_references(php_config_ui::DotenvAction::Declaration, offset) {
+            return;
+        }
         if self.php_doc_navigation(offset) {
             return;
         }
@@ -7204,7 +7209,15 @@ impl IdeApp {
             }
             ParameterInfo => self.update_param_info(true),
             FindUsages => {
-                if !self.cms_find_usages()
+                let dotenv = self
+                    .active
+                    .and_then(|index| self.tabs.get(index))
+                    .map(|tab| tab.state.primary().head())
+                    .is_some_and(|offset| {
+                        self.start_dotenv_references(php_config_ui::DotenvAction::Usages, offset)
+                    });
+                if !dotenv
+                    && !self.cms_find_usages()
                     && !self.php_native_find_usages()
                     && !self.web_references()
                 {
@@ -13586,6 +13599,7 @@ impl eframe::App for IdeApp {
         self.poll_background(&ctx);
         self.poll_data_files(&ctx);
         self.poll_remote_xdebug_snapshot(&ctx);
+        self.poll_dotenv_references(&ctx);
         self.db_panel.set_database_execution_allowed(
             self.builtin_plugin_enabled("database") && !self.project_safe_mode(),
         );
