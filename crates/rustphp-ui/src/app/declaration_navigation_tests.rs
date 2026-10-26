@@ -63,7 +63,13 @@ fn php_declaration_and_find_usages_actions_keep_native_navigation() {
     app.handle_action(Action::FindUsages, &context);
     assert_eq!(app.bottom, Some(BottomTool::Find));
     assert!(app.usages_title.starts_with("Usages of 'target'"));
-    assert!(app.usages.iter().filter(|usage| !usage.is_definition).count() >= 2);
+    assert!(
+        app.usages
+            .iter()
+            .filter(|usage| !usage.is_definition)
+            .count()
+            >= 2
+    );
     assert_eq!(app.tabs[index].state.doc.text(), source);
     assert!(!app.tabs[index].state.doc.can_undo());
 }

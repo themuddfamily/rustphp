@@ -1,5 +1,6 @@
 //! Offline Xdebug and Zend Debugger browser helpers, opened from Tools / the PHP debug toolbar.
 use super::IdeApp;
+use crate::a11y::DialogWindow;
 use rustphp_project::configuration_types::{ConfigurationSpec, ConfigurationType};
 use rustphp_project::php_run::DEFAULT_IDE_KEY;
 use rustphp_run::php::web::{
@@ -57,7 +58,7 @@ impl IdeApp {
             .id(egui::Id::new("php-browser-helper"))
             .open(&mut open)
             .resizable(true)
-            .show(ctx, |ui| {
+            .show_modeless(ctx, |ui| {
                 ui.label("Start listening for PHP debug connections before triggering a request.");
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.php_browser_helper.zend, false, "Xdebug");

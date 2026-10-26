@@ -274,7 +274,11 @@ fn native_php_completion_does_not_wait_for_the_python_worker() {
     app.open_completion(true);
     assert!(!app.completion_worker.pending());
     assert!(!app.completion_loading());
-    assert!(labels(&app).contains(&"handler".to_string()), "{:?}", labels(&app));
+    assert!(
+        labels(&app).contains(&"handler".to_string()),
+        "{:?}",
+        labels(&app)
+    );
 }
 
 #[cfg(feature = "python")]
@@ -297,7 +301,10 @@ fn stale_python_result_cannot_replace_native_php_completion() {
         .set_carets(vec![crate::editor::Caret::at(end)]);
     app.open_completion(true);
     let php_labels = labels(&app);
-    assert!(php_labels.contains(&"handler".to_string()), "{php_labels:?}");
+    assert!(
+        php_labels.contains(&"handler".to_string()),
+        "{php_labels:?}"
+    );
     assert!(!app.poll_completion_worker());
     assert_eq!(labels(&app), php_labels);
 }

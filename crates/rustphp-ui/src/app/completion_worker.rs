@@ -760,4 +760,28 @@ mod php_only_tests {
         assert!(!app.completion_worker.template_pending());
         assert!(!app.completion_loading());
     }
+
+    #[test]
+    fn php_completion_returns_native_candidates_without_python_worker() {
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path().join("script.php");
+        std::fs::write(&path, "<?php\nfunction handler(): void {}\n\nhan").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(project.path());
+        let mut app = IdeApp::new(settings, Some(project.path().to_path_buf()));
+        app.open_file(&path);
+        let index = app.active.unwrap();
+        let end = app.tabs[index].state.doc.len();
+        app.tabs[index]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(end)]);
+        app.open_completion(true);
+        assert!(!app.completion_worker.pending());
+        assert!(!app.completion_loading());
+        assert!(app
+            .completion
+            .items
+            .iter()
+            .any(|item| item.label == "handler"));
+    }
 }

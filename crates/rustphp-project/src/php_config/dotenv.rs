@@ -448,7 +448,7 @@ pub fn project_references(root: &Path, key: &str, cancelled: impl Fn() -> bool) 
             continue;
         }
         visited += 1;
-        if std::fs::metadata(path).is_err_or(|meta| meta.len() > 1024 * 1024) {
+        if !std::fs::metadata(path).is_ok_and(|meta| meta.len() <= 1024 * 1024) {
             continue;
         }
         let Ok(source) = std::fs::read_to_string(path) else {

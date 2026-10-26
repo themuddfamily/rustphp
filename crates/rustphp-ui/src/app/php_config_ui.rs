@@ -207,7 +207,7 @@ impl IdeApp {
             .iter()
             .map(|(path, _, version)| (path.clone(), *version))
             .collect();
-        let documents = snapshots
+        let documents: Vec<_> = snapshots
             .into_iter()
             .map(|(path, text, _)| (path, text))
             .collect();
