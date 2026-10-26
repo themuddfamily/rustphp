@@ -1,10 +1,14 @@
 //! Live console tests; required-provider mode binds an explicitly admitted Python.
 
 use std::path::PathBuf;
+#[cfg(feature = "python")]
 use std::time::{Duration, Instant};
 
-use rustphp_console::{ConsoleEvent, ConsoleSession};
+#[cfg(feature = "python")]
+use rustphp_console::ConsoleEvent;
+use rustphp_console::ConsoleSession;
 
+#[cfg(feature = "python")]
 fn python() -> Option<PathBuf> {
     if std::env::var("RUSTPHP_REQUIRE_PROVIDER_TESTS").is_ok_and(|value| value == "1") {
         let path = PathBuf::from(
@@ -22,6 +26,7 @@ fn python() -> Option<PathBuf> {
     }
 }
 
+#[cfg(feature = "python")]
 fn required_python() -> PathBuf {
     assert!(
         std::env::var("RUSTPHP_REQUIRE_PROVIDER_TESTS").is_ok_and(|value| value == "1"),
@@ -31,6 +36,7 @@ fn required_python() -> PathBuf {
 }
 
 /// Polls until the result for `id` arrives, collecting stdout/stderr on the way.
+#[cfg(feature = "python")]
 fn wait_result(
     s: &mut ConsoleSession,
     id: u64,
@@ -60,6 +66,7 @@ fn wait_result(
     panic!("timed out waiting for result {id}; stdout={out:?} stderr={err:?}");
 }
 
+#[cfg(feature = "python")]
 fn wait_event<F: FnMut(&ConsoleEvent) -> bool>(
     s: &mut ConsoleSession,
     mut pred: F,
@@ -80,6 +87,7 @@ fn wait_event<F: FnMut(&ConsoleEvent) -> bool>(
 }
 
 #[test]
+#[cfg(feature = "python")]
 fn exec_complete_vars_inspect_roundtrip() {
     let Some(py) = python() else {
         eprintln!("python3 not found; skipping");
@@ -230,6 +238,7 @@ fn exec_complete_vars_inspect_roundtrip() {
 }
 
 #[test]
+#[cfg(feature = "python")]
 fn ended_session_removes_its_helper_dir_and_writes_no_bytecode_there() {
     let Some(py) = python() else {
         eprintln!("python3 not found; skipping");
@@ -253,6 +262,7 @@ fn ended_session_removes_its_helper_dir_and_writes_no_bytecode_there() {
 }
 
 #[test]
+#[cfg(feature = "python")]
 fn interrupt_and_restart() {
     let Some(py) = python() else {
         eprintln!("python3 not found; skipping");
@@ -285,7 +295,7 @@ fn interrupt_and_restart() {
 fn bad_interpreter_fails_to_start() {
     let dir = tempfile::tempdir().unwrap();
     assert!(ConsoleSession::start(
-        &PathBuf::from("/nonexistent/python-xyz"),
+        &PathBuf::from("/nonexistent/console-xyz"),
         dir.path(),
         &[],
         ""
@@ -294,6 +304,7 @@ fn bad_interpreter_fails_to_start() {
 }
 
 #[test]
+#[cfg(feature = "python")]
 fn editor_fragments_run_as_a_whole() {
     let Some(py) = python() else {
         eprintln!("python3 not found; skipping");
@@ -380,6 +391,7 @@ fn editor_fragments_run_as_a_whole() {
 }
 
 #[test]
+#[cfg(feature = "python")]
 fn runfile_runs_scripts_in_the_console_namespace() {
     let Some(py) = python() else {
         eprintln!("python3 not found; skipping");
@@ -459,6 +471,7 @@ fn runfile_runs_scripts_in_the_console_namespace() {
 }
 
 #[test]
+#[cfg(feature = "python")]
 fn lazy_pages_edit_handles_and_rectangular_data_share_namespace() {
     let Some(py) = python() else { return };
     let dir = tempfile::tempdir().unwrap();
@@ -550,6 +563,7 @@ fn lazy_pages_edit_handles_and_rectangular_data_share_namespace() {
 }
 
 #[test]
+#[cfg(feature = "python")]
 fn explicit_console_launch_options_and_failed_runfile_preserve_environment_boundaries() {
     let Some(python) = python() else {
         return;
@@ -610,6 +624,7 @@ fn explicit_console_launch_options_and_failed_runfile_preserve_environment_bound
 
 #[test]
 #[ignore = "requires explicitly admitted RUSTPHP_PROVIDER_PYTHON with real IPython"]
+#[cfg(feature = "python")]
 fn configured_ipython_magic_help_and_completion_share_live_namespace() {
     let python = required_python();
     let directory = tempfile::tempdir().unwrap();
@@ -714,6 +729,7 @@ fn configured_ipython_magic_help_and_completion_share_live_namespace() {
 
 #[test]
 #[ignore = "requires explicitly admitted Python with real NumPy/pandas/matplotlib"]
+#[cfg(feature = "python")]
 fn configured_scientific_handles_rectangles_and_real_matplotlib_plot_are_published() {
     let python = required_python();
     let directory = tempfile::tempdir().unwrap();
