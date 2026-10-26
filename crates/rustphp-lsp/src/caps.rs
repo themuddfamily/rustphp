@@ -1,10 +1,10 @@
 //! Client capabilities the server adapts to, and the capabilities it announces.
 
 use lsp_types::{
-    CallHierarchyServerCapability, ClientCapabilities, CodeActionKind, CodeActionOptions,
+    CallHierarchyServerCapability, CodeActionKind, CodeActionOptions,
     CodeActionProviderCapability, CompletionOptions, CompletionOptionsCompletionItem,
     DeclarationCapability, FoldingRangeProviderCapability, HoverProviderCapability,
-    ImplementationProviderCapability, InlayHintOptions, InlayHintServerCapabilities, MarkupKind,
+    ImplementationProviderCapability, InlayHintOptions, InlayHintServerCapabilities,
     OneOf, RenameOptions, SaveOptions, SelectionRangeProviderCapability, ServerCapabilities,
     SignatureHelpOptions, TextDocumentSyncCapability, TextDocumentSyncKind,
     TextDocumentSyncOptions, TextDocumentSyncSaveOptions, TypeDefinitionProviderCapability,
@@ -14,10 +14,12 @@ use lsp_types::{
 use crate::line_index::Encoding;
 #[cfg(feature = "python")]
 use lsp_types::{
-    SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensServerCapabilities,
+    ClientCapabilities, MarkupKind, SemanticTokensFullOptions, SemanticTokensOptions,
+    SemanticTokensServerCapabilities,
 };
 
-/// The client features that change what the server sends.
+/// The client features that change what the Python server sends.
+#[cfg(feature = "python")]
 #[derive(Clone, Debug, Default)]
 pub struct ClientCaps {
     pub hover_markdown: bool,
@@ -39,6 +41,7 @@ pub struct ClientCaps {
     pub diagnostic_versions: bool,
 }
 
+#[cfg(feature = "python")]
 impl ClientCaps {
     pub fn from(c: &ClientCapabilities) -> Self {
         let td = c.text_document.as_ref();

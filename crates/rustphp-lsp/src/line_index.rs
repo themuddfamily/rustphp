@@ -54,7 +54,8 @@ impl Encoding {
         }
     }
 
-    /// Length of `s` in this encoding's units.
+    /// Length of `s` in this encoding's units (used by Python handlers).
+    #[cfg(feature = "python")]
     pub fn len(self, s: &str) -> u32 {
         self.units().len(s) as u32
     }
@@ -77,10 +78,12 @@ impl LineIndex {
         self.index.text()
     }
 
+    #[cfg(any(feature = "python", test))]
     pub fn text_arc(&self) -> Arc<str> {
         self.index.text_arc()
     }
 
+    #[cfg(any(feature = "python", test))]
     pub fn len(&self) -> TextSize {
         TextSize::new(self.index.len() as u32)
     }
@@ -91,6 +94,7 @@ impl LineIndex {
     }
 
     /// Byte range of line `line` without its line break.
+    #[cfg(any(feature = "python", test))]
     pub fn line_range(&self, line: usize) -> Option<TextRange> {
         self.index.line_range(line).map(|range| {
             TextRange::new(
@@ -101,6 +105,7 @@ impl LineIndex {
     }
 
     /// Zero-based line containing byte `offset`.
+    #[cfg(any(feature = "python", test))]
     pub fn line_of(&self, offset: TextSize) -> usize {
         self.index.line_of(usize::from(offset))
     }
