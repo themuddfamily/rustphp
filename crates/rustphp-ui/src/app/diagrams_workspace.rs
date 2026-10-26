@@ -46,7 +46,10 @@ impl IdeApp {
     pub(super) fn consume_diagram_request(&mut self) {
         match self.diagram_panel.take_request() {
             Some(0) => self.show_diagram(),
+            #[cfg(feature = "python")]
             Some(1) => self.django_model_diagram(),
+            #[cfg(not(feature = "python"))]
+            Some(1) => self.set_status("Django diagrams require Python support"),
             Some(2) => self.database_er_diagram(),
             _ => {}
         }
@@ -59,13 +62,18 @@ impl IdeApp {
             .tabs
             .iter()
             .find(|tab| tab.state.path.as_deref() == Some(&path))
-            .map(|tab| tab.state.doc.text())
-            .or_else(|| {
-                project
-                    .analysis
-                    .file_for_path(&path)
-                    .map(|file| file.text.to_string())
-            });
+            .map(|tab| tab.state.doc.text());
+        #[cfg(feature = "python")]
+        let current = current.or_else(|| {
+            project
+                .analysis
+                .file_for_path(&path)
+                .map(|file| file.text.to_string())
+        });
+        // PHP-only projects do not carry the Python analysis database. Check the
+        // actual file before navigating a captured range instead of bypassing
+        // the diagram's stale-source guard.
+        let current = current.or_else(|| std::fs::read_to_string(&path).ok());
         if current
             .as_deref()
             .is_none_or(|text| !self.diagram_panel.navigation_current(&path, text))

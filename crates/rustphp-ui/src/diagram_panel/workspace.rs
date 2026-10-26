@@ -109,6 +109,7 @@ impl DiagramPanel {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
     }
+    #[cfg(feature = "python")]
     pub(crate) fn capture_sources(&mut self, analysis: &rustphp_semantic::Analysis) {
         self.workspace.fingerprints = self
             .classes
@@ -341,7 +342,10 @@ impl DiagramPanel {
                 ("UML from active file", 0),
                 ("Django project models", 1),
                 ("ER from selected database", 2),
-            ] {
+            ]
+            .into_iter()
+            .filter(|(_, request)| *request != 1 || cfg!(feature = "python"))
+            {
                 if ui.button(crate::i18n::tr_static(label)).clicked() {
                     self.workspace.request = Some(request);
                 }
@@ -708,5 +712,35 @@ mod tests {
         assert!(
             matches!(panel.navigation_event(1),DiagramEvent::DatabaseObject(source,object)if source=="captured-source"&&serde_json::from_str::<rustphp_db::workspace::Object>(&object).unwrap().name=="orders")
         );
+    }
+    #[test]
+    fn php_class_diagram_keeps_native_source_identity_in_both_feature_modes() {
+        // This fixture must compile with and without the optional Python semantic APIs.
+        let path = PathBuf::from("/diagram-native/Widget.php");
+        let source = "<?php class Widget { public function render(): string { return 'ok'; } }";
+        let files = rustphp_semantic::php::MemorySource::new();
+        files.insert(path.clone(), source);
+        let db = rustphp_semantic::php::PhpDb::new(Arc::new(files));
+        let widget = db.class("Widget").expect("native PHP class remains available");
+        let mut panel = DiagramPanel::default();
+        panel.set(
+            "PHP classes".into(),
+            vec![DiagramClass {
+                id: widget.fqn.clone(),
+                name: widget.name.clone(),
+                path: widget.location.path.clone(),
+                range: widget.location.range,
+                bases: vec![],
+                fields: vec![],
+                methods: widget.methods.iter().map(|method| method.name.clone()).collect(),
+            }],
+        );
+        panel.workspace.fingerprints.insert(path.clone(), fingerprint(source));
+        assert_eq!(panel.classes[0].name, "Widget");
+        assert!(panel.classes[0].methods.iter().any(|name| name == "render"));
+        assert!(matches!(panel.navigation_event(0), DiagramEvent::Navigate(target, range)
+            if target == path && range == widget.location.range));
+        assert!(panel.navigation_current(&path, source));
+        assert!(!panel.navigation_current(&path, "<?php class Widget {}"));
     }
 }

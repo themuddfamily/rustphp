@@ -360,6 +360,7 @@ impl IdeApp {
             self.diagram_panel.project_context(&project.root);
         }
         self.diagram_panel.set(title, classes);
+        #[cfg(feature = "python")]
         self.diagram_panel.capture_sources(&analysis);
         self.diagram_panel.dependencies = dependencies;
         self.diagram_panel.implementations = implementations;

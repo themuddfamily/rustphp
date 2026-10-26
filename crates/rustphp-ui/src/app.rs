@@ -11198,6 +11198,7 @@ impl IdeApp {
                     ui.label(egui::RichText::new("Safe mode: trust the project (File → Trust Project) to start the Python console.").color(theme.warning));
                 }
                 self.python_console_tabs(ui);
+                #[cfg(feature = "python")]
                 if let Some(project) = &self.project {
                     let mut remaining = 524_288usize;
                     let open_files = self
