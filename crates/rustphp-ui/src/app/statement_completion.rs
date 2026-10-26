@@ -184,8 +184,11 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::editor::{Caret, EditorState};
+    #[cfg(feature = "python")]
+    use crate::editor::Caret;
+    use crate::editor::EditorState;
 
+    #[cfg(feature = "python")]
     fn complete(source: &str, line: usize, style: rustphp_text::util::IndentStyle) -> EditorState {
         let mut state = EditorState::from_text(source, Language::Python);
         let range = state.doc.line_range(line);
@@ -205,6 +208,7 @@ mod tests {
         state
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn headers_close_before_comments_and_use_file_indentation() {
         for (source, expected) in [
@@ -228,6 +232,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn existing_multiline_closers_inline_bodies_and_soft_keyword_names_are_preserved() {
         for (source, expected) in [
@@ -248,6 +253,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn php_action_completes_function_body_and_statement_with_one_undo() {
+        for (source, expected) in [
+            (
+                "<?php\nfunction build(",
+                "<?php\nfunction build()\n{\n    \n}",
+            ),
+            ("<?php\n$value = 1", "<?php\n$value = 1;"),
+        ] {
+            let mut app = IdeApp::new(Settings::default(), None);
+            let mut state = EditorState::from_text(source, Language::Php);
+            state.move_doc_end(false);
+            app.push_tab(state);
+            app.handle_action(Action::CompleteStatement, &egui::Context::default());
+            let state = &mut app.tabs[app.active.unwrap()].state;
+            assert_eq!(state.doc.text(), expected);
+            let expected_caret = if expected.ends_with('}') {
+                expected.find("    \n}").unwrap() + 4
+            } else {
+                expected.len()
+            };
+            assert_eq!(usize::from(state.primary().head()), expected_caret);
+            assert!(state.undo());
+            assert_eq!(state.doc.text(), source);
+            assert!(state.redo());
+            assert_eq!(state.doc.text(), expected);
+        }
+    }
+
+    #[cfg(feature = "python")]
     fn fixture_app(source: &str) -> (tempfile::TempDir, IdeApp) {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("fixture.py");
