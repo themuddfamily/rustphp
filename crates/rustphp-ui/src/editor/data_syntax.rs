@@ -4,6 +4,14 @@ use rustphp_core::{Diagnostic, TextRange, TextSize};
 use rustphp_text::{Document, DocumentId};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct IniInterpreter {
+    pub root: PathBuf,
+    pub name: String,
+    pub info: rustphp_project::php::probe::PhpInfo,
+}
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DIAGNOSTICS: usize = 128;
@@ -14,6 +22,7 @@ struct Key {
     language: Language,
     path: Option<PathBuf>,
     framework: u64,
+    ini_interpreter: Option<Arc<IniInterpreter>>,
 }
 #[derive(Debug, Default)]
 pub(super) struct Cache {
@@ -53,6 +62,10 @@ pub(super) fn supports(language: Language) -> bool {
             | Language::Latte
     )
 }
+fn ini_file(language: Language, path: Option<&Path>) -> bool {
+    language == Language::Ini && path.is_some_and(rustphp_project::php_config::ini::is_php_ini)
+}
+
 impl Cache {
     pub(super) fn current(
         &self,
@@ -60,9 +73,14 @@ impl Cache {
         language: Language,
         path: Option<&Path>,
         inputs: &rustphp_analysis::inspections::framework_tools::Inputs,
+        ini_interpreter: Option<&Arc<IniInterpreter>>,
     ) -> bool {
         self.value.as_ref().is_some_and(|(key, diagnostics)| {
             key.framework == inputs_key(inputs)
+                && key.ini_interpreter.as_deref()
+                    == ini_interpreter
+                        .filter(|_| ini_file(language, path))
+                        .map(Arc::as_ref)
                 && key.document == doc.identity()
                 && key.version == doc.version()
                 && key.language == language
@@ -79,6 +97,7 @@ impl Cache {
         language: Language,
         path: Option<&Path>,
         inputs: &rustphp_analysis::inspections::framework_tools::Inputs,
+        ini_interpreter: Option<&Arc<IniInterpreter>>,
     ) -> Vec<Diagnostic> {
         let key = Key {
             document: doc.identity(),
@@ -86,6 +105,9 @@ impl Cache {
             language,
             path: path.map(Path::to_path_buf),
             framework: inputs_key(inputs),
+            ini_interpreter: ini_interpreter
+                .filter(|_| ini_file(language, path))
+                .cloned(),
         };
         if let Some((old, diagnostics)) = &self.value {
             if old == &key {
@@ -131,7 +153,13 @@ impl Cache {
                     rustphp_project::schema_store::request(&url, inputs.trusted);
                 }
             }
-            let mut diagnostics = parse(&source, language, path, inputs.django_template_engine);
+            let mut diagnostics = parse(
+                &source,
+                language,
+                path,
+                inputs.django_template_engine,
+                key.ini_interpreter.as_deref(),
+            );
             if language == Language::Json
                 && path
                     .and_then(Path::file_name)
@@ -269,6 +297,7 @@ fn parse(
     language: Language,
     path: Option<&Path>,
     django_project: bool,
+    ini_interpreter: Option<&IniInterpreter>,
 ) -> Vec<Diagnostic> {
     let mut result = match language {
         Language::Json => match rustphp_project::data_formats::parse_json(
@@ -292,9 +321,19 @@ fn parse(
             )],
         },
         Language::Ini if path.is_some_and(rustphp_project::php_config::ini::is_php_ini) => {
-            // php.ini: PHP's own syntax (repeated `extension=`, no required
-            // section) and the known directives' values.
-            rustphp_project::php_config::ini::validate(source)
+            // php.ini: PHP's own syntax and values, restricted to the cached
+            // interpreter when its probe is available.
+            let path = path.expect("PHP ini branch requires a path");
+            let context = ini_interpreter.map_or_else(
+                || rustphp_project::php_config::ini::DirectiveContext::for_path(path),
+                |snapshot| {
+                    rustphp_project::php_config::ini::DirectiveContext::for_probe(
+                        &snapshot.info,
+                        path,
+                    )
+                },
+            );
+            rustphp_project::php_config::ini::validate_for(source, context)
                 .into_iter()
                 .take(MAX_DIAGNOSTICS + 1)
                 .map(|p| {

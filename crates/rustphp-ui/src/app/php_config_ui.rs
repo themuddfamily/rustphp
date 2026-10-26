@@ -65,12 +65,21 @@ pub(super) fn php_config_completions(
     text: &str,
     offset: usize,
 ) -> Vec<(String, String, String, usize)> {
+    php_config_completions_for(kind, text, offset, ini::DirectiveContext::default())
+}
+
+fn php_config_completions_for(
+    kind: PhpConfig,
+    text: &str,
+    offset: usize,
+    ini_context: ini::DirectiveContext<'_>,
+) -> Vec<(String, String, String, usize)> {
     match kind {
         PhpConfig::DotEnv => dotenv::complete(text, offset)
             .into_iter()
             .map(|c| (c.label, c.insert, c.detail, c.start))
             .collect(),
-        PhpConfig::Ini => ini::complete(text, offset)
+        PhpConfig::Ini => ini::complete_for(text, offset, ini_context)
             .into_iter()
             .map(|c| (c.label, c.insert, c.detail, c.start))
             .collect(),
@@ -88,9 +97,19 @@ pub(super) fn php_config_documentation(
     text: &str,
     offset: usize,
 ) -> Option<String> {
+    php_config_documentation_for(kind, text, offset, ini::DirectiveContext::default())
+}
+
+fn php_config_documentation_for(
+    kind: PhpConfig,
+    text: &str,
+    offset: usize,
+    ini_context: ini::DirectiveContext<'_>,
+) -> Option<String> {
     match kind {
         PhpConfig::DotEnv => dotenv::documentation_at(text, offset),
-        PhpConfig::Ini => ini::directive_at(text, offset).map(|d| d.documentation()),
+        PhpConfig::Ini => ini::directive_at_for(text, offset, ini_context)
+            .map(|directive| directive.documentation()),
         PhpConfig::Phpstan => phpstan::documentation_at(text, offset),
         PhpConfig::Neon | PhpConfig::PhpFile(_) => None,
     }
@@ -324,6 +343,14 @@ impl IdeApp {
 }
 
 impl IdeApp {
+    fn php_ini_context(&self, path: &Path) -> ini::DirectiveContext<'_> {
+        let root = self.project.as_ref().map(|project| project.root.as_path());
+        self.settings_ui.php.selected_probe(root).map_or_else(
+            || ini::DirectiveContext::for_path(path),
+            |(_, info)| ini::DirectiveContext::for_probe(info, path),
+        )
+    }
+
     /// Completion in php.ini and phpstan.neon editors.
     pub(super) fn open_php_config_completion(&mut self, explicit: bool) -> bool {
         let Some(index) = self.active else {
@@ -338,6 +365,8 @@ impl IdeApp {
         }
         let text = tab.state.doc.text();
         let caret = usize::from(tab.state.primary().head());
+        let ini_context =
+            self.php_ini_context(tab.state.path.as_deref().unwrap_or(Path::new("php.ini")));
         let mut items = if matches!(kind, PhpConfig::PhpFile(_)) {
             php_files::complete(&text, tab.state.path.as_deref().unwrap(), caret)
                 .into_iter()
@@ -350,6 +379,8 @@ impl IdeApp {
                     )
                 })
                 .collect()
+        } else if kind == PhpConfig::Ini {
+            php_config_completions_for(kind, &text, caret, ini_context)
         } else {
             php_config_completions(kind, &text, caret)
         };
@@ -408,6 +439,12 @@ impl IdeApp {
             PhpConfig::PhpFile(_) => {
                 php_files::documentation_at(&text, tab.state.path.as_deref()?, usize::from(offset))?
             }
+            PhpConfig::Ini => php_config_documentation_for(
+                kind,
+                &text,
+                usize::from(offset),
+                self.php_ini_context(tab.state.path.as_deref()?),
+            )?,
             _ => php_config_documentation(kind, &text, usize::from(offset))?,
         };
         let origin = match kind {
@@ -426,6 +463,11 @@ impl IdeApp {
         if php_config_kind(tab.state.path.as_deref(), tab.state.language) != Some(PhpConfig::Ini) {
             return;
         }
+        let root = self.project.as_ref().map(|project| project.root.as_path());
+        let selected = self.settings_ui.php.selected_probe(root);
+        self.tabs[index].state.set_php_ini_probe(
+            selected.and_then(|(name, info)| root.map(|root| (root, name, info))),
+        );
         let mut insert: Option<String> = None;
         ui.horizontal(|ui| {
             ui.menu_button(crate::i18n::tr_static("Insert Xdebug section"), |ui| {
@@ -492,6 +534,91 @@ mod tests {
         assert!(hits.iter().any(|hit| hit.usage.path == php_path));
         cancelled.store(true, Ordering::Relaxed);
         assert!(dotenv_hits(project.path(), "DB_HOST", &snapshots, &cancelled).is_empty());
+    }
+
+    #[test]
+    fn cached_interpreter_changes_ini_completion_docs_and_editor_diagnostics() {
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path().join("php.ini");
+        std::fs::write(&path, "opcache.jit=tracing\nmemory_limit=128M\n").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(project.path());
+        let mut app = IdeApp::new(settings, Some(project.path().to_path_buf()));
+        app.open_file(&path);
+        let index = app.active.unwrap();
+        let ini_problems = |app: &mut IdeApp| {
+            app.tabs[index]
+                .state
+                .diagnostics()
+                .into_iter()
+                .filter(|diagnostic| diagnostic.code.as_str() == "php-ini")
+                .collect::<Vec<_>>()
+        };
+        assert!(ini_problems(&mut app).is_empty());
+        let ctx = egui::Context::default();
+        let refresh = |app: &mut IdeApp| {
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.php_ini_toolbar(ui, index)
+            });
+            output.drop_without_applying_deltas();
+        };
+        let older = rustphp_project::php::probe::PhpInfo {
+            version_id: 70433,
+            extensions: vec!["Core".into(), "standard".into(), "opcache".into()],
+            ..Default::default()
+        };
+        app.settings_ui
+            .php
+            .cache_probe_for_test(project.path(), "Project PHP", older);
+        refresh(&mut app);
+        assert!(!app.tabs[index].state.data_syntax_current());
+        let problems = ini_problems(&mut app);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].message.contains("requires PHP 8.0"));
+        let ini_context = app.php_ini_context(&path);
+        assert!(php_config_completions_for(PhpConfig::Ini, "opcache.j", 9, ini_context).is_empty());
+        assert!(php_config_documentation_for(
+            PhpConfig::Ini,
+            "opcache.jit=tracing",
+            2,
+            ini_context
+        )
+        .is_none());
+        let user = app.php_ini_context(&project.path().join(".user.ini"));
+        assert!(php_config_completions_for(PhpConfig::Ini, "extension", 9, user).is_empty());
+        assert!(
+            php_config_documentation_for(PhpConfig::Ini, "extension=mbstring", 2, user).is_none()
+        );
+
+        let newer = rustphp_project::php::probe::PhpInfo {
+            version_id: 80401,
+            extensions: vec!["Core".into(), "standard".into(), "opcache".into()],
+            ..Default::default()
+        };
+        app.settings_ui
+            .php
+            .cache_probe_for_test(project.path(), "Project PHP", newer);
+        refresh(&mut app);
+        assert!(!app.tabs[index].state.data_syntax_current());
+        assert!(ini_problems(&mut app).is_empty());
+        assert!(!php_config_completions_for(
+            PhpConfig::Ini,
+            "opcache.j",
+            9,
+            app.php_ini_context(&path)
+        )
+        .is_empty());
+        assert!(php_config_documentation_for(
+            PhpConfig::Ini,
+            "opcache.jit=tracing",
+            2,
+            app.php_ini_context(&path)
+        )
+        .is_some());
+        app.project = None;
+        refresh(&mut app);
+        assert!(!app.tabs[index].state.data_syntax_current());
+        assert!(ini_problems(&mut app).is_empty());
     }
 
     #[test]
