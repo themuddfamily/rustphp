@@ -449,6 +449,7 @@ mod tests {
         assert_eq!(folder_uri(Path::new("/tmp/p q")), "file:///tmp/p%20q/");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn xml_reports_replace_older_results() {
         let dir = tempfile::tempdir().unwrap();
@@ -519,10 +520,64 @@ mod tests {
         assert!(crate::mini_xml::tags(&xml).is_ok(), "well-formed");
         let desc = std::fs::read_to_string(dir.path().join(".descriptions.xml")).unwrap();
         assert!(crate::mini_xml::tags(&desc).is_ok());
-        #[cfg(feature = "python")]
         assert!(desc.contains(r#"<inspection shortName="PyMissingOrEmptyDocstring" defaultSeverity="WEAK WARNING" displayName="Missing or empty docstring" enabled="false" />"#), "{desc}");
-        #[cfg(not(feature = "python"))]
-        assert!(desc.contains(r#"<inspection shortName="PyUnusedLocal" defaultSeverity="WARNING" displayName="PyUnusedLocal" enabled="true" />"#), "{desc}");
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_xml_reports_replace_stale_results_and_describe_native_inspections() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::from_groups("Project Default", "test", Default::default());
+        std::fs::write(
+            dir.path().join("PhpOld.xml"),
+            "<?xml version=\"1.0\"?><problems></problems>",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("MyNotes.xml"),
+            "<?xml version=\"1.0\"?><config/>",
+        )
+        .unwrap();
+        let findings = [finding(
+            "PhpUndefinedClassInspection",
+            Severity::Warning,
+            "src/Model.php",
+            7,
+            "Undefined class <Missing> & friends",
+        )];
+        let written = write(
+            ReportFormat::Xml,
+            dir.path(),
+            Path::new("/p/proj"),
+            &profile,
+            &findings,
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            written,
+            vec![
+                dir.path().join("PhpUndefinedClassInspection.xml"),
+                dir.path().join(".descriptions.xml"),
+            ]
+        );
+        assert!(!dir.path().join("PhpOld.xml").exists());
+        assert!(dir.path().join("MyNotes.xml").exists());
+        let xml = std::fs::read_to_string(&written[0]).unwrap();
+        assert!(xml.contains("<language>PHP</language>"), "{xml}");
+        assert!(xml.contains("&lt;Missing&gt; &amp; friends"), "{xml}");
+        assert!(crate::mini_xml::tags(&xml).is_ok(), "{xml}");
+        let desc = std::fs::read_to_string(&written[1]).unwrap();
+        assert!(
+            desc.contains("<group name=\"PHP|Undefined symbols\""),
+            "{desc}"
+        );
+        assert!(
+            desc.contains("shortName=\"PhpUndefinedClassInspection\""),
+            "{desc}"
+        );
+        assert!(!desc.contains("PyMissingOrEmptyDocstring"), "{desc}");
+        assert!(crate::mini_xml::tags(&desc).is_ok(), "{desc}");
     }
 
     #[test]
@@ -530,18 +585,18 @@ mod tests {
         let profile = Profile::from_groups("CI", "test", Default::default());
         let findings = vec![
             finding(
-                "PyUnresolvedReferences",
+                "PhpUndefinedClassInspection",
                 Severity::Error,
-                "src/m.py",
+                "src/Model.php",
                 4,
-                "Unresolved reference 'x'",
+                "Undefined class 'Missing'",
             ),
             finding(
-                "PyPep8",
+                "PhpUnusedAliasInspection",
                 Severity::WeakWarning,
-                "src/m.py",
+                "src/Model.php",
                 9,
-                "PEP 8: E501 line too long",
+                "Unused import Alias",
             ),
         ];
         let log = sarif(Path::new("/w/proj"), &profile, &findings, 1);
@@ -567,15 +622,15 @@ mod tests {
     #[test]
     fn plain_lines() {
         let f = finding(
-            "PyUnusedImports",
+            "PhpUnusedAliasInspection",
             Severity::Warning,
-            "a/x.py",
+            "src/Model.php",
             1,
-            "Unused import statement 'import os'",
+            "Unused import statement 'use App\\Model'",
         );
         assert_eq!(
             plain_line(&f),
-            "a/x.py:1:3: WARNING: Unused import statement 'import os' [PyUnusedImports]"
+            "src/Model.php:1:3: WARNING: Unused import statement 'use App\\Model' [PhpUnusedAliasInspection]"
         );
     }
 }
