@@ -19,10 +19,10 @@ pub fn kind(path: &Path) -> Option<Kind> {
     if name.eq_ignore_ascii_case(".rustphp.meta.php")
         || (name.to_ascii_lowercase().ends_with(".php")
             && path
-                .parent()?
-                .file_name()?
-                .to_str()?
-                .eq_ignore_ascii_case(".rustphp.meta.php"))
+                .parent()
+                .and_then(|parent| parent.file_name())
+                .and_then(|parent| parent.to_str())
+                .is_some_and(|parent| parent.eq_ignore_ascii_case(".rustphp.meta.php")))
     {
         Some(Kind::rustphpMeta)
     } else if name.eq_ignore_ascii_case(".php-cs-fixer.php")
@@ -193,6 +193,9 @@ mod tests {
             ),
             ("/p/.php-cs-fixer.php", Some(Kind::CsFixer)),
             ("/p/.php-cs-fixer.dist.php", Some(Kind::CsFixer)),
+            (".php-cs-fixer.php", Some(Kind::CsFixer)),
+            (".php-cs-fixer.dist.php", Some(Kind::CsFixer)),
+            (".rustphp.meta.php/services.php", Some(Kind::rustphpMeta)),
             ("/p/php-cs-fixer.php", None),
             ("/p/index.php", None),
             ("/p/.rustphp.meta.php/readme.txt", None),
