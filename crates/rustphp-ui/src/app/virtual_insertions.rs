@@ -81,7 +81,8 @@ impl IdeApp {
             .get(self.completion.selected)
             .cloned()
             .flatten()
-            .filter(|_| !naming);
+            .filter(|_| !naming && cfg!(feature = "python"));
+        #[cfg(feature = "python")]
         let file = if import.is_some() {
             let Some((_, file)) = self.analysis_file(index) else {
                 self.completion.visible = false;
@@ -101,6 +102,7 @@ impl IdeApp {
         let success = self.tabs[index]
             .state
             .try_edit_in_virtual_space(label, |state| {
+                #[cfg(feature = "python")]
                 if let (Some((module, name)), Some(file)) = (&import, &file) {
                     let candidate = file.with_candidate_text(state.doc.text());
                     let (range, text) =
@@ -187,5 +189,29 @@ impl IdeApp {
         self.completion.visible = false;
         self.import_completion = None;
         true
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn php_live_template_insertion_retains_stops_and_undo() {
+        let source = "<?php\n$val;\n";
+        let mut state = EditorState::from_text(source, Language::Php);
+        let start = source.find("val").unwrap() as u32;
+        let range = TextRange::at(TextSize::new(start), TextSize::new(3));
+        let expansion = templates::Expansion {
+            text: "value".into(),
+            tab_stops: vec![(0, 5, "name".into())],
+            end_offset: Some(5),
+        };
+        let (stops, end) = apply_expansion(&mut state, &expansion, range).unwrap();
+        assert_eq!(state.doc.text(), "<?php\n$value;\n");
+        assert_eq!(stops[0].1, vec![TextRange::at(TextSize::new(start), TextSize::new(5))]);
+        assert_eq!(end, TextSize::new(start + 5));
+        assert!(state.undo());
+        assert_eq!(state.doc.text(), source);
     }
 }
