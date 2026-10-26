@@ -359,6 +359,7 @@ impl IdeApp {
         }
     }
     pub(super) fn invalidate_inspection_profile(&mut self) {
+        #[cfg(feature = "python")]
         self.bg.analysis.cancel();
         self.bg.problems.cancel();
         for tab in &mut self.tabs {
@@ -438,6 +439,7 @@ mod php_tests {
         assert!(!app.intention_menu.dialog_active());
         assert!(!app.apply_intention_management(0));
         assert!(!app.apply_intention_management(1));
+        let _: fn(&mut IdeApp) = IdeApp::invalidate_inspection_profile;
     }
 }
 
