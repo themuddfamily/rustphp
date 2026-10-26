@@ -78,6 +78,96 @@ impl Directive {
     }
 }
 
+/// Directive availability for a probed PHP interpreter. Unknown probe data
+/// leaves the bundled catalog available rather than hiding valid directives.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DirectiveContext<'a> {
+    pub version_id: Option<u32>,
+    pub loaded_extensions: Option<&'a [String]>,
+    pub zend_extensions: Option<&'a [String]>,
+    pub xdebug_major: Option<u32>,
+    pub user_ini: bool,
+}
+
+impl<'a> DirectiveContext<'a> {
+    pub fn for_probe(info: &'a crate::php::probe::PhpInfo, path: &Path) -> Self {
+        let version_id = (info.version_id != 0)
+            .then_some(info.version_id)
+            .or_else(|| {
+                info.language_level().map(|level| {
+                    let (major, minor) = level.version();
+                    major * 10_000 + minor * 100
+                })
+            });
+        let loaded_extensions = (!info.extensions.is_empty() || !info.zend_extensions.is_empty())
+            .then_some(info.extensions.as_slice());
+        Self {
+            version_id,
+            loaded_extensions,
+            zend_extensions: loaded_extensions.map(|_| info.zend_extensions.as_slice()),
+            xdebug_major: info.xdebug.as_ref().map(|debugger| debugger.major()),
+            user_ini: is_user_ini(path),
+        }
+    }
+
+    pub fn for_path(path: &Path) -> Self {
+        Self {
+            user_ini: is_user_ini(path),
+            ..Default::default()
+        }
+    }
+
+    fn unavailable(&self, directive: &Directive) -> Option<String> {
+        if self.user_ini && !matches!(directive.access.as_str(), "all" | "perdir") {
+            return Some("cannot be set in .user.ini".into());
+        }
+        let minimum = match directive.name.as_str() {
+            "session.cookie_samesite" => Some(70300),
+            "opcache.jit" | "opcache.jit_buffer_size" => Some(80000),
+            "fiber.stack_size" => Some(80100),
+            "zend.max_allowed_stack_size" | "zend.reserved_stack_size" => Some(80300),
+            _ => None,
+        };
+        if let (Some(current), Some(minimum)) = (self.version_id, minimum) {
+            if current < minimum {
+                return Some(format!(
+                    "requires PHP {}.{}",
+                    minimum / 10_000,
+                    (minimum / 100) % 100
+                ));
+            }
+        }
+        if directive.extension.eq_ignore_ascii_case("Core") {
+            return None;
+        }
+        if directive.extension.eq_ignore_ascii_case("xdebug") {
+            if let Some(major) = self.xdebug_major {
+                return (major < 3).then(|| "requires Xdebug 3".into());
+            }
+        }
+        if let Some(loaded) = self.loaded_extensions {
+            if !loaded
+                .iter()
+                .chain(self.zend_extensions.into_iter().flatten())
+                .any(|extension| {
+                    extension.eq_ignore_ascii_case(&directive.extension)
+                        || (directive.extension.eq_ignore_ascii_case("opcache")
+                            && extension.eq_ignore_ascii_case("Zend OPcache"))
+                })
+            {
+                return Some(format!("extension {} is not loaded", directive.extension));
+            }
+        }
+        None
+    }
+}
+
+fn is_user_ini(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case(".user.ini"))
+}
+
 #[derive(Deserialize)]
 struct Generated {
     directives: Vec<GeneratedDirective>,
@@ -585,16 +675,27 @@ pub fn check_value(d: &Directive, value: &str) -> Option<String> {
     }
 }
 
-/// Validates php.ini text: syntax, unknown directives (of known
-/// extensions) and values of known directives.
+/// Validates php.ini text using the bundled catalog when interpreter metadata
+/// is unavailable.
 pub fn validate(text: &str) -> Vec<IniProblem> {
+    validate_for(text, DirectiveContext::default())
+}
+
+/// Validates syntax and values against a probed interpreter and ini file kind.
+pub fn validate_for(text: &str, context: DirectiveContext<'_>) -> Vec<IniProblem> {
     let (entries, mut problems) = parse(text);
     let extensions: Vec<&str> = directives().iter().map(|d| d.extension.as_str()).collect();
     for e in &entries {
         let name = e.name.trim_end_matches("[]");
         match directive(name) {
             Some(d) => {
-                if let Some(message) = check_value(d, &e.value) {
+                if let Some(reason) = context.unavailable(d) {
+                    problems.push(IniProblem {
+                        range: e.name_range.clone(),
+                        message: format!("`{name}` {reason}"),
+                        error: false,
+                    });
+                } else if let Some(message) = check_value(d, &e.value) {
                     problems.push(IniProblem {
                         range: e.value_range.clone(),
                         message,
@@ -635,9 +736,17 @@ pub struct IniCompletion {
     pub start: usize,
 }
 
-/// Completion at byte `offset`: directive names before the `=`, values
-/// after it.
+/// Completion using the bundled catalog when interpreter metadata is unknown.
 pub fn complete(text: &str, offset: usize) -> Vec<IniCompletion> {
+    complete_for(text, offset, DirectiveContext::default())
+}
+
+/// Completion filtered by the interpreter's version and loaded extensions.
+pub fn complete_for(
+    text: &str,
+    offset: usize,
+    context: DirectiveContext<'_>,
+) -> Vec<IniCompletion> {
     let offset = offset.min(text.len());
     let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
     let before = &text[line_start..offset];
@@ -651,6 +760,7 @@ pub fn complete(text: &str, offset: usize) -> Vec<IniCompletion> {
             let prefix = trimmed.to_ascii_lowercase();
             directives()
                 .iter()
+                .filter(|d| context.unavailable(d).is_none())
                 .filter(|d| d.name.to_ascii_lowercase().starts_with(&prefix))
                 .map(|d| IniCompletion {
                     label: d.name.clone(),
@@ -666,7 +776,7 @@ pub fn complete(text: &str, offset: usize) -> Vec<IniCompletion> {
         }
         Some(eq) => {
             let name = before[..eq].trim();
-            let Some(d) = directive(name) else {
+            let Some(d) = directive(name).filter(|d| context.unavailable(d).is_none()) else {
                 return Vec::new();
             };
             let value_text = &before[eq + 1..];
@@ -746,6 +856,15 @@ pub fn directive_at(text: &str, offset: usize) -> Option<&'static Directive> {
         .iter()
         .find(|e| e.name_range.start <= offset && offset <= e.name_range.end)?;
     directive(e.name.trim_end_matches("[]"))
+}
+
+/// Directive documentation only when this interpreter accepts the directive.
+pub fn directive_at_for(
+    text: &str,
+    offset: usize,
+    context: DirectiveContext<'_>,
+) -> Option<&'static Directive> {
+    directive_at(text, offset).filter(|directive| context.unavailable(directive).is_none())
 }
 
 /// Xdebug 3 section templates: `(title, text)`.
@@ -893,6 +1012,93 @@ mod tests {
             directive_at("memory_limit = 1M", 3).unwrap().name,
             "memory_limit"
         );
+    }
+
+    #[test]
+    fn interpreter_probe_filters_version_and_extension_directives() {
+        let info = crate::php::probe::PhpInfo {
+            version: "7.4.33".into(),
+            version_id: 70433,
+            extensions: vec![
+                "Core".into(),
+                "standard".into(),
+                "session".into(),
+                "opcache".into(),
+            ],
+            ..Default::default()
+        };
+        let context = DirectiveContext::for_probe(&info, Path::new("php.ini"));
+        assert_eq!(context.version_id, Some(70433));
+        assert!(complete_for("memory_l", 8, context)
+            .iter()
+            .any(|completion| completion.label == "memory_limit"));
+        assert!(complete_for("opcache.j", 9, context).is_empty());
+        assert!(complete_for("fiber.", 6, context).is_empty());
+        assert!(complete_for("xdebug.mode", 11, context).is_empty());
+        let text = "opcache.jit=on\nxdebug.mode=debug\nmemroy_limit=1M\n";
+        let problems = validate_for(text, context);
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert!(problems[0].message.contains("requires PHP 8.0"));
+        assert!(problems[1].message.contains("not loaded"));
+        assert!(problems[2].message.contains("Unknown directive"));
+        assert!(directive_at_for(text, 2, context).is_none());
+        assert!(directive_at_for("memory_limit=128M", 2, context).is_some());
+    }
+
+    #[test]
+    fn user_ini_and_zend_extension_probe_limit_completions() {
+        let info = crate::php::probe::PhpInfo {
+            version: "8.4.1".into(),
+            version_id: 80401,
+            extensions: vec!["Core".into(), "standard".into()],
+            zend_extensions: vec!["Xdebug".into()],
+            xdebug: Some(crate::php::probe::XdebugInfo {
+                version: "3.4.0".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let full = DirectiveContext::for_probe(&info, Path::new("php.ini"));
+        assert_eq!(complete_for("xdebug.mo", 10, full)[0].label, "xdebug.mode");
+        assert!(complete_for("opcache.enable", 14, full).is_empty());
+        assert!(validate_for("xdebug.mode=debug\n", full).is_empty());
+        let user = DirectiveContext::for_probe(&info, Path::new(".user.ini"));
+        assert!(complete_for("extension", 9, user).is_empty());
+        assert!(complete_for("xdebug.mode", 11, user).is_empty());
+        assert!(!complete_for("memory_l", 8, user).is_empty());
+        let problems = validate_for("extension=mbstring\nxdebug.mode=debug\n", user);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems
+            .iter()
+            .all(|problem| problem.message.contains(".user.ini")));
+        let mut with_opcache = info.clone();
+        with_opcache.zend_extensions.push("Zend OPcache".into());
+        let opcache = DirectiveContext::for_probe(&with_opcache, Path::new("php.ini"));
+        assert!(!complete_for("opcache.enable", 14, opcache).is_empty());
+        let mut legacy = info.clone();
+        legacy.xdebug.as_mut().unwrap().version = "2.9.8".into();
+        let legacy_context = DirectiveContext::for_probe(&legacy, Path::new("php.ini"));
+        assert!(complete_for("xdebug.mode", 11, legacy_context).is_empty());
+        assert!(validate_for("xdebug.mode=debug", legacy_context)[0]
+            .message
+            .contains("requires Xdebug 3"));
+    }
+
+    #[test]
+    fn unknown_probe_uses_bundled_catalog_and_version_banner_fallback() {
+        let unknown = DirectiveContext::for_path(Path::new("php.ini"));
+        assert!(!complete_for("opcache.j", 9, unknown).is_empty());
+        assert!(!complete_for("xdebug.mo", 10, unknown).is_empty());
+        assert!(validate_for("opcache.jit=on\n", unknown).is_empty());
+        let info = crate::php::probe::PhpInfo {
+            version: "8.2.13".into(),
+            extensions: vec!["Core".into(), "standard".into()],
+            ..Default::default()
+        };
+        let context = DirectiveContext::for_probe(&info, Path::new("php.ini"));
+        assert_eq!(context.version_id, Some(80200));
+        assert!(!complete_for("fiber.stack", 11, context).is_empty());
+        assert!(complete_for("zend.max_allowed_stack", 22, context).is_empty());
     }
 
     #[test]
