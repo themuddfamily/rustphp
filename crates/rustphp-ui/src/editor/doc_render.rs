@@ -94,6 +94,10 @@ mod php_blocks {
     pub fn looks_like_url(text: &str) -> bool {
         text.starts_with("https://") || text.starts_with("http://")
     }
+    #[cfg(test)]
+    pub fn plain_text(spans: &[Span]) -> String {
+        spans.iter().map(|span| span.text.as_str()).collect()
+    }
     fn spans(text: &str) -> Vec<Span> {
         let mut result = Vec::new();
         let mut rest = text;
