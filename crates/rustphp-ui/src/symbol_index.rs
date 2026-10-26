@@ -1696,6 +1696,7 @@ mod tests {
             .is_empty());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn bundles_export_and_import() {
         let dir = tempfile::tempdir().unwrap();

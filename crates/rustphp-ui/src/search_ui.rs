@@ -1584,6 +1584,7 @@ impl SearchEverywhere {
             )
             .into_iter()
             .filter(|hit| include_non_project || hit.file.origin == PhpOrigin::Project)
+            .filter(|hit| !self.unsaved_paths.contains(&hit.file.path))
             .filter(|hit| match &class_part {
                 Some(class) => hit.symbol.fqn.rsplit_once("::").is_some_and(|(owner, _)| {
                     let owner = owner.trim_start_matches('\\').to_ascii_lowercase();
@@ -2333,6 +2334,30 @@ pub fn scan_symbols_with_progress(root: &Path, progress: &ProgressReporter) -> V
 
 /// `def` / `class` names of one file's text: `(name, signature detail, path, line)`.
 pub fn symbols_in_text(path: &Path, text: &str) -> Vec<Symbol> {
+    if rustphp_index::php::index::is_php_path(path) {
+        return rustphp_index::php::parse_scan(text)
+            .symbols
+            .into_iter()
+            .map(|symbol| {
+                let name = symbol.fqn.rsplit_once("::").map_or_else(
+                    || symbol.name.clone(),
+                    |(owner, _)| {
+                        format!(
+                            "{}.{}",
+                            owner.rsplit('\\').next().unwrap_or(owner),
+                            symbol.name
+                        )
+                    },
+                );
+                let detail = if symbol.kind.is_class_like() {
+                    String::new()
+                } else {
+                    format!("{:?}", symbol.kind)
+                };
+                (name, detail, path.to_path_buf(), symbol.line as usize)
+            })
+            .collect();
+    }
     let extracted = rustphp_index::extract(text);
     extracted
         .symbols
@@ -2432,6 +2457,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn go_to_class_finds_classes_with_bases_with_and_without_the_project_index() {
         let s = Scratch::new("goto-class", &[("models.py", "class Base:\n    pass\n\n\nclass Order(Base):\n    def total(self):\n        pass\n\n\ndef order_total(order):\n    pass\n")]);
@@ -3255,6 +3281,7 @@ mod tests {
         assert!(status.1.label().unwrap().contains("Searching;"));
         assert!(!status.1.label().unwrap().contains("Search error:"));
     }
+    #[cfg(feature = "python")]
     #[test]
     fn unsaved_symbol_overlay_keeps_variables_and_receiver_attributes() {
         let symbols = symbols_in_text(
@@ -3274,6 +3301,7 @@ mod tests {
             .iter()
             .any(|(name, detail, _, _)| name == "C.method" && !detail.is_empty()));
     }
+    #[cfg(feature = "python")]
     #[test]
     fn indexed_and_unsaved_member_queries_use_same_leaf_and_container() {
         let source = "class C:\n def __init__(self):\n  self.item=1\n";
@@ -3323,5 +3351,51 @@ mod tests {
         assert!(search
             .import_fix_symbols()
             .all(|symbol| !symbol.0.contains('.')));
+    }
+
+    #[test]
+    fn php_class_search_and_unsaved_member_overlay_hide_stale_index_symbols() {
+        let source = "<?php\nnamespace Demo;\nclass Base {}\nclass Order extends Base {\n    public function total(): int { return 1; }\n}\nfunction order_total(): void {}\n";
+        let scratch = Scratch::new("php-symbol-overlay", &[("src/Order.php", source)]);
+        let cache = tempfile::tempdir().unwrap();
+        let built = crate::php_index::build(&scratch.0, &[], cache.path(), None);
+        assert!(crate::php_index::cache_file(cache.path(), &scratch.0).is_file());
+        let mut search = SearchEverywhere {
+            tab: EverywhereTab::Classes,
+            query: "order".into(),
+            ..Default::default()
+        };
+        search.set_php_index(Some(Arc::new(built)));
+        let keymap = Keymap::default_keymap();
+        search.rebuild(&scratch.0, &keymap, &[]);
+        assert_eq!(symbol_names(&search), ["Order"]);
+
+        let edited = source
+            .replace("Order extends", "Invoice extends")
+            .replace("total()", "fresh()");
+        search.set_unsaved([(scratch.0.join("src/Order.php"), edited)]);
+        search.rebuild(&scratch.0, &keymap, &[]);
+        assert!(
+            symbol_names(&search).is_empty(),
+            "stale on-disk class remained"
+        );
+        search.query = "invoice".into();
+        search.rebuild(&scratch.0, &keymap, &[]);
+        assert_eq!(symbol_names(&search), ["Invoice"]);
+        search.tab = EverywhereTab::Symbols;
+        search.query = "fresh".into();
+        search.rebuild(&scratch.0, &keymap, &[]);
+        assert!(search.items.iter().any(|item| {
+            matches!(item, NavItem::Symbol { name, container, line, .. }
+                if name == "fresh" && container == "Invoice" && *line == 4)
+        }));
+
+        search.set_unsaved(std::iter::empty());
+        search.set_php_index(None);
+        search.tab = EverywhereTab::Classes;
+        search.query = "order".into();
+        search.rescan_symbols(&scratch.0, 200.0, 5.0);
+        search.rebuild(&scratch.0, &keymap, &[]);
+        assert_eq!(symbol_names(&search), ["Order"]);
     }
 }
