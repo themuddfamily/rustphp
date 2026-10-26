@@ -265,6 +265,7 @@ mod php_bdd_ui;
 mod php_cms_ui;
 mod php_code_style_ui;
 mod php_console_ui;
+mod php_debug_browser_ui;
 mod php_debug_ui;
 mod php_doc_ui;
 mod php_docs;
@@ -1080,6 +1081,7 @@ pub struct IdeApp {
     php_debug_listening: Option<u16>,
     /// Xdebug listener, pending PHP debug launches and incoming connections.
     php_debug: php_debug_ui::PhpDebugState,
+    php_browser_helper: php_debug_browser_ui::BrowserHelperUi,
     dialog_workspace: dialog_workspace::State,
     shortcuts_applied: bool,
     /// Remembered active tab (view id) per editor group.
@@ -1442,6 +1444,7 @@ impl IdeApp {
             settings_ui: settings_ui::SettingsUi::default(),
             php_debug_listening: None,
             php_debug: Default::default(),
+            php_browser_helper: Default::default(),
             dialog_workspace: Default::default(),
             shortcuts_applied: false,
             exec_point: None,
@@ -9191,6 +9194,10 @@ impl IdeApp {
                 item(ui, &mut pending, Action::LaravelTinker);
                 item(ui, &mut pending, Action::AnalyzeStackTrace);
                 item(ui, &mut pending, Action::AnalyzeXdebugSnapshot);
+                if ui.button("PHP Browser Debugger Helper…").clicked() {
+                    self.open_php_browser_helper();
+                    ui.close();
+                }
                 if crate::PYTHON { ui.menu_button("Python formatters", |ui| {
                     for (label, tool) in [("Black", "black"), ("Ruff", "ruff"), ("isort", "isort"), ("autopep8", "autopep8"), ("yapf", "yapf")] {
                         if ui.button(crate::i18n::tr_static(label)).clicked() { self.start_external_formatter(tool, false); ui.close(); }
@@ -9382,6 +9389,9 @@ impl IdeApp {
                 .clicked()
             {
                 self.toggle_php_listening();
+            }
+            if ui.button("Browser helper…").on_hover_text("PHP debug bookmarklets and browser extensions").clicked() {
+                self.open_php_browser_helper();
             }
             if ui
                 .button(egui::RichText::new("🐞").color(theme.success))
@@ -13912,6 +13922,7 @@ impl eframe::App for IdeApp {
         self.poll_directory_comparison(&ctx);
         self.poll_native_skeletons(&ctx);
         self.dialogs(&ctx);
+        self.php_browser_helper_window(&ctx);
         self.interpreter_management_frame(&ctx);
         self.poll_run_workflows(&ctx);
         self.run_console_dialog(&ctx);
