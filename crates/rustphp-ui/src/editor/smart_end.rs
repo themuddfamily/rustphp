@@ -132,6 +132,7 @@ mod tests {
         assert!(!e.take_read_only_refusal());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn folded_header_end_keeps_body_folded() {
         let mut e = EditorState::from_text("def f():  \n    return 1\n", Language::Python);
@@ -143,6 +144,27 @@ mod tests {
         e.move_line_end_with_opts(false, &EditOptions::default());
         assert_eq!(e.primary().head(), TextSize::new(10));
         assert_eq!(e.hidden_line_ranges(), vec![(1, 1)]);
+    }
+
+    #[test]
+    fn php_folded_function_header_keeps_body_folded_with_smart_end() {
+        let source = "<?php\nfunction f(): void {  \n    return;\n}\n";
+        let mut editor = EditorState::from_text(source, Language::Php);
+        let start = editor.doc.line_range(1).start();
+        let content_end = start + TextSize::new(editor.doc.line_text(1).trim_end().len() as u32);
+        let physical_end = editor.doc.line_range(1).end();
+        editor.toggle_fold_at_line(1);
+        let hidden = editor.hidden_line_ranges();
+        assert!(!hidden.is_empty());
+        editor.set_carets(vec![Caret::at(start)]);
+        editor.move_line_end_with_opts(false, &EditOptions::default());
+        assert_eq!(editor.primary().head(), content_end);
+        assert_eq!(editor.hidden_line_ranges(), hidden);
+        editor.move_line_end_with_opts(false, &EditOptions::default());
+        assert_eq!(editor.primary().head(), physical_end);
+        assert_eq!(editor.hidden_line_ranges(), hidden);
+        assert_eq!(editor.doc.text(), source);
+        assert!(!editor.doc.can_undo());
     }
 
     #[test]
