@@ -689,64 +689,87 @@ impl IdeApp {
             .filter(|code| code != "*");
         let title = self.bg.problems.infrastructure.fix_title.clone();
         let mut applied = 0;
+        let php_db = self.php_index_db();
+        let php_options = self.php_options();
+        let dictionary = (selected.as_deref() == Some("SpellCheckingInspection")
+            || (selected.is_none() && self.settings.inspections.spelling))
+            .then(|| spell_dictionary_for(self.project.as_ref().map(|project| project.root.as_path())));
+        let grammar = selected.as_deref() == Some("Grammar")
+            || (selected.is_none() && self.settings.inspections.grammar);
+        let grammar_policy = if grammar {
+            grammar_policy::configured(&self.settings.inspections).ok()
+        } else {
+            None
+        };
         for path in paths {
             self.open_file(&path);
             let Some(index) = self.opened_editor_index(&path) else {
                 continue;
             };
+            #[cfg(feature = "python")]
             self.sync_analysis_now();
-            let Some((db, file)) = self.analysis_file(index) else {
-                continue;
-            };
+            #[cfg(feature = "python")]
+            let analysis = self.analysis_file(index);
+            #[cfg(feature = "python")]
             let mut inputs = self.analysis_inputs();
-            // Explicit batch results already overrode legacy per-inspection disables.
-            // Re-analysis for applying fixes must use the same effective policy.
-            if self.bg.problems.inspection.is_some() {
-                inputs.disabled_inspections.clear();
+            #[cfg(feature = "python")]
+            {
+                // Explicit batch results already overrode legacy per-inspection disables.
+                // Re-analysis for applying fixes must use the same effective policy.
+                if self.bg.problems.inspection.is_some() {
+                    inputs.disabled_inspections.clear();
+                }
+                if selected.is_some() {
+                    inputs.inspections = InspectionOptions {
+                        max_line_length: inputs.inspections.max_line_length,
+                        editorconfig_enabled: inputs.inspections.editorconfig_enabled,
+                        editorconfig: inputs.inspections.editorconfig.clone(),
+                        style: inputs.inspections.style.clone(),
+                        structural_rules: inputs.inspections.structural_rules.clone(),
+                        framework: inputs.inspections.framework.clone(),
+                        python_version: inputs.inspections.python_version,
+                        project_symbols: inputs.inspections.project_symbols.clone(),
+                        missing_docstrings: true,
+                        ..Default::default()
+                    };
+                }
+                inputs.inspections.policy = self.bg.problems.infrastructure.policy.clone();
+                inputs.grammar = grammar;
+                inputs.grammar_policy = grammar_policy.clone();
+                inputs.dictionary = dictionary.clone();
             }
-            if selected.is_some() {
-                inputs.inspections = InspectionOptions {
-                    max_line_length: inputs.inspections.max_line_length,
-                    editorconfig_enabled: inputs.inspections.editorconfig_enabled,
-                    editorconfig: inputs.inspections.editorconfig.clone(),
-                    style: inputs.inspections.style.clone(),
-                    structural_rules: inputs.inspections.structural_rules.clone(),
-                    framework: inputs.inspections.framework.clone(),
-                    python_version: inputs.inspections.python_version,
-                    project_symbols: inputs.inspections.project_symbols.clone(),
-                    missing_docstrings: true,
-                    ..Default::default()
-                };
-            }
-            inputs.inspections.policy = self.bg.problems.infrastructure.policy.clone();
             let language = self.tabs[index].state.language;
-            let problems = if matches!(language, Language::Python | Language::Cython) {
-                let Ok(result) = analysis_jobs::analyze_file(
-                    &db,
-                    &file,
-                    &inputs,
-                    &rustphp_core::CancellationToken::new(),
-                ) else {
-                    continue;
-                };
-                result
-                    .diagnostics
-                    .into_iter()
-                    .map(|diagnostic| {
-                        let fixes = result
-                            .quick_fixes
-                            .iter()
-                            .filter(|(range, _)| *range == diagnostic.range)
-                            .flat_map(|(_, fixes)| fixes.clone())
-                            .collect();
-                        inspections::Problem { diagnostic, fixes }
-                    })
-                    .collect()
-            } else if matches!(language, Language::Markdown | Language::PlainText) {
+            let problems = match language {
+                #[cfg(feature = "python")]
+                Language::Python | Language::Cython => {
+                    let Some((db, file)) = analysis else { continue };
+                    let Ok(result) = analysis_jobs::analyze_file(
+                        &db,
+                        &file,
+                        &inputs,
+                        &rustphp_core::CancellationToken::new(),
+                    ) else {
+                        continue;
+                    };
+                    result
+                        .diagnostics
+                        .into_iter()
+                        .map(|diagnostic| {
+                            let fixes = result
+                                .quick_fixes
+                                .iter()
+                                .filter(|(range, _)| *range == diagnostic.range)
+                                .flat_map(|(_, fixes)| fixes.clone())
+                                .collect();
+                            inspections::Problem { diagnostic, fixes }
+                        })
+                        .collect()
+                }
+                Language::Markdown | Language::PlainText => {
                 let text = self.tabs[index].state.doc.text();
                 let mut problems = Vec::new();
-                if inputs.grammar {
-                    if let Some(policy) = inputs.grammar_policy {
+                if grammar {
+                    if let Some(policy) = grammar_policy {
                         let context = if language == Language::Markdown {
                             rustphp_grammar::policy::Context::Markdown
                         } else {
@@ -757,35 +780,45 @@ impl IdeApp {
                         ));
                     }
                 }
-                if let Some(dictionary) = inputs.dictionary.as_deref() {
+                if let Some(dictionary) = dictionary.as_deref() {
                     problems.extend(rustphp_analysis::file_analysis::spelling_problems(
                         &rustphp_spell::check_plain_text(&text, dictionary),
                         rustphp_analysis::file_analysis::DictionaryActionPolicy::ReplacementsOnly,
                     ));
                 }
-                if let Some(policy) = &inputs.inspections.policy {
+                if let Some(policy) = &self.bg.problems.infrastructure.policy {
                     policy.apply(&path, &mut problems);
                 }
                 problems
-            } else if language == Language::Php {
+            }
+            Language::Php => {
                 let text = self.tabs[index].state.doc.text();
                 let mut problems = Vec::new();
-                if let Some(dictionary) = inputs.dictionary.as_deref() {
-                    problems.extend(rustphp_analysis::file_analysis::spelling_problems(
-                        &rustphp_spell::check_php(
-                            &text,
-                            dictionary,
-                            rustphp_spell::CheckOptions::default(),
-                        ),
-                        rustphp_analysis::file_analysis::DictionaryActionPolicy::ReplacementsOnly,
+                if let Some(db) = &php_db {
+                    db.set_overlay(path.clone(), &text);
+                    problems.extend(super::php_inspections_ui::inspect_php(
+                        db,
+                        &path,
+                        self.bg.problems.infrastructure.policy.as_ref(),
+                        selected.as_deref().unwrap_or(""),
+                        &php_options,
                     ));
+                    db.remove_overlay(&path);
                 }
-                if let Some(policy) = &inputs.inspections.policy {
-                    policy.apply(&path, &mut problems);
+                if let Some(dictionary) = dictionary.as_deref() {
+                    let mut spelling = rustphp_analysis::file_analysis::php_spelling_problems(
+                        &text,
+                        dictionary,
+                        rustphp_analysis::file_analysis::DictionaryActionPolicy::ReplacementsOnly,
+                    );
+                    if let Some(policy) = &self.bg.problems.infrastructure.policy {
+                        policy.apply(&path, &mut spelling);
+                    }
+                    problems.extend(spelling);
                 }
                 problems
-            } else {
-                continue;
+            }
+            _ => continue,
             };
             let edits = infrastructure::batch_edits(
                 &problems,
@@ -817,6 +850,38 @@ fn split_patterns(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn php_inspection_result_spelling_fix_updates_only_the_editor() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("index.php");
+        let source = "<?php\n// Helo world\n";
+        std::fs::write(&path, source).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        settings.inspections.spelling = true;
+        let mut app = IdeApp::new(settings, Some(root.path().to_path_buf()));
+        app.run_selected_inspection_for("SpellCheckingInspection".into(), Some(path.clone()));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.bg.problems.job.is_some() {
+            app.poll_project_problems();
+            assert!(std::time::Instant::now() < deadline, "PHP inspection timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(app.bg.problems.results.iter().flat_map(|(_, rows)| rows).any(
+            |(_, _, diagnostic)| diagnostic.code == "SpellCheckingInspection"
+        ));
+        app.bg.problems.infrastructure.fix_title = app.bg.problems.infrastructure.available_fixes
+            .iter()
+            .find(|title| title.starts_with("Change to '"))
+            .expect("PHP spelling should offer a replacement")
+            .clone();
+        app.apply_inspection_result_fixes();
+        let index = app.opened_editor_index(&path).unwrap();
+        assert!(!app.tabs[index].state.doc.text().contains("Helo"));
+        assert!(app.tabs[index].state.doc.can_undo());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+    }
+    #[cfg(feature = "python")]
     fn app() -> (IdeApp, tempfile::TempDir, PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("π.py");
@@ -829,6 +894,7 @@ mod tests {
         app.open_file(&path);
         (app, root, path)
     }
+    #[cfg(feature = "python")]
     #[test]
     fn actual_editor_policy_changes_invalidate_cache_and_modal_owns_keyboard() {
         let (mut app, _root, path) = app();
@@ -894,6 +960,7 @@ mod tests {
         assert!(!app.bg.problems.infrastructure.dialog);
         assert_eq!(app.tabs[index].state.doc.text(), source);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn effective_file_levels_do_not_reinvalidate_on_unchanged_frames() {
         let (mut app, _root, _path) = app();

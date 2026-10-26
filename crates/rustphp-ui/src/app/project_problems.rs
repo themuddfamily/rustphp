@@ -294,7 +294,7 @@ impl IdeApp {
                     for (range,fixes) in &result.quick_fixes {if result.diagnostics.iter().any(|diagnostic|diagnostic.range==*range&&rustphp_analysis::inspections::infrastructure::matches_inspection(&selected_code,&diagnostic.code)) {for fix in fixes {if !fix.is_suppression()&&!fix.edits.is_empty()&&fix_titles.len()<1000 {fix_titles.insert(fix.title.clone());}}}}
                     result.diagnostics
                 } else { Vec::new() };
-                let diagnostics = if matches!(language, Language::Markdown | Language::PlainText) {
+                let diagnostics: Vec<Diagnostic> = if matches!(language, Language::Markdown | Language::PlainText) {
                     let mut found=Vec::new();
                     if grammar {let context=if language==Language::Markdown {rustphp_grammar::policy::Context::Markdown}else{rustphp_grammar::policy::Context::Prose};if let Some(grammar_policy)=grammar_policy {found.extend(rustphp_analysis::file_analysis::grammar_problems(&rustphp_grammar::policy::check(&text,context,grammar_policy)));}}
                     if let Some(dictionary)=dictionary.as_deref(){found.extend(rustphp_analysis::file_analysis::spelling_problems(&rustphp_spell::check_plain_text(&text,dictionary),rustphp_analysis::file_analysis::DictionaryActionPolicy::ReplacementsOnly));}
