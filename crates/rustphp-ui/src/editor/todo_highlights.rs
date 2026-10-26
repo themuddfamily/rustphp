@@ -46,11 +46,22 @@ impl Cache {
             .iter()
             .filter(|span| {
                 (self.settings.comments
-                    && matches!(span.tag, HighlightTag::Comment | HighlightTag::TodoComment))
+                    && matches!(
+                        span.tag,
+                        HighlightTag::Comment
+                            | HighlightTag::TodoComment
+                            | HighlightTag::PhpComment
+                            | HighlightTag::PhpDocComment
+                    ))
                     || (self.settings.strings
                         && matches!(
                             span.tag,
-                            HighlightTag::String | HighlightTag::Docstring | HighlightTag::FString
+                            HighlightTag::String
+                                | HighlightTag::Docstring
+                                | HighlightTag::FString
+                                | HighlightTag::PhpString
+                                | HighlightTag::PhpHeredocContent
+                                | HighlightTag::PhpExecCommand
                         ))
             })
             .map(|span| span.range)

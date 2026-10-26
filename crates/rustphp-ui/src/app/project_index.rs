@@ -1079,7 +1079,8 @@ mod tests {
         let original = "<?php\n$text = 'TODO not a comment';\n// TODO disk\n/** FIXME docs */\n";
         std::fs::write(&source, original).unwrap();
         std::fs::write(&vendor, "<?php // TODO vendored\n").unwrap();
-        let scope = ProjectScope::new(dir.path()).with_excluded([vendor.parent().unwrap()]);
+        let scope =
+            ProjectScope::new(dir.path()).with_excluded([vendor.parent().unwrap().to_path_buf()]);
         let files = rustphp_project::files::project_files_in(&scope);
         let settings = rustphp_settings::todo::TodoSettings::default();
         let disk = scan_todos_with_overrides(&files, &settings, &Default::default());
