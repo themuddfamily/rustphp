@@ -28,12 +28,16 @@ pub mod rename_framework;
 #[cfg(feature = "python")]
 pub mod safe_delete;
 
+/// A text replacement, structurally identical to the Python semantic edit type.
+/// Kept independent of Python-only semantic helpers for PHP refactorings.
+pub type TextEdit = (rustphp_core::TextRange, String);
+
 /// File operations are shared by PHP refactoring previews even without Python.
 #[cfg(not(feature = "python"))]
 pub mod refactor2 {
     use std::path::PathBuf;
 
-    use rustphp_semantic::edit_helpers::Edit;
+    use crate::TextEdit;
 
     /// A planned file-system / text operation. Edits precede file moves.
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,7 +45,7 @@ pub mod refactor2 {
         Create(PathBuf, String),
         Delete(PathBuf),
         Move(PathBuf, PathBuf),
-        Edit(PathBuf, Vec<Edit>),
+        Edit(PathBuf, Vec<TextEdit>),
     }
 }
 
@@ -72,5 +76,12 @@ mod php_only_tests {
         assert_eq!(plan.usages(), 1);
         assert!(plan.edits_for(&path).is_empty());
         assert!(matches!(&plan.ops[0], FileOp::Create(p, _) if p == &path));
+
+        let edit = (rustphp_core::TextRange::new(0.into(), 0.into()), "<?php".into());
+        let edited = PhpRefactoring {
+            ops: vec![FileOp::Edit(path.clone(), vec![edit.clone()])],
+            ..plan
+        };
+        assert_eq!(edited.edits_for(&path), vec![edit]);
     }
 }
