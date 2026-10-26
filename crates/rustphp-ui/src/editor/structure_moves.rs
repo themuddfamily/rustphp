@@ -218,12 +218,16 @@ impl EditorState {
 #[cfg(test)]
 mod tests {
     use super::super::state::{EditorState, Language};
-    use rustphp_core::{Position, TextSize};
+    #[cfg(feature = "python")]
+    use rustphp_core::Position;
+    use rustphp_core::TextSize;
 
+    #[cfg(feature = "python")]
     fn ed(text: &str) -> EditorState {
         EditorState::from_text(text, Language::Python)
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn statements_move_with_their_bodies_and_decorators() {
         let src = "def a():\n    pass\n\n\n@dec\n# about b\ndef b():\n    return 1\n";
@@ -251,6 +255,7 @@ mod tests {
         assert_eq!(e.primary_position(), Position::new(0, 4));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn statements_stay_inside_their_block() {
         let src = "if x:\n    a = 1\n    b = (2,\n         3)\nelse:\n    c = 4\n";
@@ -275,6 +280,7 @@ mod tests {
         assert_eq!(f.doc.text(), "if x:\n    pass\nelse:\n    pass\nx = 0\n");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn elements_swap_with_neighbours() {
         let mut e = ed("f(a, b=2, *c)\n");
@@ -313,6 +319,7 @@ mod tests {
         assert_eq!(p.doc.text(), "def f(self, b, a):\n    pass\n");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn code_block_start_and_end() {
         let src = "def f(x):\n    if x:\n        y = g(1, 2)\n        return y\n    return 0\n";
@@ -331,12 +338,70 @@ mod tests {
         assert_eq!(at(&e), Position::new(1, 4), "then the function body");
         e.move_to_code_block(true);
         assert_eq!(at(&e), Position::new(4, 12), "end of the function body");
-        // Brace languages use brackets.
+    }
+
+    #[test]
+    fn brace_languages_keep_nested_code_block_navigation() {
         let mut j = EditorState::from_text("a { b: [1, 2] }", Language::Css);
         j.set_carets(vec![super::super::state::Caret::at(TextSize::new(9))]);
         j.move_to_code_block(true);
         assert_eq!(j.primary().head(), TextSize::new(12));
         j.move_to_code_block(true);
         assert_eq!(j.primary().head(), TextSize::new(14));
+    }
+
+    #[test]
+    fn php_statement_move_keeps_attached_comment_and_one_undo() {
+        let source = "<?php\nfunction f() {\n    $a = 1;\n    // about b\n    $b = 2;\n}\n";
+        let mut editor = EditorState::from_text(source, Language::Php);
+        let offset = source.find("$b").unwrap();
+        editor.set_carets(vec![super::super::state::Caret::at(TextSize::new(
+            offset as u32,
+        ))]);
+        editor.move_statement(false);
+        assert_eq!(
+            editor.doc.text(),
+            "<?php\nfunction f() {\n    // about b\n    $b = 2;\n    $a = 1;\n}\n"
+        );
+        assert!(editor.undo());
+        assert_eq!(editor.doc.text(), source);
+        assert!(!editor.undo());
+    }
+
+    #[test]
+    fn php_element_move_and_brace_caret_use_native_structure() {
+        let source = "<?php\nfunction run() {\n    foo($a, bar(1), $c);\n}\n";
+        let mut editor = EditorState::from_text(source, Language::Php);
+        let offset = source.find("bar").unwrap();
+        editor.set_carets(vec![super::super::state::Caret::at(TextSize::new(
+            offset as u32,
+        ))]);
+        editor.move_element(true);
+        assert_eq!(
+            editor.doc.text(),
+            "<?php\nfunction run() {\n    foo($a, $c, bar(1));\n}\n"
+        );
+        assert!(editor.undo());
+        assert_eq!(editor.doc.text(), source);
+
+        let caret = source.find("$a").unwrap();
+        editor.set_carets(vec![super::super::state::Caret::at(TextSize::new(
+            caret as u32,
+        ))]);
+        editor.move_to_code_block(false);
+        assert_eq!(
+            editor.primary().head(),
+            TextSize::new((source.find("foo(").unwrap() + 4) as u32)
+        );
+        editor.move_to_code_block(false);
+        assert_eq!(
+            editor.primary().head(),
+            TextSize::new((source.find('{').unwrap() + 1) as u32)
+        );
+        editor.move_to_code_block(true);
+        assert_eq!(
+            editor.primary().head(),
+            TextSize::new(source.rfind('}').unwrap() as u32)
+        );
     }
 }
