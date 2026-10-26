@@ -1,8 +1,16 @@
 //! Lookup presentation, selected-symbol help and context commit behavior.
 use super::*;
 use crate::a11y::DialogWindow;
+#[cfg(feature = "python")]
 #[path = "prose_completion.rs"]
 mod prose_completion;
+
+#[cfg(not(feature = "python"))]
+impl IdeApp {
+    pub(in crate::app) fn open_prose_completion(&mut self, _explicit: bool) -> bool {
+        false
+    }
+}
 
 #[derive(PartialEq, Eq)]
 struct CompletionHelpKey {
@@ -995,6 +1003,7 @@ mod tests {
         assert!(context_commit_matches("getValue", "gV"));
         assert_eq!(prefix_match_tier("getValue", "gV"), 2);
         let _: fn(&mut IdeApp) = IdeApp::prepare_completion_help;
+        let _: fn(&mut IdeApp, bool) -> bool = IdeApp::open_prose_completion;
     }
 
     #[cfg(feature = "python")]
