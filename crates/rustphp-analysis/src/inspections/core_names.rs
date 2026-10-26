@@ -23,9 +23,7 @@ use rustphp_semantic::infer::Inferer;
 use rustphp_semantic::scope::{BindingKind, ScopeId, ScopeKind};
 use rustphp_semantic::types::{ClassRef, Type};
 
-/// Title of the fix that starts the Rename refactoring at the problem (the
-/// IDE runs the action instead of applying edits).
-pub const RENAME_ELEMENT_FIX: &str = "Rename element";
+use super::RENAME_ELEMENT_FIX;
 
 pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, sink: &mut Sink) {
     let db = inf.db;

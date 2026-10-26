@@ -1,8 +1,14 @@
 //! Framework/tool diagnostics. Context is captured by clients; inspections never
 //! execute project code, package managers or network vulnerability queries.
-use super::{InspectionOptions, QuickFix, Sink};
-use rustphp_core::{Severity, TextRange, TextSize};
+use super::QuickFix;
+#[cfg(feature = "python")]
+use super::{InspectionOptions, Sink};
+#[cfg(feature = "python")]
+use rustphp_core::Severity;
+use rustphp_core::{TextRange, TextSize};
+#[cfg(feature = "python")]
 use rustphp_semantic::{db::FileInfo, infer::Inferer};
+#[cfg(feature = "python")]
 use rustphp_syntax::{
     ast::{self, AstNode},
     SyntaxNode,
@@ -11,13 +17,18 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+#[cfg(feature = "python")]
 mod django_orm;
 pub mod documents;
 mod embedded;
+#[cfg(feature = "python")]
 mod jinja;
+#[cfg(feature = "python")]
 mod packages;
+#[cfg(feature = "python")]
 mod pytest;
 mod schema_engine;
+#[cfg(feature = "python")]
 mod web;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -80,6 +91,7 @@ pub struct Inputs {
     pub copyright_year: String,
     pub copyright_user: String,
 }
+#[cfg(feature = "python")]
 pub(super) fn run(
     inf: &Inferer<'_>,
     file: &Arc<FileInfo>,
@@ -159,9 +171,11 @@ pub(super) fn run(
     web::run(inf, file, &inputs, sink);
     django_orm::run(inf, file, sink);
 }
+#[cfg(feature = "python")]
 fn identity(inf: &Inferer<'_>, file: &Arc<FileInfo>, expr: &ast::Expr) -> Option<String> {
     super::security::authority::identity(inf, file, expr)
 }
+#[cfg(feature = "python")]
 fn warn(
     node: &SyntaxNode,
     code: &str,
@@ -171,9 +185,11 @@ fn warn(
 ) {
     sink.push(node.text_range(), Severity::Warning, code, message, fixes);
 }
+#[cfg(feature = "python")]
 fn literal(expr: &ast::Expr) -> Option<String> {
     super::security::calls_text(expr)
 }
+#[cfg(feature = "python")]
 fn own(node: &SyntaxNode, owner: &SyntaxNode) -> bool {
     !node
         .ancestors()
@@ -188,6 +204,7 @@ fn own(node: &SyntaxNode, owner: &SyntaxNode) -> bool {
             )
         })
 }
+#[cfg(feature = "python")]
 fn read(path: &Path) -> Option<String> {
     use std::io::Read;
     let mut source = String::new();
@@ -198,6 +215,7 @@ fn read(path: &Path) -> Option<String> {
         .ok()?;
     (source.len() <= 262144).then_some(source)
 }
+#[cfg(feature = "python")]
 fn position(source: &str, line: usize) -> TextRange {
     let start = source
         .split_inclusive('\n')
