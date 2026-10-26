@@ -1779,12 +1779,21 @@ impl<'a> Analyzer<'a> {
             }
         }
         // Generic iterables: `IteratorAggregate<K, V>` / `Iterator<K, V>`
-        // arguments bound in the hierarchy, else `current()`'s type.
+        // and indexed Doctrine/Laravel collections. The collection's own
+        // template declarations and inherited bindings provide the evidence;
+        // an unrelated class named Collection cannot influence foreach.
         for (class, bindings) in self.db.hierarchy(subject) {
-            if matches!(
-                class.fqn.as_str(),
-                "Traversable" | "Iterator" | "IteratorAggregate"
-            ) {
+            if [
+                "Traversable",
+                "Iterator",
+                "IteratorAggregate",
+                "Doctrine\\Common\\Collections\\Collection",
+                "Illuminate\\Support\\Collection",
+                "Illuminate\\Database\\Eloquent\\Collection",
+            ]
+            .iter()
+            .any(|fqn| class.fqn.eq_ignore_ascii_case(fqn))
+            {
                 let get = |name: &str| {
                     bindings
                         .iter()
@@ -1806,7 +1815,7 @@ impl<'a> Analyzer<'a> {
 }
 
 #[cfg(test)]
-mod generator_iteration_tests {
+mod iterable_generics_tests {
     use std::path::Path;
     use std::sync::Arc;
 
@@ -1833,6 +1842,34 @@ mod generator_iteration_tests {
         assert_eq!(inferred("$user->name();"), "\\Fixture\\User");
         assert_eq!(inferred("$otherKey;"), "mixed");
         assert_eq!(inferred("$otherUser;"), "mixed");
+    }
+
+    #[test]
+    fn indexed_doctrine_and_laravel_collections_bind_foreach_through_hierarchy() {
+        let source = include_str!("../../tests/fixtures/php-generics/collection-iteration.php");
+        let declarations = include_str!("../../tests/fixtures/php-generics/collection-declarations.php");
+        let path = Path::new("/project/collection-iteration.php");
+        let files = MemorySource::new();
+        files.insert("/project/collection-declarations.php", declarations);
+        files.insert(path, source);
+        let db = PhpDb::new(Arc::new(files));
+        let inferred = |needle: &str| {
+            let offset = source.find(needle).unwrap();
+            type_at(&db, path, TextSize::new(offset as u32))
+                .unwrap()
+                .to_string()
+        };
+        for (key, value, expected_key) in [
+            ("$doctrineKey;", "$doctrineUser;", "int"),
+            ("$arrayKey;", "$arrayUser;", "string"),
+            ("$supportKey;", "$supportUser;", "string"),
+            ("$eloquentKey;", "$eloquentUser;", "int"),
+        ] {
+            assert_eq!(inferred(key), expected_key, "{key}");
+            assert_eq!(inferred(value), "\\Fixture\\User", "{value}");
+        }
+        assert_eq!(inferred("$unrelatedKey;"), "mixed");
+        assert_eq!(inferred("$unrelatedUser;"), "mixed");
     }
 }
 
