@@ -3,9 +3,13 @@ use super::*;
 use crate::editor::view::{self, ViewConfig};
 
 fn fixture(source: &str) -> (IdeApp, egui::Context) {
+    fixture_for(source, Language::Python)
+}
+
+fn fixture_for(source: &str, language: Language) -> (IdeApp, egui::Context) {
     let mut app = IdeApp::new(Settings::default(), None);
     app.templates = templates::builtin_templates();
-    app.push_tab(EditorState::from_text(source, Language::Python));
+    app.push_tab(EditorState::from_text(source, language));
     let ctx = egui::Context::default();
     crate::theme::install_fonts(&ctx);
     frame(&mut app, &ctx, 0.0, vec![]);
@@ -181,11 +185,21 @@ fn template_tab_finishes_variable_before_accepting_visible_completion() {
 }
 
 fn surround(source: &str, abbreviation: &str) -> IdeApp {
-    let (mut app, ctx) = fixture(source);
+    surround_in(source, Language::Python, 0, abbreviation)
+}
+
+fn surround_in(
+    source: &str,
+    language: Language,
+    selection_start: usize,
+    abbreviation: &str,
+) -> IdeApp {
+    let (mut app, ctx) = fixture_for(source, language);
     let end = app.tabs[0].state.doc.len();
-    app.tabs[0]
-        .state
-        .set_carets(vec![crate::editor::Caret::new(TextSize::new(0), end)]);
+    app.tabs[0].state.set_carets(vec![crate::editor::Caret::new(
+        TextSize::new(selection_start as u32),
+        end,
+    )]);
     let before = app.tabs[0].state.selections();
     frame(
         &mut app,
@@ -254,6 +268,7 @@ fn real_surround_chooser_covers_statement_catalog_and_preserves_unicode_selectio
     }
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn real_surround_chooser_covers_expression_parentheses_quotes_and_fstring() {
     let source = "π + value";
@@ -271,6 +286,19 @@ fn real_surround_chooser_covers_expression_parentheses_quotes_and_fstring() {
             "{abbreviation}"
         );
     }
+}
+
+#[test]
+fn php_surround_chooser_wraps_statement_and_inline_html_with_one_undo() {
+    let source = "<?php\n$total++;";
+    let php = surround_in(source, Language::Php, "<?php\n".len(), "if");
+    assert_eq!(
+        php.tabs[0].state.doc.text(),
+        "<?php\nif (true) {\n    $total++;\n}"
+    );
+    let html = "<p>π🙂</p>";
+    let php_tag = surround_in(html, Language::Php, 0, "php");
+    assert_eq!(php_tag.tabs[0].state.doc.text(), "<?php <p>π🙂</p> ?>");
 }
 
 #[test]
