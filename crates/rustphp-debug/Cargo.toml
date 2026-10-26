@@ -4,14 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "RustPHP IDE: Debug Adapter Protocol client for debugpy"
+description = "RustPHP IDE: shared DAP client and optional debugpy backend"
 
 [features]
-default = ["python"]
-# debugpy/pydevd launch, attach and listen plus the embedded Python bootstrap,
-# value and scientific helpers. Without it (the default `rustphp` binary),
-# legacy pydevd translation and its socket bridge are not compiled and Python
-# entry points report "not available"; DAP remains for non-Python adapters.
+default = []
+# Opt in to debugpy/pydevd launch, attach and listen plus the embedded Python
+# bootstrap. PHP-only builds retain the DAP client and DBGp bridge.
 python = []
 
 [dependencies]
