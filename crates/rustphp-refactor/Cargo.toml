@@ -6,11 +6,17 @@ license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: extraction, inlining, class, module and signature refactorings"
 
+[features]
+default = ["python"]
+# Python source refactorings require the Python parser, semantic model, and
+# usage search; PHP refactorings remain available with default features off.
+python = ["rustphp-syntax/python", "rustphp-semantic/python", "dep:rustphp-search"]
+
 [dependencies]
 rustphp-core.workspace = true
 rustphp-syntax.workspace = true
 rustphp-semantic.workspace = true
-rustphp-search.workspace = true
+rustphp-search = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Python fixtures resolve builtins through the bundled typeshed stubs.
