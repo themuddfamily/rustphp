@@ -3,7 +3,7 @@
 //! and the php.ini toolbar ("Insert Xdebug section"). NEON's structure
 //! outline is in `editor::data_documents`. The language support itself is in `rustphp_project::php_config`.
 
-use rustphp_project::php_config::{ini, phpstan};
+use rustphp_project::php_config::{ini, php_files, phpstan};
 
 use super::*;
 
@@ -13,6 +13,7 @@ pub(super) enum PhpConfig {
     Ini,
     Phpstan,
     Neon,
+    PhpFile(php_files::Kind),
 }
 
 pub(super) fn php_config_kind(path: Option<&Path>, language: Language) -> Option<PhpConfig> {
@@ -26,6 +27,9 @@ pub(super) fn php_config_kind(path: Option<&Path>, language: Language) -> Option
         } else {
             PhpConfig::Neon
         });
+    }
+    if language == Language::Php {
+        return php_files::kind(path).map(PhpConfig::PhpFile);
     }
     None
 }
@@ -46,7 +50,7 @@ pub(super) fn php_config_completions(
             .into_iter()
             .map(|c| (c.label, c.insert, c.detail, c.start))
             .collect(),
-        PhpConfig::Neon => Vec::new(),
+        PhpConfig::Neon | PhpConfig::PhpFile(_) => Vec::new(),
     }
 }
 
@@ -59,7 +63,7 @@ pub(super) fn php_config_documentation(
     match kind {
         PhpConfig::Ini => ini::directive_at(text, offset).map(|d| d.documentation()),
         PhpConfig::Phpstan => phpstan::documentation_at(text, offset),
-        PhpConfig::Neon => None,
+        PhpConfig::Neon | PhpConfig::PhpFile(_) => None,
     }
 }
 
@@ -78,7 +82,21 @@ impl IdeApp {
         }
         let text = tab.state.doc.text();
         let caret = usize::from(tab.state.primary().head());
-        let mut items = php_config_completions(kind, &text, caret);
+        let mut items = if matches!(kind, PhpConfig::PhpFile(_)) {
+            php_files::complete(&text, tab.state.path.as_deref().unwrap(), caret)
+                .into_iter()
+                .map(|c| {
+                    (
+                        c.label.to_string(),
+                        c.insert.to_string(),
+                        c.detail.to_string(),
+                        c.start,
+                    )
+                })
+                .collect()
+        } else {
+            php_config_completions(kind, &text, caret)
+        };
         // Automatic popups need something typed.
         if !explicit
             && items
@@ -130,9 +148,16 @@ impl IdeApp {
         let tab = &self.tabs[i];
         let kind = php_config_kind(tab.state.path.as_deref(), tab.state.language)?;
         let text = tab.state.doc.text();
-        let doc = php_config_documentation(kind, &text, usize::from(offset))?;
+        let doc = match kind {
+            PhpConfig::PhpFile(_) => {
+                php_files::documentation_at(&text, tab.state.path.as_deref()?, usize::from(offset))?
+            }
+            _ => php_config_documentation(kind, &text, usize::from(offset))?,
+        };
         let origin = match kind {
             PhpConfig::Ini => "php.ini directive",
+            PhpConfig::PhpFile(php_files::Kind::CsFixer) => "PHP CS Fixer configuration",
+            PhpConfig::PhpFile(php_files::Kind::rustphpMeta) => "rustphp metadata",
             _ => "PHPStan configuration",
         };
         Some((doc, origin.to_string()))
@@ -207,5 +232,22 @@ mod tests {
         assert!(doc.contains("memory_limit"));
         let c = php_config_completions(PhpConfig::Phpstan, "parameters:\n    lev", 19);
         assert_eq!(c[0].0, "level");
+        assert_eq!(
+            php_config_kind(Some(Path::new("/p/.rustphp.meta.php")), Language::Php),
+            Some(PhpConfig::PhpFile(php_files::Kind::rustphpMeta))
+        );
+        assert_eq!(
+            php_config_kind(Some(Path::new("/p/.php-cs-fixer.dist.php")), Language::Php),
+            Some(PhpConfig::PhpFile(php_files::Kind::CsFixer))
+        );
+        assert_eq!(
+            php_config_kind(Some(Path::new("/p/index.php")), Language::Php),
+            None
+        );
+        let source = "<?php $config->setFinder";
+        assert_eq!(
+            php_files::complete(source, Path::new("/p/.php-cs-fixer.php"), source.len())[0].label,
+            "setFinder"
+        );
     }
 }
