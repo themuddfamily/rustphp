@@ -119,6 +119,7 @@ fn unchanged_edges(old: &str, new: &str) -> (usize, usize) {
 mod tests {
     use super::*;
     use rustphp_text::{Document, EditGroup};
+    #[cfg(feature = "python")]
     fn paste(source: &str, replacements: Vec<Edit>) -> Document {
         let mut doc = Document::new(source);
         let edits = reformat_replacements(source, replacements, &FormatOptions::pep8());
@@ -129,6 +130,7 @@ mod tests {
     fn range(start: usize, end: usize) -> TextRange {
         TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32))
     }
+    #[cfg(feature = "python")]
     #[test]
     fn partial_unicode_expression_formats_without_touching_prefix_or_suffix() {
         let source = "result = old  # π🙂\n";
@@ -140,6 +142,7 @@ mod tests {
         doc.redo().unwrap();
         assert_eq!(doc.text(), "result = 1 + 2  # π🙂\n");
     }
+    #[cfg(feature = "python")]
     #[test]
     fn indented_suite_uses_full_python_context() {
         let source = "def f():\n    pass\n";
@@ -149,6 +152,7 @@ mod tests {
         );
         assert_eq!(doc.text(), "def f():\n    x = 1 + 2\n    return x\n");
     }
+    #[cfg(feature = "python")]
     #[test]
     fn incomplete_chunk_and_unrelated_formatting_keep_prepared_bytes() {
         let source = "x = 1\n";
@@ -161,6 +165,7 @@ mod tests {
         let doc = paste(source, vec![Edit::replace(range(17, 20), "1+2")]);
         assert_eq!(doc.text(), "untidy=0\nvalue = 1 + 2\n");
     }
+    #[cfg(feature = "python")]
     #[test]
     fn multiple_replacements_apply_once_and_preserve_literal_content() {
         let source = "a = old\nb = old\ntext = '''π\n    literal  spaces\n'''\n";
@@ -176,6 +181,29 @@ mod tests {
             "a = 1 + 2\nb = 3 + 4\ntext = '''π\n    literal  spaces\n'''\n"
         );
     }
+    #[test]
+    fn php_paste_shifts_block_with_one_undo_without_python_reformatting() {
+        use super::super::{Caret, EditOptions, EditorState, Language};
+
+        let source = "<?php\nfunction demo(): void {\n    \n}\n";
+        let mut editor = EditorState::from_text(source, Language::Php);
+        editor.path = Some("demo.php".into());
+        let offset = source.find("    \n").unwrap() + 4;
+        editor.set_carets(vec![Caret::at(TextSize::new(offset as u32))]);
+        let options = EditOptions {
+            paste_indent_block: true,
+            paste_reformat: true,
+            ..Default::default()
+        };
+        editor.paste("$x=1;\n$y=2;", &options);
+        let expected = "<?php\nfunction demo(): void {\n    $x=1;\n    $y=2;\n}\n";
+        assert_eq!(editor.doc.text(), expected);
+        assert!(editor.undo());
+        assert_eq!(editor.doc.text(), source);
+        assert!(editor.redo());
+        assert_eq!(editor.doc.text(), expected);
+    }
+
     #[test]
     fn readonly_and_invalid_ranges_never_publish_edits() {
         let source = "x = 0\n";
