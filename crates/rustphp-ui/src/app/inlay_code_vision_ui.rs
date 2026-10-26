@@ -1,8 +1,8 @@
 //! Concrete App owner for row101: real watcher/buffer generations, background
 //! repository HEAD refresh, producer scheduling and exact-declaration clicks.
-use super::inlay_code_vision::{
-    Availability, Lenses, Options, ProjectSnapshot, RepoSnapshot, Request, Scheduler, Stamp,
-};
+use super::inlay_code_vision::{Options, RepoSnapshot, Scheduler};
+#[cfg(feature = "python")]
+use super::inlay_code_vision::{Availability, Lenses, ProjectSnapshot, Request, Stamp};
 use super::*;
 use crate::editor::code_vision_view::{Display, FindUsagesTarget};
 use rustphp_core::{TaskError, TaskHandle, TaskManager};
@@ -162,6 +162,7 @@ impl RepositoryCache {
         self.cached = None;
     }
 }
+#[cfg(feature = "python")]
 struct FindJob {
     request: Request,
     target: FindUsagesTarget,
@@ -176,9 +177,12 @@ pub(super) struct Runtime {
     scheduler: Scheduler,
     clock: ContentClock,
     repo: RepositoryCache,
+    #[cfg(feature = "python")]
     request: Option<Request>,
     display: Option<Display>,
+    #[cfg(feature = "python")]
     find: Option<FindJob>,
+    #[cfg(feature = "python")]
     queued_find: Option<(Request, FindUsagesTarget)>,
     files: Option<CachedFiles>,
 }
@@ -212,12 +216,15 @@ impl Runtime {
     pub fn cancel(&mut self) {
         self.scheduler.cancel();
         self.repo.cancel();
-        self.request = None;
-        self.display = None;
-        self.queued_find = None;
-        if let Some(job) = &self.find {
-            job.handle.cancel();
+        #[cfg(feature = "python")]
+        {
+            self.request = None;
+            self.queued_find = None;
+            if let Some(job) = &self.find {
+                job.handle.cancel();
+            }
         }
+        self.display = None;
     }
     pub fn display_for(&self, state: &EditorState) -> Option<&Display> {
         self.display
@@ -247,6 +254,7 @@ impl Runtime {
         self.files = Some((generation, files, filtered.clone()));
         filtered
     }
+    #[cfg(feature = "python")]
     fn adopt(&mut self, request: &Request, lenses: Lenses) {
         fn ready<T>(availability: Availability<Vec<T>>) -> Vec<T> {
             match availability {
@@ -284,6 +292,19 @@ impl IdeApp {
             self.php_code_vision_tick(runtime, index, options, ctx);
             return;
         }
+        #[cfg(feature = "python")]
+        self.python_code_vision_tick(runtime, index, options, ctx);
+        #[cfg(not(feature = "python"))]
+        runtime.cancel();
+    }
+    #[cfg(feature = "python")]
+    fn python_code_vision_tick(
+        &mut self,
+        runtime: &mut Runtime,
+        index: usize,
+        options: Options,
+        ctx: &egui::Context,
+    ) {
         if !(options.returns || options.usages || options.authors)
             || self.safe_mode
             || self.settings.power_save_mode
@@ -479,6 +500,17 @@ impl IdeApp {
             self.php_code_vision_find(target);
             return;
         }
+        #[cfg(feature = "python")]
+        self.python_code_vision_find_usages(runtime, target);
+        #[cfg(not(feature = "python"))]
+        let _ = runtime;
+    }
+    #[cfg(feature = "python")]
+    fn python_code_vision_find_usages(
+        &mut self,
+        runtime: &mut Runtime,
+        target: FindUsagesTarget,
+    ) {
         let Some(request) = runtime.request.clone() else {
             return;
         };
@@ -529,6 +561,7 @@ impl IdeApp {
         runtime.queued_find = Some((request, target));
         self.code_vision_start_find(runtime);
     }
+    #[cfg(feature = "python")]
     fn code_vision_start_find(&mut self, runtime: &mut Runtime) {
         if runtime.find.is_some() {
             return;
@@ -575,6 +608,7 @@ impl IdeApp {
             handle,
         });
     }
+    #[cfg(feature = "python")]
     fn code_vision_poll_find(&mut self, runtime: &mut Runtime, current: &Request) {
         let Some(job) = runtime.find.as_mut() else {
             return;
@@ -616,7 +650,7 @@ impl IdeApp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     use rustphp_core::{TextRange, TextSize};
@@ -824,5 +858,60 @@ mod tests {
         assert!(runtime.repo.cached.is_none());
         assert!(runtime.repo.generation > generation);
         assert!(runtime.request.as_ref().unwrap().stamp.repo.is_none());
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn native_php_code_vision_tick_and_find_keep_working_without_python_analysis() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("main.php");
+        let source = "<?php\nfunction run() {}\nrun();\n";
+        let mut settings = Settings::default();
+        settings.editor.code_vision_usages = true;
+        settings.php_language_server.automatic = false;
+        settings.php_language_server.engine = rustphp_settings::php_language_server::Engine::Native;
+        let mut app = IdeApp::new(settings, None);
+        let mut state = EditorState::from_text(source, Language::Php);
+        state.path = Some(path.clone());
+        app.push_tab(state);
+        let mut runtime = Runtime::default();
+        let ctx = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let usage = loop {
+            app.code_vision_tick(&mut runtime, &ctx);
+            if let Some(display) = runtime.display_for(&app.tabs[0].state) {
+                if let Some(usage) = display.usages.iter().find(|usage| usage.name == "run") {
+                    assert_eq!(usage.usages, 1);
+                    assert!(display.returns.is_empty());
+                    assert!(display.authors.is_empty());
+                    break usage.clone();
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "native PHP Code Vision unavailable"
+            );
+            std::thread::yield_now();
+        };
+        let state = &app.tabs[0].state;
+        app.code_vision_find_usages(
+            &mut runtime,
+            FindUsagesTarget {
+                document: state.doc.identity(),
+                version: state.doc.version(),
+                path,
+                range: usage.range,
+                name: usage.name,
+            },
+        );
+        assert!(matches!(app.bottom, Some(BottomTool::Find)));
+        assert!(app
+            .usages
+            .iter()
+            .any(|usage| usage.line_text.contains("run();")));
     }
 }
