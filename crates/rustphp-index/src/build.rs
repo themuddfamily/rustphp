@@ -726,6 +726,7 @@ fn process(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "python")]
     use crate::index::{IndexKind, SearchOptions};
 
     fn write(root: &Path, rel: &str, text: &str) {
@@ -786,6 +787,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "python")]
     fn build(
         old: Option<&SymbolIndex>,
         dir: &Path,
@@ -819,10 +821,12 @@ mod tests {
         )
     }
 
+    #[cfg(feature = "python")]
     fn score(name: &str, q: &str) -> Option<i32> {
         name.to_lowercase().contains(&q.to_lowercase()).then_some(1)
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn source_encodings_are_decoded_and_errors_are_reported() {
         let dir = lib_tree();
@@ -847,6 +851,54 @@ mod tests {
             .is_empty());
     }
 
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_project_index_refreshes_without_python_library_walking() {
+        use crate::php::extract::TokenScanner;
+        use crate::php::index::{PhpIndex, PhpIndexFilter, PhpIndexInput, PhpOrigin, PhpRoot};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(
+            root,
+            "src/Model.php",
+            "<?php namespace App; class Model {}\n",
+        );
+        write(root, "vendor/acme/Hidden.php", "<?php class Hidden {}\n");
+        let roots = [RootSpec {
+            path: root.to_path_buf(),
+            kind: RootKind::Project,
+        }];
+        assert!(walk_library_roots(&roots, &Progress::default()).is_empty());
+
+        let input = PhpIndexInput {
+            roots: vec![PhpRoot {
+                path: root.to_path_buf(),
+                origin: PhpOrigin::Project,
+            }],
+            excluded: vec![root.join("vendor")],
+            ..Default::default()
+        };
+        let filter = PhpIndexFilter::default();
+        let (first, stats) = PhpIndex::build(&input, &TokenScanner, None);
+        assert_eq!((stats.files, stats.scanned), (1, 1));
+        assert!(first.class("App\\Model", &filter).is_some());
+        assert!(first.class("Hidden", &filter).is_none());
+
+        let cache = root.join("cache/php-index.gz");
+        first.save(&cache).unwrap();
+        let restored = PhpIndex::load(&cache).unwrap();
+        write(
+            root,
+            "src/Model.php",
+            "<?php namespace App; class RenamedModel {}\n",
+        );
+        let (updated, stats) = PhpIndex::build(&input, &TokenScanner, Some(&restored));
+        assert_eq!(stats.scanned, 1);
+        assert!(updated.class("App\\Model", &filter).is_none());
+        assert!(updated.class("App\\RenamedModel", &filter).is_some());
+    }
+
     #[test]
     fn module_names() {
         assert_eq!(module_name("pkg/sub/mod.py"), "pkg.sub.mod");
@@ -861,6 +913,7 @@ mod tests {
         assert_eq!(module_name("3.7/x.py"), "");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn walks_importable_files_only() {
         let dir = lib_tree();
@@ -896,6 +949,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn incremental_refresh_reuses_unchanged_files() {
         let dir = lib_tree();
@@ -988,6 +1042,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn restored_mtime_edits_refresh_persisted_symbols_and_renames() {
         let dir = lib_tree();
@@ -1081,6 +1136,7 @@ mod tests {
         assert_eq!((stats.files, stats.skipped), (0, 1));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn shared_bundles_replace_parsing_wherever_the_files_are() {
         let a = lib_tree();
@@ -1129,6 +1185,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn test_packages_outside_the_standard_library_are_indexed() {
         let dir = lib_tree();
@@ -1219,6 +1276,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn large_and_unreadable_files() {
         let dir = lib_tree();
