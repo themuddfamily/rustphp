@@ -388,6 +388,7 @@ impl super::IdeApp {
         let document = tab.state.doc.identity();
         let old_model_read_only = tab.state.doc.is_read_only();
         let old_file_read_only = doc_render::file_read_only(&tab.state);
+        #[cfg(feature = "python")]
         if let Some(project) = &self.project {
             doc_render::lock_library_file(
                 &mut self.tabs[index].state,
@@ -614,6 +615,30 @@ mod tests {
     }
     fn directory() -> Directory {
         Directory(tempfile::tempdir().unwrap())
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_file_permission_binding_preserves_writable_prompt() {
+        let directory = directory();
+        let path = directory.path().join("index.php");
+        std::fs::write(&path, "<?php echo 1;\n").unwrap();
+        let mut settings = super::super::Settings::default();
+        settings.trust_project(directory.path());
+        let mut app = super::super::IdeApp::new(settings, Some(directory.path().to_path_buf()));
+        app.open_file(&path);
+        assert_eq!(app.tabs.len(), 1);
+        app.toggle_file_read_only(0);
+        assert!(std::fs::metadata(&path).unwrap().permissions().readonly());
+        assert!(app.tabs[0].state.doc.is_read_only());
+        app.request_make_writable(0);
+        let dialog = std::mem::replace(&mut app.dialog, super::super::Dialog::None);
+        let super::super::Dialog::MakeWritable { document, request } = dialog else {
+            panic!("PHP file should offer a writable confirmation");
+        };
+        app.answer_make_writable(document, request, true);
+        assert!(!std::fs::metadata(&path).unwrap().permissions().readonly());
+        assert!(!app.tabs[0].state.doc.is_read_only());
     }
 
     #[test]
