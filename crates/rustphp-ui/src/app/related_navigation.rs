@@ -167,40 +167,44 @@ impl IdeApp {
         if self.framework_template_related() {
             return;
         }
-        self.sync_analysis_now();
-        let Some(index) = self.active else {
-            return;
-        };
-        let Some((analysis, file)) = self.analysis_file(index) else {
-            return;
-        };
-        let paths = self.project_files();
-        let templates: Vec<_> = paths
-            .iter()
-            .filter(|path| {
-                path.ancestors()
-                    .any(|part| part.file_name().is_some_and(|name| name == "templates"))
-                    || self.project.as_ref().is_some_and(|project| {
-                        project
-                            .tree
-                            .template_dirs
-                            .iter()
-                            .any(|directory| path.starts_with(directory))
-                    })
-            })
-            .cloned()
-            .collect();
-        let locations = rustphp_semantic::template_context::related_locations(
-            &analysis,
-            &file,
-            self.tabs[index].state.primary().head(),
-            &paths,
-            &templates,
-        );
-        if !locations.is_empty() {
-            self.navigate_locations(locations, "No related symbols found");
-            return;
+        #[cfg(feature = "python")]
+        {
+            self.sync_analysis_now();
+            let Some(index) = self.active else {
+                return;
+            };
+            let Some((analysis, file)) = self.analysis_file(index) else {
+                return;
+            };
+            let paths = self.project_files();
+            let templates: Vec<_> = paths
+                .iter()
+                .filter(|path| {
+                    path.ancestors()
+                        .any(|part| part.file_name().is_some_and(|name| name == "templates"))
+                        || self.project.as_ref().is_some_and(|project| {
+                            project
+                                .tree
+                                .template_dirs
+                                .iter()
+                                .any(|directory| path.starts_with(directory))
+                        })
+                })
+                .cloned()
+                .collect();
+            let locations = rustphp_semantic::template_context::related_locations(
+                &analysis,
+                &file,
+                self.tabs[index].state.primary().head(),
+                &paths,
+                &templates,
+            );
+            if !locations.is_empty() {
+                self.navigate_locations(locations, "No related symbols found");
+                return;
+            }
         }
+        // Go to Test also finds the PHP class's test or its source counterpart.
         self.go_to_test();
     }
 }
@@ -255,6 +259,26 @@ mod tests {
         assert!(!app.focus_editor);
         assert_eq!(app.tabs[0].state.doc.text(), "def subject(): pass\n");
     }
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_related_navigation_opens_test_and_source_counterparts() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("src/Shop/Cart.php");
+        let test = directory.path().join("tests/Shop/CartTest.php");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(test.parent().unwrap()).unwrap();
+        std::fs::write(&source, "<?php\nnamespace App\\Shop;\nclass Cart {}\n").unwrap();
+        std::fs::write(&test, "<?php\nnamespace Tests\\Shop;\nclass CartTest {}\n").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(directory.path());
+        let mut app = IdeApp::new(settings, Some(directory.path().to_path_buf()));
+        app.open_file(&source);
+        app.go_to_related_symbol();
+        assert_eq!(app.tabs[app.active.unwrap()].state.path.as_deref(), Some(test.as_path()));
+        app.go_to_related_symbol();
+        assert_eq!(app.tabs[app.active.unwrap()].state.path.as_deref(), Some(source.as_path()));
+    }
+
     #[cfg(feature = "python")]
     #[test]
     fn related_test_subject_and_template_view_routes_use_physical_counterparts() {
