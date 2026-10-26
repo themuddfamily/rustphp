@@ -13,6 +13,7 @@ fn display(state: &EditorState, lines: &[usize]) -> Display {
         path: state.path.clone().unwrap(),
         source: Arc::from(state.doc.text()),
         returns: vec![],
+        php_implementors: vec![],
         authors: vec![],
         repo_head: None,
         usages: lines

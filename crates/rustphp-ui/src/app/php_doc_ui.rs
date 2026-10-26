@@ -5,8 +5,104 @@
 //! counts for PHP declarations.
 
 use super::*;
+use crate::editor::code_vision_view::PhpImplementorLens;
+use rustphp_index::php::{PhpIndex, PhpIndexFilter, PhpOrigin, PhpSymbolKind, TypeGraph};
 use rustphp_semantic::php::phpdoc_gen::{self, DocOptions};
 use rustphp_semantic::php::query::{resolve_at, Resolved};
+
+/// The PHP index is immutable while a background Code Vision job runs. Replace
+/// indexed files with open buffers before constructing its reverse hierarchy.
+fn php_vision_index(mut index: PhpIndex, open: &[(PathBuf, String)]) -> PhpIndex {
+    for (path, text) in open {
+        let origin = index
+            .files()
+            .iter()
+            .find(|file| file.path == *path)
+            .map_or(PhpOrigin::Project, |file| file.origin.clone());
+        index.insert(
+            path.clone(),
+            origin,
+            rustphp_index::php::extract::scan(text),
+        );
+    }
+    index
+}
+
+/// One source of truth for the number painted and the locations opened on click.
+fn php_implementations(
+    index: &PhpIndex,
+    filter: &PhpIndexFilter,
+    path: &std::path::Path,
+    text: &str,
+) -> Vec<(PhpImplementorLens, Vec<(PathBuf, TextRange, String)>)> {
+    use rustphp_semantic::php::usages::{self, DeclKind};
+    let graph = TypeGraph::build(index, filter);
+    let Some(file) = index.files().iter().find(|file| file.path == path) else {
+        return Vec::new();
+    };
+    usages::declarations(text)
+        .into_iter()
+        .filter_map(|decl| {
+            if decl.kind == DeclKind::Function {
+                return None;
+            }
+            let symbol = file.symbols.iter().find(|symbol| {
+                symbol.start == u32::from(decl.range.start())
+                    && symbol.end == u32::from(decl.range.end())
+                    && match decl.kind {
+                        DeclKind::Class => symbol.kind.is_class_like(),
+                        DeclKind::Method => symbol.kind == PhpSymbolKind::Method,
+                        DeclKind::Function => false,
+                    }
+            })?;
+            let (hits, bounded): (Vec<_>, _) = match decl.kind {
+                DeclKind::Class => {
+                    let subs = graph.all_subtypes(&symbol.fqn);
+                    let bounded = subs.len() >= 2000;
+                    (
+                        subs.iter()
+                            .filter_map(|fqn| index.class(fqn, filter))
+                            .collect(),
+                        bounded,
+                    )
+                }
+                DeclKind::Method => {
+                    let (class, method) = symbol.fqn.split_once("::")?;
+                    let bounded = graph.all_subtypes(class).len() >= 2000;
+                    (
+                        graph.overriding_methods(index, filter, class, method),
+                        bounded,
+                    )
+                }
+                DeclKind::Function => return None,
+            };
+            let locations: Vec<_> = hits
+                .into_iter()
+                .map(|hit| {
+                    (
+                        hit.file.path.clone(),
+                        TextRange::new(
+                            TextSize::new(hit.symbol.start),
+                            TextSize::new(hit.symbol.end),
+                        ),
+                        hit.symbol.name.clone(),
+                    )
+                })
+                .collect();
+            let lens = PhpImplementorLens {
+                range: decl.range,
+                declaration: decl.declaration,
+                line: text[..usize::from(decl.range.start())]
+                    .matches('\n')
+                    .count(),
+                name: decl.name,
+                count: locations.len(),
+                bounded,
+            };
+            Some((lens, locations))
+        })
+        .collect()
+}
 
 impl IdeApp {
     fn php_doc_options(&self) -> DocOptions {
@@ -209,6 +305,117 @@ impl IdeApp {
             }
         }
         None
+    }
+
+    /// Snapshot the current PHP index and every open PHP editor for Code Vision.
+    pub(super) fn php_vision_inputs(
+        &self,
+    ) -> (
+        Option<Arc<crate::php_index::PhpIndexBuild>>,
+        Vec<(PathBuf, String)>,
+    ) {
+        let build = self.php_index.current();
+        let open = self
+            .tabs
+            .iter()
+            .filter(|t| t.state.language == Language::Php)
+            .filter_map(|t| Some((t.state.path.clone()?, t.state.doc.text())))
+            .collect();
+        (build, open)
+    }
+
+    /// Background producer; the same hierarchy query is used on click.
+    pub(super) fn php_implementor_lenses(
+        build: Option<Arc<crate::php_index::PhpIndexBuild>>,
+        open: Vec<(PathBuf, String)>,
+        path: PathBuf,
+        text: String,
+    ) -> Vec<PhpImplementorLens> {
+        let mut open = open;
+        if !open.iter().any(|(p, _)| *p == path) {
+            open.push((path.clone(), text.clone()));
+        }
+        let filter = build
+            .as_ref()
+            .map_or_else(PhpIndexFilter::default, |b| b.plan.filter.clone());
+        let index = build
+            .as_ref()
+            .map_or_else(PhpIndex::default, |b| b.index.clone());
+        let index = php_vision_index(index, &open);
+        php_implementations(&index, &filter, &path, &text)
+            .into_iter()
+            .map(|(lens, _)| lens)
+            .collect()
+    }
+
+    /// Revalidate the editor version and the hierarchy before showing results.
+    pub(super) fn php_code_vision_find_implementors(
+        &mut self,
+        target: crate::editor::code_vision_view::FindUsagesTarget,
+    ) {
+        let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.state.doc.identity() == target.document)
+        else {
+            return;
+        };
+        let state = &self.tabs[i].state;
+        if state.doc.version() != target.version || state.path.as_ref() != Some(&target.path) {
+            return;
+        }
+        let text = state.doc.text();
+        let (build, mut open) = self.php_vision_inputs();
+        if !open.iter().any(|(p, _)| *p == target.path) {
+            open.push((target.path.clone(), text.clone()));
+        }
+        let filter = build
+            .as_ref()
+            .map_or_else(PhpIndexFilter::default, |b| b.plan.filter.clone());
+        let index = build
+            .as_ref()
+            .map_or_else(PhpIndex::default, |b| b.index.clone());
+        let index = php_vision_index(index, &open);
+        let Some((lens, locations)) = php_implementations(&index, &filter, &target.path, &text)
+            .into_iter()
+            .find(|(lens, _)| lens.declaration == target.range && lens.name == target.name)
+        else {
+            return;
+        };
+        let mut found = Vec::new();
+        for (path, range, symbol_name) in locations {
+            let source = open
+                .iter()
+                .find(|(p, _)| *p == path)
+                .map(|(_, text)| text.clone())
+                .or_else(|| std::fs::read_to_string(&path).ok());
+            let Some(source) = source else { continue };
+            let start = usize::from(range.start());
+            let end = usize::from(range.end());
+            if !source
+                .get(start..end)
+                .is_some_and(|name| name.eq_ignore_ascii_case(&symbol_name))
+            {
+                continue;
+            }
+            let line_start = source[..start].rfind('\n').map_or(0, |p| p + 1);
+            let line_end = source[end..].find('\n').map_or(source.len(), |p| end + p);
+            found.push(rustphp_semantic::usages::Usage {
+                path,
+                range,
+                line: source[..start].matches('\n').count(),
+                column: start - line_start,
+                line_text: source[line_start..line_end].to_string(),
+                is_write: false,
+                is_definition: true,
+                dynamic: false,
+                non_code: false,
+            });
+        }
+        self.usages_title = format!("Implementors of '{}' ({})", lens.name, found.len());
+        self.set_status(format!("{} implementor(s) of '{}'", found.len(), lens.name));
+        self.usages = found;
+        self.bottom = Some(BottomTool::Find);
     }
 
     /// A Code Vision usage count clicked in a PHP editor: the references to
@@ -473,6 +680,80 @@ mod tests {
             .iter()
             .any(|usage| usage.line_text.contains("Repo $r")));
         assert!(matches!(app.bottom, Some(BottomTool::Find)));
+    }
+
+    #[test]
+    fn php_implementors_distinguish_types_and_methods_and_use_open_overlays() {
+        let path = PathBuf::from("/vision/base.php");
+        let child = PathBuf::from("/vision/child.php");
+        let base = "<?php\nnamespace App;\ninterface Contract { public function run(); }\nclass Base implements Contract { public function run() {} }\n";
+        let disk = "<?php namespace App; class Old extends Base {}";
+        let unsaved = "<?php namespace App; class Child extends Base { public function run() {} } class Grandchild extends Child {}";
+        let mut index = PhpIndex::default();
+        index.insert(
+            path.clone(),
+            PhpOrigin::Project,
+            rustphp_index::php::scan(base),
+        );
+        index.insert(
+            child.clone(),
+            PhpOrigin::Project,
+            rustphp_index::php::scan(disk),
+        );
+        let overlay = php_vision_index(index.clone(), &[(child.clone(), unsaved.into())]);
+        let results = php_implementations(&overlay, &PhpIndexFilter::default(), &path, base);
+        let by_name = |name: &str, is_method: bool| {
+            results.iter().find(|(lens, _)| {
+                lens.name == name
+                    && base[usize::from(lens.declaration.start())..].starts_with(if is_method {
+                        "public"
+                    } else {
+                        "class"
+                    })
+            })
+        };
+        let class = by_name("Base", false).unwrap();
+        assert_eq!(class.0.count, 2);
+        assert!(class.1.iter().all(|(p, _, _)| p == &child));
+        let contract = results
+            .iter()
+            .find(|(lens, _)| lens.name == "Contract")
+            .unwrap();
+        assert_eq!(contract.0.count, 3);
+        let methods: Vec<_> = results
+            .iter()
+            .filter(|(lens, _)| lens.name == "run")
+            .collect();
+        assert_eq!(methods.len(), 2);
+        assert_eq!(methods[0].0.count, 2); // Base and Child implement Contract::run.
+        assert_eq!(methods[1].0.count, 1); // Child overrides Base::run.
+        let stale = php_implementations(&index, &PhpIndexFilter::default(), &path, base);
+        assert_eq!(
+            stale
+                .iter()
+                .find(|(lens, _)| lens.name == "Base")
+                .unwrap()
+                .0
+                .count,
+            1
+        );
+    }
+
+    #[test]
+    fn php_implementor_click_rejects_stale_editor_version() {
+        let (mut app, _dir) = php_app("<?php class ParentType {}\n");
+        let i = app.active.unwrap();
+        let state = &app.tabs[i].state;
+        let target = crate::editor::code_vision_view::FindUsagesTarget {
+            document: state.doc.identity(),
+            version: state.doc.version() + 1,
+            path: state.path.clone().unwrap(),
+            range: rustphp_semantic::php::usages::declarations(&state.doc.text())[0].declaration,
+            name: "ParentType".into(),
+        };
+        app.php_code_vision_find_implementors(target);
+        assert!(app.usages.is_empty());
+        assert!(!matches!(app.bottom, Some(BottomTool::Find)));
     }
 
     #[test]
