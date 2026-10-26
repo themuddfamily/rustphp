@@ -3553,8 +3553,11 @@ impl IdeApp {
             }
         });
         self.poll_interpreter_venv(ui.ctx());
-        ui.separator();
-        self.package_settings(ui);
+        #[cfg(feature = "python")]
+        {
+            ui.separator();
+            self.package_settings(ui);
+        }
     }
 
     /// Create virtual environment (.venv): takes the result every frame, also
