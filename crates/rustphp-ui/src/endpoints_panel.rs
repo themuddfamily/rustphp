@@ -1,11 +1,85 @@
-//! Endpoints tool window: Flask / FastAPI / Django / Pyramid routes of the project.
+//! Endpoints tool window: PHP and Python HTTP routes of the project.
 
 use std::path::PathBuf;
 
 use egui::Color32;
-use rustphp_semantic::endpoints::{Endpoint, ParamLocation};
+#[cfg(feature = "python")]
+pub use rustphp_semantic::endpoints::Endpoint;
+#[cfg(feature = "python")]
+use rustphp_semantic::endpoints::ParamLocation;
 
 use crate::theme::UiTheme;
+
+/// Route data displayed by the shared panel when Python endpoint scanning is absent.
+#[cfg(not(feature = "python"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Endpoint {
+    pub framework: &'static str,
+    pub methods: Vec<String>,
+    pub path: String,
+    pub handler: String,
+    pub file: PathBuf,
+    pub line: usize,
+    pub params: Vec<EndpointParam>,
+    pub body: Option<String>,
+}
+
+#[cfg(not(feature = "python"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndpointParam {
+    pub name: String,
+    pub location: ParamLocation,
+    pub annotation: String,
+}
+
+#[cfg(not(feature = "python"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParamLocation {
+    Path,
+    Query,
+    Body,
+}
+
+#[cfg(not(feature = "python"))]
+impl ParamLocation {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Path => "path",
+            Self::Query => "query",
+            Self::Body => "body",
+        }
+    }
+}
+
+#[cfg(not(feature = "python"))]
+impl From<rustphp_semantic::php::laravel::Route> for Endpoint {
+    fn from(route: rustphp_semantic::php::laravel::Route) -> Self {
+        let params = route
+            .parameters()
+            .into_iter()
+            .map(|(name, _optional)| EndpointParam {
+                name,
+                location: ParamLocation::Path,
+                annotation: String::new(),
+            })
+            .collect();
+        let path = if route.uri.starts_with('/') {
+            route.uri
+        } else {
+            format!("/{}", route.uri)
+        };
+        Self {
+            framework: "Laravel",
+            methods: route.methods,
+            path,
+            handler: route.action,
+            file: route.file,
+            line: route.line,
+            params,
+            body: None,
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct EndpointsPanel {
@@ -175,9 +249,11 @@ impl EndpointsPanel {
         ui.separator();
         if self.scanned && self.endpoints.is_empty() {
             ui.label(
-                egui::RichText::new(
-                    "No Flask, FastAPI, Django or Pyramid routes found in this project.",
-                )
+                egui::RichText::new(if cfg!(feature = "python") {
+                    "No Flask, FastAPI, Django or Pyramid routes found in this project."
+                } else {
+                    "No Laravel routes found in this project."
+                })
                 .color(theme.text_dim),
             );
             return events;
@@ -297,7 +373,7 @@ impl EndpointsPanel {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod params_column_tests {
     use super::*;
 
@@ -319,5 +395,28 @@ mod params_column_tests {
             details.ends_with("Request body:\n{\n  \"name\": \"string\"\n}"),
             "{details}"
         );
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_route_tests {
+    use super::*;
+
+    #[test]
+    fn laravel_route_keeps_path_parameters_and_request_metadata() {
+        let route = rustphp_semantic::php::laravel::routes::parse_routes(
+            std::path::Path::new("routes/api.php"),
+            "<?php\nRoute::post('users/{user}/{tab?}', [UserController::class, 'store']);\n",
+        )
+        .remove(0);
+        let endpoint = Endpoint::from(route);
+        assert_eq!(endpoint.framework, "Laravel");
+        assert_eq!(endpoint.methods, ["POST"]);
+        assert_eq!(endpoint.path, "/users/{user}/{tab?}");
+        assert_eq!(endpoint.file, PathBuf::from("routes/api.php"));
+        assert_eq!(endpoint.line, 1);
+        assert_eq!(params_summary(&endpoint), "{user}, {tab}");
+        assert_eq!(params_details(&endpoint), "user (path)\ntab (path)");
+        assert!(endpoint.body.is_none());
     }
 }
