@@ -652,7 +652,15 @@ impl IdeApp {
             };
             return match &lookup.found {
                 super::completion_worker::Found::TemplateArgument(start) => {
-                    self.python_template_names_at(*start, caret, false)
+                    #[cfg(feature = "python")]
+                    {
+                        self.python_template_names_at(*start, caret, false)
+                    }
+                    #[cfg(not(feature = "python"))]
+                    {
+                        let _ = start;
+                        false
+                    }
                 }
                 super::completion_worker::Found::Basic(context) => {
                     // The identifier may have grown since the request.
@@ -685,6 +693,7 @@ impl IdeApp {
             return false;
         };
         let caret = self.tabs[index].state.primary().head();
+        #[cfg(feature = "python")]
         if self.python_template_name_completion(&file, caret, explicit) {
             return true;
         }
@@ -810,13 +819,18 @@ impl IdeApp {
         };
         #[cfg(not(feature = "python"))]
         let slot: Option<(usize, Vec<CompletionItem>)> = None;
+        #[cfg(feature = "python")]
         let in_slot = slot.is_some();
         // Jinja2 macro imports, `alias.` macros and render-context members.
+        #[cfg(feature = "python")]
         let jinja = if template && !in_slot {
             self.jinja_template_items(index, &text, end, explicit)
         } else {
             None
         };
+        #[cfg(not(feature = "python"))]
+        let jinja: Option<(usize, Vec<CompletionItem>)> = None;
+        #[cfg(feature = "python")]
         let member = jinja.is_some();
         let found = if pyproject {
             pyproject_items(&text, end)
@@ -827,9 +841,12 @@ impl IdeApp {
         } else {
             template_items(&text, end)
         };
-        let Some((start, mut items)) = found else {
+        let Some((start, items)) = found else {
             return false;
         };
+        #[cfg(feature = "python")]
+        let mut items = items;
+        #[cfg(feature = "python")]
         if template && !in_slot && !member {
             self.merge_catalog_template_items(&text, end, &mut items);
             // Render-context names come from inferring the project's views:
@@ -958,6 +975,7 @@ impl IdeApp {
         Some((query, files))
     }
     /// Jinja2 macro imports, `alias.` macros and render-context members.
+    #[cfg(feature = "python")]
     fn jinja_template_items(
         &mut self,
         index: usize,
@@ -1211,6 +1229,15 @@ mod basic_document_tests {
         assert!(items.iter().any(|item| item.label == "customer"));
         assert!(template_items("ordinary prose", 14).is_none());
     }
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_mode_keeps_shared_twig_expression_completion() {
+        let source = "{% for product in products %}{{ prod";
+        let (start, items) = template_items(source, source.len()).unwrap();
+        assert_eq!(&source[start..], "prod");
+        assert!(items.iter().any(|item| item.label == "product"));
+    }
+
     #[test]
     fn jinja_tests_follow_is_and_macros_fit_expression_positions() {
         let text = "{% if loop.index is not div";
