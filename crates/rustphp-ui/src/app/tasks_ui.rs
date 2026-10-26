@@ -11,6 +11,7 @@ type IssueList = Vec<(String, String, String)>;
 pub(super) struct OpenTaskState {
     pub root: PathBuf,
     pub session: u64,
+    #[cfg(feature = "python")]
     pub analysis: std::sync::Weak<Analysis>,
     pub server: usize,
     pub metadata: Vec<crate::task_trackers::Issue>,
@@ -25,6 +26,22 @@ pub(super) struct OpenTaskState {
         Option<rustphp_core::TaskHandle<Result<Vec<crate::task_trackers::Issue>, String>>>,
     pub issues_status: Option<String>,
     pub has_git: bool,
+}
+
+impl OpenTaskState {
+    fn belongs_to(&self, project: Option<&Project>, session: u64) -> bool {
+        let Some(project) = project else {
+            return false;
+        };
+        if self.root != project.root || self.session != session {
+            return false;
+        }
+        #[cfg(feature = "python")]
+        if !std::sync::Weak::ptr_eq(&self.analysis, &Arc::downgrade(&project.analysis)) {
+            return false;
+        }
+        true
+    }
 }
 
 /// `owner/repo` of a GitHub remote URL (https, ssh or scp-like syntax).
@@ -194,6 +211,7 @@ impl IdeApp {
         let st = OpenTaskState {
             root,
             session: self.file_session,
+            #[cfg(feature = "python")]
             analysis: Arc::downgrade(&self.project.as_ref().unwrap().analysis),
             server: 0,
             metadata: Vec::new(),
@@ -516,12 +534,7 @@ impl IdeApp {
     }
 
     pub(super) fn draw_open_task(&mut self, ctx: &egui::Context, mut st: Box<OpenTaskState>) {
-        if self.file_session != st.session
-            || !self.project.as_ref().is_some_and(|p| {
-                p.root == st.root
-                    && std::sync::Weak::ptr_eq(&st.analysis, &Arc::downgrade(&p.analysis))
-            })
-        {
+        if !st.belongs_to(self.project.as_ref(), self.file_session) {
             return;
         }
         let search_current = !self.project_safe_mode()
@@ -804,6 +817,20 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_task_dialog_owner_rejects_project_and_session_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = IdeApp::new(Settings::default(), Some(root.path().to_path_buf()));
+        app.open_task_dialog();
+        let Dialog::OpenTask(state) = &app.dialog else {
+            panic!("task dialog should open for a PHP project");
+        };
+        assert!(state.belongs_to(app.project.as_ref(), app.file_session));
+        assert!(!state.belongs_to(app.project.as_ref(), app.file_session.wrapping_add(1)));
+        assert!(!state.belongs_to(None, app.file_session));
+    }
 
     #[test]
     fn github_remote_urls() {
