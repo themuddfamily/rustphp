@@ -3,6 +3,7 @@ use rustphp_test::{
     configured_framework, discover_file_in, is_test_file_in, tox_environment_plans, Framework,
     PytestConfiguration,
 };
+#[cfg(feature = "python")]
 #[test]
 fn pytest_toml_evidence_and_custom_naming_feed_static_context_discovery() {
     let root = tempfile::tempdir().unwrap();

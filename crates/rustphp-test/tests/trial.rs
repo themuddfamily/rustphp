@@ -5,6 +5,8 @@
 //! tests/test_broken.py` (Twisted 24.3, Python 3.12) run in
 //! `fixtures/trial/project`.
 
+#![cfg(feature = "python")]
+
 use std::path::{Path, PathBuf};
 
 use rustphp_test::*;
