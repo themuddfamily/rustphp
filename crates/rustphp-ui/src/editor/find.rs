@@ -6,7 +6,7 @@
 use rustphp_core::{TextRange, TextSize};
 use rustphp_text::Edit;
 
-use super::state::{map_offset, Caret, EditorState, LastOp};
+use super::state::{map_offset, Caret, EditorState, Language, LastOp};
 #[path = "find_filter.rs"]
 mod find_filter;
 use find_filter::Contexts;
@@ -157,12 +157,21 @@ fn to_range(r: std::ops::Range<usize>) -> TextRange {
 
 /// All matches of `query` in `text` (inside `opts.scope`), at most [`MAX_MATCHES`].
 pub fn find_matches(text: &str, query: &str, opts: &FindOptions) -> Result<Vec<TextRange>, String> {
+    find_matches_for_language(text, query, opts, Language::Python)
+}
+
+fn find_matches_for_language(
+    text: &str,
+    query: &str,
+    opts: &FindOptions,
+    language: Language,
+) -> Result<Vec<TextRange>, String> {
     if query.is_empty() {
         return Ok(Vec::new());
     }
     let re = compile(query, opts)?;
     let (start, end) = scope_bounds(text, opts.scope);
-    let contexts = Contexts::new(text, opts.filter);
+    let contexts = Contexts::new(text, opts.filter, language);
     Ok(match_ranges(&re, text, start, end)
         .map(to_range)
         .filter(|range| contexts.accepts(*range))
@@ -356,7 +365,9 @@ const MAX_PREVIEW_BYTES: usize = 256 * 1024;
 impl EditorState {
     fn check_find_filter(&self, opts: &FindOptions) -> Result<(), String> {
         if opts.filter != SearchFilter::Anywhere && !supports_filter(self.language) {
-            return Err("Comment/string search filters are available for Python and Cython".into());
+            return Err(
+                "Comment/string search filters are available for Python, Cython and PHP".into(),
+            );
         }
         Ok(())
     }
@@ -378,7 +389,7 @@ impl EditorState {
         let re = compile(query, opts)?;
         let text = self.doc.text();
         let (start, end) = scope_bounds(&text, opts.scope);
-        let contexts = Contexts::new(&text, opts.filter);
+        let contexts = Contexts::new(&text, opts.filter, self.language);
         let limit = limit.min(MAX_PREVIEW_ROWS);
         let mut used = 0usize;
         for range in match_ranges(&re, &text, start, end)
@@ -422,7 +433,7 @@ impl EditorState {
     /// All matches of `query` in the document (inside `opts.scope`).
     pub fn find_matches(&self, query: &str, opts: &FindOptions) -> Result<Vec<TextRange>, String> {
         self.check_find_filter(opts)?;
-        find_matches(&self.doc.text(), query, opts)
+        find_matches_for_language(&self.doc.text(), query, opts, self.language)
     }
 
     /// Selects the next (or previous) match after (before) the primary caret,
@@ -443,7 +454,7 @@ impl EditorState {
         let text = self.doc.text();
         let (start, end) = scope_bounds(&text, opts.scope);
         // Every match counts (not only the first MAX_MATCHES that are highlighted).
-        let contexts = Contexts::new(&text, opts.filter);
+        let contexts = Contexts::new(&text, opts.filter, self.language);
         let all = || {
             match_ranges(&re, &text, start, end)
                 .map(to_range)
@@ -501,7 +512,7 @@ impl EditorState {
         let text = self.doc.text();
         let (start, end) = scope_bounds(&text, opts.scope);
         let k = self.primary().range();
-        let contexts = Contexts::new(&text, opts.filter);
+        let contexts = Contexts::new(&text, opts.filter, self.language);
         let hit = match_ranges(&re, &text, start, end)
             .map(to_range)
             .filter(|range| contexts.accepts(*range))
@@ -547,7 +558,7 @@ impl EditorState {
         let re = compile(query, opts)?;
         let text = self.doc.text();
         let (start, end) = scope_bounds(&text, opts.scope);
-        let contexts = Contexts::new(&text, opts.filter);
+        let contexts = Contexts::new(&text, opts.filter, self.language);
         let edits: Vec<Edit> = match_ranges(&re, &text, start, end)
             .map(to_range)
             .filter(|range| contexts.accepts(*range))
