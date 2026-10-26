@@ -154,6 +154,7 @@ mod tests {
         assert!(!e.undo());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn first_extend_selects_hump_then_existing_extension_and_shrink_restore_steps() {
         let mut e = EditorState::from_text("fooBar(x)", Language::Python);
@@ -168,6 +169,21 @@ mod tests {
         assert_eq!(e.doc.slice(e.primary().range()), "Bar");
         e.shrink_selection();
         assert_eq!(e.carets, initial);
+    }
+
+    #[test]
+    fn php_camel_hump_extension_and_shrink_keep_variable_and_document() {
+        let source = "<?php\n$fooBar = 1;\n";
+        let mut editor = EditorState::from_text(source, Language::Php);
+        let offset = source.find("Bar").unwrap() + 1;
+        editor.set_carets(vec![Caret::at(TextSize::new(offset as u32))]);
+        let initial = editor.carets.clone();
+        assert!(editor.extend_word_selection_with_opts(&opts()));
+        assert_eq!(editor.doc.slice(editor.primary().range()), "Bar");
+        editor.shrink_selection();
+        assert_eq!(editor.carets, initial);
+        assert_eq!(editor.doc.text(), source);
+        assert!(!editor.undo());
     }
 
     #[test]
