@@ -2713,6 +2713,7 @@ mod tests {
         assert!(!crate::port::is_leased(port));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn failed_child_keeps_lease_until_session_teardown() {
         let Some(py) = python_with_debugpy() else {
@@ -2739,6 +2740,7 @@ mod tests {
         assert!(!crate::port::is_leased(port));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn simultaneous_debugpy_sessions_keep_their_markers_frames_and_ports() {
         let Some(py) = python_with_debugpy() else {
