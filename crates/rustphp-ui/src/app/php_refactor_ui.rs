@@ -1001,6 +1001,7 @@ mod tests {
         let mut app = IdeApp::new(Settings::default(), None);
         app.project = Some(Project {
             tree: ProjectTree::new(dir.clone()),
+            #[cfg(feature = "python")]
             analysis: Arc::new(Analysis::for_project(&dir)),
             root: dir.clone(),
             run_configs: RunConfigStore::default(),
