@@ -951,6 +951,7 @@ mod review_tests {
             2
         );
     }
+    #[cfg(feature = "python")]
     #[test]
     fn all_six_filters_use_python_tokens_including_fstring_expression_code() {
         let source = "needle = \"needle\" # needle\nf\"needle {needle} { 'needle' }\"\n'''needle\nneedle'''\n";
@@ -992,8 +993,10 @@ mod review_tests {
     }
     #[test]
     fn filters_precede_highlight_cap_and_preserve_navigation_and_exclusions() {
-        let source = "needle = 0\n".repeat(MAX_MATCHES + 1) + "# needle\n# needle\n";
-        let mut state = EditorState::from_text(&source, super::super::Language::Python);
+        let source = "<?php\n".to_owned()
+            + &"$needle = 0;\n".repeat(MAX_MATCHES + 1)
+            + "// needle\n// needle\n";
+        let mut state = EditorState::from_text(&source, Language::Php);
         let options = FindOptions {
             filter: SearchFilter::Comments,
             ..opts()
@@ -1015,67 +1018,69 @@ mod review_tests {
                 .unwrap(),
             1
         );
-        assert!(state.doc.text().ends_with("# changed\n# needle\n"));
-        assert!(state.doc.text().starts_with("needle = 0\n"));
+        assert!(state.doc.text().ends_with("// changed\n// needle\n"));
+        assert!(state.doc.text().starts_with("<?php\n$needle = 0;\n"));
         assert!(state.undo());
         assert_eq!(state.doc.text(), source);
     }
     #[test]
     fn multiline_dot_and_cross_category_matches_have_explicit_boundaries() {
-        let source = "x = \"π\" # comment\ny = \"😀\"\n";
+        let source = "<?php\n$x = \"π\"; // comment\n$y = \"😀\";\n";
+        let state = EditorState::from_text(source, Language::Php);
         let regex = FindOptions {
             regex: true,
             ..opts()
         };
-        assert!(find_matches(source, "π.*😀", &regex).unwrap().is_empty());
+        assert!(state.find_matches("π.*😀", &regex).unwrap().is_empty());
         let multiline = FindOptions {
             multiline: true,
             ..regex.clone()
         };
-        assert_eq!(find_matches(source, "π.*😀", &multiline).unwrap().len(), 1);
+        assert_eq!(state.find_matches("π.*😀", &multiline).unwrap().len(), 1);
         let strings = FindOptions {
             filter: SearchFilter::Strings,
             ..multiline.clone()
         };
-        assert!(find_matches(source, "π.*😀", &strings).unwrap().is_empty());
+        assert!(state.find_matches("π.*😀", &strings).unwrap().is_empty());
         let excluded = FindOptions {
             filter: SearchFilter::ExceptComments,
             ..multiline
         };
-        assert!(find_matches(source, "π.*😀", &excluded).unwrap().is_empty());
+        assert!(state.find_matches("π.*😀", &excluded).unwrap().is_empty());
+        let state = EditorState::from_text("<?php 'π'", Language::Php);
         assert_eq!(
-            find_matches(
-                "'π'",
-                "$",
-                &FindOptions {
-                    regex: true,
-                    filter: SearchFilter::Strings,
-                    ..opts()
-                }
-            )
-            .unwrap()
-            .len(),
+            state
+                .find_matches(
+                    "$",
+                    &FindOptions {
+                        regex: true,
+                        filter: SearchFilter::Strings,
+                        ..opts()
+                    }
+                )
+                .unwrap()
+                .len(),
             0
         );
         assert_eq!(
-            find_matches(
-                "'π'",
-                "$",
-                &FindOptions {
-                    regex: true,
-                    filter: SearchFilter::ExceptStrings,
-                    ..opts()
-                }
-            )
-            .unwrap()
-            .len(),
+            state
+                .find_matches(
+                    "$",
+                    &FindOptions {
+                        regex: true,
+                        filter: SearchFilter::ExceptStrings,
+                        ..opts()
+                    }
+                )
+                .unwrap()
+                .len(),
             1
         );
     }
     #[test]
     fn immutable_preview_uses_actual_groups_case_scope_and_exclusions() {
-        let source = "snake_case snake_case\n# snake_case\n";
-        let mut state = EditorState::from_text(source, super::super::Language::Python);
+        let source = "<?php\n$snake_case = $snake_case;\n// snake_case\n";
+        let mut state = EditorState::from_text(source, Language::Php);
         let options = FindOptions {
             regex: true,
             filter: SearchFilter::ExceptComments,
@@ -1099,7 +1104,10 @@ mod review_tests {
                 .unwrap(),
             1
         );
-        assert_eq!(state.doc.text(), "CASE-snake snake_case\n# snake_case\n");
+        assert_eq!(
+            state.doc.text(),
+            "<?php\n$CASE-snake = $snake_case;\n// snake_case\n"
+        );
         let state = EditorState::from_text("foo Foo FOO", super::super::Language::PlainText);
         let options = FindOptions {
             preserve_case: true,
@@ -1114,12 +1122,17 @@ mod review_tests {
     }
     #[test]
     fn readonly_replace_all_reports_zero_and_preview_remains_available() {
-        let mut state = EditorState::from_text("foo foo", super::super::Language::PlainText);
+        let source = "<?php\n// foo foo\n";
+        let mut state = EditorState::from_text(source, Language::Php);
+        let options = FindOptions {
+            filter: SearchFilter::Comments,
+            ..opts()
+        };
         state.doc.set_read_only(true);
         let carets = state.carets.clone();
         assert_eq!(
             state
-                .replacement_preview("foo", "bar", &opts(), &[], 3)
+                .replacement_preview("foo", "bar", &options, &[], 3)
                 .unwrap()
                 .rows
                 .len(),
@@ -1127,19 +1140,19 @@ mod review_tests {
         );
         assert!(!state.read_only_refused);
         assert_eq!(
-            state.replace_all_with("foo", "bar", &opts(), &[]).unwrap(),
+            state.replace_all_with("foo", "bar", &options, &[]).unwrap(),
             0
         );
         assert!(state.read_only_refused);
-        assert_eq!(state.doc.text(), "foo foo");
+        assert_eq!(state.doc.text(), source);
         assert_eq!(state.carets, carets);
         assert!(!state.doc.can_undo());
         assert!(state
-            .replacement_preview("", "x", &opts(), &[], 3)
+            .replacement_preview("", "x", &options, &[], 3)
             .unwrap()
             .rows
             .is_empty());
-        assert_eq!(state.replace_all_with("", "x", &opts(), &[]).unwrap(), 0);
+        assert_eq!(state.replace_all_with("", "x", &options, &[]).unwrap(), 0);
     }
     #[test]
     fn preview_output_is_bounded_and_unsupported_filter_is_explicit() {
