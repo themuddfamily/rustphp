@@ -1,10 +1,12 @@
 //! Import-only workflows share the semantic unused-binding authority, style
 //! renderer and checked edit/Undo boundary. No formatter subprocess is needed.
 use super::*;
+#[cfg(feature = "python")]
 use rustphp_refactor::refactor2::FileOp;
 
 #[derive(Default)]
 pub(super) struct State {
+    #[cfg(feature = "python")]
     pending: Option<(rustphp_text::DocumentId, u64, f64)>,
 }
 impl IdeApp {
@@ -13,30 +15,33 @@ impl IdeApp {
             self.php_optimize_imports(i);
             return;
         }
-        let Some(i) = self.active else { return };
-        if self.tabs[i].state.doc.is_read_only() {
-            self.set_status("Cannot optimize read-only imports");
-            return;
-        }
-        let Some((analysis, file)) = self.analysis_file(i) else {
-            return;
-        };
-        let edits = self.import_workflow_edits(&analysis, &file);
-        if edits.is_empty() {
-            self.set_status("Imports are already optimized");
-            return;
-        }
-        if self.settings.code_style.preview_optimize_imports {
-            self.preview_file_ops(
-                vec![FileOp::Edit(file.path.clone(), edits)],
-                "Optimize Imports",
-            );
-        } else {
-            self.tabs[i]
-                .state
-                .apply_text_edits(edits, "Optimize Imports");
-            self.set_status("Imports optimized");
-            self.editor_format_notification("Imports optimized");
+        #[cfg(feature = "python")]
+        {
+            let Some(i) = self.active else { return };
+            if self.tabs[i].state.doc.is_read_only() {
+                self.set_status("Cannot optimize read-only imports");
+                return;
+            }
+            let Some((analysis, file)) = self.analysis_file(i) else {
+                return;
+            };
+            let edits = self.import_workflow_edits(&analysis, &file);
+            if edits.is_empty() {
+                self.set_status("Imports are already optimized");
+                return;
+            }
+            if self.settings.code_style.preview_optimize_imports {
+                self.preview_file_ops(
+                    vec![FileOp::Edit(file.path.clone(), edits)],
+                    "Optimize Imports",
+                );
+            } else {
+                self.tabs[i]
+                    .state
+                    .apply_text_edits(edits, "Optimize Imports");
+                self.set_status("Imports optimized");
+                self.editor_format_notification("Imports optimized");
+            }
         }
     }
     #[cfg(feature = "python")]
@@ -77,14 +82,7 @@ impl IdeApp {
             &options,
         )
     }
-    #[cfg(not(feature = "python"))]
-    fn import_workflow_edits(
-        &self,
-        _analysis: &rustphp_semantic::Analysis,
-        _file: &Arc<rustphp_semantic::FileInfo>,
-    ) -> Vec<rustphp_semantic::edit_helpers::Edit> {
-        Vec::new()
-    }
+    #[cfg(feature = "python")]
     pub(super) fn import_workflow_frame(
         &mut self,
         i: usize,
@@ -148,6 +146,17 @@ impl IdeApp {
             .state
             .apply_text_edits(edits, "Optimize imports on the fly");
     }
+    #[cfg(not(feature = "python"))]
+    pub(super) fn import_workflow_frame(
+        &mut self,
+        _i: usize,
+        _typed: &str,
+        _now: f64,
+        _focused: bool,
+        _ctx: &egui::Context,
+    ) {
+    }
+    #[cfg(feature = "python")]
     pub(super) fn optimize_checked_commit_imports(&mut self) -> Result<(), String> {
         let project = self.project.as_ref().ok_or("No project")?;
         let analysis = project.analysis.clone();
@@ -241,9 +250,15 @@ impl IdeApp {
             Err(errors.join("; "))
         }
     }
+    #[cfg(not(feature = "python"))]
+    pub(super) fn optimize_checked_commit_imports(&mut self) -> Result<(), String> {
+        // The shared commit callers optimize checked PHP files separately.
+        Ok(())
+    }
 }
 
 impl IdeApp {
+    #[cfg(feature = "python")]
     pub(super) fn start_automatic_import(&mut self, i: usize, typed: &str) {
         if self.tabs[i].state.doc.is_read_only() || self.tabs[i].state.language != Language::Python
         {
@@ -312,6 +327,10 @@ impl IdeApp {
             true,
         );
     }
+    #[cfg(not(feature = "python"))]
+    pub(super) fn start_automatic_import(&mut self, _i: usize, _typed: &str) {}
+
+    #[cfg(feature = "python")]
     pub(super) fn accept_unambiguous_import(
         &mut self,
         result: Vec<rustphp_semantic::completion2::ImportCompletion>,
@@ -381,6 +400,7 @@ impl IdeApp {
 
 /// Class-qualified static methods use the same import/edit acceptance path as
 /// class candidates: import the owner, insert Owner.method, never a bare method.
+#[cfg(feature = "python")]
 pub(super) fn static_import_candidates(
     db: &rustphp_semantic::Analysis,
     file: &Arc<rustphp_semantic::FileInfo>,
@@ -464,6 +484,34 @@ pub(super) fn static_import_candidates(
         }
     }
     output
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn php_optimizer_remains_available_without_python_analysis() {
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.push_tab(EditorState::from_text(
+            "<?php\nuse B\\Unused;\nuse A\\Used;\nnew Used();\n",
+            Language::Php,
+        ));
+        app.active = Some(0);
+        app.optimize_imports_action();
+        assert_eq!(app.tabs[0].state.doc.text(), "<?php\nuse A\\Used;\nnew Used();\n");
+        assert!(app.tabs[0].state.undo());
+        assert_eq!(
+            app.tabs[0].state.doc.text(),
+            "<?php\nuse B\\Unused;\nuse A\\Used;\nnew Used();\n"
+        );
+    }
+
+    #[test]
+    fn python_commit_hook_does_not_block_php_only_commits() {
+        let mut app = IdeApp::new(Settings::default(), None);
+        assert!(app.optimize_checked_commit_imports().is_ok());
+    }
 }
 
 #[cfg(all(test, feature = "python"))]
