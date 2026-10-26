@@ -166,15 +166,24 @@ impl IdeApp {
         if let Some(policy) = policy.as_mut() {
             policy.batch = true;
             if code != "*" {
-                policy.profile.inspections.entry(code.clone()).or_default().enabled = true;
+                policy
+                    .profile
+                    .inspections
+                    .entry(code.clone())
+                    .or_default()
+                    .enabled = true;
             }
         }
         #[cfg(feature = "python")]
-        { inputs.inspections.policy = policy.clone(); }
+        {
+            inputs.inspections.policy = policy.clone();
+        }
         self.bg.problems.infrastructure.policy = policy.clone();
         let grammar = code == "Grammar" || (code == "*" && self.settings.inspections.grammar);
         #[cfg(feature = "python")]
-        { inputs.grammar = grammar; }
+        {
+            inputs.grammar = grammar;
+        }
         let grammar_policy = if grammar {
             match grammar_policy::configured(&self.settings.inspections) {
                 Ok(policy) => Some(policy),
@@ -183,9 +192,13 @@ impl IdeApp {
                     return;
                 }
             }
-        } else { None };
+        } else {
+            None
+        };
         #[cfg(feature = "python")]
-        { inputs.grammar_policy = grammar_policy.clone(); }
+        {
+            inputs.grammar_policy = grammar_policy.clone();
+        }
         let dictionary = (code == "SpellCheckingInspection"
             || (code == "*" && self.settings.inspections.spelling))
             .then(|| spell_dictionary_for(Some(&root)));
@@ -332,10 +345,17 @@ impl IdeApp {
             policy.batch = true;
         }
         let disabled = self.settings.inspections.disabled_inspections.clone();
-        let dictionary = self.settings.inspections.spelling.then(|| spell_dictionary_for(Some(&root)));
+        let dictionary = self
+            .settings
+            .inspections
+            .spelling
+            .then(|| spell_dictionary_for(Some(&root)));
         let php_policy = rustphp_analysis::inspections::infrastructure::Policy::from_settings(
-            &self.settings.inspections.profiles, Some(&root), true,
-        ).ok();
+            &self.settings.inspections.profiles,
+            Some(&root),
+            true,
+        )
+        .ok();
         let php_db = self.php_index_db();
         let php_options = self.php_options();
         let open_php: std::collections::BTreeMap<PathBuf, String> = self
