@@ -103,6 +103,7 @@ mod configuration_types_ui;
 #[cfg(test)]
 mod console_accessibility_tests;
 mod console_exec;
+#[cfg(feature = "python")]
 mod conversion_ui;
 mod copy_reference_paths;
 mod copyright_ui;
@@ -784,6 +785,7 @@ enum Dialog {
     #[cfg(feature = "python")]
     Rename(Box<rename_ui::RenameDialogState>),
     Inline(Box<inline_ui::InlineState>),
+    #[cfg(feature = "python")]
     Conversion(Box<conversion_ui::ConversionState>),
     /// Refactoring Preview of a rename.
     #[cfg(feature = "python")]
@@ -804,6 +806,7 @@ enum Dialog {
         text: String,
     },
     Extract(Box<extract_ui::ExtractState>),
+    #[cfg(feature = "python")]
     ChangeSignature(Box<signature_ui::ChangeSignatureState>),
     /// Safe Delete found usages: "Delete Anyway" or cancel.
     #[cfg(feature = "python")]
@@ -11778,6 +11781,7 @@ impl IdeApp {
                 }
             }
             Dialog::Extract(state) => self.draw_extract_dialog(ctx, state),
+            #[cfg(feature = "python")]
             Dialog::ChangeSignature(st) => self.draw_change_signature(ctx, st),
             #[cfg(feature = "python")]
             Dialog::SafeDelete(st) => self.draw_safe_delete(ctx, st),
@@ -11842,6 +11846,7 @@ impl IdeApp {
             #[cfg(feature = "python")]
             Dialog::Rename(st) => self.rename_dialog(ctx, st),
             Dialog::Inline(state) => self.inline_dialog(ctx, state),
+            #[cfg(feature = "python")]
             Dialog::Conversion(state) => self.conversion_dialog(ctx, state),
             #[cfg(feature = "python")]
             Dialog::RenamePreview(st) => self.rename_preview_dialog(ctx, st),
