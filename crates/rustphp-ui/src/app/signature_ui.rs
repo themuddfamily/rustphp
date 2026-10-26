@@ -3,10 +3,14 @@
 //! one step to the definition and every call site in the project.
 
 use super::*;
+#[cfg(feature = "python")]
 use crate::a11y::AccessibleCombo;
+#[cfg(feature = "python")]
 use crate::a11y::DialogWindow;
+#[cfg(feature = "python")]
 use rustphp_refactor::change_signature::{self, ParamKind, SigParam, SignatureModel};
 
+#[cfg(feature = "python")]
 pub(super) struct ChangeSignatureState {
     pub path: PathBuf,
     pub model: SignatureModel,
@@ -19,6 +23,7 @@ pub(super) struct ChangeSignatureState {
     pub error: Option<String>,
 }
 
+#[cfg(feature = "python")]
 fn kind_label(kind: ParamKind) -> &'static str {
     match kind {
         ParamKind::PositionalOnly => "positional-only",
@@ -29,12 +34,14 @@ fn kind_label(kind: ParamKind) -> &'static str {
     }
 }
 
+#[cfg(feature = "python")]
 enum RowOp {
     Up(usize),
     Down(usize),
     Remove(usize),
 }
 
+#[cfg(feature = "python")]
 impl IdeApp {
     /// Ctrl+F6: opens Change Signature for the function around the caret.
     pub(super) fn open_change_signature(&mut self) {
@@ -280,7 +287,17 @@ impl IdeApp {
     }
 }
 
-#[cfg(test)]
+#[cfg(not(feature = "python"))]
+impl IdeApp {
+    /// Ctrl+F6 uses the native PHP Change Signature dialog in PHP-only builds.
+    pub(super) fn open_change_signature(&mut self) {
+        if !self.php_refactor_action(Action::ChangeSignature) {
+            self.set_status("Change Signature works for PHP files in a project");
+        }
+    }
+}
+
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
 
@@ -374,6 +391,34 @@ mod tests {
         ] {
             assert!(shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text().contains(label))),"missing {label}");
         }
+        assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn change_signature_opens_native_php_dialog_without_editing_source() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("main.php");
+        let text = "<?php\nfunction send(int $value): int { return $value; }\nsend(1);\n";
+        std::fs::write(&path, text).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        let mut app = IdeApp::new(settings, Some(root.path().to_owned()));
+        app.open_file(&path);
+        let index = app.active.unwrap();
+        app.tabs[index]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(
+                text.find("send").unwrap() as u32,
+            ))]);
+
+        app.open_change_signature();
+
+        assert!(matches!(app.dialog, Dialog::PhpRefactor(_)));
         assert_eq!(std::fs::read_to_string(path).unwrap(), text);
     }
 }
