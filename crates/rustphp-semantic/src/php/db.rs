@@ -849,7 +849,7 @@ impl PhpDb {
                     && alias
                         .trait_fqn
                         .as_ref()
-                        .map_or(true, |f| f.eq_ignore_ascii_case(name))
+                        .is_none_or(|f| f.eq_ignore_ascii_case(name))
             });
             let match_method = source
                 .flat_map(|(name, methods)| methods.iter().map(move |m| (name, m)))
