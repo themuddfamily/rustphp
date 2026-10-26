@@ -39,6 +39,7 @@ mod php_only_query_tests {
         let _: fn(&mut IdeApp, usize) = IdeApp::apply_intention;
         let _: fn(&mut IdeApp, usize) = IdeApp::apply_choice;
         let _: fn(&mut IdeApp, std::path::PathBuf) = IdeApp::open_tree_rename;
+        let _: fn(&mut IdeApp, super::Action) -> bool = IdeApp::php_refactor_action;
         let _: fn(&IdeApp) -> &super::usage_results_ui::UsageUi = |app| &app.usage_ui;
         let _: fn(&IdeApp) -> bool = IdeApp::python_analysis_idle;
         let _: fn(&Project) -> &std::path::PathBuf = |project| &project.root;
@@ -231,6 +232,7 @@ mod manage_py_console;
 #[cfg(test)]
 mod markdown_preview_connected_tests;
 mod markdown_ui;
+#[cfg(feature = "python")]
 mod member_refactoring_ui;
 mod menu_customization;
 #[cfg(test)]
@@ -595,6 +597,7 @@ enum ChoiceKind {
     DeleteLayout,
 }
 
+#[cfg(feature = "python")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum MemberRefactoring {
     PullUp,
@@ -834,6 +837,7 @@ enum Dialog {
     EncodingReload(encoding_ui::EncodingReloadRequest),
     TrustProject(PathBuf),
     /// Captured member selection and physical destinations.
+    #[cfg(feature = "python")]
     Members(Box<member_refactoring_ui::MemberState>),
     Reformat(Box<reformat_workflows::ReformatState>),
     Move(Box<move_ui::MoveState>),
@@ -7653,15 +7657,32 @@ impl IdeApp {
             }
             FillParagraph => self.fill_paragraph(),
             RefactorThis => self.open_refactor_this(),
+            #[cfg(feature = "python")]
             PullMembersUp => self.open_member_refactoring(MemberRefactoring::PullUp),
+            #[cfg(not(feature = "python"))]
+            PullMembersUp => {
+                if !self.php_refactor_action(Action::PullMembersUp) {
+                    self.set_status("No PHP member to pull up at the caret");
+                }
+            }
+            #[cfg(feature = "python")]
             PushMembersDown => self.open_member_refactoring(MemberRefactoring::PushDown),
+            #[cfg(not(feature = "python"))]
+            PushMembersDown => {
+                if !self.php_refactor_action(Action::PushMembersDown) {
+                    self.set_status("No PHP member to push down at the caret");
+                }
+            }
             ExtractSuperclass => {
                 if let Some(tab) = self.active.and_then(|index| self.tabs.get(index)) {
                     let range = TextRange::empty(tab.state.primary().head());
                     self.open_extract_dialog(extract_ui::ExtractRequest::Superclass, range);
                 }
             }
+            #[cfg(feature = "python")]
             MakeAbstract => self.make_member_abstract(),
+            #[cfg(not(feature = "python"))]
+            MakeAbstract => self.set_status("Make Abstract is not available for PHP members"),
             OverrideMethods => {
                 let Some(i) = self.active else { return };
                 if self.tabs[i].state.language == Language::Php {
@@ -12372,6 +12393,7 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
+            #[cfg(feature = "python")]
             Dialog::Members(state) => self.draw_member_refactoring(ctx, state),
             Dialog::Reformat(state) => self.draw_reformat_dialog(ctx, state),
             Dialog::Move(state) => self.draw_move_dialog(ctx, state),
