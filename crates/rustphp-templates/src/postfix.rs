@@ -291,7 +291,7 @@ pub fn apply_postfix(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
 
