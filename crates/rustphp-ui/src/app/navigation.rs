@@ -26,6 +26,7 @@ const TOOL_WINDOWS: &[(&str, Action)] = &[
     ("Debug", Action::ToggleDebugView),
     ("Problems", Action::ToggleProblemsView),
     ("Terminal", Action::ToggleTerminal),
+    #[cfg(feature = "python")]
     ("Python Console", Action::TogglePythonConsole),
     ("Git", Action::ToggleGitView),
     ("TODO", Action::ToggleTodoView),
@@ -33,6 +34,7 @@ const TOOL_WINDOWS: &[(&str, Action)] = &[
     ("Notifications", Action::ToggleNotificationsView),
     ("AI Assistant", Action::ToggleAiAssistant),
     ("Learn", Action::LearnIdeFeatures),
+    #[cfg(feature = "python")]
     ("Python Packages", Action::TogglePythonPackages),
     ("Composer", Action::ToggleComposerView),
     ("npm", Action::ToggleNpmView),
@@ -46,6 +48,7 @@ const TOOL_WINDOWS: &[(&str, Action)] = &[
     ("Endpoints", Action::ToggleEndpointsView),
     ("Diagram", Action::ToggleDiagramView),
     ("Documentation", Action::ToggleDocumentationView),
+    #[cfg(feature = "python")]
     ("SciView", Action::ToggleSciView),
     ("Branches", Action::ToggleBranchesView),
     ("Pull Requests", Action::GitHubPullRequests),
@@ -368,6 +371,7 @@ impl IdeApp {
         {
             return split(&t.state.doc.text());
         }
+        #[cfg(feature = "python")]
         if path.starts_with("<typeshed>") {
             if let Some(f) = self
                 .project
@@ -552,12 +556,15 @@ impl IdeApp {
         {
             return t.state.doc.line_of(offset) + 1;
         }
+        #[cfg(feature = "python")]
         let text: Option<String> = self
             .project
             .as_ref()
             .and_then(|p| p.analysis.file_for_path(path))
             .map(|f| f.text.to_string())
             .or_else(|| std::fs::read_to_string(path).ok());
+        #[cfg(not(feature = "python"))]
+        let text = std::fs::read_to_string(path).ok();
         // Counted in bytes: the offset need not be a char boundary of a text that changed on disk.
         text.map(|t| {
             t.as_bytes()[..usize::from(offset).min(t.len())]
@@ -627,6 +634,7 @@ impl IdeApp {
     /// Show Usages: one usage is opened, several are listed in a popup at
     /// the caret (with "Open in Find Window"). Also what Ctrl+B / Ctrl+Click
     /// do on a declaration.
+    #[cfg(feature = "python")]
     pub(super) fn show_usages_at(&mut self, offset: TextSize) {
         let Some(i) = self.active else { return };
         self.sync_analysis_now();
@@ -704,6 +712,13 @@ impl IdeApp {
         }
     }
 
+    #[cfg(not(feature = "python"))]
+    pub(super) fn show_usages_at(&mut self, _offset: TextSize) {
+        if !self.php_native_find_usages() {
+            self.set_status("Cannot find usages of the symbol at the caret");
+        }
+    }
+
     /// A row of a `ChoiceKind::Nav` popup was chosen.
     pub(super) fn apply_nav_choice(&mut self, idx: usize) {
         match self.nav.choices.get(idx).cloned() {
@@ -746,19 +761,24 @@ impl IdeApp {
         if self.web_type_definition() {
             return;
         }
-        self.sync_analysis_now();
-        let Some(i) = self.active else { return };
-        let caret = self.tabs[i].state.primary().head();
-        let Some((analysis, file)) = self.analysis_file(i) else {
-            self.set_status("Go to Type Declaration works on Python files in a project");
-            return;
-        };
-        let locs = features::type_definition_at(&analysis, &file, caret);
-        self.choose_locations(
-            locs,
-            "Choose Type Declaration",
-            "Cannot find type declaration",
-        );
+        #[cfg(feature = "python")]
+        {
+            self.sync_analysis_now();
+            let Some(i) = self.active else { return };
+            let caret = self.tabs[i].state.primary().head();
+            let Some((analysis, file)) = self.analysis_file(i) else {
+                self.set_status("Go to Type Declaration works on Python files in a project");
+                return;
+            };
+            let locs = features::type_definition_at(&analysis, &file, caret);
+            self.choose_locations(
+                locs,
+                "Choose Type Declaration",
+                "Cannot find type declaration",
+            );
+        }
+        #[cfg(not(feature = "python"))]
+        self.set_status("Cannot find type declaration");
     }
 
     /// Go to Test (Ctrl+Shift+T): from a module to its tests, from a test to
@@ -889,6 +909,7 @@ impl IdeApp {
     /// closed files are rewritten on disk. Either way the previous text is kept
     /// as a Local History snapshot.
     pub(super) fn apply_file_edits(&mut self, edits: FileEdits, label: &str) {
+        #[cfg(feature = "python")]
         let analysis = self.project.as_ref().map(|p| p.analysis.clone());
         let before = format!("Before {label}");
         let (mut count, mut files, mut on_disk) = (0usize, 0usize, 0usize);
@@ -929,6 +950,7 @@ impl IdeApp {
                 count += n;
                 files += 1;
                 on_disk += 1;
+                #[cfg(feature = "python")]
                 if let Some(a) = &analysis {
                     a.close_file(&path);
                 }
@@ -1187,6 +1209,7 @@ mod recent_navigation_connected_tests;
 
 impl IdeApp {
     /// Explicit counterpart navigation never turns a declaration into Show Usages.
+    #[cfg(feature = "python")]
     pub(super) fn go_to_source_or_stub(&mut self) {
         let Some(index) = self.active else { return };
         let offset = self.tabs[index].state.primary().head();
@@ -1197,5 +1220,25 @@ impl IdeApp {
             features::source_stub_counterpart_at(&analysis, &file, offset),
             "No matching source or stub declaration",
         );
+    }
+
+    #[cfg(not(feature = "python"))]
+    pub(super) fn go_to_source_or_stub(&mut self) {
+        self.set_status("Source/stub navigation requires Python support");
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_navigation_tests {
+    use super::*;
+
+    #[test]
+    fn native_usages_remain_callable_without_python_tools() {
+        let _: fn(&mut IdeApp, TextSize) = IdeApp::show_usages_at;
+        let _: fn(&mut IdeApp) -> bool = IdeApp::php_native_find_usages;
+        assert!(TOOL_WINDOWS.iter().any(|(name, _)| *name == "Composer"));
+        assert!(!TOOL_WINDOWS.iter().any(|(name, _)| {
+            matches!(*name, "Python Console" | "Python Packages" | "SciView")
+        }));
     }
 }
