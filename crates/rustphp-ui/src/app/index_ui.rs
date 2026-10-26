@@ -365,7 +365,10 @@ impl IdeApp {
         }
         #[cfg(feature = "python")]
         {
-            crate::performance_trace::mode(self.settings.power_save_mode, self.symbol_indexes.busy());
+            crate::performance_trace::mode(
+                self.settings.power_save_mode,
+                self.symbol_indexes.busy(),
+            );
             self.symbol_indexes.poll();
             // Cheap: the snapshot only shares what the index jobs computed.
             let snapshot = self.symbol_indexes.snapshot();
