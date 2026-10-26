@@ -224,7 +224,7 @@ impl ComposeTarget {
                 })
                 .collect()
         };
-        let base = files[0].parent().unwrap_or(project_root);
+        let base = files[0].parent().unwrap_or(project_root).to_path_buf();
         let mut mappings = Vec::new();
         for file in files {
             if !std::fs::metadata(&file).is_ok_and(|metadata| metadata.len() <= 1024 * 1024) {
@@ -248,7 +248,7 @@ impl ComposeTarget {
                 let Some((source, target)) = compose_volume(volume) else {
                     continue;
                 };
-                let local = compose_local_path(base, source);
+                let local = compose_local_path(&base, source);
                 if !local.is_absolute() {
                     continue;
                 }
