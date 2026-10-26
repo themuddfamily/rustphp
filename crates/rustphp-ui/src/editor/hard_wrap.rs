@@ -11,6 +11,10 @@ impl EditorState {
         if opts.right_margin == 0 || self.is_large_file() {
             return;
         }
+        if self.language == Language::Php {
+            self.hard_wrap_php_comments(opts);
+            return;
+        }
         let text = self.doc.text();
         let (tokens, _) = tokenize(&text);
         let mut depth = 0usize;
@@ -146,6 +150,115 @@ impl EditorState {
             .collect();
         self.apply(edits, carets, EditGroup::Separate, Some("Hard Wrap"));
     }
+
+    fn hard_wrap_php_comments(&mut self, opts: &EditOptions) {
+        use rustphp_syntax::php::PhpTokenKind as K;
+
+        let text = self.doc.text();
+        let (tokens, _) = rustphp_syntax::php::tokenize(&text);
+        let mut lines: Vec<_> = self
+            .carets
+            .iter()
+            .map(|caret| self.doc.line_of(caret.head()))
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        let mut edits = Vec::new();
+        for line in lines {
+            let range = self.doc.line_range(line);
+            let body = self.doc.slice(range);
+            let indent = leading_whitespace(&body);
+            let start = usize::from(range.start());
+            let comment_start = TextSize::new((start + indent.len()) as u32);
+            let trimmed = body[indent.len()..].trim_start();
+            let prefix = match tokens
+                .iter()
+                .find(|token| token.range.contains(comment_start))
+            {
+                Some(token)
+                    if token.kind == K::Comment
+                        && token.range.start() == comment_start
+                        && trimmed.starts_with("//") =>
+                {
+                    format!("{indent}// ")
+                }
+                Some(token)
+                    if token.kind == K::DocComment
+                        && trimmed.starts_with('*')
+                        && !trimmed.starts_with("*/")
+                        && !trimmed.starts_with("* @") =>
+                {
+                    format!("{indent}* ")
+                }
+                _ => continue,
+            };
+            if protected_comment(&body) {
+                continue;
+            }
+            let min = prefix.len() - 1;
+            let mut segment = 0;
+            loop {
+                let mut column = if segment == 0 {
+                    0
+                } else {
+                    width(&prefix, opts.tab_size)
+                };
+                let mut last = None;
+                let mut over = false;
+                for (offset, ch) in body[segment..].char_indices() {
+                    let at = segment + offset;
+                    if matches!(ch, ' ' | '\t')
+                        && at > min
+                        && column <= opts.right_margin
+                        && !body[..at].ends_with([' ', '\t'])
+                    {
+                        last = Some(at);
+                    }
+                    column += char_width(ch, opts.tab_size.max(1), column);
+                    if column > opts.right_margin {
+                        over = true;
+                        break;
+                    }
+                }
+                if !over {
+                    break;
+                }
+                let Some(at) = last else { break };
+                let end = at
+                    + body[at..]
+                        .chars()
+                        .take_while(|ch| matches!(ch, ' ' | '\t'))
+                        .map(char::len_utf8)
+                        .sum::<usize>();
+                if end == body.len() {
+                    break;
+                }
+                edits.push(Edit::replace(
+                    TextRange::new(
+                        TextSize::new((start + at) as u32),
+                        TextSize::new((start + end) as u32),
+                    ),
+                    format!("\n{prefix}"),
+                ));
+                segment = end;
+            }
+        }
+        if edits.is_empty() {
+            return;
+        }
+        edits.sort_by_key(|edit| edit.range.start());
+        let carets = self
+            .carets
+            .iter()
+            .map(|caret| {
+                Caret::new(
+                    map_offset(&edits, caret.sel.anchor, true),
+                    map_offset(&edits, caret.sel.head, true),
+                )
+            })
+            .collect();
+        self.apply(edits, carets, EditGroup::Separate, Some("Hard Wrap"));
+    }
 }
 pub(crate) fn protected_comment(comment: &str) -> bool {
     let text = comment.to_ascii_lowercase();
@@ -165,7 +278,7 @@ pub(crate) fn protected_comment(comment: &str) -> bool {
     .iter()
     .any(|marker| text.contains(marker))
         || text
-            .trim_start_matches('#')
+            .trim_start_matches(|ch| matches!(ch, '#' | '/' | '*'))
             .split_whitespace()
             .next()
             .is_some_and(|word| matches!(word, "region" | "endregion"))
@@ -217,6 +330,7 @@ mod tests {
         assert!(e.redo());
         assert_eq!(e.selections(), after);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn python_comments_continue_prefix_but_strings_and_statements_remain_intact() {
         let mut e = EditorState::from_text("    # alpha beta", Language::Python);
@@ -234,6 +348,7 @@ mod tests {
             assert_eq!(e.doc.text(), format!("{text} delta"));
         }
     }
+    #[cfg(feature = "python")]
     #[test]
     fn python_implicit_continuation_wraps_at_token_whitespace() {
         let mut e = EditorState::from_text("values = [alpha, beta, gamm]", Language::Python);
@@ -271,6 +386,46 @@ mod tests {
         assert_eq!(e.doc.text(), "values = [alpha, beta, gamm]");
     }
     #[test]
+    fn php_comments_and_phpdoc_wrap_without_touching_strings_or_directives() {
+        let source = "<?php\n// alpha beta";
+        let mut line = EditorState::from_text(source, Language::Php);
+        end(&mut line);
+        line.insert_text(" gamma", &opts(15));
+        assert_eq!(line.doc.text(), "<?php\n// alpha beta\n// gamma");
+        assert!(line.undo());
+        assert_eq!(line.doc.text(), source);
+
+        let source = "<?php\n/**\n * alpha beta\n */\n";
+        let mut doc = EditorState::from_text(source, Language::Php);
+        doc.set_carets(vec![Caret::at(TextSize::new(
+            source.find("\n */").unwrap() as u32,
+        ))]);
+        doc.insert_text(" gamma", &opts(16));
+        assert_eq!(doc.doc.text(), "<?php\n/**\n * alpha beta\n * gamma\n */\n");
+        assert!(doc.undo());
+        assert_eq!(doc.doc.text(), source);
+
+        let source = "<?php\n$text = '// alpha beta';";
+        let mut string = EditorState::from_text(source, Language::Php);
+        string.set_carets(vec![Caret::at(TextSize::new(
+            source.find("';").unwrap() as u32
+        ))]);
+        string.insert_text(" gamma", &opts(12));
+        assert_eq!(string.doc.text(), "<?php\n$text = '// alpha beta gamma';");
+
+        for source in [
+            "<?php\n// region alpha beta gamma",
+            "<?php\n/**\n * @param alpha beta gamma\n */",
+        ] {
+            let mut directive = EditorState::from_text(source, Language::Php);
+            let offset = source.find(" gamma").unwrap() + " gamma".len();
+            directive.set_carets(vec![Caret::at(TextSize::new(offset as u32))]);
+            directive.hard_wrap_typed_lines(&opts(12));
+            assert_eq!(directive.doc.text(), source);
+        }
+    }
+
+    #[test]
     fn tabs_multiple_carets_disabled_and_read_only() {
         let mut e = EditorState::from_text("\tone two\n\tone two", Language::PlainText);
         e.set_carets(vec![Caret::at(TextSize::new(8)), Caret::at(e.doc.len())]);
@@ -305,6 +460,7 @@ mod tests {
             vec![79, 80, 120]
         );
     }
+    #[cfg(feature = "python")]
     #[test]
     fn physical_line_directives_are_preserved_while_comment_prose_wraps() {
         for text in [
