@@ -24,16 +24,16 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[cfg(not(feature = "python"))]
+use self::php_blocks as doc_blocks;
+#[cfg(not(feature = "python"))]
+pub use self::php_blocks::{BlockKind, DocBlock, Span, SpanStyle};
 use egui::text::{CCursor, LayoutJob, TextFormat};
 use egui::{Color32, FontFamily, FontId, Painter, Pos2, Rect, Stroke, Vec2};
 use rustphp_core::TextSize;
 use rustphp_highlight::{ColorScheme, HighlightTag};
 #[cfg(feature = "python")]
 use rustphp_semantic::doc_blocks::{self, BlockKind, DocBlock, Span, SpanStyle};
-#[cfg(not(feature = "python"))]
-use self::php_blocks as doc_blocks;
-#[cfg(not(feature = "python"))]
-pub use self::php_blocks::{BlockKind, DocBlock, Span, SpanStyle};
 use rustphp_semantic::php::{docs as php_docs, MemorySource, PhpDb};
 use rustphp_settings::EditorSettings;
 #[cfg(feature = "python")]
@@ -49,7 +49,12 @@ use crate::theme::{mono_family, rgb};
 #[cfg(not(feature = "python"))]
 mod php_blocks {
     #[derive(Clone, Copy)]
-    pub enum SpanStyle { Text, Emphasis, Strong, Code }
+    pub enum SpanStyle {
+        Text,
+        Emphasis,
+        Strong,
+        Code,
+    }
     #[derive(Clone)]
     pub struct Span {
         pub text: String,
@@ -58,13 +63,33 @@ mod php_blocks {
     }
     #[derive(Clone)]
     pub enum BlockKind {
-        Paragraph(Vec<Span>), Heading(String),
-        Field { name: String, ty: Option<String>, desc: Vec<Span> },
-        Item { marker: String, spans: Vec<Span> }, Term(Vec<Span>),
-        Code { text: String, python: bool }, Image { target: String, alt: String },
+        Paragraph(Vec<Span>),
+        Heading(String),
+        Field {
+            name: String,
+            ty: Option<String>,
+            desc: Vec<Span>,
+        },
+        Item {
+            marker: String,
+            spans: Vec<Span>,
+        },
+        Term(Vec<Span>),
+        Code {
+            text: String,
+            python: bool,
+        },
+        Image {
+            target: String,
+            alt: String,
+        },
     }
     #[derive(Clone)]
-    pub struct DocBlock { pub kind: BlockKind, pub depth: u8, pub line: usize }
+    pub struct DocBlock {
+        pub kind: BlockKind,
+        pub depth: u8,
+        pub line: usize,
+    }
 
     pub fn looks_like_url(text: &str) -> bool {
         text.starts_with("https://") || text.starts_with("http://")
@@ -78,21 +103,35 @@ mod php_blocks {
         while !rest.is_empty() {
             let marker = rest.find(['`', '*', '[']);
             let Some(at) = marker else {
-                result.push(Span { text: rest.into(), style: SpanStyle::Text, link: None });
+                result.push(Span {
+                    text: rest.into(),
+                    style: SpanStyle::Text,
+                    link: None,
+                });
                 break;
             };
             if at > 0 {
-                result.push(Span { text: rest[..at].into(), style: SpanStyle::Text, link: None });
+                result.push(Span {
+                    text: rest[..at].into(),
+                    style: SpanStyle::Text,
+                    link: None,
+                });
                 rest = &rest[at..];
                 continue;
             }
             let parsed = if let Some(link) = rest.strip_prefix('[') {
                 link.find("](").and_then(|end| {
                     let url = &link[end + 2..];
-                    url.find(')').map(|close| (
-                        end + close + 4,
-                        Span { text: link[..end].into(), style: SpanStyle::Text, link: Some(url[..close].into()) },
-                    ))
+                    url.find(')').map(|close| {
+                        (
+                            end + close + 4,
+                            Span {
+                                text: link[..end].into(),
+                                style: SpanStyle::Text,
+                                link: Some(url[..close].into()),
+                            },
+                        )
+                    })
                 })
             } else {
                 let (delimiter, style) = if rest.starts_with("**") {
@@ -102,23 +141,38 @@ mod php_blocks {
                 } else {
                     ("*", SpanStyle::Emphasis)
                 };
-                rest[delimiter.len()..].find(delimiter).map(|end| (
-                    delimiter.len() * 2 + end,
-                    Span { text: rest[delimiter.len()..delimiter.len() + end].into(), style, link: None },
-                ))
+                rest[delimiter.len()..].find(delimiter).map(|end| {
+                    (
+                        delimiter.len() * 2 + end,
+                        Span {
+                            text: rest[delimiter.len()..delimiter.len() + end].into(),
+                            style,
+                            link: None,
+                        },
+                    )
+                })
             };
             if let Some((length, span)) = parsed {
                 result.push(span);
                 rest = &rest[length..];
             } else {
-                result.push(Span { text: rest[..1].into(), style: SpanStyle::Text, link: None });
+                result.push(Span {
+                    text: rest[..1].into(),
+                    style: SpanStyle::Text,
+                    link: None,
+                });
                 rest = &rest[1..];
             }
         }
         result
     }
     pub fn render_literal(literal: &str) -> Vec<DocBlock> {
-        render_text(literal.trim().trim_start_matches("/**").trim_end_matches("*/"))
+        render_text(
+            literal
+                .trim()
+                .trim_start_matches("/**")
+                .trim_end_matches("*/"),
+        )
     }
     pub fn render_text(text: &str) -> Vec<DocBlock> {
         let mut blocks = Vec::new();
@@ -127,31 +181,56 @@ mod php_blocks {
             let trimmed = raw.trim().trim_start_matches("* ").trim();
             if trimmed.starts_with("```") {
                 if let Some((start, source)) = code.take() {
-                    blocks.push(DocBlock { kind: BlockKind::Code { text: source, python: false }, depth: 0, line: start });
+                    blocks.push(DocBlock {
+                        kind: BlockKind::Code {
+                            text: source,
+                            python: false,
+                        },
+                        depth: 0,
+                        line: start,
+                    });
                 } else {
                     code = Some((line, String::new()));
                 }
                 continue;
             }
             if let Some((_, source)) = &mut code {
-                if !source.is_empty() { source.push('\n'); }
+                if !source.is_empty() {
+                    source.push('\n');
+                }
                 source.push_str(raw);
                 continue;
             }
-            if trimmed.is_empty() { continue; }
+            if trimmed.is_empty() {
+                continue;
+            }
             let kind = if let Some(heading) = trimmed.strip_prefix('#') {
                 BlockKind::Heading(heading.trim_start_matches('#').trim().into())
             } else if trimmed.starts_with("**") && trimmed.ends_with("**") {
                 BlockKind::Heading(trimmed.trim_matches('*').trim_end_matches(':').into())
             } else if let Some(item) = trimmed.strip_prefix("- ") {
-                BlockKind::Item { marker: "•".into(), spans: spans(item) }
+                BlockKind::Item {
+                    marker: "•".into(),
+                    spans: spans(item),
+                }
             } else {
                 BlockKind::Paragraph(spans(trimmed))
             };
-            blocks.push(DocBlock { kind, depth: 0, line });
+            blocks.push(DocBlock {
+                kind,
+                depth: 0,
+                line,
+            });
         }
         if let Some((line, source)) = code {
-            blocks.push(DocBlock { kind: BlockKind::Code { text: source, python: false }, depth: 0, line });
+            blocks.push(DocBlock {
+                kind: BlockKind::Code {
+                    text: source,
+                    python: false,
+                },
+                depth: 0,
+                line,
+            });
         }
         blocks
     }
@@ -351,7 +430,11 @@ fn compute_regions(state: &mut EditorState) -> Vec<DocRegion> {
 
 #[cfg(not(feature = "python"))]
 fn compute_regions(state: &mut EditorState) -> Vec<DocRegion> {
-    if state.language == Language::Php { php_regions(state) } else { Vec::new() }
+    if state.language == Language::Php {
+        php_regions(state)
+    } else {
+        Vec::new()
+    }
 }
 
 /// Per-frame bookkeeping: decides reader mode, applies the "render by
@@ -1617,11 +1700,20 @@ mod php_only_tests {
         let inherited = &docs[1];
         let blocks = blocks_for_region(&mut state, inherited);
         assert!(blocks.iter().any(|block| match &block.kind {
-            BlockKind::Paragraph(spans) => doc_blocks::plain_text(spans).contains("Summary from base."),
+            BlockKind::Paragraph(spans) =>
+                doc_blocks::plain_text(spans).contains("Summary from base."),
             _ => false,
         }));
-        sync(&mut state, &EditorSettings { render_doc_comments: true, ..Default::default() });
-        assert!(shown_regions(&mut state, &[]).iter().any(|region| region.start == inherited.start));
+        sync(
+            &mut state,
+            &EditorSettings {
+                render_doc_comments: true,
+                ..Default::default()
+            },
+        );
+        assert!(shown_regions(&mut state, &[])
+            .iter()
+            .any(|region| region.start == inherited.start));
     }
 }
 

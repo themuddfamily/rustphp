@@ -763,7 +763,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(captured.sources, vec![(path.clone(), text.into())]);
-        assert!(captured.entries.iter().all(|item| item.category != EverywhereTab::Endpoints));
+        assert!(captured
+            .entries
+            .iter()
+            .all(|item| item.category != EverywhereTab::Endpoints));
         let mut popup = SearchEverywhere::default();
         popup.providers = captured;
         rebuild(&mut popup, "NEEDLE", EverywhereTab::Text);

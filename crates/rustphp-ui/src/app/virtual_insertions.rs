@@ -209,7 +209,10 @@ mod php_only_tests {
         };
         let (stops, end) = apply_expansion(&mut state, &expansion, range).unwrap();
         assert_eq!(state.doc.text(), "<?php\n$value;\n");
-        assert_eq!(stops[0].1, vec![TextRange::at(TextSize::new(start), TextSize::new(5))]);
+        assert_eq!(
+            stops[0].1,
+            vec![TextRange::at(TextSize::new(start), TextSize::new(5))]
+        );
         assert_eq!(end, TextSize::new(start + 5));
         assert!(state.undo());
         assert_eq!(state.doc.text(), source);

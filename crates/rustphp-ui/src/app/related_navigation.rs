@@ -274,9 +274,15 @@ mod tests {
         let mut app = IdeApp::new(settings, Some(directory.path().to_path_buf()));
         app.open_file(&source);
         app.go_to_related_symbol();
-        assert_eq!(app.tabs[app.active.unwrap()].state.path.as_deref(), Some(test.as_path()));
+        assert_eq!(
+            app.tabs[app.active.unwrap()].state.path.as_deref(),
+            Some(test.as_path())
+        );
         app.go_to_related_symbol();
-        assert_eq!(app.tabs[app.active.unwrap()].state.path.as_deref(), Some(source.as_path()));
+        assert_eq!(
+            app.tabs[app.active.unwrap()].state.path.as_deref(),
+            Some(source.as_path())
+        );
     }
 
     #[cfg(feature = "python")]

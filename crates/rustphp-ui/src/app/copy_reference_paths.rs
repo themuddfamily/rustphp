@@ -351,7 +351,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let first = root.path().join("User.php");
         let second = root.path().join("Other.php");
-        let source = "<?php\nnamespace App;\nclass User { public function rename(string $name): void {} }\n";
+        let source =
+            "<?php\nnamespace App;\nclass User { public function rename(string $name): void {} }\n";
         std::fs::write(&first, source).unwrap();
         std::fs::write(&second, "<?php\nnamespace Web;\nclass Other {}\n").unwrap();
         let mut settings = Settings::default();
@@ -368,7 +369,10 @@ mod tests {
         assert!(app.copy_action_for_tab(Action::CopyReference, first_index));
         assert_eq!(app.pending_copy.as_deref(), Some("\\App\\User::rename()"));
         assert_eq!(app.active, Some(other_index));
-        assert_eq!(app.tabs[other_index].state.path.as_deref(), Some(second.as_path()));
+        assert_eq!(
+            app.tabs[other_index].state.path.as_deref(),
+            Some(second.as_path())
+        );
     }
 
     #[cfg(feature = "python")]
