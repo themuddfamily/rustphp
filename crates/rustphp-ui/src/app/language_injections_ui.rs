@@ -409,12 +409,31 @@ impl IdeApp {
                 if preview_fragment {
                     fragment.text = editor.doc.text();
                     match fragment.refactoring_edit(&self.tabs[i].state) {
-                        Ok(Some(edit)) => self.preview_single_refactoring(Refactoring {
-                            title: "Refactor injected fragment".into(),
-                            edits: vec![edit],
-                            rename_ranges: Vec::new(),
-                            name: String::new(),
-                        }),
+                        Ok(Some(edit)) => {
+                            #[cfg(feature = "python")]
+                            self.preview_single_refactoring(Refactoring {
+                                title: "Refactor injected fragment".into(),
+                                edits: vec![edit],
+                                rename_ranges: Vec::new(),
+                                name: String::new(),
+                            });
+                            #[cfg(not(feature = "python"))]
+                            if let Some(path) = owner.path.clone() {
+                                self.preview_file_ops(
+                                    vec![rustphp_refactor::refactor2::FileOp::Edit(path, vec![edit])],
+                                    "Refactor injected fragment",
+                                );
+                            } else {
+                                self.set_status("Save the host file before previewing the injected fragment");
+                                self.injection_ui = InjectionUi::Fragment {
+                                    owner,
+                                    fragment,
+                                    editor,
+                                    view,
+                                };
+                                return;
+                            }
+                        },
                         Ok(None) => self.set_status("Injected fragment unchanged"),
                         Err(error) => self.set_status(error),
                     }
@@ -641,5 +660,30 @@ impl IdeApp {
                 self.breakpoints.sync(&path, session);
             }
         }
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use super::*;
+
+    #[test]
+    fn php_sql_fragment_prepares_host_edit_and_rejects_stale_owner() {
+        let source = "<?php $rows = $pdo->query('SELECT id FROM users');\n";
+        let mut app = IdeApp::new(Settings::default(), None);
+        let mut state = EditorState::from_text(source, Language::Php);
+        state.path = Some("/project/query.php".into());
+        let caret = source.find("SELECT").unwrap() + 2;
+        state.set_carets(vec![crate::editor::Caret::at((caret as u32).into())]);
+        app.push_tab(state);
+        let owner = app.injection_owner().unwrap();
+        let index = app.injection_owner_index(&owner).unwrap();
+        let injection = app.tabs[index].state.current_injection().expect("PHP SQL injection");
+        assert_eq!(injection.language, InjectedLanguage::Sql);
+        let mut fragment = Fragment::open(&app.tabs[index].state, injection).unwrap();
+        fragment.text = "SELECT name FROM users".into();
+        assert!(fragment.refactoring_edit(&app.tabs[index].state).unwrap().is_some());
+        app.tabs[index].state.doc.set_text("<?php", &[], &[]).unwrap();
+        assert!(app.injection_owner_index(&owner).is_none());
     }
 }

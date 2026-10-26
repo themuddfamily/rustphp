@@ -330,6 +330,27 @@ fn publish(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_selection_keeps_live_template_management_without_python_semantics() {
+        let mut app = IdeApp::new(Settings::default(), None);
+        let source = "<?php $greeting = 'hello';\n";
+        app.push_tab(EditorState::from_text(source, Language::Php));
+        app.tabs[0].state.set_carets(vec![crate::editor::Caret::new(
+            TextSize::new(0),
+            TextSize::of(source),
+        )]);
+        app.save_selection_as_live_template();
+        assert!(matches!(app.dialog, Dialog::Settings));
+        assert_eq!(app.settings_ui.page, settings_ui::SettingsPage::LiveTemplates);
+        assert_eq!(app.live_template_management.draft.as_ref().unwrap().template, source);
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+        assert!(app.live_template_inputs(0, TextSize::new(0)).completion.is_empty());
+        assert!(contexts().iter().any(|(_, context)| *context == TemplateContext::Php));
+        assert!(contexts().iter().any(|(_, context)| *context == TemplateContext::Html));
+    }
+
     #[test]
     fn actual_save_selection_opens_editor_without_changing_unicode_source_or_history() {
         let mut app = IdeApp::new(Settings::default(), None);
@@ -465,8 +486,9 @@ impl IdeApp {
             self.live_template_management.choice_index = 0;
         }
     }
-    /// Snapshot semantic suggestions only when the user requests expansion.
+    /// Snapshot Python semantic suggestions only when expansion is requested.
     /// No completion query or filesystem work runs while painting the chooser.
+    #[cfg(feature = "python")]
     pub(super) fn live_template_inputs(
         &self,
         i: usize,
@@ -513,6 +535,16 @@ impl IdeApp {
             iterable_variables,
             suggested_names,
         }
+    }
+    /// PHP and template-language expansions keep the shared template workflow;
+    /// Python-only semantic expression suggestions are not available here.
+    #[cfg(not(feature = "python"))]
+    pub(super) fn live_template_inputs(
+        &self,
+        _i: usize,
+        _at: TextSize,
+    ) -> management::ExpressionInputs {
+        Default::default()
     }
     pub(super) fn live_template_choice_keys(&mut self, ui: &mut egui::Ui) -> bool {
         if !self.live_template_choice_owned() {
