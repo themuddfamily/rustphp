@@ -2676,7 +2676,7 @@ mod console_io_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     use std::process::Command;
