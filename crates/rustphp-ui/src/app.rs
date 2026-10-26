@@ -29,6 +29,8 @@ mod php_only_query_tests {
     #[test]
     fn php_editor_query_entry_points_compile_without_python_analysis() {
         let _: fn(&mut IdeApp, f64) = IdeApp::sync_analysis;
+        let _: fn(&mut IdeApp) = IdeApp::scan_endpoints;
+        let _: fn(&mut IdeApp) = IdeApp::reformat_code;
         let _: fn(&mut IdeApp, TextSize) = IdeApp::go_to_declaration;
         let _: fn(&mut IdeApp, bool) = IdeApp::open_completion;
         let _: fn(&mut IdeApp) = IdeApp::open_smart_completion;
@@ -48,9 +50,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, Vec2};
-use rustphp_analysis::inspections::{self, InspectionOptions, QuickFix};
+use rustphp_analysis::inspections::{self, QuickFix};
 use rustphp_core::{TextRange, TextSize};
 use rustphp_project::{Interpreter, RunConfig, RunConfigKind, RunConfigStore};
+#[cfg(feature = "python")]
 use rustphp_refactor::refactor::{self, Refactoring};
 use rustphp_run::RunSession;
 use rustphp_semantic::features::{self, CompletionItem, CompletionKind, HoverInfo, SignatureHelp};
@@ -963,7 +966,11 @@ pub struct IdeApp {
     php_editor_vision: Option<PhpVisionJob>,
     /// `(document, version, plugins generation)` the plugins' PHP inspections ran on.
     php_plugin_inspected: Option<(rustphp_text::DocumentId, u64, u64)>,
+    #[cfg(feature = "python")]
     import_completion: Option<index_ui::ImportCompletionJob>,
+    // Shared completion dismissal also clears this slot in PHP-only builds.
+    #[cfg(not(feature = "python"))]
+    import_completion: Option<()>,
     completion_worker: completion_worker::CompletionWorker,
     import_workflows: import_workflows::State,
     documentation: quick_documentation_ui::DocumentationUi,
@@ -2802,8 +2809,9 @@ impl IdeApp {
                 .map(|path| self.settings.inspections.profiles.level(path))
                 .unwrap_or_default();
         }
-        // Template/data editors are not analysed below, but their document
-        // inspections need the project's inputs.
+        // Python framework inputs are unavailable in PHP-only builds; native
+        // PHP inspections use their own project/index inputs below.
+        #[cfg(feature = "python")]
         if let Some(i) = self.active {
             if self.tabs[i].state.framework_inputs.root.is_none()
                 || !(0.0..0.5).contains(&(now - self.document_inputs_time))
@@ -3189,11 +3197,14 @@ impl IdeApp {
             ),
             Action::AiGenerateDocstring => {
                 let src = self.enclosing_def_source().unwrap_or(code);
+                #[cfg(feature = "python")]
                 let style = match self.docstring_format() {
                     rustphp_semantic::docstrings::DocstringFormat::Google => "google",
                     rustphp_semantic::docstrings::DocstringFormat::NumPy => "numpy",
                     _ => "rest",
                 };
+                #[cfg(not(feature = "python"))]
+                let style = "rest";
                 (
                     rustphp_ai::generate_docstring(&src, style),
                     format!("Generate Documentation ({name})"),
@@ -3439,27 +3450,30 @@ impl IdeApp {
             self.endpoints_panel.scanned = true;
             return;
         }
-        let files: Vec<PathBuf> = self
-            .project_files()
-            .into_iter()
-            .filter(|p| p.extension().is_some_and(|e| e == "py"))
-            .take(5000)
-            .collect();
-        let sources: Vec<(PathBuf, String)> = files
-            .iter()
-            .filter_map(|p| {
-                let open = self
-                    .tabs
-                    .iter()
-                    .find(|t| t.state.path.as_deref() == Some(p.as_path()))
-                    .map(|t| t.state.doc.text());
-                open.or_else(|| std::fs::read_to_string(p).ok())
-                    .map(|t| (p.clone(), t))
-            })
-            .collect();
-        self.endpoints_panel.files_scanned = sources.len();
-        self.endpoints_panel.endpoints = rustphp_semantic::endpoints::scan_project(&sources);
-        self.endpoints_panel.scanned = true;
+        #[cfg(feature = "python")]
+        {
+            let files: Vec<PathBuf> = self
+                .project_files()
+                .into_iter()
+                .filter(|p| p.extension().is_some_and(|e| e == "py"))
+                .take(5000)
+                .collect();
+            let sources: Vec<(PathBuf, String)> = files
+                .iter()
+                .filter_map(|p| {
+                    let open = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.state.path.as_deref() == Some(p.as_path()))
+                        .map(|t| t.state.doc.text());
+                    open.or_else(|| std::fs::read_to_string(p).ok())
+                        .map(|t| (p.clone(), t))
+                })
+                .collect();
+            self.endpoints_panel.files_scanned = sources.len();
+            self.endpoints_panel.endpoints = rustphp_semantic::endpoints::scan_project(&sources);
+            self.endpoints_panel.scanned = true;
+        }
     }
 
     /// Opens `path` with the caret at the start of 0-based `line`.
@@ -4515,6 +4529,7 @@ impl IdeApp {
         failures
     }
 
+    #[cfg(feature = "python")]
     fn apply_multi(
         &mut self,
         r: Result<rustphp_refactor::refactor2::MultiFileRefactoring, String>,
@@ -4534,6 +4549,7 @@ impl IdeApp {
     }
 
     /// Applies a refactoring result: edits, then an in-place rename session on the new name.
+    #[cfg(feature = "python")]
     fn apply_refactoring(&mut self, r: Result<Refactoring, String>) {
         if self.settings.refactoring.preview_refactoring {
             match r {
@@ -4545,6 +4561,7 @@ impl IdeApp {
         }
     }
 
+    #[cfg(feature = "python")]
     fn apply_refactoring_now(&mut self, r: Result<Refactoring, String>) {
         if self.non_text_source_hidden() {
             self.set_status("Choose Source to apply text changes");
@@ -4953,6 +4970,7 @@ impl IdeApp {
         }
     }
 
+    #[cfg(feature = "python")]
     fn docstring_format(&self) -> rustphp_semantic::docstrings::DocstringFormat {
         use rustphp_semantic::docstrings::DocstringFormat as F;
         let preferences = self.documentation_preferences();
@@ -5061,6 +5079,13 @@ impl IdeApp {
             self.data_format_active();
             return;
         }
+        #[cfg(feature = "python")]
+        self.reformat_python_code(index);
+    }
+
+    #[cfg(feature = "python")]
+    fn reformat_python_code(&mut self, index: usize) {
+        let tab = &self.tabs[index];
         if self.selected_formatter() != "builtin" {
             if tab.state.primary().has_selection() {
                 self.request_reformat(true);
@@ -5935,6 +5960,9 @@ impl IdeApp {
         match key.as_str() {
             "docstring" => self.generate_docstring(),
             "copyright" => self.update_copyright(),
+            #[cfg(not(feature = "python"))]
+            "main" => self.set_status("Generate main block requires Python support"),
+            #[cfg(feature = "python")]
             "main" => {
                 let Some(i) = self.active.filter(|i| *i < self.tabs.len()) else {
                     return;
@@ -7084,7 +7112,10 @@ impl IdeApp {
             NavigateForward => self.nav_history_step(false),
             CodeCompletion => self.open_completion(true),
             SmartTypeCompletion => self.open_smart_completion(),
+            #[cfg(feature = "python")]
             GenerateNativeStub => self.generate_native_stub(),
+            #[cfg(not(feature = "python"))]
+            GenerateNativeStub => self.set_status("Python native module stubs require Python support"),
             GenerateDocstring => self.generate_docstring(),
             QuickDocumentation => {
                 if !self.php_keyword_documentation()
@@ -7688,10 +7719,16 @@ impl IdeApp {
                 }
             }
             ConvertToPackage => {
-                self.open_conversion(rustphp_refactor::conversions::ConversionKind::Package)
+                #[cfg(feature = "python")]
+                self.open_conversion(rustphp_refactor::conversions::ConversionKind::Package);
+                #[cfg(not(feature = "python"))]
+                self.set_status("This conversion requires Python support");
             }
             ConvertToModule => {
-                self.open_conversion(rustphp_refactor::conversions::ConversionKind::Module)
+                #[cfg(feature = "python")]
+                self.open_conversion(rustphp_refactor::conversions::ConversionKind::Module);
+                #[cfg(not(feature = "python"))]
+                self.set_status("This conversion requires Python support");
             }
             MoveSymbol => self.open_move_dialog(),
             RenameModule => {
@@ -7734,7 +7771,10 @@ impl IdeApp {
             }
             Inline => self.open_inline(),
             ConvertRefactoring => {
-                self.open_conversion(rustphp_refactor::conversions::ConversionKind::LocalToField)
+                #[cfg(feature = "python")]
+                self.open_conversion(rustphp_refactor::conversions::ConversionKind::LocalToField);
+                #[cfg(not(feature = "python"))]
+                self.set_status("This conversion requires Python support");
             }
             SafeDelete => {
                 if crate::project_tree::ProjectTree::has_focus(ctx) {
@@ -10980,9 +11020,19 @@ impl IdeApp {
                         }
                         EndpointsEvent::Navigate(p, line) => self.goto_file_line(&p, line),
                         EndpointsEvent::GenerateRequest(e) => {
+                            #[cfg(feature = "python")]
                             let req = rustphp_semantic::endpoints::http_request(
                                 &e,
                                 crate::endpoints_panel::base_url(e.framework),
+                            );
+                            #[cfg(not(feature = "python"))]
+                            let req = format!(
+                                "### {} {}\n{} {}/{}\n\n",
+                                e.handler,
+                                e.path,
+                                e.methods.first().map(String::as_str).unwrap_or("GET"),
+                                crate::endpoints_panel::base_url(e.framework).trim_end_matches('/'),
+                                e.path.trim_start_matches('/'),
                             );
                             let path = Settings::config_dir()
                                 .join("scratches")
