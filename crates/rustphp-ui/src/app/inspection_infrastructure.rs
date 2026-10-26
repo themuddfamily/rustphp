@@ -693,7 +693,9 @@ impl IdeApp {
         let php_options = self.php_options();
         let dictionary = (selected.as_deref() == Some("SpellCheckingInspection")
             || (selected.is_none() && self.settings.inspections.spelling))
-            .then(|| spell_dictionary_for(self.project.as_ref().map(|project| project.root.as_path())));
+            .then(|| {
+                spell_dictionary_for(self.project.as_ref().map(|project| project.root.as_path()))
+            });
         let grammar = selected.as_deref() == Some("Grammar")
             || (selected.is_none() && self.settings.inspections.grammar);
         let grammar_policy = if grammar {
@@ -766,59 +768,59 @@ impl IdeApp {
                         .collect()
                 }
                 Language::Markdown | Language::PlainText => {
-                let text = self.tabs[index].state.doc.text();
-                let mut problems = Vec::new();
-                if grammar {
-                    if let Some(policy) = grammar_policy {
-                        let context = if language == Language::Markdown {
-                            rustphp_grammar::policy::Context::Markdown
-                        } else {
-                            rustphp_grammar::policy::Context::Prose
-                        };
-                        problems.extend(rustphp_analysis::file_analysis::grammar_problems(
-                            &rustphp_grammar::policy::check(&text, context, policy),
-                        ));
+                    let text = self.tabs[index].state.doc.text();
+                    let mut problems = Vec::new();
+                    if grammar {
+                        if let Some(policy) = grammar_policy {
+                            let context = if language == Language::Markdown {
+                                rustphp_grammar::policy::Context::Markdown
+                            } else {
+                                rustphp_grammar::policy::Context::Prose
+                            };
+                            problems.extend(rustphp_analysis::file_analysis::grammar_problems(
+                                &rustphp_grammar::policy::check(&text, context, policy),
+                            ));
+                        }
                     }
-                }
-                if let Some(dictionary) = dictionary.as_deref() {
-                    problems.extend(rustphp_analysis::file_analysis::spelling_problems(
+                    if let Some(dictionary) = dictionary.as_deref() {
+                        problems.extend(rustphp_analysis::file_analysis::spelling_problems(
                         &rustphp_spell::check_plain_text(&text, dictionary),
                         rustphp_analysis::file_analysis::DictionaryActionPolicy::ReplacementsOnly,
                     ));
+                    }
+                    if let Some(policy) = &self.bg.problems.infrastructure.policy {
+                        policy.apply(&path, &mut problems);
+                    }
+                    problems
                 }
-                if let Some(policy) = &self.bg.problems.infrastructure.policy {
-                    policy.apply(&path, &mut problems);
-                }
-                problems
-            }
-            Language::Php => {
-                let text = self.tabs[index].state.doc.text();
-                let mut problems = Vec::new();
-                if let Some(db) = &php_db {
-                    db.set_overlay(path.clone(), &text);
-                    problems.extend(super::php_inspections_ui::inspect_php(
-                        db,
-                        &path,
-                        self.bg.problems.infrastructure.policy.as_ref(),
-                        selected.as_deref().unwrap_or(""),
-                        &php_options,
-                    ));
-                    db.remove_overlay(&path);
-                }
-                if let Some(dictionary) = dictionary.as_deref() {
-                    let mut spelling = rustphp_analysis::file_analysis::php_spelling_problems(
+                Language::Php => {
+                    let text = self.tabs[index].state.doc.text();
+                    let mut problems = Vec::new();
+                    if let Some(db) = &php_db {
+                        db.set_overlay(path.clone(), &text);
+                        problems.extend(super::php_inspections_ui::inspect_php(
+                            db,
+                            &path,
+                            self.bg.problems.infrastructure.policy.as_ref(),
+                            selected.as_deref().unwrap_or(""),
+                            &php_options,
+                        ));
+                        db.remove_overlay(&path);
+                    }
+                    if let Some(dictionary) = dictionary.as_deref() {
+                        let mut spelling = rustphp_analysis::file_analysis::php_spelling_problems(
                         &text,
                         dictionary,
                         rustphp_analysis::file_analysis::DictionaryActionPolicy::ReplacementsOnly,
                     );
-                    if let Some(policy) = &self.bg.problems.infrastructure.policy {
-                        policy.apply(&path, &mut spelling);
+                        if let Some(policy) = &self.bg.problems.infrastructure.policy {
+                            policy.apply(&path, &mut spelling);
+                        }
+                        problems.extend(spelling);
                     }
-                    problems.extend(spelling);
+                    problems
                 }
-                problems
-            }
-            _ => continue,
+                _ => continue,
             };
             let edits = infrastructure::batch_edits(
                 &problems,
@@ -864,13 +866,24 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while app.bg.problems.job.is_some() {
             app.poll_project_problems();
-            assert!(std::time::Instant::now() < deadline, "PHP inspection timed out");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "PHP inspection timed out"
+            );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(app.bg.problems.results.iter().flat_map(|(_, rows)| rows).any(
-            |(_, _, diagnostic)| diagnostic.code == "SpellCheckingInspection"
-        ));
-        app.bg.problems.infrastructure.fix_title = app.bg.problems.infrastructure.available_fixes
+        assert!(app
+            .bg
+            .problems
+            .results
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .any(|(_, _, diagnostic)| diagnostic.code == "SpellCheckingInspection"));
+        app.bg.problems.infrastructure.fix_title = app
+            .bg
+            .problems
+            .infrastructure
+            .available_fixes
             .iter()
             .find(|title| title.starts_with("Change to '"))
             .expect("PHP spelling should offer a replacement")
