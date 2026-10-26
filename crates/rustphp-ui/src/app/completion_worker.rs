@@ -8,6 +8,7 @@
 use super::*;
 #[cfg(feature = "python")]
 use rustphp_core::{CancellationToken, TaskHandle, TaskManager};
+#[cfg(feature = "python")]
 use std::time::Duration;
 
 /// How long a large file's automatic lookup may hold the frame for its result.
@@ -15,6 +16,7 @@ use std::time::Duration;
 const LARGE_FILE_GRACE: Duration = Duration::from_millis(8);
 
 /// Inference time one Python lookup may spend on candidate types.
+#[cfg(feature = "python")]
 pub(super) const INFERENCE_BUDGET: Duration = Duration::from_millis(400);
 
 /// Where a request was made: the candidates computed for it serve the editor
@@ -125,6 +127,7 @@ pub(super) enum TemplateQuery {
     Members(String, Vec<rustphp_semantic::template_context::Step>),
 }
 
+#[cfg_attr(not(feature = "python"), derive(Default))]
 pub(super) struct CompletionWorker {
     /// How long a request waits for its result before handing control back
     /// to the UI (which then shows the lookup's loading row).
@@ -157,6 +160,7 @@ pub(super) struct CompletionWorker {
     resume: Option<bool>,
 }
 
+#[cfg(feature = "python")]
 impl Default for CompletionWorker {
     fn default() -> Self {
         Self {
