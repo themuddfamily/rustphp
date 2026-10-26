@@ -22,7 +22,9 @@ use rustphp_index::{
     SymbolIndex, SymbolKind,
 };
 use rustphp_project::Interpreter;
+#[cfg(feature = "python")]
 use rustphp_semantic::completion2::ImportableName;
+#[cfg(feature = "python")]
 use rustphp_semantic::features::CompletionKind;
 
 /// Where index files are kept: `<configuration directory>/index` when
@@ -426,6 +428,7 @@ impl IndexSnapshot {
     /// Second-press completion: names from the interpreter's libraries that
     /// match the typed `prefix` (as completion matches: prefix, substring,
     /// word starts), best first.
+    #[cfg(feature = "python")]
     pub fn import_names(&self, prefix: &str, limit: usize) -> Vec<ImportableName> {
         let Some(library) = &self.library else {
             return Vec::new();
@@ -445,6 +448,7 @@ impl IndexSnapshot {
 
     /// Class-only import lookup, preserving public re-export preference and
     /// applying the kind filter before the index's bounded result selection.
+    #[cfg(feature = "python")]
     pub fn import_class_names(&self, prefix: &str, limit: usize) -> Vec<ImportableName> {
         let Some(library) = &self.library else {
             return Vec::new();
@@ -462,6 +466,7 @@ impl IndexSnapshot {
             .collect()
     }
     /// Modules of the interpreter's libraries to import exactly `name` from.
+    #[cfg(feature = "python")]
     pub fn import_modules(&self, name: &str, limit: usize) -> Vec<String> {
         self.library
             .as_ref()
@@ -475,6 +480,7 @@ impl IndexSnapshot {
     }
 }
 
+#[cfg(feature = "python")]
 fn completion_kind(kind: SymbolKind) -> CompletionKind {
     match kind {
         SymbolKind::Class => CompletionKind::Class,
@@ -1457,6 +1463,17 @@ mod tests {
         }
     }
 
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_skips_python_symbol_sources_without_affecting_shared_search() {
+        let root = Path::new("/php-project");
+        assert!(project_sources(root, &[]).is_empty());
+        assert!(IndexSnapshot::default()
+            .search("Service", true, true, 10, &contains_score)
+            .is_empty());
+        // Native PHP symbol indexing lives in PhpIndexService, not ImportableName.
+    }
+
     #[test]
     fn rebuilding_an_index_is_dumb_mode() {
         let dir = tempfile::tempdir().unwrap();
@@ -1569,6 +1586,7 @@ mod tests {
         assert!(again.library().is_none() && again.library_view().is_none());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn installing_a_package_refreshes_the_library_index() {
         let dir = tempfile::tempdir().unwrap();
@@ -1977,6 +1995,7 @@ mod tests {
         assert!(Arc::ptr_eq(&first[0], &again[0]));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn exported_bundles_leave_out_editable_installs() {
         let dir = tempfile::tempdir().unwrap();
@@ -2213,6 +2232,7 @@ mod tests {
         assert_eq!(format_age(1000, 1000 + 3 * 86_400), "3 days ago");
         assert!(default_bundle_path("3.12.3", false).ends_with("rustphp-python-3.12-stdlib.rpidx"));
         assert!(default_bundle_path("", true).ends_with("rustphp-python-libraries.rpidx"));
+        #[cfg(feature = "python")]
         assert_eq!(
             completion_kind(SymbolKind::Constant),
             CompletionKind::Constant

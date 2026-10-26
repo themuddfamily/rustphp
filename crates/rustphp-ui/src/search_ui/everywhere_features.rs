@@ -64,19 +64,21 @@ pub fn snapshot(
         snapshot.sources.push((path, text));
     }
     progress.check()?;
-    // Python framework routes (Flask/FastAPI/Django): none in the PHP-only build.
-    let endpoints = if crate::PYTHON {
-        rustphp_semantic::endpoints::scan_project(&snapshot.sources)
-    } else {
-        Vec::new()
-    };
-    for endpoint in endpoints.into_iter().take(512) {
-        snapshot.entries.push(ExtraItem {
-            label: format!("{} {}", endpoint.methods.join("|"), endpoint.path),
-            detail: format!("{} · {}", endpoint.framework, endpoint.handler),
-            destination: Destination::File(endpoint.file, endpoint.line),
-            category: EverywhereTab::Endpoints,
-        });
+    // Python framework routes (Flask/FastAPI/Django): keep source snapshots
+    // for PHP text search without requesting the absent Python endpoint model.
+    #[cfg(feature = "python")]
+    {
+        for endpoint in rustphp_semantic::endpoints::scan_project(&snapshot.sources)
+            .into_iter()
+            .take(512)
+        {
+            snapshot.entries.push(ExtraItem {
+                label: format!("{} {}", endpoint.methods.join("|"), endpoint.path),
+                detail: format!("{} · {}", endpoint.framework, endpoint.handler),
+                destination: Destination::File(endpoint.file, endpoint.line),
+                category: EverywhereTab::Endpoints,
+            });
+        }
     }
     progress.check()?;
     if let Some(repo) = rustphp_vcs::GitRepo::discover(&root) {
@@ -746,6 +748,38 @@ mod tests {
         rebuild(&mut popup, "needle", EverywhereTab::Text);
         assert_eq!(popup.items.len(), 1);
     }
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_snapshot_retains_unsaved_sources_for_text_search() {
+        let root = PathBuf::from("/php-project");
+        let path = root.join("src/Service.php");
+        let text = "<?php\nclass Service { const NEEDLE = 1; }\n";
+        let captured = snapshot(
+            root,
+            vec![path.clone()],
+            HashMap::from([(path.clone(), text.into())]),
+            0,
+            &ProgressReporter::new(),
+        )
+        .unwrap();
+        assert_eq!(captured.sources, vec![(path.clone(), text.into())]);
+        assert!(captured.entries.iter().all(|item| item.category != EverywhereTab::Endpoints));
+        let mut popup = SearchEverywhere::default();
+        popup.providers = captured;
+        rebuild(&mut popup, "NEEDLE", EverywhereTab::Text);
+        assert!(popup.items.iter().any(|item| matches!(
+            item,
+            NavItem::Extra {
+                item: ExtraItem {
+                    destination: Destination::File(found, 1),
+                    category: EverywhereTab::Text,
+                    ..
+                },
+                ..
+            } if found == &path
+        )));
+    }
+
     #[cfg(feature = "python")]
     #[test]
     fn provider_snapshot_uses_unsaved_text_and_actual_endpoint_locations() {
