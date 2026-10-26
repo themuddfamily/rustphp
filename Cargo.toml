@@ -26,7 +26,7 @@ rustphp-refactor = { path = "crates/rustphp-refactor", version = "0.1.0", defaul
 rustphp-run = { path = "crates/rustphp-run", version = "0.1.0" }
 rustphp-terminal = { path = "crates/rustphp-terminal", version = "0.1.0" }
 rustphp-vcs = { path = "crates/rustphp-vcs", version = "0.1.0" }
-rustphp-search = { path = "crates/rustphp-search", version = "0.1.0" }
+rustphp-search = { path = "crates/rustphp-search", version = "0.1.0", default-features = false }
 rustphp-debug = { path = "crates/rustphp-debug", version = "0.1.0", default-features = false }
 rustphp-templates = { path = "crates/rustphp-templates", version = "0.1.0" }
 rustphp-test = { path = "crates/rustphp-test", version = "0.1.0" }

@@ -15,6 +15,7 @@ python = [
     "dep:rustphp-notebook",
     "rustphp-semantic/python",
     "rustphp-refactor/python",
+    "rustphp-search/python",
     "rustphp-lsp/python",
     "rustphp-format/python",
     "rustphp-analysis/python",

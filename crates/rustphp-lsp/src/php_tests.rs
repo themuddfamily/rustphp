@@ -60,6 +60,13 @@ impl PhpClient {
                 .iter()
                 .any(|c| c == "$")
         );
+        #[cfg(not(feature = "python"))]
+        assert!(
+            init["capabilities"]
+                .get("semanticTokensProvider")
+                .is_none_or(Value::is_null),
+            "PHP-only server must not advertise Python semantic tokens: {init}"
+        );
         client.notify("initialized", json!({}));
         client
     }

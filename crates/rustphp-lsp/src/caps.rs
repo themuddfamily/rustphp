@@ -5,14 +5,15 @@ use lsp_types::{
     CodeActionProviderCapability, CompletionOptions, CompletionOptionsCompletionItem,
     DeclarationCapability, FoldingRangeProviderCapability, HoverProviderCapability,
     ImplementationProviderCapability, InlayHintOptions, InlayHintServerCapabilities, MarkupKind,
-    OneOf, RenameOptions, SaveOptions, SelectionRangeProviderCapability, SemanticTokensFullOptions,
-    SemanticTokensOptions, SemanticTokensServerCapabilities, ServerCapabilities,
+    OneOf, RenameOptions, SaveOptions, SelectionRangeProviderCapability, ServerCapabilities,
     SignatureHelpOptions, TextDocumentSyncCapability, TextDocumentSyncKind,
     TextDocumentSyncOptions, TextDocumentSyncSaveOptions, TypeDefinitionProviderCapability,
     WorkDoneProgressOptions, WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities,
 };
 
 use crate::line_index::Encoding;
+#[cfg(feature = "python")]
+use lsp_types::{SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensServerCapabilities};
 
 /// The client features that change what the server sends.
 #[derive(Clone, Debug, Default)]
@@ -98,6 +99,17 @@ impl ClientCaps {
 }
 
 pub fn server_capabilities(enc: Encoding) -> ServerCapabilities {
+    #[cfg(feature = "python")]
+    let semantic_tokens_provider = Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
+        SemanticTokensOptions {
+            work_done_progress_options: WorkDoneProgressOptions::default(),
+            legend: crate::semantic_tokens::legend(),
+            range: Some(true),
+            full: Some(SemanticTokensFullOptions::Bool(true)),
+        },
+    ));
+    #[cfg(not(feature = "python"))]
+    let semantic_tokens_provider = None;
     ServerCapabilities {
         position_encoding: Some(enc.kind()),
         text_document_sync: Some(TextDocumentSyncCapability::Options(
@@ -157,14 +169,7 @@ pub fn server_capabilities(enc: Encoding) -> ServerCapabilities {
         })),
         folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
         selection_range_provider: Some(SelectionRangeProviderCapability::Simple(true)),
-        semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
-            SemanticTokensOptions {
-                work_done_progress_options: WorkDoneProgressOptions::default(),
-                legend: crate::semantic_tokens::legend(),
-                range: Some(true),
-                full: Some(SemanticTokensFullOptions::Bool(true)),
-            },
-        )),
+        semantic_tokens_provider,
         inlay_hint_provider: Some(OneOf::Right(InlayHintServerCapabilities::Options(
             InlayHintOptions {
                 work_done_progress_options: WorkDoneProgressOptions::default(),
