@@ -25,6 +25,7 @@ use std::path::Path;
 
 use rustphp_core::{TextRange, TextSize};
 use rustphp_settings::editor_pages::InjectionRule;
+use rustphp_semantic::php::names::{compact_text, NameContext};
 use rustphp_syntax::php::ast::{self, PhpAstNode};
 use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T};
 
@@ -199,29 +200,34 @@ fn literal_of(node: &PhpSyntaxNode, source: &str) -> Option<Literal> {
     }
 }
 
-/// `#[Language('SQL')]` parameters of functions and methods declared in the file:
-/// lower-case name → [(parameter index, language)].
+/// rustphp `#[Language('SQL')]` parameters of functions and methods declared
+/// in the file: lower-case name → [(parameter index, language)].
 fn language_attributes(root: &PhpSyntaxNode) -> HashMap<String, Vec<(usize, &'static str)>> {
     let mut out: HashMap<String, Vec<(usize, &'static str)>> = HashMap::new();
     for func in root.descendants().filter_map(ast::FunctionLike::cast) {
         let Some(name) = func.name() else { continue };
+        let names = NameContext::at(root, func.syntax().text_range().start());
         for (index, param) in func.params().enumerate() {
             for group in param.attributes() {
                 for attribute in group.attributes() {
-                    let is_language = attribute.name().is_some_and(|n| {
-                        let text = rustphp_semantic::php::names::compact_text(n.syntax());
-                        text.rsplit('\\')
-                            .next()
-                            .is_some_and(|s| s.eq_ignore_ascii_case("Language"))
+                    let is_language = attribute.name().is_some_and(|name| {
+                        names
+                            .resolve_class_name(&compact_text(name.syntax()))
+                            .eq_ignore_ascii_case("rustphp\\rustphp\\Language")
                     });
                     if !is_language {
                         continue;
                     }
-                    let language = attribute
-                        .args()
-                        .and_then(|a| a.args().next())
-                        .and_then(|a| a.value())
-                        .and_then(|v| language_name(&v.syntax().text().to_string()));
+                    let language = attribute.args().and_then(|args| {
+                        args.args()
+                            .find(|arg| {
+                                arg.name().is_none_or(|name| {
+                                    name.name().eq_ignore_ascii_case("language")
+                                })
+                            })
+                            .and_then(|arg| arg.value())
+                            .and_then(|value| language_name(&value.syntax().text().to_string()))
+                    });
                     if let Some(language) = language {
                         out.entry(name.name().to_ascii_lowercase())
                             .or_default()
@@ -760,6 +766,7 @@ mod tests {
     #[test]
     fn sql_regex_json_xpath_html_and_directives_are_injected() {
         let source = r#"<?php
+use rustphp\rustphp\Language;
 $pdo->query('SELECT id FROM users');
 $pdo->query('not sql');
 $db->prepare("UPDATE users SET name = ? WHERE id = $id");
@@ -806,6 +813,25 @@ run('SELECT 1');
             .map(|(a, b)| (a.as_str(), b.as_str()))
             .collect();
         assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn language_attribute_resolves_imports_and_ignores_unrelated_namesakes() {
+        let source = r#"<?php
+namespace Demo;
+use rustphp\rustphp\Language as Embedded;
+class Language {}
+function annotated(#[Embedded(language: 'JSON')] string $body) {}
+function fullyQualified(#[\rustphp\rustphp\Language('XML')] string $body) {}
+function impostor(#[Language('CSS')] string $body) {}
+annotated('{"ok":true}');
+fullyQualified('xml body');
+impostor('ordinary string');
+"#;
+        assert_eq!(
+            found(source),
+            [("json".into(), "{\"ok\":true}".into()), ("xml".into(), "xml body".into())]
+        );
     }
 
     #[test]

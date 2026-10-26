@@ -1947,6 +1947,16 @@ impl<'a> Cx<'a> {
                     "The created object is not used".into(),
                 );
             }
+        if matches!(
+            kind(expr.syntax()),
+            Some(N::FuncCall | N::MethodCall | N::NullsafeMethodCall | N::StaticCall)
+        ) && self.pure_call(expr.syntax())
+        {
+            self.problem(
+                PURE_RESULT_UNUSED,
+                expr.syntax().text_range(),
+                "The result of this pure call is not used".into(),
+            );
         }
     }
 

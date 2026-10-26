@@ -153,6 +153,28 @@ fn expected_parameter_values_and_flag_masks() {
 }
 
 #[test]
+fn pure_attribute_reports_only_discarded_resolved_results() {
+    let code = include_str!("../../tests/fixtures/php-metadata-insights/pure_calls.php");
+    let path = PathBuf::from("/project/pure_calls.php");
+    let db = db_with(&[(path.clone(), code.into())]);
+    let problems = inspect(&db, &path);
+    let found: Vec<_> = problems
+        .iter()
+        .filter(|problem| problem.diagnostic.code == PURE_RESULT_UNUSED)
+        .map(|problem| {
+            let range = problem.diagnostic.range;
+            code[usize::from(range.start())..usize::from(range.end())].to_string()
+        })
+        .collect();
+    assert_eq!(
+        found,
+        ["calculate()", "Calculator::compute()"],
+        "{}",
+        render(code, &problems)
+    );
+}
+
+#[test]
 fn expected_parameter_values_ignore_unresolved_constants_and_unpacked_calls() {
     let path = PathBuf::from("/project/uncertain.php");
     let code = "<?php namespace Fixture; use rustphp\\rustphp\\ExpectedValues; function f(#[ExpectedValues(values: [UNKNOWN, 'yes'])] $v): void {} f('no'); f(...$args);";
