@@ -31,6 +31,7 @@ use rustphp_refactor::refactor::{self, Refactoring};
 use rustphp_run::RunSession;
 use rustphp_semantic::features::{self, CompletionItem, CompletionKind, HoverInfo, SignatureHelp};
 use rustphp_semantic::usages::{self, Usage};
+#[cfg(feature = "python")]
 use rustphp_semantic::Analysis;
 use rustphp_syntax::ast::AstNode;
 
@@ -473,6 +474,7 @@ enum SplitDir {
 pub struct Project {
     pub root: PathBuf,
     pub tree: ProjectTree,
+    #[cfg(feature = "python")]
     pub analysis: Arc<Analysis>,
     pub run_configs: RunConfigStore,
     pub interpreters: Vec<Interpreter>,
@@ -1120,8 +1122,11 @@ pub struct IdeApp {
     ai_panel: crate::ai_panel::AiPanel,
     collaboration: collaboration_ui::State,
     ai_inline: ai_inline::State,
+    #[cfg(feature = "python")]
     rt_checked: f64,
+    #[cfg(feature = "python")]
     rt_mtime: Option<std::time::SystemTime>,
+    #[cfg(feature = "python")]
     rt_analysis: usize,
     /// Interpreter docstrings and the External Documentation link.
     docs: code_insight::DocsState,
@@ -1459,8 +1464,11 @@ impl IdeApp {
             inplace_rename: None,
             refactoring_groups: Vec::new(),
             completion_stats: load_completion_stats(),
+            #[cfg(feature = "python")]
             rt_checked: -10.0,
+            #[cfg(feature = "python")]
             rt_mtime: None,
+            #[cfg(feature = "python")]
             rt_analysis: 0,
             learn: Default::default(),
             learn_seen_version: None,
@@ -1604,7 +1612,9 @@ impl IdeApp {
         self.cancel_startup_terminal();
         self.forget_all_tabs();
         self.cancel_project_tasks();
+        #[cfg(feature = "python")]
         let analysis = Arc::new(Analysis::for_project(&root));
+        #[cfg(feature = "python")]
         analysis.set_analyze_doc_comments(
             self.settings
                 .documentation
@@ -1637,16 +1647,22 @@ impl IdeApp {
                 )
             })
             .collect();
+        #[cfg(feature = "python")]
         let preferred = ws.interpreter.clone();
-        // The PHP-only build never probes for Python interpreters.
-        let rx = crate::PYTHON.then(|| {
-            rustphp_project::interpreter::discovery_receiver(Some(root.clone()), trusted, preferred)
-        });
+        #[cfg(feature = "python")]
+        let rx = Some(rustphp_project::interpreter::discovery_receiver(
+            Some(root.clone()),
+            trusted,
+            preferred,
+        ));
+        #[cfg(not(feature = "python"))]
+        let rx = None;
         let git = GitRepo::discover(&root);
         self.db_panel.database_project_changed(&root);
         self.project = Some(Project {
             root: root.clone(),
             tree: ProjectTree::new(root.clone()),
+            #[cfg(feature = "python")]
             analysis,
             run_configs,
             interpreters: Vec::new(),
@@ -1685,6 +1701,7 @@ impl IdeApp {
         } else {
             self.load_project_structure(&root);
         }
+        #[cfg(feature = "python")]
         self.apply_interpreter_paths();
         self.recent_files = ws.recent_files.clone();
         self.tasks = Some(rustphp_settings::tasks::TaskStore::load(&root));
@@ -1981,6 +1998,7 @@ impl IdeApp {
                 self.disk_revisions
                     .insert(path.clone(), Some(snapshot.revision));
                 // Python library sources open read-only, so in reader mode (Settings › Editor › Reader Mode).
+                #[cfg(feature = "python")]
                 let (search_paths, roots) = self
                     .project
                     .as_ref()
@@ -1997,6 +2015,8 @@ impl IdeApp {
                         )
                     })
                     .unwrap_or((Vec::new(), &[]));
+                #[cfg(not(feature = "python"))]
+                let (search_paths, roots): (Vec<PathBuf>, &[PathBuf]) = (Vec::new(), &[]);
                 let mut state = EditorState::new(doc, Some(path.clone()));
                 crate::editor::doc_render::lock_library_file(
                     &mut state,
@@ -2156,12 +2176,14 @@ impl IdeApp {
                 })
                 .or_else(|| p.interpreters.first().cloned());
             p.interpreter_rx = None;
+            #[cfg(feature = "python")]
             self.apply_interpreter_paths();
         }
     }
 
-    /// Updates module resolution: the project's import roots (content, Sources and
+    /// Updates Python module resolution: the project's import roots (content, Sources and
     /// Test Sources roots) and the selected interpreter's search paths.
+    #[cfg(feature = "python")]
     fn apply_interpreter_paths(&mut self) {
         self.cancel_native_skeletons();
         let Some(p) = &self.project else { return };
@@ -2282,6 +2304,7 @@ impl IdeApp {
         if let Some(p) = &mut self.project {
             p.interpreter = Some(i);
         }
+        #[cfg(feature = "python")]
         self.apply_interpreter_paths();
         self.record_interpreter_choice(&path);
         self.save_workspace();
@@ -2978,8 +3001,9 @@ impl IdeApp {
         self.blame = Some((path, version, out));
     }
 
-    /// Loads `.rustphp/runtime_types.json` into the analysis when it changes
+    /// Loads `.rustphp/runtime_types.json` into the Python analysis when it changes
     /// (or when the analysis database was rebuilt).
+    #[cfg(feature = "python")]
     fn sync_runtime_types(&mut self, now: f64) {
         if now - self.rt_checked < 1.0 {
             return;
@@ -8102,9 +8126,11 @@ impl IdeApp {
     /// Re-reads settings from disk and re-applies theme, scheme, keymap and templates.
     fn reload_settings(&mut self, ctx: &egui::Context) {
         crate::plugin_host::reload();
+        #[cfg(feature = "python")]
         let old_stub_roots = self.settings.python_stub_roots.clone();
         self.settings = Settings::load();
         debug_log_ui::apply_saved(&self.settings);
+        #[cfg(feature = "python")]
         if old_stub_roots != self.settings.python_stub_roots {
             self.apply_interpreter_paths();
         }
@@ -13483,6 +13509,7 @@ impl eframe::App for IdeApp {
         ) {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
+        #[cfg(feature = "python")]
         self.sync_runtime_types(now);
         self.poll_runtime_docs();
         self.py_console.configure_output(&self.settings.run_console);
@@ -13610,6 +13637,7 @@ impl eframe::App for IdeApp {
             );
             changed.sort();
             changed.dedup();
+            #[cfg(feature = "python")]
             let libraries = self
                 .project
                 .as_ref()
@@ -13625,6 +13653,8 @@ impl eframe::App for IdeApp {
                         .collect()
                 })
                 .unwrap_or_default();
+            #[cfg(not(feature = "python"))]
+            let libraries = Vec::new();
             self.find_in_files.set_extra_sources(changed, libraries);
             self.refresh_find_scope_filters();
             let tabs = &self.tabs;
