@@ -303,6 +303,7 @@ mod tests {
         shift_block(text, at_line_start, target, &EditOptions::default()).0
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn shifts_whole_blocks_between_levels() {
         // Deep → shallow, with the first line's own indentation.
@@ -332,6 +333,7 @@ mod tests {
         assert_eq!(shift("x = 1", false, 4), "x = 1");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn keeps_strings_blank_lines_and_handles_tabs() {
         let src = "        def f():\n            \"\"\"Doc\n  kept as is\n            \"\"\"\n\n            return 1\n";
@@ -351,6 +353,39 @@ mod tests {
             shift_block("\t\tif x:\n\t\t\ty()", true, 0, &EditOptions::default()).0,
             "if x:\n    y()"
         );
+    }
+
+    #[test]
+    fn php_multiline_paste_indents_code_but_leaves_heredoc_text_verbatim() {
+        use super::super::Caret;
+
+        let opts = EditOptions {
+            paste_indent_block: true,
+            ..EditOptions::default()
+        };
+        let source = "<?php\nfunction demo(): void {\n    \n}\n";
+        let mut editor = EditorState::from_text(source, Language::Php);
+        let offset = source.find("    \n").unwrap() + 4;
+        editor.set_carets(vec![Caret::at(TextSize::new(offset as u32))]);
+        editor.paste("$a = 1;\n$b = 2;", &opts);
+        assert_eq!(
+            editor.doc.text(),
+            "<?php\nfunction demo(): void {\n    $a = 1;\n    $b = 2;\n}\n"
+        );
+        assert!(editor.undo());
+        assert_eq!(editor.doc.text(), source);
+
+        let source = "<?php\n$text = <<<BODY\nfirst\nBODY;\n";
+        let mut editor = EditorState::from_text(source, Language::Php);
+        let offset = source.find("first").unwrap() + 3;
+        editor.set_carets(vec![Caret::at(TextSize::new(offset as u32))]);
+        editor.paste("π\n  kept", &opts);
+        assert_eq!(
+            editor.doc.text(),
+            "<?php\n$text = <<<BODY\nfirπ\n  keptst\nBODY;\n"
+        );
+        assert!(editor.undo());
+        assert_eq!(editor.doc.text(), source);
     }
 }
 
