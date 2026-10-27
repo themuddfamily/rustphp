@@ -1,3 +1,4 @@
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
 #[path = "support/black_corpus.rs"]
 mod corpus;
 #[test]
