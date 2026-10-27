@@ -69,6 +69,7 @@ pub(crate) struct Injection {
     /// PHP host literals: their shape, interpolations and escapes.
     pub php: Option<std::sync::Arc<rustphp_analysis::php::injections::PhpInjection>>,
 }
+#[cfg(feature = "python")]
 #[derive(Clone, Debug)]
 pub(crate) struct Temporary {
     path: Option<std::path::PathBuf>,
@@ -76,6 +77,7 @@ pub(crate) struct Temporary {
     version: u64,
     injection: Injection,
 }
+#[cfg(feature = "python")]
 impl Temporary {
     #[cfg(feature = "python")]
     pub fn injection(&self) -> &Injection {
@@ -806,6 +808,7 @@ fn encode(original: &str, text: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "python")]
     fn state(text: &str) -> EditorState {
         EditorState::from_text(text, super::super::Language::Python)
     }
@@ -983,6 +986,7 @@ mod tests {
         let editor = state(text);
         assert!(discover(text, &rustphp_syntax::parse(text), None, &editor).is_empty());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn malformed_and_non_scalar_escapes_refuse_fragment_edit_without_lossy_replacement() {
         for raw in [

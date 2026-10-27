@@ -567,6 +567,7 @@ pub struct EditorState {
     highlight: Option<(u64, Vec<Span>)>,
     template_policy: Option<(String, String)>,
     todo_highlights: todo_highlights::Cache,
+    #[cfg(feature = "python")]
     temporary_injection: Option<super::language_injections::Temporary>,
     /// PHP injections of one document version.
     php_injection_cache: Option<(
@@ -702,6 +703,7 @@ impl EditorState {
             highlight: None,
             template_policy: None,
             todo_highlights: Default::default(),
+            #[cfg(feature = "python")]
             temporary_injection: None,
             php_injection_cache: None,
             injection_cache: None,
@@ -1093,7 +1095,7 @@ impl EditorState {
         #[cfg(not(feature = "python"))]
         {
             let _ = language;
-            return Err("Python string injection requires the python feature".into());
+            Err("Python string injection requires the python feature".into())
         }
         #[cfg(feature = "python")]
         {
@@ -1111,7 +1113,10 @@ impl EditorState {
         }
     }
     pub(crate) fn remove_temporary_injection(&mut self) {
-        self.temporary_injection = None;
+        #[cfg(feature = "python")]
+        {
+            self.temporary_injection = None;
+        }
         self.injection_cache = None;
         self.highlight = None;
     }
@@ -1128,7 +1133,7 @@ impl EditorState {
         }
         #[cfg(not(feature = "python"))]
         {
-            return None;
+            None
         }
         #[cfg(feature = "python")]
         {

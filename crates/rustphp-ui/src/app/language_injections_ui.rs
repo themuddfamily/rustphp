@@ -16,9 +16,8 @@ pub(super) struct Owner {
 pub(super) enum InjectionUi {
     #[default]
     Closed,
-    Picker {
-        owner: Owner,
-    },
+    #[cfg(feature = "python")]
+    Picker { owner: Owner },
     Fragment {
         owner: Owner,
         fragment: Box<Fragment>,
@@ -296,6 +295,7 @@ impl IdeApp {
     pub(super) fn injection_dialog(&mut self, ctx: &egui::Context) {
         let current = std::mem::take(&mut self.injection_ui);
         let mut keep = None;
+        #[cfg(feature = "python")]
         let mut chosen = None;
         let mut apply = None;
         let mut preview_fragment = false;
@@ -303,6 +303,7 @@ impl IdeApp {
         let mut cancelled = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         match current {
             InjectionUi::Closed => return,
+            #[cfg(feature = "python")]
             InjectionUi::Picker { owner } => {
                 if self.injection_owner_index(&owner).is_none() {
                     self.set_status("Injection target changed; reopen chooser");
