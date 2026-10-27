@@ -736,6 +736,59 @@ mod tests {
     }
 
     #[test]
+    fn compose_bind_mount_and_php_probe_work_with_cached_image() {
+        if std::env::var_os("RUSTPHP_DOCKER_TESTS").is_none() {
+            return;
+        }
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        std::fs::write(
+            root.join("compose.yml"),
+            "services:\n  php:\n    image: php:8.3-cli\n    working_dir: /srv/app\n    cpuset: '0-9'\n    volumes:\n      - .:/srv/app\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("hello.php"),
+            "<?php echo getcwd(), '|', __FILE__;",
+        )
+        .unwrap();
+        let interpreter = PhpInterpreter::remote(
+            "Compose PHP 8.3",
+            PhpTarget::Compose(ComposeTarget {
+                service: "php".into(),
+                compose_files: vec!["compose.yml".into()],
+                project_name: Some(format!("rustphp-smoke-{}", std::process::id())),
+                mode: ComposeMode::Run,
+                ..Default::default()
+            }),
+            "php",
+        );
+        assert_eq!(
+            interpreter.map_to_remote(root, &root.join("hello.php")),
+            Some("/srv/app/hello.php".into())
+        );
+        let info = super::super::probe::probe(&interpreter, root).unwrap();
+        assert!(info.version.starts_with("8.3."), "{info:?}");
+        let launch = interpreter
+            .command_line(
+                root,
+                &[root.join("hello.php").display().to_string()],
+                Some(root),
+            )
+            .unwrap();
+        let output = launch.to_command().output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "/srv/app|/srv/app/hello.php"
+        );
+    }
+
+    #[test]
     fn discovered_binaries_are_added_once() {
         let mut all = PhpInterpreters::default();
         let found = [super::super::discovery::DiscoveredPhp {
