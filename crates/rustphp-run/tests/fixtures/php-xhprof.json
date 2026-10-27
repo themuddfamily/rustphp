@@ -1,0 +1,6 @@
+{
+  "main()": {"ct": 1, "wt": 10000, "cpu": 8000, "mu": 200, "pmu": 8192},
+  "main()==>App\\Service::run": {"ct": 2, "wt": 7000, "cpu": 5000, "mu": 100, "pmu": 4096},
+  "App\\Service::run==>App\\Service::run": {"ct": 1, "wt": 1000, "cpu": 800, "mu": 20, "pmu": 2048},
+  "App\\Service::run==>leaf": {"ct": 1, "wt": 1000, "cpu": 600, "mu": 10, "pmu": 1000}
+}

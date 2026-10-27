@@ -1,6 +1,7 @@
 //! Portable pstat operations, comparisons and bounded aggregate call layouts.
 use crate::profile::{load_json_lines, FunctionStats, ProfileReport, RUNNER_SOURCE};
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 fn helper(root: &Path) -> anyhow::Result<PathBuf> {
     let directory = root.join(".rustphp/profiles");
@@ -10,12 +11,24 @@ fn helper(root: &Path) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 pub fn import_report(path: &Path, python: &Path, root: &Path) -> anyhow::Result<ProfileReport> {
-    if path
-        .extension()
-        .is_some_and(|extension| extension == "json")
-    {
-        return Ok(serde_json::from_slice(&std::fs::read(path)?)?);
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    let xhprof_file = name.ends_with(".xhprof.json") || name.ends_with(".tideways.json");
+    if path.extension().is_some_and(|extension| extension == "json") {
+        let limit = if xhprof_file { crate::php::xhprof::MAX_JSON_BYTES } else { 64 * 1024 * 1024 };
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+        anyhow::ensure!(bytes.len() as u64 <= limit, "Profiler JSON exceeds the {limit}-byte import limit");
+        let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+        if xhprof_file || crate::php::xhprof::looks_like(&value) {
+            anyhow::ensure!(bytes.len() as u64 <= crate::php::xhprof::MAX_JSON_BYTES, "XHProf JSON exceeds the import limit");
+            let mut report = crate::php::xhprof::parse(&value)?;
+            report.raw_file = Some(path.into());
+            return Ok(report);
+        }
+        anyhow::ensure!(value.get("functions").is_some_and(serde_json::Value::is_array), "Unrecognized profiler JSON; expected a ProfileReport or XHProf metric map");
+        return Ok(serde_json::from_value(value)?);
     }
+    anyhow::ensure!(!matches!(path.extension().and_then(|extension| extension.to_str()), Some("xhprof" | "tideways")), "PHP-serialized XHProf snapshots are unsupported; export JSON as .xhprof.json");
     let output = rustphp_project::interpreter::interpreter_command(python)
         .arg(helper(root)?)
         .arg(
