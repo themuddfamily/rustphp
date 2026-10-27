@@ -266,6 +266,7 @@ pub fn new_class_declarations(
         ("FIELD_NAME", field_name.to_string()),
     ];
     let mut edits = Vec::new();
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     // A custom file template may already include a class PHPDoc block.
     if doc_comment(&decl).is_none() {
         if let Some(doc) = render("PHP Class Doc Comment", &vars) {
@@ -273,7 +274,7 @@ pub fn new_class_declarations(
             let indent = &text[start..at];
             edits.push((
                 TextRange::empty(ts(start)),
-                format!("{}\n", indent_block(doc.trim(), indent)),
+                format!("{}\n", indent_block(doc.trim(), indent)).replace('\n', newline),
             ));
         }
     }
@@ -286,7 +287,7 @@ pub fn new_class_declarations(
             .unwrap_or_default();
         edits.push((
             TextRange::empty(facts.after_fields),
-            format!("{doc}{}private {ty} ${name};\n", facts.indent),
+            format!("{doc}{}private {ty} ${name};\n", facts.indent).replace('\n', newline),
         ));
     }
     Some(edits)
@@ -990,6 +991,30 @@ mod tests {
         assert!(!valid_new_field_type(""));
         assert!(!valid_new_field_type("int; public $oops"));
         assert!(!valid_new_field_type("int\npublic"));
+    }
+
+    #[test]
+    fn new_class_docs_preserve_crlf_and_existing_docblock() {
+        let source = "<?php\r\n/** Existing documentation */\r\nclass Item\r\n{\r\n}\r\n";
+        let render = |name: &str, _: &[(&str, String)]| match name {
+            "PHP Class Doc Comment" => Some("/** Replacement */".into()),
+            "PHP Field Doc Comment" => Some("/**\n * Description\n */".into()),
+            _ => None,
+        };
+        let edits =
+            new_class_declarations(source, "Item", "    ", Some(("sku", "string")), &render)
+                .unwrap();
+        assert_eq!(edits.len(), 1);
+        let mut output = source.to_string();
+        for (range, inserted) in edits.into_iter().rev() {
+            output.insert_str(usize::from(range.start()), &inserted);
+        }
+        assert!(output.contains("/** Existing documentation */\r\nclass Item"));
+        assert!(!output.contains("Replacement"));
+        assert!(output
+            .contains("    /**\r\n     * Description\r\n     */\r\n    private string $sku;\r\n"));
+        assert!(!output.replace("\r\n", "").contains('\n'));
+        assert!(parse(&output).errors().is_empty(), "{output}");
     }
 
     const CLASS: &str = "<?php\nnamespace App;\n\nclass User extends Model\n{\n    private string $name;\n    protected ?int $m_age = null;\n    private bool $active;\n    public static int $count = 0;\n\n    public function getName(): string\n    {\n        return $this->name;\n    }\n}\n";
