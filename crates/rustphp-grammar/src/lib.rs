@@ -266,6 +266,7 @@ pub fn check_prose(text: &str) -> Vec<Issue> {
 }
 
 /// Checks `#` comments and docstrings (triple-quoted strings) of Python source.
+#[cfg(feature = "python")]
 pub fn check_python(src: &str) -> Vec<Issue> {
     use rustphp_syntax::SyntaxKind;
     let mut out = Vec::new();
@@ -309,6 +310,55 @@ pub fn check_python(src: &str) -> Vec<Issue> {
         }
     }
     out
+}
+
+/// Checks PHP comments and PHPDoc through the native PHP lexer. Code, string
+/// literals and inline HTML are not treated as prose.
+pub fn check_php(src: &str) -> Vec<Issue> {
+    use rustphp_syntax::php::PhpTokenKind as K;
+
+    let mut issues = Vec::new();
+    for token in rustphp_syntax::php::tokenize(src).0 {
+        if !matches!(token.kind, K::Comment | K::DocComment) {
+            continue;
+        }
+        let start = usize::from(token.range.start());
+        let raw = &src[start..usize::from(token.range.end())];
+        let prefix = if raw.starts_with("//") || raw.starts_with("/*") {
+            2
+        } else if raw.starts_with('#') {
+            1
+        } else {
+            continue;
+        };
+        let prefix = if raw.starts_with("/**") { 3 } else { prefix };
+        let suffix = if raw.ends_with("*/") { 2 } else { 0 };
+        let Some(body) = raw.get(prefix..raw.len().saturating_sub(suffix)) else {
+            continue;
+        };
+        let mut line_start = start + prefix;
+        for line in body.split_inclusive('\n') {
+            let mut prose = line.trim_start();
+            let mut offset = line_start + (line.len() - prose.len());
+            if let Some(rest) = prose.strip_prefix('*') {
+                offset += 1;
+                prose = rest.trim_start();
+                offset += rest.len() - prose.len();
+            }
+            if !prose.starts_with('@')
+                && !prose.starts_with("TODO")
+                && !prose.contains(" = ")
+                && !prose.contains("()")
+            {
+                for mut issue in check_prose(prose) {
+                    issue.range = issue.range.start + offset..issue.range.end + offset;
+                    issues.push(issue);
+                }
+            }
+            line_start += line.len();
+        }
+    }
+    issues
 }
 
 /// Checks Markdown prose, skipping fenced code blocks, inline code and link targets.
@@ -439,6 +489,7 @@ mod tests {
         assert!(rules("x = f(a , b)").len() <= 1);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn python_comments_and_docstrings() {
         let src = "def f():\n    \"\"\"Return the the value.\"\"\"\n    x = 1  # this is a error\n    # y = a an_thing()\n    return x\n";
@@ -448,6 +499,19 @@ mod tests {
             .map(|i| (i.rule, &src[i.range.clone()]))
             .collect();
         assert_eq!(found, vec![("repeated-word", "the the"), ("article", "a")]);
+    }
+
+    #[test]
+    fn php_comments_keep_unicode_ranges_and_ignore_code_html_and_tags() {
+        let source = "<p>the the</p>\n<?php\n$text = 'the the';\n// π🙂 the the\n/**\n * a apple\n * @param string $name\n */\n// TODO the the\n";
+        let issues = check_php(source);
+        assert_eq!(
+            issues
+                .iter()
+                .map(|issue| (issue.rule, &source[issue.range.clone()]))
+                .collect::<Vec<_>>(),
+            [("repeated-word", "the the"), ("article", "a")]
+        );
     }
 
     #[test]
