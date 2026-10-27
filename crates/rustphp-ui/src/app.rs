@@ -86,6 +86,7 @@ use rustphp_semantic::usages;
 use rustphp_semantic::usages::Usage;
 #[cfg(feature = "python")]
 use rustphp_semantic::Analysis;
+#[cfg(feature = "python")]
 use rustphp_syntax::ast::AstNode;
 
 mod a11y_ui;
