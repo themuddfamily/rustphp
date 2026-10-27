@@ -5,8 +5,11 @@
 //! physical lines and contiguous same-indent leading comments. Blank lines,
 //! shebangs and first-two-line coding cookies never attach. No implicit syntax
 //! repair, indentation or reformatting occurs; callers choose transformations.
+#[cfg(feature = "python")]
 use crate::ast::{AstNode, Stmt};
-use crate::{SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
+#[cfg(feature = "python")]
+use crate::{SyntaxKind, SyntaxNode, SyntaxToken};
+use crate::{TextRange, TextSize};
 use thiserror::Error;
 
 pub const MAX_EDITS: usize = 4096;
@@ -37,6 +40,7 @@ pub enum RewriteError {
 }
 /// Re-emits every token, including trivia and error nodes. Invalid/incomplete
 /// input round-trips too; this is not an AST pretty-printer.
+#[cfg(feature = "python")]
 pub fn print(root: &SyntaxNode) -> String {
     let mut output = String::with_capacity(usize::from(root.text_range().len()));
     for token in root
@@ -100,6 +104,7 @@ pub fn apply_text_edits(source: &str, edits: &[TextEdit]) -> Result<String, Rewr
     output.push_str(&source[cursor..]);
     Ok(output)
 }
+#[cfg(feature = "python")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriviaAttachment {
     /// Exactly the node's CST range; outside trivia remains at its original site.
@@ -109,6 +114,7 @@ pub enum TriviaAttachment {
     /// StatementLines plus contiguous same-indent preceding comment lines.
     LeadingComments,
 }
+#[cfg(feature = "python")]
 fn trivia(kind: SyntaxKind) -> bool {
     matches!(
         kind,
@@ -123,6 +129,7 @@ fn trivia(kind: SyntaxKind) -> bool {
 }
 // Match actual formatter directives, including compound #/semicolon lists.
 // Editor regions also delimit a larger span rather than one declaration.
+#[cfg(feature = "python")]
 fn boundary_comment(comment: &str) -> bool {
     comment
         .split('#')
@@ -148,9 +155,11 @@ fn boundary_comment(comment: &str) -> bool {
                 })
         })
 }
+#[cfg(feature = "python")]
 fn line_start(source: &str, at: usize) -> usize {
     source[..at].rfind(['\r', '\n']).map_or(0, |n| n + 1)
 }
+#[cfg(feature = "python")]
 fn line_end(source: &str, at: usize) -> usize {
     source[at..].find(['\r', '\n']).map_or(source.len(), |n| {
         let end = at + n + 1;
@@ -162,6 +171,7 @@ fn line_end(source: &str, at: usize) -> usize {
 /// Computes attachment from actual CST token boundaries. `source` must equal
 /// the complete tree text. Trailing blank/comment-only lines consumed before a
 /// DEDENT are left behind, while comments inside the statement remain intact.
+#[cfg(feature = "python")]
 pub fn attached_range(
     source: &str,
     node: &SyntaxNode,
@@ -258,12 +268,14 @@ pub fn attached_range(
 }
 /// Immutable-tree rewrite plan; ownership is exact root identity, not matching
 /// text. A same-text node from a different parse is rejected as stale/foreign.
+#[cfg(feature = "python")]
 #[derive(Debug)]
 pub struct Rewrite {
     root: SyntaxNode,
     source: String,
     edits: Vec<TextEdit>,
 }
+#[cfg(feature = "python")]
 impl Rewrite {
     pub fn new(root: SyntaxNode) -> Result<Self, RewriteError> {
         if root.is_mutable() {
@@ -413,3 +425,33 @@ impl Rewrite {
 #[cfg(all(test, feature = "python"))]
 #[path = "printer_tests.rs"]
 mod tests;
+
+#[cfg(all(test, not(feature = "python")))]
+mod neutral_tests {
+    use super::{apply_text_edits, RewriteError, TextEdit};
+    use crate::{TextRange, TextSize};
+
+    fn range(start: usize, end: usize) -> TextRange {
+        TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32))
+    }
+
+    #[test]
+    fn php_text_edits_preserve_crlf_and_unicode_and_reject_split_scalars() {
+        let source = "<?php\r\n$value = 'π🙂';\r\n";
+        let name = source.find("$value").unwrap();
+        let unicode = source.find("π").unwrap();
+        let edits: Vec<TextEdit> = vec![
+            (range(name, name + "$value".len()), "$total".into()),
+            (range(unicode, unicode + "π🙂".len()), "δ".into()),
+        ];
+        assert_eq!(
+            apply_text_edits(source, &edits).unwrap(),
+            "<?php\r\n$total = 'δ';\r\n"
+        );
+        assert!(matches!(
+            apply_text_edits(source, &[(range(unicode + 1, unicode + 1), "x".into())]),
+            Err(RewriteError::InvalidRange(_))
+        ));
+        assert_eq!(apply_text_edits(source, &[]).unwrap(), source);
+    }
+}
