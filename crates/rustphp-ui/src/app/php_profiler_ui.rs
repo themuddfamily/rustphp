@@ -73,6 +73,51 @@ pub(super) fn snapshot_dir(root: &Path) -> PathBuf {
     root.join(".rustphp").join("profiles")
 }
 
+/// The target-side path is deterministic so the bounded reader can fetch it
+/// after the PHP process exits without listing unrelated remote profiles.
+fn remote_profile_command(
+    interpreter: &rustphp_project::php::PhpInterpreter,
+    root: &Path,
+    cwd: &Path,
+    php_args: &[String],
+    id: u64,
+) -> Result<(rustphp_project::php::remote::CommandLine, String), String> {
+    use rustphp_project::php::remote::PhpTarget;
+
+    let remote_dir = match &interpreter.target {
+        PhpTarget::Docker(_) | PhpTarget::Compose(_) => {
+            let local = snapshot_dir(root);
+            let remote = interpreter.map_to_remote(root, &local).ok_or(
+                "Map the project profile directory into the Docker container to collect snapshots",
+            )?;
+            std::fs::create_dir_all(&local)
+                .map_err(|error| format!("Cannot create profile directory: {error}"))?;
+            remote
+        }
+        PhpTarget::Ssh(_) | PhpTarget::Wsl(_) => "/tmp".into(),
+        _ => return Err("Choose an SSH, Docker, Compose or WSL PHP interpreter".into()),
+    };
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let name = format!(
+        "cachegrind.out.rustphp-{}-{id}-{unique}",
+        std::process::id()
+    );
+    let snapshot = format!("{}/{name}", remote_dir.trim_end_matches('/'));
+    let mut args = xdebug_profile::profile_options(Path::new(&remote_dir), false);
+    if let Some(output) = args
+        .iter_mut()
+        .find(|arg| arg.starts_with("-dxdebug.profiler_output_name="))
+    {
+        *output = format!("-dxdebug.profiler_output_name={name}");
+    }
+    args.extend_from_slice(php_args);
+    let command = interpreter.command_line_with(root, &args, Some(cwd), true)?;
+    Ok((command, snapshot))
+}
+
 /// The default deployment server and the remote path of `path` on it.
 pub(super) fn deployed_location(
     root: &Path,
@@ -245,6 +290,68 @@ impl IdeApp {
             return false;
         }
         let root = self.project_root();
+        let runtime = rustphp_run::php::select_runtime(
+            launch.type_options.as_ref().unwrap(),
+            &self.php_registry(),
+        );
+        let remote_interpreter = match runtime {
+            Ok(rustphp_run::php::PhpRuntime::Interpreter(interpreter))
+                if interpreter.target.is_remote() =>
+            {
+                Some(*interpreter)
+            }
+            Ok(_) => None,
+            Err(error) => {
+                self.set_status(format!("Cannot profile: {error}"));
+                return true;
+            }
+        };
+        if let Some(interpreter) = remote_interpreter {
+            if self.project_safe_mode() {
+                self.notify_safe_mode("Remote PHP profiling");
+                return true;
+            }
+            let RunConfigKind::Program { args, .. } = &launch.kind else {
+                self.set_status("Cannot profile this PHP configuration");
+                return true;
+            };
+            let mut php_args = args.clone();
+            php_args.extend(RunConfig::split_args(&launch.parameters));
+            let cwd = launch.working_dir_in(&root);
+            let (command, snapshot) =
+                match remote_profile_command(&interpreter, &root, &cwd, &php_args, id) {
+                    Ok(prepared) => prepared,
+                    Err(error) => {
+                        self.set_status(format!("Cannot profile: {error}"));
+                        return true;
+                    }
+                };
+            let (mut env, _) = launch.load_env(&root);
+            env.extend(command.env);
+            let working_dir = command.cwd.unwrap_or(cwd);
+            match rustphp_run::profile::run_with_remote_xdebug_profiler(
+                id,
+                name,
+                &command.program,
+                &command.args,
+                &working_dir,
+                &env,
+                launch.workflow.inherit_environment,
+                interpreter,
+                root,
+                snapshot,
+            ) {
+                Ok(run) => {
+                    self.begin_measurement(super::run_configuration_sessions::Kind::Profile, name);
+                    self.profiler_panel.start(run);
+                    if self.settings.profiler.activate_view {
+                        self.bottom = Some(BottomTool::Profiler);
+                    }
+                }
+                Err(error) => self.set_status(format!("Cannot profile: {error}")),
+            }
+            return true;
+        }
         let bound = match self.bind_php_launch(launch.clone()) {
             Ok((cfg, _)) => cfg,
             Err(e) => {
@@ -417,5 +524,57 @@ mod remote_import_tests {
             .data(|data| data.get_temp::<RemoteSnapshotJob>(remote_snapshot_job_id()))
             .is_none());
         resume_tx.send(()).unwrap();
+    }
+
+    #[test]
+    fn remote_run_profiles_mapped_directory_with_fetchable_unique_name() {
+        use rustphp_project::php::remote::{ComposeTarget, DockerTarget};
+
+        let dir = crate::run_context::tests::ScratchDir::new("remote-run-profile");
+        let root = &dir.0;
+        let docker = rustphp_project::php::PhpInterpreter::remote(
+            "Docker PHP",
+            PhpTarget::Docker(DockerTarget {
+                image: "php:8.3-cli".into(),
+                ..Default::default()
+            }),
+            "php",
+        );
+        let script = root.join("index.php").display().to_string();
+        let (command, snapshot) =
+            remote_profile_command(&docker, root, root, &[script, "--example".into()], 42).unwrap();
+        assert!(snapshot.starts_with("/opt/project/.rustphp/profiles/cachegrind.out.rustphp-"));
+        assert!(snapshot.contains("-42-"));
+        assert!(snapshot_dir(root).is_dir());
+        assert_eq!(command.program, PathBuf::from("docker"));
+        assert!(command
+            .args
+            .iter()
+            .any(|arg| arg == "-dxdebug.mode=profile"));
+        assert!(command
+            .args
+            .iter()
+            .any(|arg| arg == "-dxdebug.output_dir=/opt/project/.rustphp/profiles"));
+        assert!(command.args.iter().any(|arg| arg
+            == &format!(
+                "-dxdebug.profiler_output_name={}",
+                Path::new(&snapshot).file_name().unwrap().to_string_lossy()
+            )));
+        assert!(command
+            .args
+            .iter()
+            .any(|arg| arg == "/opt/project/index.php"));
+
+        let compose = rustphp_project::php::PhpInterpreter::remote(
+            "Compose PHP",
+            PhpTarget::Compose(ComposeTarget {
+                service: "php".into(),
+                ..Default::default()
+            }),
+            "php",
+        );
+        assert!(remote_profile_command(&compose, root, root, &[], 43)
+            .unwrap_err()
+            .contains("Map the project profile directory"));
     }
 }

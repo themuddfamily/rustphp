@@ -3,7 +3,12 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
+
+use rustphp_project::php::remote::PathMapping;
+use rustphp_project::php::PhpInterpreter;
 
 use crate::streamed::{PythonCommand, Streamed};
 use rustphp_project::config::RunConfig;
@@ -296,6 +301,16 @@ pub struct ProfileRun {
     /// Xdebug profiling: the snapshot directory and the start time; the
     /// report is read from the newest `cachegrind.out.*` there.
     xdebug: Option<(PathBuf, std::time::SystemTime)>,
+    remote_xdebug: Option<RemoteXdebug>,
+}
+
+struct RemoteXdebug {
+    interpreter: PhpInterpreter,
+    project_root: PathBuf,
+    snapshot: String,
+    mappings: Vec<PathMapping>,
+    cancelled: Arc<AtomicBool>,
+    receiver: Option<mpsc::Receiver<anyhow::Result<ProfileReport>>>,
 }
 
 /// Starts `python <runner> [-m] <target> args…` for the configuration.
@@ -395,6 +410,7 @@ pub fn run_with_profiler_opts(
         exit_code: None,
         finished: false,
         xdebug: None,
+        remote_xdebug: None,
     })
 }
 
@@ -441,7 +457,79 @@ pub fn run_with_xdebug_profiler(
         exit_code: None,
         finished: false,
         xdebug: Some((snapshot_dir.to_path_buf(), started)),
+        remote_xdebug: None,
     })
+}
+
+/// Start the already-wrapped remote PHP command and retrieve its uniquely named
+/// snapshot after exit using the bounded remote reader. Retrieval runs off the
+/// UI thread and keeps the profiler session alive until the report is ready.
+#[allow(clippy::too_many_arguments)]
+pub fn run_with_remote_xdebug_profiler(
+    id: u64,
+    name: &str,
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    env: &std::collections::BTreeMap<String, String>,
+    inherit_environment: bool,
+    interpreter: PhpInterpreter,
+    project_root: PathBuf,
+    remote_snapshot: String,
+) -> anyhow::Result<ProfileRun> {
+    let local_dir = project_root.join(".rustphp/profiles");
+    let mut run = run_with_xdebug_profiler(
+        id,
+        name,
+        program,
+        args,
+        cwd,
+        env,
+        &local_dir,
+        inherit_environment,
+    )?;
+    run.xdebug = None;
+    run.remote_xdebug = Some(RemoteXdebug {
+        mappings: interpreter.mappings(&project_root),
+        interpreter,
+        project_root,
+        snapshot: remote_snapshot,
+        cancelled: Arc::new(AtomicBool::new(false)),
+        receiver: None,
+    });
+    Ok(run)
+}
+
+fn fetch_remote_xdebug(remote: &RemoteXdebug) -> anyhow::Result<ProfileReport> {
+    let bytes = crate::php::xdebug_profile::read_remote_snapshot(
+        &remote.interpreter,
+        &remote.project_root,
+        &remote.snapshot,
+        &remote.cancelled,
+    )?;
+    anyhow::ensure!(
+        !remote.cancelled.load(Ordering::Relaxed),
+        "profile collection stopped"
+    );
+    let dir = rustphp_settings::Settings::system_dir().join("remote-xdebug-profiles");
+    std::fs::create_dir_all(&dir)?;
+    let mut file = tempfile::Builder::new()
+        .prefix("cachegrind.out.run-")
+        .tempfile_in(dir)?;
+    use std::io::Write;
+    file.write_all(&bytes)?;
+    let (_, path) = file.keep()?;
+    let result = crate::php::xdebug_profile::load_snapshot(&path);
+    if result.is_err() {
+        let _ = std::fs::remove_file(&path);
+    }
+    let mut report = result?;
+    if remote.cancelled.load(Ordering::Relaxed) {
+        let _ = std::fs::remove_file(&path);
+        anyhow::bail!("profile collection stopped");
+    }
+    crate::php::xdebug_profile::map_report_paths(&mut report, &remote.mappings);
+    Ok(report)
 }
 
 impl ProfileRun {
@@ -469,10 +557,67 @@ impl ProfileRun {
                 out.push((chunk.text, chunk.is_stderr));
             }
         }
+        if let Some(remote) = &mut self.remote_xdebug {
+            if let Some(receiver) = &remote.receiver {
+                match receiver.try_recv() {
+                    Ok(Ok(report)) => {
+                        out.push((
+                            format!(
+                                "Profile: {} function(s), {} calls, {:.3}s",
+                                report.functions.len(),
+                                report.total_calls,
+                                report.elapsed
+                            ),
+                            false,
+                        ));
+                        self.report = Some(report);
+                        self.finished = true;
+                    }
+                    Ok(Err(error)) => {
+                        let message = format!("No profile data: {error:#}");
+                        out.push((message.clone(), true));
+                        self.error = Some(message);
+                        self.finished = true;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        let message = "Remote profile reader stopped unexpectedly".to_string();
+                        out.push((message.clone(), true));
+                        self.error = Some(message);
+                        self.finished = true;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+                if self.finished {
+                    remote.receiver = None;
+                }
+                return out;
+            }
+        }
         if !self.finished {
             if let Some(exit) = self.process.exit().cloned() {
-                self.finished = true;
                 self.exit_code = exit.code();
+                if let Some(remote) = &mut self.remote_xdebug {
+                    if remote.cancelled.load(Ordering::Relaxed) {
+                        self.finished = true;
+                        return out;
+                    }
+                    let request = RemoteXdebug {
+                        interpreter: remote.interpreter.clone(),
+                        project_root: remote.project_root.clone(),
+                        snapshot: remote.snapshot.clone(),
+                        mappings: remote.mappings.clone(),
+                        cancelled: Arc::clone(&remote.cancelled),
+                        receiver: None,
+                    };
+                    let (sender, receiver) = mpsc::channel();
+                    remote.receiver = Some(receiver);
+                    std::thread::spawn(move || {
+                        let _ = sender.send(fetch_remote_xdebug(&request));
+                    });
+                    out.push(("Retrieving remote Xdebug snapshot…".into(), false));
+                    return out;
+                }
+                self.finished = true;
                 let _ = std::fs::remove_file(&self.runner_file);
                 if let Some((dir, since)) = &self.xdebug {
                     let loaded = crate::php::xdebug_profile::newest_snapshot(dir, *since)
@@ -545,6 +690,12 @@ impl ProfileRun {
     }
 
     pub fn stop(&mut self) {
+        if let Some(remote) = &self.remote_xdebug {
+            remote.cancelled.store(true, Ordering::Relaxed);
+            if remote.receiver.is_some() {
+                self.finished = true;
+            }
+        }
         self.process.stop();
     }
     pub fn finish_and_collect(&mut self) {
@@ -571,10 +722,53 @@ impl ProfileRun {
 
 impl Drop for ProfileRun {
     fn drop(&mut self) {
+        if let Some(remote) = &self.remote_xdebug {
+            remote.cancelled.store(true, Ordering::Relaxed);
+            return;
+        }
         if self.xdebug.is_some() {
             return;
         }
         let _ = std::fs::remove_file(&self.runner_file);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod remote_xdebug_tests {
+    use super::*;
+    use rustphp_project::php::remote::{PhpTarget, WslTarget};
+
+    #[test]
+    fn remote_transfer_keeps_session_alive_until_report_arrives() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut run = run_with_remote_xdebug_profiler(
+            1,
+            "remote PHP",
+            Path::new("/bin/true"),
+            &[],
+            dir.path(),
+            &Default::default(),
+            true,
+            PhpInterpreter::remote("WSL PHP", PhpTarget::Wsl(WslTarget::default()), "php"),
+            dir.path().to_path_buf(),
+            "/tmp/cachegrind.out.fixture".into(),
+        )
+        .unwrap();
+        let (sender, receiver) = mpsc::channel();
+        run.remote_xdebug.as_mut().unwrap().receiver = Some(receiver);
+        assert!(run.is_running());
+        sender
+            .send(Ok(ProfileReport {
+                engine: "xdebug".into(),
+                total_calls: 3,
+                ..Default::default()
+            }))
+            .unwrap();
+        let lines = run.poll();
+        assert!(lines.iter().any(|(line, _)| line.contains("3 calls")));
+        assert!(!run.is_running());
+        assert_eq!(run.report().unwrap().engine, "xdebug");
+        assert!(run.error().is_none());
     }
 }
 
@@ -690,6 +884,7 @@ mod protocol_framing_tests {
             exit_code: None,
             finished: false,
             xdebug: None,
+            remote_xdebug: None,
         };
         let deadline = Instant::now() + Duration::from_secs(15);
         let mut output = Vec::new();
