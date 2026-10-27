@@ -4570,9 +4570,12 @@ impl IdeApp {
             return;
         }
         let Some(i) = self.active else { return };
+        #[cfg(feature = "python")]
         if self.php_apply_postfix(i, key, dot_off) {
             return;
         }
+        #[cfg(not(feature = "python"))]
+        self.php_apply_postfix(i, key, dot_off);
         #[cfg(feature = "python")]
         {
             let tab = &mut self.tabs[i];

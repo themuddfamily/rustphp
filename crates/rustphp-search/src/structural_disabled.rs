@@ -110,17 +110,18 @@ fn validate_library(templates: &[Template]) -> Result<(), String> {
             if constraint.min > constraint.max {
                 return Err(format!("Invalid count range for ${name}$"));
             }
-            for expression in [&constraint.regex, &constraint.type_regex] {
-                if let Some(expression) = expression {
-                    if expression.len() > 4096 {
-                        return Err("Filter regex exceeds 4096 bytes".into());
-                    }
-                    regex::RegexBuilder::new(expression)
-                        .size_limit(262_144)
-                        .dfa_size_limit(262_144)
-                        .build()
-                        .map_err(|error| format!("{name}: {error}"))?;
+            for expression in [&constraint.regex, &constraint.type_regex]
+                .into_iter()
+                .flatten()
+            {
+                if expression.len() > 4096 {
+                    return Err("Filter regex exceeds 4096 bytes".into());
                 }
+                regex::RegexBuilder::new(expression)
+                    .size_limit(262_144)
+                    .dfa_size_limit(262_144)
+                    .build()
+                    .map_err(|error| format!("{name}: {error}"))?;
             }
             if constraint
                 .script
