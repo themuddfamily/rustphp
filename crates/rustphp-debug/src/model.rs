@@ -437,10 +437,43 @@ pub fn identifier_start(text: &str, cursor: usize) -> usize {
         .unwrap_or(cursor)
 }
 
+/// PHP variable and qualified-name completions include their `$` or `\` prefix.
+fn completion_start(text: &str, cursor: usize, php: bool) -> usize {
+    let start = identifier_start(text, cursor);
+    if !php {
+        return start;
+    }
+    let prefix = &text[..start];
+    if prefix.ends_with('$') {
+        return start - 1;
+    }
+    let namespace = prefix
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_alphanumeric() || *c == '_' || *c == '\\')
+        .last()
+        .map_or(start, |(index, _)| index);
+    if namespace < start && text[namespace..start].contains('\\') {
+        namespace
+    } else {
+        start
+    }
+}
+
 /// Inserts `label` for the identifier before `cursor`; returns the new text and cursor.
 pub fn apply_completion(text: &str, cursor: usize, label: &str) -> (String, usize) {
+    apply_completion_for_language(text, cursor, label, false)
+}
+
+/// Apply a completion to a Python or PHP debug-console expression.
+pub fn apply_completion_for_language(
+    text: &str,
+    cursor: usize,
+    label: &str,
+    php: bool,
+) -> (String, usize) {
     let cursor = floor_boundary(text, cursor);
-    let start = identifier_start(text, cursor);
+    let start = completion_start(text, cursor, php);
     let mut out = String::with_capacity(text.len() + label.len());
     out.push_str(&text[..start]);
     out.push_str(label);
@@ -455,6 +488,16 @@ impl Completions {
     /// (debugpy filters by the typed prefix, so filtering again matches a new
     /// request). None when the text changed otherwise or nothing matches.
     pub fn visible_for(&self, text: &str, cursor: usize) -> Option<Vec<CompletionItem>> {
+        self.visible_for_language(text, cursor, false)
+    }
+
+    /// Filter a response using PHP's sigil and qualified-name prefixes when applicable.
+    pub fn visible_for_language(
+        &self,
+        text: &str,
+        cursor: usize,
+        php: bool,
+    ) -> Option<Vec<CompletionItem>> {
         let k = self.cursor;
         if cursor < k || !text.is_char_boundary(cursor) || !self.text.is_char_boundary(k) {
             return None;
@@ -464,11 +507,11 @@ impl Completions {
         }
         if !text[k..cursor]
             .chars()
-            .all(|c| c.is_alphanumeric() || c == '_')
+            .all(|c| c.is_alphanumeric() || c == '_' || (php && c == '\\'))
         {
             return None;
         }
-        let prefix = text[identifier_start(text, cursor)..cursor].to_lowercase();
+        let prefix = text[completion_start(text, cursor, php)..cursor].to_lowercase();
         let items: Vec<CompletionItem> = self
             .items
             .iter()
@@ -800,6 +843,51 @@ mod tests {
         };
         assert!(c.visible_for("f(ite)", 5).is_some());
         assert_eq!(c.visible_for("f(ite]", 5), None);
+    }
+
+    #[test]
+    fn php_console_completion_preserves_variable_sigils_and_namespaces() {
+        let variable = Completions {
+            id: 1,
+            text: "echo $".into(),
+            cursor: 6,
+            items: vec![item("$this"), item("$theme")],
+        };
+        assert_eq!(
+            variable
+                .visible_for_language("echo $th", 8, true)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(variable
+            .visible_for_language("echo $th", 8, false)
+            .is_none());
+        assert_eq!(
+            apply_completion_for_language("echo $th + 1", 8, "$this", true),
+            ("echo $this + 1".into(), 10)
+        );
+        assert_eq!(
+            apply_completion_for_language("$foo->th", 8, "$this", true),
+            ("$foo->$this".into(), 11)
+        );
+        let qualified = Completions {
+            id: 2,
+            text: "new App\\".into(),
+            cursor: 8,
+            items: vec![item("App\\Service")],
+        };
+        assert_eq!(
+            qualified
+                .visible_for_language("new App\\Ser", 11, true)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            apply_completion_for_language("new App\\Ser()", 11, "App\\Service", true),
+            ("new App\\Service()".into(), 15)
+        );
     }
 
     #[test]

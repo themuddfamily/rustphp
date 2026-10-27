@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
-use rustphp_debug::model::apply_completion;
+use rustphp_debug::model::apply_completion_for_language;
 use rustphp_debug::{DebugSession, DebugState, ReplEntry, StepInTarget, Variable};
 use rustphp_run::OutputKind;
 
@@ -142,10 +142,11 @@ pub struct DebugPanel {
     console_focused: bool,
     completion_selected: usize,
     completion_dismissed: Option<u64>,
-    /// The completion list was opened (Ctrl+Space or `.`) and follows typing.
+    /// The completion list was opened (Ctrl+Space or a language-specific prefix).
     completing: bool,
     history: Vec<String>,
     history_pos: Option<usize>,
+    history_draft: String,
     /// Smart Step Into: waiting for / choosing among the calls of the line.
     pub smart_step: bool,
     smart_selected: usize,
@@ -189,6 +190,7 @@ impl Default for DebugPanel {
             completing: false,
             history: Vec::new(),
             history_pos: None,
+            history_draft: String::new(),
             smart_step: false,
             smart_selected: 0,
             smart_targets: None,
@@ -199,6 +201,49 @@ impl Default for DebugPanel {
             popup_left_since: None,
             edited_files: Default::default(),
             breakpoint_edits: Default::default(),
+        }
+    }
+}
+
+const MAX_CONSOLE_HISTORY: usize = 256;
+
+impl DebugPanel {
+    fn remember_console_input(&mut self, code: &str) {
+        if self.history.last().map(String::as_str) != Some(code) {
+            if self.history.len() == MAX_CONSOLE_HISTORY {
+                self.history.remove(0);
+            }
+            self.history.push(code.to_string());
+        }
+        self.history_pos = None;
+        self.history_draft.clear();
+    }
+
+    fn previous_console_input(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        if self.history_pos.is_none() {
+            self.history_draft.clone_from(&self.repl_input);
+        }
+        let pos = self
+            .history_pos
+            .map_or(self.history.len() - 1, |i| i.saturating_sub(1));
+        self.history_pos = Some(pos);
+        self.repl_input.clone_from(&self.history[pos]);
+    }
+
+    fn next_console_input(&mut self) {
+        match self.history_pos {
+            Some(i) if i + 1 < self.history.len() => {
+                self.history_pos = Some(i + 1);
+                self.repl_input.clone_from(&self.history[i + 1]);
+            }
+            Some(_) => {
+                self.history_pos = None;
+                self.repl_input = std::mem::take(&mut self.history_draft);
+            }
+            None => {}
         }
     }
 }
@@ -1634,12 +1679,18 @@ impl DebugPanel {
         stopped: bool,
     ) {
         let input_id = ui.make_persistent_id("debug_console_input");
+        let php = session.is_php();
         let cursor_before = text_cursor(ui.ctx(), input_id, &self.repl_input);
         let completions = session
             .completions
             .as_ref()
             .filter(|c| Some(c.id) != self.completion_dismissed)
-            .and_then(|c| Some((c.id, c.visible_for(&self.repl_input, cursor_before)?)));
+            .and_then(|c| {
+                Some((
+                    c.id,
+                    c.visible_for_language(&self.repl_input, cursor_before, php)?,
+                ))
+            });
         let mut accept: Option<String> = None;
         if let Some((_, items)) = &completions {
             self.completion_selected = self.completion_selected.min(items.len() - 1);
@@ -1696,43 +1747,31 @@ impl DebugPanel {
             } else if consumed_enter && !self.repl_input.trim().is_empty() {
                 let code = std::mem::take(&mut self.repl_input);
                 let code = code.trim_end().to_string();
-                if self.history.last() != Some(&code) {
-                    self.history.push(code.clone());
-                }
-                self.history_pos = None;
+                self.remember_console_input(&code);
                 self.completing = false;
                 rustphp_console::debugger::evaluate_in_console(session, &code);
                 resp.request_focus();
-            } else if up && !self.history.is_empty() {
-                let i = self.history_pos.map(|i| i.saturating_sub(1)).unwrap_or(self.history.len() - 1);
-                self.history_pos = Some(i);
-                self.repl_input = self.history[i].clone();
+            } else if up {
+                self.previous_console_input();
             } else if down {
-                match self.history_pos {
-                    Some(i) if i + 1 < self.history.len() => {
-                        self.history_pos = Some(i + 1);
-                        self.repl_input = self.history[i + 1].clone();
-                    }
-                    _ => {
-                        self.history_pos = None;
-                        self.repl_input.clear();
-                    }
-                }
+                self.next_console_input();
             }
             let cursor = text_cursor(ui.ctx(), input_id, &self.repl_input);
             let before = self.repl_input[..cursor].chars().next_back();
-            let in_name = before.is_some_and(|c| c.is_alphanumeric() || c == '_');
+            let in_name = before.is_some_and(|c| c.is_alphanumeric() || c == '_' || (php && (c == '$' || c == '\\')));
+            let trigger = before.is_some_and(|c| c == '.' && !php || php && (c == '$' || c == '\\'));
             if let Some(label) = accept.take() {
-                let (text, new_cursor) = apply_completion(&self.repl_input, cursor, &label);
+                let (text, new_cursor) =
+                    apply_completion_for_language(&self.repl_input, cursor, &label, php);
                 self.repl_input = text;
                 session.completions = None;
                 self.completing = false;
                 set_cursor(ui.ctx(), input_id, &self.repl_input, new_cursor);
                 resp.request_focus();
-            } else if resp.changed() && self.completing && !in_name && before != Some('.') {
+            } else if resp.changed() && self.completing && !in_name {
                 self.completing = false;
-            } else if stopped && (ctrl_space || (resp.changed() && (before == Some('.') || (self.completing && in_name && session.completions.as_ref().and_then(|c| c.visible_for(&self.repl_input, cursor)).is_none())))) {
-                // Ctrl+Space, a `.`, or the list no longer covers what was typed (e.g. deleted back).
+            } else if stopped && (ctrl_space || (resp.changed() && (trigger || (self.completing && in_name && session.completions.as_ref().and_then(|c| c.visible_for_language(&self.repl_input, cursor, php)).is_none())))) {
+                // Ctrl+Space, a language prefix, or the list no longer covers what was typed.
                 self.completion_selected = 0;
                 self.completion_dismissed = None;
                 self.completing = true;
@@ -2062,6 +2101,28 @@ fn set_cursor(ctx: &egui::Context, id: egui::Id, text: &str, at: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn console_history_restores_draft_and_bounds_previous_expressions() {
+        let mut panel = DebugPanel::default();
+        for index in 0..MAX_CONSOLE_HISTORY + 5 {
+            panel.remember_console_input(&format!("$values[{index}]"));
+        }
+        assert_eq!(panel.history.len(), MAX_CONSOLE_HISTORY);
+        assert_eq!(panel.history[0], "$values[5]");
+        panel.repl_input = "$draft".into();
+        panel.previous_console_input();
+        assert_eq!(panel.repl_input, "$values[260]");
+        panel.previous_console_input();
+        assert_eq!(panel.repl_input, "$values[259]");
+        panel.next_console_input();
+        panel.next_console_input();
+        assert_eq!(panel.repl_input, "$draft");
+        panel.next_console_input();
+        assert_eq!(panel.repl_input, "$draft");
+        panel.remember_console_input("$values[260]");
+        assert_eq!(panel.history.len(), MAX_CONSOLE_HISTORY);
+    }
 
     #[test]
     fn hover_state_and_expansion_belong_to_the_session_stop_thread_and_frame() {
