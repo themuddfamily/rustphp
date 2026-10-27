@@ -62,6 +62,7 @@ pub mod template_alternate;
 /// thousands of top-level statements costs thousands of steps per lookup
 /// (per diagnostic, in a per-problem loop); this one finds the tokens left
 /// and right of `offset` by binary search ([`SyntaxNode::covering_element`]).
+#[cfg(feature = "python")]
 pub fn token_at_offset(node: &SyntaxNode, offset: TextSize) -> rowan::TokenAtOffset<SyntaxToken> {
     use rowan::{NodeOrToken, TokenAtOffset};
     let range = node.text_range();
@@ -85,6 +86,25 @@ pub fn token_at_offset(node: &SyntaxNode, offset: TextSize) -> rowan::TokenAtOff
         (Some(left), Some(right)) => TokenAtOffset::Between(left, right),
         (Some(token), None) | (None, Some(token)) => TokenAtOffset::Single(token),
         (None, None) => TokenAtOffset::None,
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_query_tests {
+    use super::*;
+
+    #[test]
+    fn php_token_queries_do_not_depend_on_python_rowan_helpers() {
+        let source = "<?php $name = 'π';";
+        let parsed = php::parse(source);
+        assert!(parsed.errors().is_empty());
+        let root = parsed.syntax_node();
+        let at = TextSize::from(source.find("$name").unwrap() as u32);
+        let token = php::query::token_at_offset(&root, at)
+            .right_biased()
+            .unwrap();
+        assert_eq!(token.text(), "$name");
+        assert_eq!(token.kind().token(), Some(php::PhpTokenKind::Variable));
     }
 }
 
