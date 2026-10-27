@@ -156,6 +156,7 @@ impl IdeApp {
             .map(|path| path.display().to_string())
             .unwrap_or_default();
     }
+    #[cfg(feature = "python")]
     pub(super) fn configured_test_framework(&self) -> Option<rustphp_test::Framework> {
         self.preferred_test_framework(
             &self

@@ -15,11 +15,13 @@ impl IdeApp {
         ui.checkbox(&mut settings.setup, "Generate setup method");
         ui.checkbox(&mut settings.teardown, "Generate teardown method");
     }
+    #[cfg(any(feature = "python", test))]
     pub(super) fn preferred_test_framework(&self, root: &Path) -> Option<Framework> {
         let _ = root;
         Framework::from_key(&self.settings.testing.default_runner)
             .or_else(|| Framework::from_key(&self.settings.python_testing.runner))
     }
+    #[cfg(feature = "python")]
     pub(super) fn process_test_preferences(
         &self,
         mut configuration: RunConfig,

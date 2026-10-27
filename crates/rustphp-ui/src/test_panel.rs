@@ -1450,6 +1450,7 @@ fn php_planned_nodes(root: &Path, target: &str) -> Vec<Node> {
 }
 
 /// Prefixes ids discovered relative to a sub-directory with that directory.
+#[cfg(feature = "python")]
 fn rebase(node: &mut Node, dir: &str) {
     node.id = format!("{dir}/{}", node.id);
     for c in &mut node.children {
