@@ -3308,6 +3308,7 @@ impl BackgroundSpans {
     /// through the edits made since (see [`map_spans_through_edits`]). Starts the run `start` prepares
     /// (on the UI thread; the closure it returns runs in the background) when
     /// this version has no result and no run is in flight.
+    #[cfg(feature = "python")]
     fn spans_for<F>(
         &mut self,
         doc: &Document,

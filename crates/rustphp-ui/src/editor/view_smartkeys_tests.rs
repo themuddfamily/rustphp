@@ -14,7 +14,7 @@ fn frame(
     settings: &EditorSettings,
     time: f64,
     events: Vec<egui::Event>,
-) {
+) -> Vec<ViewEvent> {
     let scheme = ColorScheme::darcula();
     let theme = UiTheme::dark();
     let options = EditOptions::from_settings(settings);
@@ -41,6 +41,7 @@ fn frame(
         coverage: &[],
         keyboard: true,
     };
+    let mut emitted = Vec::new();
     ctx.run_ui(
         egui::RawInput {
             time: Some(time),
@@ -49,10 +50,11 @@ fn frame(
             ..Default::default()
         },
         |ui| {
-            show(ui, state, view, &cfg);
+            emitted = show(ui, state, view, &cfg);
         },
     )
     .drop_without_applying_deltas();
+    emitted
 }
 fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
     vec![egui::Event::Key {
@@ -297,6 +299,32 @@ fn connected_multicaret_reformat_keeps_column_literal_and_readonly_paste_safe() 
     );
     assert_eq!(literal.doc.text(), before);
     assert_eq!(literal.doc.version(), version);
+}
+
+#[test]
+fn php_dollar_paste_requests_a_choice_without_editing_the_document() {
+    let source = "<?php\n$text = \"πEND\";\n";
+    let mut state = EditorState::from_text(source, Language::Php);
+    state.set_carets(vec![Caret::at(TextSize::new(
+        source.find("END").unwrap() as u32
+    ))]);
+    let ctx = context();
+    let mut view = EditorView::new(egui::Id::new("php-string-paste-choice"));
+    let settings = EditorSettings::default();
+    frame(&ctx, &mut state, &mut view, &settings, 0.0, vec![]);
+    let events = frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        &settings,
+        0.1,
+        vec![egui::Event::Paste("$name".into())],
+    );
+    assert!(events
+        .iter()
+        .any(|event| { matches!(event, ViewEvent::StringPaste(text) if text == "$name") }));
+    assert_eq!(state.doc.text(), source);
+    assert!(!state.doc.can_undo());
 }
 
 #[test]

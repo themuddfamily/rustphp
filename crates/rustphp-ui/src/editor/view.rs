@@ -2636,7 +2636,10 @@ pub fn show(
                     },
                     egui::Event::Paste(t) if t.len() > LARGE_PASTE_BYTES => events.push(ViewEvent::LargePaste(t)),
                     egui::Event::Paste(t) => {
-                        if super::string_paste::prepare(state, &t).is_some() && t.chars().any(|c| c == '\\' || c == '\'' || c == '"' || c.is_control()) {
+                        let needs_choice = t.chars().any(|c| {
+                            c == '\\' || c == '\'' || c == '"' || c.is_control()
+                        }) || (state.language == super::Language::Php && t.contains('$'));
+                        if needs_choice && super::string_paste::prepare(state, &t).is_some() {
                             events.push(ViewEvent::StringPaste(t));
                             break;
                         }

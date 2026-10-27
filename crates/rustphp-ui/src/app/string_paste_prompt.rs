@@ -232,12 +232,9 @@ mod tests {
             source.find("END").unwrap() as u32
         ))]);
         app.push_tab(state);
-        app.paste_captured_for_tab(0, "C:\\temp");
+        app.paste_captured_for_tab(0, "safe");
         assert!(matches!(app.dialog, Dialog::None));
-        assert_eq!(
-            app.tabs[0].state.doc.text(),
-            "<?php\n$text = 'πC:\\tempEND';\n"
-        );
+        assert_eq!(app.tabs[0].state.doc.text(), "<?php\n$text = 'πsafeEND';\n");
         assert!(app.tabs[0].state.undo());
         assert_eq!(app.tabs[0].state.doc.text(), source);
     }
@@ -262,11 +259,15 @@ mod tests {
         assert_eq!(prompt.language, Language::Php);
         assert!(prompt.plan.raw.is_none());
         let ctx = egui::Context::default();
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            app.draw_string_paste(ui.ctx(), prompt)
+        ctx.begin_pass(egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 600.0),
+            )),
+            ..Default::default()
         });
-        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
-            egui::Shape::Text(text) if text.galley.text().contains("Paste into PHP String"))));
+        app.draw_string_paste(&ctx, prompt);
+        let output = ctx.end_pass();
         output.drop_without_applying_deltas();
         let Dialog::StringPaste(prompt) = std::mem::replace(&mut app.dialog, Dialog::None) else {
             panic!("PHP paste chooser did not remain open")

@@ -172,7 +172,7 @@ fn prepare_php(source: &str, selection: TextRange, clipboard: &str) -> Option<St
             caret: selection.start() + TextSize::new(encoded.len() as u32),
         },
         raw: None,
-        value: clipboard,
+        value: clipboard.into_owned(),
     })
 }
 

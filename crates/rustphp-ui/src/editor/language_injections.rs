@@ -77,6 +77,7 @@ pub(crate) struct Temporary {
     injection: Injection,
 }
 impl Temporary {
+    #[cfg(feature = "python")]
     pub fn injection(&self) -> &Injection {
         &self.injection
     }
