@@ -24,7 +24,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::requirements::normalize_name;
+use crate::package_name::normalize_name;
 #[cfg(feature = "python")]
 use crate::requirements::Requirement;
 use crate::version::{parse_version, specifier_matches, Version};
