@@ -14,6 +14,7 @@ use crate::switcher::{
     ToolEntry,
 };
 use rustphp_search::SearchMatch;
+#[cfg(feature = "python")]
 use rustphp_test::related;
 
 /// Tool windows listed by Recent Files and the Switcher.
@@ -802,86 +803,89 @@ impl IdeApp {
             self.php_go_to_test(path);
             return;
         }
-        let Some(path) =
-            self.tabs[i].state.path.clone().filter(|p| {
+        #[cfg(not(feature = "python"))]
+        self.set_status("Go to Test requires a PHP source file in this build");
+        #[cfg(feature = "python")]
+        {
+            let Some(path) = self.tabs[i].state.path.clone().filter(|p| {
                 p.extension().is_some_and(|e| e == "py") && !p.starts_with("<typeshed>")
-            })
-        else {
-            self.set_status("Go to Test works on Python files");
-            return;
-        };
-        let root = self
-            .project
-            .as_ref()
-            .map(|p| p.root.clone())
-            .or_else(|| path.parent().map(Path::to_path_buf))
-            .unwrap_or_default();
-        let symbols: Vec<String> = self.tabs[i]
-            .state
-            .breadcrumbs()
-            .into_iter()
-            .map(|(n, _)| n.trim_end_matches("()").to_string())
-            .collect();
-        let syms: Vec<&str> = symbols.iter().map(String::as_str).collect();
-        let is_test = related::is_test_module(&root, &path);
-        let targets = if is_test {
-            related::subject_candidates(&root, &path, &syms)
-        } else {
-            related::test_candidates(&root, &path, &syms)
-        };
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let new_test = related::new_test_path(&root, &path);
-        match targets.len() {
-            0 if is_test => self.set_status(format!("No test subject found for {name}")),
-            0 => {
-                self.nav.create_test = Some((path.clone(), symbols.clone()));
-                self.nav.choices = vec![NavChoice::CreateTest];
-                self.choice = Some(ChoicePopup::new(
-                    ChoiceKind::Nav,
-                    format!("No tests found for {name}"),
-                    vec![("Create New Test…".into(), self.display_path(&new_test))],
-                ));
-            }
-            1 => {
-                let t = &targets[0];
-                let (line, col) = t.position.unwrap_or((0, 0));
-                let target = t.path.clone();
-                self.mark_nav_jump();
-                self.open_at(&target, line, col);
-            }
-            _ => {
-                let mut items: Vec<(String, String)> = Vec::new();
-                let mut choices: Vec<NavChoice> = Vec::new();
-                for t in &targets {
-                    let file = t
-                        .path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    let symbol = t
-                        .symbol
-                        .as_ref()
-                        .map(|s| format!("  ·  {s}"))
-                        .unwrap_or_default();
-                    items.push((file, format!("{}{symbol}", self.display_path(&t.path))));
-                    let (line, col) = t.position.unwrap_or((0, 0));
-                    choices.push(NavChoice::GoLine(t.path.clone(), line, col));
-                }
-                if !is_test {
-                    items.push(("Create New Test…".into(), self.display_path(&new_test)));
-                    choices.push(NavChoice::CreateTest);
+            }) else {
+                self.set_status("Go to Test works on Python files");
+                return;
+            };
+            let root = self
+                .project
+                .as_ref()
+                .map(|p| p.root.clone())
+                .or_else(|| path.parent().map(Path::to_path_buf))
+                .unwrap_or_default();
+            let symbols: Vec<String> = self.tabs[i]
+                .state
+                .breadcrumbs()
+                .into_iter()
+                .map(|(n, _)| n.trim_end_matches("()").to_string())
+                .collect();
+            let syms: Vec<&str> = symbols.iter().map(String::as_str).collect();
+            let is_test = related::is_test_module(&root, &path);
+            let targets = if is_test {
+                related::subject_candidates(&root, &path, &syms)
+            } else {
+                related::test_candidates(&root, &path, &syms)
+            };
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let new_test = related::new_test_path(&root, &path);
+            match targets.len() {
+                0 if is_test => self.set_status(format!("No test subject found for {name}")),
+                0 => {
                     self.nav.create_test = Some((path.clone(), symbols.clone()));
+                    self.nav.choices = vec![NavChoice::CreateTest];
+                    self.choice = Some(ChoicePopup::new(
+                        ChoiceKind::Nav,
+                        format!("No tests found for {name}"),
+                        vec![("Create New Test…".into(), self.display_path(&new_test))],
+                    ));
                 }
-                self.nav.choices = choices;
-                let title = if is_test {
-                    format!("Choose Test Subject for {name}")
-                } else {
-                    format!("Choose Test for {name}")
-                };
-                self.choice = Some(ChoicePopup::new(ChoiceKind::Nav, title, items));
+                1 => {
+                    let t = &targets[0];
+                    let (line, col) = t.position.unwrap_or((0, 0));
+                    let target = t.path.clone();
+                    self.mark_nav_jump();
+                    self.open_at(&target, line, col);
+                }
+                _ => {
+                    let mut items: Vec<(String, String)> = Vec::new();
+                    let mut choices: Vec<NavChoice> = Vec::new();
+                    for t in &targets {
+                        let file = t
+                            .path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let symbol = t
+                            .symbol
+                            .as_ref()
+                            .map(|s| format!("  ·  {s}"))
+                            .unwrap_or_default();
+                        items.push((file, format!("{}{symbol}", self.display_path(&t.path))));
+                        let (line, col) = t.position.unwrap_or((0, 0));
+                        choices.push(NavChoice::GoLine(t.path.clone(), line, col));
+                    }
+                    if !is_test {
+                        items.push(("Create New Test…".into(), self.display_path(&new_test)));
+                        choices.push(NavChoice::CreateTest);
+                        self.nav.create_test = Some((path.clone(), symbols.clone()));
+                    }
+                    self.nav.choices = choices;
+                    let title = if is_test {
+                        format!("Choose Test Subject for {name}")
+                    } else {
+                        format!("Choose Test for {name}")
+                    };
+                    self.choice = Some(ChoicePopup::new(ChoiceKind::Nav, title, items));
+                }
             }
         }
     }
@@ -896,19 +900,24 @@ impl IdeApp {
             self.open_php_create_test(src);
             return;
         }
-        let root = self
-            .project
-            .as_ref()
-            .map(|p| p.root.clone())
-            .or_else(|| src.parent().map(Path::to_path_buf))
-            .unwrap_or_default();
-        let target = related::new_test_path(&root, &src);
-        if target.exists() {
-            self.mark_nav_jump();
-            self.open_file(&target);
-            return;
+        #[cfg(not(feature = "python"))]
+        self.set_status("Create Test requires a PHP source file in this build");
+        #[cfg(feature = "python")]
+        {
+            let root = self
+                .project
+                .as_ref()
+                .map(|p| p.root.clone())
+                .or_else(|| src.parent().map(Path::to_path_buf))
+                .unwrap_or_default();
+            let target = related::new_test_path(&root, &src);
+            if target.exists() {
+                self.mark_nav_jump();
+                self.open_file(&target);
+                return;
+            }
+            self.open_generate_test_picker(src);
         }
-        self.open_generate_test_picker(src);
     }
 
     // ----- Find / Replace in Files ---------------------------------------------

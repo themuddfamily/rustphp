@@ -30,6 +30,7 @@ mod discover;
 pub mod integration;
 pub mod php;
 pub use integration::{is_test_file_in, tox_environment_plans, PytestConfiguration};
+#[cfg(feature = "python")]
 pub mod related;
 mod runner;
 mod trial;
