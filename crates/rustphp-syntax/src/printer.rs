@@ -7,9 +7,9 @@
 //! repair, indentation or reformatting occurs; callers choose transformations.
 #[cfg(feature = "python")]
 use crate::ast::{AstNode, Stmt};
+use crate::TextRange;
 #[cfg(feature = "python")]
-use crate::{SyntaxKind, SyntaxNode, SyntaxToken};
-use crate::{TextRange, TextSize};
+use crate::{SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use thiserror::Error;
 
 pub const MAX_EDITS: usize = 4096;

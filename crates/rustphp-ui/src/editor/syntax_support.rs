@@ -76,8 +76,10 @@ pub fn fold_regions(parse: &Parse, line_of: &dyn Fn(TextSize) -> usize) -> Vec<F
     }
     #[cfg(not(feature = "python"))]
     {
+        // The disabled parser reports unsupported Python syntax; there is no
+        // foldable Python AST. PHP uses its separate native folding path.
         let _ = (parse, line_of);
-        panic!("Python fold regions require the python feature")
+        Vec::new()
     }
 }
 
@@ -846,10 +848,11 @@ mod tests {
 
     #[cfg(not(feature = "python"))]
     #[test]
-    #[should_panic(expected = "Python fold regions require the python feature")]
     fn python_fold_walker_is_unavailable_without_python_ast() {
-        let parse = parse("class Hidden:\n    pass\n");
-        fold_regions(&parse, &lines("class Hidden:\n    pass\n"));
+        let source = "class Hidden:\n    pass\n";
+        let parse = parse(source);
+        assert!(!parse.errors().is_empty());
+        assert!(fold_regions(&parse, &lines(source)).is_empty());
     }
 
     #[cfg(feature = "python")]
