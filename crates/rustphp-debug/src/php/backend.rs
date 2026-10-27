@@ -43,6 +43,15 @@ pub struct BreakpointResult {
     pub message: Option<String>,
 }
 
+/// A DAP data breakpoint, identified by the DBGp property fullname.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataBreakpointRequest {
+    pub data_id: String,
+    pub access_type: Option<String>,
+    pub condition: Option<String>,
+    pub hit_condition: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FrameInfo {
     pub id: i64,
@@ -128,6 +137,30 @@ pub trait DebugBackend: Send {
                 verified: false,
                 line: 0,
                 message: Some("not supported".into()),
+            })
+            .collect()
+    }
+    /// Whether this engine advertised DBGp `watch` breakpoint support.
+    fn supports_data_breakpoints(&self) -> bool {
+        false
+    }
+    /// Resolve a DAP variable to an engine property fullname, if watchable.
+    fn data_breakpoint_info(&mut self, _reference: i64, _name: &str) -> Option<String> {
+        None
+    }
+    /// Replace the session's watch breakpoints, independently of source breaks.
+    fn set_data_breakpoints(
+        &mut self,
+        requests: &[DataBreakpointRequest],
+    ) -> Vec<BreakpointResult> {
+        requests
+            .iter()
+            .enumerate()
+            .map(|(i, _)| BreakpointResult {
+                id: i as i64 + 1,
+                verified: false,
+                line: 0,
+                message: Some("watch breakpoints are not supported by this engine".into()),
             })
             .collect()
     }
@@ -240,6 +273,8 @@ pub struct DbgpBackend {
     /// Steps repeated because they ended in filtered code.
     filtered_steps: usize,
     function_ids: Vec<String>,
+    watch_ids: Vec<String>,
+    supports_watch: bool,
     /// Cached function names for completion.
     function_names: Option<Vec<String>>,
     ended: bool,
@@ -357,6 +392,20 @@ impl DbgpBackend {
             let _ = connection.call(&Command::new("stdout").arg('c', "1"), CALL_TIMEOUT);
             let _ = connection.call(&Command::new("stderr").arg('c', "1"), CALL_TIMEOUT);
         }
+        let supports_watch = connection
+            .call(
+                &Command::new("feature_get").arg('n', "breakpoint_types"),
+                CALL_TIMEOUT,
+            )
+            .ok()
+            .is_some_and(|response| {
+                response.is_ok()
+                    && response.attr("supported") == Some("1")
+                    && response
+                        .text
+                        .as_deref()
+                        .is_some_and(|types| types.split_whitespace().any(|kind| kind == "watch"))
+            });
         Ok(DbgpBackend {
             connection,
             mapper,
@@ -370,6 +419,8 @@ impl DbgpBackend {
             pause_requested: false,
             filtered_steps: 0,
             function_ids: Vec::new(),
+            watch_ids: Vec::new(),
+            supports_watch,
             function_names: None,
             ended: false,
             exception: None,
@@ -877,6 +928,98 @@ impl DebugBackend for DbgpBackend {
         results
     }
 
+    fn supports_data_breakpoints(&self) -> bool {
+        self.supports_watch
+    }
+
+    fn data_breakpoint_info(&mut self, reference: i64, name: &str) -> Option<String> {
+        if !self.supports_watch {
+            return None;
+        }
+        self.variables(reference)
+            .ok()?
+            .into_iter()
+            .find(|variable| variable.name == name)
+            .and_then(|variable| variable.evaluate_name)
+    }
+
+    fn set_data_breakpoints(
+        &mut self,
+        requests: &[DataBreakpointRequest],
+    ) -> Vec<BreakpointResult> {
+        for id in std::mem::take(&mut self.watch_ids) {
+            let _ = self.call(Command::new("breakpoint_remove").arg('d', id));
+        }
+        requests
+            .iter()
+            .map(|request| {
+                let id = self.next_bp_id;
+                self.next_bp_id += 1;
+                let unsupported = if !self.supports_watch {
+                    Some("the DBGp engine does not advertise watch breakpoints")
+                } else if request.data_id.trim().is_empty() {
+                    Some("no watchable variable was provided")
+                } else if !matches!(request.access_type.as_deref(), None | Some("write")) {
+                    Some("DBGp watch breakpoints only support write access")
+                } else if request
+                    .condition
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                {
+                    Some("conditional watch breakpoints are not supported")
+                } else if request
+                    .hit_condition
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty() && hit_condition(s).is_none())
+                {
+                    Some("invalid hit condition for watch breakpoint")
+                } else {
+                    None
+                };
+                if let Some(message) = unsupported {
+                    return BreakpointResult {
+                        id,
+                        verified: false,
+                        line: 0,
+                        message: Some(message.into()),
+                    };
+                }
+                let mut command = Command::new("breakpoint_set")
+                    .arg('t', "watch")
+                    .arg('n', &request.data_id);
+                if let Some((op, value)) = request.hit_condition.as_deref().and_then(hit_condition)
+                {
+                    command = command.arg('h', value).arg('o', op);
+                }
+                match self.call(command) {
+                    Ok(response) => match response.attr("id") {
+                        Some(engine_id) if !engine_id.is_empty() => {
+                            self.watch_ids.push(engine_id.to_string());
+                            BreakpointResult {
+                                id,
+                                verified: true,
+                                line: 0,
+                                message: None,
+                            }
+                        }
+                        _ => BreakpointResult {
+                            id,
+                            verified: false,
+                            line: 0,
+                            message: Some("engine did not return a watch breakpoint id".into()),
+                        },
+                    },
+                    Err(error) => BreakpointResult {
+                        id,
+                        verified: false,
+                        line: 0,
+                        message: Some(error.to_string()),
+                    },
+                }
+            })
+            .collect()
+    }
+
     fn completions(&mut self, frame: Option<i64>, prefix: &str) -> Vec<String> {
         let depth = Self::depth_of(frame);
         let mut out: Vec<String> = Vec::new();
@@ -1125,6 +1268,112 @@ impl DebugBackend for DbgpBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    fn fake_engine(types: &str) -> (DbgpBackend, std::thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let types = types.to_string();
+        let engine = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            let init = r#"<init fileuri="file:///test.php" language="PHP" protocol_version="1.0"><engine version="3.4">Xdebug</engine></init>"#;
+            write!(stream, "{}\0{init}\0", init.len()).unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut commands = Vec::new();
+            loop {
+                let mut bytes = Vec::new();
+                if reader.read_until(0, &mut bytes).unwrap() == 0 {
+                    break;
+                }
+                let command = String::from_utf8(bytes[..bytes.len() - 1].to_vec()).unwrap();
+                let tid = command
+                    .split_whitespace()
+                    .skip_while(|word| *word != "-i")
+                    .nth(1)
+                    .unwrap()
+                    .to_string();
+                let name = command.split_whitespace().next().unwrap();
+                let response = if name == "feature_get" {
+                    format!(
+                        r#"<response command="feature_get" transaction_id="{tid}" feature_name="breakpoint_types" supported="1">{types}</response>"#
+                    )
+                } else if name == "breakpoint_set" {
+                    format!(
+                        r#"<response command="breakpoint_set" transaction_id="{tid}" id="42"/>"#
+                    )
+                } else {
+                    format!(r#"<response command="{name}" transaction_id="{tid}" success="1"/>"#)
+                };
+                write!(stream, "{}\0{response}\0", response.len()).unwrap();
+                commands.push(command);
+            }
+            commands
+        });
+        let (stream, _) = listener.accept().unwrap();
+        let connection = DbgpConnection::handshake(stream, Duration::from_secs(2)).unwrap();
+        let backend =
+            DbgpBackend::new(connection, PathMapper::default(), DbgpOptions::default()).unwrap();
+        (backend, engine)
+    }
+
+    #[test]
+    fn watch_breakpoints_are_negotiated_scoped_and_replaced() {
+        let (mut supported, engine) = fake_engine("line call watch exception");
+        assert!(supported.supports_data_breakpoints());
+        let request = DataBreakpointRequest {
+            data_id: "$value".into(),
+            access_type: Some("write".into()),
+            condition: None,
+            hit_condition: Some(">= 2".into()),
+        };
+        assert!(supported.set_data_breakpoints(&[request.clone()])[0].verified);
+        assert!(
+            !supported.set_data_breakpoints(&[DataBreakpointRequest {
+                access_type: Some("read".into()),
+                ..request.clone()
+            }])[0]
+                .verified
+        );
+        assert!(supported.set_data_breakpoints(&[request])[0].verified);
+        drop(supported);
+        let commands = engine.join().unwrap();
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|c| c.contains("breakpoint_set -i") && c.contains("-t watch"))
+                .count(),
+            2
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|c| c.contains("breakpoint_remove -i") && c.contains("-d 42"))
+                .count(),
+            1
+        );
+        assert!(commands
+            .iter()
+            .any(|c| c.contains("-t watch -n $value -h 2 -o >=")));
+
+        let (mut unsupported, engine) = fake_engine("line call exception");
+        assert!(!unsupported.supports_data_breakpoints());
+        assert!(
+            !unsupported.set_data_breakpoints(&[DataBreakpointRequest {
+                data_id: "$value".into(),
+                access_type: None,
+                condition: None,
+                hit_condition: None,
+            }])[0]
+                .verified
+        );
+        drop(unsupported);
+        assert!(!engine
+            .join()
+            .unwrap()
+            .iter()
+            .any(|c| c.contains("-t watch")));
+    }
 
     #[test]
     fn hit_conditions_map_to_xdebug_operators() {
