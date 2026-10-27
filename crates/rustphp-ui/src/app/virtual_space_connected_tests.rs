@@ -116,10 +116,17 @@ fn virtual_fixture(
     source: &str,
     positions: Vec<crate::editor::state::virtual_space::VirtualCaret>,
 ) -> (IdeApp, egui::Context) {
+    virtual_fixture_for(source, Language::Python, positions)
+}
+fn virtual_fixture_for(
+    source: &str,
+    language: Language,
+    positions: Vec<crate::editor::state::virtual_space::VirtualCaret>,
+) -> (IdeApp, egui::Context) {
     let mut app = IdeApp::new(Settings::default(), None);
     app.settings.editor.allow_caret_after_end_of_line = true;
     app.templates = templates::builtin_templates();
-    app.push_tab(EditorState::from_text(source, Language::Python));
+    app.push_tab(EditorState::from_text(source, language));
     app.tabs[0].state.set_virtual_space_policy(true, true);
     app.tabs[0].state.set_virtual_carets(positions);
     let ctx = egui::Context::default();
@@ -187,8 +194,9 @@ fn real_callable_completion_places_caret_inside_parentheses_after_virtual_gap() 
     assert_eq!(app.tabs[0].state.virtual_caret(0), position(0, 6));
 }
 #[test]
-fn actual_insert_template_chooser_recomputes_stops_after_padding_and_finishes() {
-    let (mut app, ctx) = virtual_fixture("", vec![position(0, 4)]);
+fn actual_insert_template_chooser_recomputes_php_stops_after_padding_and_finishes() {
+    let source = "<?php\n";
+    let (mut app, ctx) = virtual_fixture_for(source, Language::Php, vec![position(1, 4)]);
     frame(
         &mut app,
         &ctx,
@@ -205,22 +213,20 @@ fn actual_insert_template_chooser_recomputes_stops_after_padding_and_finishes() 
         app.choice.as_ref().map(|choice| choice.kind),
         Some(ChoiceKind::LiveTemplate)
     ));
-    frame(&mut app, &ctx, 0.2, vec![egui::Event::Text("iter".into())]);
+    frame(&mut app, &ctx, 0.2, vec![egui::Event::Text("fore".into())]);
     frame(&mut app, &ctx, 0.3, plain(egui::Key::Enter));
-    assert_eq!(
-        app.tabs[0].state.doc.text(),
-        "    for item in iterable:\n        "
-    );
+    let expanded = app.tabs[0].state.doc.text();
+    assert!(expanded.starts_with("<?php\n    foreach ($array as $value) {"), "{expanded}");
     assert_eq!(
         app.tabs[0]
             .state
             .doc
             .slice(app.tabs[0].state.primary().range()),
-        "item"
+        "array"
     );
     assert_eq!(
         app.template_session.as_ref().unwrap().vars[0].1[0].start(),
-        TextSize::new(8)
+        TextSize::new(expanded.find("array").unwrap() as u32)
     );
     frame(&mut app, &ctx, 0.4, plain(egui::Key::Tab));
     assert_eq!(
@@ -228,17 +234,17 @@ fn actual_insert_template_chooser_recomputes_stops_after_padding_and_finishes() 
             .state
             .doc
             .slice(app.tabs[0].state.primary().range()),
-        "iterable"
+        "value"
     );
     frame(&mut app, &ctx, 0.5, plain(egui::Key::Tab));
     assert!(app.template_session.is_none());
     assert_eq!(
         app.tabs[0].state.primary_position(),
-        rustphp_core::Position::new(1, 8)
+        rustphp_core::Position::new(2, 8)
     );
     assert!(app.dispatch_editor_action(Action::Undo));
-    assert_eq!(app.tabs[0].state.doc.text(), "");
-    assert_eq!(app.tabs[0].state.virtual_caret(0), position(0, 4));
+    assert_eq!(app.tabs[0].state.doc.text(), source);
+    assert_eq!(app.tabs[0].state.virtual_caret(0), position(1, 4));
     assert!(!app.tabs[0].state.doc.can_undo());
 }
 #[test]
