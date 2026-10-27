@@ -9,6 +9,7 @@ use rustphp_settings::python_style::Wrap;
 use rustphp_syntax::ast::{self, AstNode};
 
 // CST style edits are byte-range replacements, independent of Python semantic analysis.
+#[cfg(feature = "python")]
 type Edit = (TextRange, String);
 
 pub(super) fn space(previous: &Tok, current: &Tok, options: &FormatOptions, default: bool) -> bool {
@@ -304,6 +305,7 @@ fn align_dicts(_source: &str, _options: &FormatOptions) -> Result<String, Format
 
 /// Width uses the same Unicode table as the Black engine; tab stops describe
 /// indentation columns rather than counting a tab as one scalar character.
+#[cfg(feature = "python")]
 fn visual_width(text: &str, options: &FormatOptions) -> usize {
     let tab = options.tabs.map_or(4, |tabs| tabs.width).clamp(1, 256);
     let mut column = 0;
@@ -317,6 +319,7 @@ fn visual_width(text: &str, options: &FormatOptions) -> usize {
     }
     column
 }
+#[cfg(feature = "python")]
 fn multiline_literal(source: &str, tokens: &[Token]) -> bool {
     tokens.iter().any(|token| {
         matches!(
@@ -513,6 +516,7 @@ fn wrap_with_headers(_source: &str, _options: &FormatOptions) -> Result<String, 
     Err(python_unavailable())
 }
 
+#[cfg(feature = "python")]
 fn apply_checked(source: &str, mut edits: Vec<Edit>) -> Result<String, FormatError> {
     edits.sort_by_key(|(range, _)| range.start());
     if edits
