@@ -260,18 +260,24 @@ impl IdeApp {
         self.live_template_management = page;
     }
 }
-fn contexts() -> [(&'static str, TemplateContext); 17] {
-    [
-        ("Any", TemplateContext::Any),
+fn contexts() -> Vec<(&'static str, TemplateContext)> {
+    let mut contexts = vec![("Any", TemplateContext::Any)];
+    #[cfg(feature = "python")]
+    contexts.extend([
         ("Python statement", TemplateContext::Statement),
         ("Python expression", TemplateContext::Expression),
         ("Python class", TemplateContext::ClassBody),
         ("Python module", TemplateContext::Module),
         ("Python comment", TemplateContext::Comment),
         ("Python string", TemplateContext::String),
+    ]);
+    contexts.extend([
         ("HTML", TemplateContext::Html),
         ("JavaScript", TemplateContext::JavaScript),
-        ("Django templates", TemplateContext::Django),
+    ]);
+    #[cfg(feature = "python")]
+    contexts.push(("Django templates", TemplateContext::Django));
+    contexts.extend([
         ("PHP", TemplateContext::Php),
         ("PHP statement", TemplateContext::PhpStatement),
         ("PHP expression", TemplateContext::PhpExpression),
@@ -279,7 +285,8 @@ fn contexts() -> [(&'static str, TemplateContext); 17] {
         ("PHP comment", TemplateContext::PhpComment),
         ("PHP string", TemplateContext::PhpString),
         ("PHPDoc", TemplateContext::PhpDoc),
-    ]
+    ]);
+    contexts
 }
 fn read_import(path: &Path) -> Result<Vec<LiveTemplate>, String> {
     let metadata = std::fs::metadata(path).map_err(|e| e.to_string())?;
@@ -365,12 +372,16 @@ mod tests {
         assert!(contexts()
             .iter()
             .any(|(_, context)| *context == TemplateContext::Html));
+        assert!(contexts()
+            .iter()
+            .all(|(label, _)| { !label.starts_with("Python") && !label.starts_with("Django") }));
     }
 
     #[test]
     fn actual_save_selection_opens_editor_without_changing_unicode_source_or_history() {
         let mut app = IdeApp::new(Settings::default(), None);
-        app.push_tab(EditorState::from_text("π = '$PRICE$'\n", Language::Python));
+        let source = "<?php\n$π = '$PRICE$';\n";
+        app.push_tab(EditorState::from_text(source, Language::Php));
         let original = app.tabs[0].state.doc.text();
         app.tabs[0].state.set_carets(vec![crate::editor::Caret::new(
             TextSize::new(0),
@@ -390,6 +401,7 @@ mod tests {
         assert_eq!(app.tabs[0].state.doc.text(), original);
         assert!(!app.tabs[0].state.doc.can_undo());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn exported_variables_and_group_import_into_real_app_expansion_and_undo() {
         let dir = tempfile::tempdir().unwrap();
@@ -836,6 +848,7 @@ mod connected_tests {
             },
         ]
     }
+    #[cfg(feature = "python")]
     pub(super) fn fixture(source: &str) -> (IdeApp, egui::Context) {
         fixture_for(source, Language::Python)
     }
@@ -859,13 +872,13 @@ mod connected_tests {
             (ExpandKey::Enter, egui::Key::Enter),
             (ExpandKey::Space, egui::Key::Space),
         ] {
-            let (mut app, ctx) = fixture("greet");
+            let (mut app, ctx) = fixture_for("<?php\ngreet", Language::Php);
             app.live_template_management.expand_key = trigger;
             app.templates = vec![LiveTemplate::new(
                 "greet",
                 "",
-                "π🙂$END$",
-                &[TemplateContext::Module],
+                "echo 'π🙂';$END$",
+                &[TemplateContext::PhpStatement],
                 "Team",
             )];
             let mut events = key(keycode);
@@ -873,23 +886,30 @@ mod connected_tests {
                 events.push(egui::Event::Text(" ".into()));
             }
             frame(&mut app, &ctx, 0.1, events);
-            assert_eq!(app.tabs[0].state.doc.text(), "π🙂", "{trigger:?}");
-            assert_eq!(app.tabs[0].state.primary().head(), TextSize::of("π🙂"));
+            assert_eq!(
+                app.tabs[0].state.doc.text(),
+                "<?php\necho 'π🙂';",
+                "{trigger:?}"
+            );
+            assert_eq!(
+                app.tabs[0].state.primary().head(),
+                TextSize::of("<?php\necho 'π🙂';")
+            );
             assert!(app.tabs[0].state.undo());
-            assert_eq!(app.tabs[0].state.doc.text(), "greet");
+            assert_eq!(app.tabs[0].state.doc.text(), "<?php\ngreet");
             assert!(app.tabs[0].state.redo());
-            assert_eq!(app.tabs[0].state.doc.text(), "π🙂");
+            assert_eq!(app.tabs[0].state.doc.text(), "<?php\necho 'π🙂';");
         }
     }
     #[test]
     fn enum_choices_use_actual_arrow_enter_route_and_replace_all_linked_occurrences() {
-        let (mut app, ctx) = fixture("choose");
+        let (mut app, ctx) = fixture_for("<?php\nchoose", Language::Php);
         app.live_template_management.expand_key = ExpandKey::Tab;
         app.templates = vec![LiveTemplate::new(
             "choose",
             "",
-            "$NAME$ = $NAME$$END$",
-            &[TemplateContext::Module],
+            "echo '$NAME$'; echo '$NAME$';$END$",
+            &[TemplateContext::PhpStatement],
             "Team",
         )
         .with_variables(vec![TemplateVariable::new(
@@ -898,15 +918,44 @@ mod connected_tests {
             "",
         )])];
         frame(&mut app, &ctx, 0.1, key(egui::Key::Tab));
-        assert_eq!(app.tabs[0].state.doc.text(), "α = α");
+        assert_eq!(app.tabs[0].state.doc.text(), "<?php\necho 'α'; echo 'α';");
         frame(&mut app, &ctx, 0.2, key(egui::Key::ArrowDown));
         frame(&mut app, &ctx, 0.3, key(egui::Key::Enter));
-        assert_eq!(app.tabs[0].state.doc.text(), "β🙂 = β🙂");
+        assert_eq!(
+            app.tabs[0].state.doc.text(),
+            "<?php\necho 'β🙂'; echo 'β🙂';"
+        );
         assert!(app.template_session.is_some());
         assert!(app.live_template_management.choices.is_empty());
         assert!(app.tabs[0].state.undo());
-        assert_eq!(app.tabs[0].state.doc.text(), "α = α");
+        assert_eq!(app.tabs[0].state.doc.text(), "<?php\necho 'α'; echo 'α';");
     }
+    #[test]
+    fn php_variable_choice_cancel_preserves_text_and_undo() {
+        let source = "<?php\nchoose";
+        let (mut app, ctx) = fixture_for(source, Language::Php);
+        app.templates = vec![LiveTemplate::new(
+            "choose",
+            "",
+            "echo '$NAME$';$END$",
+            &[TemplateContext::PhpStatement],
+            "Team",
+        )
+        .with_variables(vec![TemplateVariable::new(
+            "NAME",
+            "enum(\"α\", \"β🙂\")",
+            "",
+        )])];
+        frame(&mut app, &ctx, 0.1, key(egui::Key::Tab));
+        assert_eq!(app.tabs[0].state.doc.text(), "<?php\necho 'α';");
+        assert!(!app.live_template_management.choices.is_empty());
+        frame(&mut app, &ctx, 0.2, key(egui::Key::Escape));
+        assert!(app.live_template_management.choices.is_empty());
+        assert_eq!(app.tabs[0].state.doc.text(), "<?php\necho 'α';");
+        assert!(app.tabs[0].state.undo());
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+    }
+
     #[cfg(feature = "python")]
     #[test]
     fn surround_selection_context_is_direction_independent_at_eof_and_keeps_custom_guards() {
@@ -981,10 +1030,11 @@ mod connected_tests {
     }
     #[test]
     fn user_surround_definition_uses_existing_actual_choice_and_undo_pipeline() {
-        let (mut app, ctx) = fixture("π🙂");
+        let source = "<p>π🙂</p>";
+        let (mut app, ctx) = fixture_for(source, Language::Php);
         app.tabs[0].state.set_carets(vec![crate::editor::Caret::new(
             TextSize::new(0),
-            TextSize::of("π🙂"),
+            TextSize::of(source),
         )]);
         app.templates = vec![LiveTemplate::new(
             "custom",
@@ -1003,16 +1053,17 @@ mod connected_tests {
             .position(|(key, _)| key == "custom")
             .unwrap();
         app.apply_choice(idx);
-        assert_eq!(app.tabs[0].state.doc.text(), "wrap(π🙂)");
+        assert_eq!(app.tabs[0].state.doc.text(), "wrap(<p>π🙂</p>)");
         assert!(app.tabs[0].state.undo());
-        assert_eq!(app.tabs[0].state.doc.text(), "π🙂");
+        assert_eq!(app.tabs[0].state.doc.text(), source);
     }
     #[test]
     fn save_selection_action_and_readonly_expansion_preserve_actual_document() {
-        let (mut app, ctx) = fixture("greet");
+        let source = "<?php\ngreet";
+        let (mut app, ctx) = fixture_for(source, Language::Php);
         app.tabs[0].state.set_carets(vec![crate::editor::Caret::new(
-            TextSize::new(0),
-            TextSize::of("greet"),
+            TextSize::new(source.find("greet").unwrap() as u32),
+            TextSize::of(source),
         )]);
         app.handle_action(Action::SaveSelectionAsLiveTemplate, &ctx);
         assert!(matches!(app.dialog, Dialog::Settings));
@@ -1021,17 +1072,17 @@ mod connected_tests {
         app.dialog = Dialog::None;
         app.tabs[0]
             .state
-            .set_carets(vec![crate::editor::Caret::at(TextSize::of("greet"))]);
+            .set_carets(vec![crate::editor::Caret::at(TextSize::of(source))]);
         app.tabs[0].state.doc.set_read_only(true);
         app.templates = vec![LiveTemplate::new(
             "greet",
             "",
-            "replacement$END$",
-            &[TemplateContext::Module],
+            "echo 'replacement';$END$",
+            &[TemplateContext::PhpStatement],
             "Team",
         )];
         frame(&mut app, &ctx, 0.1, key(egui::Key::Tab));
-        assert_eq!(app.tabs[0].state.doc.text(), "greet");
+        assert_eq!(app.tabs[0].state.doc.text(), source);
         assert!(app.template_session.is_none());
         assert!(app.live_template_management.choices.is_empty());
         assert!(!app.tabs[0].state.doc.can_undo());
@@ -1085,7 +1136,7 @@ fn update_store(path: &Path, update: impl FnOnce(&mut Vec<LiveTemplate>)) -> Res
     result
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod ownership_regression_tests {
     use super::connected_tests::{fixture, frame, key};
     use super::*;
@@ -1218,7 +1269,7 @@ mod actual_semantic_choice_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod lookup_trigger_regression_tests {
     use super::connected_tests::{fixture, frame, key};
     use super::*;
