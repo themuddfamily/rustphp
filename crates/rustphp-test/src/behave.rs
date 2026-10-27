@@ -11,7 +11,10 @@
 //! are replaced so ids stay splittable, and a duplicated scenario name gets a
 //! ` (line N)` suffix.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+#[cfg(any(feature = "python", test))]
+use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet};
+#[cfg(any(feature = "python", test))]
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -21,7 +24,8 @@ use serde_json::Value;
 use crate::discover::{TestItem, TestKind, SKIP_DIRS};
 use crate::runner::{file_contains, Outcome, Summary, TestEvent, TestResult};
 
-/// File name of the JSON report inside the run's temporary directory.
+/// File name of the JSON report inside the opt-in Behave run's directory.
+#[cfg(any(feature = "python", test))]
 pub(crate) const BEHAVE_REPORT: &str = "behave-report.json";
 
 /// A name as one `::`-separated id segment.
@@ -331,6 +335,7 @@ fn lines_selected_by(f: &Feature, line: usize) -> Vec<usize> {
 /// Narrows a feature module item to what the target suffix `rest` selects
 /// (`12` = a line, `Feature::Scenario` = an id). Unknown ids keep the whole
 /// file, like [`behave_targets`] does.
+#[cfg(any(feature = "python", test))]
 fn narrow(module: &mut TestItem, rest: &str) {
     if is_line(rest) {
         let line: usize = rest.parse().unwrap_or(0);
@@ -358,6 +363,7 @@ fn narrow(module: &mut TestItem, rest: &str) {
     }
 }
 
+#[cfg(any(feature = "python", test))]
 fn merge(out: &mut Vec<TestItem>, module: TestItem) {
     let Some(existing) = out.iter_mut().find(|o| o.id == module.id) else {
         out.push(module);
@@ -376,6 +382,7 @@ fn merge(out: &mut Vec<TestItem>, module: TestItem) {
 /// Static items for a run: the default `features/` directory (or the whole
 /// project) for no targets, otherwise the targeted directories / files /
 /// scenarios. Also returns whether any target selects single scenarios.
+#[cfg(any(feature = "python", test))]
 pub(crate) fn items_for_targets(root: &Path, targets: &[String]) -> (Vec<TestItem>, bool) {
     if targets.is_empty() {
         let features = root.join("features");
@@ -412,6 +419,7 @@ pub(crate) fn items_for_targets(root: &Path, targets: &[String]) -> (Vec<TestIte
 /// Directories to pass to behave for a whole-project run: none when the
 /// project has the default `features/` directory, otherwise the outermost
 /// directories that contain feature files.
+#[cfg(any(feature = "python", test))]
 fn default_targets(root: &Path) -> Vec<String> {
     if root.join("features").is_dir() {
         return Vec::new();
@@ -571,6 +579,7 @@ pub fn behave_args(
 
 /// The command line of a behave run: arguments after the interpreter and the
 /// statically known items (Module → Feature → Scenario) the run covers.
+#[cfg(feature = "python")]
 pub(crate) struct BehavePlan {
     pub args: Vec<String>,
     pub items: Vec<TestItem>,
@@ -578,6 +587,7 @@ pub(crate) struct BehavePlan {
     pub narrowed: bool,
 }
 
+#[cfg(feature = "python")]
 pub(crate) fn plan(
     root: &Path,
     targets: &[String],
@@ -640,6 +650,7 @@ impl BehaveIndex {
             .map(String::as_str)
     }
 
+    #[cfg(any(feature = "python", test))]
     fn by_name(&self, feature: &str, scenario: &str) -> &[String] {
         self.by_name
             .get(&(feature.to_string(), scenario.to_string()))
@@ -1228,6 +1239,7 @@ pub fn parse_behave_report(
 /// State of a running behave process: static index, console tracker and the
 /// incrementally read JSON report (behave writes each feature when it ends).
 #[derive(Debug)]
+#[cfg(any(feature = "python", test))]
 pub(crate) struct BehaveRun {
     report: PathBuf,
     conv: ReportConverter,
@@ -1245,6 +1257,7 @@ pub(crate) struct BehaveRun {
     stdout_tail: VecDeque<String>,
 }
 
+#[cfg(any(feature = "python", test))]
 fn push_tail(tail: &mut VecDeque<String>, line: &str) {
     if line.trim().is_empty() {
         return;
@@ -1255,6 +1268,7 @@ fn push_tail(tail: &mut VecDeque<String>, line: &str) {
     }
 }
 
+#[cfg(any(feature = "python", test))]
 impl BehaveRun {
     /// Returns the run state and `Collected` events for the statically known
     /// features and scenarios.

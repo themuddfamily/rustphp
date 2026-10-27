@@ -1,21 +1,25 @@
 //! Authenticated callback for captured/parallel test workers. The listener and
 //! every accepted socket have bounded work and follow the owning TestRun.
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc, Arc,
+};
+#[cfg(feature = "python")]
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc,
-    },
     time::{Duration, Instant},
 };
 pub(crate) struct DebugEvents {
+    #[cfg(feature = "python")]
     pub address: String,
+    #[cfg(feature = "python")]
     pub token: String,
     cancel: Arc<AtomicBool>,
     events: mpsc::Receiver<(String, u16)>,
 }
 impl DebugEvents {
+    #[cfg(feature = "python")]
     pub fn new() -> anyhow::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
@@ -108,7 +112,7 @@ impl Drop for DebugEvents {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     #[test]
