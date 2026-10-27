@@ -275,6 +275,7 @@ pub(crate) fn discover_in(
         }
     }
     // Existing regex discovery retains re aliases, verbose flags and Check RegExp authority.
+    #[cfg(feature = "python")]
     for regex in rustphp_regex::injections(source, parse) {
         if result.len() >= 256 {
             break;

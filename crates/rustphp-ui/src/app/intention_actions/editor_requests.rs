@@ -225,8 +225,12 @@ impl IdeApp {
                 }
             }
             Request::Editor(EditorRequest::Regex(pattern)) => {
+                #[cfg(feature = "python")]
                 let contextual = self.active.is_some_and(|index| {
                     let tab = &mut self.tabs[index];
+                    if tab.state.language != crate::editor::Language::Python {
+                        return false;
+                    }
                     let source = tab.state.doc.text();
                     let parse = tab.state.syntax().clone();
                     rustphp_regex::injections(&source, &parse)
@@ -235,6 +239,8 @@ impl IdeApp {
                             injection.string_range.contains_inclusive(state.owner.caret)
                         })
                 });
+                #[cfg(not(feature = "python"))]
+                let contextual = false;
                 if contextual {
                     self.handle_action(IdeAction::CheckRegExp, ctx)
                 } else {
