@@ -19,8 +19,8 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 pub use discover::{
-    discover_pest, discover_php_file, discover_php_project, discover_phpunit, is_php_test_file,
-    PhpTest,
+    discover_pest, discover_pest_in_project, discover_php_file, discover_php_project,
+    discover_phpunit, is_php_test_file, PhpTest,
 };
 pub use teamcity::{id_from_location, parse_message, TeamCityParser};
 
