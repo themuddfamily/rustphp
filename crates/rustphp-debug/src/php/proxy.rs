@@ -119,7 +119,7 @@ fn exchange(proxy: &str, command: &str) -> anyhow::Result<ProxyReply> {
                             length <= MAX_REPLY_BYTES,
                             "DBGp proxy reply exceeds the size limit"
                         );
-                        if reply.len() >= separator + 1 + length + 1 {
+                        if reply.len() > separator + 1 + length {
                             break;
                         }
                     } else {

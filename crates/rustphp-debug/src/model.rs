@@ -847,6 +847,10 @@ mod tests {
 
     #[test]
     fn php_console_completion_preserves_variable_sigils_and_namespaces() {
+        let item = |label: &str| CompletionItem {
+            label: label.into(),
+            kind: "variable".into(),
+        };
         let variable = Completions {
             id: 1,
             text: "echo $".into(),
