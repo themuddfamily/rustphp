@@ -10,6 +10,10 @@ pub mod code_vision;
 pub mod file_search;
 mod index;
 pub use file_search::ContextFilter;
+#[cfg(feature = "python")]
+pub mod structural;
+#[cfg(not(feature = "python"))]
+#[path = "structural_disabled.rs"]
 pub mod structural;
 pub mod usages;
 mod words;
