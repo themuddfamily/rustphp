@@ -46,6 +46,27 @@ mod php_only_query_tests {
     }
 }
 
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_regex_check_tests {
+    use super::*;
+
+    #[test]
+    fn php_check_regexp_uses_native_injection_without_python_parser() {
+        let source = "<?php preg_match('/^foo$/', $subject);";
+        let mut app = IdeApp::new(Settings::default(), None);
+        let mut editor = EditorState::from_text(source, Language::Php);
+        editor.set_carets(vec![crate::editor::Caret::at(TextSize::new(
+            (source.find("foo").unwrap() + 1) as u32,
+        ))]);
+        app.push_tab(editor);
+        app.handle_action(Action::CheckRegExp, &egui::Context::default());
+        let Dialog::CheckRegex { pattern, .. } = &app.dialog else {
+            panic!("PHP regex at caret did not open the checker");
+        };
+        assert!(pattern.contains("foo"), "{pattern}");
+    }
+}
+
 use crate::a11y::DialogWindow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -7675,31 +7696,39 @@ impl IdeApp {
             EditInjectedFragment => self.edit_injected_fragment_action(),
             GoToInjectedReference => self.navigate_injected_reference(),
             CheckRegExp => {
-                let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
-                    return;
-                };
-                let caret = tab.state.primary().head();
-                let text = tab.state.doc.text();
-                let parse = tab.state.syntax().clone();
-                let inj = rustphp_regex::injections(&text, &parse)
-                    .into_iter()
-                    .find(|j| j.string_range.contains_inclusive(caret));
-                match inj {
-                    Some(j) => {
-                        self.dialog = Dialog::CheckRegex {
-                            pattern: j.pattern.clone(),
-                            flags: if j.verbose {
-                                "VERBOSE".into()
-                            } else {
-                                String::new()
-                            },
-                            sample: String::new(),
-                            result: None,
-                            error: None,
-                            rx: None,
+                #[cfg(feature = "python")]
+                let contextual = self
+                    .active
+                    .and_then(|i| self.tabs.get_mut(i))
+                    .and_then(|tab| {
+                        if tab.state.language != Language::Python {
+                            return None;
                         }
-                    }
-                    None => self.open_temporary_regex_checker(),
+                        let caret = tab.state.primary().head();
+                        let text = tab.state.doc.text();
+                        let parse = tab.state.syntax().clone();
+                        rustphp_regex::injections(&text, &parse)
+                            .into_iter()
+                            .find(|injection| injection.string_range.contains_inclusive(caret))
+                            .map(|injection| (injection.pattern, injection.verbose))
+                    });
+                #[cfg(not(feature = "python"))]
+                let contextual: Option<(String, bool)> = None;
+                if let Some((pattern, verbose)) = contextual {
+                    self.dialog = Dialog::CheckRegex {
+                        pattern,
+                        flags: if verbose {
+                            "VERBOSE".into()
+                        } else {
+                            String::new()
+                        },
+                        sample: String::new(),
+                        result: None,
+                        error: None,
+                        rx: None,
+                    };
+                } else {
+                    self.open_temporary_regex_checker();
                 }
             }
             FillParagraph => self.fill_paragraph(),

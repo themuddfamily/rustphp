@@ -1200,55 +1200,66 @@ impl EditorState {
         if self.language != Language::Python || self.is_large_file() {
             return vec![];
         }
-        if self
-            .temporary_injection
-            .as_ref()
-            .is_some_and(|temp| !temp.current(self))
+        #[cfg(feature = "python")]
         {
-            self.temporary_injection = None;
-            self.injection_cache = None;
-        }
-        if let Some((id, version, path, spans)) = &self.injection_cache {
-            if *id == self.doc.identity() && *version == self.doc.version() && *path == self.path {
-                return spans.clone();
+            if self
+                .temporary_injection
+                .as_ref()
+                .is_some_and(|temp| !temp.current(self))
+            {
+                self.temporary_injection = None;
+                self.injection_cache = None;
             }
+            if let Some((id, version, path, spans)) = &self.injection_cache {
+                if *id == self.doc.identity()
+                    && *version == self.doc.version()
+                    && *path == self.path
+                {
+                    return spans.clone();
+                }
+            }
+            // A large file's are found off the UI thread (they walk the whole
+            // tree); meanwhile the newest result, moved through the edits since,
+            // stands in. A temporary injection is the user's explicit choice and
+            // shows at once.
+            if usize::from(self.doc.len()) >= BACKGROUND_SEMANTICS_BYTES
+                && self.temporary_injection.is_none()
+            {
+                let base = self.reparse_base();
+                let (doc, preferences, path) = (&self.doc, &self.preferences, &self.path);
+                return self
+                    .injections
+                    .spans_for(doc, "Language injections", || {
+                        let (text, preferences, path) =
+                            (doc.text(), preferences.clone(), path.clone());
+                        move || {
+                            let (parse, source) = reparsed(base, text);
+                            injected_spans(&source, &parse, None, &preferences, path.as_deref())
+                        }
+                    })
+                    .0;
+            }
+            let parse = self.syntax().clone();
+            let source = self.doc.text();
+            let spans = injected_spans(
+                &source,
+                &parse,
+                self.temporary_injection.as_ref(),
+                &self.preferences,
+                self.path.as_deref(),
+            );
+            self.injection_cache = Some((
+                self.doc.identity(),
+                self.doc.version(),
+                self.path.clone(),
+                spans.clone(),
+            ));
+            spans
         }
-        // A large file's are found off the UI thread (they walk the whole
-        // tree); meanwhile the newest result, moved through the edits since,
-        // stands in. A temporary injection is the user's explicit choice and
-        // shows at once.
-        if usize::from(self.doc.len()) >= BACKGROUND_SEMANTICS_BYTES
-            && self.temporary_injection.is_none()
+        #[cfg(not(feature = "python"))]
         {
-            let base = self.reparse_base();
-            let (doc, preferences, path) = (&self.doc, &self.preferences, &self.path);
-            return self
-                .injections
-                .spans_for(doc, "Language injections", || {
-                    let (text, preferences, path) = (doc.text(), preferences.clone(), path.clone());
-                    move || {
-                        let (parse, source) = reparsed(base, text);
-                        injected_spans(&source, &parse, None, &preferences, path.as_deref())
-                    }
-                })
-                .0;
+            Vec::new()
         }
-        let parse = self.syntax().clone();
-        let source = self.doc.text();
-        let spans = injected_spans(
-            &source,
-            &parse,
-            self.temporary_injection.as_ref(),
-            &self.preferences,
-            self.path.as_deref(),
-        );
-        self.injection_cache = Some((
-            self.doc.identity(),
-            self.doc.version(),
-            self.path.clone(),
-            spans.clone(),
-        ));
-        spans
     }
 
     /// App supplies persisted TODO policy; unchanged settings never recompile.
@@ -3079,6 +3090,7 @@ fn with_rainbow_brackets(spans: Vec<Span>, text: &str) -> Vec<Span> {
 
 /// Highlighting of the languages injected into a Python file's strings and
 /// of its doctests (`temporary`: the current temporary injection).
+#[cfg(feature = "python")]
 fn injected_spans(
     source: &str,
     parse: &Parse,

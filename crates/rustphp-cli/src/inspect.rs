@@ -935,6 +935,7 @@ mod tests {
     use super::*;
 
     // Frozen pre-service CLI composition, used only for independent output parity.
+    #[cfg(feature = "python")]
     fn legacy_python_diagnostics(
         analysis: &Analysis,
         file: &Arc<FileInfo>,
@@ -1010,6 +1011,7 @@ mod tests {
         TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32))
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn shared_python_bridge_preserves_legacy_cli_stage_order_and_stub_supplements() {
         const SOURCE: &str = "import re\n# a apple recieve\nlabel = 'é'\nre.compile(r'[')\nre.compile('[')\ndef f(x):\n    \"\"\"Args:\n        ghost: value\n    \"\"\"\n    return x\n";
