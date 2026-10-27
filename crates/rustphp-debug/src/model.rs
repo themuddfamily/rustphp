@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use rustphp_project::{Interpreter, RunConfig};
+#[cfg(feature = "python")]
 use rustphp_run::PythonCommand;
 use serde_json::{json, Value};
 
@@ -258,6 +259,7 @@ pub type CommandLine = (PathBuf, Vec<String>, PathBuf, BTreeMap<String, String>)
 /// Interpreter options (`-X dev`, `-O`, `-u`, `-W error`) must come before
 /// `-m debugpy`: debugpy's own command line rejects switches it does not know.
 /// Shell script configurations cannot be debugged.
+#[cfg(feature = "python")]
 pub fn debug_command(
     cfg: &RunConfig,
     interpreter: Option<&Interpreter>,
@@ -289,6 +291,19 @@ pub fn debug_command(
         env.insert("GEVENT_SUPPORT".into(), "True".into());
     }
     Ok((cmd.python, args, cmd.cwd, env))
+}
+
+/// Refuses debugpy command construction in PHP-only builds before reading a
+/// Python interpreter or preparing any child-process arguments.
+#[cfg(not(feature = "python"))]
+pub fn debug_command(
+    _cfg: &RunConfig,
+    _interpreter: Option<&Interpreter>,
+    _project_root: &Path,
+    _port: u16,
+    _options: &DebugOptions,
+) -> anyhow::Result<CommandLine> {
+    anyhow::bail!(crate::session::PYTHON_UNAVAILABLE)
 }
 
 /// A Python expression that renders a DAP log message: literal text with
@@ -627,6 +642,21 @@ mod tests {
         assert_eq!(opts.len(), 5, "disabled classes are left out");
     }
 
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_debugpy_command_does_not_prepare_a_python_child() {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/debugpy_guard.py");
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("debugpy-ran.txt");
+        let mut cfg = RunConfig::for_script(&script);
+        cfg.parameters = output.display().to_string();
+        cfg.interpreter = Some(PathBuf::from("/nonexistent/python"));
+        let error = debug_command(&cfg, None, &script, 9003, &DebugOptions::default()).unwrap_err();
+        assert_eq!(error.to_string(), crate::session::PYTHON_UNAVAILABLE);
+        assert!(!output.exists(), "the fixture must not run");
+    }
+
+    #[cfg(feature = "python")]
     #[test]
     fn interpreter_options_come_before_debugpy() {
         let dir = std::env::temp_dir();
