@@ -15,6 +15,7 @@ fn upstream_fixture_protocol_preserves_already_formatted_and_flags() {
     assert_eq!(input, "x=1\n");
     assert_eq!(output, "x = 1\n");
 }
+#[cfg(feature = "python")]
 #[test]
 fn pinned_black_assessment_preserves_comments_and_stability() {
     let report = corpus::assess().expect("complete offline assessment");
@@ -49,6 +50,7 @@ fn pinned_black_assessment_preserves_comments_and_stability() {
     // or unsupported preview/target-version modes from the denominator.
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn logical_line_ranges_use_original_lines_and_mapped_second_pass_ownership() {
     let mode = corpus::options(&["--line-ranges=1-2".into()]).unwrap();
@@ -60,6 +62,7 @@ fn logical_line_ranges_use_original_lines_and_mapped_second_pass_ownership() {
     );
     assert_eq!(mode.format_again(&first).unwrap().text, first.text);
 }
+#[cfg(feature = "python")]
 #[test]
 fn line_ranges_preserve_outside_source_and_union_multiple_real_selections() {
     let source = "π=[1,2]\nuntouched   =   1\nlast=[3,4]";

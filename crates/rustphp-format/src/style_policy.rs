@@ -247,7 +247,10 @@ mod changed_tests {
         let style = rustphp_settings::php_style::PhpStyle::default();
         let formatted = crate::php::format_php("<?php\n$sum=1;\n", &style).unwrap();
         assert!(rustphp_syntax::php::parse(&formatted).errors().is_empty());
-        assert_eq!(crate::php::format_php(&formatted, &style).unwrap(), formatted);
+        assert_eq!(
+            crate::php::format_php(&formatted, &style).unwrap(),
+            formatted
+        );
     }
 
     #[test]

@@ -5,6 +5,7 @@ use rustphp_format::{
 };
 use rustphp_syntax::{TextRange, TextSize};
 
+#[cfg(feature = "python")]
 #[test]
 fn builtin_candidate_preserves_primary_selection_and_input() {
     let original = "first=1\nsecond=2\n";
