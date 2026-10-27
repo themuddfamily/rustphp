@@ -155,17 +155,7 @@ pub(crate) fn keep(
     })
 }
 
-#[cfg(not(feature = "python"))]
-pub(crate) fn keep(
-    _source: &str,
-    _formatted: String,
-    _options: &FormatOptions,
-) -> Result<String, FormatError> {
-    Err(FormatError::SyntaxError(
-        "Python formatting requires the 'python' feature".into(),
-    ))
-}
-
+#[cfg(feature = "python")]
 fn filter_hunks(
     source: &str,
     formatted: &str,
@@ -198,6 +188,48 @@ fn filter_hunks(
         ));
     }
     Ok(out)
+}
+
+#[cfg(not(feature = "python"))]
+fn filter_hunks(
+    source: &str,
+    formatted: &str,
+    mut selected: impl FnMut(usize, usize, &str) -> bool,
+) -> Result<String, FormatError> {
+    let source_starts = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(at, _)| at + 1))
+        .collect::<Vec<_>>();
+    let source_lines = source.split_inclusive('\n').collect::<Vec<_>>();
+    let formatted_lines = formatted.split_inclusive('\n').collect::<Vec<_>>();
+    let byte_of_line = |line: usize| source_starts.get(line).copied().unwrap_or(source.len());
+    let diff = similar::TextDiff::from_lines(source, formatted);
+    let mut output = source.to_string();
+    for group in diff.grouped_ops(0).into_iter().rev() {
+        let first = group.first().expect("nonempty diff group");
+        let last = group.last().expect("nonempty diff group");
+        let old = first.old_range().start..last.old_range().end;
+        let new = first.new_range().start..last.new_range().end;
+        if old.len() == new.len() {
+            for (old_line, new_line) in old.zip(new).rev() {
+                let replacement = formatted_lines[new_line];
+                if source_lines[old_line] != replacement
+                    && selected(old_line, old_line, replacement)
+                {
+                    output.replace_range(
+                        byte_of_line(old_line)..byte_of_line(old_line + 1),
+                        replacement,
+                    );
+                }
+            }
+        } else {
+            let replacement = formatted_lines[new].concat();
+            let last_line = old.end.saturating_sub(1).max(old.start);
+            if selected(old.start, last_line, &replacement) {
+                output.replace_range(byte_of_line(old.start)..byte_of_line(old.end), &replacement);
+            }
+        }
+    }
+    Ok(output)
 }
 
 #[cfg(all(test, feature = "python"))]
@@ -263,6 +295,25 @@ mod changed_tests {
         assert!(rustphp_syntax::php::parse(&formatted).errors().is_empty());
         assert_eq!(
             crate::php::format_php(&formatted, &style).unwrap(),
+            formatted
+        );
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn changed_lines_keep_split_hunks_whole_and_crlf_neighbors_untouched() {
+        let source = "a\nb\nc\n";
+        let formatted = "a\nb-start\nb-end\nc\n";
+        assert_eq!(changed_lines(source, formatted, &[(0, 1)]).unwrap(), source);
+        assert_eq!(
+            changed_lines(source, formatted, &[(1, 1)]).unwrap(),
+            formatted
+        );
+
+        let source = "first\r\nsecond\r\n";
+        let formatted = "first\r\nsecond!\r\n";
+        assert_eq!(
+            changed_lines(source, formatted, &[(1, 1)]).unwrap(),
             formatted
         );
     }
