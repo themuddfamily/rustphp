@@ -67,8 +67,22 @@ pub enum StructureKind {
     Import,
 }
 
-/// Computes fold regions for a parsed Python document.
+/// Computes fold regions for a parsed Python document. Native PHP folding
+/// uses `php_folding` and never needs the optional Python AST walker.
 pub fn fold_regions(parse: &Parse, line_of: &dyn Fn(TextSize) -> usize) -> Vec<FoldRegion> {
+    #[cfg(feature = "python")]
+    {
+        fold_regions_python(parse, line_of)
+    }
+    #[cfg(not(feature = "python"))]
+    {
+        let _ = (parse, line_of);
+        panic!("Python fold regions require the python feature")
+    }
+}
+
+#[cfg(feature = "python")]
+fn fold_regions_python(parse: &Parse, line_of: &dyn Fn(TextSize) -> usize) -> Vec<FoldRegion> {
     let root = parse.syntax_node();
     let mut out = Vec::new();
     // Consecutive import statements at module level.
@@ -828,6 +842,14 @@ mod tests {
 
     fn lines(src: &str) -> impl Fn(TextSize) -> usize + '_ {
         move |off: TextSize| src[..usize::from(off)].matches('\n').count()
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    #[should_panic(expected = "Python fold regions require the python feature")]
+    fn python_fold_walker_is_unavailable_without_python_ast() {
+        let parse = parse("class Hidden:\n    pass\n");
+        fold_regions(&parse, &lines("class Hidden:\n    pass\n"));
     }
 
     #[cfg(feature = "python")]
