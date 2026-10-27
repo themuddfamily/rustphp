@@ -363,6 +363,8 @@ fn create_prepared_file(
         template,
         typed,
     } = request;
+    #[cfg(not(feature = "python"))]
+    let _ = &format;
     let t = if template.is_empty() {
         None
     } else {
