@@ -35,6 +35,7 @@ pub enum SortBy {
     Calls,
     OwnMemory,
     TotalMemory,
+    PeakMemory,
 }
 
 fn memory_label(bytes: Option<i64>) -> String {
@@ -210,11 +211,12 @@ impl ProfilerPanel {
             } else if let Some(r) = &self.report {
                 ui.label(
                     egui::RichText::new(format!(
-                        "{} function(s), {} {}, {:.3}s",
+                        "{} function(s), {} {}, {:.3}s{}",
                         r.functions.len(),
                         r.total_calls,
                         if r.sampling{"weighted samples"}else{"calls"},
-                        r.total_time
+                        r.total_time,
+                        if r.engine == "xhprof (cpu)" { " CPU time" } else { "" }
                     ))
                     .strong(),
                 );
@@ -240,6 +242,11 @@ impl ProfilerPanel {
                     if ui.selectable_label(self.sort == sort, label).clicked() {
                         self.sort = sort;
                     }
+                }
+            }
+            if self.report.as_ref().is_some_and(|report| report.functions.iter().any(|f| f.peak_memory_bytes.is_some())) {
+                if ui.selectable_label(self.sort == SortBy::PeakMemory, "Peak memory").clicked() {
+                    self.sort = SortBy::PeakMemory;
                 }
             }
             ui.checkbox(&mut self.project_only, "Project code only");
@@ -334,14 +341,14 @@ impl ProfilerPanel {
                 v.sort_by(|a, b| r.functions[*b].ncalls.cmp(&r.functions[*a].ncalls));
                 v
             }
-            SortBy::OwnMemory | SortBy::TotalMemory => {
+            SortBy::OwnMemory | SortBy::TotalMemory | SortBy::PeakMemory => {
                 let mut v: Vec<usize> = (0..r.functions.len()).collect();
                 let memory = |index: usize| {
                     let f = &r.functions[index];
-                    if self.sort == SortBy::OwnMemory {
-                        f.own_memory_bytes
-                    } else {
-                        f.total_memory_bytes
+                    match self.sort {
+                        SortBy::OwnMemory => f.own_memory_bytes,
+                        SortBy::TotalMemory => f.total_memory_bytes,
+                        _ => f.peak_memory_bytes,
                     }
                 };
                 v.sort_by_key(|index| std::cmp::Reverse(memory(*index)));
@@ -417,12 +424,13 @@ impl ProfilerPanel {
             .functions
             .iter()
             .any(|f| f.own_memory_bytes.is_some() || f.total_memory_bytes.is_some());
+        let has_peak_memory = r.functions.iter().any(|f| f.peak_memory_bytes.is_some());
         egui::ScrollArea::both()
             .id_salt("profile_table")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 egui::Grid::new("profile_grid")
-                    .num_columns(if has_memory { 8 } else { 6 })
+                    .num_columns(6 + if has_memory { 2 } else { 0 } + if has_peak_memory { 1 } else { 0 })
                     .striped(true)
                     .spacing([14.0, 3.0])
                     .show(ui, |ui| {
@@ -439,6 +447,9 @@ impl ProfilerPanel {
                         if has_memory {
                             ui.label(egui::RichText::new("Own memory").strong());
                             ui.label(egui::RichText::new("Total memory").strong());
+                        }
+                        if has_peak_memory {
+                            ui.label(egui::RichText::new("Peak memory").strong());
                         }
                         ui.end_row();
                         for i in order {
@@ -470,6 +481,9 @@ impl ProfilerPanel {
                                 ui.label(memory_label(f.own_memory_bytes));
                                 ui.label(memory_label(f.total_memory_bytes));
                             }
+                            if has_peak_memory {
+                                ui.label(memory_label(f.peak_memory_bytes));
+                            }
                             ui.end_row();
                         }
                     });
@@ -481,6 +495,24 @@ impl ProfilerPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn importing_xhprof_without_source_paths_shows_functions_by_default() {
+        let mut panel = ProfilerPanel::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        panel.file_rx = Some(rx);
+        tx.send(FileResult::Imported(ProfileReport {
+            engine: "xhprof".into(),
+            functions: vec![rustphp_run::FunctionStats {
+                file: "~".into(), name: "main()".into(), peak_memory_bytes: Some(0),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }, false)).unwrap();
+        assert!(panel.poll_files());
+        assert!(!panel.project_only);
+        assert_eq!(panel.report.as_ref().unwrap().functions[0].peak_memory_bytes, Some(0));
+    }
 
     #[test]
     fn snapshot_server_selection_is_project_scoped_and_tracks_configured_mappings() {

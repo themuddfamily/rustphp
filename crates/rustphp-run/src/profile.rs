@@ -46,6 +46,9 @@ pub struct FunctionStats {
     pub own_memory_bytes: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_memory_bytes: Option<i64>,
+    /// Peak memory change in bytes; distinct from the cumulative memory delta.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_memory_bytes: Option<i64>,
     pub callers: Vec<CallerRef>,
 }
 
@@ -254,6 +257,7 @@ pub fn load_json_lines(text: &str) -> anyhow::Result<ProfileReport> {
             cumtime: v["cumtime"].as_f64().unwrap_or(0.0),
             own_memory_bytes: None,
             total_memory_bytes: None,
+            peak_memory_bytes: None,
             callers,
         };
         let key = (f.file.clone(), f.line, f.name.clone());

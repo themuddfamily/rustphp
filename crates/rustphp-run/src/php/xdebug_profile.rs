@@ -641,6 +641,7 @@ pub fn parse_cachegrind(text: &str) -> Result<ProfileReport> {
             cumtime: (a.self_cost + outgoing) as f64 * scale,
             own_memory_bytes: a.self_memory,
             total_memory_bytes: total_memory,
+            peak_memory_bytes: None,
             callers: caller_refs,
         });
     }

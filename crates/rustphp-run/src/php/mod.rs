@@ -15,6 +15,7 @@ pub mod quality;
 pub mod symfony;
 pub mod web;
 pub mod xdebug_profile;
+pub mod xhprof;
 
 use std::path::Path;
 

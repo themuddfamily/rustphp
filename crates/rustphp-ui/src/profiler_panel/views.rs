@@ -19,6 +19,9 @@ impl ProfilerPanel {
                     self.baseline = Some(report);
                     self.view = ProfileView::Comparison;
                 } else {
+                    if report.engine.starts_with("xhprof") {
+                        self.project_only = false;
+                    }
                     self.report = Some(report);
                     self.selected = None;
                     self.graph_root = None;
@@ -69,12 +72,12 @@ impl ProfilerPanel {
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.file_path)
-                    .hint_text(".pstat / .prof / .json / cachegrind.out.* / .svg path"),
+                    .hint_text(".pstat / .json / .xhprof.json / cachegrind.out.* / .svg path"),
             );
             for (label, action) in [
-                ("Open pstat file", 0),
+                ("Open profile file", 0),
                 ("Save as…", 1),
-                ("Compare pstat…", 2),
+                ("Compare profile…", 2),
                 ("Export graph image (SVG)", 3),
             ] {
                 if ui
@@ -177,7 +180,7 @@ impl ProfilerPanel {
     ) {
         if self.view == ProfileView::Comparison {
             let Some(baseline) = &self.baseline else {
-                ui.label("Open a baseline with Compare pstat to show time and call-count changes.");
+                ui.label("Open a baseline with Compare profile to show time and call-count changes.");
                 return;
             };
             if report.sampling != baseline.sampling {
