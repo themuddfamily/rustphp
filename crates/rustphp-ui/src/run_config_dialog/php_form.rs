@@ -340,6 +340,12 @@ pub(super) fn fields(
                     .changed();
                 ui.end_row();
                 changed |= text_row(ui, "IDE key (session id)", &mut spec.php.ide_key, "RUSTPHP");
+                changed |= text_row(
+                    ui,
+                    "DBGp proxy host:port",
+                    &mut spec.php.proxy_address,
+                    "optional; e.g. debug-proxy:9001",
+                );
             }
             _ => {}
         });
