@@ -20,6 +20,7 @@ fn wait(task: &CommandTask) -> Result<(), SetupError> {
     }
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn real_stdlib_environment_progresses_to_selection_with_events() {
     let python =

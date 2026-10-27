@@ -1,7 +1,7 @@
 //! Actual offline Conda acceptance. Root supplies a genuine CLI and an exclusive,
 //! populated package cache (Python runtime closure plus six=1.17.0) below TMPDIR.
 //! No missing-provider skips, downloads, shell peers, or HOME changes.
-#![cfg(target_os = "linux")]
+#![cfg(all(target_os = "linux", feature = "python"))]
 
 use rustphp_core::CancellationToken;
 use rustphp_project::environment_manager::{Event, Manager, Registry, Request, Task};

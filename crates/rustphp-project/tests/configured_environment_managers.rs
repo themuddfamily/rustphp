@@ -2,7 +2,7 @@
 //! priority and thread caps, a private TMPDIR, and an absolute selected SDK.
 //! This covers the public manager/registry backend, not App selection widgets.
 
-#![cfg(target_os = "linux")]
+#![cfg(all(target_os = "linux", feature = "python"))]
 
 use rustphp_core::CancellationToken;
 use rustphp_project::environment_manager::{Event, Manager, Registry, Request, Task};

@@ -9,7 +9,9 @@ pub mod files;
 #[cfg(feature = "python")]
 pub mod framework_catalog;
 pub mod interpreter;
-#[cfg(all(test, unix))]
+#[cfg(feature = "python")]
+mod interpreter_probe;
+#[cfg(all(test, unix, feature = "python"))]
 mod interpreter_provider_fixture;
 pub mod interpreter_remote;
 pub mod manager_layouts;

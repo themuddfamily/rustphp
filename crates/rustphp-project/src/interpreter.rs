@@ -170,21 +170,16 @@ pub fn probe_detailed(path: &Path, kind: &str) -> Result<InterpreterMetadata, In
     probe_detailed_with_timeout(path, kind, PROBE_TIMEOUT)
 }
 
+#[cfg(feature = "python")]
 pub(crate) fn probe_detailed_with_timeout(
     path: &Path,
     kind: &str,
     timeout: Duration,
 ) -> Result<InterpreterMetadata, InvalidInterpreter> {
-    let result = try_interpreter_command(path)
-        .map_err(|e| e.to_string())
-        .and_then(|mut command| {
-            command.args(["-I", "-c", PROBE]);
-            crate::probe::command_output(command, timeout).map_err(|e| format!("{e:?}"))
-        })
-        .and_then(|out| decode_metadata(path, kind, &out))
-        .map_err(|reason| InvalidInterpreter {
-            path: path.into(),
-            kind: kind.into(),
+    let result =
+        crate::interpreter_probe::run(path, kind, timeout).map_err(|reason| InvalidInterpreter {
+            path: path.to_path_buf(),
+            kind: kind.to_string(),
             reason,
         });
     if let Ok(mut cache) = metadata_cache().lock() {
@@ -194,6 +189,21 @@ pub(crate) fn probe_detailed_with_timeout(
         cache.insert(path.to_path_buf(), result.clone());
     }
     result
+}
+
+/// Python introspection is unavailable in PHP-only builds; native PHP probes
+/// live in `php::probe` and are unaffected.
+#[cfg(not(feature = "python"))]
+pub(crate) fn probe_detailed_with_timeout(
+    path: &Path,
+    kind: &str,
+    _timeout: Duration,
+) -> Result<InterpreterMetadata, InvalidInterpreter> {
+    Err(InvalidInterpreter {
+        path: path.to_path_buf(),
+        kind: kind.to_string(),
+        reason: "Python interpreter support is disabled".into(),
+    })
 }
 
 // Metadata is retained separately to preserve the stable Interpreter wire format.
@@ -657,6 +667,7 @@ pub fn discover_interpreters_with(
 /// Probes a trusted workspace's saved choice before automatic candidates. Keep
 /// the recorded path intact: resolving a venv's Python symlink loses its identity.
 /// Untrusted workspace choices are never executed, even outside the project.
+#[cfg(feature = "python")]
 pub fn discover_interpreters_with_preferred(
     project_root: Option<&Path>,
     trusted: bool,
@@ -697,6 +708,17 @@ pub fn discover_interpreters_with_preferred(
     )
 }
 
+/// PHP-only discovery does not scan or execute Python providers.
+#[cfg(not(feature = "python"))]
+pub fn discover_interpreters_with_preferred(
+    _project_root: Option<&Path>,
+    _trusted: bool,
+    _preferred: Option<&Path>,
+) -> Vec<Interpreter> {
+    Vec::new()
+}
+
+#[cfg(feature = "python")]
 fn discover_candidates(
     candidates: Vec<(PathBuf, String)>,
     preferred: Option<&Path>,
@@ -787,14 +809,20 @@ mod tests {
         let _ = discover_interpreters_with(Some(&root), false);
         assert!(!fake_python_ran(&root));
         // …while trusted discovery probes (runs) it.
-        #[cfg(unix)]
+        #[cfg(all(unix, feature = "python"))]
         {
             let _ = discover_interpreters_with(Some(&root), true);
             assert!(fake_python_ran(&root));
         }
+        #[cfg(not(feature = "python"))]
+        {
+            let _ = discover_interpreters_with(Some(&root), true);
+            assert!(!fake_python_ran(&root));
+        }
         std::fs::remove_dir_all(root).ok();
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn probes_system_python() {
         let Ok(p) = which::which("python3") else {
@@ -909,7 +937,7 @@ mod tests {
         let c = candidate_paths_in(None, &home, &env);
         assert!(c.iter().any(|(p, k)| p == &base_py && k == "conda"));
     }
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "python"))]
     #[test]
     fn recorded_external_provider_keeps_symlink_identity_and_falls_back_when_invalid() {
         use std::os::unix::fs::symlink;
@@ -1321,6 +1349,7 @@ mod probe_timeout_tests {
 
     /// Regression: a Windows Store alias run from WSL hung for hours holding an
     /// inherited build lock. A probe must be killed and reaped at its timeout.
+    #[cfg(feature = "python")]
     #[test]
     fn hung_interpreter_probe_times_out_and_child_is_reaped() {
         let temp = tempfile::tempdir().unwrap();
@@ -1353,6 +1382,25 @@ mod probe_timeout_tests {
             unsafe { libc::kill(pid, libc::SIGKILL) };
         }
         assert!(!alive, "hung probe child {pid} survived the probe");
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_probe_rejects_python_without_launching_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let python = temp.path().join("bin/python");
+        let marker = temp.path().join("launched");
+        executable(
+            &python,
+            &format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        );
+        let error = probe_detailed(&python, "disabled").unwrap_err();
+        assert_eq!(error.reason, "Python interpreter support is disabled");
+        assert!(probe(&python, "disabled").is_none());
+        assert!(
+            discover_interpreters_with_preferred(Some(temp.path()), true, Some(&python)).is_empty()
+        );
+        assert!(!marker.exists());
     }
 
     #[test]
