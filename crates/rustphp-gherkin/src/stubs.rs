@@ -423,8 +423,10 @@ pub fn pytest_bdd_step_stub(step: &Step, matcher: Matcher) -> String {
 mod tests {
     use super::*;
     use crate::parse;
+    #[cfg(feature = "python")]
     use crate::stepdefs::{scan_step_definitions, BddFramework};
     use pretty_assertions::assert_eq;
+    #[cfg(feature = "python")]
     use std::path::Path;
 
     fn step(src_step: &str) -> Step {
@@ -448,11 +450,14 @@ mod tests {
         assert_eq!(step_definition_stub_for(sc, &sc.steps[0], Matcher::Parse), "@given('I have {count:d} apples at {price:f} as \"{kind}\" and {count:d} pears')\ndef step_impl(context, count, price, kind):\n    raise NotImplementedError\n");
         let re_stub = step_definition_stub_for(sc, &sc.steps[0], Matcher::Re);
         assert_eq!(re_stub, "@given(r'I have (?P<count>-?\\d+) apples at (?P<price>-?\\d*\\.\\d+) as \"(?P<kind>[^\"]*)\" and (?P=count) pears')\ndef step_impl(context, count, price, kind):\n    raise NotImplementedError\n");
-        let defs = scan_step_definitions(
-            &format!("use_step_matcher('re')\n{re_stub}"),
-            Path::new("s.py"),
-        );
-        assert!(defs[0].is_match("I have 5 apples at 1.5 as \"red\" and 5 pears"));
+        #[cfg(feature = "python")]
+        {
+            let defs = scan_step_definitions(
+                &format!("use_step_matcher('re')\n{re_stub}"),
+                Path::new("s.py"),
+            );
+            assert!(defs[0].is_match("I have 5 apples at 1.5 as \"red\" and 5 pears"));
+        }
         // In a plain scenario `<b>` is literal text.
         let plain = parse("Feature: F\n  Scenario: s\n    Given the page shows <b>\n");
         assert_eq!(step_definition_stub_for(&plain.scenarios[0], &plain.scenarios[0].steps[0], Matcher::Parse), "@given('the page shows <b>')\ndef step_impl(context):\n    raise NotImplementedError\n");
@@ -476,6 +481,7 @@ mod tests {
         assert_eq!(pytest_bdd_step_stub(&step("When I eat 3"), Matcher::Re), "@when(parsers.re(r'I eat (?P<number>-?\\d+)'))\ndef _(number):\n    raise NotImplementedError\n");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn generated_stubs_match_their_steps() {
         for (text, m) in [
@@ -505,6 +511,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn finds_unresolved_steps() {
         let f = parse("Feature: F\n  Background:\n    Given a user\n  Scenario: s\n    When I log in\n    Then I see 3 items\n    And nothing\n  Scenario Outline: o\n    When I buy <n> items\n    Examples:\n      | n |\n      | 1 |\n      | x |\n  Rule: r\n    Background:\n      Given rule setup\n    Scenario: in rule\n      Given a user\n");

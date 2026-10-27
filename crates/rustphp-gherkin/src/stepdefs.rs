@@ -10,9 +10,12 @@
 //!   `parsers.cfparse`, `parsers.re`, `parsers.string`.
 
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+#[cfg(feature = "python")]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
+#[cfg(feature = "python")]
 use rustphp_syntax::ast::{self, AstNode, Expr, Stmt, StringLike};
 use serde::{Deserialize, Serialize};
 
@@ -67,7 +70,7 @@ pub enum BddFramework {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StepDef {
     pub kind: StepKind,
-    /// The pattern as written (decoded Python string value).
+    /// The decoded step pattern literal (Python or PHP).
     pub pattern: String,
     pub matcher: Matcher,
     pub framework: BddFramework,
@@ -127,14 +130,17 @@ impl StepDef {
     }
 }
 
+#[cfg(feature = "python")]
 const STEP_MATCHER_FUNCS: &[&str] = &["use_step_matcher", "step_matcher"];
 
+#[cfg(feature = "python")]
 fn line_starts(src: &str) -> Vec<usize> {
     std::iter::once(0)
         .chain(src.match_indices('\n').map(|(i, _)| i + 1))
         .collect()
 }
 
+#[cfg(feature = "python")]
 fn line_of(starts: &[usize], offset: usize) -> usize {
     match starts.binary_search(&offset) {
         Ok(i) => i + 1,
@@ -143,6 +149,7 @@ fn line_of(starts: &[usize], offset: usize) -> usize {
 }
 
 /// Last segment of a callee: `given` for `given`, `behave.given`, `pytest_bdd.given`.
+#[cfg(feature = "python")]
 fn callee_name(e: &Expr) -> Option<String> {
     match e {
         Expr::Name(n) => Some(n.name_text()),
@@ -152,6 +159,7 @@ fn callee_name(e: &Expr) -> Option<String> {
 }
 
 /// Decoded value and range of a (possibly implicitly concatenated) string literal.
+#[cfg(feature = "python")]
 fn string_value(e: &Expr) -> Option<(String, Range<usize>)> {
     let r = e.syntax().text_range();
     let range = usize::from(r.start())..usize::from(r.end());
@@ -168,10 +176,12 @@ fn string_value(e: &Expr) -> Option<(String, Range<usize>)> {
     }
 }
 
+#[cfg(feature = "python")]
 fn first_positional(call: &ast::CallExpr) -> Option<Expr> {
     call.arg_list()?.positional().next()
 }
 
+#[cfg(feature = "python")]
 fn step_kind_of(name: &str) -> Option<StepKind> {
     match name {
         "given" | "Given" => Some(StepKind::Given),
@@ -182,12 +192,14 @@ fn step_kind_of(name: &str) -> Option<StepKind> {
     }
 }
 
+#[cfg(feature = "python")]
 fn is_pytest_bdd_module(m: &str) -> bool {
     m == "pytest_bdd" || m.starts_with("pytest_bdd.")
 }
 
 /// True when the module imports pytest-bdd anywhere at module level (also
 /// inside `if` / `try` blocks).
+#[cfg(feature = "python")]
 fn uses_pytest_bdd(stmts: &[Stmt]) -> bool {
     stmts.iter().any(|s| match s {
         Stmt::ImportFrom(i) => is_pytest_bdd_module(&i.module_path()),
@@ -203,10 +215,12 @@ fn uses_pytest_bdd(stmts: &[Stmt]) -> bool {
     })
 }
 
+#[cfg(feature = "python")]
 fn block(b: Option<ast::Block>) -> Vec<Stmt> {
     b.map(|b| b.statements().collect()).unwrap_or_default()
 }
 
+#[cfg(feature = "python")]
 struct Scanner<'a> {
     path: &'a Path,
     starts: Vec<usize>,
@@ -217,6 +231,7 @@ struct Scanner<'a> {
     out: Vec<StepDef>,
 }
 
+#[cfg(feature = "python")]
 impl Scanner<'_> {
     fn walk(&mut self, stmts: &[Stmt]) {
         for s in stmts {
@@ -333,6 +348,7 @@ impl Scanner<'_> {
     }
 }
 
+#[cfg(feature = "python")]
 fn scanner_for<'a>(
     py_source: &str,
     path: &'a Path,
@@ -362,6 +378,7 @@ fn scanner_for<'a>(
 
 /// Scans a Python module for step definitions (behave's default `parse`
 /// matcher applies until `use_step_matcher(...)` changes it).
+#[cfg(feature = "python")]
 pub fn scan_step_definitions(py_source: &str, path: &Path) -> Vec<StepDef> {
     scan_step_definitions_with(py_source, path, Matcher::Parse)
 }
@@ -369,6 +386,7 @@ pub fn scan_step_definitions(py_source: &str, path: &Path) -> Vec<StepDef> {
 /// Like [`scan_step_definitions`] with another default matcher (behave
 /// projects may call `use_step_matcher` at module level in `environment.py`,
 /// see [`default_step_matcher`]).
+#[cfg(feature = "python")]
 pub fn scan_step_definitions_with(
     py_source: &str,
     path: &Path,
@@ -381,6 +399,7 @@ pub fn scan_step_definitions_with(
 
 /// The matcher selected by module-level `use_step_matcher(...)` calls in a
 /// behave `environment.py` (the default for all step modules), if any.
+#[cfg(feature = "python")]
 pub fn default_step_matcher(environment_py: &str) -> Option<Matcher> {
     let (mut sc, stmts) = scanner_for(environment_py, Path::new("environment.py"), Matcher::Parse);
     sc.walk(&stmts);
@@ -389,6 +408,7 @@ pub fn default_step_matcher(environment_py: &str) -> Option<Matcher> {
 
 /// Cheap pre-filter for project-wide indexing: does this Python source look
 /// like it may contain step definitions?
+#[cfg(feature = "python")]
 pub fn looks_like_step_module(py_source: &str) -> bool {
     py_source.contains("behave")
         || py_source.contains("pytest_bdd")
@@ -403,6 +423,7 @@ pub fn looks_like_step_module(py_source: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "python")]
     const BEHAVE: &str = r#"from behave import given, when, then, step, use_step_matcher
 import behave
 
@@ -455,6 +476,7 @@ if True:
         pass
 "#;
 
+    #[cfg(feature = "python")]
     #[test]
     fn behave_definitions_and_matcher_switches() {
         let defs = scan_step_definitions(BEHAVE, Path::new("features/steps/calc.py"));
@@ -526,6 +548,7 @@ if True:
         assert_eq!(defs[0].path, Path::new("features/steps/calc.py"));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn pytest_bdd_definitions() {
         let src = r#"import re
@@ -592,6 +615,7 @@ def exact():
         assert_eq!(defs[1].line, 13);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn environment_default_matcher_and_overrides() {
         assert_eq!(
@@ -616,6 +640,7 @@ def exact():
         assert_eq!(defs[0].matcher, Matcher::Parse);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn broken_source_does_not_panic() {
         for src in [

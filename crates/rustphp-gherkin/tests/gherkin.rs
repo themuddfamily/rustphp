@@ -84,6 +84,7 @@ fn calculator_outline_matches_the_behave_report() {
     assert_eq!(rules.scenarios[0].rule, Some(0));
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn step_definitions_match_like_behave() {
     let defs = scan_step_definitions(
@@ -158,6 +159,7 @@ fn step_definitions_match_like_behave() {
 
 #[test]
 fn localized_features() {
+    #[cfg(feature = "python")]
     let defs = scan_step_definitions(
         &fixture("i18n/steps/i18n_steps.py"),
         Path::new("features/steps/i18n_steps.py"),
@@ -198,6 +200,7 @@ fn localized_features() {
             ("Addieren von 4 und 5 -- @1.2 ".to_string(), 22)
         ]
     );
+    #[cfg(feature = "python")]
     assert!(unresolved_steps(&de, &defs).is_empty());
 
     let fr = parse(&fixture("i18n/calcul.feature"));
@@ -230,6 +233,7 @@ fn localized_features() {
         reported_scenarios(&fr)[1],
         ("Addition de 1 et 1 -- @1.1 ".to_string(), 17)
     );
+    #[cfg(feature = "python")]
     assert!(unresolved_steps(&fr, &defs).is_empty());
 
     let src = fixture("i18n/calcul.feature");
@@ -254,6 +258,7 @@ fn localized_features() {
     assert!(spans.contains(&("somme", KEY)));
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn pytest_bdd_project() {
     let defs = scan_step_definitions(

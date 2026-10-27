@@ -6,6 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: Gherkin (.feature) highlighting, parsing, behave / pytest-bdd step definitions, matching and stubs"
 
+[features]
+default = []
+python = ["rustphp-syntax/python"]
+
 [dependencies]
 rustphp-syntax.workspace = true
 regex.workspace = true
