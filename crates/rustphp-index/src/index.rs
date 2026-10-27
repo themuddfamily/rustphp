@@ -318,7 +318,7 @@ pub struct SymbolHit {
     pub root_kind: RootKind,
 }
 
-/// A class recorded in an index with its declared bases ([`crate::extract::declared_bases`]).
+/// A class recorded in an index with its declared Python bases.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClassBases {
     pub name: String,
