@@ -50,6 +50,10 @@ fn python_opt_in_exposes_manager_and_project_implementations() {
     );
     assert!(!requirements_file::parse("requests>=2\n").records.is_empty());
     assert_eq!(
+        rustphp_packages::requirements::normalize_name("Zope_Interface"),
+        rustphp_packages::normalize_name("Zope_Interface")
+    );
+    assert_eq!(
         pypi::rank_search_names("requests", &["requests".into()], 1),
         ["requests"]
     );
@@ -62,6 +66,10 @@ fn python_opt_in_exposes_manager_and_project_implementations() {
 fn php_only_keeps_shared_osv_and_composer_task_support() {
     assert_eq!(
         vuln::Ecosystem::PyPI.normalize("Zope.Interface"),
+        "zope-interface"
+    );
+    assert_eq!(
+        rustphp_packages::normalize_name("Zope_Interface"),
         "zope-interface"
     );
     let task = rustphp_packages::pip::PipTaskKind::Command {

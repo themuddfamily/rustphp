@@ -13,11 +13,13 @@ pub mod composer;
 #[cfg(feature = "python")]
 pub mod distributions;
 pub mod npm;
+mod package_name;
 pub mod pip;
 #[cfg(feature = "python")]
 pub mod project;
 #[cfg(feature = "python")]
 pub mod pypi;
+#[cfg(feature = "python")]
 pub mod requirements;
 #[cfg(feature = "python")]
 pub mod requirements_file;
@@ -27,7 +29,7 @@ pub mod vuln;
 #[cfg(feature = "python")]
 pub use python_backend::*;
 
-pub use requirements::normalize_name;
+pub use package_name::normalize_name;
 #[cfg(feature = "python")]
 pub use requirements::{parse_requirements, unsatisfied, Requirement};
 pub use version::{parse_version, specifier_matches, Version};
