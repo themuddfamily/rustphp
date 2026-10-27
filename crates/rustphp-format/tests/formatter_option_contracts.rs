@@ -1,4 +1,6 @@
 //! Source-authored regression contracts. Execution belongs to final verification.
+#![cfg(feature = "python")]
+
 use rustphp_format::{
     comments_preserved, format_source, semantic_fingerprint, FormatOptions, QuoteStyle,
 };

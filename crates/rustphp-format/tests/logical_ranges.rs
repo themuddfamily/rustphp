@@ -1,4 +1,6 @@
 //! Original-coordinate logical ownership regressions. Authored, not executed.
+#![cfg(feature = "python")]
+
 use rustphp_format::{format_logical_ranges, format_range, FormatOptions};
 use rustphp_syntax::{TextRange, TextSize};
 fn selection(source: &str, needle: &str) -> TextRange {
