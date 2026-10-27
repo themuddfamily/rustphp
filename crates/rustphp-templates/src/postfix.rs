@@ -1,7 +1,10 @@
 //! Postfix completion: `expr.if` → `if expr:` and friends.
 
+#[cfg(feature = "python")]
 use rustphp_core::{TextRange, TextSize};
+#[cfg(feature = "python")]
 use rustphp_syntax::ast::{self, AstNode};
+#[cfg(feature = "python")]
 use rustphp_syntax::{SyntaxKind, SyntaxNode};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,6 +120,7 @@ pub fn matching_postfix(prefix: &str) -> Vec<&'static PostfixTemplate> {
         .collect()
 }
 
+#[cfg(feature = "python")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PostfixResult {
     /// Range to replace: from the start of the expression to the end of `.key`.
@@ -127,6 +131,7 @@ pub struct PostfixResult {
 }
 
 /// Length in bytes of the identifier characters typed after the dot.
+#[cfg(feature = "python")]
 fn typed_key_len(source: &str, dot_offset: usize) -> usize {
     source[dot_offset + 1..]
         .chars()
@@ -138,6 +143,7 @@ fn typed_key_len(source: &str, dot_offset: usize) -> usize {
 /// Finds the longest expression that ends right before the dot at
 /// `dot_offset` in `source`; the `.key` suffix starting there is ignored.
 /// Returns `(start, end, kind)` in byte offsets of `source`.
+#[cfg(feature = "python")]
 pub fn expression_before_dot(
     source: &str,
     dot_offset: usize,
@@ -294,6 +300,7 @@ pub fn php_expression_before_dot(source: &str, dot: usize) -> Option<(usize, usi
 
 /// Parses `text` and returns the outermost expression whose range ends
 /// exactly at byte offset `at`.
+#[cfg(feature = "python")]
 fn longest_expression_ending_at(text: &str, at: usize) -> Option<(usize, usize, SyntaxKind)> {
     let parse = rustphp_syntax::parse(text);
     let root = parse.syntax_node();
@@ -320,6 +327,7 @@ fn longest_expression_ending_at(text: &str, at: usize) -> Option<(usize, usize, 
 }
 
 /// Expressions that must be parenthesized before `is None` / `await`.
+#[cfg(feature = "python")]
 fn needs_parens(kind: SyntaxKind) -> bool {
     matches!(
         kind,
@@ -340,6 +348,7 @@ fn needs_parens(kind: SyntaxKind) -> bool {
 
 /// `not` binds looser than comparisons and arithmetic but tighter than
 /// `and` / `or` / conditional expressions.
+#[cfg(feature = "python")]
 fn needs_parens_for_not(kind: SyntaxKind) -> bool {
     matches!(
         kind,
@@ -353,6 +362,7 @@ fn needs_parens_for_not(kind: SyntaxKind) -> bool {
     )
 }
 
+#[cfg(feature = "python")]
 fn wrap(expr: &str, parens: bool) -> String {
     if parens {
         format!("({expr})")
@@ -361,12 +371,14 @@ fn wrap(expr: &str, parens: bool) -> String {
     }
 }
 
+#[cfg(feature = "python")]
 fn block(header: String, body_indent: &str) -> (String, usize) {
     let t = format!("{header}\n{body_indent}");
     let c = t.len();
     (t, c)
 }
 
+#[cfg(feature = "python")]
 fn at_end(t: String) -> (String, usize) {
     let c = t.len();
     (t, c)
@@ -375,6 +387,7 @@ fn at_end(t: String) -> (String, usize) {
 /// Applies the postfix template `key` to the `expr.key` ending at
 /// `dot_offset`. `indent` is the indentation of the current line (block
 /// bodies get `indent` plus four spaces).
+#[cfg(feature = "python")]
 pub fn apply_postfix(
     source: &str,
     dot_offset: usize,

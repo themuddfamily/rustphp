@@ -4573,20 +4573,23 @@ impl IdeApp {
         if self.php_apply_postfix(i, key, dot_off) {
             return;
         }
-        let tab = &mut self.tabs[i];
-        let text = tab.state.doc.text();
-        let line = tab.state.doc.line_of(TextSize::new(dot_off as u32));
-        let lt = tab.state.doc.line_text(line);
-        let indent: String = lt.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
-        if let Some(r) = templates::apply_postfix(&text, dot_off, key, &indent) {
-            let caret = r.edit_range.start() + TextSize::new(r.caret as u32);
-            tab.state.apply(
-                vec![rustphp_text::Edit::replace(r.edit_range, r.text.clone())],
-                vec![crate::editor::Caret::at(caret)],
-                rustphp_text::EditGroup::Separate,
-                Some("Postfix completion"),
-            );
-            tab.state.last_op = crate::editor::state::LastOp::Other;
+        #[cfg(feature = "python")]
+        {
+            let tab = &mut self.tabs[i];
+            let text = tab.state.doc.text();
+            let line = tab.state.doc.line_of(TextSize::new(dot_off as u32));
+            let lt = tab.state.doc.line_text(line);
+            let indent: String = lt.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+            if let Some(r) = templates::apply_postfix(&text, dot_off, key, &indent) {
+                let caret = r.edit_range.start() + TextSize::new(r.caret as u32);
+                tab.state.apply(
+                    vec![rustphp_text::Edit::replace(r.edit_range, r.text.clone())],
+                    vec![crate::editor::Caret::at(caret)],
+                    rustphp_text::EditGroup::Separate,
+                    Some("Postfix completion"),
+                );
+                tab.state.last_op = crate::editor::state::LastOp::Other;
+            }
         }
     }
 
