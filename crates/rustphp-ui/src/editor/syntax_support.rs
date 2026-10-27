@@ -3,6 +3,7 @@
 //! (roadmap §1.1 folding, §2.7 structure/breadcrumbs, §1.2 extend selection).
 
 use rustphp_core::{Diagnostic, TextRange, TextSize};
+#[cfg(feature = "python")]
 use rustphp_syntax::ast::{self, AstNode};
 use rustphp_syntax::rowan::TokenAtOffset;
 use rustphp_syntax::{Parse, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
