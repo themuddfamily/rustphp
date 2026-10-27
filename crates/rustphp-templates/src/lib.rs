@@ -15,8 +15,9 @@ pub use live::{
     builtin_templates, expand, find, load_user_templates, matching, save_user_templates,
     surround_templates, ExpandContext, Expansion, LiveTemplate, TemplateContext, TemplateVariable,
 };
+#[cfg(feature = "python")]
+pub use postfix::{apply_postfix, expression_before_dot, PostfixResult};
 pub use postfix::{
-    apply_postfix, expression_before_dot, matching_postfix, postfix_templates, PostfixResult,
-    PostfixTemplate,
+    matching_postfix, php_expression_before_dot, postfix_templates, PostfixTemplate,
 };
 pub use rustphp_core::{TextRange, TextSize};
