@@ -2419,6 +2419,12 @@ impl IdeApp {
 
     /// Runs a configuration, opening the Run tool window.
     /// Runs tests through the Test Runner tool window (pytest when available, unittest otherwise).
+    #[cfg(not(feature = "python"))]
+    fn run_tests(&mut self, _targets: Vec<String>, _keywords: &str) {
+        self.set_status("Python test execution requires the python feature");
+    }
+
+    #[cfg(feature = "python")]
     fn run_tests(&mut self, targets: Vec<String>, keywords: &str) {
         if self.project_safe_mode() {
             self.notify_safe_mode("Running tests");

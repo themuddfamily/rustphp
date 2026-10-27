@@ -33,25 +33,50 @@ pub use integration::{is_test_file_in, tox_environment_plans, PytestConfiguratio
 #[cfg(feature = "python")]
 pub mod related;
 mod runner;
+#[cfg(feature = "python")]
 mod trial;
 
 pub use behave::{
     behave_args, behave_feature_id, behave_targets, discover_feature_file_in, discover_features,
     is_feature_file, parse_behave_json, parse_behave_report, project_uses_behave, BehaveIndex,
 };
-pub use discover::{
-    discover_file, discover_file_in, discover_parsed_in, discover_project, is_test_file,
-    node_id_to_unittest_name, TestItem, TestKind,
-};
+#[cfg(feature = "python")]
+pub use discover::{discover_file, discover_file_in, discover_parsed_in, discover_project};
+pub use discover::{is_test_file, node_id_to_unittest_name, TestItem, TestKind};
 pub use runner::{
-    behave_available, configured_framework, detect_framework, detect_framework_for,
-    parse_failure_location, project_uses_pytest, project_uses_trial, provision_reporter,
-    pytest_available, trial_available, Framework, Outcome, Summary, TestEvent, TestMetadata,
-    TestResult, TestRun, TestRunOptions,
+    behave_available, configured_framework, detect_framework, parse_failure_location,
+    project_uses_pytest, provision_reporter, pytest_available, trial_available, Framework, Outcome,
+    Summary, TestEvent, TestMetadata, TestResult, TestRun, TestRunOptions,
 };
+#[cfg(feature = "python")]
+pub use runner::{detect_framework_for, project_uses_trial};
+#[cfg(feature = "python")]
 pub use trial::{
     file_uses_trial, parse_trial_output, trial_args, trial_module_name, TrialIds, TrialParser,
     TRIAL_REPORTER,
 };
 
 mod debug_events;
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_discovery_tests {
+    use super::{php, TestKind};
+
+    #[test]
+    fn phpunit_and_pest_keep_shared_test_kinds_without_python_ast() {
+        let unit = php::discover_phpunit(
+            "<?php class CalcTest extends PHPUnit\\Framework\\TestCase { public function testAdds(): void {} }",
+            "tests/CalcTest.php",
+        );
+        assert_eq!(unit.len(), 1);
+        assert_eq!(unit[0].0.kind, TestKind::Class);
+        assert_eq!(unit[0].1[0].kind, TestKind::Function);
+        let pest = php::discover_pest(
+            "<?php it('works', fn () => expect(true)->toBeTrue());",
+            "tests/FeatureTest.php",
+        );
+        assert_eq!(pest.len(), 1);
+        assert_eq!(pest[0].kind, TestKind::Function);
+        assert_eq!(pest[0].id, "tests/FeatureTest.php::it works");
+    }
+}

@@ -6,9 +6,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use egui::{Color32, Sense, Vec2};
+#[cfg(feature = "python")]
+use rustphp_test::{discover_file_in, discover_project};
 use rustphp_test::{
-    discover_file_in, discover_project, parse_failure_location, Framework, Outcome, Summary,
-    TestEvent, TestItem, TestKind, TestResult, TestRun, TestRunOptions,
+    parse_failure_location, Framework, Outcome, Summary, TestEvent, TestItem, TestKind, TestResult,
+    TestRun, TestRunOptions,
 };
 
 use crate::diff_view::SideBySide;
@@ -272,6 +274,10 @@ impl TestPanel {
         if self.execution_blocked {
             return Err("Safe mode: trust the project before running tests".into());
         }
+        #[cfg(not(feature = "python"))]
+        if !framework.is_php() {
+            return Err("Python test execution requires the python feature".into());
+        }
         if let Some(r) = &mut self.run {
             r.stop();
         }
@@ -312,12 +318,17 @@ impl TestPanel {
                     merge_nodes(&mut self.tree, php_planned_nodes(root, t));
                 }
             }
-        } else if targets.is_empty() {
-            self.tree = discover_project(root).iter().map(Node::from_item).collect();
         } else {
-            for t in &targets {
-                let nodes = planned_nodes(root, t);
-                merge_nodes(&mut self.tree, nodes);
+            #[cfg(feature = "python")]
+            {
+                if targets.is_empty() {
+                    self.tree = discover_project(root).iter().map(Node::from_item).collect();
+                } else {
+                    for t in &targets {
+                        let nodes = planned_nodes(root, t);
+                        merge_nodes(&mut self.tree, nodes);
+                    }
+                }
             }
         }
         self.total_planned = self.tree.iter().map(count_leaves).sum();
@@ -1364,6 +1375,7 @@ fn count_status(panel: &TestPanel, n: &Node, st: Status) -> usize {
 /// The statically discovered tests a target will run, with root-relative
 /// ids: a directory's modules, a file's tests, or the path down to one
 /// class / test of a file.
+#[cfg(feature = "python")]
 fn planned_nodes(root: &Path, target: &str) -> Vec<Node> {
     let (file_part, rest) = match target.split_once("::") {
         Some((f, r)) => (f, Some(r)),

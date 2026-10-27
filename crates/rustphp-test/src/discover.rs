@@ -2,7 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(feature = "python")]
 use rustphp_syntax::ast::{self, AstNode, Expr, Stmt};
+#[cfg(feature = "python")]
 use rustphp_syntax::SyntaxToken;
 use serde::{Deserialize, Serialize};
 
@@ -89,18 +91,21 @@ pub fn is_test_file(rel: &Path) -> bool {
 /// Discovers tests in a single file. The given `path` is used verbatim as the
 /// node-id prefix and as [`TestItem::path`]; use [`discover_file_in`] to get
 /// ids relative to a project root.
+#[cfg(feature = "python")]
 pub fn discover_file(path: &Path, text: &str) -> Vec<TestItem> {
     let prefix = path.to_string_lossy().replace('\\', "/");
     discover_with_prefix(&prefix, path, text)
 }
 
 /// Discovers tests in `path` with node ids relative to `root`.
+#[cfg(feature = "python")]
 pub fn discover_file_in(root: &Path, path: &Path, text: &str) -> Vec<TestItem> {
     discover_parsed_in(root, path, text, &rustphp_syntax::parse(text))
 }
 
 /// [`discover_file_in`] for a file that is already parsed (`parse` is the
 /// parse of `text`), e.g. an open editor's syntax tree.
+#[cfg(feature = "python")]
 pub fn discover_parsed_in(
     root: &Path,
     path: &Path,
@@ -118,10 +123,12 @@ pub fn discover_parsed_in(
     )
 }
 
+#[cfg(feature = "python")]
 fn discover_with_prefix(prefix: &str, path: &Path, text: &str) -> Vec<TestItem> {
     discover_tree(prefix, path, text, &rustphp_syntax::parse(text))
 }
 
+#[cfg(feature = "python")]
 fn discover_tree(
     prefix: &str,
     path: &Path,
@@ -136,6 +143,7 @@ fn discover_tree(
         &crate::PytestConfiguration::default(),
     )
 }
+#[cfg(feature = "python")]
 fn discover_tree_with_config(
     prefix: &str,
     path: &Path,
@@ -158,6 +166,7 @@ fn discover_tree_with_config(
     out
 }
 
+#[cfg(feature = "python")]
 fn block_stmts(block: Option<ast::Block>) -> Vec<Stmt> {
     block
         .into_iter()
@@ -165,6 +174,7 @@ fn block_stmts(block: Option<ast::Block>) -> Vec<Stmt> {
         .collect()
 }
 
+#[cfg(feature = "python")]
 fn collect_stmt(
     stmt: &Stmt,
     prefix: &str,
@@ -212,6 +222,7 @@ fn collect_stmt(
     }
 }
 
+#[cfg(feature = "python")]
 fn collect_class(
     c: &ast::ClassDef,
     prefix: &str,
@@ -264,6 +275,7 @@ fn collect_class(
 }
 
 /// `Test*` classes (pytest) or subclasses of `*TestCase` (unittest).
+#[cfg(feature = "python")]
 fn is_test_class(c: &ast::ClassDef, config: &crate::PytestConfiguration) -> bool {
     if config.matches("python_classes", &c.name_text(), &["Test*"]) {
         return true;
@@ -273,6 +285,7 @@ fn is_test_class(c: &ast::ClassDef, config: &crate::PytestConfiguration) -> bool
         .any(|b| base_name(b).is_some_and(|n| n.ends_with("TestCase")))
 }
 
+#[cfg(feature = "python")]
 fn base_name(e: &Expr) -> Option<String> {
     match e {
         Expr::Name(n) => Some(n.name_text()),
@@ -289,6 +302,7 @@ fn base_name(e: &Expr) -> Option<String> {
 }
 
 /// 1-based line of a token, from the file's line starts.
+#[cfg(feature = "python")]
 fn line_of_token(lines: &[usize], tok: Option<SyntaxToken>) -> usize {
     let off: usize = tok.map(|t| t.text_range().start().into()).unwrap_or(0);
     lines.partition_point(|&start| start <= off).max(1)
@@ -297,6 +311,7 @@ fn line_of_token(lines: &[usize], tok: Option<SyntaxToken>) -> usize {
 /// Walks the project (honoring `.gitignore`, skipping virtualenvs and caches)
 /// and discovers tests in every test file. Returns one [`TestKind::Module`]
 /// item per file that contains tests, sorted by path, with ids relative to `root`.
+#[cfg(feature = "python")]
 pub fn discover_project(root: &Path) -> Vec<TestItem> {
     let walker = ignore::WalkBuilder::new(root)
         .hidden(true)

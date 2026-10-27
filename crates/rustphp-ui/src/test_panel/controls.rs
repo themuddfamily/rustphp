@@ -8,6 +8,12 @@ pub(super) struct Transfer {
     path: String,
 }
 impl TestPanel {
+    #[cfg(not(feature = "python"))]
+    pub fn detect_framework_background(&mut self, _root: &Path, _interpreter: &Path) {
+        unreachable!("Python framework detection requires the python feature");
+    }
+
+    #[cfg(feature = "python")]
     pub fn detect_framework_background(&mut self, root: &Path, interpreter: &Path) {
         let key = (root.to_path_buf(), interpreter.to_path_buf());
         if self

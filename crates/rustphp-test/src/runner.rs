@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "python")]
 use crate::behave::BehaveRun;
+#[cfg(feature = "python")]
 use crate::trial::TrialRun;
 
 const REPORTER: &str = include_str!("reporter.py");
@@ -215,10 +217,12 @@ pub fn detect_framework(root: &Path, interpreter: Option<&Path>) -> Framework {
 
 /// True when the project has Python test modules and every one of them uses
 /// Twisted Trial (`twisted.trial` imports).
+#[cfg(feature = "python")]
 pub fn project_uses_trial(root: &Path) -> bool {
     all_use_trial(&crate::discover_project(root))
 }
 
+#[cfg(feature = "python")]
 fn all_use_trial(modules: &[crate::TestItem]) -> bool {
     !modules.is_empty()
         && modules
@@ -235,6 +239,7 @@ fn all_use_trial(modules: &[crate::TestItem]) -> bool {
 ///   modules of the project for no targets) use `twisted.trial` and the
 ///   project is not configured for pytest;
 /// * otherwise [`detect_framework`].
+#[cfg(feature = "python")]
 pub fn detect_framework_for(
     root: &Path,
     targets: &[String],
@@ -518,10 +523,13 @@ enum Raw {
 /// How the output of the test process is turned into events.
 pub(crate) enum Mode {
     /// pytest / unittest through the embedded JSON-lines reporter.
+    #[cfg(feature = "python")]
     Reporter,
     /// behave: console lines for progress, the JSON report for results.
+    #[cfg(feature = "python")]
     Behave(Box<BehaveRun>),
     /// Twisted Trial: the `timing` reporter's console output.
+    #[cfg(feature = "python")]
     Trial(Box<TrialRun>),
     /// PHPUnit / Pest TeamCity service messages.
     TeamCity(Box<crate::php::teamcity::TeamCityParser>),
@@ -665,313 +673,318 @@ impl TestRun {
                 options,
             );
         }
-        let reporter_dir = tempfile::Builder::new()
-            .prefix("rustphp-test-")
-            .tempdir()
-            .context("cannot create temp dir for the test reporter")?;
-        let mut targets: Vec<String> = targets
-            .iter()
-            .map(|t| relative_target(project_root, t))
-            .collect();
-        let mut extra_pythonpath: Vec<PathBuf> = Vec::new();
-        let reporter_cwd = match framework {
-            Framework::Pytest
-            | Framework::Unittest
-            | Framework::Doctest
-            | Framework::Nose
-            | Framework::Nose2
-            | Framework::Lettuce
-            | Framework::Tox => options
-                .cwd
-                .as_ref()
-                .filter(|d| !d.as_os_str().is_empty())
-                .map(|d| {
-                    if d.is_absolute() {
-                        d.clone()
-                    } else {
-                        project_root.join(d)
-                    }
-                })
-                .filter(|d| d != project_root),
-            _ => None,
-        };
-        let (args, mode, pending) = match framework {
-            Framework::Pytest
-            | Framework::Unittest
-            | Framework::Doctest
-            | Framework::Nose
-            | Framework::Nose2
-            | Framework::Lettuce
-            | Framework::Tox => {
-                let script = provision_reporter(reporter_dir.path())
-                    .context("cannot provision the selected framework reporter")?;
-                if targets.is_empty()
-                    && framework == Framework::Unittest
-                    && !unittest_discovery_requested(extra_args)
-                {
-                    // unittest's own discovery skips directories without __init__.py; use ours
-                    // (unless the arguments ask for unittest's discovery: `-s tests -p "*_test.py"`).
-                    targets = crate::discover_project(project_root)
-                        .into_iter()
-                        .map(|m| m.id)
-                        .collect();
-                }
-                if reporter_cwd.is_some() && framework == Framework::Pytest {
-                    // pytest resolves paths against the working directory; node ids stay root-relative.
-                    targets = targets
-                        .into_iter()
-                        .map(|t| absolute_target(project_root, &t))
-                        .collect();
-                }
-                let mut args: Vec<String> = vec![
-                    "-u".into(),
-                    script.to_string_lossy().into_owned(),
-                    "--framework".into(),
-                    framework.label().into(),
-                    "--root".into(),
-                    project_root.to_string_lossy().into_owned(),
-                ];
-                if let Some(cwd) = &reporter_cwd {
-                    args.extend(["--cwd".to_string(), cwd.to_string_lossy().into_owned()]);
-                }
-                args.push("--".into());
-                if framework == Framework::Unittest {
-                    // Targets first: values after a `discover` word in the
-                    // arguments are its start directory, pattern and top level.
-                    args.extend(targets);
-                    args.extend(extra_args.iter().cloned());
-                } else {
-                    args.extend(extra_args.iter().cloned());
-                    if framework == Framework::Tox && !targets.is_empty() {
-                        args.extend(["-e".into(), targets.join(",")]);
-                    } else {
-                        args.extend(targets);
-                    }
-                }
-                (args, Mode::Reporter, Vec::new())
-            }
-            Framework::Behave => {
-                let report = reporter_dir.path().join(crate::behave::BEHAVE_REPORT);
-                let plan = crate::behave::plan(project_root, &targets, extra_args, &report);
-                let (run, collected) =
-                    BehaveRun::new(project_root, report, &plan.items, plan.narrowed);
-                let mut args = vec!["-u".to_string()];
-                args.extend(plan.args);
-                (args, Mode::Behave(Box::new(run)), collected)
-            }
-            Framework::Trial => {
-                let plan = crate::trial::plan(project_root, &targets, extra_args);
-                extra_pythonpath = plan.pythonpath.clone();
-                let mut args = vec!["-u".to_string()];
-                args.extend(plan.args.iter().cloned());
-                let (run, collected) = TrialRun::new(plan);
-                (args, Mode::Trial(Box::new(run)), collected)
-            }
-            _ => unreachable!("PHP runs start in php::start"),
-        };
-
-        if let Some(cwd) = reporter_cwd.as_ref().filter(|d| !d.is_dir()) {
-            anyhow::bail!("The working directory {} does not exist", cwd.display());
-        }
-        let debug_enabled = options
-            .env
-            .iter()
-            .rev()
-            .find(|(name, _)| name == "RUSTPHP_DEBUG_FAILED_TESTS")
-            .is_some_and(|(_, value)| value == "1");
-        let debug_events = if debug_enabled {
-            Some(crate::debug_events::DebugEvents::new()?)
-        } else {
-            None
-        };
-        let args = if debug_enabled {
-            provision_debugger_support(reporter_dir.path())?;
-            let mut wrapped = vec![
-                "-u".to_owned(),
-                reporter_dir
-                    .path()
-                    .join("rustphp_debug_test_bootstrap.py")
-                    .to_string_lossy()
-                    .into_owned(),
-                framework.label().into(),
-            ];
-            wrapped.extend(args.into_iter().skip(1));
-            wrapped
-        } else {
-            args
-        };
-        let args = if options.collect_runtime_types {
-            let collector = reporter_dir.path().join("rustphp_typecollect.py");
-            std::fs::write(&collector, rustphp_run::typecollect::COLLECTOR_SOURCE)
-                .context("cannot provision the run-time type collector")?;
-            runtime_types_args(&args, &collector, project_root)
-        } else {
-            args
-        };
-        // Interpreter options go before `-u <runner>`.
-        let args: Vec<String> = options
-            .interpreter_options
-            .iter()
-            .cloned()
-            .chain(args)
-            .collect();
-
-        let mut envs: BTreeMap<String, String> = BTreeMap::new();
-        envs.insert("PYTHONUNBUFFERED".into(), "1".into());
-        envs.insert("PYTHONIOENCODING".into(), "utf-8".into());
-        let sep = if cfg!(windows) { ';' } else { ':' };
-        let base_pythonpath = match options.env.iter().rev().find(|(k, _)| k == "PYTHONPATH") {
-            Some((_, v)) => v.clone(),
-            None => {
-                let mut pp = project_root.to_string_lossy().into_owned();
-                if let Some(existing) = options
-                    .inherit_environment
-                    .then(|| std::env::var("PYTHONPATH").ok())
-                    .flatten()
-                {
-                    if !existing.is_empty() {
-                        pp.push(sep);
-                        pp.push_str(&existing);
-                    }
-                }
-                pp
-            }
-        };
-        let pp: Vec<String> = extra_pythonpath
-            .iter()
-            .map(|d| d.to_string_lossy().into_owned())
-            .chain(std::iter::once(base_pythonpath))
-            .filter(|p| !p.is_empty())
-            .collect();
-        envs.insert("PYTHONPATH".into(), pp.join(&sep.to_string()));
-        for (k, v) in &options.env {
-            if k != "PYTHONPATH" {
-                envs.insert(k.clone(), v.clone());
-            }
-        }
-        if let Some(debug) = &debug_events {
-            envs.insert("RUSTPHP_DEBUG_TEST_CALLBACK".into(), debug.address.clone());
-            envs.insert("RUSTPHP_DEBUG_TEST_TOKEN".into(), debug.token.clone());
-        }
-        let command_line = std::iter::once(interpreter.to_string_lossy().into_owned())
-            .chain(args.iter().cloned())
-            .map(|a| {
-                if a.contains(' ') {
-                    format!("\"{a}\"")
-                } else {
-                    a
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-
-        let mut cmd = rustphp_core::interpreter_launch::interpreter_command(interpreter);
-        if !options.inherit_environment {
-            cmd.env_clear();
-        }
-        cmd.args(&args)
-            .current_dir(reporter_cwd.as_deref().unwrap_or(project_root))
-            .envs(&envs);
-        Self::spawn_owned(
-            id,
-            framework,
-            cmd,
-            command_line,
-            project_root,
-            interpreter,
-            mode,
-            pending,
-            reporter_dir,
-            debug_events,
-        )
-    }
-
-    /// Spawns a prepared test command and owns its process tree; the output
-    /// is turned into events by `mode`.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn spawn_owned(
-        id: u64,
-        framework: Framework,
-        mut cmd: std::process::Command,
-        command_line: String,
-        project_root: &Path,
-        interpreter: &Path,
-        mode: Mode,
-        pending: Vec<TestEvent>,
-        reporter_dir: tempfile::TempDir,
-        debug_events: Option<crate::debug_events::DebugEvents>,
-    ) -> anyhow::Result<TestRun> {
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        rustphp_run::ProcessTree::prepare(&mut cmd);
-        let mut child = cmd.spawn().with_context(|| {
-            format!(
-                "Cannot run program \"{}\"",
-                cmd.get_program().to_string_lossy()
-            )
-        })?;
-        let tree = match rustphp_run::ProcessTree::new(&mut child) {
-            Ok(tree) => Arc::new(tree),
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error).context("Cannot own test process tree");
-            }
-        };
-        let (tx, rx) = channel();
-        if let Some(out) = child.stdout.take() {
-            spawn_reader(out, false, tx.clone());
-        } else {
-            let _ = tx.send(Raw::Eof);
-        }
-        if let Some(err) = child.stderr.take() {
-            spawn_reader(err, true, tx.clone());
-        } else {
-            let _ = tx.send(Raw::Eof);
-        }
-        let child = Arc::new(Mutex::new(child));
-        let watcher = child.clone();
-        let watcher_tree = tree.clone();
-        std::thread::spawn(move || {
-            let status = loop {
-                let r = watcher.lock().map(|mut c| watcher_tree.poll(&mut c));
-                match r {
-                    Ok(Ok(Some(s))) => break s,
-                    Ok(Ok(None)) => std::thread::sleep(Duration::from_millis(30)),
-                    Ok(Err(_)) => {
-                        if let Ok(mut child) = watcher.lock() {
-                            watcher_tree.force(&mut child);
+        #[cfg(not(feature = "python"))]
+        anyhow::bail!("Python test execution requires the python feature");
+        #[cfg(feature = "python")]
+        {
+            let reporter_dir = tempfile::Builder::new()
+                .prefix("rustphp-test-")
+                .tempdir()
+                .context("cannot create temp dir for the test reporter")?;
+            let mut targets: Vec<String> = targets
+                .iter()
+                .map(|t| relative_target(project_root, t))
+                .collect();
+            let mut extra_pythonpath: Vec<PathBuf> = Vec::new();
+            let reporter_cwd = match framework {
+                Framework::Pytest
+                | Framework::Unittest
+                | Framework::Doctest
+                | Framework::Nose
+                | Framework::Nose2
+                | Framework::Lettuce
+                | Framework::Tox => options
+                    .cwd
+                    .as_ref()
+                    .filter(|d| !d.as_os_str().is_empty())
+                    .map(|d| {
+                        if d.is_absolute() {
+                            d.clone()
+                        } else {
+                            project_root.join(d)
                         }
-                        let _ = tx.send(Raw::Exited(-1));
-                        return;
+                    })
+                    .filter(|d| d != project_root),
+                _ => None,
+            };
+            let (args, mode, pending) = match framework {
+                Framework::Pytest
+                | Framework::Unittest
+                | Framework::Doctest
+                | Framework::Nose
+                | Framework::Nose2
+                | Framework::Lettuce
+                | Framework::Tox => {
+                    let script = provision_reporter(reporter_dir.path())
+                        .context("cannot provision the selected framework reporter")?;
+                    if targets.is_empty()
+                        && framework == Framework::Unittest
+                        && !unittest_discovery_requested(extra_args)
+                    {
+                        // unittest's own discovery skips directories without __init__.py; use ours
+                        // (unless the arguments ask for unittest's discovery: `-s tests -p "*_test.py"`).
+                        targets = crate::discover_project(project_root)
+                            .into_iter()
+                            .map(|m| m.id)
+                            .collect();
                     }
-                    Err(_) => return,
+                    if reporter_cwd.is_some() && framework == Framework::Pytest {
+                        // pytest resolves paths against the working directory; node ids stay root-relative.
+                        targets = targets
+                            .into_iter()
+                            .map(|t| absolute_target(project_root, &t))
+                            .collect();
+                    }
+                    let mut args: Vec<String> = vec![
+                        "-u".into(),
+                        script.to_string_lossy().into_owned(),
+                        "--framework".into(),
+                        framework.label().into(),
+                        "--root".into(),
+                        project_root.to_string_lossy().into_owned(),
+                    ];
+                    if let Some(cwd) = &reporter_cwd {
+                        args.extend(["--cwd".to_string(), cwd.to_string_lossy().into_owned()]);
+                    }
+                    args.push("--".into());
+                    if framework == Framework::Unittest {
+                        // Targets first: values after a `discover` word in the
+                        // arguments are its start directory, pattern and top level.
+                        args.extend(targets);
+                        args.extend(extra_args.iter().cloned());
+                    } else {
+                        args.extend(extra_args.iter().cloned());
+                        if framework == Framework::Tox && !targets.is_empty() {
+                            args.extend(["-e".into(), targets.join(",")]);
+                        } else {
+                            args.extend(targets);
+                        }
+                    }
+                    (args, Mode::Reporter, Vec::new())
+                }
+                Framework::Behave => {
+                    let report = reporter_dir.path().join(crate::behave::BEHAVE_REPORT);
+                    let plan = crate::behave::plan(project_root, &targets, extra_args, &report);
+                    let (run, collected) =
+                        BehaveRun::new(project_root, report, &plan.items, plan.narrowed);
+                    let mut args = vec!["-u".to_string()];
+                    args.extend(plan.args);
+                    (args, Mode::Behave(Box::new(run)), collected)
+                }
+                Framework::Trial => {
+                    let plan = crate::trial::plan(project_root, &targets, extra_args);
+                    extra_pythonpath = plan.pythonpath.clone();
+                    let mut args = vec!["-u".to_string()];
+                    args.extend(plan.args.iter().cloned());
+                    let (run, collected) = TrialRun::new(plan);
+                    (args, Mode::Trial(Box::new(run)), collected)
+                }
+                _ => unreachable!("PHP runs start in php::start"),
+            };
+
+            if let Some(cwd) = reporter_cwd.as_ref().filter(|d| !d.is_dir()) {
+                anyhow::bail!("The working directory {} does not exist", cwd.display());
+            }
+            let debug_enabled = options
+                .env
+                .iter()
+                .rev()
+                .find(|(name, _)| name == "RUSTPHP_DEBUG_FAILED_TESTS")
+                .is_some_and(|(_, value)| value == "1");
+            let debug_events = if debug_enabled {
+                Some(crate::debug_events::DebugEvents::new()?)
+            } else {
+                None
+            };
+            let args = if debug_enabled {
+                provision_debugger_support(reporter_dir.path())?;
+                let mut wrapped = vec![
+                    "-u".to_owned(),
+                    reporter_dir
+                        .path()
+                        .join("rustphp_debug_test_bootstrap.py")
+                        .to_string_lossy()
+                        .into_owned(),
+                    framework.label().into(),
+                ];
+                wrapped.extend(args.into_iter().skip(1));
+                wrapped
+            } else {
+                args
+            };
+            let args = if options.collect_runtime_types {
+                let collector = reporter_dir.path().join("rustphp_typecollect.py");
+                std::fs::write(&collector, rustphp_run::typecollect::COLLECTOR_SOURCE)
+                    .context("cannot provision the run-time type collector")?;
+                runtime_types_args(&args, &collector, project_root)
+            } else {
+                args
+            };
+            // Interpreter options go before `-u <runner>`.
+            let args: Vec<String> = options
+                .interpreter_options
+                .iter()
+                .cloned()
+                .chain(args)
+                .collect();
+
+            let mut envs: BTreeMap<String, String> = BTreeMap::new();
+            envs.insert("PYTHONUNBUFFERED".into(), "1".into());
+            envs.insert("PYTHONIOENCODING".into(), "utf-8".into());
+            let sep = if cfg!(windows) { ';' } else { ':' };
+            let base_pythonpath = match options.env.iter().rev().find(|(k, _)| k == "PYTHONPATH") {
+                Some((_, v)) => v.clone(),
+                None => {
+                    let mut pp = project_root.to_string_lossy().into_owned();
+                    if let Some(existing) = options
+                        .inherit_environment
+                        .then(|| std::env::var("PYTHONPATH").ok())
+                        .flatten()
+                    {
+                        if !existing.is_empty() {
+                            pp.push(sep);
+                            pp.push_str(&existing);
+                        }
+                    }
+                    pp
                 }
             };
-            let code = status.code().unwrap_or(-1);
-            let _ = tx.send(Raw::Exited(code));
-        });
-        Ok(TestRun {
-            id,
-            framework,
-            command_line,
-            project_root: project_root.to_path_buf(),
-            started: Instant::now(),
-            interpreter: interpreter.to_path_buf(),
-            rx,
-            child: Some(child),
-            tree,
-            mode,
-            pending,
-            eofs: 0,
-            exit_code: None,
-            finished: false,
-            done_seen: false,
-            failed_seen: false,
-            _reporter_dir: reporter_dir,
-            debug_events,
-        })
+            let pp: Vec<String> = extra_pythonpath
+                .iter()
+                .map(|d| d.to_string_lossy().into_owned())
+                .chain(std::iter::once(base_pythonpath))
+                .filter(|p| !p.is_empty())
+                .collect();
+            envs.insert("PYTHONPATH".into(), pp.join(&sep.to_string()));
+            for (k, v) in &options.env {
+                if k != "PYTHONPATH" {
+                    envs.insert(k.clone(), v.clone());
+                }
+            }
+            if let Some(debug) = &debug_events {
+                envs.insert("RUSTPHP_DEBUG_TEST_CALLBACK".into(), debug.address.clone());
+                envs.insert("RUSTPHP_DEBUG_TEST_TOKEN".into(), debug.token.clone());
+            }
+            let command_line = std::iter::once(interpreter.to_string_lossy().into_owned())
+                .chain(args.iter().cloned())
+                .map(|a| {
+                    if a.contains(' ') {
+                        format!("\"{a}\"")
+                    } else {
+                        a
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+
+            let mut cmd = rustphp_core::interpreter_launch::interpreter_command(interpreter);
+            if !options.inherit_environment {
+                cmd.env_clear();
+            }
+            cmd.args(&args)
+                .current_dir(reporter_cwd.as_deref().unwrap_or(project_root))
+                .envs(&envs);
+            Self::spawn_owned(
+                id,
+                framework,
+                cmd,
+                command_line,
+                project_root,
+                interpreter,
+                mode,
+                pending,
+                reporter_dir,
+                debug_events,
+            )
+        }
+
+        /// Spawns a prepared test command and owns its process tree; the output
+        /// is turned into events by `mode`.
+        #[allow(clippy::too_many_arguments)]
+        pub(crate) fn spawn_owned(
+            id: u64,
+            framework: Framework,
+            mut cmd: std::process::Command,
+            command_line: String,
+            project_root: &Path,
+            interpreter: &Path,
+            mode: Mode,
+            pending: Vec<TestEvent>,
+            reporter_dir: tempfile::TempDir,
+            debug_events: Option<crate::debug_events::DebugEvents>,
+        ) -> anyhow::Result<TestRun> {
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            rustphp_run::ProcessTree::prepare(&mut cmd);
+            let mut child = cmd.spawn().with_context(|| {
+                format!(
+                    "Cannot run program \"{}\"",
+                    cmd.get_program().to_string_lossy()
+                )
+            })?;
+            let tree = match rustphp_run::ProcessTree::new(&mut child) {
+                Ok(tree) => Arc::new(tree),
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error).context("Cannot own test process tree");
+                }
+            };
+            let (tx, rx) = channel();
+            if let Some(out) = child.stdout.take() {
+                spawn_reader(out, false, tx.clone());
+            } else {
+                let _ = tx.send(Raw::Eof);
+            }
+            if let Some(err) = child.stderr.take() {
+                spawn_reader(err, true, tx.clone());
+            } else {
+                let _ = tx.send(Raw::Eof);
+            }
+            let child = Arc::new(Mutex::new(child));
+            let watcher = child.clone();
+            let watcher_tree = tree.clone();
+            std::thread::spawn(move || {
+                let status = loop {
+                    let r = watcher.lock().map(|mut c| watcher_tree.poll(&mut c));
+                    match r {
+                        Ok(Ok(Some(s))) => break s,
+                        Ok(Ok(None)) => std::thread::sleep(Duration::from_millis(30)),
+                        Ok(Err(_)) => {
+                            if let Ok(mut child) = watcher.lock() {
+                                watcher_tree.force(&mut child);
+                            }
+                            let _ = tx.send(Raw::Exited(-1));
+                            return;
+                        }
+                        Err(_) => return,
+                    }
+                };
+                let code = status.code().unwrap_or(-1);
+                let _ = tx.send(Raw::Exited(code));
+            });
+            Ok(TestRun {
+                id,
+                framework,
+                command_line,
+                project_root: project_root.to_path_buf(),
+                started: Instant::now(),
+                interpreter: interpreter.to_path_buf(),
+                rx,
+                child: Some(child),
+                tree,
+                mode,
+                pending,
+                eofs: 0,
+                exit_code: None,
+                finished: false,
+                done_seen: false,
+                failed_seen: false,
+                _reporter_dir: reporter_dir,
+                debug_events,
+            })
+        }
     }
 
     /// Drains pending events (non-blocking). After [`TestEvent::Exited`] has
@@ -992,9 +1005,11 @@ impl TestRun {
         while let Ok(raw) = self.rx.try_recv() {
             match raw {
                 Raw::Line { text, is_stderr } => match &mut self.mode {
+                    #[cfg(feature = "python")]
                     Mode::Reporter => {
                         reporter_line(text, is_stderr, &self.project_root, &mut events)
                     }
+                    #[cfg(feature = "python")]
                     Mode::Behave(run) => {
                         if is_stderr {
                             run.stderr_line(&text);
@@ -1005,6 +1020,7 @@ impl TestRun {
                             events.extend(derived);
                         }
                     }
+                    #[cfg(feature = "python")]
                     Mode::Trial(run) => {
                         if is_stderr {
                             run.stderr_line(&text);
@@ -1022,6 +1038,7 @@ impl TestRun {
                 Raw::Exited(code) => self.exit_code = Some(code),
             }
         }
+        #[cfg(feature = "python")]
         if let Mode::Behave(run) = &mut self.mode {
             events.extend(run.poll_report(false));
         }
@@ -1029,8 +1046,11 @@ impl TestRun {
             if self.eofs >= 2 {
                 self.finished = true;
                 match &mut self.mode {
+                    #[cfg(feature = "python")]
                     Mode::Reporter => {}
+                    #[cfg(feature = "python")]
                     Mode::Behave(run) => events.extend(run.finish(code, &self.interpreter)),
+                    #[cfg(feature = "python")]
                     Mode::Trial(run) => events.extend(run.finish(code, &self.interpreter)),
                     Mode::TeamCity(parser) => events.extend(parser.finish(code)),
                     Mode::Report(run) => events.extend(run.finish(code)),
