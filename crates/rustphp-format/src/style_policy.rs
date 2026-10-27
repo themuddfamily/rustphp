@@ -186,7 +186,7 @@ fn filter_hunks(
     Ok(out)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     #[test]
@@ -241,6 +241,15 @@ pub fn changed_lines(
 #[cfg(test)]
 mod changed_tests {
     use super::*;
+
+    #[test]
+    fn php_style_still_formats_without_the_python_feature() {
+        let style = rustphp_settings::php_style::PhpStyle::default();
+        let formatted = crate::php::format_php("<?php\n$sum=1;\n", &style).unwrap();
+        assert!(rustphp_syntax::php::parse(&formatted).errors().is_empty());
+        assert_eq!(crate::php::format_php(&formatted, &style).unwrap(), formatted);
+    }
+
     #[test]
     fn changed_text_does_not_rewrite_unchanged_neighbors() {
         let source = "a=1\nb=2\n";
