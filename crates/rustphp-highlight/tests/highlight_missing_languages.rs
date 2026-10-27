@@ -1,6 +1,6 @@
+use rustphp_highlight::{highlight_for, ColorScheme, HighlightTag as T};
 #[cfg(feature = "python")]
 use rustphp_highlight::{highlight_python, PYTHON_ATTRIBUTE_KEYS};
-use rustphp_highlight::{highlight_for, ColorScheme, HighlightTag as T};
 
 #[test]
 fn remaining_bundled_formats_have_distinct_lexical_roles() {
