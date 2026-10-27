@@ -14,7 +14,7 @@
 //! Python does not accept one (it then only parses without type comments)
 //! contributes no type information.
 
-use rustphp_syntax::ast::decode_string_literal;
+use rustphp_syntax::literal_text::decode_string_literal;
 use rustphp_syntax::rowan::{NodeOrToken, WalkEvent};
 use rustphp_syntax::SyntaxKind::{self, *};
 use rustphp_syntax::{SyntaxElement, SyntaxNode, SyntaxToken};

@@ -30,8 +30,8 @@
 //! ```
 
 use rustphp_core::{TextRange, TextSize};
-use rustphp_syntax::ast::decode_string_literal;
 use rustphp_syntax::lexer::Token;
+use rustphp_syntax::literal_text::decode_string_literal;
 use rustphp_syntax::rowan::NodeOrToken;
 use rustphp_syntax::SyntaxKind::{self, *};
 use rustphp_syntax::SyntaxNode;
@@ -46,6 +46,7 @@ pub mod python_style;
 pub mod style_policy;
 
 mod black;
+#[cfg(feature = "python")]
 mod equiv;
 mod logical_range;
 pub use logical_range::{format_logical_ranges, LogicalRangeEdits};
@@ -223,6 +224,7 @@ mod python_unavailable_tests {
             ),
             Err(error),
         );
+        assert!(semantic_fingerprint(source).is_none());
         assert!(php::format_php(
             "<?php\n$value=1;\n",
             &rustphp_settings::php_style::PhpStyle::default()
@@ -618,6 +620,7 @@ fn edits_touching(
 }
 
 /// Refuses output that does not parse or is not equivalent to the input.
+#[cfg(feature = "python")]
 fn check_equivalent(before: &SyntaxNode, out: &str) -> Result<(), FormatError> {
     if !comments_preserved(&before.text().to_string(), out) {
         return Err(FormatError::Unsafe(
@@ -649,6 +652,13 @@ fn check_equivalent(before: &SyntaxNode, out: &str) -> Result<(), FormatError> {
         )));
     }
     Ok(())
+}
+
+#[cfg(not(feature = "python"))]
+fn check_equivalent(_before: &SyntaxNode, _out: &str) -> Result<(), FormatError> {
+    Err(FormatError::SyntaxError(
+        "Python equivalence checking requires the 'python' feature".into(),
+    ))
 }
 
 /// Preserve the ordered ledger of complete normalized source comments. Black
@@ -729,14 +739,22 @@ pub fn comments_preserved(source: &str, formatted: &str) -> bool {
 }
 
 /// Semantic fingerprint (see the `equiv` module): equal fingerprints mean the two
-/// sources are the same program up to formatting.
+/// sources are the same Python program up to formatting. Unavailable without `python`.
 pub fn semantic_fingerprint(src: &str) -> Option<Vec<String>> {
-    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
-    let parse = rustphp_syntax::parse(&normalize_newlines(src));
-    if !parse.errors().is_empty() {
+    #[cfg(not(feature = "python"))]
+    {
+        let _ = src;
         return None;
     }
-    Some(equiv::fingerprint(&parse.syntax_node()))
+    #[cfg(feature = "python")]
+    {
+        let src = src.strip_prefix('\u{feff}').unwrap_or(src);
+        let parse = rustphp_syntax::parse(&normalize_newlines(src));
+        if !parse.errors().is_empty() {
+            return None;
+        }
+        Some(equiv::fingerprint(&parse.syntax_node()))
+    }
 }
 
 fn uses_black_engine(opts: &FormatOptions) -> bool {
