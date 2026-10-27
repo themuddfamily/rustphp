@@ -13,10 +13,13 @@
 
 #[cfg(feature = "python")]
 use rustc_hash::FxHashMap;
+#[cfg(feature = "python")]
 use rustphp_syntax::ast;
 #[cfg(feature = "python")]
 use rustphp_syntax::ast::AstNode;
-use rustphp_syntax::{SyntaxKind, SyntaxNode};
+#[cfg(feature = "python")]
+use rustphp_syntax::SyntaxKind;
+use rustphp_syntax::SyntaxNode;
 
 /// What kind of declaration a [`Symbol`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -103,7 +106,7 @@ pub struct Symbol {
     /// For `from m import x as y`: the imported name `x`; empty for
     /// `import m as y` (the module itself) and for definitions.
     pub origin: String,
-    /// For classes: the declared base expressions ([`declared_bases`]).
+    /// For classes: the declared Python base expressions.
     pub bases: Vec<String>,
 }
 
@@ -117,8 +120,10 @@ pub struct FileSymbols {
     pub dunder_all: Option<DunderAll>,
 }
 
-/// Generated files can be huge: at most this many symbols are kept per file.
+#[cfg(feature = "python")]
+/// The maximum symbols recorded for one Python file.
 pub const MAX_SYMBOLS_PER_FILE: usize = 20_000;
+#[cfg(feature = "python")]
 /// Details longer than this (in bytes) are cut with an ellipsis.
 pub const MAX_DETAIL: usize = 160;
 #[cfg(feature = "python")]
@@ -168,6 +173,7 @@ pub fn extract_from(_root: &SyntaxNode, _text: &str) -> FileSymbols {
 
 /// Base expression of a class that is not a (dotted) name: a call
 /// (`with_metaclass(M, Base)`), a starred argument, an expression.
+#[cfg(feature = "python")]
 pub const DYNAMIC_BASE: &str = "*";
 
 /// The positional bases of `class` as written, as dotted names: `Base`,
@@ -196,11 +202,6 @@ pub fn declared_bases(class: &ast::ClassDef) -> Vec<String> {
         .into_iter()
         .map(|base| dotted(base, 0).unwrap_or_else(|| DYNAMIC_BASE.to_string()))
         .collect()
-}
-
-#[cfg(not(feature = "python"))]
-pub fn declared_bases(_class: &ast::ClassDef) -> Vec<String> {
-    Vec::new()
 }
 
 #[cfg(feature = "python")]
@@ -687,6 +688,7 @@ fn is_dunder(name: &str) -> bool {
 }
 
 /// `MAX_SIZE`, `PI2`: upper case with at least one letter (a lone `_` or `T` is not a constant).
+#[cfg(feature = "python")]
 pub fn is_constant_name(name: &str) -> bool {
     name.len() > 1
         && name.chars().any(|c| c.is_ascii_uppercase())
@@ -698,6 +700,7 @@ pub fn is_constant_name(name: &str) -> bool {
 /// The text of `node` on one line: comments dropped, runs of whitespace and
 /// line breaks collapsed into one space (none just inside brackets or before
 /// a comma or colon), cut after `max` bytes.
+#[cfg(feature = "python")]
 pub fn compact(node: &SyntaxNode, max: usize) -> String {
     let mut out = String::new();
     let mut pending_space = false;
@@ -732,6 +735,7 @@ pub fn compact(node: &SyntaxNode, max: usize) -> String {
 }
 
 /// `s` cut to at most `max` bytes (on a character boundary), with an ellipsis when cut.
+#[cfg(feature = "python")]
 pub fn cut(mut s: String, max: usize) -> String {
     if s.len() <= max {
         return s;

@@ -27,7 +27,9 @@ pub mod store;
 pub use build::{
     refresh, walk_library_roots, BuildOptions, Progress, RefreshStats, RootSpec, SourceFile,
 };
-pub use extract::{declared_bases, extract, DunderAll, FileSymbols, Symbol, SymbolKind};
+#[cfg(feature = "python")]
+pub use extract::declared_bases;
+pub use extract::{extract, DunderAll, FileSymbols, Symbol, SymbolKind};
 pub use hash::ContentHash;
 pub use index::{
     ClassBases, FileBases, ImportCandidate, IndexKind, IndexMeta, RootKind, SearchOptions,
