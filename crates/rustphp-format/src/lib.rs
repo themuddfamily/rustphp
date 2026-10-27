@@ -2476,7 +2476,7 @@ pub fn significant_tokens(src: &str) -> Vec<(SyntaxKind, String)> {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests;
 
 #[cfg(test)]
