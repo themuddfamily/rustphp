@@ -1,5 +1,6 @@
 //! Framework detection, the test process, and failure-location parsing.
 
+#[cfg(feature = "python")]
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ use crate::behave::BehaveRun;
 use crate::trial::TrialRun;
 
 const REPORTER: &str = include_str!("reporter.py");
+#[cfg(feature = "python")]
 const PREFIX: &str = "##rustphp-test## ";
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -370,6 +372,7 @@ impl TestResult {
 /// (`-u <runner> …` or `-u -m <module> …`): the collector becomes the script
 /// and runs the reporter, debug bootstrap or runner module in-process, so the
 /// reporter plugins see the same process and `sys.setprofile` chain.
+#[cfg(any(feature = "python", test))]
 fn runtime_types_args(args: &[String], collector: &Path, project_root: &Path) -> Vec<String> {
     let options = usize::from(args.first().is_some_and(|a| a == "-u"));
     rustphp_run::typecollect::wrap_args(
@@ -560,6 +563,7 @@ pub struct TestRun {
     debug_events: Option<crate::debug_events::DebugEvents>,
 }
 
+#[cfg(any(feature = "python", test))]
 fn relative_target(root: &Path, target: &str) -> String {
     let (file_part, rest) = match target.split_once("::") {
         Some((f, r)) => (f, Some(r)),
@@ -580,6 +584,7 @@ fn relative_target(root: &Path, target: &str) -> String {
 }
 
 /// The inverse of [`relative_target`] for targets whose file exists under `root`.
+#[cfg(feature = "python")]
 fn absolute_target(root: &Path, target: &str) -> String {
     let file_part = target.split("::").next().unwrap_or(target);
     let p = Path::new(file_part);
@@ -593,6 +598,7 @@ fn absolute_target(root: &Path, target: &str) -> String {
 /// Whether unittest arguments ask for unittest's own discovery, as
 /// `python -m unittest discover` takes them: the word `discover` or a start
 /// directory, file pattern or top-level directory option (`-s`, `-p`, `-t`).
+#[cfg(any(feature = "python", test))]
 fn unittest_discovery_requested(args: &[String]) -> bool {
     let mut args = args.iter();
     while let Some(a) = args.next() {
@@ -1084,6 +1090,11 @@ impl TestRun {
         !self.finished
     }
 
+    /// The interpreter used by this run, including native PHP test sessions.
+    pub fn interpreter(&self) -> &Path {
+        &self.interpreter
+    }
+
     pub fn elapsed(&self) -> Duration {
         self.started.elapsed()
     }
@@ -1109,8 +1120,9 @@ impl Drop for TestRun {
     }
 }
 
-/// One output line of the embedded reporter (pytest / unittest): JSON events
-/// behind [`PREFIX`], anything else is program output.
+/// One output line of the embedded Python reporter (pytest / unittest): JSON
+/// events behind `PREFIX`, anything else is program output.
+#[cfg(feature = "python")]
 fn reporter_line(text: String, is_stderr: bool, project_root: &Path, events: &mut Vec<TestEvent>) {
     if !is_stderr {
         if let Some(idx) = text.find(PREFIX) {
@@ -1128,6 +1140,7 @@ fn reporter_line(text: String, is_stderr: bool, project_root: &Path, events: &mu
     events.push(TestEvent::Output(text, is_stderr));
 }
 
+#[cfg(any(feature = "python", test))]
 fn parse_reporter_event(json: &str, project_root: &Path) -> Option<TestEvent> {
     let v: serde_json::Value = serde_json::from_str(json.trim()).ok()?;
     let kind = v.get("event")?.as_str()?;
@@ -1223,6 +1236,7 @@ const LIBRARY_MARKERS: &[&str] = &[
     "lib64/python",
 ];
 
+#[cfg(any(feature = "python", test))]
 fn project_path(path: &str, root: &Path) -> Option<PathBuf> {
     if path.starts_with('<') || path.is_empty() {
         return None;
@@ -3345,7 +3359,8 @@ mod inheritance_tests {
     }
 }
 
-/// Sidecar failure callbacks remain available to native runners and their workers.
+/// Sidecar failure callbacks for opt-in Python test runners and their workers.
+#[cfg(feature = "python")]
 pub fn provision_debugger_support(directory: &Path) -> anyhow::Result<()> {
     std::fs::write(
         directory.join("rustphp_debug_failures.py"),
