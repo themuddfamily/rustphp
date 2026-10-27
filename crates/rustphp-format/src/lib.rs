@@ -2479,7 +2479,7 @@ pub fn significant_tokens(src: &str) -> Vec<(SyntaxKind, String)> {
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod range_tests {
     use super::*;
 
@@ -2533,7 +2533,7 @@ mod range_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod continuation_policy_tests {
     use super::*;
     fn options(arguments: bool, collections: bool) -> FormatOptions {
@@ -2611,6 +2611,7 @@ mod smart_tabs_tests {
             "          "
         );
     }
+    #[cfg(feature = "python")]
     #[test]
     fn actual_formatter_uses_tabs_for_suites_and_spaces_for_smart_alignment() {
         let source = "def f():\n    return call(alpha, beta,)\n";
@@ -2635,6 +2636,7 @@ mod smart_tabs_tests {
             assert_eq!(format_source(&out, &options).unwrap(), out);
         }
     }
+    #[cfg(feature = "python")]
     #[test]
     fn tab_formatting_keeps_multiline_string_content_and_control_regions_exact() {
         let source = "def f():\n    text = \"\"\"π\n  keep\t🙂\n    \"\"\"\n    return text\n\n# fmt: off\nuntidy = [ 1,2 ]\n# fmt: on\n";
@@ -2655,7 +2657,7 @@ mod smart_tabs_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod formatter_control_tags_tests {
     use super::*;
     fn options(off: &str, on: &str) -> FormatOptions {
