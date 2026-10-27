@@ -3,7 +3,7 @@
 #[cfg(test)]
 #[path = "app/phar_tests.rs"]
 mod phar_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 #[path = "app/project_tab_discovery_transition_tests.rs"]
 mod project_tab_discovery_transition_tests;
 

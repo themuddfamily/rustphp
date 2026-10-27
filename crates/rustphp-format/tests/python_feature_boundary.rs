@@ -1,4 +1,6 @@
-use rustphp_format::{format_range, format_source, FormatError, FormatOptions};
+#[cfg(not(feature = "python"))]
+use rustphp_format::FormatError;
+use rustphp_format::{format_range, format_source, FormatOptions};
 use rustphp_settings::php_style::PhpStyle;
 use rustphp_syntax::{TextRange, TextSize};
 
@@ -25,6 +27,12 @@ fn python_entry_points_refuse_without_compiling_black() {
         Err(error),
     );
     assert!(rustphp_format::semantic_fingerprint(source).is_none());
+    let tags = rustphp_format::FormatterTags {
+        off: "@formatter:off".into(),
+        on: "@formatter:on".into(),
+    };
+    assert!(tags.has_start("<?php // @formatter:off\n$value=1;"));
+    assert!(!tags.has_start("<?php $value=1;"));
 }
 
 #[cfg(feature = "python")]

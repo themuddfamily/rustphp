@@ -109,6 +109,14 @@ impl FormatterTags {
     }
 }
 
+#[cfg(not(feature = "python"))]
+impl FormatterTags {
+    /// Conservatively protect marked regions when Python tokenization is unavailable.
+    pub fn has_start(&self, source: &str) -> bool {
+        !self.off.is_empty() && source.contains(&self.off)
+    }
+}
+
 /// Tab indentation distinguishes syntactic block columns from alignment.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct TabIndent {
