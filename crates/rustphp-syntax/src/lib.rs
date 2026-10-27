@@ -33,6 +33,7 @@ pub mod reparse;
 mod reparse_diff;
 pub mod rst;
 pub mod smarty;
+#[cfg(feature = "python")]
 pub mod string_literal;
 pub mod syntax_kind;
 pub mod template;
