@@ -1,7 +1,9 @@
 //! Editor breadcrumbs share the current syntax tree with Context Info.
 use super::*;
+#[cfg(feature = "python")]
 use rustphp_syntax::{ast, SyntaxKind as K, SyntaxNode};
 
+#[cfg(feature = "python")]
 fn definition(node: SyntaxNode) -> Option<(String, TextRange)> {
     match node.kind() {
         K::FUNC_DEF => ast::FuncDef::cast(node)
@@ -15,6 +17,7 @@ fn definition(node: SyntaxNode) -> Option<(String, TextRange)> {
 
 /// Siblings have the same lexical parent; a same-named method in another
 /// class is never a sibling merely because its outline depth is equal.
+#[cfg(feature = "python")]
 fn siblings(root: &SyntaxNode, range: TextRange) -> Vec<(String, TextRange)> {
     root.descendants()
         .find(|node| {
@@ -44,11 +47,15 @@ impl IdeApp {
             return;
         }
         let title = tab.state.title();
+        #[cfg(feature = "python")]
         let crumbs = if tab.state.language == Language::Python {
             tab.state.breadcrumbs()
         } else {
             Vec::new()
         };
+        #[cfg(not(feature = "python"))]
+        let crumbs: Vec<(String, TextRange)> = Vec::new();
+        #[cfg(feature = "python")]
         let groups: Vec<_> = if crumbs.is_empty() {
             Vec::new()
         } else {
@@ -59,6 +66,8 @@ impl IdeApp {
                 .map(|(_, range)| siblings(&root, *range))
                 .collect()
         };
+        #[cfg(not(feature = "python"))]
+        let groups: Vec<Vec<(String, TextRange)>> = Vec::new();
         let view = tab.view.id;
         let theme = self.theme.clone();
         let panel = if self.settings.editor.breadcrumbs_at_top {

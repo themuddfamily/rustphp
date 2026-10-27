@@ -3,6 +3,7 @@
 //! then applies one chosen edit as one Paste unit, or cancels without mutation.
 use super::{EditorState, Language};
 use rustphp_core::{TextRange, TextSize};
+#[cfg(feature = "python")]
 use rustphp_syntax::{ast, ast::AstNode};
 use rustphp_text::Edit;
 
@@ -45,7 +46,20 @@ pub(crate) fn prepare(state: &EditorState, clipboard: &str) -> Option<StringPast
     if state.language == Language::Php {
         return prepare_php(&source, selection, clipboard);
     }
-    let parsed = rustphp_syntax::parse(&source);
+    #[cfg(feature = "python")]
+    {
+        prepare_python(&source, selection, clipboard)
+    }
+    #[cfg(not(feature = "python"))]
+    {
+        let _ = (source, selection, clipboard);
+        None
+    }
+}
+
+#[cfg(feature = "python")]
+fn prepare_python(source: &str, selection: TextRange, clipboard: &str) -> Option<StringPastePlan> {
+    let parsed = rustphp_syntax::parse(source);
     let literal = parsed
         .syntax_node()
         .descendants()
@@ -234,6 +248,7 @@ fn escape_php(value: &str, quote: u8) -> String {
     escaped
 }
 
+#[cfg(feature = "python")]
 fn choice(range: TextRange, text: String, caret: usize, value: &str) -> Option<StringPasteChoice> {
     let parsed = rustphp_syntax::parse(&format!("x = {text}\n"));
     if !parsed.errors().is_empty() {
@@ -251,6 +266,7 @@ fn choice(range: TextRange, text: String, caret: usize, value: &str) -> Option<S
         caret: range.start() + TextSize::new(caret as u32),
     })
 }
+#[cfg(feature = "python")]
 fn escape(value: &str, quote: &str) -> String {
     let delimiter = quote.chars().next().unwrap();
     let mut out = String::new();
@@ -273,6 +289,7 @@ fn escape(value: &str, quote: &str) -> String {
 }
 /// Reject unsupported named escapes, invalid hex/surrogates, or a selection
 /// splitting an escape. Existing syntax decoder is used only for proven input.
+#[cfg(feature = "python")]
 fn safe_segment(s: &str) -> bool {
     let mut chars = s.chars();
     while let Some(c) = chars.next() {

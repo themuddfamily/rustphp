@@ -5,7 +5,9 @@
 
 use super::{EditorState, Language};
 use rustphp_core::TextSize;
-use rustphp_syntax::{ast, ast::AstNode, php, SyntaxKind};
+use rustphp_syntax::php;
+#[cfg(feature = "python")]
+use rustphp_syntax::{ast, ast::AstNode, SyntaxKind};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum DefinitionKind {
@@ -34,9 +36,15 @@ pub fn boundaries(state: &mut EditorState) -> Vec<MethodSeparator> {
     if state.language == Language::Php {
         return php_boundaries(state);
     }
-    if state.language != Language::Python {
-        return Vec::new();
+    #[cfg(feature = "python")]
+    if state.language == Language::Python {
+        return python_boundaries(state);
     }
+    Vec::new()
+}
+
+#[cfg(feature = "python")]
+fn python_boundaries(state: &mut EditorState) -> Vec<MethodSeparator> {
     // The cheap Parse clone lets Document line mapping borrow independently.
     let parse = state.syntax().clone();
     let mut result = Vec::new();
