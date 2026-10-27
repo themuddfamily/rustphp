@@ -769,7 +769,7 @@ pub fn semantic_fingerprint(src: &str) -> Option<Vec<String>> {
     #[cfg(not(feature = "python"))]
     {
         let _ = src;
-        return None;
+        None
     }
     #[cfg(feature = "python")]
     {

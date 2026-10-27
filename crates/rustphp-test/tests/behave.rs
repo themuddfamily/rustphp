@@ -377,19 +377,22 @@ fn discovery_targets_and_command_line() {
         "features/x.feature::Log:in (beta)"
     );
     assert_eq!(Framework::Behave.label(), "behave");
-    assert_eq!(
-        detect_framework_for(&root, &[format!("{CALC}::Failing addition")], None),
-        Framework::Behave
-    );
-    assert_eq!(
-        detect_framework_for(&root, &["features/calculator.feature:12".into()], None),
-        Framework::Behave
-    );
-    assert_eq!(
-        detect_framework_for(&root, &[], None),
-        Framework::Behave,
-        "no Python tests, a features/ directory"
-    );
+    #[cfg(feature = "python")]
+    {
+        assert_eq!(
+            detect_framework_for(&root, &[format!("{CALC}::Failing addition")], None),
+            Framework::Behave
+        );
+        assert_eq!(
+            detect_framework_for(&root, &["features/calculator.feature:12".into()], None),
+            Framework::Behave
+        );
+        assert_eq!(
+            detect_framework_for(&root, &[], None),
+            Framework::Behave,
+            "no Python tests, a features/ directory"
+        );
+    }
 }
 
 #[test]

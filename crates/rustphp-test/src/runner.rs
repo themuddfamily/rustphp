@@ -1236,7 +1236,6 @@ const LIBRARY_MARKERS: &[&str] = &[
     "lib64/python",
 ];
 
-#[cfg(any(feature = "python", test))]
 fn project_path(path: &str, root: &Path) -> Option<PathBuf> {
     if path.starts_with('<') || path.is_empty() {
         return None;
