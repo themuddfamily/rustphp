@@ -241,19 +241,28 @@ pub fn from_selection(selection: &str, context: TemplateContext) -> LiveTemplate
 /// Python uses the actual lexer and CST ancestors. Other supported template
 /// languages have explicit contexts rather than masquerading as Python.
 pub fn context_at(language: &str, source: &str, offset: usize) -> TemplateContext {
-    use rustphp_syntax::{SyntaxKind as K, TextSize};
     let mut offset = offset.min(source.len());
     while !source.is_char_boundary(offset) {
         offset -= 1;
     }
     match language {
-        "html" => return TemplateContext::Html,
-        "javascript" | "typescript" => return TemplateContext::JavaScript,
-        "django" | "jinja" | "jinja2" => return TemplateContext::Django,
-        "php" => return crate::php_context::php_scope_at(source, offset).context,
-        "python" | "cython" => {}
-        _ => return TemplateContext::Any,
+        "html" => TemplateContext::Html,
+        "javascript" | "typescript" => TemplateContext::JavaScript,
+        "django" | "jinja" | "jinja2" => TemplateContext::Django,
+        "php" => crate::php_context::php_scope_at(source, offset).context,
+        "python" | "cython" => python_context_at(source, offset),
+        _ => TemplateContext::Any,
     }
+}
+
+#[cfg(not(feature = "python"))]
+fn python_context_at(_source: &str, _offset: usize) -> TemplateContext {
+    panic!("Python template contexts require the python feature")
+}
+
+#[cfg(feature = "python")]
+fn python_context_at(source: &str, offset: usize) -> TemplateContext {
+    use rustphp_syntax::{SyntaxKind as K, TextSize};
     let parsed = rustphp_syntax::parse(source);
     let at = TextSize::from(offset as u32);
     let token = parsed.syntax_node().token_at_offset(at).left_biased();
@@ -304,6 +313,7 @@ pub fn selection_contexts(
     start: usize,
     end: usize,
 ) -> Vec<TemplateContext> {
+    #[cfg(feature = "python")]
     use rustphp_syntax::{SyntaxKind as K, TextSize};
     let start = start.min(source.len());
     let end = end.min(source.len());
@@ -314,31 +324,38 @@ pub fn selection_contexts(
     if !matches!(language, "python" | "cython") {
         return vec![context];
     }
-    let parsed = rustphp_syntax::parse(source);
-    let root = parsed.syntax_node();
-    let range =
-        rustphp_syntax::TextRange::new(TextSize::from(start as u32), TextSize::from(end as u32));
-    if let Some(token) = root.token_at_offset(range.start()).right_biased() {
-        if token.kind() == K::COMMENT {
-            return vec![TemplateContext::Comment];
-        }
-        if matches!(
-            token.kind(),
-            K::STRING | K::FSTRING_MIDDLE | K::TSTRING_MIDDLE
-        ) && range.start() > token.text_range().start()
-        {
-            return vec![TemplateContext::String];
-        }
-    }
-    let mut contexts = vec![context];
-    if root
-        .descendants()
-        .any(|node| node.kind().is_expression() && node.text_range() == range)
-        && !contexts.contains(&TemplateContext::Expression)
+    #[cfg(not(feature = "python"))]
+    panic!("Python template selection contexts require the python feature");
+    #[cfg(feature = "python")]
     {
-        contexts.push(TemplateContext::Expression);
+        let parsed = rustphp_syntax::parse(source);
+        let root = parsed.syntax_node();
+        let range = rustphp_syntax::TextRange::new(
+            TextSize::from(start as u32),
+            TextSize::from(end as u32),
+        );
+        if let Some(token) = root.token_at_offset(range.start()).right_biased() {
+            if token.kind() == K::COMMENT {
+                return vec![TemplateContext::Comment];
+            }
+            if matches!(
+                token.kind(),
+                K::STRING | K::FSTRING_MIDDLE | K::TSTRING_MIDDLE
+            ) && range.start() > token.text_range().start()
+            {
+                return vec![TemplateContext::String];
+            }
+        }
+        let mut contexts = vec![context];
+        if root
+            .descendants()
+            .any(|node| node.kind().is_expression() && node.text_range() == range)
+            && !contexts.contains(&TemplateContext::Expression)
+        {
+            contexts.push(TemplateContext::Expression);
+        }
+        contexts
     }
-    contexts
 }
 
 #[cfg(test)]
@@ -471,6 +488,13 @@ mod tests {
             TemplateContext::Expression
         );
     }
+    #[cfg(not(feature = "python"))]
+    #[test]
+    #[should_panic(expected = "Python template contexts require the python feature")]
+    fn disabled_python_context_is_not_silently_guessed() {
+        context_at("python", "value = 1", 5);
+    }
+
     #[test]
     fn web_contexts_remain_available_without_python() {
         assert_eq!(context_at("html", "<p>", 3), TemplateContext::Html);

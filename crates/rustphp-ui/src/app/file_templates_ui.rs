@@ -409,14 +409,19 @@ fn create_prepared_file(
     };
     text = header(&path, &text)?;
     if t.as_ref().is_some_and(|t| t.reformat) && is_python(&file_name) {
-        if let Some(live) = &live {
-            text = live
-                .format_python(&text, |source| {
-                    rustphp_format::format_source(source, &format(&path))
-                })
-                .map_err(|error| format!("Cannot reformat live template: {error}"))?;
-        } else if let Ok(formatted) = rustphp_format::format_source(&text, &format(&path)) {
-            text = formatted;
+        #[cfg(not(feature = "python"))]
+        return Err("Python template formatting requires the python feature".into());
+        #[cfg(feature = "python")]
+        {
+            if let Some(live) = &live {
+                text = live
+                    .format_python(&text, |source| {
+                        rustphp_format::format_source(source, &format(&path))
+                    })
+                    .map_err(|error| format!("Cannot reformat live template: {error}"))?;
+            } else if let Ok(formatted) = rustphp_format::format_source(&text, &format(&path)) {
+                text = formatted;
+            }
         }
     }
     let expansion = live
