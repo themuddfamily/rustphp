@@ -1715,6 +1715,7 @@ class SampleCase(unittest.TestCase):
 
     /// A src-layout project whose tests read the environment, the working
     /// directory and interpreter flags.
+    #[cfg(feature = "python")]
     const OPTIONS_TEST: &str = r#"import os
 import sys
 
@@ -2023,6 +2024,7 @@ def test_never_runs_with_x():
         run_to_end(&mut plain);
     }
 
+    #[cfg(feature = "python")]
     const DIFF_TEST: &str = r#"import unittest
 
 
@@ -2191,6 +2193,7 @@ class Case(unittest.TestCase):
             .any(|e| matches!(e, TestEvent::Done(s) if s.errors == 1)));
     }
 
+    #[cfg(feature = "python")]
     const KEYWORD_ASSERTS: &str = r#"import unittest
 
 
@@ -2268,6 +2271,7 @@ class Keywords(unittest.TestCase):
         }
     }
 
+    #[cfg(feature = "python")]
     const STALE_COMPARISONS: &str = r#"import pytest
 
 
