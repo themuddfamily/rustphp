@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError};
 use serde_json::{json, Value};
 
-use super::backend::{BackendEvent, BreakpointRequest, DebugBackend, Resume};
+use super::backend::{
+    BackendEvent, BreakpointRequest, DataBreakpointRequest, DebugBackend, Resume,
+};
 
 /// The thread id the bridge reports (PHP requests are single-threaded).
 pub const THREAD_ID: i64 = 1;
@@ -243,6 +245,7 @@ fn handle(
             "supportsExceptionInfoRequest": true,
             "supportsTerminateRequest": true,
             "supportsFunctionBreakpoints": true,
+            "supportsDataBreakpoints": backend.supports_data_breakpoints(),
             "supportsCompletionsRequest": true,
             "completionTriggerCharacters": ["$", ">", ":"],
             "exceptionBreakpointFilters": backend
@@ -316,6 +319,42 @@ fn handle(
                 let mut v = json!({"id": r.id, "verified": r.verified});
                 if let Some(m) = &r.message { v["message"] = json!(m); }
                 v
+            }).collect::<Vec<_>>()})
+        }
+        "dataBreakpointInfo" => {
+            let name = args["name"].as_str().unwrap_or_default();
+            let reference = args["variablesReference"].as_i64().unwrap_or(0);
+            let data_id = backend.data_breakpoint_info(reference, name);
+            json!({
+                "dataId": data_id,
+                "description": if data_id.is_some() { name.to_string() } else if !backend.supports_data_breakpoints() {
+                    "the DBGp engine does not advertise watch breakpoints".into()
+                } else {
+                    format!("{name} is not a watchable DBGp property")
+                },
+                "accessTypes": if data_id.is_some() { vec!["write"] } else { vec![] },
+                "canPersist": false,
+            })
+        }
+        "setDataBreakpoints" => {
+            let requests: Vec<DataBreakpointRequest> = args["breakpoints"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|item| DataBreakpointRequest {
+                            data_id: item["dataId"].as_str().unwrap_or_default().to_string(),
+                            access_type: item["accessType"].as_str().map(str::to_string),
+                            condition: item["condition"].as_str().map(str::to_string),
+                            hit_condition: item["hitCondition"].as_str().map(str::to_string),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            json!({"breakpoints": backend.set_data_breakpoints(&requests).iter().map(|result| {
+                let mut breakpoint = json!({"id": result.id, "verified": result.verified});
+                if let Some(message) = &result.message { breakpoint["message"] = json!(message); }
+                breakpoint
             }).collect::<Vec<_>>()})
         }
         "completions" => {
