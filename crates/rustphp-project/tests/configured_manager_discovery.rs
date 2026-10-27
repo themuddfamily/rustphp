@@ -5,7 +5,7 @@
 //! HOME/XDG tree; a child process with that HOME, PATH and activation variables
 //! then runs the public discovery and probes each found interpreter. Nothing
 //! changes the caller's HOME or global test environment.
-#![cfg(target_os = "linux")]
+#![cfg(all(target_os = "linux", feature = "python"))]
 
 use rustphp_project::interpreter::{candidate_paths, candidate_paths_in, probe};
 use rustphp_project::manager_layouts::{with_project_packages, PDM_PEP582_KIND};

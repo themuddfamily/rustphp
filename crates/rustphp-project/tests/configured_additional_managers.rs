@@ -1,7 +1,7 @@
 //! Genuine installed managers only; run this exact ignored case alone under Root caps.
 //! Root supplies private cache/config paths; this fixture never changes HOME or
 //! global environment variables, installs managers, or substitutes CLI programs.
-#![cfg(target_os = "linux")]
+#![cfg(all(target_os = "linux", feature = "python"))]
 use rustphp_project::environment_manager::{Event, Manager, Registry, Request, Task};
 use rustphp_project::interpreter::Interpreter;
 use std::path::{Path, PathBuf};

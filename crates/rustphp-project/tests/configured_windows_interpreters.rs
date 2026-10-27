@@ -1,7 +1,7 @@
 //! Explicitly admitted native Windows CPython/launcher/registry acceptance.
 //! Run one ignored selector inside the reviewed Windows Job supervisor. This
 //! target never installs/registers Python or probes every discovered candidate.
-#![cfg(windows)]
+#![cfg(all(windows, feature = "python"))]
 
 use rustphp_core::CancellationToken;
 use rustphp_project::{interpreter, native_skeleton::supervised_tool};
