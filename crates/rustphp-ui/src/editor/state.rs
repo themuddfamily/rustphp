@@ -1090,17 +1090,25 @@ impl EditorState {
         if self.language != Language::Python {
             return Err("Language injection requires a Python string".into());
         }
-        let parse = self.syntax().clone();
-        let temporary = super::language_injections::Temporary::new(
-            self,
-            &parse,
-            self.primary().head(),
-            language,
-        )?;
-        self.temporary_injection = Some(temporary);
-        self.injection_cache = None;
-        self.highlight = None;
-        Ok(())
+        #[cfg(not(feature = "python"))]
+        {
+            let _ = language;
+            return Err("Python string injection requires the python feature".into());
+        }
+        #[cfg(feature = "python")]
+        {
+            let parse = self.syntax().clone();
+            let temporary = super::language_injections::Temporary::new(
+                self,
+                &parse,
+                self.primary().head(),
+                language,
+            )?;
+            self.temporary_injection = Some(temporary);
+            self.injection_cache = None;
+            self.highlight = None;
+            Ok(())
+        }
     }
     pub(crate) fn remove_temporary_injection(&mut self) {
         self.temporary_injection = None;
@@ -1118,42 +1126,49 @@ impl EditorState {
         if self.language != Language::Python {
             return None;
         }
-        // Injections live in string literals: elsewhere (most keystrokes of a
-        // large file) the per-frame tree tells without a reparse.
-        if self.reparses_in_background() && !self.refresh_frame_syntax() {
-            let caret = self.primary().head();
-            let root = self.syntax.as_ref().unwrap().1.syntax_node();
-            let at = caret.min(root.text_range().end());
-            let in_string = [
-                root.token_at_offset(at).left_biased(),
-                root.token_at_offset(at).right_biased(),
-            ]
-            .into_iter()
-            .flatten()
-            .any(|token| {
-                matches!(
-                    token.kind(),
-                    rustphp_syntax::SyntaxKind::STRING
-                        | rustphp_syntax::SyntaxKind::FSTRING_MIDDLE
-                        | rustphp_syntax::SyntaxKind::FSTRING_START
-                        | rustphp_syntax::SyntaxKind::FSTRING_END
-                )
-            });
-            if !in_string {
-                return None;
-            }
+        #[cfg(not(feature = "python"))]
+        {
+            return None;
         }
-        let source = self.doc.text();
-        let parse = self.syntax().clone();
-        let caret = self.primary().head();
-        super::language_injections::discover(
-            &source,
-            &parse,
-            self.temporary_injection.as_ref(),
-            self,
-        )
-        .into_iter()
-        .find(|i| i.content.contains_inclusive(caret))
+        #[cfg(feature = "python")]
+        {
+            // Injections live in string literals: elsewhere (most keystrokes of a
+            // large file) the per-frame tree tells without a reparse.
+            if self.reparses_in_background() && !self.refresh_frame_syntax() {
+                let caret = self.primary().head();
+                let root = self.syntax.as_ref().unwrap().1.syntax_node();
+                let at = caret.min(root.text_range().end());
+                let in_string = [
+                    root.token_at_offset(at).left_biased(),
+                    root.token_at_offset(at).right_biased(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|token| {
+                    matches!(
+                        token.kind(),
+                        rustphp_syntax::SyntaxKind::STRING
+                            | rustphp_syntax::SyntaxKind::FSTRING_MIDDLE
+                            | rustphp_syntax::SyntaxKind::FSTRING_START
+                            | rustphp_syntax::SyntaxKind::FSTRING_END
+                    )
+                });
+                if !in_string {
+                    return None;
+                }
+            }
+            let source = self.doc.text();
+            let parse = self.syntax().clone();
+            let caret = self.primary().head();
+            super::language_injections::discover(
+                &source,
+                &parse,
+                self.temporary_injection.as_ref(),
+                self,
+            )
+            .into_iter()
+            .find(|i| i.content.contains_inclusive(caret))
+        }
     }
     /// The language injections of a PHP editor (cached per document version).
     pub(crate) fn php_injections(&mut self) -> Vec<super::language_injections::Injection> {
