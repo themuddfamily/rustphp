@@ -4,6 +4,7 @@ use rustphp_core::{TextRange, TextSize};
 use rustphp_highlight::{HighlightTag, Span};
 #[cfg(feature = "python")]
 use rustphp_syntax::ast::{self, AstNode};
+#[cfg(feature = "python")]
 use rustphp_syntax::Parse;
 use rustphp_text::DocumentId;
 
@@ -80,6 +81,7 @@ impl Temporary {
     pub fn injection(&self) -> &Injection {
         &self.injection
     }
+    #[cfg(feature = "python")]
     pub fn new(
         state: &EditorState,
         parse: &Parse,
@@ -96,12 +98,14 @@ impl Temporary {
             injection,
         })
     }
+    #[cfg(feature = "python")]
     pub fn current(&self, state: &EditorState) -> bool {
         self.document == state.doc.identity()
             && self.version == state.doc.version()
             && self.path == state.path
     }
 }
+#[cfg(feature = "python")]
 fn plain(source: &str, string: &ast::StringExpr, language: Language) -> Option<Injection> {
     if string.is_bytes() || source.len() > MAX_SOURCE {
         return None;
@@ -136,6 +140,7 @@ fn plain(source: &str, string: &ast::StringExpr, language: Language) -> Option<I
         php: None,
     })
 }
+#[cfg(feature = "python")]
 pub(crate) fn target(
     source: &str,
     parse: &Parse,
@@ -151,6 +156,7 @@ pub(crate) fn target(
 }
 /// Comment directive applies to the immediately following statement, including
 /// every literal in its parenthesized continuation. String contents and intervening code never act as directives.
+#[cfg(feature = "python")]
 pub(crate) fn discover(
     source: &str,
     parse: &Parse,
@@ -168,6 +174,7 @@ pub(crate) fn discover(
 
 /// [`discover`] with the editor's preferences and path spelled out
 /// (`temporary` is current), so it can run off the UI thread.
+#[cfg(feature = "python")]
 pub(crate) fn discover_in(
     source: &str,
     parse: &Parse,
@@ -569,7 +576,10 @@ pub(super) fn decoded_map(raw: &str, is_raw: bool) -> (String, Vec<(usize, usize
                 end += 1;
                 String::new()
             } else {
-                ast::decode_string_literal(&format!("\"{}\"", &raw[start..end]))
+                rustphp_syntax::literal_text::decode_string_literal(&format!(
+                    "\"{}\"",
+                    &raw[start..end]
+                ))
             }
         } else {
             raw[start..end].to_owned()

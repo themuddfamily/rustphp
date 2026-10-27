@@ -53,6 +53,7 @@ impl IdeApp {
             })
         })
     }
+    #[cfg(feature = "python")]
     pub(super) fn inject_language_action(&mut self) {
         let Some(i) = self.active else { return };
         let state = &mut self.tabs[i].state;
@@ -74,6 +75,10 @@ impl IdeApp {
             return;
         };
         self.injection_ui = InjectionUi::Picker { owner };
+    }
+    #[cfg(not(feature = "python"))]
+    pub(super) fn inject_language_action(&mut self) {
+        self.set_status("Temporary Python string injection requires the python feature");
     }
     pub(super) fn edit_injected_fragment_action(&mut self) {
         let Some(i) = self.active else { return };
@@ -153,6 +158,7 @@ impl IdeApp {
         self.open_file(&path);
         self.focus_editor = true;
     }
+    #[cfg(feature = "python")]
     pub(super) fn injected_intentions(&mut self) -> Vec<QuickFix> {
         let Some(i) = self.active else { return vec![] };
         let state = &mut self.tabs[i].state;
@@ -188,6 +194,10 @@ impl IdeApp {
                 edits: vec![],
             })
             .collect()
+    }
+    #[cfg(not(feature = "python"))]
+    pub(super) fn injected_intentions(&mut self) -> Vec<QuickFix> {
+        Vec::new()
     }
     pub(super) fn injected_intention_action(&mut self, title: &str) -> bool {
         match title {
