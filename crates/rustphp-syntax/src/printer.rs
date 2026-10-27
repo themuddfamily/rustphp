@@ -17,10 +17,13 @@ pub const MAX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 pub type TextEdit = (TextRange, String);
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum RewriteError {
+    #[cfg(feature = "python")]
     #[error("the element belongs to another syntax tree")]
     ForeignElement,
+    #[cfg(feature = "python")]
     #[error("a rewrite requires a complete root tree")]
     NotRoot,
+    #[cfg(feature = "python")]
     #[error("a rewrite cannot snapshot a mutable syntax tree")]
     MutableRoot,
     #[error("edit range {0:?} does not fit the source or splits a Unicode character")]
@@ -29,12 +32,16 @@ pub enum RewriteError {
     Conflict(TextRange),
     #[error("rewrite exceeds its edit or output budget")]
     Budget,
+    #[cfg(feature = "python")]
     #[error("replacement does not lex as one token of the original kind")]
     InvalidToken,
+    #[cfg(feature = "python")]
     #[error("statement trivia attachment requires a standalone physical line")]
     NotStandaloneStatement,
+    #[cfg(feature = "python")]
     #[error("a move requires two distinct sibling statements")]
     NotSiblings,
+    #[cfg(feature = "python")]
     #[error("moving an unterminated final line here would join two statements")]
     MissingLineBreak,
 }
@@ -444,10 +451,23 @@ mod neutral_tests {
             (range(name, name + "$value".len()), "$total".into()),
             (range(unicode, unicode + "π🙂".len()), "δ".into()),
         ];
-        assert_eq!(
-            apply_text_edits(source, &edits).unwrap(),
-            "<?php\r\n$total = 'δ';\r\n"
-        );
+        let output = apply_text_edits(source, &edits).unwrap();
+        assert_eq!(output, "<?php\r\n$total = 'δ';\r\n");
+        assert!(crate::php::parse(&output).errors().is_empty());
+        assert!(matches!(
+            apply_text_edits(
+                source,
+                &[(range(0, 5), String::new()), (range(3, 7), String::new())]
+            ),
+            Err(RewriteError::Conflict(_))
+        ));
+        assert!(matches!(
+            apply_text_edits(
+                source,
+                &vec![(range(0, 0), String::new()); super::MAX_EDITS + 1]
+            ),
+            Err(RewriteError::Budget)
+        ));
         assert!(matches!(
             apply_text_edits(source, &[(range(unicode + 1, unicode + 1), "x".into())]),
             Err(RewriteError::InvalidRange(_))
