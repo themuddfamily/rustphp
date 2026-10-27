@@ -42,6 +42,7 @@ impl PreparedLive {
     /// Make an end-of-statement END stop legal Python while formatting. END
     /// inside literals/comments or expressions keeps its ordinary captured mask.
     /// Only uniquely owned comment anchors are removed after formatting.
+    #[cfg(feature = "python")]
     pub fn format_python<E: std::fmt::Display>(
         &self,
         text: &str,
@@ -238,6 +239,30 @@ fn protect(
 mod tests {
     use super::*;
     use crate::file::TemplateStore;
+    #[test]
+    fn php_live_file_fields_remain_editable_without_python_formatting() {
+        let set = TemplateSet::default();
+        let template = FileTemplate::new(
+            "PHP File",
+            "php",
+            "php live fields",
+            "<?php\n$value = 'π$VALUE$';\n$END$",
+            "",
+        );
+        let prepared = PreparedLive::render(&set, &template, &BTreeMap::new()).unwrap();
+        let result = prepared.finish(&prepared.text).unwrap();
+        assert_eq!(result.text, "<?php\n$value = 'π';\n");
+        assert_eq!(
+            result.tab_stops,
+            [(
+                "<?php\n$value = 'π".len(),
+                "<?php\n$value = 'π".len(),
+                "VALUE".into()
+            )]
+        );
+        assert_eq!(result.end_offset, Some(result.text.len()));
+    }
+
     #[test]
     fn velocity_and_live_names_are_separate_and_unicode_offsets_exact() {
         let set = TemplateSet::merged(&TemplateStore::default(), None);
