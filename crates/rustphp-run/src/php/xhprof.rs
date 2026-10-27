@@ -219,8 +219,8 @@ pub fn parse(value: &Value) -> Result<ProfileReport> {
                 });
     }
     let functions: Vec<_> = functions.into_values().collect();
-    let total_time = functions.iter().map(|f| f.tottime).sum();
-    let total_calls = functions.iter().map(|f| f.ncalls).sum();
+    let total_time: f64 = functions.iter().map(|f| f.tottime).sum();
+    let total_calls: u64 = functions.iter().map(|f| f.ncalls).sum();
     if !total_time.is_finite() {
         bail!("XHProf total time exceeds the supported range");
     }

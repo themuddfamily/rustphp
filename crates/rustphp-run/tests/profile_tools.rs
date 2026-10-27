@@ -103,11 +103,22 @@ fn xhprof_json_import_is_native_and_old_reports_remain_compatible() {
     let report = profile_tools::import_report(&path, &missing_python, root.path()).unwrap();
     assert_eq!(report.engine, "xhprof");
     assert_eq!(report.raw_file.as_deref(), Some(path.as_path()));
-    assert_eq!(profile_tools::call_tree(&report, None, 8, 100).iter().filter(|node| node.recursive).count(), 1);
+    assert_eq!(
+        profile_tools::call_tree(&report, None, 8, 100)
+            .iter()
+            .filter(|node| node.recursive)
+            .count(),
+        1
+    );
     let saved = root.path().join("roundtrip.json");
     profile_tools::save_report(&report, &saved, &missing_python, root.path()).unwrap();
-    assert_eq!(profile_tools::import_report(&saved, &missing_python, root.path()).unwrap().functions[0].peak_memory_bytes,
-        report.functions[0].peak_memory_bytes);
+    assert_eq!(
+        profile_tools::import_report(&saved, &missing_python, root.path())
+            .unwrap()
+            .functions[0]
+            .peak_memory_bytes,
+        report.functions[0].peak_memory_bytes
+    );
     let legacy = root.path().join("legacy.json");
     std::fs::write(&legacy, r#"{"functions":[{"file":"~","line":0,"name":"old","ncalls":1,"primitive_calls":1,"tottime":0.0,"cumtime":0.0,"callers":[]}]}"#).unwrap();
     let previous = profile_tools::import_report(&legacy, &missing_python, root.path()).unwrap();
@@ -122,13 +133,13 @@ fn xhprof_json_rejects_oversized_input_without_running_python() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("too-big.xhprof.json");
     let file = std::fs::File::create(&path).unwrap();
-    file.set_len(rustphp_run::php::xhprof::MAX_JSON_BYTES + 1).unwrap();
+    file.set_len(rustphp_run::php::xhprof::MAX_JSON_BYTES + 1)
+        .unwrap();
     assert!(profile_tools::import_report(&path, root.path(), root.path()).is_err());
 }
 
 #[test]
 fn sampling_and_thread_metadata_remain_distinct_from_call_counts() {
-
     let source=concat!("##rustphp-profile## {\"file\":\"/p/main.py\",\"line\":1,\"name\":\"run\",\"ncalls\":3}\n","##rustphp-profile## {\"event\":\"summary\",\"engine\":\"vmprof\",\"sampling\":true,\"total_calls\":3,\"threads\":[{\"id\":2,\"name\":\"worker\",\"total_time\":0.2,\"schedules\":4}]}\n");
     let report = rustphp_run::profile::load_json_lines(source).unwrap();
     assert!(report.sampling);

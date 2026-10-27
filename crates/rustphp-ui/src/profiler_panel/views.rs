@@ -180,7 +180,9 @@ impl ProfilerPanel {
     ) {
         if self.view == ProfileView::Comparison {
             let Some(baseline) = &self.baseline else {
-                ui.label("Open a baseline with Compare profile to show time and call-count changes.");
+                ui.label(
+                    "Open a baseline with Compare profile to show time and call-count changes.",
+                );
                 return;
             };
             if report.sampling != baseline.sampling {

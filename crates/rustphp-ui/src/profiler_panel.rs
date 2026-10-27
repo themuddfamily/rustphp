@@ -244,10 +244,15 @@ impl ProfilerPanel {
                     }
                 }
             }
-            if self.report.as_ref().is_some_and(|report| report.functions.iter().any(|f| f.peak_memory_bytes.is_some())) {
-                if ui.selectable_label(self.sort == SortBy::PeakMemory, "Peak memory").clicked() {
-                    self.sort = SortBy::PeakMemory;
-                }
+            if self
+                .report
+                .as_ref()
+                .is_some_and(|report| report.functions.iter().any(|f| f.peak_memory_bytes.is_some()))
+                && ui
+                    .selectable_label(self.sort == SortBy::PeakMemory, "Peak memory")
+                    .clicked()
+            {
+                self.sort = SortBy::PeakMemory;
             }
             ui.checkbox(&mut self.project_only, "Project code only");
             ui.add(
@@ -430,7 +435,9 @@ impl ProfilerPanel {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 egui::Grid::new("profile_grid")
-                    .num_columns(6 + if has_memory { 2 } else { 0 } + if has_peak_memory { 1 } else { 0 })
+                    .num_columns(
+                        6 + if has_memory { 2 } else { 0 } + if has_peak_memory { 1 } else { 0 },
+                    )
                     .striped(true)
                     .spacing([14.0, 3.0])
                     .show(ui, |ui| {
@@ -501,17 +508,26 @@ mod tests {
         let mut panel = ProfilerPanel::default();
         let (tx, rx) = std::sync::mpsc::channel();
         panel.file_rx = Some(rx);
-        tx.send(FileResult::Imported(ProfileReport {
-            engine: "xhprof".into(),
-            functions: vec![rustphp_run::FunctionStats {
-                file: "~".into(), name: "main()".into(), peak_memory_bytes: Some(0),
+        tx.send(FileResult::Imported(
+            ProfileReport {
+                engine: "xhprof".into(),
+                functions: vec![rustphp_run::FunctionStats {
+                    file: "~".into(),
+                    name: "main()".into(),
+                    peak_memory_bytes: Some(0),
+                    ..Default::default()
+                }],
                 ..Default::default()
-            }],
-            ..Default::default()
-        }, false)).unwrap();
+            },
+            false,
+        ))
+        .unwrap();
         assert!(panel.poll_files());
         assert!(!panel.project_only);
-        assert_eq!(panel.report.as_ref().unwrap().functions[0].peak_memory_bytes, Some(0));
+        assert_eq!(
+            panel.report.as_ref().unwrap().functions[0].peak_memory_bytes,
+            Some(0)
+        );
     }
 
     #[test]

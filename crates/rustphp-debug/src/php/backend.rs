@@ -1327,7 +1327,7 @@ mod tests {
             condition: None,
             hit_condition: Some(">= 2".into()),
         };
-        assert!(supported.set_data_breakpoints(&[request.clone()])[0].verified);
+        assert!(supported.set_data_breakpoints(std::slice::from_ref(&request))[0].verified);
         assert!(
             !supported.set_data_breakpoints(&[DataBreakpointRequest {
                 access_type: Some("read".into()),
