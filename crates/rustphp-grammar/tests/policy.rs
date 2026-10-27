@@ -54,7 +54,6 @@ fn language_selection_is_explicit_and_unsupported_preferences_fail() {
 fn all_prose_surfaces_obey_the_same_category_policy() {
     let policy = Policy::from_preferences("en-GB", ["grammar"]).unwrap();
     for (context, source) in [
-        (Context::Python, "# the the answer happens alot\n"),
         (Context::Markdown, "the the answer happens alot"),
         (Context::CommitMessage, "the the answer happens alot"),
         (Context::Prose, "the the answer happens alot"),
@@ -66,6 +65,28 @@ fn all_prose_surfaces_obey_the_same_category_policy() {
     }
 }
 
+#[test]
+fn php_policy_filters_comment_issues_without_parsing_python() {
+    let source = "<?php // π🙂 the the answer happens alot\n$text = 'the the';\n";
+    let policy = Policy::from_preferences("en-GB", ["grammar"]).unwrap();
+    let issues = policy::check(source, Context::Php, policy);
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].rule, "common-mistake");
+    assert_eq!(&source[issues[0].range.clone()], "alot");
+}
+
+#[cfg(feature = "python")]
+#[test]
+fn python_policy_keeps_actual_comment_offsets() {
+    let source = "# the the answer happens alot\n";
+    let policy = Policy::from_preferences("en-GB", ["grammar"]).unwrap();
+    let issues = policy::check(source, Context::Python, policy);
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].rule, "common-mistake");
+    assert_eq!(&source[issues[0].range.clone()], "alot");
+}
+
+#[cfg(feature = "python")]
 #[test]
 fn python_checks_actual_docstrings_not_code_strings() {
     let source = "'Module the the value.'\nassigned = '''Code the the value.'''\nclass C:\n    r\"Class the the value.\"\n    def method(self):\n        \"\"\"Return the the value.\"\"\"\n        return 'the the'\ndef later():\n    pass\n    '''Not the the docstring.'''\ndef bytes_doc():\n    b'the the'\ndef formatted_doc():\n    f'the the'\n# the the comment\n";
@@ -85,6 +106,7 @@ fn python_checks_actual_docstrings_not_code_strings() {
     assert!(fixed.contains("'''Not the the docstring.'''"));
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn unicode_ranges_and_concatenated_docstring_tokens_remain_source_byte_ranges() {
     let source = "\"λ🙂 the the\" \" a apple\"\n";
@@ -109,8 +131,11 @@ fn markdown_code_and_python_directives_are_not_checked() {
         policy::check(markdown, Context::Markdown, Policy::default()).len(),
         1
     );
-    let python = "# noqa: the the\n# x = the the\n# Return the the value.\n";
-    let issues = policy::check(python, Context::Python, Policy::default());
-    assert_eq!(issues.len(), 1);
-    assert_eq!(&python[issues[0].range.clone()], "the the");
+    #[cfg(feature = "python")]
+    {
+        let python = "# noqa: the the\n# x = the the\n# Return the the value.\n";
+        let issues = policy::check(python, Context::Python, Policy::default());
+        assert_eq!(issues.len(), 1);
+        assert_eq!(&python[issues[0].range.clone()], "the the");
+    }
 }

@@ -2,6 +2,7 @@
 //! Unsupported languages fail instead of silently applying English rules.
 
 use crate::Issue;
+#[cfg(feature = "python")]
 use rustphp_syntax::{
     ast::{self, AstNode},
     SyntaxKind,
@@ -156,7 +157,9 @@ impl Policy {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Context {
+    #[cfg(feature = "python")]
     Python,
+    Php,
     Markdown,
     Prose,
     CommitMessage,
@@ -167,7 +170,9 @@ pub enum Context {
 /// pronunciation/usage rules; no spelling or unsupported-language checks are implied.
 pub fn check(text: &str, context: Context, policy: Policy) -> Vec<Issue> {
     let issues = match context {
+        #[cfg(feature = "python")]
         Context::Python => check_python_prose(text),
+        Context::Php => crate::check_php(text),
         Context::Markdown => crate::check_markdown(text),
         Context::Prose | Context::CommitMessage => crate::check_prose(text),
     };
@@ -179,6 +184,7 @@ pub fn check(text: &str, context: Context, policy: Policy) -> Vec<Issue> {
 
 /// Restrict string checking to actual module/class/function docstrings, including
 /// single-quoted docstrings. Assigned strings, bytes and f-strings are code.
+#[cfg(feature = "python")]
 fn check_python_prose(text: &str) -> Vec<Issue> {
     let tree = rustphp_syntax::parse(text).syntax_node();
     let mut docs = Vec::new();
