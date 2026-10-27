@@ -371,7 +371,10 @@ pub fn discover_phpunit(source: &str, rel: &str) -> Vec<(PhpTest, Vec<PhpTest>)>
 /// Read literal groups and dataset markers from a Pest call's modifier chain.
 /// Only modifiers attached to this call count; nested callback bodies and
 /// unrelated statements must not lend it their `with` or `group` calls.
-fn pest_modifiers(tokens: &[(Token, usize)], call: usize) -> (bool, Vec<String>) {
+fn pest_modifiers(
+    tokens: &[(Token, usize)],
+    call: usize,
+) -> (bool, Vec<String>, Option<Vec<String>>) {
     let mut nesting = 0usize;
     let mut end = call + 1;
     while let Some((token, _)) = tokens.get(end) {
@@ -390,6 +393,7 @@ fn pest_modifiers(tokens: &[(Token, usize)], call: usize) -> (bool, Vec<String>)
     }
     let mut with = false;
     let mut groups = Vec::new();
+    let mut paths = None;
     while matches!(tokens.get(end).map(|t| &t.0), Some(Token::Punct('-')))
         && matches!(tokens.get(end + 1).map(|t| &t.0), Some(Token::Punct('>')))
     {
@@ -401,6 +405,10 @@ fn pest_modifiers(tokens: &[(Token, usize)], call: usize) -> (bool, Vec<String>)
         }
         with |= method == "with";
         let group = method == "group";
+        let in_path = method == "in";
+        if in_path {
+            paths = Some(Vec::new());
+        }
         end += 4;
         let mut depth = 1usize;
         while let Some((token, _)) = tokens.get(end) {
@@ -414,6 +422,12 @@ fn pest_modifiers(tokens: &[(Token, usize)], call: usize) -> (bool, Vec<String>)
                     }
                 }
                 Token::Str(name) if group && depth == 1 => groups.push(name.clone()),
+                Token::Str(name) if in_path && depth == 1 => {
+                    paths
+                        .as_mut()
+                        .expect("in modifier has paths")
+                        .push(name.clone());
+                }
                 _ => {}
             }
             end += 1;
@@ -422,7 +436,7 @@ fn pest_modifiers(tokens: &[(Token, usize)], call: usize) -> (bool, Vec<String>)
             break;
         }
     }
-    (with, groups)
+    (with, groups, paths)
 }
 
 /// Pest tests of a file: `test('x')`, `it('x')` (named `it x`), nested in
@@ -460,7 +474,10 @@ pub fn discover_pest(source: &str, rel: &str) -> Vec<PhpTest> {
                     )
                     && matches!(tokens.get(i + 1), Some((Token::Punct('('), _))) =>
             {
-                file_groups.extend(pest_modifiers(&tokens, i).1);
+                let (_, groups, paths) = pest_modifiers(&tokens, i);
+                if paths.is_none() {
+                    file_groups.extend(groups);
+                }
             }
             Token::Word(word)
                 if matches!(word.as_str(), "it" | "test" | "describe")
@@ -487,7 +504,7 @@ pub fn discover_pest(source: &str, rel: &str) -> Vec<PhpTest> {
                         }
                         id.push_str("::");
                         id.push_str(&name);
-                        let (with, groups) = pest_modifiers(&tokens, i);
+                        let (with, groups, _) = pest_modifiers(&tokens, i);
                         out.push(PhpTest {
                             id,
                             name,
@@ -515,6 +532,91 @@ pub fn discover_pest(source: &str, rel: &str) -> Vec<PhpTest> {
         }
     }
     out
+}
+
+fn pest_scope_matches(scope: &Path, patterns: Option<&[String]>) -> bool {
+    let Some(patterns) = patterns else {
+        return true;
+    };
+    patterns.iter().any(|pattern| {
+        let normalized = pattern.replace('\\', "/");
+        let selected = Path::new(&normalized);
+        selected.components().all(|component| {
+            matches!(
+                component,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        }) && scope.starts_with(selected)
+    })
+}
+
+fn pest_extension_groups(source: &str, scope: &Path) -> Vec<String> {
+    let tokens = tokens(source);
+    let mut groups = Vec::new();
+    let mut depth = 0usize;
+    for (i, (token, _)) in tokens.iter().enumerate() {
+        match token {
+            Token::Punct('{') => depth += 1,
+            Token::Punct('}') => depth = depth.saturating_sub(1),
+            Token::Word(word)
+                if word == "uses"
+                    && depth == 0
+                    && !matches!(
+                        i.checked_sub(1).map(|p| &tokens[p].0),
+                        Some(Token::Punct('>')) | Some(Token::Punct(':')) | Some(Token::Word(_))
+                    )
+                    && matches!(tokens.get(i + 1), Some((Token::Punct('('), _))) =>
+            {
+                let (_, selected, paths) = pest_modifiers(&tokens, i);
+                if pest_scope_matches(scope, paths.as_deref()) {
+                    for group in selected {
+                        if !groups.contains(&group) {
+                            groups.push(group);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    groups
+}
+
+/// Discover a Pest test file with path-scoped `uses()->group()->in()` from
+/// ancestor `Pest.php` files, relative to each configuration's directory.
+pub fn discover_pest_in_project(root: &Path, path: &Path, source: &str) -> Vec<PhpTest> {
+    let rel = path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let mut tests = discover_pest(source, &rel);
+    let Some(mut directory) = path.strip_prefix(root).ok().and_then(Path::parent) else {
+        return tests;
+    };
+    loop {
+        let config = root.join(directory).join("Pest.php");
+        if config != path
+            && std::fs::metadata(&config).is_ok_and(|metadata| metadata.len() <= 1024 * 1024)
+        {
+            if let Ok(source) = std::fs::read_to_string(&config) {
+                let scope = path.strip_prefix(root.join(directory)).unwrap_or(path);
+                let groups = pest_extension_groups(&source, scope);
+                for test in &mut tests {
+                    for group in &groups {
+                        if !test.groups.contains(group) {
+                            test.groups.push(group.clone());
+                        }
+                    }
+                }
+            }
+        }
+        let Some(parent) = directory.parent() else {
+            break;
+        };
+        directory = parent;
+    }
+    tests
 }
 
 /// The discovered tests of one file as tree items (PHPUnit classes or Pest tests).
@@ -547,7 +649,7 @@ pub fn discover_php_file(root: &Path, path: &Path, source: &str) -> Option<TestI
         })
         .collect();
     if children.is_empty() {
-        children = pest_items(path, &discover_pest(source, &rel), &rel);
+        children = pest_items(path, &discover_pest_in_project(root, path, source), &rel);
     }
     (!children.is_empty()).then(|| TestItem {
         id: rel.clone(),
@@ -753,5 +855,54 @@ $x->it('not a test');
         assert!(found[0].data_providers.is_empty());
         assert!(found[0].groups.is_empty());
         assert_eq!(found[1].groups, ["own"]);
+    }
+
+    #[test]
+    fn pest_project_extensions_apply_to_only_selected_paths() {
+        let root = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/php/pest-project"
+        ));
+        let feature = root.join("tests/Feature/ExampleTest.php");
+        let source = std::fs::read_to_string(&feature).unwrap();
+        let found = discover_pest_in_project(root, &feature, &source);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].groups,
+            ["shared", "local", "feature", "everywhere"]
+        );
+        assert!(!found[0].groups.contains(&"unit".into()));
+        assert!(!found[0].groups.contains(&"unresolved".into()));
+
+        let unit = root.join("tests/Unit/ExampleTest.php");
+        let source = std::fs::read_to_string(&unit).unwrap();
+        let found = discover_pest_in_project(root, &unit, &source);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].groups, ["unit", "shared", "everywhere"]);
+        assert!(!found[0].groups.contains(&"feature".into()));
+
+        let items = discover_php_project(root);
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|item| item.children.len() == 1));
+    }
+
+    #[test]
+    fn pest_in_scopes_match_directory_boundaries() {
+        assert!(pest_scope_matches(
+            Path::new("Feature/Sub/Test.php"),
+            Some(&["Feature".into()])
+        ));
+        assert!(!pest_scope_matches(
+            Path::new("Featured/Test.php"),
+            Some(&["Feature".into()])
+        ));
+        assert!(!pest_scope_matches(
+            Path::new("Feature/Test.php"),
+            Some(&["../Feature".into()])
+        ));
+        assert!(!pest_scope_matches(
+            Path::new("Feature/Test.php"),
+            Some(&[])
+        ));
     }
 }
