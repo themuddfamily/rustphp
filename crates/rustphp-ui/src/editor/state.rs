@@ -1085,6 +1085,7 @@ impl EditorState {
         Ok(())
     }
 
+    #[cfg(feature = "python")]
     pub(crate) fn inject_language(
         &mut self,
         language: super::language_injections::Language,
@@ -1092,25 +1093,17 @@ impl EditorState {
         if self.language != Language::Python {
             return Err("Language injection requires a Python string".into());
         }
-        #[cfg(not(feature = "python"))]
-        {
-            let _ = language;
-            Err("Python string injection requires the python feature".into())
-        }
-        #[cfg(feature = "python")]
-        {
-            let parse = self.syntax().clone();
-            let temporary = super::language_injections::Temporary::new(
-                self,
-                &parse,
-                self.primary().head(),
-                language,
-            )?;
-            self.temporary_injection = Some(temporary);
-            self.injection_cache = None;
-            self.highlight = None;
-            Ok(())
-        }
+        let parse = self.syntax().clone();
+        let temporary = super::language_injections::Temporary::new(
+            self,
+            &parse,
+            self.primary().head(),
+            language,
+        )?;
+        self.temporary_injection = Some(temporary);
+        self.injection_cache = None;
+        self.highlight = None;
+        Ok(())
     }
     pub(crate) fn remove_temporary_injection(&mut self) {
         #[cfg(feature = "python")]
