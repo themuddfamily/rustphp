@@ -18,6 +18,10 @@ pub mod lexer;
 #[cfg(not(feature = "python"))]
 #[path = "lexer_disabled.rs"]
 pub mod lexer;
+#[cfg(feature = "python")]
+pub mod parser;
+#[cfg(not(feature = "python"))]
+#[path = "parser_disabled.rs"]
 pub mod parser;
 pub mod php;
 pub mod printer;
