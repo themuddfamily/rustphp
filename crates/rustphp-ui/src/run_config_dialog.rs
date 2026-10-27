@@ -16,13 +16,18 @@ use rustphp_project::{Interpreter, RunConfig, RunConfigKind, RunConfigStore};
 use crate::theme::UiTheme;
 mod php_form;
 mod workflow_form;
-use rustphp_project::configuration_types::{ConfigurationType, TargetKind};
+use rustphp_project::configuration_types::{ConfigurationSpec, ConfigurationType, TargetKind};
 
 /// What the dialog asks the application to do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RunCfgEvent {
     Run(RunConfig),
     Debug(RunConfig),
+    /// Register or cancel this remote configuration's IDE key at its DBGp proxy.
+    ProxyRegistration {
+        config: RunConfig,
+        register: bool,
+    },
     /// The store changed and should be saved.
     Changed,
 }
@@ -195,6 +200,13 @@ fn env_rows(cfg: &RunConfig) -> Vec<(String, String)> {
 
 const FIELD_WIDTH: f32 = 420.0;
 
+fn proxy_controls_ready(spec: &ConfigurationSpec) -> bool {
+    spec.kind == ConfigurationType::PhpRemoteDebug
+        && spec.php.filter_by_ide_key
+        && !spec.php.ide_key.trim().is_empty()
+        && !spec.php.proxy_address.trim().is_empty()
+}
+
 /// Draws the dialog; `open` becomes false when it is closed.
 pub fn show(
     ctx: &egui::Context,
@@ -321,6 +333,25 @@ pub fn show(
                         // Renamed: keep the selection on it.
                         store.selected = Some(store.configs[idx].name.clone());
                         st.config = store.configs[idx].name.clone();
+                    }
+                    if let Some(spec) = store.configs[idx]
+                        .type_options
+                        .as_ref()
+                        .filter(|spec| spec.kind == ConfigurationType::PhpRemoteDebug)
+                    {
+                        ui.group(|ui| {
+                            ui.label(egui::RichText::new("DBGp proxy").strong());
+                            ui.label("Register this configuration's IDE key with the proxy. Registration starts the PHP debug listener; cancellation leaves it running.");
+                            let ready = proxy_controls_ready(spec);
+                            ui.horizontal(|ui| {
+                                if ui.add_enabled(ready, egui::Button::new("Register IDE")).clicked() {
+                                    events.push(RunCfgEvent::ProxyRegistration { config: store.configs[idx].clone(), register: true });
+                                }
+                                if ui.add_enabled(ready, egui::Button::new("Cancel IDE registration")).clicked() {
+                                    events.push(RunCfgEvent::ProxyRegistration { config: store.configs[idx].clone(), register: false });
+                                }
+                            });
+                        });
                     }
                     if let Some(problem) = validate(&store.configs[idx], store, input.root) {
                         ui.label(egui::RichText::new(format!("⚠ {problem}")).color(theme.warning));
@@ -854,6 +885,22 @@ fn typed_form(ui: &mut egui::Ui, cfg: &mut RunConfig, php_interpreters: &[String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_debug_proxy_controls_require_a_routable_ide_key_and_address() {
+        let mut spec = ConfigurationSpec::new(ConfigurationType::PhpRemoteDebug);
+        assert!(!proxy_controls_ready(&spec));
+        spec.php.proxy_address = "proxy.internal:9001".into();
+        assert!(proxy_controls_ready(&spec));
+        spec.php.filter_by_ide_key = false;
+        assert!(!proxy_controls_ready(&spec));
+        spec.php.filter_by_ide_key = true;
+        spec.php.ide_key.clear();
+        assert!(!proxy_controls_ready(&spec));
+        spec.php.ide_key = "TEAM".into();
+        spec.kind = ConfigurationType::PhpScript;
+        assert!(!proxy_controls_ready(&spec));
+    }
 
     #[test]
     fn new_configurations_get_unique_names_and_kinds() {

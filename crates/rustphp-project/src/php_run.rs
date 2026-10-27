@@ -49,6 +49,8 @@ pub struct PhpOptions {
     pub method: String,
     pub query: String,
     pub body: String,
+    /// PHP Remote Debug: proxy host:port used for explicit IDE registration.
+    pub proxy_address: String,
     /// PHP Remote Debug: accept only connections carrying `ide_key`.
     pub filter_by_ide_key: bool,
     /// PHPUnit / Pest: `--configuration` (blank: the Test Frameworks default / auto).
@@ -84,6 +86,7 @@ impl Default for PhpOptions {
             method: "GET".into(),
             query: String::new(),
             body: String::new(),
+            proxy_address: String::new(),
             filter_by_ide_key: true,
             test_configuration: String::new(),
             test_bootstrap: String::new(),
@@ -260,6 +263,20 @@ pub fn is_php_script(path: &std::path::Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_proxy_address_roundtrips_without_breaking_old_php_configs() {
+        let old: PhpOptions = serde_json::from_str("{}").unwrap();
+        assert!(old.proxy_address.is_empty());
+        let configured = PhpOptions {
+            proxy_address: "debug-proxy:9001".into(),
+            ide_key: "TEAM".into(),
+            ..Default::default()
+        };
+        let restored: PhpOptions =
+            serde_json::from_str(&serde_json::to_string(&configured).unwrap()).unwrap();
+        assert_eq!(restored, configured);
+    }
 
     #[test]
     fn xdebug_directives_follow_the_start_mode() {

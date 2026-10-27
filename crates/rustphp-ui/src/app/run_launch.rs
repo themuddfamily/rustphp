@@ -1813,6 +1813,7 @@ impl IdeApp {
             crate::run_config_dialog::show(ctx, &theme, &mut p.run_configs, &input, &mut open)
         };
         let mut launch = None;
+        let mut proxy_actions = Vec::new();
         for ev in events {
             match ev {
                 RunCfgEvent::Changed => {
@@ -1820,7 +1821,32 @@ impl IdeApp {
                 }
                 RunCfgEvent::Run(cfg) => launch = Some((cfg, RunMode::Run)),
                 RunCfgEvent::Debug(cfg) => launch = Some((cfg, RunMode::Debug)),
+                RunCfgEvent::ProxyRegistration { config, register } => {
+                    proxy_actions.push((config, register));
+                }
             }
+        }
+        for (cfg, register) in proxy_actions {
+            let Some(spec) = cfg.type_options.as_ref() else {
+                continue;
+            };
+            let proxy = spec.php.proxy_address.trim();
+            let key = spec.php.ide_key.trim();
+            let result = if register {
+                match self.ensure_php_listening() {
+                    Some(port) => {
+                        self.start_php_remote_debug(&cfg);
+                        rustphp_debug::php::proxy::register(proxy, port, key).map(|_| {
+                            format!("Registered IDE key '{key}' with the DBGp proxy {proxy}")
+                        })
+                    }
+                    None => Err(anyhow::anyhow!("not listening for debug connections")),
+                }
+            } else {
+                rustphp_debug::php::proxy::unregister(proxy, key)
+                    .map(|_| format!("Cancelled the registration of '{key}' at {proxy}"))
+            };
+            self.set_status(result.unwrap_or_else(|error| format!("DBGp proxy: {error}")));
         }
         if let Some((cfg, mode)) = launch {
             self.approve_run_configuration(&cfg, mode);
