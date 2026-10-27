@@ -1,8 +1,10 @@
+use rustphp_format::comments_preserved;
+#[cfg(feature = "python")]
 use rustphp_format::{
-    comments_preserved, format_source, semantic_fingerprint, FormatOptions, FormatterTags,
-    QuoteStyle,
+    format_source, semantic_fingerprint, FormatOptions, FormatterTags, QuoteStyle,
 };
 
+#[cfg(feature = "python")]
 fn stable(source: &str, options: &FormatOptions) -> String {
     let result = format_source(source, options).expect("supported lossless CST input");
     assert_eq!(semantic_fingerprint(source), semantic_fingerprint(&result));
@@ -10,6 +12,7 @@ fn stable(source: &str, options: &FormatOptions) -> String {
     assert_eq!(format_source(&result, options).unwrap(), result);
     result
 }
+#[cfg(feature = "python")]
 #[test]
 fn custom_cst_wraps_free_binary_expressions_without_losing_comments() {
     let mut options = FormatOptions::black();
@@ -38,6 +41,34 @@ fn comment_contract_distinguishes_strings_bodies_and_multiplicity() {
     assert!(!comments_preserved("# first\n", "# replacement\n"));
 }
 #[test]
+fn php_selection_preserves_crlf_and_protected_unselected_lines() {
+    use rustphp_format::php::format_php_range;
+    use rustphp_settings::php_style::PhpStyle;
+    use rustphp_syntax::{TextRange, TextSize};
+
+    let source = "<?php\r\n// @formatter:off\r\n$raw=[ 1,2 ];\r\n// @formatter:on\r\n$value=1;\r\n";
+    let start = source.find("$value=1;").unwrap();
+    let range = TextRange::new(
+        TextSize::new(start as u32),
+        TextSize::new((start + "$value=1;".len()) as u32),
+    );
+    let formatted = format_php_range(source, &PhpStyle::default(), range).unwrap();
+    assert!(
+        formatted
+            .starts_with("<?php\r\n// @formatter:off\r\n$raw=[ 1,2 ];\r\n// @formatter:on\r\n"),
+        "{formatted}"
+    );
+    assert_ne!(
+        formatted, source,
+        "the selected PHP statement was not formatted"
+    );
+    assert!(formatted.contains("$value"));
+    assert!(formatted.ends_with("\r\n"));
+    assert!(rustphp_syntax::php::parse(&formatted).errors().is_empty());
+}
+
+#[cfg(feature = "python")]
+#[test]
 fn protected_regions_eol_and_custom_policies_reach_one_fixed_point() {
     let mut options = FormatOptions::black();
     options.quote = QuoteStyle::Single;
@@ -52,6 +83,7 @@ fn protected_regions_eol_and_custom_policies_reach_one_fixed_point() {
     assert!(result.contains("x= [ 1,2 ]\r\n"));
     assert!(!result.replace("\r\n", "").contains('\n'));
 }
+#[cfg(feature = "python")]
 #[test]
 fn changed_line_policy_does_not_shift_original_coordinates() {
     let mut options = FormatOptions::black();
@@ -60,6 +92,7 @@ fn changed_line_policy_does_not_shift_original_coordinates() {
     assert_eq!(result, "first= 1\nsecond = 2\nthird= 3\n");
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn unselected_growth_and_collapse_leave_later_selection_in_original_coordinates() {
     let whole = FormatOptions::black();
