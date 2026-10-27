@@ -3323,6 +3323,7 @@ impl IdeApp {
             }
         }
         let mut defs = Vec::new();
+        #[cfg(feature = "python")]
         for p in self
             .project_files()
             .into_iter()

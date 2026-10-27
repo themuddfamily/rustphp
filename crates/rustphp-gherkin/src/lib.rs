@@ -8,8 +8,8 @@
 //!   [`Step`], backgrounds, rules, Examples), with diagnostics instead of
 //!   failures; [`outline_steps_expanded`] expands outlines per Examples row
 //!   (with behave's generated scenario names).
-//! * [`scan_step_definitions`]: step definitions of behave and pytest-bdd
-//!   modules ([`StepDef`]), honoring `use_step_matcher(...)`.
+//! * `scan_step_definitions` (with `python`): step definitions of behave and
+//!   pytest-bdd modules ([`StepDef`]), honoring `use_step_matcher(...)`.
 //! * [`match_step`] / [`find_step_definitions`]: step text ↔ definitions
 //!   (`parse`/`cfparse` patterns converted to regexes, `re` patterns).
 //! * [`unresolved_steps`] and [`step_definition_stub`] /
@@ -41,10 +41,28 @@ pub use outline::{
     behave_outline_name, outline_steps_expanded, render_placeholders, OutlineExample,
 };
 pub use parser::parse;
+#[cfg(feature = "python")]
 pub use stepdefs::{
-    default_step_matcher, looks_like_step_module, scan_step_definitions,
-    scan_step_definitions_with, BddFramework, Matcher, StepDef,
+    default_step_matcher, looks_like_step_module, scan_step_definitions, scan_step_definitions_with,
 };
+pub use stepdefs::{BddFramework, Matcher, StepDef};
 pub use stubs::{
     pytest_bdd_step_stub, step_definition_stub, step_definition_stub_for, unresolved_steps,
 };
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_tests {
+    use std::path::Path;
+
+    use super::{find_step_definitions, parse, php_steps::scan_php_step_definitions};
+
+    #[test]
+    fn behat_steps_resolve_without_python_ast() {
+        let source = "<?php\nuse Behat\\Step\\Given;\nclass FeatureContext {\n    #[Given('a user')]\n    public function aUser(): void {}\n}\n";
+        let defs = scan_php_step_definitions(source, Path::new("/project/FeatureContext.php"));
+        let feature = parse("Feature: PHP\n  Scenario: login\n    Given a user\n");
+        let matched = find_step_definitions(&feature.scenarios[0].steps[0], &defs);
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].function, "aUser");
+    }
+}
