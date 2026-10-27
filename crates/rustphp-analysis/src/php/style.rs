@@ -269,9 +269,12 @@ impl Cx<'_> {
         let path = self.path.to_path_buf();
         let Some((prefix, dir)) = roots
             .iter()
-            .filter(|(_, dir)| path.starts_with(dir))
-            .max_by_key(|(_, dir)| dir.components().count())
-            .map(|(p, d)| (p.clone(), d.clone()))
+            .enumerate()
+            .filter(|(_, (_, dir))| path.starts_with(dir))
+            // The root marked in Project Structure comes after Composer and
+            // overrides its prefix when both designate the same directory.
+            .max_by_key(|(index, (_, dir))| (dir.components().count(), *index))
+            .map(|(_, (p, d))| (p.clone(), d.clone()))
         else {
             return;
         };
