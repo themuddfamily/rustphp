@@ -1816,6 +1816,7 @@ mod tests {
     /// Running a test of a pytest run made with `-m "not slow"` (a slow test
     /// the tree shows as not run) runs it: the marker filter used to be kept
     /// ("1 deselected", nothing ran).
+    #[cfg(feature = "python")]
     #[test]
     fn node_runs_drop_the_marker_filter() {
         let Some(py) = python() else { return };
@@ -1903,6 +1904,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn reruns_keep_the_configuration_options() {
         let Some(py) = python() else { return };
