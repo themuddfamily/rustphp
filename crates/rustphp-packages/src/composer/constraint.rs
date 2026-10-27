@@ -357,8 +357,9 @@ impl Constraint {
     }
 
     /// Whether every alternative has contradictory numeric bounds. This is
-    /// deliberately conservative: branch aliases and inequality exclusions
-    /// are not enough on their own to prove that nothing can be installed.
+    /// deliberately conservative: branch aliases and general inequality
+    /// exclusions are not enough on their own to prove impossibility. A
+    /// singleton range excluded by `!=` is provably empty, however.
     pub fn is_unsatisfiable(&self) -> bool {
         self.alternatives.iter().all(|all| {
             if all.iter().any(|s| s.version.branch.is_some()) {
@@ -385,7 +386,13 @@ impl Constraint {
                 }
             }
             lower.zip(upper).is_some_and(|((lo, lo_in), (hi, hi_in))| {
-                lo > hi || (lo == hi && (!lo_in || !hi_in))
+                lo > hi
+                    || (lo == hi
+                        && (!lo_in
+                            || !hi_in
+                            || all
+                                .iter()
+                                .any(|simple| simple.op == Op::Ne && simple.version == *lo)))
             })
         })
     }
@@ -717,6 +724,9 @@ mod tests {
             ">1 <=1",
             "1.2 2.0",
             "^3 <2",
+            "=1.2 !=1.2",
+            ">=1.2 <=1.2 !=1.2.0",
+            "=1.2 <>1.2 || >=2 <1",
             ">=2 <1 || >4 <3",
         ] {
             assert!(
@@ -731,6 +741,9 @@ mod tests {
             "^2 <2",
             "dev-main",
             "!=1.0",
+            "=1.2 !=1.2-p1",
+            ">=1.2 <=1.2 !=1.2-beta1",
+            "=1.2 !=1.2 || ^3",
             "@dev",
         ] {
             assert!(
