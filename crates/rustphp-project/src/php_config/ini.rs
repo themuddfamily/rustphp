@@ -140,9 +140,18 @@ impl<'a> DirectiveContext<'a> {
         if directive.extension.eq_ignore_ascii_case("Core") {
             return None;
         }
-        if directive.extension.eq_ignore_ascii_case("xdebug") {
-            if let Some(major) = self.xdebug_major {
-                return (major < 3).then(|| "requires Xdebug 3".into());
+        if let Some(major) = self
+            .xdebug_major
+            .filter(|_| directive.extension.eq_ignore_ascii_case("xdebug"))
+        {
+            let legacy = XDEBUG_2_ONLY
+                .iter()
+                .any(|(name, _, _)| *name == directive.name.as_str());
+            if legacy && major >= 3 {
+                return Some("requires Xdebug 2".into());
+            }
+            if !legacy && major < 3 && !XDEBUG_SHARED.contains(&directive.name.as_str()) {
+                return Some("requires Xdebug 3".into());
             }
         }
         if let Some(loaded) = self.loaded_extensions {
@@ -209,7 +218,6 @@ const XDEBUG: &[(&str, &str, &str)] = &[
     ("xdebug.trace_output_name", "trace.%c", "File name pattern of function traces."),
     ("xdebug.trace_format", "0", "Trace file format: 0 (human readable), 1 (machine readable), 2 (HTML)."),
     ("xdebug.trace_options", "0", "1 appends to existing trace files."),
-    ("xdebug.collect_params", "4", "Removed in Xdebug 3 (parameters are always collected)."),
     ("xdebug.collect_return", "0", "Write return values to function traces."),
     ("xdebug.collect_assignments", "0", "Write variable assignments to function traces."),
     ("xdebug.max_nesting_level", "512", "Maximum nesting level of functions before the script is aborted."),
@@ -235,6 +243,82 @@ const XDEBUG: &[(&str, &str, &str)] = &[
     ("xdebug.cloud_id", "", "Xdebug Cloud identifier."),
     ("xdebug.control_socket", "time:25", "Control socket for xdebug.ctrl (Linux): no, default or time:<ms>."),
     ("xdebug.scream", "0", "Disable the @ (shut-up) operator."),
+];
+
+const XDEBUG_2_ONLY: &[(&str, &str, &str)] = &[
+    (
+        "xdebug.remote_enable",
+        "0",
+        "Enable DBGp remote debugging (Xdebug 2).",
+    ),
+    (
+        "xdebug.remote_autostart",
+        "0",
+        "Start debugging at the beginning of every request (Xdebug 2).",
+    ),
+    (
+        "xdebug.remote_host",
+        "localhost",
+        "Debugger client host (Xdebug 2).",
+    ),
+    (
+        "xdebug.remote_port",
+        "9000",
+        "Debugger client port (Xdebug 2).",
+    ),
+    (
+        "xdebug.remote_connect_back",
+        "0",
+        "Connect to the HTTP requester's address (Xdebug 2).",
+    ),
+    (
+        "xdebug.remote_log",
+        "",
+        "DBGp connection log file (Xdebug 2).",
+    ),
+    (
+        "xdebug.profiler_enable",
+        "0",
+        "Profile every request (Xdebug 2).",
+    ),
+    (
+        "xdebug.profiler_output_dir",
+        "/tmp",
+        "Directory for profiler output files (Xdebug 2).",
+    ),
+    (
+        "xdebug.collect_params",
+        "4",
+        "Parameter detail in traces (Xdebug 2).",
+    ),
+];
+
+/// Names supported by both Xdebug generations; other bundled settings are Xdebug 3 only.
+const XDEBUG_SHARED: &[&str] = &[
+    "xdebug.cli_color",
+    "xdebug.collect_assignments",
+    "xdebug.collect_return",
+    "xdebug.dump_globals",
+    "xdebug.dump_once",
+    "xdebug.dump_undefined",
+    "xdebug.file_link_format",
+    "xdebug.force_display_errors",
+    "xdebug.force_error_reporting",
+    "xdebug.halt_level",
+    "xdebug.idekey",
+    "xdebug.max_nesting_level",
+    "xdebug.max_stack_frames",
+    "xdebug.profiler_output_name",
+    "xdebug.scream",
+    "xdebug.show_error_trace",
+    "xdebug.show_exception_trace",
+    "xdebug.show_local_vars",
+    "xdebug.trace_format",
+    "xdebug.trace_options",
+    "xdebug.trace_output_name",
+    "xdebug.var_display_max_children",
+    "xdebug.var_display_max_data",
+    "xdebug.var_display_max_depth",
 ];
 
 const SIZE: &[&str] = &[
@@ -403,7 +487,7 @@ pub fn directives() -> &'static [Directive] {
                 url: d.url,
             })
             .collect();
-        for (name, default, doc) in XDEBUG {
+        for (name, default, doc) in XDEBUG.iter().chain(XDEBUG_2_ONLY) {
             if all.iter().any(|d| d.name == *name) {
                 continue;
             }
@@ -1083,6 +1167,41 @@ mod tests {
         assert!(validate_for("xdebug.mode=debug", legacy_context)[0]
             .message
             .contains("requires Xdebug 3"));
+    }
+
+    #[test]
+    fn probed_xdebug_generation_selects_legacy_and_shared_directives() {
+        let mut info = crate::php::probe::PhpInfo {
+            version: "7.4.33".into(),
+            version_id: 70433,
+            zend_extensions: vec!["Xdebug".into()],
+            xdebug: Some(crate::php::probe::XdebugInfo {
+                version: "2.9.8".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let old = DirectiveContext::for_probe(&info, Path::new("php.ini"));
+        assert_eq!(directive("xdebug.remote_port").unwrap().default, "9000");
+        assert_eq!(complete_for("xdebug.remote_", 14, old).len(), 6);
+        assert!(complete_for("xdebug.max_nesting_level", 24, old)
+            .iter()
+            .any(|item| item.label == "xdebug.max_nesting_level"));
+        assert!(validate_for("xdebug.remote_enable=On\nxdebug.remote_port=9000\n", old).is_empty());
+        assert!(validate_for("xdebug.mode=debug\n", old)[0]
+            .message
+            .contains("requires Xdebug 3"));
+
+        info.xdebug.as_mut().unwrap().version = "3.4.0".into();
+        let modern = DirectiveContext::for_probe(&info, Path::new("php.ini"));
+        assert!(complete_for("xdebug.remote_", 14, modern).is_empty());
+        assert!(validate_for("xdebug.remote_enable=1\n", modern)[0]
+            .message
+            .contains("requires Xdebug 2"));
+        assert!(validate_for("xdebug.max_nesting_level=512\n", modern).is_empty());
+        assert!(complete_for("xdebug.mode", 11, modern)
+            .iter()
+            .any(|item| item.label == "xdebug.mode"));
     }
 
     #[test]
