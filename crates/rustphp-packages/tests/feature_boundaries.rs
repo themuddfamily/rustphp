@@ -16,10 +16,17 @@ fn composer_and_packagist_remain_available_in_both_feature_sets() {
             .unwrap()
             .is_empty()
     );
-    let task = rustphp_packages::pip::PipTaskKind::Command {
+    let task = rustphp_packages::task::PackageTaskKind::Command {
         label: "Composer install".into(),
     };
     assert_eq!(task.label(), "Composer install");
+    let _spawn: fn(
+        &composer::executable::ComposerExecutable,
+        &std::path::Path,
+        &str,
+        &[String],
+    ) -> anyhow::Result<rustphp_packages::task::PackageTask> =
+        composer::executable::ComposerExecutable::spawn;
 }
 
 #[cfg(feature = "python")]
@@ -59,6 +66,11 @@ fn python_opt_in_exposes_manager_and_project_implementations() {
     );
     let prefs = project::Preferences::default();
     assert_eq!(prefs.manager, project::Manager::Auto);
+    let old_api: rustphp_packages::pip::PipTaskKind =
+        rustphp_packages::task::PackageTaskKind::Install {
+            spec: "requests".into(),
+        };
+    assert_eq!(old_api.label(), "Installing requests");
 }
 
 #[cfg(not(feature = "python"))]
@@ -72,7 +84,7 @@ fn php_only_keeps_shared_osv_and_composer_task_support() {
         rustphp_packages::normalize_name("Zope_Interface"),
         "zope-interface"
     );
-    let task = rustphp_packages::pip::PipTaskKind::Command {
+    let task = rustphp_packages::task::PackageTaskKind::Command {
         label: "Composer update".into(),
     };
     assert_eq!(task.label(), "Composer update");

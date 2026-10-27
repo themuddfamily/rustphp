@@ -14,6 +14,7 @@ pub mod composer;
 pub mod distributions;
 pub mod npm;
 mod package_name;
+#[cfg(feature = "python")]
 pub mod pip;
 #[cfg(feature = "python")]
 pub mod project;
@@ -23,6 +24,7 @@ pub mod pypi;
 pub mod requirements;
 #[cfg(feature = "python")]
 pub mod requirements_file;
+pub mod task;
 pub mod version;
 pub mod vuln;
 

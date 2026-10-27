@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 
-use crate::pip::{PipTask, PipTaskKind};
+use crate::task::{PackageTask, PackageTaskKind};
 
 /// Builds commands that run inside a PHP interpreter's environment.
 pub trait PhpLauncher: Send + Sync + fmt::Debug {
@@ -180,10 +180,10 @@ impl ComposerExecutable {
     }
 
     /// Starts `composer <args>` with streamed output (the IDE console).
-    pub fn spawn(&self, project: &Path, label: &str, args: &[String]) -> Result<PipTask> {
+    pub fn spawn(&self, project: &Path, label: &str, args: &[String]) -> Result<PackageTask> {
         let (cmd, line) = self.command(project, args);
-        PipTask::spawn_command(
-            PipTaskKind::Command {
+        PackageTask::spawn_command(
+            PackageTaskKind::Command {
                 label: label.to_string(),
             },
             cmd,
