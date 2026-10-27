@@ -71,6 +71,10 @@ impl IdeApp {
 
     fn php_structural_search(&self, st: &mut StructuralState) {
         use rustphp_semantic::php::structural as php;
+        if !st.options.constraints.is_empty() {
+            st.error = Some("PHP structural placeholder filters are not supported".into());
+            return;
+        }
         let pattern = match php::compile(&st.pattern) {
             Ok(p) => p,
             Err(e) => {
@@ -106,6 +110,10 @@ impl IdeApp {
 
     fn php_structural_replace_all(&mut self, st: &mut StructuralState) -> usize {
         use rustphp_semantic::php::structural as php;
+        if !st.options.constraints.is_empty() {
+            st.error = Some("PHP structural placeholder filters are not supported".into());
+            return 0;
+        }
         let Ok(pattern) = php::compile(&st.pattern) else {
             return 0;
         };
@@ -154,52 +162,58 @@ impl IdeApp {
             self.php_structural_search(st);
             return;
         }
-        let pattern = match structural::compile(&st.pattern, &st.options) {
-            Ok(p) => p,
-            Err(e) => {
-                st.error = Some(e);
-                return;
-            }
-        };
-        let files: Vec<PathBuf> = self
-            .project_files()
-            .into_iter()
-            .filter(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("py" | "pyi")))
-            .collect();
-        st.files_searched = files.len();
-        for path in files {
-            let text = match self.file_text(&path) {
-                Ok(text) => text,
-                Err(error) => {
-                    st.error = Some(error);
-                    continue;
-                }
-            };
-            #[cfg(feature = "python")]
-            let matches = if let Some(db) = self.analysis_handle() {
-                if self
-                    .tabs
-                    .iter()
-                    .any(|tab| tab.state.path.as_deref() == Some(path.as_path()))
-                {
-                    db.set_file_text(&path, &text);
-                }
-                db.file_for_path(&path)
-                    .filter(|file| file.text.as_ref() == text)
-                    .map(|file| structural::search_with_analysis(&pattern, &db, &file))
-                    .unwrap_or_default()
-            } else {
-                structural::search_text(&pattern, &text)
-            };
-            #[cfg(not(feature = "python"))]
-            let matches = structural::search_text(&pattern, &text);
-            for m in matches {
-                let start = usize::from(m.range.start()).min(text.len());
-                let line = text[..start].matches('\n').count();
-                let line_text = text.lines().nth(line).unwrap_or("").trim().to_string();
-                st.results.push((path.clone(), line, line_text, m.range));
-                if st.results.len() >= 2000 {
+        #[cfg(not(feature = "python"))]
+        {
+            st.error =
+                Some("Open a PHP project to search structurally without Python support".into());
+            return;
+        }
+        #[cfg(feature = "python")]
+        {
+            let pattern = match structural::compile(&st.pattern, &st.options) {
+                Ok(p) => p,
+                Err(e) => {
+                    st.error = Some(e);
                     return;
+                }
+            };
+            let files: Vec<PathBuf> = self
+                .project_files()
+                .into_iter()
+                .filter(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("py" | "pyi")))
+                .collect();
+            st.files_searched = files.len();
+            for path in files {
+                let text = match self.file_text(&path) {
+                    Ok(text) => text,
+                    Err(error) => {
+                        st.error = Some(error);
+                        continue;
+                    }
+                };
+                let matches = if let Some(db) = self.analysis_handle() {
+                    if self
+                        .tabs
+                        .iter()
+                        .any(|tab| tab.state.path.as_deref() == Some(path.as_path()))
+                    {
+                        db.set_file_text(&path, &text);
+                    }
+                    db.file_for_path(&path)
+                        .filter(|file| file.text.as_ref() == text)
+                        .map(|file| structural::search_with_analysis(&pattern, &db, &file))
+                        .unwrap_or_default()
+                } else {
+                    structural::search_text(&pattern, &text)
+                };
+                for m in matches {
+                    let start = usize::from(m.range.start()).min(text.len());
+                    let line = text[..start].matches('\n').count();
+                    let line_text = text.lines().nth(line).unwrap_or("").trim().to_string();
+                    st.results.push((path.clone(), line, line_text, m.range));
+                    if st.results.len() >= 2000 {
+                        return;
+                    }
                 }
             }
         }
@@ -209,67 +223,75 @@ impl IdeApp {
         if self.php_structural_mode() {
             return self.php_structural_replace_all(st);
         }
-        let Ok(pattern) = structural::compile(&st.pattern, &st.options) else {
+        #[cfg(not(feature = "python"))]
+        {
+            st.error =
+                Some("Open a PHP project to replace structurally without Python support".into());
             return 0;
-        };
-        st.error = None;
-        let files: Vec<PathBuf> = st
-            .results
-            .iter()
-            .map(|(p, _, _, _)| p.clone())
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let mut n = 0;
-        for path in files {
-            if let Some(i) = self
-                .tabs
+        }
+        #[cfg(feature = "python")]
+        {
+            let Ok(pattern) = structural::compile(&st.pattern, &st.options) else {
+                return 0;
+            };
+            st.error = None;
+            let files: Vec<PathBuf> = st
+                .results
                 .iter()
-                .position(|t| t.state.path.as_deref() == Some(path.as_path()))
-            {
-                if self.tabs[i].state.doc.is_read_only() {
-                    st.error = Some(format!("{} is read-only", path.display()));
-                    continue;
-                }
-                let text = self.tabs[i].state.doc.text();
-                #[cfg(feature = "python")]
-                let edits = if let Some(db) = self.analysis_handle() {
-                    db.set_file_text(&path, &text);
-                    db.file_for_path(&path)
-                        .map(|file| {
-                            structural::replace_with_analysis(&pattern, &st.replacement, &db, &file)
-                        })
-                        .unwrap_or_default()
+                .map(|(p, _, _, _)| p.clone())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let mut n = 0;
+            for path in files {
+                if let Some(i) = self
+                    .tabs
+                    .iter()
+                    .position(|t| t.state.path.as_deref() == Some(path.as_path()))
+                {
+                    if self.tabs[i].state.doc.is_read_only() {
+                        st.error = Some(format!("{} is read-only", path.display()));
+                        continue;
+                    }
+                    let text = self.tabs[i].state.doc.text();
+                    let edits = if let Some(db) = self.analysis_handle() {
+                        db.set_file_text(&path, &text);
+                        db.file_for_path(&path)
+                            .map(|file| {
+                                structural::replace_with_analysis(
+                                    &pattern,
+                                    &st.replacement,
+                                    &db,
+                                    &file,
+                                )
+                            })
+                            .unwrap_or_default()
+                    } else {
+                        structural::replace_text(&pattern, &st.replacement, &text)
+                    };
+                    if edits.is_empty() {
+                        continue;
+                    }
+                    n += edits.len();
+                    self.snapshot(i, "Before structural replace");
+                    self.tabs[i]
+                        .state
+                        .apply_text_edits(edits, "Structural replace");
                 } else {
-                    structural::replace_text(&pattern, &st.replacement, &text)
-                };
-                #[cfg(not(feature = "python"))]
-                let edits = structural::replace_text(&pattern, &st.replacement, &text);
-                if edits.is_empty() {
-                    continue;
-                }
-                n += edits.len();
-                self.snapshot(i, "Before structural replace");
-                self.tabs[i]
-                    .state
-                    .apply_text_edits(edits, "Structural replace");
-            } else {
-                #[cfg(feature = "python")]
-                let result = replace_closed_structural_filtered(
-                    &path,
-                    &pattern,
-                    &st.replacement,
-                    self.analysis_handle().as_deref(),
-                );
-                #[cfg(not(feature = "python"))]
-                let result = replace_closed_structural_filtered(&path, &pattern, &st.replacement);
-                match result {
-                    Ok(count) => n += count,
-                    Err(error) => st.error = Some(error),
+                    let result = replace_closed_structural_filtered(
+                        &path,
+                        &pattern,
+                        &st.replacement,
+                        self.analysis_handle().as_deref(),
+                    );
+                    match result {
+                        Ok(count) => n += count,
+                        Err(error) => st.error = Some(error),
+                    }
                 }
             }
+            n
         }
-        n
     }
 
     pub(super) fn structural_dialog(&mut self, ctx: &egui::Context, mut st: Box<StructuralState>) {
@@ -309,7 +331,10 @@ impl IdeApp {
                     let templates = if php_mode {
                         rustphp_semantic::php::structural::templates()
                     } else {
-                        structural::builtin_templates()
+                        #[cfg(feature = "python")]
+                        { structural::builtin_templates() }
+                        #[cfg(not(feature = "python"))]
+                        { Vec::new() }
                     };
                     for (name, pat) in templates {
                         if ui.selectable_label(false, format!("{name}  —  {pat}")).clicked() {
@@ -342,7 +367,11 @@ impl IdeApp {
                 ui.add(egui::TextEdit::multiline(&mut st.replacement).font(egui::TextStyle::Monospace).desired_rows(3).desired_width(f32::INFINITY));
             }
             ui.collapsing("Placeholder filters", |ui| {
-                if let Ok(pattern) = structural::compile(&st.pattern, &PatternOptions::default()) {
+                if php_mode {
+                    ui.label("PHP structural placeholder filters are not supported yet.");
+                } else {
+                    #[cfg(feature = "python")]
+                    if let Ok(pattern) = structural::compile(&st.pattern, &PatternOptions::default()) {
                     let names = pattern.placeholder_names();
                     if !names.contains(&st.filter_name) { st.filter_name = names.first().cloned().unwrap_or_default(); }
                     egui::ComboBox::from_id_salt("ssr_filter_name").selected_text(&st.filter_name).show_ui(ui, |ui| {
@@ -363,11 +392,15 @@ impl IdeApp {
                         ui.small("Script: text.contains(\"name\") && count >= 1; ==, !=, starts_with, ends_with, &&, ||. No Python execution.");
                         ui.small("Type filters use inferred expression types; unknown types do not match.");
                     }
+                    }
+                    #[cfg(not(feature = "python"))]
+                    ui.label("Open a PHP project for native structural search.");
                 }
             });
             ui.horizontal(|ui| {
                 ui.label("Saved name:"); ui.text_edit_singleline(&mut st.library_name);
-                ui.checkbox(&mut st.inspection, "Use as Structural search inspection");
+                ui.add_enabled(!php_mode, egui::Checkbox::new(&mut st.inspection, "Use as Structural search inspection"))
+                    .on_disabled_hover_text("PHP structural inspections are not available yet");
                 save_template = ui.add_enabled(library_ok, egui::Button::new("Save template")).clicked();
                 delete_template = ui.add_enabled(library.iter().any(|t| t.name == st.library_name), egui::Button::new("Delete template")).clicked();
             });
@@ -378,7 +411,7 @@ impl IdeApp {
                 if st.replace_mode && ui.add_enabled(!st.results.is_empty(), egui::Button::new("Replace All")).clicked() {
                     do_replace = true;
                 }
-                do_inspect = ui.add_enabled(library.iter().any(|rule| rule.inspection), egui::Button::new("Run saved inspections in project")).clicked();
+                do_inspect = ui.add_enabled(!php_mode && library.iter().any(|rule| rule.inspection), egui::Button::new("Run saved inspections in project")).clicked();
                 if let Some(e) = &st.error {
                     ui.colored_label(theme.error, e);
                 } else if st.files_searched > 0 {
@@ -415,7 +448,7 @@ impl IdeApp {
                     replacement: st.replacement.clone(),
                     replace: st.replace_mode,
                     options: st.options.clone(),
-                    inspection: st.inspection,
+                    inspection: st.inspection && !php_mode,
                 });
             }
             if let Err(error) = structural::save_library(&library_path, &library) {
@@ -472,6 +505,7 @@ fn replace_closed_structural(
     result
 }
 
+#[cfg(feature = "python")]
 fn replace_closed_structural_filtered(
     path: &Path,
     pattern: &structural::Pattern,
@@ -503,6 +537,7 @@ pub(super) fn structural_library_path() -> PathBuf {
     Settings::config_dir().join("structural-templates.json")
 }
 
+#[cfg(feature = "python")]
 fn optional_filter(ui: &mut egui::Ui, label: &str, value: &mut Option<String>) {
     ui.horizontal(|ui| {
         ui.label(label);
@@ -640,6 +675,44 @@ mod php_only_tests {
             "<?php\r\n$user->persist();\r\n$label = 'π';\r\n".as_bytes()
         );
         assert_eq!(std::fs::read_to_string(&anchor).unwrap(), "<?php\n");
+    }
+
+    #[test]
+    fn php_only_structural_routes_reject_unsupported_engines_and_filters() {
+        let mut app = IdeApp::new(Settings::default(), None);
+        let mut state = StructuralState::default();
+        app.structural_search(&mut state);
+        assert!(state
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("PHP project")));
+        assert!(state.results.is_empty());
+        assert_eq!(app.structural_replace_all(&mut state), 0);
+        assert!(state
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("PHP project")));
+
+        app.push_tab(crate::editor::EditorState::from_text(
+            "<?php $user->save();",
+            Language::Php,
+        ));
+        state.pattern = "$o$->save()".into();
+        state
+            .options
+            .constraints
+            .insert("o".into(), structural::Constraint::default());
+        app.structural_search(&mut state);
+        assert_eq!(
+            state.error.as_deref(),
+            Some("PHP structural placeholder filters are not supported")
+        );
+        assert!(state.results.is_empty());
+        assert_eq!(app.structural_replace_all(&mut state), 0);
+        assert_eq!(
+            state.error.as_deref(),
+            Some("PHP structural placeholder filters are not supported")
+        );
     }
 }
 
