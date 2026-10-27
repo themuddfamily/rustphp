@@ -897,8 +897,9 @@ impl TestRun {
                 debug_events,
             )
         }
+    }
 
-        /// Spawns a prepared test command and owns its process tree; the output
+    /// Spawns a prepared test command and owns its process tree; the output
         /// is turned into events by `mode`.
         #[allow(clippy::too_many_arguments)]
         pub(crate) fn spawn_owned(
@@ -985,7 +986,6 @@ impl TestRun {
                 debug_events,
             })
         }
-    }
 
     /// Drains pending events (non-blocking). After [`TestEvent::Exited`] has
     /// been returned nothing more follows.

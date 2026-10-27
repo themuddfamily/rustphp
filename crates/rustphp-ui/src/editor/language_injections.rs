@@ -2,10 +2,9 @@
 use super::state::EditorState;
 use rustphp_core::{TextRange, TextSize};
 use rustphp_highlight::{HighlightTag, Span};
-use rustphp_syntax::{
-    ast::{self, AstNode},
-    Parse,
-};
+#[cfg(feature = "python")]
+use rustphp_syntax::ast::{self, AstNode};
+use rustphp_syntax::Parse;
 use rustphp_text::DocumentId;
 
 const MAX_SOURCE: usize = 1024 * 1024;
