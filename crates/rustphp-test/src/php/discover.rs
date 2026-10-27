@@ -368,11 +368,70 @@ pub fn discover_phpunit(source: &str, rel: &str) -> Vec<(PhpTest, Vec<PhpTest>)>
     out
 }
 
+/// Read literal groups and dataset markers from a Pest call's modifier chain.
+/// Only modifiers attached to this call count; nested callback bodies and
+/// unrelated statements must not lend it their `with` or `group` calls.
+fn pest_modifiers(tokens: &[(Token, usize)], call: usize) -> (bool, Vec<String>) {
+    let mut nesting = 0usize;
+    let mut end = call + 1;
+    while let Some((token, _)) = tokens.get(end) {
+        match token {
+            Token::Punct('(') | Token::Punct('{') | Token::Punct('[') => nesting += 1,
+            Token::Punct(')') | Token::Punct('}') | Token::Punct(']') => {
+                nesting = nesting.saturating_sub(1);
+                if nesting == 0 {
+                    end += 1;
+                    break;
+                }
+            }
+            _ => {}
+        }
+        end += 1;
+    }
+    let mut with = false;
+    let mut groups = Vec::new();
+    while matches!(tokens.get(end).map(|t| &t.0), Some(Token::Punct('-')))
+        && matches!(tokens.get(end + 1).map(|t| &t.0), Some(Token::Punct('>')))
+    {
+        let Some((Token::Word(method), _)) = tokens.get(end + 2) else {
+            break;
+        };
+        if !matches!(tokens.get(end + 3).map(|t| &t.0), Some(Token::Punct('('))) {
+            break;
+        }
+        with |= method == "with";
+        let group = method == "group";
+        end += 4;
+        let mut depth = 1usize;
+        while let Some((token, _)) = tokens.get(end) {
+            match token {
+                Token::Punct('(') | Token::Punct('[') | Token::Punct('{') => depth += 1,
+                Token::Punct(')') | Token::Punct(']') | Token::Punct('}') => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end += 1;
+                        break;
+                    }
+                }
+                Token::Str(name) if group && depth == 1 => groups.push(name.clone()),
+                _ => {}
+            }
+            end += 1;
+        }
+        if depth != 0 {
+            break;
+        }
+    }
+    (with, groups)
+}
+
 /// Pest tests of a file: `test('x')`, `it('x')` (named `it x`), nested in
-/// `describe('group')` blocks; `->with(…)` marks datasets.
+/// `describe('group')` blocks; `->with(…)` marks datasets. Literal `->group`
+/// modifiers and file-level `uses()->group(…)` annotate each discovered test.
 pub fn discover_pest(source: &str, rel: &str) -> Vec<PhpTest> {
     let tokens = tokens(source);
     let mut out = Vec::new();
+    let mut file_groups = Vec::new();
     let mut depth = 0usize;
     // (describe name, depth of its closure body)
     let mut describes: Vec<(String, usize)> = Vec::new();
@@ -391,6 +450,17 @@ pub fn discover_pest(source: &str, rel: &str) -> Vec<PhpTest> {
                     describes.pop();
                 }
                 depth = depth.saturating_sub(1);
+            }
+            Token::Word(word)
+                if word == "uses"
+                    && depth == 0
+                    && !matches!(
+                        i.checked_sub(1).map(|p| &tokens[p].0),
+                        Some(Token::Punct('>')) | Some(Token::Punct(':')) | Some(Token::Word(_))
+                    )
+                    && matches!(tokens.get(i + 1), Some((Token::Punct('('), _))) =>
+            {
+                file_groups.extend(pest_modifiers(&tokens, i).1);
             }
             Token::Word(word)
                 if matches!(word.as_str(), "it" | "test" | "describe")
@@ -417,27 +487,7 @@ pub fn discover_pest(source: &str, rel: &str) -> Vec<PhpTest> {
                         }
                         id.push_str("::");
                         id.push_str(&name);
-                        // `->with(` after the call's closing parenthesis (same statement).
-                        let mut with = false;
-                        let mut nesting = 0i32;
-                        let mut j = i + 1;
-                        while let Some((t, _)) = tokens.get(j) {
-                            match t {
-                                Token::Punct('(') | Token::Punct('{') | Token::Punct('[') => {
-                                    nesting += 1
-                                }
-                                Token::Punct(')') | Token::Punct('}') | Token::Punct(']') => {
-                                    nesting -= 1
-                                }
-                                Token::Punct(';') if nesting <= 0 => break,
-                                Token::Word(w) if w == "with" && nesting == 0 => with = true,
-                                _ => {}
-                            }
-                            if nesting < 0 {
-                                break;
-                            }
-                            j += 1;
-                        }
+                        let (with, groups) = pest_modifiers(&tokens, i);
                         out.push(PhpTest {
                             id,
                             name,
@@ -448,7 +498,7 @@ pub fn discover_pest(source: &str, rel: &str) -> Vec<PhpTest> {
                             } else {
                                 Vec::new()
                             },
-                            groups: Vec::new(),
+                            groups,
                         });
                     }
                 }
@@ -456,6 +506,13 @@ pub fn discover_pest(source: &str, rel: &str) -> Vec<PhpTest> {
             _ => {}
         }
         i += 1;
+    }
+    for test in &mut out {
+        for group in &file_groups {
+            if !test.groups.contains(group) {
+                test.groups.push(group.clone());
+            }
+        }
     }
     out
 }
@@ -667,5 +724,34 @@ $x->it('not a test');
         let item = discover_php_file(Path::new("/p"), Path::new("/p/tests/P.php"), source).unwrap();
         assert_eq!(item.children[2].id, "tests/P.php::division");
         assert_eq!(item.children[2].children[1].children[0].name, "deep");
+    }
+
+    #[test]
+    fn pest_extension_groups_and_modifier_chains() {
+        let source = include_str!("../../tests/fixtures/php/pest_extension.php");
+        let found = discover_pest(source, "tests/Feature/Extension.php");
+        assert_eq!(found.len(), 3);
+        assert_eq!(found[0].id, "tests/Feature/Extension.php::first");
+        assert_eq!(found[0].data_providers, ["with"]);
+        assert_eq!(found[0].groups, ["fast", "database", "feature"]);
+        assert_eq!(
+            found[1].id,
+            "tests/Feature/Extension.php::nested::it inherits the file group"
+        );
+        assert!(found[1].data_providers.is_empty());
+        assert_eq!(found[1].groups, ["database", "feature"]);
+        assert_eq!(found[2].groups, ["nested", "database", "feature"]);
+    }
+
+    #[test]
+    fn pest_does_not_borrow_modifiers_from_another_statement() {
+        let found = discover_pest(
+            "<?php test('one', fn () => true); helper()->with([1])->group('foreign'); test('two', fn () => true)->skip()->group('own');",
+            "tests/P.php",
+        );
+        assert_eq!(found.len(), 2);
+        assert!(found[0].data_providers.is_empty());
+        assert!(found[0].groups.is_empty());
+        assert_eq!(found[1].groups, ["own"]);
     }
 }
