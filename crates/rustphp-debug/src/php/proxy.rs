@@ -4,10 +4,13 @@
 //! connections with that key to the IDE.
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use super::dbgp::quote_arg;
+
+const MAX_REPLY_BYTES: usize = 64 * 1024;
+const PROXY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The proxy's answer to `proxyinit` / `proxystop`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -21,16 +24,33 @@ pub struct ProxyReply {
 
 /// Parses a proxy reply: XML, with or without DBGp `LENGTH\0…\0` framing.
 pub fn parse_reply(raw: &[u8]) -> Result<ProxyReply, String> {
-    let mut text = String::from_utf8_lossy(raw).into_owned();
-    if let Some((length, rest)) = text.split_once('\0') {
-        if length.trim().chars().all(|c| c.is_ascii_digit()) && !length.trim().is_empty() {
-            text = rest.to_string();
+    let xml = if let Some(separator) = raw.iter().position(|byte| *byte == 0) {
+        let prefix = &raw[..separator];
+        if prefix.is_empty() || !prefix.iter().all(u8::is_ascii_digit) {
+            return Err("invalid DBGp proxy reply length".into());
         }
+        let length = std::str::from_utf8(prefix)
+            .ok()
+            .and_then(|number| number.parse::<usize>().ok())
+            .filter(|length| *length <= MAX_REPLY_BYTES)
+            .ok_or("invalid DBGp proxy reply length")?;
+        if raw.len() != separator + 1 + length + 1 || raw.last() != Some(&0) {
+            return Err("incomplete DBGp proxy reply frame".into());
+        }
+        &raw[separator + 1..separator + 1 + length]
+    } else {
+        raw
+    };
+    if xml.len() > MAX_REPLY_BYTES {
+        return Err("DBGp proxy reply exceeds the size limit".into());
     }
-    let text = text.trim_end_matches('\0').trim();
+    let text = std::str::from_utf8(xml).map_err(|_| "invalid DBGp proxy reply encoding")?;
     let document =
-        roxmltree::Document::parse(text).map_err(|e| format!("invalid proxy reply: {e}"))?;
+        roxmltree::Document::parse(text.trim()).map_err(|e| format!("invalid proxy reply: {e}"))?;
     let root = document.root_element();
+    if !matches!(root.tag_name().name(), "proxyinit" | "proxystop") {
+        return Err("unexpected DBGp proxy reply element".into());
+    }
     let attr = |name: &str| root.attribute(name).map(str::to_string);
     let error = root
         .descendants()
@@ -57,13 +77,61 @@ pub fn parse_reply(raw: &[u8]) -> Result<ProxyReply, String> {
 }
 
 fn exchange(proxy: &str, command: &str) -> anyhow::Result<ProxyReply> {
-    let mut stream = TcpStream::connect(proxy)?;
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let addresses = proxy.to_socket_addrs()?;
+    let mut last_error = None;
+    let mut stream = None;
+    for address in addresses {
+        match TcpStream::connect_timeout(&address, PROXY_TIMEOUT) {
+            Ok(connection) => {
+                stream = Some(connection);
+                break;
+            }
+            Err(error) => last_error = Some(error),
+        }
+    }
+    let mut stream = stream.ok_or_else(|| {
+        last_error.map_or_else(
+            || anyhow::anyhow!("the DBGp proxy address has no usable endpoints"),
+            anyhow::Error::from,
+        )
+    })?;
+    stream.set_read_timeout(Some(PROXY_TIMEOUT))?;
+    stream.set_write_timeout(Some(PROXY_TIMEOUT))?;
     let mut bytes = command.as_bytes().to_vec();
     bytes.push(0);
     stream.write_all(&bytes)?;
     let mut reply = Vec::new();
-    let _ = stream.read_to_end(&mut reply);
+    let mut chunk = [0_u8; 4096];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(size) => {
+                reply.extend_from_slice(&chunk[..size]);
+                anyhow::ensure!(
+                    reply.len() <= MAX_REPLY_BYTES + 8,
+                    "DBGp proxy reply exceeds the size limit"
+                );
+                if let Some(separator) = reply.iter().position(|byte| *byte == 0) {
+                    // A framed reply is complete at the declared byte length and trailing NUL.
+                    if reply[..separator].iter().all(u8::is_ascii_digit) {
+                        let length = std::str::from_utf8(&reply[..separator])?.parse::<usize>()?;
+                        anyhow::ensure!(
+                            length <= MAX_REPLY_BYTES,
+                            "DBGp proxy reply exceeds the size limit"
+                        );
+                        if reply.len() >= separator + 1 + length + 1 {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                } else if parse_reply(&reply).is_ok() {
+                    break;
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
     anyhow::ensure!(
         !reply.is_empty(),
         "the DBGp proxy closed the connection without a reply"
@@ -133,6 +201,42 @@ mod tests {
         );
         let error = register(&proxy, 9003, "taken").unwrap_err().to_string();
         assert!(error.contains("IDE Key already exists"), "{error}");
+    }
+
+    #[test]
+    fn reads_a_reply_without_waiting_for_proxy_disconnect() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let (release, wait) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut byte = [0];
+            while stream.read(&mut byte).unwrap() == 1 && byte[0] != 0 {}
+            let xml = r#"<proxyinit success="1" idekey="team"/>"#;
+            let frame = format!("{}\0{xml}\0", xml.len());
+            for portion in frame.as_bytes().chunks(5) {
+                stream.write_all(portion).unwrap();
+            }
+            wait.recv_timeout(Duration::from_secs(2)).unwrap();
+        });
+        let result = register(&address, 9003, "team");
+        release.send(()).unwrap();
+        server.join().unwrap();
+        assert_eq!(result.unwrap().idekey.as_deref(), Some("team"));
+    }
+
+    #[test]
+    fn rejects_corrupted_or_unbounded_frames() {
+        for bytes in [
+            b"5\0<proxyinit success=\"1\"/>\0".as_slice(),
+            b"999999\0<proxyinit success=\"1\"/>\0",
+            b"<unexpected success=\"1\"/>",
+            b"<proxyinit success=\"1\"/>\0",
+        ] {
+            assert!(parse_reply(bytes).is_err(), "accepted {bytes:?}");
+        }
+        let oversized = vec![b' '; MAX_REPLY_BYTES + 1];
+        assert!(parse_reply(&oversized).is_err());
     }
 
     #[test]
