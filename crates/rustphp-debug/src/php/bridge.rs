@@ -320,10 +320,9 @@ fn handle(
         }
         "completions" => {
             let text = args["text"].as_str().unwrap_or_default();
-            let column = args["column"]
-                .as_u64()
-                .map_or(text.chars().count() + 1, |c| c as usize);
-            let before: String = text.chars().take(column.saturating_sub(1)).collect();
+            let line = args["line"].as_u64().unwrap_or(1) as usize;
+            let column = args["column"].as_u64().map(|c| c as usize);
+            let before = completion_input(text, line, column);
             let start = before
                 .rfind(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$' || c == '\\'))
                 .map_or(0, |i| {
@@ -462,9 +461,29 @@ fn handle(
     })
 }
 
+fn completion_input(text: &str, line: usize, column: Option<usize>) -> String {
+    let source_line = text.split('\n').nth(line.saturating_sub(1)).unwrap_or("");
+    source_line
+        .chars()
+        .take(
+            column
+                .unwrap_or(source_line.chars().count() + 1)
+                .saturating_sub(1),
+        )
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn php_console_completion_uses_the_requested_line_and_character_column() {
+        let text = "$first = 1;\n$théme + $other";
+        assert_eq!(completion_input(text, 2, Some(7)), "$théme");
+        assert_eq!(completion_input(text, 2, None), "$théme + $other");
+        assert_eq!(completion_input(text, 3, Some(1)), "");
+    }
 
     #[test]
     fn reads_framed_messages() {
