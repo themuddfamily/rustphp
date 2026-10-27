@@ -900,92 +900,92 @@ impl TestRun {
     }
 
     /// Spawns a prepared test command and owns its process tree; the output
-        /// is turned into events by `mode`.
-        #[allow(clippy::too_many_arguments)]
-        pub(crate) fn spawn_owned(
-            id: u64,
-            framework: Framework,
-            mut cmd: std::process::Command,
-            command_line: String,
-            project_root: &Path,
-            interpreter: &Path,
-            mode: Mode,
-            pending: Vec<TestEvent>,
-            reporter_dir: tempfile::TempDir,
-            debug_events: Option<crate::debug_events::DebugEvents>,
-        ) -> anyhow::Result<TestRun> {
-            cmd.stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            rustphp_run::ProcessTree::prepare(&mut cmd);
-            let mut child = cmd.spawn().with_context(|| {
-                format!(
-                    "Cannot run program \"{}\"",
-                    cmd.get_program().to_string_lossy()
-                )
-            })?;
-            let tree = match rustphp_run::ProcessTree::new(&mut child) {
-                Ok(tree) => Arc::new(tree),
-                Err(error) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(error).context("Cannot own test process tree");
+    /// is turned into events by `mode`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn spawn_owned(
+        id: u64,
+        framework: Framework,
+        mut cmd: std::process::Command,
+        command_line: String,
+        project_root: &Path,
+        interpreter: &Path,
+        mode: Mode,
+        pending: Vec<TestEvent>,
+        reporter_dir: tempfile::TempDir,
+        debug_events: Option<crate::debug_events::DebugEvents>,
+    ) -> anyhow::Result<TestRun> {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        rustphp_run::ProcessTree::prepare(&mut cmd);
+        let mut child = cmd.spawn().with_context(|| {
+            format!(
+                "Cannot run program \"{}\"",
+                cmd.get_program().to_string_lossy()
+            )
+        })?;
+        let tree = match rustphp_run::ProcessTree::new(&mut child) {
+            Ok(tree) => Arc::new(tree),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error).context("Cannot own test process tree");
+            }
+        };
+        let (tx, rx) = channel();
+        if let Some(out) = child.stdout.take() {
+            spawn_reader(out, false, tx.clone());
+        } else {
+            let _ = tx.send(Raw::Eof);
+        }
+        if let Some(err) = child.stderr.take() {
+            spawn_reader(err, true, tx.clone());
+        } else {
+            let _ = tx.send(Raw::Eof);
+        }
+        let child = Arc::new(Mutex::new(child));
+        let watcher = child.clone();
+        let watcher_tree = tree.clone();
+        std::thread::spawn(move || {
+            let status = loop {
+                let r = watcher.lock().map(|mut c| watcher_tree.poll(&mut c));
+                match r {
+                    Ok(Ok(Some(s))) => break s,
+                    Ok(Ok(None)) => std::thread::sleep(Duration::from_millis(30)),
+                    Ok(Err(_)) => {
+                        if let Ok(mut child) = watcher.lock() {
+                            watcher_tree.force(&mut child);
+                        }
+                        let _ = tx.send(Raw::Exited(-1));
+                        return;
+                    }
+                    Err(_) => return,
                 }
             };
-            let (tx, rx) = channel();
-            if let Some(out) = child.stdout.take() {
-                spawn_reader(out, false, tx.clone());
-            } else {
-                let _ = tx.send(Raw::Eof);
-            }
-            if let Some(err) = child.stderr.take() {
-                spawn_reader(err, true, tx.clone());
-            } else {
-                let _ = tx.send(Raw::Eof);
-            }
-            let child = Arc::new(Mutex::new(child));
-            let watcher = child.clone();
-            let watcher_tree = tree.clone();
-            std::thread::spawn(move || {
-                let status = loop {
-                    let r = watcher.lock().map(|mut c| watcher_tree.poll(&mut c));
-                    match r {
-                        Ok(Ok(Some(s))) => break s,
-                        Ok(Ok(None)) => std::thread::sleep(Duration::from_millis(30)),
-                        Ok(Err(_)) => {
-                            if let Ok(mut child) = watcher.lock() {
-                                watcher_tree.force(&mut child);
-                            }
-                            let _ = tx.send(Raw::Exited(-1));
-                            return;
-                        }
-                        Err(_) => return,
-                    }
-                };
-                let code = status.code().unwrap_or(-1);
-                let _ = tx.send(Raw::Exited(code));
-            });
-            Ok(TestRun {
-                id,
-                framework,
-                command_line,
-                project_root: project_root.to_path_buf(),
-                started: Instant::now(),
-                interpreter: interpreter.to_path_buf(),
-                rx,
-                child: Some(child),
-                tree,
-                mode,
-                pending,
-                eofs: 0,
-                exit_code: None,
-                finished: false,
-                done_seen: false,
-                failed_seen: false,
-                _reporter_dir: reporter_dir,
-                debug_events,
-            })
-        }
+            let code = status.code().unwrap_or(-1);
+            let _ = tx.send(Raw::Exited(code));
+        });
+        Ok(TestRun {
+            id,
+            framework,
+            command_line,
+            project_root: project_root.to_path_buf(),
+            started: Instant::now(),
+            interpreter: interpreter.to_path_buf(),
+            rx,
+            child: Some(child),
+            tree,
+            mode,
+            pending,
+            eofs: 0,
+            exit_code: None,
+            finished: false,
+            done_seen: false,
+            failed_seen: false,
+            _reporter_dir: reporter_dir,
+            debug_events,
+        })
+    }
 
     /// Drains pending events (non-blocking). After [`TestEvent::Exited`] has
     /// been returned nothing more follows.

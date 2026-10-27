@@ -628,44 +628,51 @@ impl Fragment {
                 original,
             });
         }
-        let source = state.doc.text();
-        let parse = rustphp_syntax::parse(&source);
-        let current = target(
-            &source,
-            &parse,
-            injection.content.start(),
-            injection.language,
-        )
-        .ok_or("Fragment must own a complete plain string")?;
-        if current.literal != injection.literal || current.content != injection.content {
-            return Err("Stale injected range".into());
+        #[cfg(not(feature = "python"))]
+        {
+            Err("Python string injection requires the python feature".into())
         }
-        let original = source
-            .get(usize::from(injection.literal.start())..usize::from(injection.literal.end()))
-            .ok_or("Stale injected range")?
-            .to_owned();
-        if original.len() > MAX_FRAGMENT + 8 {
-            return Err("Injected fragment is too large".into());
+        #[cfg(feature = "python")]
+        {
+            let source = state.doc.text();
+            let parse = rustphp_syntax::parse(&source);
+            let current = target(
+                &source,
+                &parse,
+                injection.content.start(),
+                injection.language,
+            )
+            .ok_or("Fragment must own a complete plain string")?;
+            if current.literal != injection.literal || current.content != injection.content {
+                return Err("Stale injected range".into());
+            }
+            let original = source
+                .get(usize::from(injection.literal.start())..usize::from(injection.literal.end()))
+                .ok_or("Stale injected range")?
+                .to_owned();
+            if original.len() > MAX_FRAGMENT + 8 {
+                return Err("Injected fragment is too large".into());
+            }
+            let prefix = original.bytes().take_while(u8::is_ascii_alphabetic).count();
+            let is_raw = original[..prefix].bytes().any(|b| matches!(b, b'r' | b'R'));
+            let raw = source
+                .get(usize::from(injection.content.start())..usize::from(injection.content.end()))
+                .ok_or("Stale injected content")?;
+            if !valid_decoding(raw, is_raw) {
+                return Err(
+                    "Invalid, surrogate or named Unicode escapes cannot be edited safely".into(),
+                );
+            }
+            let text = decoded_map(raw, is_raw).0;
+            Ok(Self {
+                path: state.path.clone(),
+                document: state.doc.identity(),
+                version: state.doc.version(),
+                injection,
+                text,
+                original,
+            })
         }
-        let prefix = original.bytes().take_while(u8::is_ascii_alphabetic).count();
-        let is_raw = original[..prefix].bytes().any(|b| matches!(b, b'r' | b'R'));
-        let raw = source
-            .get(usize::from(injection.content.start())..usize::from(injection.content.end()))
-            .ok_or("Stale injected content")?;
-        if !valid_decoding(raw, is_raw) {
-            return Err(
-                "Invalid, surrogate or named Unicode escapes cannot be edited safely".into(),
-            );
-        }
-        let text = decoded_map(raw, is_raw).0;
-        Ok(Self {
-            path: state.path.clone(),
-            document: state.doc.identity(),
-            version: state.doc.version(),
-            injection,
-            text,
-            original,
-        })
     }
     /// A decoded line maps through escapes to its captured host byte range.
     pub fn host_line(&self, state: &EditorState, line0: usize) -> Option<usize> {
