@@ -1,5 +1,6 @@
 //! RustPHP IDE — Python lexer, parser and lossless syntax tree (roadmap §2.1).
 
+#[cfg(feature = "python")]
 pub mod ast;
 pub mod blade;
 #[cfg(feature = "python")]
@@ -18,6 +19,7 @@ pub mod lexer;
 #[cfg(not(feature = "python"))]
 #[path = "lexer_disabled.rs"]
 pub mod lexer;
+pub mod literal_text;
 #[cfg(feature = "python")]
 pub mod parser;
 #[cfg(not(feature = "python"))]
