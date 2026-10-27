@@ -1330,6 +1330,29 @@ pub fn parse_failure_location(traceback: &str, project_root: &Path) -> Option<(P
 mod tests {
     use super::*;
 
+    #[test]
+    fn php_teamcity_mode_keeps_root_relative_results_without_python_reporter() {
+        let mut mode = Mode::TeamCity(Box::new(crate::php::teamcity::TeamCityParser::new(
+            Path::new("/project"),
+        )));
+        let Mode::TeamCity(parser) = &mut mode else {
+            unreachable!();
+        };
+        let id = "tests/Unit/CalcTest.php::Tests\\Unit\\CalcTest::testSums";
+        let started = parser.line(
+            "##teamcity[testStarted name='testSums' locationHint='php_qn:///project/tests/Unit/CalcTest.php::\\Tests\\Unit\\CalcTest::testSums']",
+            false,
+        );
+        assert!(started
+            .iter()
+            .any(|event| { matches!(event, TestEvent::Started(actual) if actual == id) }));
+        let finished = parser.line("##teamcity[testFinished name='testSums']", false);
+        assert!(finished.iter().any(|event| {
+            matches!(event, TestEvent::Result(result) if result.id == id && result.outcome == Outcome::Passed)
+        }));
+    }
+
+    #[cfg(feature = "python")]
     const SAMPLE: &str = r#"import unittest
 
 
@@ -1354,10 +1377,12 @@ class SampleCase(unittest.TestCase):
         raise RuntimeError("boom")
 "#;
 
+    #[cfg(feature = "python")]
     fn required_providers() -> bool {
         std::env::var("RUSTPHP_REQUIRE_PROVIDER_TESTS").is_ok_and(|value| value == "1")
     }
 
+    #[cfg(feature = "python")]
     fn python() -> Option<PathBuf> {
         if required_providers() {
             let path = PathBuf::from(
@@ -1376,6 +1401,7 @@ class SampleCase(unittest.TestCase):
             .or_else(|| which::which("python").ok())
     }
 
+    #[cfg(feature = "python")]
     fn provider_available(available: bool, provider: &str, python: &Path) -> bool {
         assert!(
             !required_providers() || available,
@@ -1385,6 +1411,7 @@ class SampleCase(unittest.TestCase):
         available
     }
 
+    #[cfg(feature = "python")]
     fn require_module(python: &Path, module: &str) {
         let output = std::process::Command::new(python)
             .args([
@@ -1401,6 +1428,7 @@ class SampleCase(unittest.TestCase):
         );
     }
 
+    #[cfg(feature = "python")]
     fn run_to_end(run: &mut TestRun) -> Vec<TestEvent> {
         let start = Instant::now();
         let mut events = Vec::new();
@@ -1415,6 +1443,7 @@ class SampleCase(unittest.TestCase):
         events
     }
 
+    #[cfg(feature = "python")]
     fn result<'a>(events: &'a [TestEvent], id: &str) -> &'a TestResult {
         events
             .iter()
@@ -1425,6 +1454,7 @@ class SampleCase(unittest.TestCase):
             .unwrap_or_else(|| panic!("no result for {id}; events: {events:#?}"))
     }
 
+    #[cfg(feature = "python")]
     fn assert_started_before_result(events: &[TestEvent], id: &str) {
         let s = events
             .iter()
@@ -1437,6 +1467,7 @@ class SampleCase(unittest.TestCase):
         assert!(s < r, "start of {id} must precede its result");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn unittest_end_to_end() {
         let Some(py) = python() else {
@@ -1515,6 +1546,7 @@ class SampleCase(unittest.TestCase):
         assert!(run.poll().is_empty());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn pytest_end_to_end() {
         let Some(py) = python() else {
@@ -1613,6 +1645,7 @@ class SampleCase(unittest.TestCase):
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn pytest_selects_single_test_by_node_id() {
         let Some(py) = python() else { return };
@@ -1644,6 +1677,7 @@ class SampleCase(unittest.TestCase):
         assert!(matches!(events.last(), Some(TestEvent::Exited(0))));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn unittest_selects_single_test_by_node_id() {
         let Some(py) = python() else { return };
@@ -1705,6 +1739,7 @@ def test_never_runs_with_x():
     pass
 "#;
 
+    #[cfg(feature = "python")]
     fn options_project() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -1716,6 +1751,7 @@ def test_never_runs_with_x():
         (dir, root)
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn pytest_honours_run_options() {
         let Some(py) = python() else { return };
@@ -1789,6 +1825,7 @@ def test_never_runs_with_x():
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn unittest_honours_run_options() {
         let Some(py) = python() else { return };
@@ -1918,6 +1955,7 @@ def test_never_runs_with_x():
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn test_runs_collect_runtime_types_beside_the_reporter() {
         let Some(py) = python() else { return };
@@ -2020,12 +2058,14 @@ class Case(unittest.TestCase):
         self.assertTrue(False)
 "#;
 
+    #[cfg(feature = "python")]
     fn comparison_of(events: &[TestEvent], id: &str) -> Option<(String, String)> {
         last_result(events, id)
             .comparison()
             .map(|(e, a)| (e.to_string(), a.to_string()))
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn pytest_reports_compared_values() {
         let Some(py) = python() else { return };
@@ -2080,6 +2120,7 @@ class Case(unittest.TestCase):
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn unittest_reports_compared_values() {
         let Some(py) = python() else { return };
@@ -2121,6 +2162,7 @@ class Case(unittest.TestCase):
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn broken_module_reports_an_error_result() {
         let Some(py) = python() else { return };
@@ -2177,6 +2219,7 @@ class Keywords(unittest.TestCase):
 
     /// The equality-capturing wrappers accept every call the assertions
     /// accept (keyword arguments included), in unittest and pytest runs.
+    #[cfg(feature = "python")]
     #[test]
     fn equality_capture_keeps_keyword_arguments() {
         let Some(py) = python() else { return };
@@ -2300,6 +2343,7 @@ def test_teardown_error(broken_teardown):
     /// "Click to see difference" shows the comparison of the assert that
     /// failed: one that failed earlier (and was caught) or in another phase
     /// of the test is not offered.
+    #[cfg(feature = "python")]
     #[test]
     fn pytest_comparison_belongs_to_the_failing_assert() {
         let Some(py) = python() else { return };
@@ -2365,6 +2409,7 @@ def test_teardown_error(broken_teardown):
     /// The discovery arguments of `python -m unittest discover` in a
     /// configuration's Parameters work in the Test Runner (they used to be
     /// taken as test names: "cannot import *_test.py").
+    #[cfg(feature = "python")]
     #[test]
     fn unittest_discovery_arguments() {
         let Some(py) = python() else { return };
@@ -2459,6 +2504,7 @@ def test_teardown_error(broken_teardown):
         }
     }
 
+    #[cfg(feature = "python")]
     fn copy_dir(src: &Path, dst: &Path) {
         std::fs::create_dir_all(dst).unwrap();
         for entry in std::fs::read_dir(src).unwrap().flatten() {
@@ -2474,6 +2520,7 @@ def test_teardown_error(broken_teardown):
     }
 
     /// A copy of `tests/fixtures/<kind>/project` in a temp dir.
+    #[cfg(feature = "python")]
     fn fixture_project(kind: &str) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -2489,6 +2536,7 @@ def test_teardown_error(broken_teardown):
 
     /// `(id, outcome)` of the final result of every test, in first-result
     /// order (live trial runs report problems twice: early, then with details).
+    #[cfg(feature = "python")]
     fn results_of(events: &[TestEvent]) -> Vec<(String, Outcome)> {
         let mut out: Vec<(String, Outcome)> = Vec::new();
         for e in events {
@@ -2502,6 +2550,7 @@ def test_teardown_error(broken_teardown):
         out
     }
 
+    #[cfg(feature = "python")]
     fn last_result<'a>(events: &'a [TestEvent], id: &str) -> &'a TestResult {
         events
             .iter()
@@ -2513,6 +2562,7 @@ def test_teardown_error(broken_teardown):
             .unwrap_or_else(|| panic!("no result for {id}; events: {events:#?}"))
     }
 
+    #[cfg(feature = "python")]
     fn done_of(events: &[TestEvent]) -> Summary {
         events
             .iter()
@@ -2674,6 +2724,7 @@ def test_teardown_error(broken_teardown):
     }
 
     /// The interpreter for behave tests: `RUSTPHP_BEHAVE_PYTHON` or python3.
+    #[cfg(feature = "python")]
     fn behave_python() -> Option<PathBuf> {
         let py = if required_providers() {
             python().expect("required Python")
@@ -2693,6 +2744,7 @@ def test_teardown_error(broken_teardown):
         }
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn behave_end_to_end() {
         let Some(py) = behave_python() else { return };
@@ -2753,6 +2805,7 @@ def test_teardown_error(broken_teardown):
         assert!(!events.iter().any(|e| matches!(e, TestEvent::Failed(_))));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn behave_runs_selected_scenarios() {
         let Some(py) = behave_python() else { return };
@@ -2803,6 +2856,7 @@ def test_teardown_error(broken_teardown):
         assert!(matches!(events.last(), Some(TestEvent::Exited(0))));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn behave_edge_cases_end_to_end() {
         let Some(py) = behave_python() else { return };
@@ -2837,6 +2891,7 @@ def test_teardown_error(broken_teardown):
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn behave_missing_is_reported() {
         let Some(py) = python() else { return };
@@ -2947,6 +3002,7 @@ def test_teardown_error(broken_teardown):
     /// QA: the gutter ▶ of a method ran `file::method` (no class); pytest
     /// answered "ERROR: not found" and the Tests window showed a green
     /// "no tests ran". The class-qualified id runs the test.
+    #[cfg(feature = "python")]
     #[test]
     #[ignore = "requires explicit RUSTPHP_REQUIRE_PROVIDER_TESTS=1 and configured pytest/xdist/pytest-cov"]
     fn configured_pytest_xdist_and_cov_use_real_worker_protocol_and_coverage() {
@@ -3045,6 +3101,7 @@ def test_actual(value):
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     #[ignore = "requires explicit RUSTPHP_REQUIRE_PROVIDER_TESTS=1 and configured real tox/virtualenv"]
     fn configured_tox_reports_real_environment_outcomes_and_metadata() {
@@ -3115,6 +3172,7 @@ commands = python -c "import sys; print('ACTUAL_TOX_BAD'); sys.exit(3)"
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn pytest_target_that_is_not_found_fails_the_run() {
         let Some(py) = python() else { return };
@@ -3173,6 +3231,7 @@ commands = python -c "import sys; print('ACTUAL_TOX_BAD'); sys.exit(3)"
         );
         assert_eq!(relative_target(root, "pkg.mod.Case"), "pkg.mod.Case");
     }
+    #[cfg(feature = "python")]
     #[test]
     fn doctest_stdlib_results_preserve_failure_diff_selection_and_shared_example_globals() {
         let Some(py) = python() else { return };
@@ -3224,6 +3283,7 @@ commands = python -c "import sys; print('ACTUAL_TOX_BAD'); sys.exit(3)"
             Outcome::Passed
         );
     }
+    #[cfg(feature = "python")]
     #[test]
     fn doctest_option_flags_skips_errors_and_package_members_are_real_runner_nodes() {
         let Some(py) = python() else { return };
