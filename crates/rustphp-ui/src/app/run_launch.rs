@@ -543,42 +543,51 @@ impl IdeApp {
                 vec![t.trim().to_string()]
             }
         };
-        let (mut targets, keywords, framework) =
-            if let Some(framework) = metadata_test_framework(&launch) {
-                let spec = launch.type_options.as_ref().unwrap();
-                let targets = if matches!(framework, Framework::Trial | Framework::Behave) {
-                    target_list(&spec.target_argument())
-                } else {
-                    Vec::new()
-                };
-                let keywords = if framework == Framework::Trial {
-                    spec.keywords.clone()
-                } else {
-                    String::new()
-                };
-                (targets, keywords, framework)
+        let (mut targets, keywords, framework) = if let Some(framework) =
+            metadata_test_framework(&launch)
+        {
+            let spec = launch.type_options.as_ref().unwrap();
+            let targets = if matches!(framework, Framework::Trial | Framework::Behave) {
+                target_list(&spec.target_argument())
             } else {
-                match &launch.kind {
-                    RunConfigKind::Pytest { target, keywords } => {
-                        let targets = target_list(target);
-                        let framework = if cfg.temporary {
+                Vec::new()
+            };
+            let keywords = if framework == Framework::Trial {
+                spec.keywords.clone()
+            } else {
+                String::new()
+            };
+            (targets, keywords, framework)
+        } else {
+            match &launch.kind {
+                RunConfigKind::Pytest { target, keywords } => {
+                    let targets = target_list(target);
+                    let framework = if cfg.temporary {
+                        #[cfg(not(feature = "python"))]
+                        {
+                            self.set_status("Python test discovery requires the python feature");
+                            return;
+                        }
+                        #[cfg(feature = "python")]
+                        {
                             self.configured_test_framework().unwrap_or_else(|| {
                                 rustphp_test::detect_framework_for(&root, &targets, Some(&interp))
                             })
-                        } else {
-                            Framework::Pytest
-                        };
-                        (targets, keywords.clone(), framework)
-                    }
-                    RunConfigKind::Unittest { target } => {
-                        (target_list(target), String::new(), Framework::Unittest)
-                    }
-                    RunConfigKind::PythonModule { module } if module == "doctest" => {
-                        (Vec::new(), String::new(), Framework::Doctest)
-                    }
-                    _ => return,
+                        }
+                    } else {
+                        Framework::Pytest
+                    };
+                    (targets, keywords.clone(), framework)
                 }
-            };
+                RunConfigKind::Unittest { target } => {
+                    (target_list(target), String::new(), Framework::Unittest)
+                }
+                RunConfigKind::PythonModule { module } if module == "doctest" => {
+                    (Vec::new(), String::new(), Framework::Doctest)
+                }
+                _ => return,
+            }
+        };
         let mut args = Vec::new();
         if !keywords.trim().is_empty() {
             args.push("-k".to_string());
@@ -675,54 +684,64 @@ impl IdeApp {
         let RunConfigKind::Pytest { target, .. } = &cfg.kind else {
             return Some(cfg);
         };
-        if !cfg.temporary {
-            return Some(self.process_test_preferences(cfg, Framework::Pytest));
+        #[cfg(not(feature = "python"))]
+        {
+            self.set_status("Python test discovery requires the python feature");
+            return None;
         }
-        let root = self.project_root();
-        let routed = self.launch_cfg(&cfg);
-        let interp = routed.interpreter.clone().or_else(|| {
-            self.project
-                .as_ref()
-                .and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone()))
-        });
-        let targets = if target.trim().is_empty() {
-            Vec::new()
-        } else {
-            vec![target.trim().to_string()]
-        };
-        match self.preferred_test_framework(&root).unwrap_or_else(|| {
-            rustphp_test::detect_framework_for(&root, &targets, interp.as_deref())
-        }) {
-            Framework::Pytest => Some(self.process_test_preferences(cfg, Framework::Pytest)),
-            Framework::Unittest => {
-                let mut c = cfg.clone();
-                c.kind = RunConfigKind::Unittest {
-                    target: target.clone(),
-                };
-                Some(c)
+        #[cfg(feature = "python")]
+        {
+            if !cfg.temporary {
+                return Some(self.process_test_preferences(cfg, Framework::Pytest));
             }
-            other => {
-                use rustphp_project::configuration_types::{ConfigurationSpec, ConfigurationType};
-                let kind = match other {
-                    Framework::Nose => ConfigurationType::Nose,
-                    Framework::Nose2 => ConfigurationType::Nose2,
-                    Framework::Doctest => ConfigurationType::Doctest,
-                    Framework::Trial => ConfigurationType::Trial,
-                    Framework::Behave => ConfigurationType::Behave,
-                    Framework::Lettuce => ConfigurationType::Lettuce,
-                    Framework::Tox => ConfigurationType::Tox,
-                    _ => unreachable!(),
-                };
-                let mut spec = ConfigurationSpec::new(kind);
-                spec.target = target.clone();
-                match spec.materialize_at(&cfg, &root) {
-                    Ok(mut adapted) => {
-                        adapted.type_options = Some(spec);
-                        self.process_test_cfg(adapted)
-                    }
-                    Err(error) => {
-                        self.set_status(error);
-                        None
+            let root = self.project_root();
+            let routed = self.launch_cfg(&cfg);
+            let interp = routed.interpreter.clone().or_else(|| {
+                self.project
+                    .as_ref()
+                    .and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone()))
+            });
+            let targets = if target.trim().is_empty() {
+                Vec::new()
+            } else {
+                vec![target.trim().to_string()]
+            };
+            match self.preferred_test_framework(&root).unwrap_or_else(|| {
+                rustphp_test::detect_framework_for(&root, &targets, interp.as_deref())
+            }) {
+                Framework::Pytest => Some(self.process_test_preferences(cfg, Framework::Pytest)),
+                Framework::Unittest => {
+                    let mut c = cfg.clone();
+                    c.kind = RunConfigKind::Unittest {
+                        target: target.clone(),
+                    };
+                    Some(c)
+                }
+                other => {
+                    use rustphp_project::configuration_types::{
+                        ConfigurationSpec, ConfigurationType,
+                    };
+                    let kind = match other {
+                        Framework::Nose => ConfigurationType::Nose,
+                        Framework::Nose2 => ConfigurationType::Nose2,
+                        Framework::Doctest => ConfigurationType::Doctest,
+                        Framework::Trial => ConfigurationType::Trial,
+                        Framework::Behave => ConfigurationType::Behave,
+                        Framework::Lettuce => ConfigurationType::Lettuce,
+                        Framework::Tox => ConfigurationType::Tox,
+                        _ => unreachable!(),
+                    };
+                    let mut spec = ConfigurationSpec::new(kind);
+                    spec.target = target.clone();
+                    match spec.materialize_at(&cfg, &root) {
+                        Ok(mut adapted) => {
+                            adapted.type_options = Some(spec);
+                            self.process_test_cfg(adapted)
+                        }
+                        Err(error) => {
+                            self.set_status(error);
+                            None
+                        }
                     }
                 }
             }

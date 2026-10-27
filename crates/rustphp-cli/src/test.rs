@@ -353,9 +353,14 @@ fn execute(
     }
     let python = interpreter(args, &root)?;
     if args.probe_framework {
-        let detected = rustphp_test::detect_framework_for(&root, &args.targets, Some(&python));
-        writeln!(out, "{}", detected.label()).map_err(|error| error.to_string())?;
-        return Ok(0);
+        #[cfg(not(feature = "python"))]
+        return Err("Python test framework probing requires the python feature".into());
+        #[cfg(feature = "python")]
+        {
+            let detected = rustphp_test::detect_framework_for(&root, &args.targets, Some(&python));
+            writeln!(out, "{}", detected.label()).map_err(|error| error.to_string())?;
+            return Ok(0);
+        }
     }
     let cancelled = cancellation()?;
     let token = rustphp_core::CancellationToken::new();

@@ -11,9 +11,12 @@
 use std::path::{Path, PathBuf};
 
 use rustphp_project::{RunConfig, RunConfigKind};
+#[cfg(feature = "python")]
 use rustphp_syntax::ast::{self, AstNode};
 use rustphp_syntax::Parse;
-use rustphp_test::{discover_parsed_in, TestItem, TestKind};
+#[cfg(feature = "python")]
+use rustphp_test::discover_parsed_in;
+use rustphp_test::{TestItem, TestKind};
 
 /// How a configuration is launched.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -106,6 +109,7 @@ fn line_of(starts: &[usize], offset: usize) -> usize {
     starts.partition_point(|&s| s <= offset).saturating_sub(1)
 }
 
+#[cfg(feature = "python")]
 fn definitions(text: &str, parse: &Parse) -> Vec<Definition> {
     let starts = line_starts(text);
     let bytes = text.as_bytes();
@@ -143,11 +147,13 @@ fn definitions(text: &str, parse: &Parse) -> Vec<Definition> {
 
 /// Every test of the file with its extent. Outside test files only
 /// `*TestCase` subclasses (and their contents) count.
+#[cfg(feature = "python")]
 pub fn located_tests(root: &Path, path: &Path, text: &str) -> Vec<LocatedTest> {
     located_tests_in(root, path, text, &rustphp_syntax::parse(text))
 }
 
 /// [`located_tests`] with the file's parse tree (an editor's cached one).
+#[cfg(feature = "python")]
 pub fn located_tests_in(root: &Path, path: &Path, text: &str, parse: &Parse) -> Vec<LocatedTest> {
     let items = discover_parsed_in(root, path, text, parse);
     if items.is_empty() {
@@ -194,7 +200,17 @@ pub fn located_tests_in(root: &Path, path: &Path, text: &str, parse: &Parse) -> 
 
 /// Lines (0-based, sorted) that show a ▶ marker and what each runs.
 pub fn gutter_targets(root: &Path, path: &Path, text: &str) -> Vec<(usize, GutterTarget)> {
-    gutter_targets_in(root, path, text, &rustphp_syntax::parse(text))
+    if rustphp_run::php::is_php_script(path) {
+        return php_gutter_targets(root, path, text);
+    }
+    #[cfg(feature = "python")]
+    {
+        gutter_targets_in(root, path, text, &rustphp_syntax::parse(text))
+    }
+    #[cfg(not(feature = "python"))]
+    {
+        Vec::new()
+    }
 }
 
 /// [`gutter_targets`] with the file's parse tree (an editor's cached one,
@@ -208,79 +224,86 @@ pub fn gutter_targets_in(
     if rustphp_run::php::is_php_script(path) {
         return php_gutter_targets(root, path, text);
     }
-    let mut out: Vec<(usize, GutterTarget)> = Vec::new();
-    for test in rustphp_syntax::doctest::discover(text, parse) {
-        if let Some(first) = test.lines.first() {
-            let line = text[..usize::from(first.prompt.start())]
-                .bytes()
-                .filter(|byte| *byte == b'\n')
-                .count();
+    #[cfg(feature = "python")]
+    {
+        let mut out: Vec<(usize, GutterTarget)> = Vec::new();
+        for test in rustphp_syntax::doctest::discover(text, parse) {
+            if let Some(first) = test.lines.first() {
+                let line = text[..usize::from(first.prompt.start())]
+                    .bytes()
+                    .filter(|byte| *byte == b'\n')
+                    .count();
+                out.push((
+                    line,
+                    GutterTarget::SelectedDoctest {
+                        qualified: test.qualified,
+                    },
+                ));
+            }
+        }
+        let starts = line_starts(text);
+        for guard in parse
+            .syntax_node()
+            .descendants()
+            .filter_map(ast::IfStmt::cast)
+        {
+            let Some(condition) = guard.condition() else {
+                continue;
+            };
+            let compact: String = condition
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(|node| node.into_token())
+                .filter(|token| {
+                    !token.kind().is_trivia() && token.kind() != rustphp_syntax::SyntaxKind::NEWLINE
+                })
+                .map(|token| token.text().to_string())
+                .collect();
+            let compact = compact.trim_start_matches('(').trim_end_matches(')');
+            if matches!(
+                compact,
+                "__name__==\"__main__\""
+                    | "__name__=='__main__'"
+                    | "\"__main__\"==__name__"
+                    | "'__main__'==__name__"
+            ) {
+                out.push((
+                    line_of(&starts, guard.syntax().text_range().start().into()),
+                    GutterTarget::Script,
+                ));
+            }
+        }
+        for t in located_tests_in(root, path, text, parse) {
             out.push((
-                line,
-                GutterTarget::SelectedDoctest {
-                    qualified: test.qualified,
+                t.line,
+                GutterTarget::Test {
+                    id: t.id,
+                    name: t.name,
+                    kind: t.kind,
                 },
             ));
         }
-    }
-    let starts = line_starts(text);
-    for guard in parse
-        .syntax_node()
-        .descendants()
-        .filter_map(ast::IfStmt::cast)
-    {
-        let Some(condition) = guard.condition() else {
-            continue;
-        };
-        let compact: String = condition
-            .syntax()
-            .descendants_with_tokens()
-            .filter_map(|node| node.into_token())
-            .filter(|token| {
-                !token.kind().is_trivia() && token.kind() != rustphp_syntax::SyntaxKind::NEWLINE
-            })
-            .map(|token| token.text().to_string())
-            .collect();
-        let compact = compact.trim_start_matches('(').trim_end_matches(')');
-        if matches!(
-            compact,
-            "__name__==\"__main__\""
-                | "__name__=='__main__'"
-                | "\"__main__\"==__name__"
-                | "'__main__'==__name__"
-        ) {
-            out.push((
-                line_of(&starts, guard.syntax().text_range().start().into()),
-                GutterTarget::Script,
-            ));
-        }
-    }
-    for t in located_tests_in(root, path, text, parse) {
-        out.push((
-            t.line,
-            GutterTarget::Test {
-                id: t.id,
-                name: t.name,
-                kind: t.kind,
-            },
-        ));
-    }
-    // (`#%%` cells have their own ▶, which runs the cell in the Python Console.)
-    if out.is_empty()
-        && !text.trim().is_empty()
-        && crate::editor::console_code::cell_marker_lines(text).is_empty()
-    {
-        // A script without a main guard: the first statement line.
-        if let Some(first) = text
-            .lines()
-            .position(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+        // (`#%%` cells have their own ▶, which runs the cell in the Python Console.)
+        if out.is_empty()
+            && !text.trim().is_empty()
+            && crate::editor::console_code::cell_marker_lines(text).is_empty()
         {
-            out.push((first, GutterTarget::Script));
+            // A script without a main guard: the first statement line.
+            if let Some(first) = text
+                .lines()
+                .position(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+            {
+                out.push((first, GutterTarget::Script));
+            }
         }
+        out.sort_by_key(|(l, _)| *l);
+        out.dedup_by_key(|(l, _)| *l);
+        out
     }
-    out.sort_by_key(|(l, _)| *l);
-    out.dedup_by_key(|(l, _)| *l);
-    out
+    #[cfg(not(feature = "python"))]
+    {
+        Vec::new()
+    }
 }
 
 /// The target of the ▶ on `line0`.
@@ -292,6 +315,7 @@ pub fn target_at(root: &Path, path: &Path, text: &str, line0: usize) -> Option<G
 }
 
 /// The innermost test whose definition contains `line0`.
+#[cfg(feature = "python")]
 pub fn test_containing(root: &Path, path: &Path, text: &str, line0: usize) -> Option<LocatedTest> {
     located_tests(root, path, text)
         .into_iter()
@@ -496,6 +520,7 @@ pub fn file_config(root: &Path, path: &Path, text: &str) -> RunConfig {
         }
         return php_config(root, path);
     }
+    #[cfg(feature = "python")]
     if rustphp_test::is_test_file_in(root, path) && !located_tests(root, path, text).is_empty() {
         return RunConfig::for_pytest(&relative(root, path), root);
     }
@@ -520,28 +545,33 @@ pub fn context_config(root: &Path, path: &Path, text: &str, caret_line0: usize) 
         }
         return file_config(root, path, text);
     }
-    let starts = line_starts(text);
-    let parse = rustphp_syntax::parse(text);
-    for doctest in rustphp_syntax::doctest::discover(text, &parse) {
-        if line_of(&starts, doctest.literal.start().into()) <= caret_line0
-            && caret_line0 <= line_of(&starts, doctest.literal.end().into())
-        {
-            return config_for_target(
-                root,
-                path,
-                &GutterTarget::SelectedDoctest {
-                    qualified: doctest.qualified,
-                },
-            );
-        }
-    }
-    match located_tests_in(root, path, text, &parse)
-        .into_iter()
-        .filter(|test| test.first_line <= caret_line0 && caret_line0 <= test.last_line)
-        .min_by_key(|test| test.last_line - test.first_line)
+    #[cfg(not(feature = "python"))]
+    return file_config(root, path, text);
+    #[cfg(feature = "python")]
     {
-        Some(t) => test_config(&t.id, root),
-        None => file_config(root, path, text),
+        let starts = line_starts(text);
+        let parse = rustphp_syntax::parse(text);
+        for doctest in rustphp_syntax::doctest::discover(text, &parse) {
+            if line_of(&starts, doctest.literal.start().into()) <= caret_line0
+                && caret_line0 <= line_of(&starts, doctest.literal.end().into())
+            {
+                return config_for_target(
+                    root,
+                    path,
+                    &GutterTarget::SelectedDoctest {
+                        qualified: doctest.qualified,
+                    },
+                );
+            }
+        }
+        match located_tests_in(root, path, text, &parse)
+            .into_iter()
+            .filter(|test| test.first_line <= caret_line0 && caret_line0 <= test.last_line)
+            .min_by_key(|test| test.last_line - test.first_line)
+        {
+            Some(t) => test_config(&t.id, root),
+            None => file_config(root, path, text),
+        }
     }
 }
 
