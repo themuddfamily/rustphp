@@ -79,6 +79,7 @@ pub fn inspect_with_inputs(source: &str, path: &Path, inputs: &Inputs) -> Vec<Pr
             );
         }
     }
+    #[cfg(feature = "python")]
     if name == "__init__.py"
         && path
             .parent()
@@ -197,6 +198,7 @@ pub fn inspect_with_inputs(source: &str, path: &Path, inputs: &Inputs) -> Vec<Pr
             );
         }
     }
+    #[cfg(feature = "python")]
     if inputs.django_complete
         && (ext == "djhtml"
             || (inputs.django_template_engine
@@ -719,6 +721,7 @@ pub fn inspect_json_schema(source: &str, schema: &serde_json::Value) -> Vec<Prob
     super::schema_engine::inspect(source, schema, None, &super::SchemaSnapshot::default())
 }
 
+#[cfg(feature = "python")]
 fn django_template(source: &str, inputs: &Inputs, out: &mut Vec<Problem>) {
     use rustphp_syntax::template::{self, Dialect, Kind};
     let document = template::parse(source, Dialect::Django);
@@ -830,9 +833,62 @@ fn django_template(source: &str, inputs: &Inputs, out: &mut Vec<Problem>) {
     }
 }
 
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_document_fixtures {
+    use super::*;
+
+    #[test]
+    fn python_framework_diagnostics_are_absent_but_shared_documents_remain() {
+        let inputs = Inputs {
+            namespace_roots: vec![PathBuf::from("/project/namespace")],
+            django_complete: true,
+            django_template_engine: true,
+            ..Default::default()
+        };
+        let package = inspect_with_inputs("", Path::new("/project/namespace/__init__.py"), &inputs);
+        assert!(!package
+            .iter()
+            .any(|p| p.diagnostic.code.as_str() == "NamespacePackage"));
+        let template = inspect_with_inputs(
+            "{% mystery %}",
+            Path::new("/project/templates/view.html"),
+            &inputs,
+        );
+        assert!(!template
+            .iter()
+            .any(|p| p.diagnostic.code.as_str() == "DjangoTemplate"));
+        let docker = inspect_with_inputs("FROM php\n", Path::new("Dockerfile"), &inputs);
+        assert!(docker
+            .iter()
+            .any(|p| p.diagnostic.code.as_str() == "Dockerfile"));
+    }
+}
+
 #[cfg(all(test, feature = "python"))]
 mod data_document_fixtures {
     use super::*;
+    #[test]
+    fn python_framework_documents_remain_inspected_with_feature_enabled() {
+        let inputs = Inputs {
+            namespace_roots: vec![PathBuf::from("/project/namespace")],
+            django_complete: true,
+            django_template_engine: true,
+            ..Default::default()
+        };
+        let package = inspect_with_inputs("", Path::new("/project/namespace/__init__.py"), &inputs);
+        assert!(package
+            .iter()
+            .any(|p| p.diagnostic.code.as_str() == "NamespacePackage"));
+        let template = inspect_with_inputs(
+            "{% mystery %}",
+            Path::new("/project/templates/view.html"),
+            &inputs,
+        );
+        assert!(template
+            .iter()
+            .any(|p| p.diagnostic.code.as_str() == "DjangoTemplate"));
+    }
+
     #[test]
     fn requirement_conflicts_are_normalized_and_conditional_pins_not_conflated() {
         let issues=inspect("my_pkg==1.0\nmy-pkg==2\nconditional==1; sys_platform == 'win32'\nconditional==2; sys_platform == 'linux'\n",Path::new("requirements.txt"));
