@@ -1,7 +1,8 @@
 //! RustPHP IDE — syntax highlighting and color schemes (roadmap §1.1, §2.3).
 //!
-//! Python keeps lexical coloring on broken code and refines declarations,
-//! annotations, decorators and docstrings with the lossless syntax tree.
+//! With the opt-in `python` feature, Python keeps lexical coloring on broken
+//! code and refines declarations, annotations, decorators and docstrings with
+//! the lossless syntax tree.
 //! Besides Python, the
 //! bundled languages (JSON, YAML, TOML, INI, Markdown, HTML/XML, CSS,
 //! JavaScript/TypeScript, shell, reStructuredText, requirements.txt,
@@ -30,6 +31,7 @@ pub mod jsx;
 pub mod markdown;
 pub mod neon;
 pub mod php;
+#[cfg(feature = "python")]
 pub mod python;
 pub mod requirements;
 pub mod rst;
@@ -51,6 +53,7 @@ pub use jsx::highlight_jsx;
 pub use markdown::highlight_markdown;
 pub use neon::highlight_neon;
 pub use php::{highlight_php, highlight_php_with_outer};
+#[cfg(feature = "python")]
 pub use python::{highlight_python, highlight_python_with_parse};
 pub use requirements::highlight_requirements;
 pub use rst::highlight_rst;
@@ -207,6 +210,7 @@ pub struct Span {
 /// extensions such as `"phtml"`). Unknown names yield no spans.
 pub fn highlight_for(language: &str, src: &str) -> Vec<Span> {
     match language.trim().to_ascii_lowercase().as_str() {
+        #[cfg(feature = "python")]
         "python" | "py" | "pyi" => highlight_python(src),
         "php" | "phtml" | "php3" | "php4" | "php5" | "php7" | "php8" | "phps" | "inc"
         | "module" | "install" | "theme" | "profile" | "engine" => highlight_php(src),
@@ -253,7 +257,10 @@ mod tests {
 
     #[test]
     fn dispatch_by_name() {
+        #[cfg(feature = "python")]
         assert!(!highlight_for("Python", "import os\n").is_empty());
+        #[cfg(not(feature = "python"))]
+        assert!(highlight_for("Python", "import os\n").is_empty());
         assert!(!highlight_for("JSON", "{\"a\": 1}").is_empty());
         assert!(!highlight_for("yaml", "a: 1\n").is_empty());
         assert!(!highlight_for("TypeScript", "const x: number = 1;").is_empty());

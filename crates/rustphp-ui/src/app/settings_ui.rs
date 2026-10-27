@@ -11,7 +11,9 @@ use crate::a11y::AccessibleCombo;
 use crate::a11y::DialogWindow;
 use crate::i18n::tr_static;
 use egui::FontId;
-use rustphp_highlight::{highlight_python, HighlightTag, TextStyle};
+#[cfg(feature = "python")]
+use rustphp_highlight::highlight_python;
+use rustphp_highlight::{HighlightTag, TextStyle};
 
 #[cfg(test)]
 #[path = "settings_accessibility_tests.rs"]
@@ -1059,6 +1061,7 @@ const KNOWN_INTENTIONS: &[&str] = &[
     "Move import to top",
 ];
 
+#[cfg(feature = "python")]
 const PREVIEW: &str = r#"import os
 from dataclasses import dataclass
 
@@ -2759,7 +2762,17 @@ impl IdeApp {
     }
 
     fn scheme_preview(&self, ui: &mut egui::Ui) {
+        #[cfg(feature = "python")]
         self.scheme_preview_of(ui, PREVIEW, highlight_python(PREVIEW));
+        #[cfg(not(feature = "python"))]
+        {
+            const PHP_PREVIEW: &str = "<?php\n\nfinal class Point\n{\n    /** Calculate a distance. */\n    public function norm(float $x): float\n    {\n        return abs($x); // comment\n    }\n}\n";
+            self.scheme_preview_of(
+                ui,
+                PHP_PREVIEW,
+                rustphp_highlight::highlight_php(PHP_PREVIEW),
+            );
+        }
     }
 
     /// Renders `source` with `spans` in the scheme being edited.

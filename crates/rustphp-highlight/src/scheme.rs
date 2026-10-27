@@ -701,6 +701,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn actual_python_spans_select_custom_context_styles() {
         use HighlightTag::*;

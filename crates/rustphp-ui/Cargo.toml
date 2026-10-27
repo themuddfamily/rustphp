@@ -20,6 +20,7 @@ python = [
     "rustphp-format/python",
     "rustphp-analysis/python",
     "rustphp-syntax/python",
+    "rustphp-highlight/python",
     "rustphp-templates/python",
     "rustphp-project/python",
     "rustphp-console/python",

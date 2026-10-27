@@ -1450,6 +1450,7 @@ impl EditorState {
                         })
                         .collect()
                 }
+                #[cfg(feature = "python")]
                 Language::Cython => {
                     let text = self.doc.text();
                     let spans = rustphp_highlight::highlight_python(&text);

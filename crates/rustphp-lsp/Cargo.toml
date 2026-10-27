@@ -8,7 +8,7 @@ description = "RustPHP IDE: Language Server Protocol server exposing the Python 
 
 [features]
 default = []
-python = ["rustphp-semantic/python", "rustphp-analysis/python", "rustphp-refactor/python", "rustphp-search/python", "rustphp-format/python", "rustphp-templates/python"]
+python = ["rustphp-semantic/python", "rustphp-analysis/python", "rustphp-refactor/python", "rustphp-search/python", "rustphp-format/python", "rustphp-templates/python", "rustphp-highlight/python"]
 
 [dependencies]
 rustphp-core.workspace = true

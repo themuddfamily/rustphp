@@ -27,11 +27,22 @@ pub fn highlight(source: &str, extension: &str, engine: &str, data: &str) -> Vec
                     range: TextRange::new(start, TextSize::new(region.content.start as u32)),
                     tag: HighlightTag::Keyword,
                 });
+                #[cfg(feature = "python")]
                 for mut span in crate::highlight_python(&source[region.content.clone()]) {
                     let offset = TextSize::new(region.content.start as u32);
                     span.range =
                         TextRange::new(span.range.start() + offset, span.range.end() + offset);
                     overlay.push(span);
+                }
+                #[cfg(not(feature = "python"))]
+                if region.content.start < region.content.end {
+                    overlay.push(Span {
+                        range: TextRange::new(
+                            TextSize::new(region.content.start as u32),
+                            TextSize::new(region.content.end as u32),
+                        ),
+                        tag: HighlightTag::String,
+                    });
                 }
                 if region.content.end < region.range.end {
                     overlay.push(Span {
