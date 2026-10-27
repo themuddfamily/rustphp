@@ -1,6 +1,6 @@
-use rustphp_highlight::{
-    highlight_for, highlight_python, ColorScheme, HighlightTag as T, PYTHON_ATTRIBUTE_KEYS,
-};
+#[cfg(feature = "python")]
+use rustphp_highlight::{highlight_python, PYTHON_ATTRIBUTE_KEYS};
+use rustphp_highlight::{highlight_for, ColorScheme, HighlightTag as T};
 
 #[test]
 fn remaining_bundled_formats_have_distinct_lexical_roles() {
@@ -61,6 +61,7 @@ fn remaining_bundled_formats_have_distinct_lexical_roles() {
     assert!(highlight_for("plain text", "# untouched").is_empty());
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn all_external_python_keys_have_scheme_styles_and_specific_roles() {
     assert_eq!(PYTHON_ATTRIBUTE_KEYS.len(), 35);
@@ -87,6 +88,7 @@ fn all_external_python_keys_have_scheme_styles_and_specific_roles() {
     }
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn unicode_escape_validity_and_shared_external_string_key_are_actual() {
     for source in [

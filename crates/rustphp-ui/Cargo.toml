@@ -31,6 +31,7 @@ python = [
     "rustphp-spell/python",
     "rustphp-regex/python",
     "rustphp-grammar/python",
+    "rustphp-gherkin/python",
 ]
 # Genuine embedded WebView: WebView2 / WKWebView / WebKitGTK (X11 child hosting).
 native-web-preview = ["dep:wry", "dep:gtk"]

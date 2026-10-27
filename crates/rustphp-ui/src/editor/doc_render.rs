@@ -31,7 +31,9 @@ pub use self::php_blocks::{BlockKind, DocBlock, Span, SpanStyle};
 use egui::text::{CCursor, LayoutJob, TextFormat};
 use egui::{Color32, FontFamily, FontId, Painter, Pos2, Rect, Stroke, Vec2};
 use rustphp_core::TextSize;
-use rustphp_highlight::{ColorScheme, HighlightTag};
+use rustphp_highlight::ColorScheme;
+#[cfg(feature = "python")]
+use rustphp_highlight::HighlightTag;
 #[cfg(feature = "python")]
 use rustphp_semantic::doc_blocks::{self, BlockKind, DocBlock, Span, SpanStyle};
 use rustphp_semantic::php::{docs as php_docs, MemorySource, PhpDb};

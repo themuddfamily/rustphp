@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 use rustphp_highlight::{highlight_python, HighlightTag};
 #[test]
 fn maintained_local_variable_attribute_is_emitted_for_assignment_and_read() {

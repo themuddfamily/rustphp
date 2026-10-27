@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 use rustphp_highlight::{highlight_python, HighlightTag};
 #[test]
 fn module_and_class_acquisitions_bind_targets_before_body() {

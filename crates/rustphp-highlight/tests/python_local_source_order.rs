@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 use rustphp_highlight::{highlight_python, HighlightTag};
 fn tags(source: &str, name: &str) -> Vec<Option<HighlightTag>> {
     let spans = highlight_python(source);

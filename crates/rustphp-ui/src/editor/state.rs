@@ -2927,6 +2927,7 @@ fn overlay_spans(spans: Vec<Span>, range: TextRange, overlay: Vec<Span>) -> Vec<
 }
 
 /// Cython-only keywords and C types layered over Python highlighting.
+#[cfg(feature = "python")]
 fn cython_keyword_spans(text: &str) -> Vec<Span> {
     const KEYWORDS: &[&str] = &[
         "cdef",

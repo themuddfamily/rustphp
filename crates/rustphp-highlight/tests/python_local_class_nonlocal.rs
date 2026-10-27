@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 use rustphp_highlight::{highlight_python, HighlightTag};
 #[test]
 fn explicit_class_nonlocal_keeps_enclosing_function_cell_role() {

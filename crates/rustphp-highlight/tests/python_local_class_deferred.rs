@@ -1,3 +1,5 @@
+#![cfg(feature = "python")]
+
 use rustphp_highlight::{highlight_python, HighlightTag};
 fn role(source: &str, needle: &str) -> Option<HighlightTag> {
     let offset = source.find(needle).unwrap();
