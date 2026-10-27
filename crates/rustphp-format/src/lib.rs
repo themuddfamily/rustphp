@@ -29,11 +29,16 @@
 //! cargo run -p rustphp-format --example black_diff -- --black <venv>/bin/black
 //! ```
 
-use rustphp_core::{TextRange, TextSize};
+use rustphp_core::TextRange;
+#[cfg(any(feature = "python", test))]
+use rustphp_core::TextSize;
+#[cfg(feature = "python")]
 use rustphp_syntax::lexer::Token;
 use rustphp_syntax::literal_text::decode_string_literal;
+#[cfg(feature = "python")]
 use rustphp_syntax::rowan::NodeOrToken;
 use rustphp_syntax::SyntaxKind::{self, *};
+#[cfg(feature = "python")]
 use rustphp_syntax::SyntaxNode;
 
 pub mod candidate;
@@ -45,6 +50,7 @@ pub mod php_preview;
 pub mod python_style;
 pub mod style_policy;
 
+#[cfg(feature = "python")]
 mod black;
 #[cfg(feature = "python")]
 mod equiv;
@@ -86,6 +92,7 @@ pub struct FormatterTags {
     pub off: String,
     pub on: String,
 }
+#[cfg(feature = "python")]
 impl FormatterTags {
     fn is_off(&self, comment: &str) -> bool {
         !self.off.is_empty() && comment.contains(&self.off)
@@ -266,12 +273,8 @@ mod python_unavailable_tests {
 /// other combinations (single quotes, custom blank lines) use the simpler
 /// token-based formatter below. Like Black, the output uses the line
 /// separator that ends the first line of `src`.
+#[cfg(feature = "python")]
 pub fn format_source(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
-    if !cfg!(feature = "python") {
-        return Err(FormatError::SyntaxError(
-            "Python formatting requires the 'python' feature".into(),
-        ));
-    }
     let newline = newline_style(src);
     let normalized = normalize_newlines(src);
     let out = format_stable_lf(&normalized, opts)?;
@@ -282,8 +285,16 @@ pub fn format_source(src: &str, opts: &FormatOptions) -> Result<String, FormatEr
     })
 }
 
+#[cfg(not(feature = "python"))]
+pub fn format_source(_src: &str, _opts: &FormatOptions) -> Result<String, FormatError> {
+    Err(FormatError::SyntaxError(
+        "Python formatting requires the 'python' feature".into(),
+    ))
+}
+
 /// Public formatting publishes only a fixed point. Custom CST options use a
 /// bounded convergence pass; oscillating policies leave the source untouched.
+#[cfg(feature = "python")]
 fn format_stable_lf(source: &str, options: &FormatOptions) -> Result<String, FormatError> {
     // Changed-line coordinates belong to the original document. Never move the
     // selection by feeding an intermediate document back through those ranges.
@@ -341,6 +352,7 @@ fn format_stable_lf(source: &str, options: &FormatOptions) -> Result<String, For
 
 /// Black's choice of output line separator (`decode_bytes`): the one ending
 /// the first line (a lone `\r` inside that line means old Mac endings).
+#[cfg(feature = "python")]
 fn newline_style(src: &str) -> &'static str {
     let first = match src.find('\n') {
         Some(i) => &src[..=i],
@@ -366,6 +378,7 @@ fn newline_style(src: &str) -> &'static str {
 }
 
 /// [`format_source`] on text with `\n` line endings, producing `\n` endings.
+#[cfg(feature = "python")]
 fn format_lf(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
     // A UTF-8 byte-order mark stays in front of the formatted code, as with
     // Black (which reads and writes such files as `utf-8-sig`).
@@ -426,16 +439,12 @@ fn format_lf(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
 /// selection). Edits use the original source's byte offsets and line endings.
 /// Selections that cannot be reformatted without changing unselected lines or
 /// the program are refused.
+#[cfg(feature = "python")]
 pub fn format_range(
     src: &str,
     range: TextRange,
     opts: &FormatOptions,
 ) -> Result<Vec<(TextRange, String)>, FormatError> {
-    if !cfg!(feature = "python") {
-        return Err(FormatError::SyntaxError(
-            "Python formatting requires the 'python' feature".into(),
-        ));
-    }
     let normalized = normalize_newlines(src);
     // A CRLF pair becomes one LF. Offsets inside the pair map to the start
     // of that LF, so a selection ending there never includes the next line.
@@ -480,6 +489,18 @@ pub fn format_range(
     Ok(edits)
 }
 
+#[cfg(not(feature = "python"))]
+pub fn format_range(
+    _src: &str,
+    _range: TextRange,
+    _opts: &FormatOptions,
+) -> Result<Vec<(TextRange, String)>, FormatError> {
+    Err(FormatError::SyntaxError(
+        "Python formatting requires the 'python' feature".into(),
+    ))
+}
+
+#[cfg(feature = "python")]
 fn format_range_lf(
     src: &str,
     range: TextRange,
@@ -518,6 +539,7 @@ fn format_range_lf(
 
 /// The line hunks of the diff from `src` to `formatted` whose source lines
 /// touch the lines of `range`, as edits of `src`.
+#[cfg(feature = "python")]
 fn edits_touching(
     src: &str,
     formatted: &str,
@@ -680,10 +702,13 @@ fn check_equivalent(before: &SyntaxNode, out: &str) -> Result<(), FormatError> {
 }
 
 #[cfg(not(feature = "python"))]
-fn check_equivalent(_before: &SyntaxNode, _out: &str) -> Result<(), FormatError> {
-    Err(FormatError::SyntaxError(
-        "Python equivalence checking requires the 'python' feature".into(),
-    ))
+fn normalized_comment_without_black(comment: &str) -> String {
+    let comment = comment.trim_end();
+    let body = comment.strip_prefix('#').unwrap_or(comment);
+    match body.chars().next() {
+        None | Some(' ' | '!' | ':' | '#' | '\'') => comment.to_string(),
+        Some(_) => format!("# {body}"),
+    }
 }
 
 /// Preserve the ordered ledger of complete normalized source comments. Black
@@ -697,7 +722,16 @@ pub fn comments_preserved(source: &str, formatted: &str) -> bool {
         tokens
             .iter()
             .filter(|token| token.kind == COMMENT)
-            .map(|token| black::normalized_comment(&source[token.range]))
+            .map(|token| {
+                #[cfg(feature = "python")]
+                {
+                    black::normalized_comment(&source[token.range])
+                }
+                #[cfg(not(feature = "python"))]
+                {
+                    normalized_comment_without_black(&source[token.range])
+                }
+            })
             .collect()
     }
     fn directive(comment: &str) -> bool {
@@ -782,6 +816,7 @@ pub fn semantic_fingerprint(src: &str) -> Option<Vec<String>> {
     }
 }
 
+#[cfg(feature = "python")]
 fn uses_black_engine(opts: &FormatOptions) -> bool {
     opts.python == rustphp_settings::python_style::PythonStyle::default()
         && opts.tabs.is_none()
@@ -791,6 +826,7 @@ fn uses_black_engine(opts: &FormatOptions) -> bool {
         && opts.blank_lines_in_class == 1
 }
 
+#[cfg(feature = "python")]
 fn floor_char_boundary(s: &str, mut i: usize) -> usize {
     while i > 0 && !s.is_char_boundary(i) {
         i -= 1;
@@ -798,6 +834,7 @@ fn floor_char_boundary(s: &str, mut i: usize) -> usize {
     i
 }
 
+#[cfg(feature = "python")]
 fn suffix_char_boundary(s: &str, mut n: usize) -> usize {
     while n > 0 && !s.is_char_boundary(s.len() - n) {
         n -= 1;
@@ -805,6 +842,7 @@ fn suffix_char_boundary(s: &str, mut n: usize) -> usize {
     n
 }
 
+#[cfg(feature = "python")]
 fn normalize_newlines(src: &str) -> String {
     if src.contains('\r') {
         src.replace("\r\n", "\n").replace('\r', "\n")
@@ -818,6 +856,7 @@ fn normalize_newlines(src: &str) -> String {
 
 /// Role of a `:` token (decides the whitespace around it).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[cfg(feature = "python")]
 enum ColonRole {
     /// Opens a block (`if x:`); statements after it on the same line are split off.
     Block,
@@ -830,6 +869,7 @@ enum ColonRole {
 }
 
 #[derive(Clone, Debug)]
+#[cfg(feature = "python")]
 struct Tok {
     text: String,
     kind: SyntaxKind,
@@ -853,6 +893,7 @@ struct Tok {
 }
 
 #[derive(Clone, Debug, Default)]
+#[cfg(feature = "python")]
 struct LineAttrs {
     is_def: bool,
     is_decorator: bool,
@@ -869,6 +910,7 @@ struct LineAttrs {
 }
 
 #[derive(Clone, Debug)]
+#[cfg(feature = "python")]
 enum Item {
     Line {
         level: usize,
@@ -892,6 +934,7 @@ enum Item {
     },
 }
 
+#[cfg(feature = "python")]
 struct Scanner<'a> {
     src: &'a str,
     tokens: &'a [Token],
@@ -914,6 +957,7 @@ struct Scanner<'a> {
     items: Vec<Item>,
 }
 
+#[cfg(feature = "python")]
 fn token_line(line_starts: &[usize], offset: usize) -> usize {
     match line_starts.binary_search(&offset) {
         Ok(i) => i,
@@ -921,6 +965,7 @@ fn token_line(line_starts: &[usize], offset: usize) -> usize {
     }
 }
 
+#[cfg(feature = "python")]
 fn indent_width(text: &str) -> usize {
     let mut col = 0;
     for c in text.chars() {
@@ -932,6 +977,7 @@ fn indent_width(text: &str) -> usize {
     col
 }
 
+#[cfg(feature = "python")]
 const BLOCK_PARENTS: &[SyntaxKind] = &[
     FUNC_DEF,
     CLASS_DEF,
@@ -948,6 +994,7 @@ const BLOCK_PARENTS: &[SyntaxKind] = &[
     CASE_CLAUSE,
 ];
 
+#[cfg(feature = "python")]
 impl<'a> Scanner<'a> {
     fn new(
         src: &'a str,
@@ -1454,6 +1501,7 @@ impl<'a> Scanner<'a> {
 }
 
 /// Black's "simple" slice operand: names, literals and unary operators thereof.
+#[cfg(feature = "python")]
 fn slice_is_complex(slice: &SyntaxNode) -> bool {
     fn simple(n: &SyntaxNode) -> bool {
         match n.kind() {
@@ -1466,6 +1514,7 @@ fn slice_is_complex(slice: &SyntaxNode) -> bool {
 }
 
 /// Black's "simple power operand": names, numbers, attribute chains, unary minus of those.
+#[cfg(feature = "python")]
 fn power_is_simple(binary: &SyntaxNode) -> bool {
     fn simple(n: &SyntaxNode) -> bool {
         match n.kind() {
@@ -1477,14 +1526,17 @@ fn power_is_simple(binary: &SyntaxNode) -> bool {
     binary.children().all(|c| simple(&c))
 }
 
+#[cfg(feature = "python")]
 fn param_has_annotation(param: &SyntaxNode) -> bool {
     param.children().any(|c| c.kind() == ANNOTATION)
 }
 
+#[cfg(feature = "python")]
 fn fmt_directive(text: &str) -> &str {
     text.trim_start_matches('#').trim()
 }
 
+#[cfg(feature = "python")]
 fn is_fmt_off(text: &str) -> bool {
     matches!(
         fmt_directive(text),
@@ -1492,16 +1544,19 @@ fn is_fmt_off(text: &str) -> bool {
     )
 }
 
+#[cfg(feature = "python")]
 fn is_fmt_on(text: &str) -> bool {
     matches!(fmt_directive(text), "fmt: on" | "fmt:on" | "yapf: enable")
 }
 
+#[cfg(feature = "python")]
 fn is_fmt_skip(text: &str) -> bool {
     matches!(fmt_directive(text), "fmt: skip" | "fmt:skip")
 }
 
 /// `#comment` → `# comment`, trailing whitespace removed; shebangs, `#!`,
 /// `#:` and `##` style comments are kept as written.
+#[cfg(feature = "python")]
 fn normalize_comment(text: &str, at_file_start: bool) -> String {
     let text = text.trim_end();
     if at_file_start && text.starts_with("#!") {
@@ -1515,6 +1570,7 @@ fn normalize_comment(text: &str, at_file_start: bool) -> String {
 }
 
 /// Normalizes the quotes and prefix of a (non-f) string literal.
+#[cfg(feature = "python")]
 fn normalize_string(text: &str, style: QuoteStyle) -> String {
     let target = match style {
         QuoteStyle::Double => '"',
@@ -1593,9 +1649,12 @@ fn normalize_number(text: &str) -> String {
 // ---------------------------------------------------------------------------
 // Whitespace model & bracket pairing
 
+#[cfg(feature = "python")]
 const OPEN: &[SyntaxKind] = &[L_PAREN, L_BRACK, L_BRACE];
+#[cfg(feature = "python")]
 const CLOSE: &[SyntaxKind] = &[R_PAREN, R_BRACK, R_BRACE];
 
+#[cfg(feature = "python")]
 fn is_atom_end(k: SyntaxKind) -> bool {
     matches!(
         k,
@@ -1619,6 +1678,7 @@ fn is_atom_end(k: SyntaxKind) -> bool {
 }
 
 /// Keywords that take a space on both sides (soft keywords only in keyword position).
+#[cfg(feature = "python")]
 fn is_kw(t: &Tok) -> bool {
     match t.kind {
         MATCH_KW => t.parent == MATCH_STMT,
@@ -1629,6 +1689,7 @@ fn is_kw(t: &Tok) -> bool {
     }
 }
 
+#[cfg(feature = "python")]
 fn is_binary_op(k: SyntaxKind) -> bool {
     matches!(
         k,
@@ -1657,6 +1718,7 @@ fn is_binary_op(k: SyntaxKind) -> bool {
 }
 
 /// Whether a space goes between two adjacent tokens of a logical line.
+#[cfg(feature = "python")]
 fn default_space_between(prev: &Tok, cur: &Tok) -> bool {
     if cur.is_comment {
         return true;
@@ -1714,6 +1776,7 @@ fn default_space_between(prev: &Tok, cur: &Tok) -> bool {
 }
 
 /// Computes inter-token spacing, bracket pairing and trailing-comma eligibility.
+#[cfg(feature = "python")]
 fn prepare_line(mut toks: Vec<Tok>, opts: &FormatOptions) -> Vec<Tok> {
     for i in 1..toks.len() {
         let sb = python_style::space(
@@ -1773,6 +1836,7 @@ fn prepare_line(mut toks: Vec<Tok>, opts: &FormatOptions) -> Vec<Tok> {
 // ---------------------------------------------------------------------------
 // Emission
 
+#[cfg(feature = "python")]
 struct PrevLine {
     level: usize,
     block_opener: bool,
@@ -1790,6 +1854,7 @@ struct PrevLine {
     def_name: Option<String>,
 }
 
+#[cfg(feature = "python")]
 impl PrevLine {
     fn plain(level: usize) -> Self {
         Self {
@@ -1809,6 +1874,7 @@ impl PrevLine {
     }
 }
 
+#[cfg(feature = "python")]
 struct Emitter<'a> {
     opts: &'a FormatOptions,
     out: String,
@@ -1819,6 +1885,7 @@ struct Emitter<'a> {
     seen_statement: bool,
 }
 
+#[cfg(feature = "python")]
 impl<'a> Emitter<'a> {
     fn new(opts: &'a FormatOptions) -> Self {
         Self {
@@ -2077,6 +2144,7 @@ impl<'a> Emitter<'a> {
 }
 
 /// Renders tokens on one line (no indentation).
+#[cfg(feature = "python")]
 fn render(toks: &[Tok]) -> String {
     let mut s = String::new();
     for (i, t) in toks.iter().enumerate() {
@@ -2090,12 +2158,14 @@ fn render(toks: &[Tok]) -> String {
 
 /// A rendered line fits when its first and last physical lines are short
 /// enough (multi-line strings in between don't count).
+#[cfg(feature = "python")]
 fn fits(s: &str, max: usize) -> bool {
     let first = s.split('\n').next().unwrap_or("");
     let last = s.rsplit('\n').next().unwrap_or("");
     black::str_width(first) <= max && black::str_width(last) <= max
 }
 
+#[cfg(feature = "python")]
 fn render_indent(columns: usize, block_columns: usize, opts: &FormatOptions) -> String {
     opts.tabs.map_or_else(
         || " ".repeat(columns),
@@ -2105,6 +2175,7 @@ fn render_indent(columns: usize, block_columns: usize, opts: &FormatOptions) -> 
 
 /// Lines containing comments inside brackets keep their physical line
 /// structure; only indentation and spacing are normalized.
+#[cfg(feature = "python")]
 fn render_preserved(toks: &[Tok], level: usize, opts: &FormatOptions) -> Vec<String> {
     let base = level * opts.indent;
     let mut lines = Vec::new();
@@ -2144,6 +2215,7 @@ fn render_preserved(toks: &[Tok], level: usize, opts: &FormatOptions) -> Vec<Str
 }
 
 /// Matching bracket pairs at depth 0 of `toks` (non-empty bodies only).
+#[cfg(feature = "python")]
 fn top_level_pairs(toks: &[Tok]) -> Vec<(usize, usize)> {
     let mut pairs = Vec::new();
     let mut stack = Vec::new();
@@ -2161,6 +2233,7 @@ fn top_level_pairs(toks: &[Tok]) -> Vec<(usize, usize)> {
     pairs
 }
 
+#[cfg(feature = "python")]
 fn continuation_step(toks: &[Tok], open: usize, opts: &FormatOptions) -> usize {
     if !opts.python.indents.in_parentheses {
         return 0;
@@ -2181,6 +2254,7 @@ fn continuation_step(toks: &[Tok], open: usize, opts: &FormatOptions) -> usize {
 /// brackets is split at delimiters first (commas, then comprehension
 /// keywords, ternaries, boolean/comparison/arithmetic operators), otherwise
 /// the rightmost bracket is exploded ("right-hand split").
+#[cfg(feature = "python")]
 fn split_line(toks: &[Tok], indent_cols: usize, opts: &FormatOptions, inside: bool) -> Vec<String> {
     let pad = " ".repeat(indent_cols);
     let one = format!("{pad}{}", render(toks));
@@ -2285,6 +2359,7 @@ fn split_line(toks: &[Tok], indent_cols: usize, opts: &FormatOptions, inside: bo
 
 /// Give a long free expression an implicit-continuation context rather than
 /// leaving every binary/Boolean line unwrapped outside existing brackets.
+#[cfg(feature = "python")]
 fn wrap_unbracketed(tokens: &[Tok], options: &FormatOptions) -> Option<Vec<Tok>> {
     let mut start = 0;
     let mut end = tokens.len();
@@ -2335,6 +2410,7 @@ fn wrap_unbracketed(tokens: &[Tok], options: &FormatOptions) -> Option<Vec<Tok>>
 /// Splits bracket contents one element per line: at depth-0 commas (adding
 /// a trailing comma where the grammar allows it), else at the loosest
 /// delimiter class present. `None` when there is nothing to split at.
+#[cfg(feature = "python")]
 fn delimiter_split(
     body: &[Tok],
     indent_cols: usize,
@@ -2373,6 +2449,7 @@ fn delimiter_split(
 }
 
 /// Black's delimiter priorities (lower splits first), for a split *before* `t`.
+#[cfg(feature = "python")]
 fn delimiter_rank(prev: Option<&Tok>, t: &Tok) -> Option<u8> {
     let prev_kind = prev.map(|p| p.kind);
     let prev_parent = prev.map(|p| p.parent);
@@ -2398,6 +2475,7 @@ fn delimiter_rank(prev: Option<&Tok>, t: &Tok) -> Option<u8> {
 }
 
 /// Splits `body` before every depth-0 delimiter of the loosest class present.
+#[cfg(feature = "python")]
 fn split_delimiters<'a>(body: &'a [Tok], opts: &FormatOptions) -> Vec<&'a [Tok]> {
     let mut depth = 0usize;
     let mut positions: Vec<(usize, u8)> = Vec::new();
@@ -2457,6 +2535,7 @@ fn split_delimiters<'a>(body: &'a [Tok], opts: &FormatOptions) -> Vec<&'a [Tok]>
 
 /// Splits bracket contents at depth-0 commas, keeping each comma with its
 /// element (commas in a comprehension's target list do not separate elements).
+#[cfg(feature = "python")]
 fn split_elements(body: &[Tok]) -> Vec<&[Tok]> {
     let mut out = Vec::new();
     let mut depth = 0usize;
@@ -2509,7 +2588,7 @@ pub fn significant_tokens(src: &str) -> Vec<(SyntaxKind, String)> {
         if tok.0 == COMMA
             && all
                 .get(i + 1)
-                .map(|n| CLOSE.contains(&n.0))
+                .map(|n| matches!(n.0, R_PAREN | R_BRACK | R_BRACE))
                 .unwrap_or(false)
         {
             continue;
