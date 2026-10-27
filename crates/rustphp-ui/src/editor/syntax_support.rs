@@ -338,7 +338,23 @@ fn trimmed_end(node: &SyntaxNode) -> TextSize {
 }
 
 /// Builds the structure outline (classes, functions, module-level variables, imports).
+/// PHP documents use the native `php_structure` outline instead.
 pub fn structure(parse: &Parse, line_of: &dyn Fn(TextSize) -> usize) -> Vec<StructureItem> {
+    #[cfg(feature = "python")]
+    {
+        structure_python(parse, line_of)
+    }
+    #[cfg(not(feature = "python"))]
+    {
+        // The disabled parser reports the unsupported Python source. It has
+        // no structure; native PHP and data-document outlines run elsewhere.
+        let _ = (parse, line_of);
+        Vec::new()
+    }
+}
+
+#[cfg(feature = "python")]
+fn structure_python(parse: &Parse, line_of: &dyn Fn(TextSize) -> usize) -> Vec<StructureItem> {
     let root = parse.syntax_node();
     let mut out = Vec::new();
     if let Some(module) = ast::Module::cast(root) {
@@ -349,6 +365,7 @@ pub fn structure(parse: &Parse, line_of: &dyn Fn(TextSize) -> usize) -> Vec<Stru
     out
 }
 
+#[cfg(feature = "python")]
 fn collect_structure(
     stmt: &ast::Stmt,
     depth: usize,
@@ -511,7 +528,21 @@ fn collect_structure(
 }
 
 /// Breadcrumb path (outermost first) of definitions enclosing `offset`.
+/// PHP navigation obtains breadcrumbs from its native PHP model.
 pub fn breadcrumbs(parse: &Parse, offset: TextSize) -> Vec<(String, TextRange)> {
+    #[cfg(feature = "python")]
+    {
+        breadcrumbs_python(parse, offset)
+    }
+    #[cfg(not(feature = "python"))]
+    {
+        let _ = (parse, offset);
+        Vec::new()
+    }
+}
+
+#[cfg(feature = "python")]
+fn breadcrumbs_python(parse: &Parse, offset: TextSize) -> Vec<(String, TextRange)> {
     let root = parse.syntax_node();
     // Between two tokens prefer the one to the right unless it is only a line
     // break or dedent: at column 1 of a `def`/`class` line the left token is
@@ -844,6 +875,20 @@ mod tests {
 
     fn lines(src: &str) -> impl Fn(TextSize) -> usize + '_ {
         move |off: TextSize| src[..usize::from(off)].matches('\n').count()
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn disabled_python_outline_keeps_unsupported_error_and_native_php_structure() {
+        let python = "class Legacy:\n    pass\n";
+        let parse = parse(python);
+        assert!(!parse.errors().is_empty());
+        assert!(structure(&parse, &lines(python)).is_empty());
+        assert!(breadcrumbs(&parse, TextSize::new(6)).is_empty());
+
+        let source = "<?php\nclass Widget { public function render(): void {} }\n";
+        let mut editor = super::super::EditorState::from_text(source, super::super::Language::Php);
+        assert!(editor.structure().iter().any(|item| item.name == "Widget"));
     }
 
     #[cfg(not(feature = "python"))]
