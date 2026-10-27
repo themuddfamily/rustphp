@@ -277,8 +277,13 @@ pub fn highlight_markdown(src: &str) -> Vec<Span> {
                     || info.eq_ignore_ascii_case("py")
                     || info.starts_with("python ")
                 {
-                    let spans = crate::python::highlight_python(&src[*body_start..body_end]);
-                    sink.push_offset(spans, *body_start);
+                    #[cfg(feature = "python")]
+                    {
+                        let spans = crate::python::highlight_python(&src[*body_start..body_end]);
+                        sink.push_offset(spans, *body_start);
+                    }
+                    #[cfg(not(feature = "python"))]
+                    sink.push(*body_start, body_end, HighlightTag::String);
                 } else {
                     sink.push(*body_start, body_end, HighlightTag::String);
                 }
@@ -415,8 +420,13 @@ pub fn highlight_markdown(src: &str) -> Vec<Span> {
         // Unterminated fence: body runs to the end of the text.
         if body_start < bytes.len() {
             if info.eq_ignore_ascii_case("python") || info.eq_ignore_ascii_case("py") {
-                let spans = crate::python::highlight_python(&src[body_start..]);
-                sink.push_offset(spans, body_start);
+                #[cfg(feature = "python")]
+                {
+                    let spans = crate::python::highlight_python(&src[body_start..]);
+                    sink.push_offset(spans, body_start);
+                }
+                #[cfg(not(feature = "python"))]
+                sink.push(body_start, bytes.len(), HighlightTag::String);
             } else {
                 sink.push(body_start, bytes.len(), HighlightTag::String);
             }
@@ -451,8 +461,15 @@ mod tests {
         assert!(has(&t, "1.", HighlightTag::Punctuation));
         assert!(has(&t, ">", HighlightTag::Punctuation));
         assert!(has(&t, "```python", HighlightTag::String));
-        assert!(has(&t, "def", HighlightTag::Keyword));
-        assert!(has(&t, "# c", HighlightTag::Comment));
+        #[cfg(feature = "python")]
+        {
+            assert!(has(&t, "def", HighlightTag::Keyword));
+            assert!(has(&t, "# c", HighlightTag::Comment));
+        }
+        #[cfg(not(feature = "python"))]
+        assert!(t
+            .iter()
+            .any(|(text, tag)| { text.contains("def f():") && *tag == HighlightTag::String }));
         assert!(has(&t, "plain", HighlightTag::String));
         assert!(has(&t, "|---|---|", HighlightTag::Punctuation));
         assert!(has(&t, "---", HighlightTag::Punctuation));

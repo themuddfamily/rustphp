@@ -1390,7 +1390,13 @@ fn code_job(text: &str, python: bool, style: &DocStyle, width: f32) -> LayoutJob
     };
     let mut job = LayoutJob::default();
     job.wrap.max_width = width;
+    #[cfg(feature = "python")]
     let mut pos = 0;
+    #[cfg(not(feature = "python"))]
+    let pos = 0;
+    #[cfg(not(feature = "python"))]
+    let _ = python;
+    #[cfg(feature = "python")]
     if python {
         for s in rustphp_highlight::highlight_python(text) {
             let (a, b) = (

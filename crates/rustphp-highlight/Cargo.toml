@@ -6,6 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: highlight"
 
+[features]
+default = []
+python = ["rustphp-syntax/python"]
+
 [dependencies]
 rustphp-core.workspace = true
 rustphp-syntax.workspace = true

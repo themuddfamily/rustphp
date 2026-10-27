@@ -1134,7 +1134,22 @@ impl PythonConsole {
             // Escape closes the list and leaves the caret in the prompt.
             let filter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: popup };
             let mut layouter = |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, width: f32| {
-                let mut job = python_layout(buffer.as_str(),mono.clone(),theme);
+                #[cfg(feature = "python")]
+                let mut job = python_layout(buffer.as_str(), mono.clone(), theme);
+                #[cfg(not(feature = "python"))]
+                let mut job = {
+                    let mut plain = egui::text::LayoutJob::default();
+                    plain.append(
+                        buffer.as_str(),
+                        0.0,
+                        egui::TextFormat {
+                            font_id: mono.clone(),
+                            color: theme.text,
+                            ..Default::default()
+                        },
+                    );
+                    plain
+                };
                 job.wrap.max_width = width;
                 ui.fonts_mut(|fonts| fonts.layout_job(job))
             };
@@ -2070,6 +2085,7 @@ fn dedent_paste(text: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+#[cfg(feature = "python")]
 fn python_layout(text: &str, font: egui::FontId, theme: &UiTheme) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let mut position = 0;

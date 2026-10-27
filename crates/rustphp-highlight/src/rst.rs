@@ -278,15 +278,27 @@ pub fn highlight_rst(src: &str) -> Vec<Span> {
         if rest.starts_with(">>> ") || rest == ">>>" {
             sink.push(content_start, content_start + 3, HighlightTag::Keyword);
             if rest.len() > 4 {
-                let spans = crate::python::highlight_python(&src[content_start + 4..end]);
-                sink.push_offset(spans, content_start + 4);
+                #[cfg(feature = "python")]
+                {
+                    let spans = crate::python::highlight_python(&src[content_start + 4..end]);
+                    sink.push_offset(spans, content_start + 4);
+                }
+                #[cfg(not(feature = "python"))]
+                sink.push(content_start + 4, end, HighlightTag::String);
             }
             continue;
         }
         if rest.starts_with("... ") {
             sink.push(content_start, content_start + 3, HighlightTag::Keyword);
-            let spans = crate::python::highlight_python(&src[content_start + 4..end]);
-            sink.push_offset(spans, content_start + 4);
+            #[cfg(feature = "python")]
+            {
+                let spans = crate::python::highlight_python(&src[content_start + 4..end]);
+                sink.push_offset(spans, content_start + 4);
+            }
+            #[cfg(not(feature = "python"))]
+            if content_start + 4 < end {
+                sink.push(content_start + 4, end, HighlightTag::String);
+            }
             continue;
         }
         let mut i = content_start;
@@ -359,7 +371,10 @@ mod tests {
         assert!(has(&t, "block", HighlightTag::String));
         assert!(!has(&t, "Back to text.", HighlightTag::String));
         assert!(has(&t, ">>>", HighlightTag::Keyword));
+        #[cfg(feature = "python")]
         assert!(has(&t, "print", HighlightTag::Builtin));
+        #[cfg(not(feature = "python"))]
+        assert!(has(&t, "print(1)", HighlightTag::String));
         assert!(has(&t, "-", HighlightTag::Punctuation));
         assert!(has(&t, "1.", HighlightTag::Punctuation));
         assert!(has(&t, ":Author:", HighlightTag::Key));
