@@ -682,6 +682,7 @@ mod tests {
         }
         assert!(!junit(&[], &Summary::default(), 0).contains("<error message="));
     }
+    #[cfg(feature = "python")]
     #[test]
     fn unittest_ci_uses_real_protocol_environment_and_separate_json_console() {
         let Ok(python) = which::which("python3").or_else(|_| which::which("python")) else {
@@ -741,6 +742,7 @@ class TestCI(unittest.TestCase):
             .unwrap()
             .contains("<failure"));
     }
+    #[cfg(feature = "python")]
     #[test]
     fn timeout_stops_term_ignoring_descendant_and_writes_ci_results() {
         let Ok(python) = which::which("python3").or_else(|_| which::which("python")) else {

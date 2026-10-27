@@ -485,6 +485,7 @@ mod tests {
         assert!(app.active_test_owner().is_none());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn parallel_test_launch_keeps_first_process_and_stop_targets_captured_owner() {
         let directory = tempfile::tempdir().unwrap();
