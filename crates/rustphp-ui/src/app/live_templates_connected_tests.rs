@@ -2,11 +2,6 @@
 use super::*;
 use crate::editor::view::{self, ViewConfig};
 
-#[cfg(feature = "python")]
-fn fixture(source: &str) -> (IdeApp, egui::Context) {
-    fixture_for(source, Language::Python)
-}
-
 fn php_fixture() -> (IdeApp, egui::Context) {
     let (mut app, ctx) = fixture_for("<?php\n", Language::Php);
     let end = app.tabs[0].state.doc.len();
@@ -117,10 +112,19 @@ fn typed_php_abbreviation_tab_traverses_variables_and_finishes_in_body() {
     assert_eq!(app.tabs[0].state.doc.text(), "<?php\nfore");
     assert!(app.template_session.is_none());
     frame(&mut app, &ctx, 0.2, plain(egui::Key::Tab));
-    assert!(app.tabs[0].state.doc.text().starts_with("<?php\nforeach ($array as $value) {"));
+    assert!(app.tabs[0]
+        .state
+        .doc
+        .text()
+        .starts_with("<?php\nforeach ($array as $value) {"));
     assert_eq!(selected(&app), "array");
     assert_eq!(app.template_session.as_ref().unwrap().idx, 0);
-    frame(&mut app, &ctx, 0.3, vec![egui::Event::Text("orders".into())]);
+    frame(
+        &mut app,
+        &ctx,
+        0.3,
+        vec![egui::Event::Text("orders".into())],
+    );
     frame(&mut app, &ctx, 0.4, plain(egui::Key::Tab));
     assert_eq!(selected(&app), "value");
     assert_eq!(app.template_session.as_ref().unwrap().idx, 1);
@@ -128,8 +132,16 @@ fn typed_php_abbreviation_tab_traverses_variables_and_finishes_in_body() {
     frame(&mut app, &ctx, 0.6, plain(egui::Key::Tab));
     assert!(app.template_session.is_none());
     assert!(!app.tabs[0].state.primary().has_selection());
-    assert_eq!(app.tabs[0].state.primary_position(), rustphp_core::Position::new(2, 4));
-    frame(&mut app, &ctx, 0.7, vec![egui::Event::Text("echo $order;".into())]);
+    assert_eq!(
+        app.tabs[0].state.primary_position(),
+        rustphp_core::Position::new(2, 4)
+    );
+    frame(
+        &mut app,
+        &ctx,
+        0.7,
+        vec![egui::Event::Text("echo $order;".into())],
+    );
     assert_eq!(
         app.tabs[0].state.doc.text(),
         "<?php\nforeach ($orders as $order) {\n    echo $order;\n}"
@@ -141,7 +153,12 @@ fn php_template_tab_finishes_variable_before_accepting_visible_completion() {
     let (mut app, ctx) = php_fixture();
     frame(&mut app, &ctx, 0.1, vec![egui::Event::Text("fore".into())]);
     frame(&mut app, &ctx, 0.2, plain(egui::Key::Tab));
-    frame(&mut app, &ctx, 0.3, vec![egui::Event::Text("orders".into())]);
+    frame(
+        &mut app,
+        &ctx,
+        0.3,
+        vec![egui::Event::Text("orders".into())],
+    );
     frame(&mut app, &ctx, 0.4, plain(egui::Key::Tab));
     frame(&mut app, &ctx, 0.5, vec![egui::Event::Text("order".into())]);
     app.completion.items = vec![CompletionItem {
@@ -160,8 +177,16 @@ fn php_template_tab_finishes_variable_before_accepting_visible_completion() {
     assert!(app.template_session.is_none());
     assert!(!app.completion.visible);
     assert!(app.tabs[0].state.doc.text().contains("$orders as $order"));
-    assert_eq!(app.tabs[0].state.primary_position(), rustphp_core::Position::new(2, 4));
-    frame(&mut app, &ctx, 0.7, vec![egui::Event::Text("echo $order;".into())]);
+    assert_eq!(
+        app.tabs[0].state.primary_position(),
+        rustphp_core::Position::new(2, 4)
+    );
+    frame(
+        &mut app,
+        &ctx,
+        0.7,
+        vec![egui::Event::Text("echo $order;".into())],
+    );
     assert!(app.tabs[0].state.doc.text().contains("    echo $order;"));
 }
 

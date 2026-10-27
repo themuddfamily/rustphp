@@ -216,7 +216,10 @@ fn actual_insert_template_chooser_recomputes_php_stops_after_padding_and_finishe
     frame(&mut app, &ctx, 0.2, vec![egui::Event::Text("fore".into())]);
     frame(&mut app, &ctx, 0.3, plain(egui::Key::Enter));
     let expanded = app.tabs[0].state.doc.text();
-    assert!(expanded.starts_with("<?php\n    foreach ($array as $value) {"), "{expanded}");
+    assert!(
+        expanded.starts_with("<?php\n    foreach ($array as $value) {"),
+        "{expanded}"
+    );
     assert_eq!(
         app.tabs[0]
             .state
