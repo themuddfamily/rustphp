@@ -777,6 +777,32 @@ fn psr4_checks_use_source_root_prefixes_without_composer() {
 }
 
 #[test]
+fn psr4_inspection_prefers_edited_source_prefix_over_composer() {
+    let source = include_str!("../../tests/fixtures/php-psr4/Cart.php");
+    let path = PathBuf::from("/project/src/Billing/Cart.php");
+    let db = db_with(&[(path.clone(), source.to_string())]);
+    let composer = composer::ComposerFacts::parse(
+        Path::new("/project"),
+        r#"{"autoload":{"psr-4":{"App\\":"src/"}}}"#,
+    )
+    .unwrap();
+    let options = Options {
+        composer: Some(Arc::new(composer)),
+        root_prefixes: vec![("Shop".into(), PathBuf::from("/project/src"))],
+        ..Default::default()
+    };
+    let messages: Vec<String> = inspect_with(&db, &path, &options)
+        .into_iter()
+        .filter(|p| p.diagnostic.code == PSR4_MISMATCH)
+        .map(|p| p.diagnostic.message)
+        .collect();
+    assert_eq!(
+        messages,
+        ["Namespace 'Shop\\Wrong' does not match the directory: PSR-4 expects 'Shop\\Billing'"]
+    );
+}
+
+#[test]
 fn project_wide_inspections_without_golden_fixtures() {
     let files = vec![
         (

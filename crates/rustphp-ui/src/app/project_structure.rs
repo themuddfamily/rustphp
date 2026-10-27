@@ -332,6 +332,7 @@ impl IdeApp {
                     .set_language(template_folder_language(&path, base, &template_dirs));
             }
         }
+        self.php_options_changed();
     }
 
     /// A new editor tab: HTML files in a Template Folder open as templates.
@@ -768,6 +769,28 @@ mod tests {
         app.use_project_model(model);
         assert!(app.project.as_ref().unwrap().interpreter.is_none());
         assert_eq!(app.default_test_targets(), vec!["tests"]);
+    }
+
+    #[test]
+    fn changing_source_prefix_invalidates_php_namespace_inspections() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let src = root.join("src");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(
+            root.join("composer.json"),
+            r#"{"autoload":{"psr-4":{"App\\":"src/"}}}"#,
+        )
+        .unwrap();
+        let mut app = IdeApp::new(Settings::default(), Some(root));
+        let before = app.php_options();
+        let mut model = app.project.as_ref().unwrap().tree.model();
+        model.mark(&src, Some(RootKind::Sources));
+        assert!(model.set_package_prefix(&src, "Shop"));
+        app.use_project_model(model);
+        let after = app.php_options();
+        assert!(!Arc::ptr_eq(&before, &after));
+        assert!(after.root_prefixes.contains(&("Shop".into(), src)));
     }
 
     #[test]
