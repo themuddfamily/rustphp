@@ -48,8 +48,29 @@ pub mod style_policy;
 mod black;
 #[cfg(feature = "python")]
 mod equiv;
+#[cfg(feature = "python")]
 mod logical_range;
+#[cfg(feature = "python")]
 pub use logical_range::{format_logical_ranges, LogicalRangeEdits};
+
+/// Original-coordinate Python formatting edits and mapped selections.
+#[cfg(not(feature = "python"))]
+pub struct LogicalRangeEdits {
+    pub edits: Vec<(TextRange, String)>,
+    pub mapped_ranges: Vec<TextRange>,
+}
+
+/// Python logical-range formatting is unavailable in the PHP-only build.
+#[cfg(not(feature = "python"))]
+pub fn format_logical_ranges(
+    _source: &str,
+    _selections: &[TextRange],
+    _options: &FormatOptions,
+) -> Result<LogicalRangeEdits, FormatError> {
+    Err(FormatError::SyntaxError(
+        "Python formatting requires the 'python' feature".into(),
+    ))
+}
 
 /// Preferred string quote style.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -224,6 +245,10 @@ mod python_unavailable_tests {
             ),
             Err(error),
         );
+        assert!(matches!(
+            format_logical_ranges(source, &[TextRange::empty(TextSize::new(0))], &opts),
+            Err(FormatError::SyntaxError(message)) if message.contains("requires the 'python' feature")
+        ));
         assert!(semantic_fingerprint(source).is_none());
         assert!(php::format_php(
             "<?php\n$value=1;\n",

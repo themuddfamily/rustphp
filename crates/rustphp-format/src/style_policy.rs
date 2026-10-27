@@ -1,6 +1,7 @@
 //! Shared code-style policy for UI, command line and LSP formatters.
 use crate::{FormatError, FormatOptions};
 use rustphp_settings::{editorconfig::EditorConfigProps, CodeStyleSettings};
+#[cfg(feature = "python")]
 use rustphp_syntax::ast::{self, AstNode};
 
 pub fn apply(options: &mut FormatOptions, style: &CodeStyleSettings, ec: &EditorConfigProps) {
@@ -77,6 +78,7 @@ pub fn apply(options: &mut FormatOptions, style: &CodeStyleSettings, ec: &Editor
 }
 /// Keep preferences veto whole logical diff hunks, never half a split/collapse.
 /// The resulting module is still checked for semantic equivalence.
+#[cfg(feature = "python")]
 pub(crate) fn keep(
     source: &str,
     formatted: String,
@@ -153,6 +155,17 @@ pub(crate) fn keep(
     })
 }
 
+#[cfg(not(feature = "python"))]
+pub(crate) fn keep(
+    _source: &str,
+    _formatted: String,
+    _options: &FormatOptions,
+) -> Result<String, FormatError> {
+    Err(FormatError::SyntaxError(
+        "Python formatting requires the 'python' feature".into(),
+    ))
+}
+
 fn filter_hunks(
     source: &str,
     formatted: &str,
@@ -178,6 +191,7 @@ fn filter_hunks(
             out.replace_range(start..end, &replacement)
         }
     }
+    #[cfg(feature = "python")]
     if crate::semantic_fingerprint(source) != crate::semantic_fingerprint(&out) {
         return Err(FormatError::Unsafe(
             "formatting preferences would split a logical change".into(),

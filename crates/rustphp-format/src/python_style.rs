@@ -5,6 +5,7 @@ use rustphp_semantic::FileInfo;
 #[cfg(feature = "python")]
 use rustphp_settings::python_style::Arrangement;
 use rustphp_settings::python_style::Wrap;
+#[cfg(feature = "python")]
 use rustphp_syntax::ast::{self, AstNode};
 
 // CST style edits are byte-range replacements, independent of Python semantic analysis.
@@ -103,6 +104,7 @@ pub(super) fn string_quote(parent: Option<&SyntaxNode>, options: &FormatOptions)
         }) {
             preference = &options.python.type_hint_quotes
         }
+        #[cfg(feature = "python")]
         if let Some(expr) = parent.ancestors().find_map(ast::ExprStmt::cast) {
             if let Some(container) = expr.syntax().parent().filter(|container| {
                 container.kind() == MODULE
@@ -144,6 +146,11 @@ pub(super) fn finish(
     mut output: String,
     options: &FormatOptions,
 ) -> Result<String, FormatError> {
+    if !cfg!(feature = "python") {
+        return Err(FormatError::SyntaxError(
+            "Python formatting requires the 'python' feature".into(),
+        ));
+    }
     if options.python == rustphp_settings::python_style::PythonStyle::default() {
         return Ok(output);
     }
@@ -216,6 +223,12 @@ fn literal_owned_lines(source: &str) -> Vec<bool> {
     owned
 }
 
+#[cfg(not(feature = "python"))]
+fn python_unavailable() -> FormatError {
+    FormatError::SyntaxError("Python formatting requires the 'python' feature".into())
+}
+
+#[cfg(feature = "python")]
 fn align_dicts(source: &str, options: &FormatOptions) -> Result<String, FormatError> {
     let root = rustphp_syntax::parse(source).syntax_node();
     let mut edits = Vec::new();
@@ -284,6 +297,11 @@ fn align_dicts(source: &str, options: &FormatOptions) -> Result<String, FormatEr
     apply_checked(source, edits)
 }
 
+#[cfg(not(feature = "python"))]
+fn align_dicts(_source: &str, _options: &FormatOptions) -> Result<String, FormatError> {
+    Err(python_unavailable())
+}
+
 /// Width uses the same Unicode table as the Black engine; tab stops describe
 /// indentation columns rather than counting a tab as one scalar character.
 fn visual_width(text: &str, options: &FormatOptions) -> usize {
@@ -307,6 +325,7 @@ fn multiline_literal(source: &str, tokens: &[Token]) -> bool {
         ) && source[token.range].contains('\n')
     })
 }
+#[cfg(feature = "python")]
 fn explicit_continuations(source: &str, options: &FormatOptions) -> Result<String, FormatError> {
     let root = rustphp_syntax::parse(source).syntax_node();
     let mut edits = Vec::new();
@@ -378,8 +397,14 @@ fn explicit_continuations(source: &str, options: &FormatOptions) -> Result<Strin
     apply_checked(source, edits)
 }
 
+#[cfg(not(feature = "python"))]
+fn explicit_continuations(_source: &str, _options: &FormatOptions) -> Result<String, FormatError> {
+    Err(python_unavailable())
+}
+
 /// Context-manager items come from the CST, so parentheses and commas inside
 /// calls/targets do not get confused with separators between managers.
+#[cfg(feature = "python")]
 fn wrap_with_headers(source: &str, options: &FormatOptions) -> Result<String, FormatError> {
     let rule = options.python.wrap("with");
     if rule.mode == "inherit" && !options.python.explicit_continuation {
@@ -482,6 +507,12 @@ fn wrap_with_headers(source: &str, options: &FormatOptions) -> Result<String, Fo
     }
     apply_checked(source, edits)
 }
+
+#[cfg(not(feature = "python"))]
+fn wrap_with_headers(_source: &str, _options: &FormatOptions) -> Result<String, FormatError> {
+    Err(python_unavailable())
+}
+
 fn apply_checked(source: &str, mut edits: Vec<Edit>) -> Result<String, FormatError> {
     edits.sort_by_key(|(range, _)| range.start());
     if edits
@@ -793,6 +824,7 @@ fn category(
     if name.starts_with("__")&&name.ends_with("__"){"dunder"}else if matches!(statement,ast::Stmt::Assign(_)){"class_variables"}else if matches!(statement,ast::Stmt::FuncDef(function) if function.decorators().any(|decorator|decorator.syntax().text().to_string().contains("staticmethod"))){"static"}else if name.starts_with("__"){"private"}else if name.starts_with('_'){"protected"}else{"public"}.into()
 }
 
+#[cfg(feature = "python")]
 fn wrap_expressions(source: &str, options: &FormatOptions) -> Result<String, FormatError> {
     let root = rustphp_syntax::parse(source).syntax_node();
     let mut edits = Vec::new();
@@ -1013,6 +1045,12 @@ fn wrap_expressions(source: &str, options: &FormatOptions) -> Result<String, For
     apply_checked(source, edits)
 }
 
+#[cfg(not(feature = "python"))]
+fn wrap_expressions(_source: &str, _options: &FormatOptions) -> Result<String, FormatError> {
+    Err(python_unavailable())
+}
+
+#[cfg(feature = "python")]
 fn wrap_from_imports(source: &str, options: &FormatOptions) -> Result<String, FormatError> {
     let rule = options.python.wrap("imports");
     if rule.mode == "inherit" {
@@ -1086,6 +1124,11 @@ fn wrap_from_imports(source: &str, options: &FormatOptions) -> Result<String, Fo
         edits.push((statement.text_range(), replacement));
     }
     apply_checked(source, edits)
+}
+
+#[cfg(not(feature = "python"))]
+fn wrap_from_imports(_source: &str, _options: &FormatOptions) -> Result<String, FormatError> {
+    Err(python_unavailable())
 }
 
 #[cfg(all(test, feature = "python"))]
