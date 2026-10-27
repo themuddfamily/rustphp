@@ -1088,7 +1088,7 @@ fn wrap_from_imports(source: &str, options: &FormatOptions) -> Result<String, Fo
     apply_checked(source, edits)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     #[cfg(feature = "python")]
@@ -1304,7 +1304,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod authority_tests {
     use super::*;
     #[cfg(feature = "python")]
