@@ -204,6 +204,33 @@ pub enum FormatError {
     Unsafe(String),
 }
 
+#[cfg(all(test, not(feature = "python")))]
+mod python_unavailable_tests {
+    use super::*;
+
+    #[test]
+    fn python_formatter_refuses_without_feature_while_php_remains_available() {
+        let source = "value=1\n";
+        let opts = FormatOptions::black();
+        let error =
+            FormatError::SyntaxError("Python formatting requires the 'python' feature".into());
+        assert_eq!(format_source(source, &opts), Err(error.clone()));
+        assert_eq!(
+            format_range(
+                source,
+                TextRange::new(TextSize::new(0), TextSize::new(source.len() as u32)),
+                &opts
+            ),
+            Err(error),
+        );
+        assert!(php::format_php(
+            "<?php\n$value=1;\n",
+            &rustphp_settings::php_style::PhpStyle::default()
+        )
+        .is_ok());
+    }
+}
+
 /// Formats a whole module. Files with syntax errors are left untouched (`Err`).
 ///
 /// Black-compatible options (any indent width, double or preserved quotes,
@@ -213,6 +240,11 @@ pub enum FormatError {
 /// token-based formatter below. Like Black, the output uses the line
 /// separator that ends the first line of `src`.
 pub fn format_source(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
+    if !cfg!(feature = "python") {
+        return Err(FormatError::SyntaxError(
+            "Python formatting requires the 'python' feature".into(),
+        ));
+    }
     let newline = newline_style(src);
     let normalized = normalize_newlines(src);
     let out = format_stable_lf(&normalized, opts)?;
@@ -372,6 +404,11 @@ pub fn format_range(
     range: TextRange,
     opts: &FormatOptions,
 ) -> Result<Vec<(TextRange, String)>, FormatError> {
+    if !cfg!(feature = "python") {
+        return Err(FormatError::SyntaxError(
+            "Python formatting requires the 'python' feature".into(),
+        ));
+    }
     let normalized = normalize_newlines(src);
     // A CRLF pair becomes one LF. Offsets inside the pair map to the start
     // of that LF, so a selection ending there never includes the next line.
