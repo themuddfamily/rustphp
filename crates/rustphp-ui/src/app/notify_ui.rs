@@ -150,12 +150,9 @@ impl IdeApp {
         );
     }
 
-    /// Something needs an interpreter and the project has none.
+    /// Something needs a Python interpreter and the project has none.
+    #[cfg(feature = "python")]
     pub(super) fn notify_no_interpreter(&mut self) {
-        if !crate::PYTHON {
-            self.set_status("No interpreter configured");
-            return;
-        }
         self.notify(
             NotificationKind::Warning,
             "Python Interpreter",

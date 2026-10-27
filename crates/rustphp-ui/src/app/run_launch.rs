@@ -686,8 +686,9 @@ impl IdeApp {
         };
         #[cfg(not(feature = "python"))]
         {
+            let _ = target;
             self.set_status("Python test discovery requires the python feature");
-            return None;
+            None
         }
         #[cfg(feature = "python")]
         {

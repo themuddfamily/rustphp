@@ -16,7 +16,9 @@ use rustphp_syntax::ast::{self, AstNode};
 use rustphp_syntax::Parse;
 #[cfg(feature = "python")]
 use rustphp_test::discover_parsed_in;
-use rustphp_test::{TestItem, TestKind};
+#[cfg(feature = "python")]
+use rustphp_test::TestItem;
+use rustphp_test::TestKind;
 
 /// How a configuration is launched.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -92,6 +94,7 @@ pub struct LocatedTest {
 }
 
 /// Extent and `*TestCase` base of every `def` / `class` by its 1-based keyword line.
+#[cfg(feature = "python")]
 struct Definition {
     keyword_line: usize,
     first_line: usize,
@@ -99,12 +102,14 @@ struct Definition {
     test_case_class: bool,
 }
 
+#[cfg(feature = "python")]
 fn line_starts(text: &str) -> Vec<usize> {
     std::iter::once(0)
         .chain(text.match_indices('\n').map(|(i, _)| i + 1))
         .collect()
 }
 
+#[cfg(feature = "python")]
 fn line_of(starts: &[usize], offset: usize) -> usize {
     starts.partition_point(|&s| s <= offset).saturating_sub(1)
 }
@@ -224,6 +229,8 @@ pub fn gutter_targets_in(
     if rustphp_run::php::is_php_script(path) {
         return php_gutter_targets(root, path, text);
     }
+    #[cfg(not(feature = "python"))]
+    let _ = parse;
     #[cfg(feature = "python")]
     {
         let mut out: Vec<(usize, GutterTarget)> = Vec::new();
