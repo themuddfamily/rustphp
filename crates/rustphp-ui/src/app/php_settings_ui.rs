@@ -63,7 +63,7 @@ struct AddForm {
     php: String,
     /// Image, service, distribution, host or Vagrantfile directory.
     target: String,
-    /// Compose files (one per line) / Docker network / SSH user.
+    /// Compose files (one per line) / Docker network / SSH or WSL user.
     extra: String,
     /// Docker run options / Compose env files / SSH port / Vagrant machine.
     options: String,
@@ -107,7 +107,7 @@ impl AddForm {
             }),
             AddKind::Wsl => PhpTarget::Wsl(WslTarget {
                 distribution: self.target.trim().into(),
-                user: None,
+                user: some(&self.extra),
             }),
             AddKind::Ssh => PhpTarget::Ssh(SshTarget {
                 host: self.target.trim().into(),
@@ -338,7 +338,7 @@ impl IdeApp {
                     AddKind::Local => (None, None, None),
                     AddKind::Docker => (Some(("Image:", "php:8.3-cli")), Some(("Network:", "default")), Some(("Run options:", "--add-host db:10.0.0.2"))),
                     AddKind::Compose => (Some(("Service:", "app")), Some(("Compose files:", "docker-compose.yml"),), Some(("Env files:", ".env"))),
-                    AddKind::Wsl => (Some(("Distribution:", "default distribution")), None, None),
+                    AddKind::Wsl => (Some(("Distribution:", "default distribution")), Some(("User:", "default WSL user")), None),
                     AddKind::Ssh => (Some(("Host:", "example.com")), Some(("User:", "deploy")), Some(("Port:", "22"))),
                     AddKind::Vagrant => (Some(("Vagrantfile directory:", "project root")), None, Some(("Machine:", "default"))),
                 };
@@ -527,6 +527,7 @@ impl IdeApp {
                 }
             });
             let interpreter = &mut page.interpreters.interpreters[index];
+            let mut wsl_changed = false;
             match page.states.get(&name) {
                 Some(InterpreterState::Valid(info)) => {
                     egui::Grid::new("php_probe_info")
@@ -613,6 +614,42 @@ impl IdeApp {
                 None => {
                     ui.label(egui::RichText::new(tr_static("Not probed yet.")).color(dim));
                 }
+            }
+            if let PhpTarget::Wsl(wsl) = &mut interpreter.target {
+                ui.horizontal(|ui| {
+                    let label = ui.label(tr_static("Distribution:"));
+                    let response = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut wsl.distribution)
+                                .hint_text("default distribution")
+                                .desired_width(320.0),
+                        )
+                        .labelled_by(label.id);
+                    if response.lost_focus() {
+                        wsl.distribution = wsl.distribution.trim().to_string();
+                        wsl_changed = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let label = ui.label(tr_static("User:"));
+                    let response = ui
+                        .add(
+                            egui::TextEdit::singleline(wsl.user.get_or_insert_with(String::new))
+                                .hint_text("default WSL user")
+                                .desired_width(320.0),
+                        )
+                        .labelled_by(label.id);
+                    if response.lost_focus() {
+                        wsl.user = wsl
+                            .user
+                            .take()
+                            .and_then(|user| (!user.trim().is_empty()).then(|| user.trim().into()));
+                        wsl_changed = true;
+                    } else if wsl.user.as_deref() == Some("") && !response.has_focus() {
+                        wsl.user = None;
+                    }
+                });
+                changed |= wsl_changed;
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -781,6 +818,30 @@ impl IdeApp {
                             ui.label(egui::RichText::new(reason).color(error));
                         }
                     }
+                }
+            }
+            if wsl_changed {
+                page.states.remove(&name);
+                if page
+                    .probing
+                    .as_ref()
+                    .is_some_and(|(pending, _)| pending == &name)
+                {
+                    page.probing = None;
+                }
+                if page
+                    .phpinfo_rx
+                    .as_ref()
+                    .is_some_and(|(pending, _)| pending == &name)
+                {
+                    page.phpinfo_rx = None;
+                }
+                if page
+                    .phpinfo
+                    .as_ref()
+                    .is_some_and(|(pending, _)| pending == &name)
+                {
+                    page.phpinfo = None;
                 }
             }
         }
@@ -1646,6 +1707,33 @@ mod tests {
                 root.join("docker-compose.yml"),
                 root.join("docker-compose.dev.yml")
             ]
+        );
+        let wsl = AddForm {
+            kind: AddKind::Wsl,
+            target: " Ubuntu-24.04 ".into(),
+            extra: " developer ".into(),
+            php: "/usr/bin/php8.3".into(),
+            ..Default::default()
+        };
+        let built = wsl.build(root).unwrap();
+        assert_eq!(
+            built.target,
+            PhpTarget::Wsl(WslTarget {
+                distribution: "Ubuntu-24.04".into(),
+                user: Some("developer".into()),
+            })
+        );
+        assert_eq!(built.php, "/usr/bin/php8.3");
+        let default_user = AddForm {
+            extra: " ".into(),
+            ..wsl
+        };
+        assert_eq!(
+            default_user.build(root).unwrap().target,
+            PhpTarget::Wsl(WslTarget {
+                distribution: "Ubuntu-24.04".into(),
+                user: None,
+            })
         );
         let ssh = AddForm {
             kind: AddKind::Ssh,

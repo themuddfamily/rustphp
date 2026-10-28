@@ -474,7 +474,23 @@ impl PhpTarget {
                 }
                 single_line(&c.service, "The service")
             }
-            PhpTarget::Wsl(w) => single_line(&w.distribution, "The distribution"),
+            PhpTarget::Wsl(w) => {
+                if w.distribution.starts_with('-')
+                    || (!w.distribution.is_empty() && w.distribution.trim().is_empty())
+                {
+                    return Err(
+                        "Choose a WSL distribution or leave it empty for the default".into(),
+                    );
+                }
+                single_line(&w.distribution, "The distribution")?;
+                if let Some(user) = w.user.as_deref().filter(|user| !user.is_empty()) {
+                    if user.starts_with('-') || user.trim().is_empty() {
+                        return Err("Choose a WSL user or leave it empty for the default".into());
+                    }
+                    single_line(user, "The user name")?;
+                }
+                Ok(())
+            }
             PhpTarget::Ssh(s) => {
                 if s.host.trim().is_empty() || s.host.starts_with('-') || s.user.starts_with('-') {
                     return Err("Choose an SSH host".into());
@@ -949,6 +965,41 @@ mod tests {
         assert_eq!(wsl_path(r"C:\work\app").as_deref(), Some("/mnt/c/work/app"));
         assert_eq!(wsl_path("D:").as_deref(), Some("/mnt/d"));
         assert_eq!(wsl_path("/home/u"), None);
+    }
+
+    #[test]
+    fn wsl_distribution_and_user_are_validated_as_separate_arguments() {
+        let target = WslTarget {
+            distribution: "Ubuntu-24.04".into(),
+            user: Some("developer".into()),
+        };
+        assert!(PhpTarget::Wsl(target.clone()).validate().is_ok());
+        let saved = serde_json::to_string(&target).unwrap();
+        assert_eq!(serde_json::from_str::<WslTarget>(&saved).unwrap(), target);
+        assert!(PhpTarget::Wsl(WslTarget::default()).validate().is_ok());
+        for (distribution, user) in [
+            ("-evil", Some("dev")),
+            ("Ubuntu\nother", Some("dev")),
+            ("Ubuntu", Some("-root")),
+            ("Ubuntu", Some("user\nother")),
+            ("Ubuntu", Some("   ")),
+        ] {
+            assert!(PhpTarget::Wsl(WslTarget {
+                distribution: distribution.into(),
+                user: user.map(str::to_string),
+            })
+            .validate()
+            .is_err());
+        }
+        assert!(
+            PhpTarget::Wsl(WslTarget {
+                distribution: String::new(),
+                user: Some(String::new()),
+            })
+            .validate()
+            .is_ok(),
+            "legacy empty user remains the default"
+        );
     }
 
     #[test]
