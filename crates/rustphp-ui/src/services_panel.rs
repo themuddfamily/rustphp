@@ -20,6 +20,8 @@ pub enum ServicesEvent {
     StopService(ServiceId),
     RestartService(ServiceId),
     ShowService(ServiceId),
+    /// Open the URL of a running PHP built-in server session.
+    OpenPhpServer(u64),
     Run(RunConfig),
     Debug(RunConfig),
     Edit(RunConfig),
@@ -645,6 +647,19 @@ impl ServicesPanel {
                                         {
                                             self.selected = Some(resource.id.clone());
                                             events.push(ServicesEvent::Select(resource.id.clone()));
+                                        }
+                                        if resource.group == "PHP built-in servers"
+                                            && resource.running
+                                        {
+                                            if let ServiceId::Process(id) = &resource.id {
+                                                if ui
+                                                    .small_button("Open")
+                                                    .on_hover_text("Open PHP server in browser")
+                                                    .clicked()
+                                                {
+                                                    events.push(ServicesEvent::OpenPhpServer(*id));
+                                                }
+                                            }
                                         }
                                         if resource.restartable
                                             && ui

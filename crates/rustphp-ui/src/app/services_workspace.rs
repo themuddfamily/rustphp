@@ -310,10 +310,34 @@ impl IdeApp {
         }
         ui.push_id("service_console", |ui| self.service_console_ui(ui, theme));
     }
+    fn php_server_service_url(&self, id: u64) -> Option<(String, Option<String>)> {
+        let session = self
+            .run_panel
+            .sessions
+            .iter()
+            .find(|session| session.id == id && session.owns_process())?;
+        let spec = session.config.as_ref()?.type_options.as_ref()?;
+        if spec.kind != rustphp_project::configuration_types::ConfigurationType::PhpBuiltInServer {
+            return None;
+        }
+        let url = rustphp_run::php::web_page_url(spec, false).ok()?;
+        let profile = Some(spec.php.browser.trim())
+            .filter(|name| !name.is_empty())
+            .map(str::to_string);
+        Some((url, profile))
+    }
+
     fn handle_service_event(&mut self, event: ServicesEvent) {
         match event {
             ServicesEvent::Select(id) => self.services_panel.selected = Some(id),
             ServicesEvent::ShowService(id) => self.show_service(id),
+            ServicesEvent::OpenPhpServer(id) => {
+                if let Some((url, profile)) = self.php_server_service_url(id) {
+                    self.open_web_url(&url, profile, false);
+                } else {
+                    self.set_status("The PHP built-in server is no longer running");
+                }
+            }
             ServicesEvent::StopService(id) => self.stop_service(id),
             ServicesEvent::RestartService(id) => self.restart_service(id),
             ServicesEvent::RerunSession(id) => self.rerun_session(id),
@@ -1293,6 +1317,40 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
+    #[test]
+    fn php_server_service_exposes_open_stop_and_the_configured_url() {
+        let mut f = fixture();
+        let mut spec = rustphp_project::configuration_types::ConfigurationSpec::new(
+            rustphp_project::configuration_types::ConfigurationType::PhpBuiltInServer,
+        );
+        spec.host = "0.0.0.0".into();
+        spec.port = 8123;
+        spec.php.browser = "Configured browser".into();
+        let mut config = f.app.run_panel.sessions[0].config.clone().unwrap();
+        config.type_options = Some(spec);
+        f.app.run_panel.sessions[0].config = Some(config);
+        assert_eq!(
+            f.app.php_server_service_url(900),
+            Some((
+                "http://localhost:8123/".into(),
+                Some("Configured browser".into()),
+            ))
+        );
+        let update = frame(&mut f, false, vec![]);
+        assert!(update
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Open")));
+        assert!(update
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("■")));
+        f.app
+            .handle_service_event(ServicesEvent::StopService(ServiceId::Process(900)));
+        retire(&mut f, 900);
+        assert!(f.app.php_server_service_url(900).is_none());
+    }
+
     #[test]
     fn failed_owned_process_stays_visible_and_actual_services_stop_retires_it() {
         let mut f = fixture();
