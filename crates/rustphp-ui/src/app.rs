@@ -4462,7 +4462,7 @@ impl IdeApp {
                 full.rsplit('\\').next().unwrap_or(&full).to_string()
             }
         };
-        let mut vars: Vec<rustphp_templates::live::PhpVariable> =
+        let vars: Vec<rustphp_templates::live::PhpVariable> =
             rustphp_semantic::php::query::variables_at(&db, &path, at)
                 .into_iter()
                 .filter(|(name, _)| name != "this")
@@ -4481,11 +4481,11 @@ impl IdeApp {
                     }
                 })
                 .collect();
-        // In incomplete code and between PHP islands the analyzer may not
-        // produce an environment; retain the variables from the source scan.
-        if vars.is_empty() {
-            return templates::php_context::php_variables_at(&text, usize::from(at));
-        }
+        // Unsaved/incomplete declarations can be missing even when other
+        // variables resolved in this scope. Keep the semantic types for names
+        // the analyzer did resolve and fill only missing names from the scan.
+        let mut vars =
+            templates::php_context::php_variables_with_fallback(&text, usize::from(at), vars);
         // Most recently assigned first: the last `$name` before the caret.
         let before = &text[..usize::from(at).min(text.len())];
         vars.sort_by_key(|v| std::cmp::Reverse(before.rfind(&format!("${}", v.name))));

@@ -333,6 +333,28 @@ pub fn php_variables_at(source: &str, offset: usize) -> Vec<PhpVariable> {
     visible
 }
 
+/// Merge semantic scope with the caret-local source scan. The semantic model
+/// owns types for names it resolved; the scan fills variables in incomplete or
+/// unsaved code even when the model resolved other names in the same scope.
+/// Source order keeps the most recently assigned variable first.
+pub fn php_variables_with_fallback(
+    source: &str,
+    offset: usize,
+    mut analyzed: Vec<PhpVariable>,
+) -> Vec<PhpVariable> {
+    let mut visible = php_variables_at(source, offset);
+    for variable in &mut visible {
+        if let Some(index) = analyzed
+            .iter()
+            .position(|known| known.name == variable.name)
+        {
+            *variable = analyzed.remove(index);
+        }
+    }
+    visible.extend(analyzed);
+    visible
+}
+
 fn inferred_php_value<'a>(
     tokens: &[&'a str],
     at: usize,
@@ -412,6 +434,49 @@ mod tests {
         let offset = source.find('|').expect("caret");
         let text = source.replacen('|', "", 1);
         php_scope_at(&text, offset)
+    }
+
+    #[test]
+    fn partial_semantic_scope_keeps_typed_collections_and_new_unsaved_variables() {
+        use crate::live::{eval_expression, ExpandContext};
+
+        let source = "<?php function render() { $orders = [new Order()]; $recent = 1; fore }";
+        let analyzed = vec![
+            PhpVariable {
+                name: "orders".into(),
+                ty: "list<Order>".into(),
+                element: Some("Order".into()),
+            },
+            PhpVariable {
+                name: "inferred".into(),
+                ty: "int".into(),
+                element: None,
+            },
+        ];
+        let vars = php_variables_with_fallback(source, source.find("fore").unwrap(), analyzed);
+        assert_eq!(
+            vars.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(),
+            ["recent", "orders", "inferred"]
+        );
+        assert_eq!(vars[1].ty, "list<Order>");
+        let context = ExpandContext {
+            php_variables: vars,
+            ..Default::default()
+        };
+        assert_eq!(
+            eval_expression("phpVar()", &context, &[]).as_deref(),
+            Some("recent")
+        );
+        assert_eq!(
+            eval_expression("phpCollectionVar()", &context, &[]).as_deref(),
+            Some("orders")
+        );
+        assert_eq!(
+            eval_expression("phpElementType(\"orders\")", &context, &[]).as_deref(),
+            Some("Order")
+        );
+        let unresolved = php_variables_with_fallback(source, source.find("fore").unwrap(), vec![]);
+        assert_eq!(unresolved.first().map(|v| v.name.as_str()), Some("recent"));
     }
 
     #[test]
