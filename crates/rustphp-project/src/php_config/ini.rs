@@ -136,6 +136,18 @@ impl<'a> DirectiveContext<'a> {
                 ));
             }
         }
+        if let (Some(current), Some(removed)) = (
+            self.version_id,
+            ini_versions::first_unsupported(directive.name.as_str()),
+        ) {
+            if current >= removed {
+                return Some(format!(
+                    "removed in PHP {}.{}",
+                    removed / 10_000,
+                    (removed / 100) % 100
+                ));
+            }
+        }
         if directive.extension.eq_ignore_ascii_case("Core") {
             return None;
         }
@@ -405,6 +417,9 @@ fn looks_numeric(name: &str) -> bool {
 }
 
 fn kind_for(name: &str, default: &str) -> ValueKind {
+    if name == "mbstring.func_overload" {
+        return ValueKind::Integer;
+    }
     if name == "error_reporting"
         || name.ends_with("halt_level")
         || name.ends_with("force_error_reporting")
@@ -498,6 +513,20 @@ pub fn directives() -> &'static [Directive] {
                 doc: doc.to_string(),
                 url: format!("https://xdebug.org/docs/all_settings#{}", name.trim_start_matches("xdebug.")),
                 kind: kind_for(name, default),
+            });
+        }
+        for removed in ini_versions::REMOVALS {
+            if all.iter().any(|directive| directive.name == removed.name) {
+                continue;
+            }
+            all.push(Directive {
+                name: removed.name.into(),
+                default: removed.default.into(),
+                access: removed.access.into(),
+                extension: removed.extension.into(),
+                doc: removed.doc.into(),
+                url: removed.source.into(),
+                kind: kind_for(removed.name, removed.default),
             });
         }
         for (name, doc) in [
@@ -1306,6 +1335,73 @@ mod tests {
         assert!(complete_for("fiber.stack_size", 16, unknown)
             .iter()
             .any(|item| item.label == "fiber.stack_size"));
+    }
+
+    #[test]
+    fn php_80_removals_hide_legacy_core_and_extension_directives() {
+        let mut info = crate::php::probe::PhpInfo {
+            version_id: 70433,
+            extensions: vec!["Core".into(), "mbstring".into()],
+            ..Default::default()
+        };
+        for (name, value) in [("track_errors", "On"), ("mbstring.func_overload", "2")] {
+            let old = DirectiveContext::for_probe(&info, Path::new("php.ini"));
+            let text = format!("{name}={value}");
+            assert!(complete_for(name, name.len(), old)
+                .iter()
+                .any(|item| item.label == name));
+            let legacy = directive_at_for(&text, 2, old).unwrap();
+            assert!(legacy.documentation().contains("removed in PHP 8.0"));
+            assert!(validate_for(&text, old).is_empty(), "{name}");
+
+            info.version_id = 80000;
+            let current = DirectiveContext::for_probe(&info, Path::new("php.ini"));
+            assert!(complete_for(name, name.len(), current).is_empty());
+            assert!(directive_at_for(&text, 2, current).is_none());
+            let problems = validate_for(&text, current);
+            assert_eq!(problems.len(), 1, "{name}: {problems:?}");
+            assert_eq!(problems[0].range, 0..name.len());
+            assert!(problems[0].message.contains("removed in PHP 8.0"));
+            info.version_id = 70433;
+        }
+        let overloaded = directive("mbstring.func_overload").unwrap();
+        assert_eq!(overloaded.kind, ValueKind::Integer);
+        assert_eq!(overloaded.access, "system");
+        assert_eq!(directive("track_errors").unwrap().access, "all");
+        assert!(ini_versions::REMOVALS
+            .iter()
+            .all(|rule| { directive(rule.name).is_some_and(|entry| entry.url == rule.source) }));
+    }
+
+    #[test]
+    fn removal_probe_fallback_and_user_ini_access_stay_distinct() {
+        let mut info = crate::php::probe::PhpInfo {
+            version_id: 70433,
+            extensions: vec!["Core".into(), "mbstring".into()],
+            ..Default::default()
+        };
+        let old = DirectiveContext::for_probe(&info, Path::new(".user.ini"));
+        assert!(validate_for("track_errors=On", old).is_empty());
+        assert!(validate_for("mbstring.func_overload=2", old)[0]
+            .message
+            .contains("cannot be set in .user.ini"));
+        info.version_id = 80400;
+        let new = DirectiveContext::for_probe(&info, Path::new(".user.ini"));
+        assert!(validate_for("track_errors=On", new)[0]
+            .message
+            .contains("removed in PHP 8.0"));
+        assert!(validate_for("mbstring.func_overload=2", new)[0]
+            .message
+            .contains("cannot be set in .user.ini"));
+
+        let unknown = DirectiveContext::for_path(Path::new("php.ini"));
+        assert!(complete_for("track_err", 9, unknown)
+            .iter()
+            .any(|item| item.label == "track_errors"));
+        assert!(validate_for("track_errors=On\nmbstring.func_overload=2\n", unknown).is_empty());
+        let unknown_user = DirectiveContext::for_path(Path::new(".user.ini"));
+        assert!(validate_for("track_errors=On", unknown_user).is_empty());
+        assert!(complete_for("mbstring.func_overload", 22, unknown_user).is_empty());
     }
 
     #[test]
