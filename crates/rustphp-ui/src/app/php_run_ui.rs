@@ -122,16 +122,28 @@ impl IdeApp {
                 ),
                 &self.php_registry(),
             );
-            // Remote interpreters cannot serve the local loopback: use local PHP.
-            let (php, options) = runtime
-                .ok()
-                .as_ref()
-                .and_then(rustphp_run::php::local_php)
-                .unwrap_or_else(|| ("php".into(), Vec::new()));
             let state = rustphp_settings::Settings::system_dir()
                 .join("php-preview")
                 .join(std::process::id().to_string());
-            match rustphp_run::php::PreviewServer::start(&php, &options, &root, &state, reload) {
+            let started = match runtime {
+                Ok(rustphp_run::php::PhpRuntime::Interpreter(interpreter))
+                    if interpreter.target.is_remote() =>
+                {
+                    rustphp_run::php::PreviewServer::start_remote(
+                        &interpreter,
+                        &root,
+                        &state,
+                        reload,
+                    )
+                }
+                Ok(runtime) => {
+                    let (php, options) = rustphp_run::php::local_php(&runtime)
+                        .expect("the selected preview interpreter is local");
+                    rustphp_run::php::PreviewServer::start(&php, &options, &root, &state, reload)
+                }
+                Err(error) => Err(error),
+            };
+            match started {
                 Ok(server) => self.php_preview = Some(server),
                 Err(error) => {
                     self.set_status(format!("Cannot serve the PHP preview: {error}"));

@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use rustphp_project::php::{CommandLine, ComposeMode, PhpInterpreter, PhpTarget};
+
 const ROUTER: &str = r#"<?php
 // RustPHP browser preview router (generated). Serves PHP pages with a
 // live-reload script; static files are served by the built-in server.
@@ -42,13 +44,82 @@ require $file;
 return true;
 "#;
 
-/// An owned `php -S 127.0.0.1:<port>` serving a project root.
+/// Publish a one-shot container's PHP port to host loopback. Compose `exec`
+/// cannot add a port to an already running service, so it is not a preview target.
+fn remote_command(
+    interpreter: &PhpInterpreter,
+    root: &Path,
+    state: &Path,
+    port: u16,
+    reload: bool,
+) -> Result<CommandLine, String> {
+    let (docker, separator) = match &interpreter.target {
+        PhpTarget::Docker(target) if target.network.as_deref() != Some("host") => {
+            (true, "--entrypoint=")
+        }
+        PhpTarget::Compose(target) if target.mode == ComposeMode::Run => (false, "--"),
+        PhpTarget::Compose(_) => {
+            return Err(
+                "PHP previews require Docker Compose Run mode; Exec cannot publish a port".into(),
+            )
+        }
+        _ => return Err("Remote PHP previews require a Docker or Compose Run interpreter".into()),
+    };
+    let remote_root = interpreter
+        .map_to_remote(root, root)
+        .ok_or("The PHP preview root has no container path mapping")?;
+    let remote_state = format!("/tmp/rustphp-preview-{}-{port}", std::process::id());
+    let remote_router = format!("{remote_state}/router.php");
+    let args = vec![
+        "-S".into(),
+        format!("0.0.0.0:{port}"),
+        "-t".into(),
+        root.to_string_lossy().into_owned(),
+        remote_router.clone(),
+    ];
+    let mut line = interpreter.command_line_with(root, &args, Some(root), false)?;
+    if !line.args.iter().any(|arg| arg == &remote_root) || line.args.last() != Some(&remote_router)
+    {
+        return Err("The PHP preview paths do not map into the container".into());
+    }
+    let at = line
+        .args
+        .iter()
+        .position(|arg| arg == separator)
+        .ok_or("Cannot locate the PHP container command boundary")?;
+    let mount = format!("{}:{remote_state}:ro", state.display());
+    let publish = format!("127.0.0.1:{port}:{port}");
+    let name = format!("rustphp-preview-{}-{port}", std::process::id());
+    let mut options = vec![
+        "-v".into(),
+        mount,
+        "-p".into(),
+        publish,
+        "--name".into(),
+        name,
+    ];
+    options.extend([
+        "-e".into(),
+        format!("RUSTPHP_PREVIEW_STATE={remote_state}"),
+        "-e".into(),
+        format!("RUSTPHP_PREVIEW_RELOAD={}", u8::from(reload)),
+    ]);
+    if docker && line.args.iter().any(|arg| arg == "--network=host") {
+        return Err("Docker host networking cannot publish a PHP preview port".into());
+    }
+    line.args.splice(at..at, options);
+    Ok(line)
+}
+
+/// An owned PHP preview process serving a project through host loopback.
 pub struct PreviewServer {
     pub root: PathBuf,
     pub port: u16,
     state: PathBuf,
     revision: u64,
     child: Child,
+    /// Exact one-shot container to stop before tearing down its Docker CLI.
+    container: Option<(PathBuf, String)>,
 }
 
 impl PreviewServer {
@@ -61,36 +132,86 @@ impl PreviewServer {
         state: &Path,
         reload: bool,
     ) -> Result<Self, String> {
+        Self::start_with(root, state, reload, |port, root, state| {
+            let mut command = Command::new(php);
+            command
+                .args(options)
+                .arg("-S")
+                .arg(format!("127.0.0.1:{port}"))
+                .arg("-t")
+                .arg(root)
+                .arg(state.join("router.php"))
+                .current_dir(root);
+            Ok((command, None))
+        })
+    }
+
+    /// Run a Docker or Compose Run interpreter in an owned container, with a
+    /// host-loopback-only published port and a read-only router/state mount.
+    pub fn start_remote(
+        interpreter: &PhpInterpreter,
+        root: &Path,
+        state: &Path,
+        reload: bool,
+    ) -> Result<Self, String> {
+        Self::start_with(root, state, reload, |port, root, state| {
+            let line = remote_command(interpreter, root, state, port, reload)?;
+            let mut command = Command::new(&line.program);
+            command.args(&line.args);
+            if let Some(cwd) = line.cwd {
+                command.current_dir(cwd);
+            }
+            command.envs(line.env);
+            Ok((
+                command,
+                Some((
+                    line.program,
+                    format!("rustphp-preview-{}-{port}", std::process::id()),
+                )),
+            ))
+        })
+    }
+
+    fn start_with(
+        root: &Path,
+        state: &Path,
+        reload: bool,
+        build: impl FnOnce(u16, &Path, &Path) -> Result<(Command, Option<(PathBuf, String)>), String>,
+    ) -> Result<Self, String> {
         let root = root.canonicalize().map_err(|error| error.to_string())?;
-        std::fs::create_dir_all(state).map_err(|error| error.to_string())?;
-        let router = state.join("router.php");
-        std::fs::write(&router, ROUTER).map_err(|error| error.to_string())?;
-        std::fs::write(state.join("revision"), "1").map_err(|error| error.to_string())?;
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|listener| listener.local_addr())
             .map_err(|error| error.to_string())?
             .port();
-        let child = Command::new(php)
-            .args(options)
-            .arg("-S")
-            .arg(format!("127.0.0.1:{port}"))
-            .arg("-t")
-            .arg(&root)
-            .arg(&router)
-            .current_dir(&root)
+        let (mut command, container) = build(port, &root, state)?;
+        std::fs::create_dir_all(state).map_err(|error| error.to_string())?;
+        let write_state = std::fs::write(state.join("router.php"), ROUTER)
+            .and_then(|()| std::fs::write(state.join("revision"), "1"));
+        if let Err(error) = write_state {
+            let _ = std::fs::remove_dir_all(state);
+            return Err(error.to_string());
+        }
+        let child = command
             .env("RUSTPHP_PREVIEW_STATE", state)
             .env("RUSTPHP_PREVIEW_RELOAD", if reload { "1" } else { "0" })
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| format!("Cannot start {}: {error}", php.display()))?;
+            .spawn();
+        let child = match child {
+            Ok(child) => child,
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(state);
+                return Err(format!("Cannot start the PHP preview: {error}"));
+            }
+        };
         let mut server = Self {
             root,
             port,
             state: state.to_path_buf(),
             revision: 1,
             child,
+            container,
         };
         if !super::wait_until_listening("127.0.0.1", port, Duration::from_secs(10)) {
             server.stop();
@@ -134,6 +255,14 @@ impl PreviewServer {
     }
 
     pub fn stop(&mut self) {
+        if let Some((docker, name)) = self.container.take() {
+            let _ = Command::new(docker)
+                .args(["stop", "--time", "1", name.as_str()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -143,6 +272,85 @@ impl Drop for PreviewServer {
     fn drop(&mut self) {
         self.stop();
         let _ = std::fs::remove_dir_all(&self.state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustphp_project::php::{ComposeTarget, DockerTarget, PathMapping};
+
+    #[test]
+    fn docker_preview_publishes_only_host_loopback_and_mounts_read_only_state() {
+        let root = Path::new("/project/php");
+        let state = Path::new("/state/preview");
+        let interpreter = PhpInterpreter::remote(
+            "Docker PHP",
+            PhpTarget::Docker(DockerTarget {
+                image: "php:8.3-cli".into(),
+                ..Default::default()
+            }),
+            "php",
+        );
+        let line = remote_command(&interpreter, root, state, 43123, true).unwrap();
+        assert_eq!(line.program, Path::new("docker"));
+        assert!(line
+            .args
+            .windows(2)
+            .any(|part| part == ["-p", "127.0.0.1:43123:43123"]));
+        assert!(line.args.iter().any(|arg| arg == "/opt/project"));
+        assert!(line.args.windows(2).any(|part| part[0] == "--name"
+            && part[1].starts_with("rustphp-preview-")
+            && part[1].ends_with("-43123")));
+        assert!(line.args.windows(2).any(|part| part[0] == "-v"
+            && part[1].starts_with("/state/preview:/tmp/rustphp-preview-")
+            && part[1].ends_with("-43123:ro")));
+        assert!(line
+            .args
+            .windows(2)
+            .any(|part| part == ["-e", "RUSTPHP_PREVIEW_RELOAD=1"]));
+        assert!(line
+            .args
+            .last()
+            .is_some_and(|arg| arg.ends_with("-43123/router.php")));
+    }
+
+    #[test]
+    fn compose_run_publishes_preview_but_exec_cannot() {
+        let root = Path::new("/project/php");
+        let state = Path::new("/state/preview");
+        let mut interpreter = PhpInterpreter::remote(
+            "Compose PHP",
+            PhpTarget::Compose(ComposeTarget {
+                service: "web".into(),
+                mode: ComposeMode::Run,
+                ..Default::default()
+            }),
+            "php",
+        );
+        interpreter
+            .path_mappings
+            .push(PathMapping::new(root, "/srv/php"));
+        let line = remote_command(&interpreter, root, state, 43123, false).unwrap();
+        assert_eq!(line.args[0], "compose");
+        assert!(line
+            .args
+            .windows(2)
+            .any(|part| part == ["-p", "127.0.0.1:43123:43123"]));
+        assert!(line
+            .args
+            .windows(2)
+            .any(|part| part == ["-e", "RUSTPHP_PREVIEW_RELOAD=0"]));
+        assert!(line.args.windows(2).any(|part| part == ["--", "web"]));
+        assert!(line.args.iter().any(|arg| arg == "/srv/php"));
+        interpreter.target = PhpTarget::Compose(ComposeTarget {
+            service: "web".into(),
+            mode: ComposeMode::Exec,
+            ..Default::default()
+        });
+        assert!(remote_command(&interpreter, root, state, 43123, false)
+            .unwrap_err()
+            .contains("Exec cannot publish a port"));
     }
 }
 
