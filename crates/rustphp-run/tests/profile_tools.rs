@@ -139,6 +139,47 @@ fn xhprof_json_rejects_oversized_input_without_running_python() {
 }
 
 #[test]
+fn serialized_xhprof_import_is_native_and_preserves_json_roundtrip() {
+    let root = tempfile::tempdir().unwrap();
+    let input = include_bytes!("fixtures/php-xhprof-serialized.txt");
+    let missing_python = root.path().join("nonexistent-python");
+    for suffix in ["xhprof", "tideways.ser"] {
+        let path = root.path().join(format!("snapshot.{suffix}"));
+        std::fs::write(&path, input).unwrap();
+        let report = profile_tools::import_report(&path, &missing_python, root.path()).unwrap();
+        assert_eq!(report.engine, "xhprof");
+        assert_eq!(report.raw_file.as_deref(), Some(path.as_path()));
+        assert_eq!(report.elapsed, 0.01);
+        let child = report
+            .functions
+            .iter()
+            .find(|function| function.name == "App\\Café::go")
+            .unwrap();
+        assert_eq!(child.ncalls, 2);
+        assert_eq!(child.peak_memory_bytes, Some(4096));
+        let json = root.path().join("snapshot.json");
+        profile_tools::save_report(&report, &json, &missing_python, root.path()).unwrap();
+        assert_eq!(
+            profile_tools::import_report(&json, &missing_python, root.path())
+                .unwrap()
+                .engine,
+            "xhprof"
+        );
+    }
+}
+
+#[test]
+fn serialized_xhprof_import_rejects_oversize_without_executing_php_or_python() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("oversize.xhprof");
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(rustphp_run::php::xhprof_serialized::MAX_SERIALIZED_BYTES + 1)
+        .unwrap();
+    assert!(profile_tools::import_report(&path, root.path(), root.path()).is_err());
+}
+
+#[test]
 fn sampling_and_thread_metadata_remain_distinct_from_call_counts() {
     let source=concat!("##rustphp-profile## {\"file\":\"/p/main.py\",\"line\":1,\"name\":\"run\",\"ncalls\":3}\n","##rustphp-profile## {\"event\":\"summary\",\"engine\":\"vmprof\",\"sampling\":true,\"total_calls\":3,\"threads\":[{\"id\":2,\"name\":\"worker\",\"total_time\":0.2,\"schedules\":4}]}\n");
     let report = rustphp_run::profile::load_json_lines(source).unwrap();

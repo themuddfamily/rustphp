@@ -16,6 +16,7 @@ pub mod symfony;
 pub mod web;
 pub mod xdebug_profile;
 pub mod xhprof;
+pub mod xhprof_serialized;
 
 use std::path::Path;
 

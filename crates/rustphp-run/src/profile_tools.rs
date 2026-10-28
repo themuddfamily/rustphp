@@ -16,6 +16,25 @@ pub fn import_report(path: &Path, python: &Path, root: &Path) -> anyhow::Result<
         .and_then(|name| name.to_str())
         .unwrap_or_default();
     let xhprof_file = name.ends_with(".xhprof.json") || name.ends_with(".tideways.json");
+    let serialized_file = matches!(
+        path.extension().and_then(|extension| extension.to_str()),
+        Some("xhprof" | "tideways")
+    ) || name.ends_with(".xhprof.ser")
+        || name.ends_with(".tideways.ser");
+    if serialized_file {
+        let limit = crate::php::xhprof_serialized::MAX_SERIALIZED_BYTES;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)?
+            .take(limit + 1)
+            .read_to_end(&mut bytes)?;
+        anyhow::ensure!(
+            bytes.len() as u64 <= limit,
+            "PHP serialized XHProf snapshot exceeds the import limit"
+        );
+        let mut report = crate::php::xhprof_serialized::parse(&bytes)?;
+        report.raw_file = Some(path.into());
+        return Ok(report);
+    }
     if path
         .extension()
         .is_some_and(|extension| extension == "json")
@@ -51,13 +70,6 @@ pub fn import_report(path: &Path, python: &Path, root: &Path) -> anyhow::Result<
         );
         return Ok(serde_json::from_value(value)?);
     }
-    anyhow::ensure!(
-        !matches!(
-            path.extension().and_then(|extension| extension.to_str()),
-            Some("xhprof" | "tideways")
-        ),
-        "PHP-serialized XHProf snapshots are unsupported; export JSON as .xhprof.json"
-    );
     let output = rustphp_project::interpreter::interpreter_command(python)
         .arg(helper(root)?)
         .arg(
