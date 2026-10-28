@@ -90,6 +90,70 @@ pub struct DockerTarget {
     pub run_options: String,
 }
 
+/// Classify Docker's `-v` syntax without executing Docker. Named volumes are
+/// allowed but cannot be used to map host source locations in the IDE.
+fn docker_bind_mount(volume: &str) -> Result<Option<PathMapping>, String> {
+    let volume = volume.trim();
+    if volume.is_empty() || volume.chars().any(char::is_control) {
+        return Err("Enter a single-line Docker volume binding".into());
+    }
+    let bytes = volume.as_bytes();
+    let windows_drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\');
+    let offset = if windows_drive { 2 } else { 0 };
+    let separator = volume[offset..]
+        .find(':')
+        .map(|index| index + offset)
+        .ok_or("Docker volumes need a source and an absolute container path")?;
+    let source = &volume[..separator];
+    let destination = &volume[separator + 1..];
+    let (remote, mode) = destination
+        .split_once(':')
+        .map_or((destination, None), |(remote, mode)| (remote, Some(mode)));
+    if !remote.starts_with('/')
+        || remote.split('/').any(|part| part == "..")
+        || remote.contains('\\')
+        || mode.is_some_and(|mode| {
+            mode.is_empty() || mode.contains(':') || mode.chars().any(char::is_whitespace)
+        })
+    {
+        return Err("Docker volumes need an absolute container path and optional mode".into());
+    }
+    if source
+        .replace('\\', "/")
+        .split('/')
+        .any(|part| part == "..")
+    {
+        return Err("Docker volume source must not contain parent-directory segments".into());
+    }
+    if Path::new(source).is_absolute() || windows_drive {
+        return Ok(Some(PathMapping::new(source, remote)));
+    }
+    if !source.is_empty()
+        && source != "."
+        && !source.starts_with('-')
+        && source
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
+    {
+        return Ok(None);
+    }
+    Err("Docker bind mount source must be an absolute local directory".into())
+}
+
+impl DockerTarget {
+    /// Host bind mounts in CLI order, excluding named volumes. The project
+    /// mount and explicit IDE mappings are merged by `PhpInterpreter::mappings`.
+    pub fn bind_mount_mappings(&self) -> Vec<PathMapping> {
+        self.volumes
+            .iter()
+            .filter_map(|volume| docker_bind_mount(volume).ok().flatten())
+            .collect()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComposeMode {
@@ -398,7 +462,11 @@ impl PhpTarget {
     /// and Windows drives under `/mnt/<drive>` for WSL.
     pub fn implicit_mappings(&self, project_root: &Path) -> Vec<PathMapping> {
         match self {
-            PhpTarget::Docker(_) => vec![PathMapping::new(project_root, DOCKER_PROJECT_ROOT)],
+            PhpTarget::Docker(d) => {
+                let mut mappings = vec![PathMapping::new(project_root, DOCKER_PROJECT_ROOT)];
+                mappings.extend(d.bind_mount_mappings());
+                mappings
+            }
             PhpTarget::Compose(compose) => compose.volume_mappings(project_root),
             PhpTarget::Vagrant(v) => {
                 vec![PathMapping::new(&v.vagrantfile_dir, VAGRANT_SYNCED_ROOT)]
@@ -466,6 +534,9 @@ impl PhpTarget {
                     return Err("Choose a Docker image".into());
                 }
                 single_line(&d.image, "The image")?;
+                for volume in &d.volumes {
+                    docker_bind_mount(volume)?;
+                }
                 split_options(&d.run_options).map(|_| ())
             }
             PhpTarget::Compose(c) => {
@@ -1000,6 +1071,28 @@ mod tests {
             .is_ok(),
             "legacy empty user remains the default"
         );
+    }
+
+    #[test]
+    fn docker_bind_mounts_validate_paths_and_distinguish_named_volumes() {
+        let windows = docker_bind_mount(r"C:\work\app:/srv/app:ro")
+            .unwrap()
+            .unwrap();
+        assert_eq!(windows.local, PathBuf::from(r"C:\work\app"));
+        assert_eq!(windows.remote, "/srv/app");
+        assert_eq!(docker_bind_mount("cache_data:/var/cache:rw").unwrap(), None);
+        for invalid in [
+            "",
+            ":/srv/app",
+            "./app:/srv/app",
+            "/home/u/app:relative",
+            "/home/u/../app:/srv/app",
+            "/home/u/app:/srv/../bad",
+            "/home/u/app:/srv/app:ro:rw",
+            "/home/u/app:/srv/app\n--privileged",
+        ] {
+            assert!(docker_bind_mount(invalid).is_err(), "{invalid:?}");
+        }
     }
 
     #[test]

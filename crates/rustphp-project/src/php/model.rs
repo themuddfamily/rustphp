@@ -424,6 +424,57 @@ mod tests {
     }
 
     #[test]
+    fn docker_extra_bind_mounts_map_paths_and_explicit_roots_win() {
+        let root = Path::new("/home/u/app");
+        let mut php = PhpInterpreter::remote(
+            "Docker mounts",
+            PhpTarget::Docker(DockerTarget {
+                image: "php:8.3-cli".into(),
+                volumes: vec![
+                    "/home/u/app:/srv/app:ro".into(),
+                    "/home/u/shared:/srv/shared".into(),
+                    "cache_data:/var/cache".into(),
+                ],
+                ..Default::default()
+            }),
+            "php",
+        );
+        assert_eq!(
+            php.mappings(root).len(),
+            3,
+            "named volumes do not map host paths"
+        );
+        assert_eq!(
+            php.map_to_remote(root, &root.join("src/Order.php")),
+            Some("/srv/app/src/Order.php".into())
+        );
+        assert_eq!(
+            php.map_to_local(root, "/srv/shared/Shared.php"),
+            Some(PathBuf::from("/home/u/shared/Shared.php"))
+        );
+        let run = php
+            .command_line(
+                root,
+                &[root.join("src/Order.php").display().to_string()],
+                Some(root),
+            )
+            .unwrap();
+        assert!(run
+            .args
+            .windows(2)
+            .any(|pair| pair[0] == "-v" && pair[1] == "/home/u/app:/srv/app:ro"));
+        assert!(run
+            .args
+            .windows(2)
+            .any(|pair| pair[0] == "-w" && pair[1] == "/srv/app"));
+        php.path_mappings.push(PathMapping::new(root, "/explicit"));
+        assert_eq!(
+            php.map_to_remote(root, &root.join("src/Order.php")),
+            Some("/explicit/src/Order.php".into())
+        );
+    }
+
+    #[test]
     fn compose_exec_and_run_with_files_and_env_files() {
         let mut compose = ComposeTarget {
             service: "app".into(),

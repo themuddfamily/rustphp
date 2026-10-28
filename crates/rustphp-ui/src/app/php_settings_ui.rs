@@ -67,6 +67,8 @@ struct AddForm {
     extra: String,
     /// Docker run options / Compose env files / SSH port / Vagrant machine.
     options: String,
+    /// Docker bind mounts (one `host:container[:ro]` entry per line).
+    volumes: String,
     compose_run: bool,
     project_scope: bool,
 }
@@ -92,6 +94,13 @@ impl AddForm {
                 image: self.target.trim().into(),
                 network: some(&self.extra),
                 run_options: self.options.trim().into(),
+                volumes: self
+                    .volumes
+                    .lines()
+                    .map(str::trim)
+                    .filter(|volume| !volume.is_empty())
+                    .map(str::to_string)
+                    .collect(),
                 ..Default::default()
             }),
             AddKind::Compose => PhpTarget::Compose(ComposeTarget {
@@ -163,6 +172,7 @@ pub(super) struct PhpSettingsPage {
     phpinfo_rx: Option<(String, crossbeam_channel::Receiver<Result<String, String>>)>,
     add: Option<AddForm>,
     new_option: (String, String),
+    new_volume: String,
     new_mapping: (String, String),
     new_include: String,
     new_stub_dir: String,
@@ -357,6 +367,19 @@ impl IdeApp {
                 if let Some((label, hint)) = options {
                     field(ui, label, &mut form.options, hint);
                 }
+                if form.kind == AddKind::Docker {
+                    ui.horizontal(|ui| {
+                        let label = ui.label(tr_static("Volumes:"));
+                        ui.add(
+                            egui::TextEdit::multiline(&mut form.volumes)
+                                .hint_text("/home/me/app:/srv/app:ro\n/home/me/shared:/srv/shared")
+                                .desired_rows(2)
+                                .desired_width(320.0),
+                        )
+                        .labelled_by(label.id);
+                    });
+                    ui.label(egui::RichText::new(tr_static("One absolute local directory and container path per line; named volumes cannot map source files.")).color(dim));
+                }
                 if form.kind == AddKind::Compose {
                     ui.checkbox(&mut form.compose_run, tr_static("Always start a new container (docker compose run)"));
                 }
@@ -528,6 +551,7 @@ impl IdeApp {
             });
             let interpreter = &mut page.interpreters.interpreters[index];
             let mut wsl_changed = false;
+            let mut docker_changed = false;
             match page.states.get(&name) {
                 Some(InterpreterState::Valid(info)) => {
                     egui::Grid::new("php_probe_info")
@@ -724,15 +748,66 @@ impl IdeApp {
                     changed = true;
                 }
             });
+            if let PhpTarget::Docker(docker) = &mut interpreter.target {
+                ui.label(tr_static("Docker volumes (host → container):"));
+                let mut remove = None;
+                for (index, volume) in docker.volumes.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.monospace(volume);
+                        if ui.small_button(tr_static("Remove")).clicked() {
+                            remove = Some(index);
+                        }
+                    });
+                }
+                if let Some(index) = remove {
+                    docker.volumes.remove(index);
+                    changed = true;
+                    docker_changed = true;
+                }
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut page.new_volume)
+                            .hint_text("/home/me/app:/srv/app:ro")
+                            .desired_width(320.0),
+                    );
+                    if ui.button(tr_static("Add volume")).clicked() {
+                        let volume = page.new_volume.trim();
+                        let mut candidate = docker.clone();
+                        candidate.volumes.push(volume.to_string());
+                        match PhpTarget::Docker(candidate).validate() {
+                            Ok(()) => {
+                                docker.volumes.push(volume.to_string());
+                                page.new_volume.clear();
+                                changed = true;
+                                docker_changed = true;
+                            }
+                            Err(reason) => page.message = Some(reason),
+                        }
+                    }
+                });
+            }
             if interpreter.target.is_remote() {
-                ui.label(tr_static("Path mappings (local → remote):"));
-                for mapping in interpreter.target.implicit_mappings(&probe_root) {
+                ui.label(tr_static(
+                    "Path mappings (local → remote; explicit mappings win for matching roots):",
+                ));
+                for (index, mapping) in interpreter
+                    .target
+                    .implicit_mappings(&probe_root)
+                    .into_iter()
+                    .enumerate()
+                {
+                    let origin = if index > 0 && matches!(interpreter.target, PhpTarget::Docker(_))
+                    {
+                        "Docker volume"
+                    } else {
+                        "automatic"
+                    };
                     ui.label(
                         egui::RichText::new(format!(
                             "{} → {} ({})",
                             mapping.local.display(),
                             mapping.remote,
-                            tr_static("automatic")
+                            tr_static(origin)
                         ))
                         .color(dim),
                     );
@@ -820,7 +895,7 @@ impl IdeApp {
                     }
                 }
             }
-            if wsl_changed {
+            if wsl_changed || docker_changed {
                 page.states.remove(&name);
                 if page
                     .probing
@@ -1756,5 +1831,34 @@ mod tests {
             ..Default::default()
         };
         assert!(docker.build(root).is_err(), "an image is required");
+        let docker = AddForm {
+            target: "php:8.3-cli".into(),
+            volumes: " /home/u/app:/srv/app:ro\n\n /home/u/shared:/srv/shared ".into(),
+            ..docker
+        };
+        let built = docker.build(root).unwrap();
+        assert_eq!(
+            built
+                .mappings(root)
+                .iter()
+                .map(|mapping| mapping.remote.as_str())
+                .collect::<Vec<_>>(),
+            ["/opt/project", "/srv/app", "/srv/shared"]
+        );
+        let PhpTarget::Docker(target) = built.target else {
+            panic!("expected Docker target");
+        };
+        assert_eq!(
+            target.volumes,
+            [
+                "/home/u/app:/srv/app:ro".to_string(),
+                "/home/u/shared:/srv/shared".to_string()
+            ]
+        );
+        let invalid = AddForm {
+            volumes: "./app:/srv/app".into(),
+            ..docker
+        };
+        assert!(invalid.build(root).is_err());
     }
 }
