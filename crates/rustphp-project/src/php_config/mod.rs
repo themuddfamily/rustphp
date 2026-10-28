@@ -6,6 +6,7 @@
 pub mod dotenv;
 pub mod ini;
 pub mod neon;
+pub mod nette;
 pub mod php_files;
 pub mod phpstan;
 pub mod xml;
