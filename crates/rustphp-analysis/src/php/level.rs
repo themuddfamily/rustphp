@@ -203,6 +203,17 @@ impl Cx<'_> {
                     self.unavailable(op.text_range(), "The pipe operator '|>'", (8, 5));
                 }
             }
+            N::CloneExpr => {
+                // Before 8.5 `clone ($value)` is just the unary clone of a
+                // parenthesized expression; only the parser's call-like form
+                // (`clone($value, ['field' => 1])`) owns an ArgList.
+                if node
+                    .children()
+                    .any(|child| kind(&child) == Some(N::ArgList))
+                {
+                    self.unavailable(head, "The clone() expression", (8, 5));
+                }
+            }
             N::AssignExpr => {
                 if let Some(op) = ast::AssignExpr::cast(node.clone()).and_then(|a| a.op()) {
                     if op.kind().token() == Some(T::CoalesceEqual) {
