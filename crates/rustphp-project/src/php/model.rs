@@ -854,6 +854,50 @@ mod tests {
     }
 
     #[test]
+    fn docker_extra_bind_mount_is_readable_in_cached_php_image() {
+        if std::env::var_os("RUSTPHP_DOCKER_TESTS").is_none() {
+            return;
+        }
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().join("app");
+        let shared = project.path().join("shared");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::write(shared.join("message.txt"), "bound Docker PHP").unwrap();
+        let interpreter = PhpInterpreter::remote(
+            "Docker extra mount",
+            PhpTarget::Docker(DockerTarget {
+                image: "php:8.3-cli".into(),
+                volumes: vec![format!("{}:/srv/shared:ro", shared.display())],
+                run_options: "--cpuset-cpus=0-9".into(),
+                ..Default::default()
+            }),
+            "php",
+        );
+        assert_eq!(
+            interpreter.map_to_remote(&root, &shared.join("message.txt")),
+            Some("/srv/shared/message.txt".into())
+        );
+        let launch = interpreter
+            .command_line(
+                &root,
+                &[
+                    "-r".into(),
+                    "echo file_get_contents('/srv/shared/message.txt');".into(),
+                ],
+                Some(&root),
+            )
+            .unwrap();
+        let output = launch.to_command().output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "bound Docker PHP");
+    }
+
+    #[test]
     fn discovered_binaries_are_added_once() {
         let mut all = PhpInterpreters::default();
         let found = [super::super::discovery::DiscoveredPhp {
