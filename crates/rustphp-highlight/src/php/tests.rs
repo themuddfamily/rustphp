@@ -145,6 +145,29 @@ fn phpdoc() {
 }
 
 #[test]
+fn phpdoc_template_relationship_tags_highlight_their_types() {
+    // These aliases are recognized by the native PHPDoc parser as
+    // @extends/@implements/@use, including Psalm/PHPStan-prefixed forms.
+    let src = "<?php\n/**\n * @template-extends Builder<User>\n * @phpstan-template-implements Collection<int, User>\n * @psalm-template-use SharedTrait<User>\n */\n";
+    for tag in [
+        "@template-extends",
+        "@phpstan-template-implements",
+        "@psalm-template-use",
+    ] {
+        has(src, tag, T::PhpDocTag);
+    }
+    for ty in [
+        "Builder<User>",
+        "Collection<int, User>",
+        "SharedTrait<User>",
+    ] {
+        has(src, ty, T::PhpDocIdentifier);
+    }
+    let scheme = crate::ColorScheme::darcula();
+    assert!(scheme.style(T::PhpDocIdentifier).fg.is_some());
+}
+
+#[test]
 fn inline_html_uses_the_html_highlighter() {
     let src = "<p class=\"x\"><?= $t ?></p>";
     let got = tags(src);
