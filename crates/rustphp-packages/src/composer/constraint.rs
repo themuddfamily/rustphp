@@ -255,6 +255,9 @@ fn parse_suffix(suffix: &str) -> Option<(Stability, u64)> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Op {
     Eq,
+    /// Inline `dev-branch as 1.x-dev`: the original branch is matched, while
+    /// the alias prevents proving an intersection empty without resolver data.
+    Alias,
     Ne,
     Lt,
     Le,
@@ -273,14 +276,14 @@ impl Simple {
         // Branches only match `==`/`!=` against the same branch.
         if self.version.branch.is_some() || v.branch.is_some() {
             return match self.op {
-                Op::Eq => self.version == *v,
+                Op::Eq | Op::Alias => self.version == *v,
                 Op::Ne => self.version != *v,
                 _ => false,
             };
         }
         let ord = v.cmp(&self.version);
         match self.op {
-            Op::Eq => ord == Ordering::Equal,
+            Op::Eq | Op::Alias => ord == Ordering::Equal,
             Op::Ne => ord != Ordering::Equal,
             Op::Lt => ord == Ordering::Less,
             Op::Le => ord != Ordering::Greater,
@@ -331,8 +334,25 @@ impl Constraint {
                 });
             }
             let mut all = Vec::new();
-            for part in split_and(alternative) {
-                all.extend(parse_single(&part).ok_or(ConstraintError { part: part.clone() })?);
+            let parts = split_and(alternative);
+            let mut index = 0;
+            while let Some(part) = parts.get(index) {
+                if parts.get(index + 1).map(String::as_str) == Some("as") {
+                    let target = parts.get(index + 2).ok_or_else(|| ConstraintError {
+                        part: format!("{part} as"),
+                    })?;
+                    let alias =
+                        parse_inline_alias(part, target).ok_or_else(|| ConstraintError {
+                            part: format!("{part} as {target}"),
+                        })?;
+                    all.push(alias);
+                    index += 3;
+                } else {
+                    all.extend(
+                        parse_single(part).ok_or_else(|| ConstraintError { part: part.clone() })?,
+                    );
+                    index += 1;
+                }
             }
             alternatives.push(all);
         }
@@ -362,7 +382,10 @@ impl Constraint {
     /// singleton range excluded by `!=` is provably empty, however.
     pub fn is_unsatisfiable(&self) -> bool {
         self.alternatives.iter().all(|all| {
-            if all.iter().any(|s| s.version.branch.is_some()) {
+            if all
+                .iter()
+                .any(|s| s.op == Op::Alias || s.version.branch.is_some())
+            {
                 return false;
             }
             let mut lower: Option<(&ComposerVersion, bool)> = None;
@@ -431,15 +454,43 @@ fn split_and(text: &str) -> Vec<String> {
             i += 3;
             continue;
         }
-        if t == "as" && i + 1 < tokens.len() {
-            // `1.0.x-dev as 1.0.0`: the alias does not constrain.
-            i += 2;
-            continue;
-        }
         out.push(t.to_string());
         i += 1;
     }
     out
+}
+
+fn alias_part(part: &str) -> Option<&str> {
+    match part.rsplit_once('@') {
+        Some((version, flag)) if !version.is_empty() && Stability::parse(flag).is_some() => {
+            Some(version)
+        }
+        Some(_) => None,
+        None => Some(part),
+    }
+}
+
+/// Composer inline aliases use `dev-branch as 1.0.x-dev`: the right side is
+/// a comparable numeric development branch, not an arbitrary release. We
+/// retain the source branch for matching and never infer availability of the
+/// alias without the package resolver's branch metadata.
+fn parse_inline_alias(source: &str, target: &str) -> Option<Simple> {
+    let source = ComposerVersion::parse(alias_part(source)?)?;
+    if source.stability != Stability::Dev {
+        return None;
+    }
+    let target = alias_part(target)?.to_ascii_lowercase();
+    let head = target
+        .strip_suffix(".x-dev")
+        .or_else(|| target.strip_suffix(".*-dev"))?;
+    let parts = parse_numbers(head)?;
+    if !(1..=3).contains(&parts.len()) {
+        return None;
+    }
+    Some(Simple {
+        op: Op::Alias,
+        version: source,
+    })
 }
 
 fn ge(v: ComposerVersion) -> Simple {
@@ -725,8 +776,38 @@ mod tests {
         assert!(ok("^2.0@beta", "2.1.0"));
         assert!(ok("dev-main", "dev-main"));
         assert!(!ok("dev-main", "1.0"));
-        assert!(ok("1.0.x-dev as 1.0.0", "1.0.x-dev"));
+        assert!(ok("dev-main as 1.0.x-dev", "dev-main"));
         assert!(ok("@dev", "3.0"));
+    }
+
+    #[test]
+    fn inline_branch_aliases_preserve_source_and_validate_target_grammar() {
+        for (constraint, source) in [
+            ("dev-main as 1.0.x-dev", "dev-main"),
+            ("dev-feature@dev as 1.2.x-dev@dev", "dev-feature"),
+            ("1.0.x-dev as 1.1.x-dev", "1.0.x-dev"),
+            ("dev-main as 1.*-dev", "dev-main"),
+        ] {
+            let parsed = Constraint::parse(constraint).unwrap();
+            assert!(parsed.matches_str(source), "{constraint}");
+            assert!(!parsed.is_unsatisfiable(), "{constraint}");
+        }
+        // A branch alias needs package metadata; a bare numeric version is
+        // not proof that Composer would resolve that package's branch.
+        assert!(!ok("dev-main as 1.0.x-dev", "1.0.x-dev"));
+        assert!(!ok("dev-main as 1.0.x-dev", "dev-next"));
+        for invalid in [
+            "dev-main as",
+            "as 1.0.x-dev",
+            "dev-main as foo",
+            "dev-main as dev-feature",
+            "dev-main as 1.0.0",
+            "1.0.0 as 1.0.x-dev",
+            "1.0.x-dev as 1.0.0",
+            "dev-main as 1.0.x-dev as 2.0.x-dev",
+        ] {
+            assert!(Constraint::parse(invalid).is_err(), "{invalid}");
+        }
     }
 
     #[test]
@@ -760,6 +841,9 @@ mod tests {
             "=1.2 !=1.2 || ^3",
             "1.0.0-beta1 - 1.0.0",
             "1.0 - 2.0",
+            "dev-main as 1.0.x-dev",
+            "1.0.x-dev as 1.1.x-dev >=2 <1",
+            ">=2 <1 || dev-main as 1.0.x-dev",
             "@dev",
         ] {
             assert!(
