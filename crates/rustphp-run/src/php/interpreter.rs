@@ -233,6 +233,36 @@ pub fn bind_launch(
                     }
                 }
             }
+            let remote_server =
+                spec.kind == ConfigurationType::PhpBuiltInServer && interpreter.target.is_remote();
+            if remote_server {
+                match &interpreter.target {
+                    rustphp_project::php::PhpTarget::Docker(_)
+                    | rustphp_project::php::PhpTarget::Compose(
+                        rustphp_project::php::ComposeTarget {
+                            mode: rustphp_project::php::ComposeMode::Run,
+                            ..
+                        },
+                    ) => {}
+                    rustphp_project::php::PhpTarget::Compose(_) => {
+                        return Err(
+                            "Docker Compose Exec cannot publish a built-in server port".into()
+                        );
+                    }
+                    _ => {
+                        return Err("Remote built-in PHP servers require Docker or Compose Run; SSH and WSL need port forwarding".into());
+                    }
+                }
+                if !matches!(spec.host.trim(), "localhost" | "127.0.0.1") {
+                    return Err("Remote built-in PHP servers require a loopback host".into());
+                }
+                let address = php_args
+                    .iter()
+                    .rposition(|arg| arg == "-S")
+                    .and_then(|index| php_args.get_mut(index + 1))
+                    .ok_or("Missing built-in PHP server address")?;
+                *address = format!("0.0.0.0:{}", spec.port);
+            }
             let cwd = lowered.working_dir_in(project_root);
             let mut command = interpreter.command_line_with(
                 project_root,
@@ -240,6 +270,9 @@ pub fn bind_launch(
                 Some(&cwd),
                 debug_key.is_some() && interpreter.target.is_remote(),
             )?;
+            if remote_server {
+                super::preview::publish_port(&mut command, &interpreter.target, spec.port)?;
+            }
             if debug_key.is_some() {
                 // The host process environment is not automatically forwarded by
                 // Docker/Compose. Supply Xdebug's override in the container too.

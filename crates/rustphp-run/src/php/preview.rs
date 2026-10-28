@@ -44,6 +44,63 @@ require $file;
 return true;
 "#;
 
+/// Publish a one-shot container's PHP port to host loopback. This is shared
+/// with PHP Built-in Web Server runs; Compose Exec cannot publish new ports.
+pub(crate) fn publish_port(
+    line: &mut CommandLine,
+    target: &PhpTarget,
+    port: u16,
+) -> Result<usize, String> {
+    let separator = match target {
+        PhpTarget::Docker(docker) => {
+            if docker.network.as_deref() == Some("host") {
+                return Err("Docker host networking cannot publish a PHP port".into());
+            }
+            "--entrypoint="
+        }
+        PhpTarget::Compose(compose) if compose.mode == ComposeMode::Run => "--",
+        PhpTarget::Compose(_) => return Err("Docker Compose Exec cannot publish a port".into()),
+        _ => return Err("Publishing a PHP port requires Docker or Compose Run".into()),
+    };
+    if port == 0 {
+        return Err("Specify a nonzero PHP server port".into());
+    }
+    let at = line
+        .args
+        .iter()
+        .position(|arg| arg == separator)
+        .ok_or("Cannot locate the PHP container command boundary")?;
+    if matches!(target, PhpTarget::Docker(_)) {
+        let options = &line.args[..at];
+        if options
+            .iter()
+            .any(|arg| arg == "--network=host" || arg == "--net=host")
+            || options
+                .windows(2)
+                .any(|pair| matches!(pair[0].as_str(), "--network" | "--net") && pair[1] == "host")
+        {
+            return Err("Docker host networking cannot publish a PHP port".into());
+        }
+        if options.iter().any(|arg| {
+            arg == "-P"
+                || arg == "--publish-all"
+                || arg == "-p"
+                || arg.starts_with("-p=")
+                || (arg.starts_with("-p") && arg.len() > 2)
+                || arg == "--publish"
+                || arg.starts_with("--publish=")
+        }) {
+            return Err(
+                "Remove existing Docker publish options before exposing a PHP port on loopback"
+                    .into(),
+            );
+        }
+    }
+    line.args
+        .splice(at..at, ["-p".into(), format!("127.0.0.1:{port}:{port}")]);
+    Ok(at + 2)
+}
+
 /// Publish a one-shot container's PHP port to host loopback. Compose `exec`
 /// cannot add a port to an already running service, so it is not a preview target.
 fn remote_command(
@@ -53,18 +110,6 @@ fn remote_command(
     port: u16,
     reload: bool,
 ) -> Result<CommandLine, String> {
-    let (docker, separator) = match &interpreter.target {
-        PhpTarget::Docker(target) if target.network.as_deref() != Some("host") => {
-            (true, "--entrypoint=")
-        }
-        PhpTarget::Compose(target) if target.mode == ComposeMode::Run => (false, "--"),
-        PhpTarget::Compose(_) => {
-            return Err(
-                "PHP previews require Docker Compose Run mode; Exec cannot publish a port".into(),
-            )
-        }
-        _ => return Err("Remote PHP previews require a Docker or Compose Run interpreter".into()),
-    };
     let remote_root = interpreter
         .map_to_remote(root, root)
         .ok_or("The PHP preview root has no container path mapping")?;
@@ -82,31 +127,16 @@ fn remote_command(
     {
         return Err("The PHP preview paths do not map into the container".into());
     }
-    let at = line
-        .args
-        .iter()
-        .position(|arg| arg == separator)
-        .ok_or("Cannot locate the PHP container command boundary")?;
+    let at = publish_port(&mut line, &interpreter.target, port)?;
     let mount = format!("{}:{remote_state}:ro", state.display());
-    let publish = format!("127.0.0.1:{port}:{port}");
     let name = format!("rustphp-preview-{}-{port}", std::process::id());
-    let mut options = vec![
-        "-v".into(),
-        mount,
-        "-p".into(),
-        publish,
-        "--name".into(),
-        name,
-    ];
+    let mut options = vec!["-v".into(), mount, "--name".into(), name];
     options.extend([
         "-e".into(),
         format!("RUSTPHP_PREVIEW_STATE={remote_state}"),
         "-e".into(),
         format!("RUSTPHP_PREVIEW_RELOAD={}", u8::from(reload)),
     ]);
-    if docker && line.args.iter().any(|arg| arg == "--network=host") {
-        return Err("Docker host networking cannot publish a PHP preview port".into());
-    }
     line.args.splice(at..at, options);
     Ok(line)
 }
@@ -325,6 +355,32 @@ mod tests {
             .args
             .last()
             .is_some_and(|arg| arg.ends_with("-43123/router.php")));
+    }
+
+    #[test]
+    fn publisher_rejects_public_or_host_network_options_before_adding_loopback_mapping() {
+        let root = Path::new("/project/php");
+        let state = Path::new("/state/preview");
+        for option in [
+            "-P",
+            "--publish 0.0.0.0:43123:43123",
+            "--network host",
+            "--net=host",
+        ] {
+            let interpreter = PhpInterpreter::remote(
+                "Docker PHP",
+                PhpTarget::Docker(DockerTarget {
+                    image: "php:8.3-cli".into(),
+                    run_options: option.into(),
+                    ..Default::default()
+                }),
+                "php",
+            );
+            assert!(
+                remote_command(&interpreter, root, state, 43123, true).is_err(),
+                "{option}"
+            );
+        }
     }
 
     #[test]

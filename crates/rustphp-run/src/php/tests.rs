@@ -1,7 +1,7 @@
 use super::*;
 use rustphp_project::configuration_types::ConfigurationType;
 use rustphp_project::php::{
-    ComposeTarget, DockerTarget, IniDirective, PhpInterpreter, PhpTarget, WslTarget,
+    ComposeMode, ComposeTarget, DockerTarget, IniDirective, PhpInterpreter, PhpTarget, WslTarget,
 };
 use rustphp_project::RunConfigKind;
 use std::path::PathBuf;
@@ -203,7 +203,7 @@ fn debug_launches_forward_xdebug_and_map_docker_hosts_without_executing() {
 }
 
 #[test]
-fn debug_server_uses_request_trigger_and_wsl_wrapper_is_not_executed() {
+fn debug_server_uses_request_trigger_and_rejects_unpublished_wsl() {
     let root = Path::new("/home/me/app");
     let mut cfg = RunConfig {
         type_options: Some(
@@ -236,10 +236,11 @@ fn debug_server_uses_request_trigger_and_wsl_wrapper_is_not_executed() {
     assert_eq!(local.config.env["XDEBUG_MODE"], "debug");
 
     let wsl = PhpInterpreter::remote("WSL", PhpTarget::Wsl(WslTarget::default()), "php");
-    let wrapped = bind_launch(lowered(&cfg), &registry(vec![wsl], Some("WSL")), root).unwrap();
-    let (program, args) = program(&wrapped.config);
-    assert_eq!(program, PathBuf::from("wsl.exe"));
-    assert!(args.contains(&"-dxdebug.start_with_request=trigger".into()));
+    assert!(
+        bind_launch(lowered(&cfg), &registry(vec![wsl], Some("WSL")), root)
+            .unwrap_err()
+            .contains("need port forwarding")
+    );
 
     // A normal Run, even one with user-configured Xdebug, is not a debug launch.
     cfg.type_options
@@ -250,6 +251,128 @@ fn debug_server_uses_request_trigger_and_wsl_wrapper_is_not_executed() {
         .retain(|d| d.name != "xdebug.idekey");
     let normal = bind_launch(lowered(&cfg), &PathInterpreter, root).unwrap();
     assert!(!normal.config.env.contains_key("XDEBUG_MODE"));
+}
+
+#[test]
+fn docker_and_compose_run_servers_publish_only_host_loopback_and_preserve_paths() {
+    let root = Path::new("/home/me/app");
+    let mut cfg = RunConfig {
+        type_options: Some(
+            rustphp_project::configuration_types::ConfigurationSpec::new(
+                ConfigurationType::PhpBuiltInServer,
+            ),
+        ),
+        ..RunConfig::default()
+    };
+    let spec = cfg.type_options.as_mut().unwrap();
+    spec.host = "localhost".into();
+    spec.port = 8391;
+    spec.php.document_root = root.join("public").display().to_string();
+    spec.php.router_script = root.join("router.php").display().to_string();
+
+    let docker = PhpInterpreter::remote(
+        "Docker",
+        PhpTarget::Docker(DockerTarget {
+            image: "php:8.4-cli".into(),
+            ..Default::default()
+        }),
+        "php",
+    );
+    let bound = bind_launch(lowered(&cfg), &registry(vec![docker], Some("Docker")), root).unwrap();
+    let (program, args) = program(&bound.config);
+    assert_eq!(program, PathBuf::from("docker"));
+    let boundary = args.iter().position(|arg| arg == "--entrypoint=").unwrap();
+    assert!(args[..boundary]
+        .windows(2)
+        .any(|pair| pair[0] == "-p" && pair[1] == "127.0.0.1:8391:8391"));
+    assert!(args.contains(&"0.0.0.0:8391".into()));
+    assert!(args.contains(&"/opt/project/public".into()));
+    assert!(args.contains(&"/opt/project/router.php".into()));
+    assert_eq!(
+        bound.mapper.map(Path::new("/opt/project/index.php")),
+        root.join("index.php")
+    );
+
+    let mut compose = PhpInterpreter::remote(
+        "Compose",
+        PhpTarget::Compose(ComposeTarget {
+            service: "web".into(),
+            mode: ComposeMode::Run,
+            ..Default::default()
+        }),
+        "php",
+    );
+    compose
+        .path_mappings
+        .push(rustphp_project::php::PathMapping::new(root, "/srv/app"));
+    let bound = bind_launch(
+        lowered(&cfg),
+        &registry(vec![compose], Some("Compose")),
+        root,
+    )
+    .unwrap();
+    let (_, args) = program(&bound.config);
+    let boundary = args.iter().position(|arg| arg == "--").unwrap();
+    assert_eq!(args.first().map(String::as_str), Some("compose"));
+    assert!(args[..boundary]
+        .windows(2)
+        .any(|pair| pair[0] == "-p" && pair[1] == "127.0.0.1:8391:8391"));
+    assert_eq!(args[boundary + 1], "web");
+    assert!(args.contains(&"/srv/app/public".into()));
+    assert_eq!(
+        bound.mapper.map(Path::new("/srv/app/index.php")),
+        root.join("index.php")
+    );
+}
+
+#[test]
+fn remote_servers_refuse_unpublishable_targets_and_external_hosts() {
+    let root = Path::new("/home/me/app");
+    let mut cfg = RunConfig {
+        type_options: Some(
+            rustphp_project::configuration_types::ConfigurationSpec::new(
+                ConfigurationType::PhpBuiltInServer,
+            ),
+        ),
+        ..RunConfig::default()
+    };
+    let compose = PhpInterpreter::remote(
+        "Compose",
+        PhpTarget::Compose(ComposeTarget {
+            service: "web".into(),
+            mode: ComposeMode::Exec,
+            ..Default::default()
+        }),
+        "php",
+    );
+    assert!(bind_launch(
+        lowered(&cfg),
+        &registry(vec![compose], Some("Compose")),
+        root
+    )
+    .unwrap_err()
+    .contains("Exec cannot publish"));
+    let docker = PhpInterpreter::remote(
+        "Docker",
+        PhpTarget::Docker(DockerTarget {
+            image: "php:8.4-cli".into(),
+            network: Some("host".into()),
+            ..Default::default()
+        }),
+        "php",
+    );
+    assert!(bind_launch(
+        lowered(&cfg),
+        &registry(vec![docker.clone()], Some("Docker")),
+        root
+    )
+    .is_err());
+    cfg.type_options.as_mut().unwrap().host = "0.0.0.0".into();
+    assert!(
+        bind_launch(lowered(&cfg), &registry(vec![docker], Some("Docker")), root)
+            .unwrap_err()
+            .contains("loopback host")
+    );
 }
 
 #[test]

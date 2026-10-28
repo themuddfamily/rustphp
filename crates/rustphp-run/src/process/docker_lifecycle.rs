@@ -92,12 +92,29 @@ pub(super) fn prepare(
     cwd: &Path,
     env: &BTreeMap<String, String>,
 ) -> Result<Option<Prepared>, String> {
-    if !cfg.type_options.as_ref().is_some_and(|spec| {
-        spec.kind == rustphp_project::configuration_types::ConfigurationType::Docker
-    }) {
+    let kind = cfg.type_options.as_ref().map(|spec| spec.kind);
+    let typed_docker =
+        kind == Some(rustphp_project::configuration_types::ConfigurationType::Docker);
+    let php_server = kind
+        == Some(rustphp_project::configuration_types::ConfigurationType::PhpBuiltInServer)
+        && matches!(args.first().map(String::as_str), Some("run" | "compose"));
+    if !typed_docker && !php_server {
         return Ok(None);
     }
-    let run = run_position(args)?;
+    if php_server
+        && !matches!(
+            program.file_name().and_then(|name| name.to_str()),
+            Some("docker" | "docker.exe")
+        )
+    {
+        return Err("PHP built-in server ownership requires the Docker CLI".into());
+    }
+    let compose_run = php_server && args.first().is_some_and(|arg| arg == "compose");
+    let run = if compose_run {
+        compose_run_position(args)?
+    } else {
+        run_position(args)?
+    };
     if args[run + 1..].iter().any(|arg| {
         arg == "--cidfile"
             || arg.starts_with("--cidfile=")
@@ -136,21 +153,22 @@ pub(super) fn prepare(
         }
     }
     let cid = directory.join("container.cid");
-    let prefix = args[..run].to_vec();
-    // The lifecycle owner, rather than docker run --rm, removes the container.
-    // This preserves both stopped containers and their CID until reconciled.
+    let prefix = if compose_run {
+        Vec::new()
+    } else {
+        args[..run].to_vec()
+    };
+    // Compose Run has no --cidfile; the reserved label alone identifies its
+    // one-shot container. The owner queries and verifies that label before rm.
     if args.get(run + 1).is_some_and(|arg| arg == "--rm") {
         args.remove(run + 1);
     }
-    args.splice(
-        run + 1..run + 1,
-        [
-            "--cidfile".into(),
-            cid.to_string_lossy().into_owned(),
-            "--label".into(),
-            format!("{LABEL}={token}"),
-        ],
-    );
+    let mut owner_options = Vec::new();
+    if !compose_run {
+        owner_options.extend(["--cidfile".into(), cid.to_string_lossy().into_owned()]);
+    }
+    owner_options.extend(["--label".into(), format!("{LABEL}={token}")]);
+    args.splice(run + 1..run + 1, owner_options);
     let mut environment = if cfg.workflow.inherit_environment {
         std::env::vars_os().collect()
     } else {
@@ -204,6 +222,26 @@ fn run_position(args: &[String]) -> Result<usize, String> {
     }
     Err("Typed Docker run command is missing".into())
 }
+fn compose_run_position(args: &[String]) -> Result<usize, String> {
+    if args.first().is_none_or(|arg| arg != "compose") {
+        return Err("Owned PHP server requires Docker Compose Run".into());
+    }
+    let mut index = 1;
+    while let Some(option) = args.get(index) {
+        match option.as_str() {
+            "run" => return Ok(index),
+            "-f" | "-p" | "--env-file" => {
+                if args.get(index + 1).is_none() {
+                    return Err("Incomplete Docker Compose connection option".into());
+                }
+                index += 2;
+            }
+            _ => return Err("Owned PHP server requires a Compose Run command".into()),
+        }
+    }
+    Err("Docker Compose Run command is missing".into())
+}
+
 fn full_id(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -375,6 +413,18 @@ impl Prepared {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fake_docker() -> (tempfile::TempDir, PathBuf) {
+        let directory = tempfile::tempdir().unwrap();
+        let program = directory.path().join(if cfg!(windows) {
+            "docker.exe"
+        } else {
+            "docker"
+        });
+        std::fs::write(&program, "fixture only; never executed").unwrap();
+        (directory, program)
+    }
+
     #[test]
     fn a_failed_status_does_not_release_unresolved_daemon_or_local_ownership() {
         let mut session =
@@ -475,6 +525,92 @@ mod tests {
         }
     }
     #[test]
+    fn php_server_compose_run_gets_label_ownership_without_unsupported_cidfile() {
+        let cfg = RunConfig {
+            type_options: Some(
+                rustphp_project::configuration_types::ConfigurationSpec::new(
+                    rustphp_project::configuration_types::ConfigurationType::PhpBuiltInServer,
+                ),
+            ),
+            ..RunConfig::default()
+        };
+        let mut args: Vec<String> = [
+            "compose",
+            "-f",
+            "/p/compose.yml",
+            "run",
+            "--rm",
+            "-T",
+            "--no-deps",
+            "-p",
+            "127.0.0.1:8391:8391",
+            "--",
+            "web",
+            "php",
+            "-S",
+            "0.0.0.0:8391",
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+        let (_directory, program) = fake_docker();
+        let prepared = prepare(&cfg, &program, &mut args, Path::new("/p"), &BTreeMap::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(prepared.prefix, Vec::<String>::new());
+        assert!(!args.iter().any(|arg| arg == "--cidfile" || arg == "--rm"));
+        let label = args.iter().position(|arg| arg == "--label").unwrap();
+        assert_eq!(args[label + 1], format!("{LABEL}={}", prepared.token));
+        assert!(label < args.iter().position(|arg| arg == "--").unwrap());
+        std::fs::remove_dir(&prepared.directory).unwrap();
+        assert!(prepare(
+            &cfg,
+            Path::new("php"),
+            &mut args,
+            Path::new("/p"),
+            &BTreeMap::new(),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn php_server_docker_run_uses_the_existing_cid_and_label_owner() {
+        let cfg = RunConfig {
+            type_options: Some(
+                rustphp_project::configuration_types::ConfigurationSpec::new(
+                    rustphp_project::configuration_types::ConfigurationType::PhpBuiltInServer,
+                ),
+            ),
+            ..RunConfig::default()
+        };
+        let mut args = [
+            "run",
+            "--rm",
+            "-i",
+            "-p",
+            "127.0.0.1:8391:8391",
+            "--entrypoint=",
+            "php:8.4-cli",
+            "php",
+            "-S",
+            "0.0.0.0:8391",
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+        let (_directory, program) = fake_docker();
+        let prepared = prepare(&cfg, &program, &mut args, Path::new("/p"), &BTreeMap::new())
+            .unwrap()
+            .unwrap();
+        assert!(args.iter().any(|arg| arg == "--cidfile"));
+        assert!(args
+            .iter()
+            .any(|arg| arg == &format!("{LABEL}={}", prepared.token)));
+        assert!(!args.iter().any(|arg| arg == "--rm"));
+        std::fs::remove_dir(&prepared.directory).unwrap();
+    }
+
+    #[test]
     fn connection_option_values_do_not_become_the_run_subcommand() {
         assert_eq!(
             run_position(&[
@@ -487,6 +623,20 @@ mod tests {
             2
         );
         assert!(run_position(&["--context".into()]).is_err());
+        assert_eq!(
+            compose_run_position(&[
+                "compose".into(),
+                "-f".into(),
+                "run".into(),
+                "-p".into(),
+                "shop".into(),
+                "run".into(),
+                "--rm".into(),
+            ])
+            .unwrap(),
+            5
+        );
+        assert!(compose_run_position(&["compose".into(), "-f".into()]).is_err());
         assert!(!full_id("user-container-name"));
         assert!(!full_id(&"a".repeat(12)));
         assert!(full_id(&"a".repeat(64)));
