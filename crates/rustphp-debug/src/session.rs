@@ -115,6 +115,7 @@ pub struct LaunchSetup {
 
 #[derive(Debug)]
 enum Pending {
+    #[cfg(feature = "python")]
     BackendCommand {
         kind: String,
         epoch: u64,
@@ -976,6 +977,7 @@ impl DebugSession {
                 self.state = DebugState::Failed(msg.clone());
                 self.output.push(OutputChunk { kind: OutputKind::Stderr, text: format!("{msg}\n") });
             }
+            #[cfg(feature = "python")]
             Pending::BackendCommand{kind,..}=>{self.backend.force_step=false;self.errors.push(format!("{kind}: {msg}"));},
             Pending::BackendView {expression,kind,epoch}=>{if epoch==self.stop_epoch{self.backend.pending_view=false;self.backend.value_view=Some((expression,kind,format!("Error: {msg}")));}},
             Pending::VariablesPage {reference,epoch,..}=>{if epoch==self.stop_epoch{self.vars_in_flight.remove(&reference);self.backend.page_more.remove(&reference);self.errors.push(msg);}},
@@ -1708,6 +1710,7 @@ impl DebugSession {
                     self.request_stack_trace(thread_id);
                 }
             }
+            #[cfg(feature = "python")]
             Pending::BackendCommand { kind, epoch } => {
                 if epoch == self.stop_epoch && kind == "force-step" {
                     self.backend.force_step = true;

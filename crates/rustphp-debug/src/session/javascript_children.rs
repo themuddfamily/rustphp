@@ -269,8 +269,9 @@ impl DebugSession {
         self.stop_epoch = minimum;
         for pending in self.pending.values_mut() {
             let epoch = match pending {
-                Pending::BackendCommand { epoch, .. }
-                | Pending::StackTrace { epoch, .. }
+                #[cfg(feature = "python")]
+                Pending::BackendCommand { epoch, .. } => Some(epoch),
+                Pending::StackTrace { epoch, .. }
                 | Pending::Scopes { epoch, .. }
                 | Pending::SetVariable { epoch, .. }
                 | Pending::Completions { epoch, .. }

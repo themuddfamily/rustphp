@@ -173,7 +173,7 @@ impl IdeApp {
         // that directory, while unrelated Composer roots stay available.
         let mut roots = roots;
         if let Some(project) = &self.project {
-            merge_configured_psr4_roots(&mut roots, project.tree.model());
+            merge_configured_psr4_roots(&mut roots, &project.tree.model());
         }
         let mut files = files;
         for tab in &self.tabs {
