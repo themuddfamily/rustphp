@@ -555,6 +555,36 @@ fn move_class_to_another_namespace() {
     );
 }
 
+#[test]
+fn move_class_targets_a_configured_test_prefix_and_keeps_unsaved_source() {
+    let path = Path::new("/p/src/Models/Book.php");
+    let mut f = Fixture::new(&[(
+        "/p/src/Models/Book.php",
+        "<?php\nnamespace App\\Models;\nclass Book {}\n",
+    )]);
+    f.roots.push(Psr4Root {
+        prefix: "Domain\\Specs".into(),
+        dir: "/p/tests".into(),
+    });
+    let unsaved = "<?php\nnamespace App\\Models;\n// unsaved note\nclass Book {}\n";
+    f.db.set_overlay(path.to_path_buf(), unsaved);
+    let plan = move_class(
+        &f.ws(),
+        path,
+        f.at("/p/src/Models/Book.php", "Book", 0),
+        "Domain\\Specs",
+    )
+    .unwrap();
+    assert!(plan.ops.iter().any(|op| matches!(
+        op,
+        FileOp::Move(source, target)
+            if source == path && target == Path::new("/p/tests/Book.php")
+    )));
+    let moved = apply_edits(unsaved, &plan.edits_for(path));
+    assert!(moved.contains("namespace Domain\\Specs;"), "{moved}");
+    assert!(moved.contains("// unsaved note"), "{moved}");
+}
+
 // ----- Change Signature / Pull Up / Push Down ---------------------------------------
 
 #[test]
