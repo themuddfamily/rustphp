@@ -11,6 +11,9 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
+#[path = "ini_versions.rs"]
+mod ini_versions;
+
 /// What values a directive takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValueKind {
@@ -121,14 +124,10 @@ impl<'a> DirectiveContext<'a> {
         if self.user_ini && !matches!(directive.access.as_str(), "all" | "perdir") {
             return Some("cannot be set in .user.ini".into());
         }
-        let minimum = match directive.name.as_str() {
-            "session.cookie_samesite" => Some(70300),
-            name if name.starts_with("opcache.jit") => Some(80000),
-            "fiber.stack_size" => Some(80100),
-            "zend.max_allowed_stack_size" | "zend.reserved_stack_size" => Some(80300),
-            _ => None,
-        };
-        if let (Some(current), Some(minimum)) = (self.version_id, minimum) {
+        if let (Some(current), Some(minimum)) = (
+            self.version_id,
+            ini_versions::minimum(directive.name.as_str()),
+        ) {
             if current < minimum {
                 return Some(format!(
                     "requires PHP {}.{}",
@@ -1219,6 +1218,94 @@ mod tests {
         assert_eq!(context.version_id, Some(80200));
         assert!(!complete_for("fiber.stack", 11, context).is_empty());
         assert!(complete_for("zend.max_allowed_stack", 22, context).is_empty());
+    }
+
+    #[test]
+    fn bundled_php_version_boundaries_match_known_directives() {
+        for rule in ini_versions::INTRODUCTIONS {
+            let entry =
+                directive(rule.name).expect("versioned name must be in the bundled catalog");
+            assert_eq!(ini_versions::minimum(&entry.name), Some(rule.version_id));
+        }
+        assert!(directives()
+            .iter()
+            .filter(|entry| entry.name == "opcache.jit" || entry.name.starts_with("opcache.jit_"))
+            .all(|entry| ini_versions::minimum(&entry.name) == Some(80000)));
+        assert_eq!(ini_versions::minimum("memory_limit"), None);
+    }
+
+    #[test]
+    fn php_version_filters_completion_docs_and_validation_at_release_boundaries() {
+        let mut info = crate::php::probe::PhpInfo {
+            extensions: vec!["Core".into(), "session".into(), "opcache".into()],
+            ..Default::default()
+        };
+        for (name, value, before, after) in [
+            ("session.cookie_samesite", "Lax", 70299, 70300),
+            ("opcache.preload", "/app/preload.php", 70399, 70400),
+            ("opcache.preload_user", "www-data", 70399, 70400),
+            ("opcache.jit_hot_loop", "64", 70499, 80000),
+            ("zend.exception_string_param_max_len", "64", 70499, 80000),
+            ("fiber.stack_size", "128K", 80099, 80100),
+            ("zend.max_allowed_stack_size", "256K", 80299, 80300),
+        ] {
+            info.version_id = before;
+            let prior = DirectiveContext::for_probe(&info, Path::new("php.ini"));
+            assert!(complete_for(name, name.len(), prior).is_empty(), "{name}");
+            assert!(
+                directive_at_for(&format!("{name}={value}"), 2, prior).is_none(),
+                "{name}"
+            );
+            let warning = validate_for(&format!("{name}={value}"), prior);
+            assert_eq!(warning.len(), 1, "{name}: {warning:?}");
+            assert!(
+                warning[0].message.contains("requires PHP"),
+                "{name}: {warning:?}"
+            );
+
+            info.version_id = after;
+            let current = DirectiveContext::for_probe(&info, Path::new("php.ini"));
+            assert!(
+                complete_for(name, name.len(), current)
+                    .iter()
+                    .any(|item| item.label == name),
+                "{name}"
+            );
+            assert!(
+                directive_at_for(&format!("{name}={value}"), 2, current).is_some(),
+                "{name}"
+            );
+            assert!(
+                validate_for(&format!("{name}={value}"), current).is_empty(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn user_ini_access_and_unknown_probe_fallback_survive_version_filtering() {
+        let mut info = crate::php::probe::PhpInfo {
+            version_id: 70400,
+            extensions: vec!["Core".into(), "session".into(), "opcache".into()],
+            ..Default::default()
+        };
+        let user = DirectiveContext::for_probe(&info, Path::new(".user.ini"));
+        assert!(complete_for("opcache.jit", 11, user).is_empty());
+        assert!(validate_for("opcache.jit=off", user)[0]
+            .message
+            .contains("requires PHP 8.0"));
+        assert!(validate_for("session.cookie_samesite=Lax", user).is_empty());
+        info.version_id = 80000;
+        let user = DirectiveContext::for_probe(&info, Path::new(".user.ini"));
+        assert!(validate_for("opcache.jit=off", user).is_empty());
+        assert!(validate_for("opcache.preload=/app/preload.php", user)[0]
+            .message
+            .contains("cannot be set in .user.ini"));
+        let unknown = DirectiveContext::for_path(Path::new(".user.ini"));
+        assert!(validate_for("opcache.jit=off", unknown).is_empty());
+        assert!(complete_for("fiber.stack_size", 16, unknown)
+            .iter()
+            .any(|item| item.label == "fiber.stack_size"));
     }
 
     #[test]
