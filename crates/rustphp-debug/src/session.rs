@@ -256,6 +256,7 @@ const RUNTIME_TYPES_SOURCE: &str = include_str!("backend_runtime_types.py");
 /// `python` feature (the PHP-only `rustphp` binary).
 pub const PYTHON_UNAVAILABLE: &str = "Python debugging (debugpy) is not available in this build";
 
+#[cfg(feature = "python")]
 fn python_backend() -> anyhow::Result<()> {
     anyhow::ensure!(cfg!(feature = "python"), PYTHON_UNAVAILABLE);
     Ok(())
@@ -264,6 +265,7 @@ fn python_backend() -> anyhow::Result<()> {
 impl DebugSession {
     /// Connects to an already running console's debugpy adapter. The console
     /// retains process ownership; disconnecting this session never kills it.
+    #[cfg(feature = "python")]
     pub fn attach_endpoint(
         host: &str,
         port: u16,
@@ -279,6 +281,18 @@ impl DebugSession {
         Self::attach_adapter(host, port, options, breakpoints, "debugpy")
     }
 
+    /// Preserve the public console-attach API without compiling the debugpy
+    /// endpoint validation or transport setup in PHP-only builds.
+    #[cfg(not(feature = "python"))]
+    pub fn attach_endpoint(
+        _host: &str,
+        _port: u16,
+        _options: DebugOptions,
+        _breakpoints: HashMap<PathBuf, Vec<Breakpoint>>,
+    ) -> anyhow::Result<Self> {
+        anyhow::bail!(PYTHON_UNAVAILABLE)
+    }
+
     /// Attach to a DAP adapter, including remote debugpy and configured JS
     /// adapters. The adapter owns any injection; disconnect never kills the
     /// externally owned debuggee. Connection retries happen on the DAP worker.
@@ -291,6 +305,7 @@ impl DebugSession {
     ) -> anyhow::Result<Self> {
         Self::attach_transport(host, port, options, breakpoints, adapter_id, false, None)
     }
+    #[cfg(feature = "python")]
     pub fn listen_pydevd_legacy(
         host: &str,
         port: u16,
@@ -308,6 +323,7 @@ impl DebugSession {
             None,
         )
     }
+    #[cfg(feature = "python")]
     pub fn listen_pydevd(
         host: &str,
         port: u16,
@@ -316,6 +332,24 @@ impl DebugSession {
     ) -> anyhow::Result<Self> {
         python_backend()?;
         Self::attach_transport(host, port, options, breakpoints, "pydevd", true, None)
+    }
+    #[cfg(not(feature = "python"))]
+    pub fn listen_pydevd_legacy(
+        _host: &str,
+        _port: u16,
+        _options: DebugOptions,
+        _breakpoints: HashMap<PathBuf, Vec<Breakpoint>>,
+    ) -> anyhow::Result<Self> {
+        anyhow::bail!(PYTHON_UNAVAILABLE)
+    }
+    #[cfg(not(feature = "python"))]
+    pub fn listen_pydevd(
+        _host: &str,
+        _port: u16,
+        _options: DebugOptions,
+        _breakpoints: HashMap<PathBuf, Vec<Breakpoint>>,
+    ) -> anyhow::Result<Self> {
+        anyhow::bail!(PYTHON_UNAVAILABLE)
     }
     fn attach_transport(
         host: &str,
@@ -963,6 +997,7 @@ impl DebugSession {
 
     fn handle_event(&mut self, event: &str, body: Value) {
         match event {
+            #[cfg(feature = "python")]
             "debugpyAttach" => {
                 if self.options.backend.sub_process && self.backend.subprocesses.len() < 64 {
                     self.backend.subprocesses.push(body);
@@ -996,6 +1031,7 @@ impl DebugSession {
                 self.variables.clear();
                 self.request_scopes();
             }
+            #[cfg(feature = "python")]
             "debugpyWaitingForServer" => {
                 self.output.push(OutputChunk {
                     kind: OutputKind::System,
@@ -1075,6 +1111,7 @@ impl DebugSession {
                     self.muted = muted;
                     self.send_all_breakpoints();
                 }
+                #[cfg(feature = "python")]
                 if self.backend.force_step {
                     self.backend.force_step = false;
                     let expression="(lambda _db, _b: _db.set_use_libraries_filter(_b.__dict__.pop('_rustphp_force_step_filter', True)))(__import__('_pydevd_bundle.pydevd_constants', fromlist=['get_global_debugger']).get_global_debugger(), __import__('builtins'))";

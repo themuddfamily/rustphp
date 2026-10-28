@@ -88,6 +88,63 @@ mod feature_gate_tests {
         assert_eq!(error.to_string(), crate::session::PYTHON_UNAVAILABLE);
     }
 
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_session_entry_points_reject_python_before_transport_setup() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/php_only_adapter_gates.json"
+        ))
+        .unwrap();
+        for adapter in fixture["python_adapters"].as_array().unwrap() {
+            let error = crate::DebugSession::attach_adapter(
+                "127.0.0.1",
+                65535,
+                crate::DebugOptions::default(),
+                Default::default(),
+                adapter.as_str().unwrap(),
+            )
+            .err()
+            .expect("a Python adapter cannot connect in a PHP-only build");
+            assert_eq!(error.to_string(), crate::session::PYTHON_UNAVAILABLE);
+        }
+        let detached = [
+            crate::DebugSession::attach_endpoint(
+                "not-an-ip-address",
+                0,
+                crate::DebugOptions::default(),
+                Default::default(),
+            ),
+            crate::DebugSession::listen_pydevd(
+                "not-an-ip-address",
+                0,
+                crate::DebugOptions::default(),
+                Default::default(),
+            ),
+            crate::DebugSession::listen_pydevd_legacy(
+                "not-an-ip-address",
+                0,
+                crate::DebugOptions::default(),
+                Default::default(),
+            ),
+        ];
+        for result in detached {
+            let error = result
+                .err()
+                .expect("Python-only session must reject before endpoint validation");
+            assert_eq!(error.to_string(), crate::session::PYTHON_UNAVAILABLE);
+        }
+        let error = crate::DebugSession::attach_adapter(
+            "",
+            0,
+            crate::DebugOptions::default(),
+            Default::default(),
+            fixture["shared_adapter"].as_str().unwrap(),
+        )
+        .err()
+        .expect("PHP adapter still performs transport validation");
+        assert!(error.to_string().contains("Specify adapter host"));
+    }
+
     #[cfg(feature = "python")]
     #[test]
     fn python_build_embeds_debugpy_bootstrap() {

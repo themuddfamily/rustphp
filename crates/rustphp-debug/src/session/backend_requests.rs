@@ -257,6 +257,7 @@ impl DebugSession {
 
 impl DebugSession {
     /// Temporarily disable debugpy's library filter before the step request.
+    #[cfg(feature = "python")]
     pub fn force_step_into(&mut self) {
         if !self.is_stopped() || self.is_javascript_adapter() {
             return;
@@ -278,6 +279,11 @@ impl DebugSession {
         }
         let expression="(lambda _db, _b: (_b.__dict__.__setitem__('_rustphp_force_step_filter', _db.get_use_libraries_filter()), _db.set_use_libraries_filter(False)))(__import__('_pydevd_bundle.pydevd_constants', fromlist=['get_global_debugger']).get_global_debugger(), __import__('builtins'))";
         self.request("evaluate",json!({"expression":expression,"context":"repl","frameId":self.current_frame().map(|frame|frame.id)}),Pending::BackendCommand{kind:"force-step".into(),epoch:self.stop_epoch});
+    }
+    /// PHP and other non-Python DAP adapters have no pydevd library filter.
+    #[cfg(not(feature = "python"))]
+    pub fn force_step_into(&mut self) {
+        self.step_into();
     }
     pub fn force_run_to_cursor(&mut self, path: &Path, line: usize) {
         if !self.is_stopped() {
