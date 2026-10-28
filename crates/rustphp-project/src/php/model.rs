@@ -605,6 +605,20 @@ mod tests {
                 "/usr/bin/php"
             ])
         );
+        let default =
+            PhpInterpreter::remote("WSL default", PhpTarget::Wsl(WslTarget::default()), "php");
+        let default_run = default
+            .command_line(root, &["-v".into()], Some(root))
+            .unwrap();
+        assert_eq!(default_run.program, PathBuf::from("wsl.exe"));
+        assert_eq!(
+            default_run.args,
+            args(&["--cd", "/mnt/c/work/app", "--exec", "php", "-v"])
+        );
+        assert_eq!(
+            default.map_to_remote(root, &root.join("src/main.php")),
+            Some("/mnt/c/work/app/src/main.php".into())
+        );
     }
 
     #[test]
