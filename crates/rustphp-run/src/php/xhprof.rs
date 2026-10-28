@@ -7,9 +7,9 @@ use serde_json::{Map, Value};
 use crate::profile::{CallerRef, FunctionStats, ProfileReport};
 
 pub const MAX_JSON_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_RECORDS: usize = 100_000;
+pub(super) const MAX_RECORDS: usize = 100_000;
 const MAX_FUNCTIONS: usize = 20_000;
-const MAX_SYMBOL_BYTES: usize = 4_096;
+pub(super) const MAX_SYMBOL_BYTES: usize = 4_096;
 
 #[derive(Clone, Copy)]
 struct Metrics {
