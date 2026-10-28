@@ -31,6 +31,22 @@ impl PhpProjectModel {
     }
 }
 
+fn merge_configured_psr4_roots(roots: &mut Vec<Psr4Root>, model: &rustphp_project::ProjectModel) {
+    for dir in model.source_roots.iter().chain(&model.test_roots) {
+        let Some(prefix) = model.package_prefixes.get(dir) else {
+            continue;
+        };
+        if let Some(root) = roots.iter_mut().find(|root| root.dir == *dir) {
+            root.prefix = prefix.trim_matches('\\').to_string();
+        } else {
+            roots.push(Psr4Root {
+                prefix: prefix.trim_matches('\\').to_string(),
+                dir: dir.clone(),
+            });
+        }
+    }
+}
+
 fn walk_php(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
     if depth > 24 || out.len() > 20_000 {
         return;
@@ -153,17 +169,11 @@ impl IdeApp {
                 (Arc::new(PhpDb::new(Arc::new(source))), files, roots)
             }
         };
-        // Sources/Test Sources roots with a namespace prefix ("Edit Properties").
+        // Explicit source/test-root properties override Composer's mapping for
+        // that directory, while unrelated Composer roots stay available.
         let mut roots = roots;
         if let Some(project) = &self.project {
-            for (dir, prefix) in &project.tree.model().package_prefixes {
-                if !roots.iter().any(|r| &r.dir == dir) {
-                    roots.push(Psr4Root {
-                        prefix: prefix.clone(),
-                        dir: dir.clone(),
-                    });
-                }
-            }
+            merge_configured_psr4_roots(&mut roots, project.tree.model());
         }
         let mut files = files;
         for tab in &self.tabs {
@@ -941,6 +951,53 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_source_and_test_prefixes_override_composer_for_move_paths() {
+        let mut model = rustphp_project::ProjectModel::default();
+        model.source_roots.push(PathBuf::from("/project/src"));
+        model.test_roots.push(PathBuf::from("/project/tests"));
+        model
+            .package_prefixes
+            .insert(PathBuf::from("/project/src"), "Domain".into());
+        model
+            .package_prefixes
+            .insert(PathBuf::from("/project/tests"), "Domain\\Spec".into());
+        model
+            .package_prefixes
+            .insert(PathBuf::from("/project/vendor/pkg"), "Vendor".into());
+        let mut roots = vec![
+            Psr4Root {
+                dir: "/project/src".into(),
+                prefix: "App".into(),
+            },
+            Psr4Root {
+                dir: "/project/extra".into(),
+                prefix: "Extra".into(),
+            },
+        ];
+        merge_configured_psr4_roots(&mut roots, &model);
+        let db = PhpDb::new(Arc::new(MemorySource::new()));
+        let workspace = PhpWorkspace {
+            db: &db,
+            files: &[],
+            roots: &roots,
+        };
+        assert_eq!(
+            workspace.psr4_path("Domain\\Service"),
+            Some(PathBuf::from("/project/src/Service.php"))
+        );
+        assert_eq!(
+            workspace.psr4_path("Domain\\Spec\\ServiceTest"),
+            Some(PathBuf::from("/project/tests/ServiceTest.php"))
+        );
+        assert_eq!(
+            workspace.psr4_path("Extra\\Keep"),
+            Some(PathBuf::from("/project/extra/Keep.php"))
+        );
+        assert_eq!(workspace.psr4_path("App\\Old"), None);
+        assert_eq!(workspace.psr4_path("Vendor\\Package"), None);
+    }
 
     #[test]
     fn change_signature_lines_map_old_parameters() {
