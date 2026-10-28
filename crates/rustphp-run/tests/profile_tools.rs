@@ -169,6 +169,35 @@ fn serialized_xhprof_import_is_native_and_preserves_json_roundtrip() {
 }
 
 #[test]
+fn real_php_serialize_output_imports_without_running_an_interpreter() {
+    let Ok(php) = which::which("php") else {
+        return;
+    };
+    let snapshot = std::process::Command::new(php)
+        .args([
+            "-r",
+            "echo serialize(['main()' => ['ct' => 1, 'wt' => 10000, 'pmu' => 2048], 'main()==>Café::go' => ['ct' => 2, 'wt' => 3000, 'mu' => 100, 'pmu' => 4096]]);",
+        ])
+        .output()
+        .unwrap();
+    assert!(snapshot.status.success());
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("recorded.xhprof");
+    std::fs::write(&path, snapshot.stdout).unwrap();
+    let missing_python = root.path().join("nonexistent-python");
+    let report = profile_tools::import_report(&path, &missing_python, root.path()).unwrap();
+    assert_eq!(report.elapsed, 0.01);
+    let child = report
+        .functions
+        .iter()
+        .find(|function| function.name == "Café::go")
+        .unwrap();
+    assert_eq!(child.ncalls, 2);
+    assert_eq!(child.total_memory_bytes, Some(100));
+    assert_eq!(child.peak_memory_bytes, Some(4096));
+}
+
+#[test]
 fn serialized_xhprof_import_rejects_oversize_without_executing_php_or_python() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("oversize.xhprof");
