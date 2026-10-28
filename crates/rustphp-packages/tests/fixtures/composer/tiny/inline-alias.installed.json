@@ -1,0 +1,16 @@
+{
+  "packages": [
+    {
+      "name": "vendor/tool",
+      "version": "dev-main",
+      "source": {
+        "type": "git",
+        "url": "https://example.test/vendor/tool.git",
+        "reference": "0123456789abcdef0123456789abcdef01234567"
+      },
+      "extra": {
+        "branch-alias": {"dev-main": "1.2.x-dev"}
+      }
+    }
+  ]
+}
