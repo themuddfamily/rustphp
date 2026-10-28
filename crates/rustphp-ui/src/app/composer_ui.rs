@@ -514,10 +514,11 @@ impl IdeApp {
             .and_then(Path::parent)
             .map(Path::to_path_buf);
         let client = composer::Packagist::default();
-        let items = editing::complete(
+        let items = editing::complete_with_local_schema(
             &text,
             caret,
             project.as_deref(),
+            !self.project_safe_mode(),
             &editing::CachedPackages(&client),
         );
         // Ask Packagist in the background for what the cache lacks.
@@ -633,6 +634,7 @@ impl IdeApp {
 pub(crate) fn composer_json_diagnostics(
     source: &str,
     project: Option<&Path>,
+    trusted: bool,
 ) -> Vec<rustphp_core::Diagnostic> {
     let lock_state: Vec<rustphp_core::Diagnostic> = project
         .map(|root| rustphp_analysis::php::composer::inspect_composer_json(root, source))
@@ -640,7 +642,7 @@ pub(crate) fn composer_json_diagnostics(
         .into_iter()
         .map(|p| p.diagnostic)
         .collect();
-    editing::validate(source, project)
+    editing::validate_with_local_schema(source, project, trusted)
         .into_iter()
         .filter(|p| !p.message.starts_with("Invalid JSON"))
         .map(|p| {
@@ -727,14 +729,96 @@ mod tests {
 
     #[test]
     fn composer_json_problems_become_diagnostics() {
-        let d =
-            composer_json_diagnostics(r#"{"name": "Bad/Name", "require": {"a/b": "^1.0"}}"#, None);
+        let d = composer_json_diagnostics(
+            r#"{"name": "Bad/Name", "require": {"a/b": "^1.0"}}"#,
+            None,
+            false,
+        );
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].code.as_str(), "composer-json");
-        assert!(composer_json_diagnostics("{", None).is_empty());
+        assert!(composer_json_diagnostics("{", None, false).is_empty());
         assert!(is_composer_json(Some(Path::new("/p/composer.json"))));
         assert!(!is_composer_json(Some(Path::new("/p/package.json"))));
         assert_eq!(line_of("a\nb\nc", 4), 2);
+    }
+
+    #[test]
+    fn trusted_composer_editor_reloads_local_schema_and_safe_mode_falls_back() {
+        let root = tempfile::tempdir().unwrap();
+        let schema = root.path().join("local-schema.json");
+        let before = r#"{"$schema":"http://json-schema.org/draft-04/schema#","type":"object","properties":{"$schema":{"type":"string"},"local-option":{"type":"string","description":"Before edit"}}}"#;
+        std::fs::write(&schema, before).unwrap();
+        let file = root.path().join("composer.json");
+        let source = r#"{"$schema":"local-schema.json","loc"}"#;
+        std::fs::write(&file, source).unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(root.path());
+        app.open_file(&file);
+        let i = app.active.unwrap();
+        let offset = source.find("loc\"").unwrap() + 3;
+        app.tabs[i]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(offset as u32))]);
+        assert!(!app.project_safe_mode());
+        assert!(app.open_composer_completion(true));
+        assert!(app
+            .completion
+            .items
+            .iter()
+            .any(|item| { item.label.as_str() == "local-option" && item.detail == "Before edit" }));
+        let document = r#"{"$schema":"local-schema.json","local-option":42}"#;
+        let mut editor = crate::editor::EditorState::new(
+            rustphp_text::Document::new(document),
+            Some(file.clone()),
+        );
+        let mut inputs = rustphp_analysis::inspections::framework_tools::Inputs {
+            root: Some(root.path().to_path_buf()),
+            trusted: true,
+            project_revision: 1,
+            ..Default::default()
+        };
+        editor.framework_inputs = std::sync::Arc::new(inputs.clone());
+        let before_errors = editor.diagnostics();
+        assert!(before_errors
+            .iter()
+            .any(|issue| issue.message.contains("local-option")));
+
+        let after = before.replace(
+            r#""type":"string","description":"Before edit""#,
+            r#""type":"integer","description":"After edit""#,
+        );
+        std::fs::write(&schema, after).unwrap();
+        assert!(app.open_composer_completion(true));
+        assert!(app
+            .completion
+            .items
+            .iter()
+            .any(|item| { item.label.as_str() == "local-option" && item.detail == "After edit" }));
+        inputs.project_revision = 2;
+        editor.framework_inputs = std::sync::Arc::new(inputs.clone());
+        let after_errors = editor.diagnostics();
+        assert!(!after_errors
+            .iter()
+            .any(|issue| issue.message.contains("local-option")));
+
+        app.safe_mode = true;
+        inputs.trusted = false;
+        editor.framework_inputs = std::sync::Arc::new(inputs);
+        assert!(editor
+            .diagnostics()
+            .iter()
+            .any(|issue| issue.message.contains("Trust the project")));
+        app.completion.items.clear();
+        app.open_composer_completion(true);
+        assert!(!app
+            .completion
+            .items
+            .iter()
+            .any(|item| item.label.as_str() == "local-option"));
+        assert!(
+            composer_json_diagnostics(document, Some(root.path()), false)
+                .iter()
+                .any(|issue| issue.message.contains("Trust the project"))
+        );
     }
 
     #[test]
