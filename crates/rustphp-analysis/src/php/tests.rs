@@ -234,6 +234,42 @@ fn php_85_pipe_reports_only_below_its_language_level() {
 }
 
 #[test]
+fn php_85_clone_with_reports_only_for_call_like_clone() {
+    let path = PathBuf::from("/project/clone.php");
+    let source = "<?php\n$copy = clone($source, ['name' => 'new']);\n$old = clone $source;\n$parenthesized = clone ($source);\n$also_old = clone($source);\n";
+    let db = db_with(&[(path.clone(), source.into())]);
+    for (level, expected) in [((8, 4), 1), ((8, 5), 0)] {
+        let problems = inspect_with(
+            &db,
+            &path,
+            &Options {
+                level: Some(level),
+                ..Default::default()
+            },
+        );
+        let clone: Vec<_> = problems
+            .iter()
+            .filter(|problem| {
+                problem.diagnostic.code == LANGUAGE_LEVEL
+                    && problem.diagnostic.message.contains("clone()")
+            })
+            .collect();
+        assert_eq!(clone.len(), expected, "{}", render(source, &problems));
+        if let Some(problem) = clone.first() {
+            let range = problem.diagnostic.range;
+            assert_eq!(&source[std::ops::Range::<usize>::from(range)], "clone");
+            assert!(problem
+                .diagnostic
+                .message
+                .contains("available since PHP 8.5"));
+            assert!(problem.fixes.iter().any(|fix| {
+                fix.title == "Switch to PHP 8.5 language level" && fix.edits.is_empty()
+            }));
+        }
+    }
+}
+
+#[test]
 fn golden_fixtures() {
     let mut names: Vec<PathBuf> = std::fs::read_dir(fixtures())
         .unwrap()
