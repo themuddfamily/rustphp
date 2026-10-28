@@ -489,7 +489,13 @@ fn parse_single(part: &str) -> Option<Vec<Simple>> {
         let lower = ComposerVersion::parse(low)?.with_stability_floor();
         let upper_written = written_parts(high);
         let upper = ComposerVersion::parse(high)?;
-        let upper = if upper_written < 4 && upper.branch.is_none() {
+        // Composer widens a partial upper endpoint (`2` or `2.0`) to
+        // the next major/minor, but a fully written `2.0.0` is inclusive.
+        // A pre-release endpoint is explicit even with fewer components.
+        let upper = if upper_written < 3
+            && upper.stability == Stability::Stable
+            && upper.branch.is_none()
+        {
             lt(upper.bump(upper_written.max(1) - 1))
         } else {
             Simple {
@@ -706,6 +712,13 @@ mod tests {
         assert!(!ok("1.0 - 2.0", "2.1.0"));
         assert!(ok("1.0.0 - 2.1.0", "2.1.0"));
         assert!(!ok("1.0.0 - 2.1.0", "2.1.1"));
+        assert!(ok("1.0 - 2.0.0", "2.0.0"));
+        assert!(!ok("1.0 - 2.0.0", "2.0.0-p1"));
+        assert!(!ok("1.0 - 2.0.0", "2.0.0.1"));
+        assert!(!ok("1.0 - 2.0.0", "2.0.1-beta1"));
+        assert!(ok("1.0 - 2.0", "2.0.1"));
+        assert!(ok("1.0 - 2.0-beta1", "2.0.0-beta1"));
+        assert!(!ok("1.0 - 2.0-beta1", "2.0.0"));
         assert!(ok("!=1.5", "1.4"));
         assert!(!ok("!=1.5", "1.5.0"));
         assert!(ok("1.2.3", "v1.2.3"));
@@ -727,6 +740,7 @@ mod tests {
             "=1.2 !=1.2",
             ">=1.2 <=1.2 !=1.2.0",
             "=1.2 <>1.2 || >=2 <1",
+            "1.0.0-p1 - 1.0.0",
             ">=2 <1 || >4 <3",
         ] {
             assert!(
@@ -744,6 +758,8 @@ mod tests {
             "=1.2 !=1.2-p1",
             ">=1.2 <=1.2 !=1.2-beta1",
             "=1.2 !=1.2 || ^3",
+            "1.0.0-beta1 - 1.0.0",
+            "1.0 - 2.0",
             "@dev",
         ] {
             assert!(
