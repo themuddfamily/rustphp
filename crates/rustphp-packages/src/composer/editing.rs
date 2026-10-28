@@ -857,6 +857,19 @@ pub fn validate_with_local_schema(
     } else {
         Vec::new()
     };
+    let installed_aliases = if text.contains(" as ") {
+        project
+            .and_then(|root| {
+                super::manifest::ComposerJson::parse(text)
+                    .ok()
+                    .map(|manifest| {
+                        super::lock::project_installed_aliases(root, &manifest.vendor_dir)
+                    })
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     for section in ["require", "require-dev", "conflict", "replace", "provide"] {
         for m in members
             .iter()
@@ -894,17 +907,33 @@ pub fn validate_with_local_schema(
                             Severity::Error,
                         );
                     } else {
-                        let proven: Vec<bool> = locked_aliases
+                        let locked: Vec<bool> = locked_aliases
                             .iter()
                             .filter(|alias| alias.package.eq_ignore_ascii_case(name))
                             .filter_map(|alias| {
                                 parsed.matches_locked_alias(&alias.source, &alias.numeric)
                             })
                             .collect();
+                        let from = if locked.is_empty() {
+                            "Installed"
+                        } else {
+                            "Locked"
+                        };
+                        let proven: Vec<bool> = if locked.is_empty() {
+                            installed_aliases
+                                .iter()
+                                .filter(|alias| alias.package.eq_ignore_ascii_case(name))
+                                .filter_map(|alias| {
+                                    parsed.matches_locked_alias(&alias.source, &alias.numeric)
+                                })
+                                .collect()
+                        } else {
+                            locked
+                        };
                         if !proven.is_empty() && !proven.iter().any(|matched| *matched) {
                             add(
                                 m.value_range.clone(),
-                                format!("Locked branch alias for `{name}` does not satisfy `{constraint}`; update composer.lock"),
+                                format!("{from} branch alias for `{name}` does not satisfy `{constraint}`; refresh Composer metadata"),
                                 Severity::Warning,
                             );
                         } else if let Some(message) = constraint_warning(constraint) {
@@ -1538,6 +1567,43 @@ mod tests {
         assert!(
             warning(stale).is_empty(),
             "stale source cannot prove a mismatch"
+        );
+    }
+
+    #[test]
+    fn installed_provider_alias_is_used_only_with_source_evidence() {
+        let root = tempfile::tempdir().unwrap();
+        let vendor = root.path().join("vendor/composer");
+        std::fs::create_dir_all(&vendor).unwrap();
+        let installed =
+            include_str!("../../tests/fixtures/composer/tiny/inline-alias.installed.json");
+        let good = r#"{"require":{"vendor/tool":"dev-main as 1.2.x-dev ^1.2"}}"#;
+        let stale = r#"{"require":{"vendor/tool":"dev-main as 2.0.x-dev ^2"}}"#;
+        let warnings = |text: &str| {
+            messages(text, Some(root.path()))
+                .into_iter()
+                .filter(|(_, severity, message)| {
+                    *severity == Severity::Warning && message.contains("branch alias")
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            warnings(stale).is_empty(),
+            "no installed metadata is unknown"
+        );
+        std::fs::write(vendor.join("installed.json"), installed).unwrap();
+        assert!(warnings(good).is_empty());
+        assert_eq!(warnings(stale).len(), 1);
+        assert!(warnings(stale)[0].2.contains("Installed branch alias"));
+        assert!(warnings(r#"{"require":{"vendor/other":"dev-main as 2.0.x-dev ^2"}}"#).is_empty());
+        std::fs::write(
+            vendor.join("installed.json"),
+            installed.replace("0123456789abcdef0123456789abcdef01234567", "bad"),
+        )
+        .unwrap();
+        assert!(
+            warnings(stale).is_empty(),
+            "unverified reference is unknown"
         );
     }
 

@@ -196,6 +196,164 @@ pub fn project_lock_aliases(project: &Path) -> Vec<LockedAlias> {
     std::str::from_utf8(&bytes).map_or_else(|_| Vec::new(), parse_lock_aliases)
 }
 
+/// Installed-package metadata can preserve a package's `extra.branch-alias`
+/// even when composer.lock has no alias entry. Require a source repository and
+/// full commit reference in the *same* package record before using it as
+/// evidence; a package name or dev version alone is not sufficient.
+pub fn parse_installed_aliases(text: &str) -> Vec<LockedAlias> {
+    let Ok(doc) = serde_json::from_str::<Value>(text) else {
+        return Vec::new();
+    };
+    let entries = match &doc {
+        Value::Array(entries) => Some(entries),
+        Value::Object(_) => doc.get("packages").and_then(Value::as_array),
+        _ => None,
+    };
+    entries
+        .into_iter()
+        .flatten()
+        .flat_map(|entry| {
+            let Some(package) = entry.get("name").and_then(Value::as_str) else {
+                return Vec::new();
+            };
+            let Some(version) = entry.get("version").and_then(Value::as_str) else {
+                return Vec::new();
+            };
+            let Some(source) = ComposerVersion::parse(version)
+                .filter(|source| source.stability == super::constraint::Stability::Dev)
+            else {
+                return Vec::new();
+            };
+            let repository = entry.get("source");
+            let valid_url = repository
+                .and_then(|source| source.get("url"))
+                .and_then(Value::as_str)
+                .is_some_and(|url| !url.trim().is_empty());
+            let valid_reference = repository
+                .and_then(|source| source.get("reference"))
+                .and_then(Value::as_str)
+                .is_some_and(|reference| {
+                    (40..=64).contains(&reference.len())
+                        && reference.bytes().all(|byte| byte.is_ascii_hexdigit())
+                });
+            if !valid_url || !valid_reference {
+                return Vec::new();
+            }
+            entry
+                .pointer("/extra/branch-alias")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flat_map(|aliases| aliases.iter())
+                .filter_map(|(branch, alias)| {
+                    if ComposerVersion::parse(branch).as_ref() != Some(&source) {
+                        return None;
+                    }
+                    let numeric = super::constraint::numeric_branch_alias(alias.as_str()?)?;
+                    Some(LockedAlias {
+                        package: package.into(),
+                        source: source.clone(),
+                        numeric,
+                    })
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn is_alias_package(entry: &Value, alias: &LockedAlias) -> bool {
+    entry
+        .get("name")
+        .and_then(Value::as_str)
+        .is_some_and(|name| name.eq_ignore_ascii_case(&alias.package))
+        && entry
+            .get("version")
+            .and_then(Value::as_str)
+            .and_then(ComposerVersion::parse)
+            .as_ref()
+            == Some(&alias.source)
+}
+
+/// Read installed metadata only from a canonical directory inside this
+/// project. A custom vendor path or symlink outside it is not trusted data.
+pub fn project_installed_aliases(project: &Path, vendor_dir: &str) -> Vec<LockedAlias> {
+    use std::io::Read;
+
+    const MAX_INSTALLED_BYTES: u64 = 8 * 1024 * 1024;
+    let Ok(root) = project.canonicalize() else {
+        return Vec::new();
+    };
+    let Ok(path) = project
+        .join(vendor_dir)
+        .join("composer/installed.json")
+        .canonicalize()
+    else {
+        return Vec::new();
+    };
+    if !path.starts_with(&root) || !path.is_file() {
+        return Vec::new();
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_INSTALLED_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 > MAX_INSTALLED_BYTES
+    {
+        return Vec::new();
+    }
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return Vec::new();
+    };
+    let mut aliases = parse_installed_aliases(text);
+    let lock = match std::fs::File::open(project.join("composer.lock")) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return aliases,
+        Err(_) => return Vec::new(),
+    };
+    let mut locked_bytes = Vec::new();
+    if lock
+        .take(MAX_INSTALLED_BYTES + 1)
+        .read_to_end(&mut locked_bytes)
+        .is_err()
+        || locked_bytes.len() as u64 > MAX_INSTALLED_BYTES
+    {
+        return Vec::new();
+    }
+    let (Ok(installed), Ok(locked)) = (
+        serde_json::from_slice::<Value>(&bytes),
+        serde_json::from_slice::<Value>(&locked_bytes),
+    ) else {
+        return Vec::new();
+    };
+    let installed_entries = installed.get("packages").and_then(Value::as_array);
+    aliases.retain(|alias| {
+        let installed_source = installed_entries
+            .into_iter()
+            .flatten()
+            .find(|entry| is_alias_package(entry, alias))
+            .and_then(|entry| entry.get("source"));
+        let locked_source = ["packages", "packages-dev"]
+            .iter()
+            .flat_map(|section| {
+                locked
+                    .get(*section)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+            })
+            .find(|entry| is_alias_package(entry, alias))
+            .and_then(|entry| entry.get("source"));
+        ["url", "reference"].iter().all(|key| {
+            let value = installed_source.and_then(|source| source.get(*key));
+            value.is_some() && value == locked_source.and_then(|source| source.get(*key))
+        })
+    });
+    aliases
+}
+
 /// The `content-hash` of a `composer.lock`.
 pub fn lock_content_hash(text: &str) -> Option<String> {
     let doc: Value = serde_json::from_str(text).ok()?;
@@ -389,6 +547,65 @@ mod tests {
                 "require-dev": {"phpunit/phpunit": "^10"}}"#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn installed_branch_alias_requires_source_url_and_commit_reference() {
+        let installed =
+            include_str!("../../tests/fixtures/composer/tiny/inline-alias.installed.json");
+        let aliases = parse_installed_aliases(installed);
+        assert_eq!(aliases.len(), 1);
+        assert_eq!(aliases[0].package, "vendor/tool");
+        assert_eq!(
+            aliases[0].source,
+            ComposerVersion::parse("dev-main").unwrap()
+        );
+        assert_eq!(
+            aliases[0].numeric,
+            ComposerVersion::parse("1.2.x-dev").unwrap()
+        );
+        let value: Value = serde_json::from_str(installed).unwrap();
+        for index in 0..4 {
+            let mut invalid = value.clone();
+            let entry = &mut invalid["packages"][0];
+            match index {
+                0 => entry["source"]["url"] = Value::Null,
+                1 => entry["source"]["reference"] = "deadbeef".into(),
+                2 => entry["extra"]["branch-alias"]["dev-main"] = Value::Null,
+                3 => entry["version"] = "1.2.0".into(),
+                _ => unreachable!(),
+            }
+            assert!(
+                parse_installed_aliases(&invalid.to_string()).is_empty(),
+                "{invalid}"
+            );
+        }
+        let root = tempfile::tempdir().unwrap();
+        let vendor = root.path().join("vendor/composer");
+        std::fs::create_dir_all(&vendor).unwrap();
+        std::fs::write(vendor.join("installed.json"), installed).unwrap();
+        assert_eq!(project_installed_aliases(root.path(), "vendor").len(), 1);
+        assert!(project_installed_aliases(root.path(), "../vendor").is_empty());
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(outside.path().join("composer")).unwrap();
+            std::fs::write(outside.path().join("composer/installed.json"), installed).unwrap();
+            std::os::unix::fs::symlink(outside.path(), root.path().join("external")).unwrap();
+            assert!(project_installed_aliases(root.path(), "external").is_empty());
+        }
+        let lock = serde_json::json!({"packages":[{
+            "name":"vendor/tool", "version":"dev-main",
+            "source":{"url":"https://example.test/vendor/tool.git",
+                      "reference":"0123456789abcdef0123456789abcdef01234567"}
+        }],"aliases":[]});
+        std::fs::write(root.path().join("composer.lock"), lock.to_string()).unwrap();
+        assert_eq!(project_installed_aliases(root.path(), "vendor").len(), 1);
+        let mut stale = lock;
+        stale["packages"][0]["source"]["reference"] =
+            "fedcba9876543210fedcba9876543210fedcba98".into();
+        std::fs::write(root.path().join("composer.lock"), stale.to_string()).unwrap();
+        assert!(project_installed_aliases(root.path(), "vendor").is_empty());
     }
 
     #[test]
