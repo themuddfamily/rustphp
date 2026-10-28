@@ -1,0 +1,14 @@
+{
+  "packages": [
+    {"name":"vendor/tool","version":"dev-main"}
+  ],
+  "packages-dev": [],
+  "aliases": [
+    {
+      "package":"vendor/tool",
+      "version":"dev-main",
+      "alias":"1.2.x-dev",
+      "alias_normalized":"1.2.9999999.9999999-dev"
+    }
+  ]
+}

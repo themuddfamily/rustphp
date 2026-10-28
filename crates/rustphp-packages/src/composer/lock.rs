@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::constraint::ComposerVersion;
 use super::manifest::ComposerJson;
 
 /// How a package got into the project.
@@ -112,6 +113,87 @@ pub fn parse_lock(text: &str) -> Result<Vec<LockedPackage>> {
         }
     }
     Ok(out)
+}
+
+/// A branch alias proven by both the lock's alias entry and its locked
+/// package/version. A name alone (or a stale, malformed alias) is insufficient.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockedAlias {
+    pub package: String,
+    pub source: ComposerVersion,
+    pub numeric: ComposerVersion,
+}
+
+pub fn parse_lock_aliases(text: &str) -> Vec<LockedAlias> {
+    let Ok(doc) = serde_json::from_str::<Value>(text) else {
+        return Vec::new();
+    };
+    let locked: Vec<(&str, &str)> = ["packages", "packages-dev"]
+        .iter()
+        .flat_map(|section| {
+            doc.get(*section)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        })
+        .filter_map(|package| {
+            Some((
+                package.get("name")?.as_str()?,
+                package.get("version")?.as_str()?,
+            ))
+        })
+        .collect();
+    doc.get("aliases")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let package = entry.get("package")?.as_str()?;
+            let version = entry.get("version")?.as_str()?;
+            let alias = entry.get("alias")?.as_str()?;
+            if !locked.iter().any(|(name, locked_version)| {
+                name.eq_ignore_ascii_case(package) && *locked_version == version
+            }) {
+                return None;
+            }
+            let source = ComposerVersion::parse(version)?;
+            if source.stability != super::constraint::Stability::Dev {
+                return None;
+            }
+            let numeric = super::constraint::numeric_branch_alias(alias)?;
+            if entry.get("alias_normalized").is_some_and(|value| {
+                value.as_str().and_then(ComposerVersion::parse).as_ref() != Some(&numeric)
+            }) {
+                return None;
+            }
+            Some(LockedAlias {
+                package: package.into(),
+                source,
+                numeric,
+            })
+        })
+        .collect()
+}
+
+/// Read only a small local lock snapshot. Invalid or oversized lock data is
+/// unknown evidence, never a reason to warn that an alias is wrong.
+pub fn project_lock_aliases(project: &Path) -> Vec<LockedAlias> {
+    use std::io::Read;
+
+    const MAX_LOCK_BYTES: u64 = 8 * 1024 * 1024;
+    let Ok(file) = std::fs::File::open(project.join("composer.lock")) else {
+        return Vec::new();
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_LOCK_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 > MAX_LOCK_BYTES
+    {
+        return Vec::new();
+    }
+    std::str::from_utf8(&bytes).map_or_else(|_| Vec::new(), parse_lock_aliases)
 }
 
 /// The `content-hash` of a `composer.lock`.
@@ -307,6 +389,34 @@ mod tests {
                 "require-dev": {"phpunit/phpunit": "^10"}}"#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn aliases_require_the_exact_locked_package_and_normalized_version() {
+        let snapshot = include_str!("../../tests/fixtures/composer/tiny/inline-alias.lock.json");
+        let aliases = parse_lock_aliases(snapshot);
+        assert_eq!(aliases.len(), 1);
+        assert_eq!(aliases[0].package, "vendor/tool");
+        assert_eq!(
+            aliases[0].source,
+            ComposerVersion::parse("dev-main").unwrap()
+        );
+        assert_eq!(
+            aliases[0].numeric,
+            ComposerVersion::parse("1.2.x-dev").unwrap()
+        );
+        let value: Value = serde_json::from_str(snapshot).unwrap();
+        for changed in [
+            serde_json::json!({"packages":[], "aliases":value["aliases"]}),
+            serde_json::json!({"packages":[{"name":"vendor/other","version":"dev-main"}], "aliases":value["aliases"]}),
+            serde_json::json!({"packages":[{"name":"vendor/tool","version":"dev-next"}], "aliases":value["aliases"]}),
+            serde_json::json!({"packages":value["packages"], "aliases":[{"package":"vendor/tool","version":"dev-main","alias":"1.2.x-dev","alias_normalized":"2.0.x-dev"}]}),
+        ] {
+            assert!(
+                parse_lock_aliases(&changed.to_string()).is_empty(),
+                "{changed}"
+            );
+        }
     }
 
     #[test]
