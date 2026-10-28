@@ -1,0 +1,4 @@
+{
+  "python_adapters": ["debugpy", "pydevd", "pydevd-legacy"],
+  "shared_adapter": "php"
+}
