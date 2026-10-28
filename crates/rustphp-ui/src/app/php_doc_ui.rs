@@ -9,6 +9,103 @@ use crate::editor::code_vision_view::PhpImplementorLens;
 use rustphp_index::php::{PhpIndex, PhpIndexFilter, PhpOrigin, PhpSymbolKind, TypeGraph};
 use rustphp_semantic::php::phpdoc_gen::{self, DocOptions};
 use rustphp_semantic::php::query::{resolve_at, Resolved};
+use rustphp_templates::file::{Origin, TemplateSet};
+
+/// Apply a changed Function Doc Comment template only to new function/method
+/// blocks. Existing comments still use the semantic updater and keep their text.
+fn function_doc_from_template(
+    source: &str,
+    caret: TextSize,
+    range: TextRange,
+    semantic_doc: &str,
+    set: &TemplateSet,
+) -> Option<String> {
+    if !range.is_empty() {
+        return None;
+    }
+    let (template, _) = set.includes.iter().find(|(template, origin)| {
+        template.name == "PHP Function Doc Comment"
+            && template.enabled
+            && *origin != Origin::Builtin
+    })?;
+    let root = rustphp_syntax::php::parse(source).syntax_node();
+    let token = rustphp_syntax::php::query::significant_token_at(&root, caret)?;
+    let is_function = token.parent_ancestors().any(|node| {
+        matches!(
+            node.kind().node(),
+            Some(
+                rustphp_syntax::php::PhpNodeKind::FunctionDecl
+                    | rustphp_syntax::php::PhpNodeKind::MethodDecl
+            )
+        )
+    });
+    if !is_function {
+        return None;
+    }
+    let tags: Vec<&str> = semantic_doc
+        .lines()
+        .map(|line| line.trim().trim_start_matches('*').trim())
+        .filter(|line| line.starts_with('@'))
+        .collect();
+    let vars = [
+        (
+            "PARAM_DOC".to_string(),
+            tags.iter()
+                .filter(|tag| tag.starts_with("@param "))
+                .map(|tag| format!(" * {tag}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        (
+            "TYPE_HINT".to_string(),
+            tags.iter()
+                .find_map(|tag| tag.strip_prefix("@return "))
+                .unwrap_or("void")
+                .to_string(),
+        ),
+        (
+            "THROWS_DOC".to_string(),
+            tags.iter()
+                .filter(|tag| tag.starts_with("@throws "))
+                .map(|tag| format!(" * {tag}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+    ]
+    .into_iter()
+    .collect();
+    let rendered = set.try_render(template, &vars).ok()?;
+    if !rendered.trim().starts_with("/**") || !rendered.trim().ends_with("*/") {
+        return None;
+    }
+    let start = usize::from(range.start());
+    let indent: String = source[start..]
+        .chars()
+        .take_while(|ch| matches!(ch, ' ' | '\t'))
+        .collect();
+    let updated = phpdoc_gen::update(
+        &rendered,
+        &tags
+            .iter()
+            .map(|tag| (*tag).to_string())
+            .collect::<Vec<_>>(),
+        &indent,
+    );
+    let rendered_tags: Vec<_> = updated
+        .lines()
+        .map(|line| line.trim().trim_start_matches('*').trim())
+        .collect();
+    if tags.iter().any(|tag| {
+        matches!(tag.split_whitespace().next(), Some("@param" | "@return"))
+            && !rendered_tags.iter().any(|line| {
+                line.strip_prefix(tag)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+            })
+    }) {
+        return None;
+    }
+    Some(format!("{indent}{updated}\n"))
+}
 
 /// The PHP index is immutable while a background Code Vision job runs. Replace
 /// indexed files with open buffers before constructing its reverse hierarchy.
@@ -146,10 +243,14 @@ impl IdeApp {
         db.set_overlay(path.clone(), &self.tabs[i].state.doc.text());
         let caret = self.tabs[i].state.primary().head();
         match phpdoc_gen::generate_or_update(&db, &path, caret, self.php_doc_options()) {
-            Some(edit) => {
+            Some((range, doc)) => {
+                let text = self.tabs[i].state.doc.text();
+                let doc =
+                    function_doc_from_template(&text, caret, range, &doc, &self.template_set())
+                        .unwrap_or(doc);
                 self.tabs[i]
                     .state
-                    .apply_text_edits(vec![edit], "Generate PHPDoc");
+                    .apply_text_edits(vec![(range, doc)], "Generate PHPDoc");
             }
             None => {
                 self.set_status("The PHPDoc comment is up to date (or no declaration at the caret)")
@@ -585,6 +686,71 @@ mod tests {
     }
 
     const CODE: &str = "<?php\nnamespace App;\n\nclass Repo\n{\n    /**\n     * @throws \\RuntimeException\n     */\n    public function find(int $id): Repo { return $this; }\n}\n\nfunction load(Repo $r, $n = 2)\n{\n    return $r->find($n);\n}\n";
+
+    #[test]
+    fn generate_phpdoc_uses_project_function_template_without_losing_inferred_tags() {
+        use rustphp_templates::file::{self as ft, FileTemplate, TemplateStore};
+
+        let (mut app, dir) = php_app(CODE);
+        let mut store = TemplateStore::default();
+        store.upsert(
+            true,
+            FileTemplate::new(
+                "PHP Function Doc Comment",
+                "php",
+                "",
+                "/**\n * Project function documentation\n${PARAM_DOC}\n * @return ${TYPE_HINT}\n */",
+                "",
+            ),
+        );
+        ft::save_store(&ft::project_store_path(dir.path()), &store).unwrap();
+        let i = app.active.unwrap();
+        app.tabs[i]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(
+                CODE.find("function load").unwrap() as u32,
+            ))]);
+        app.php_generate_phpdoc(i);
+        let generated = app.tabs[i].state.doc.text();
+        assert!(
+            generated.contains(" * Project function documentation"),
+            "{generated}"
+        );
+        assert!(generated.contains(" * @param Repo $r"), "{generated}");
+        assert!(generated.contains(" * @param int $n"), "{generated}");
+        assert!(generated.contains(" * @return Repo"), "{generated}");
+        assert!(
+            generated.contains(" * @throws \\RuntimeException"),
+            "{generated}"
+        );
+        assert!(app.tabs[i].state.undo());
+        assert_eq!(app.tabs[i].state.doc.text(), CODE);
+        app.tabs[i]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(
+                CODE.find("function find").unwrap() as u32,
+            ))]);
+        app.php_generate_phpdoc(i);
+        let updated = app.tabs[i].state.doc.text();
+        assert!(updated.contains(" * @param int $id"), "{updated}");
+        assert!(
+            updated.contains(" * @throws \\RuntimeException"),
+            "{updated}"
+        );
+        assert!(!updated.contains("Project function documentation"));
+
+        let (mut default_app, _dir) = php_app(CODE);
+        let i = default_app.active.unwrap();
+        default_app.tabs[i]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(
+                CODE.find("function load").unwrap() as u32,
+            ))]);
+        default_app.php_generate_phpdoc(i);
+        let generated = default_app.tabs[i].state.doc.text();
+        assert!(generated.contains(" * @param Repo $r"), "{generated}");
+        assert!(!generated.contains("Project function documentation"));
+    }
 
     #[test]
     fn stub_generate_and_doc_navigation() {
