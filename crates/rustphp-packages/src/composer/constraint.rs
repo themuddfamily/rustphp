@@ -269,6 +269,9 @@ enum Op {
 struct Simple {
     op: Op,
     version: ComposerVersion,
+    /// The numeric branch named by an inline alias; never inferred without
+    /// the matching package/version entry in composer.lock.
+    alias: Option<ComposerVersion>,
 }
 
 impl Simple {
@@ -376,6 +379,33 @@ impl Constraint {
         ComposerVersion::parse(version).is_some_and(|v| self.matches(&v))
     }
 
+    /// Evaluate an inline alias against a branch and numeric version proven
+    /// for this exact package by composer.lock. `None` means no applicable
+    /// inline alias: without resolver metadata this remains unknown, not an
+    /// unsatisfiable-constraint diagnostic.
+    pub fn matches_locked_alias(
+        &self,
+        source: &ComposerVersion,
+        numeric_alias: &ComposerVersion,
+    ) -> Option<bool> {
+        let declared = self
+            .alternatives
+            .iter()
+            .flatten()
+            .any(|simple| simple.op == Op::Alias && simple.version == *source);
+        declared.then(|| {
+            self.alternatives.iter().any(|all| {
+                all.iter().all(|simple| {
+                    if simple.op == Op::Alias {
+                        simple.version == *source && simple.alias.as_ref() == Some(numeric_alias)
+                    } else {
+                        simple.matches(numeric_alias)
+                    }
+                })
+            })
+        })
+    }
+
     /// Whether every alternative has contradictory numeric bounds. This is
     /// deliberately conservative: branch aliases and general inequality
     /// exclusions are not enough on their own to prove impossibility. A
@@ -470,6 +500,19 @@ fn alias_part(part: &str) -> Option<&str> {
     }
 }
 
+/// A comparable numeric development branch such as `1.2.x-dev`.
+pub(crate) fn numeric_branch_alias(target: &str) -> Option<ComposerVersion> {
+    let target = alias_part(target)?.to_ascii_lowercase();
+    let head = target
+        .strip_suffix(".x-dev")
+        .or_else(|| target.strip_suffix(".*-dev"))?;
+    let parts = parse_numbers(head)?;
+    if !(1..=3).contains(&parts.len()) {
+        return None;
+    }
+    ComposerVersion::parse(&target)
+}
+
 /// Composer inline aliases use `dev-branch as 1.0.x-dev`: the right side is
 /// a comparable numeric development branch, not an arbitrary release. We
 /// retain the source branch for matching and never infer availability of the
@@ -479,17 +522,11 @@ fn parse_inline_alias(source: &str, target: &str) -> Option<Simple> {
     if source.stability != Stability::Dev {
         return None;
     }
-    let target = alias_part(target)?.to_ascii_lowercase();
-    let head = target
-        .strip_suffix(".x-dev")
-        .or_else(|| target.strip_suffix(".*-dev"))?;
-    let parts = parse_numbers(head)?;
-    if !(1..=3).contains(&parts.len()) {
-        return None;
-    }
+    let alias = numeric_branch_alias(target)?;
     Some(Simple {
         op: Op::Alias,
         version: source,
+        alias: Some(alias),
     })
 }
 
@@ -497,6 +534,7 @@ fn ge(v: ComposerVersion) -> Simple {
     Simple {
         op: Op::Ge,
         version: v,
+        alias: None,
     }
 }
 
@@ -504,6 +542,7 @@ fn lt(v: ComposerVersion) -> Simple {
     Simple {
         op: Op::Lt,
         version: v,
+        alias: None,
     }
 }
 
@@ -552,6 +591,7 @@ fn parse_single(part: &str) -> Option<Vec<Simple>> {
             Simple {
                 op: Op::Le,
                 version: upper,
+                alias: None,
             }
         };
         return Some(vec![ge(lower), upper]);
@@ -605,7 +645,11 @@ fn parse_single(part: &str) -> Option<Vec<Simple>> {
     .find_map(|(prefix, op)| part.strip_prefix(prefix).map(|r| (op, r)))
     .unwrap_or((Op::Eq, part));
     let version = ComposerVersion::parse(rest.trim())?;
-    Some(vec![Simple { op, version }])
+    Some(vec![Simple {
+        op,
+        version,
+        alias: None,
+    }])
 }
 
 impl ComposerVersion {
@@ -808,6 +852,44 @@ mod tests {
         ] {
             assert!(Constraint::parse(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn matching_numeric_alias_requires_locked_branch_proof() {
+        let source = v("dev-main");
+        let numeric = v("1.2.x-dev");
+        let constraint = Constraint::parse("dev-main as 1.2.x-dev ^1.2").unwrap();
+        assert!(!constraint.matches(&source));
+        assert_eq!(
+            constraint.matches_locked_alias(&source, &numeric),
+            Some(true)
+        );
+        assert_eq!(
+            constraint.matches_locked_alias(&source, &v("2.x-dev")),
+            Some(false)
+        );
+        assert_eq!(
+            constraint.matches_locked_alias(&v("dev-next"), &numeric),
+            None
+        );
+        assert_eq!(
+            Constraint::parse("^1.2")
+                .unwrap()
+                .matches_locked_alias(&source, &numeric),
+            None
+        );
+        assert_eq!(
+            Constraint::parse("dev-main as 1.2.x-dev >=2")
+                .unwrap()
+                .matches_locked_alias(&source, &numeric),
+            Some(false)
+        );
+        assert_eq!(
+            Constraint::parse("dev-main as 1.2.x-dev >=2 || ^1.2")
+                .unwrap()
+                .matches_locked_alias(&source, &numeric),
+            Some(true)
+        );
     }
 
     #[test]

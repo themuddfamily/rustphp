@@ -850,6 +850,13 @@ pub fn validate_with_local_schema(
         }
     }
     let mut seen_require: Vec<String> = Vec::new();
+    let locked_aliases = if text.contains(" as ") {
+        project
+            .map(super::lock::project_lock_aliases)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     for section in ["require", "require-dev", "conflict", "replace", "provide"] {
         for m in members
             .iter()
@@ -886,8 +893,23 @@ pub fn validate_with_local_schema(
                             format!("No version can satisfy `{constraint}`; check the intersecting bounds"),
                             Severity::Error,
                         );
-                    } else if let Some(message) = constraint_warning(constraint) {
-                        add(m.value_range.clone(), message, Severity::Warning);
+                    } else {
+                        let proven: Vec<bool> = locked_aliases
+                            .iter()
+                            .filter(|alias| alias.package.eq_ignore_ascii_case(name))
+                            .filter_map(|alias| {
+                                parsed.matches_locked_alias(&alias.source, &alias.numeric)
+                            })
+                            .collect();
+                        if !proven.is_empty() && !proven.iter().any(|matched| *matched) {
+                            add(
+                                m.value_range.clone(),
+                                format!("Locked branch alias for `{name}` does not satisfy `{constraint}`; update composer.lock"),
+                                Severity::Warning,
+                            );
+                        } else if let Some(message) = constraint_warning(constraint) {
+                            add(m.value_range.clone(), message, Severity::Warning);
+                        }
                     }
                 }
                 Ok(_) => {}
@@ -1483,6 +1505,39 @@ mod tests {
         assert!(
             !impossible("\">2 <1\""),
             "conflict does not require an installable version"
+        );
+    }
+
+    #[test]
+    fn locked_alias_diagnostics_require_exact_local_proof() {
+        let root = tempfile::tempdir().unwrap();
+        let good = r#"{"require":{"vendor/tool":"dev-main as 1.2.x-dev ^1.2"}}"#;
+        let stale = r#"{"require":{"vendor/tool":"dev-main as 2.0.x-dev ^2"}}"#;
+        let bounded = r#"{"require":{"vendor/tool":"dev-main as 1.2.x-dev >=2"}}"#;
+        let warning = |text: &str| {
+            messages(text, Some(root.path()))
+                .into_iter()
+                .filter(|(_, severity, message)| {
+                    *severity == Severity::Warning && message.contains("Locked branch alias")
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            warning(stale).is_empty(),
+            "missing lock is unknown, not incompatible"
+        );
+        let lock = include_str!("../../tests/fixtures/composer/tiny/inline-alias.lock.json");
+        std::fs::write(root.path().join("composer.lock"), lock).unwrap();
+        assert!(warning(good).is_empty());
+        assert_eq!(warning(stale).len(), 1);
+        assert_eq!(warning(bounded).len(), 1);
+        let unrelated = r#"{"require":{"vendor/other":"dev-main as 2.0.x-dev ^2"}}"#;
+        assert!(warning(unrelated).is_empty());
+        let bad_lock = lock.replace("\"version\":\"dev-main\"", "\"version\":\"dev-next\"");
+        std::fs::write(root.path().join("composer.lock"), bad_lock).unwrap();
+        assert!(
+            warning(stale).is_empty(),
+            "stale source cannot prove a mismatch"
         );
     }
 
