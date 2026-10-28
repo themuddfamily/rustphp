@@ -17,6 +17,7 @@ mod doc;
 pub mod injections;
 pub mod intentions;
 mod level;
+mod meta_editor;
 mod metadata;
 pub mod project;
 pub mod registry;
@@ -77,6 +78,9 @@ pub fn inspect_with(db: &PhpDb, path: &Path, options: &Options) -> Vec<Problem> 
         return Vec::new();
     };
     let root = parse.syntax_node();
+    if rustphp_semantic::php::meta::is_meta_file(path) {
+        return meta_editor::inspect(&root);
+    }
     let text = db.text(path).unwrap_or_default();
     let mut cx = Cx {
         db,

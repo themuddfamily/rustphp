@@ -20,6 +20,7 @@ macro_rules! php {
     };
 }
 
+pub const METADATA_DIRECTIVE: &str = "rustphpMetaDirectiveInspection";
 pub const UNDEFINED_CLASS: &str = "PhpUndefinedClassInspection";
 pub const CLASS_NAME_CASE: &str = "PhpClassNameCaseInspection";
 pub const UNDEFINED_FUNCTION: &str = "PhpUndefinedFunctionInspection";
@@ -119,6 +120,8 @@ const FLOW: &str = "PHP|Control flow and probable bugs";
 const UNUSED: &str = "PHP|Unused code";
 
 pub static PHP_REGISTRY: &[Inspection] = &[
+    php!("rustphpMetaDirectiveInspection", "Invalid rustphp metadata directive", "PHP|Metadata", Warning,
+        "<p>Reports unsupported directive shapes and argument indexes in <code>.rustphp.meta.php</code> without executing the file. Only calls in the <code>rustphp_META</code> namespace are checked.</p>"),
     php!("PhpUndefinedClassInspection", "Undefined class", "PHP|Undefined symbols", Warning,
         "<p>Reports a class, interface, trait or enum name that resolves (through the namespace and <code>use</code> imports) to nothing the project, its Composer packages, the include path or the enabled runtime extensions declare.</p><p><code>Foo::class</code> and attribute names are not reported.</p>"),
     php!("PhpClassNameCaseInspection", "Class name case mismatch", "PHP|Undefined symbols", WeakWarning,
