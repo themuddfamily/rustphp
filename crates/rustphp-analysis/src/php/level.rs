@@ -195,6 +195,14 @@ impl Cx<'_> {
             }
             N::PropertyHook => self.unavailable(head, "Property hooks", (8, 4)),
             N::ArrowFunction => self.unavailable(head, "Arrow functions", (7, 4)),
+            N::BinaryExpr => {
+                if let Some(op) = ast::BinaryExpr::cast(node.clone())
+                    .and_then(|expr| expr.op())
+                    .filter(|op| op.kind().token() == Some(T::Pipe))
+                {
+                    self.unavailable(op.text_range(), "The pipe operator '|>'", (8, 5));
+                }
+            }
             N::AssignExpr => {
                 if let Some(op) = ast::AssignExpr::cast(node.clone()).and_then(|a| a.op()) {
                     if op.kind().token() == Some(T::CoalesceEqual) {

@@ -201,6 +201,39 @@ fn expected_parameter_values_ignore_unresolved_constants_and_unpacked_calls() {
 }
 
 #[test]
+fn php_85_pipe_reports_only_below_its_language_level() {
+    let path = PathBuf::from("/project/pipe.php");
+    let source = "<?php\n$result = $value |> strtoupper(...);\n$flags = 1 | 2;\n";
+    let db = db_with(&[(path.clone(), source.into())]);
+    for (level, expected) in [((8, 4), 1), ((8, 5), 0)] {
+        let problems = inspect_with(
+            &db,
+            &path,
+            &Options {
+                level: Some(level),
+                ..Default::default()
+            },
+        );
+        let pipe: Vec<_> = problems
+            .iter()
+            .filter(|problem| problem.diagnostic.code == LANGUAGE_LEVEL)
+            .collect();
+        assert_eq!(pipe.len(), expected, "{}", render(source, &problems));
+        if let Some(problem) = pipe.first() {
+            let range = problem.diagnostic.range;
+            assert_eq!(&source[std::ops::Range::<usize>::from(range)], "|>");
+            assert!(problem
+                .diagnostic
+                .message
+                .contains("available since PHP 8.5"));
+            assert!(problem.fixes.iter().any(|fix| {
+                fix.title == "Switch to PHP 8.5 language level" && fix.edits.is_empty()
+            }));
+        }
+    }
+}
+
+#[test]
 fn golden_fixtures() {
     let mut names: Vec<PathBuf> = std::fs::read_dir(fixtures())
         .unwrap()
