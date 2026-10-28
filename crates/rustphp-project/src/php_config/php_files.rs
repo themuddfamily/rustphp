@@ -86,6 +86,32 @@ const FIXER_RULES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The known config receiver, including parenthesized construction and fluent
+/// chains. This uses only text before the caret; incomplete PHP still completes.
+fn fixer_receiver(before: &str) -> bool {
+    let receiver = before
+        .trim_end()
+        .strip_suffix("?->")
+        .or_else(|| before.trim_end().strip_suffix("->"));
+    let Some(receiver) = receiver else {
+        return false;
+    };
+    let statement = receiver
+        .rsplit([';', '{', '}'])
+        .next()
+        .unwrap_or(receiver)
+        .trim();
+    if statement.ends_with("$config") || statement.contains("$config->") {
+        return true;
+    }
+    let statement = statement.to_ascii_lowercase().replace("new \\", "new ");
+    let Some(constructor) = statement.rfind("new phpcsfixer\\config") else {
+        return false;
+    };
+    !statement[constructor + "new phpcsfixer\\config".len()..].contains("new ")
+        && statement.ends_with(')')
+}
+
 /// Configuration-specific proposals only, leaving ordinary PHP completion in
 /// charge everywhere else. `offset` and `start` are UTF-8 byte offsets.
 pub fn complete(source: &str, path: &Path, offset: usize) -> Vec<Suggestion> {
@@ -97,9 +123,13 @@ pub fn complete(source: &str, path: &Path, offset: usize) -> Vec<Suggestion> {
     };
     let parsed = php::parse(source);
     let tokens = parsed.tokens();
-    let current = tokens
-        .iter()
-        .find(|t| usize::from(t.range.start()) <= offset && offset < usize::from(t.range.end()));
+    let current = tokens.iter().find(|t| {
+        usize::from(t.range.start()) <= offset
+            && (offset < usize::from(t.range.end())
+                || offset == source.len()
+                    && offset == usize::from(t.range.end())
+                    && matches!(t.kind, K::Comment | K::DocComment | K::InlineHtml))
+    });
     // Never offer API names inside a comment, PHPDoc or arbitrary string.
     if current.is_some_and(|t| matches!(t.kind, K::Comment | K::DocComment | K::InlineHtml)) {
         return Vec::new();
@@ -122,15 +152,19 @@ pub fn complete(source: &str, path: &Path, offset: usize) -> Vec<Suggestion> {
                 K::Whitespace | K::Comment | K::DocComment | K::OpenTag
             )
     });
-    let member =
-        previous.is_some_and(|t| matches!(t.kind, K::ObjectOperator | K::NullsafeObjectOperator));
+    let member = previous
+        .is_some_and(|t| matches!(t.kind, K::ObjectOperator | K::NullsafeObjectOperator))
+        || before.ends_with("->");
+    let fixer_member = member && fixer_receiver(before);
     let candidates = match config {
         Kind::rustphpMeta
             if !member && current.is_none_or(|t| t.kind != K::ConstantEncapsedString) =>
         {
             META_FUNCTIONS
         }
-        Kind::CsFixer if member && current.is_none_or(|t| t.kind != K::ConstantEncapsedString) => {
+        Kind::CsFixer
+            if fixer_member && current.is_none_or(|t| t.kind != K::ConstantEncapsedString) =>
+        {
             FIXER_METHODS
         }
         // Rule presets only inside a quoted array key following setRules(.
@@ -221,6 +255,44 @@ mod tests {
                 .is_empty()
         );
         assert!(syntax_diagnostics(broken, Path::new("index.php")).is_none());
+    }
+
+    #[test]
+    fn completes_incomplete_config_construction_and_fluent_chains() {
+        for source in [
+            "<?php\nreturn (new PhpCsFixer\\Config())->set",
+            "<?php\nreturn (new \\PhpCsFixer\\Config())->setRules([])->setRisk",
+            "<?php $config->setRules([])->setRisk",
+        ] {
+            let proposals = complete(source, Path::new(".php-cs-fixer.php"), source.len());
+            assert!(
+                proposals
+                    .iter()
+                    .any(|item| item.label == "setRules" || item.label == "setRiskyAllowed"),
+                "missing config methods for {source:?}: {proposals:?}"
+            );
+            assert_eq!(
+                &source[proposals[0].start..],
+                if source.ends_with("setRisk") {
+                    "setRisk"
+                } else {
+                    "set"
+                }
+            );
+        }
+        for source in [
+            "<?php return (new Other\\Config())->set",
+            "<?php $widget->setRisk",
+            "<?php // return (new PhpCsFixer\\Config())->set",
+            "<?php $message = 'return (new PhpCsFixer\\Config())->set'",
+        ] {
+            assert!(
+                complete(source, Path::new(".php-cs-fixer.php"), source.len()).is_empty(),
+                "unexpected config methods for {source:?}"
+            );
+        }
+        let source = "<?php return (new PhpCsFixer\\Config())->set";
+        assert!(complete(source, Path::new("index.php"), source.len()).is_empty());
     }
 
     #[test]
