@@ -3819,6 +3819,11 @@ impl IdeApp {
         {
             return;
         }
+        // Dedicated PHP configuration proposals take precedence over the
+        // generic PHP completion engine in these special files.
+        if self.open_php_config_completion(explicit) {
+            return;
+        }
         // PHP: the native engine unless the language server is chosen for completion.
         if self.open_php_completion(explicit, false) {
             return;
@@ -3836,9 +3841,6 @@ impl IdeApp {
             return;
         }
         if self.open_template_php_completion(explicit) {
-            return;
-        }
-        if self.open_php_config_completion(explicit) {
             return;
         }
         if self.open_composer_completion(explicit) {

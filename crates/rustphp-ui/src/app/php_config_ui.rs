@@ -631,6 +631,29 @@ mod tests {
     }
 
     #[test]
+    fn cs_fixer_constructor_chain_uses_config_completion_before_generic_php() {
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path().join(".php-cs-fixer.php");
+        let source = "<?php\nreturn (new PhpCsFixer\\Config())->set";
+        std::fs::write(&path, source).unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(project.path());
+        app.open_file(&path);
+        let index = app.active.unwrap();
+        app.tabs[index]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(
+                source.len() as u32
+            ))]);
+        app.open_completion(true);
+        assert!(app.completion.visible);
+        assert!(app
+            .completion
+            .items
+            .iter()
+            .any(|item| item.label == "setRules"));
+    }
+
+    #[test]
     fn kinds_completions_docs_and_outline() {
         assert_eq!(
             php_config_kind(Some(Path::new("/p/.env.testing")), Language::DotEnv),
