@@ -192,12 +192,12 @@ impl IdeApp {
                 children.push(parent.attach_subprocess(&body));
             }
         }
-        let mut newly_stopped = None;
+        let mut newly_stopped = Vec::new();
         for (index, (session, _)) in self.debug_sessions.iter_mut().enumerate() {
             let was_stopped = session.is_stopped();
             session.poll();
             if !was_stopped && session.is_stopped() {
-                newly_stopped = Some(index);
+                newly_stopped.push(index);
             }
 
             for body in std::mem::take(&mut session.backend.subprocesses) {
@@ -207,7 +207,7 @@ impl IdeApp {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
             }
         }
-        if let Some(index) = newly_stopped {
+        if let Some(&index) = newly_stopped.first() {
             if self.settings.debugger.workspace.jump_to_source {
                 let (session, panel) = self.debug_sessions.remove(index);
                 self.retain_debug_session();
@@ -219,6 +219,12 @@ impl IdeApp {
                 self.bottom = Some(BottomTool::Debug);
             } else {
                 self.set_status(format!("{} suspended", self.debug_sessions[index].0.name));
+            }
+            if newly_stopped.len() > 1 {
+                self.set_status(format!(
+                    "{} other debug sessions suspended; select their tabs to inspect them",
+                    newly_stopped.len() - 1
+                ));
             }
         }
         for child in children {
