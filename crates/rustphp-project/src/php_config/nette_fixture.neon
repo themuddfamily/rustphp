@@ -1,0 +1,18 @@
+# Nette DI project configuration
+includes:
+    - local.neon
+parameters:
+    smtpHost: localhost
+services:
+    mailer:
+        create: App\Mailer
+        inject: true
+        autowired: [App\MailerContract]
+        tags: [app.mailer]
+    cache:
+        create: App\Cache
+factories:
+    reportFactory:
+        create: App\ReportFactory
+extensions:
+    custom: App\Extension

@@ -3,7 +3,7 @@
 //! and the php.ini toolbar ("Insert Xdebug section"). NEON's structure
 //! outline is in `editor::data_documents`. The language support itself is in `rustphp_project::php_config`.
 
-use rustphp_project::php_config::{dotenv, ini, php_files, phpstan};
+use rustphp_project::php_config::{dotenv, ini, nette, php_files, phpstan};
 use rustphp_search::usages::results::{Hit, Kind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -33,6 +33,7 @@ pub(super) enum PhpConfig {
     DotEnv,
     Ini,
     Phpstan,
+    Nette,
     Neon,
     PhpFile(php_files::Kind),
 }
@@ -48,6 +49,8 @@ pub(super) fn php_config_kind(path: Option<&Path>, language: Language) -> Option
     if language == Language::Neon {
         return Some(if phpstan::is_phpstan_config(path) {
             PhpConfig::Phpstan
+        } else if nette::is_nette_config(path) {
+            PhpConfig::Nette
         } else {
             PhpConfig::Neon
         });
@@ -87,6 +90,10 @@ fn php_config_completions_for(
             .into_iter()
             .map(|c| (c.label, c.insert, c.detail, c.start))
             .collect(),
+        PhpConfig::Nette => nette::complete(text, offset)
+            .into_iter()
+            .map(|c| (c.label, c.insert, c.detail, c.start))
+            .collect(),
         PhpConfig::Neon | PhpConfig::PhpFile(_) => Vec::new(),
     }
 }
@@ -111,6 +118,7 @@ fn php_config_documentation_for(
         PhpConfig::Ini => ini::directive_at_for(text, offset, ini_context)
             .map(|directive| directive.documentation()),
         PhpConfig::Phpstan => phpstan::documentation_at(text, offset),
+        PhpConfig::Nette => nette::documentation_at(text, offset),
         PhpConfig::Neon | PhpConfig::PhpFile(_) => None,
     }
 }
@@ -452,6 +460,7 @@ impl IdeApp {
             PhpConfig::Ini => "php.ini directive",
             PhpConfig::PhpFile(php_files::Kind::CsFixer) => "PHP CS Fixer configuration",
             PhpConfig::PhpFile(php_files::Kind::rustphpMeta) => "rustphp metadata",
+            PhpConfig::Nette => "Nette configuration",
             _ => "PHPStan configuration",
         };
         Some((doc, origin.to_string()))
@@ -654,6 +663,26 @@ mod tests {
         assert!(doc.contains("memory_limit"));
         let c = php_config_completions(PhpConfig::Phpstan, "parameters:\n    lev", 19);
         assert_eq!(c[0].0, "level");
+        assert_eq!(
+            php_config_kind(Some(Path::new("/p/config/common.neon")), Language::Neon),
+            Some(PhpConfig::Nette)
+        );
+        assert_eq!(
+            php_config_kind(Some(Path::new("/p/config/other.neon")), Language::Neon),
+            Some(PhpConfig::Neon)
+        );
+        let nette = "services:\n    mailer:\n        inj";
+        assert_eq!(
+            php_config_completions(PhpConfig::Nette, nette, nette.len())[0].0,
+            "inject"
+        );
+        assert!(php_config_documentation(
+            PhpConfig::Nette,
+            "services:\n    mailer:\n        inject: true",
+            31
+        )
+        .unwrap()
+        .contains("injection"));
         assert_eq!(
             php_config_kind(Some(Path::new("/p/.rustphp.meta.php")), Language::Php),
             Some(PhpConfig::PhpFile(php_files::Kind::rustphpMeta))

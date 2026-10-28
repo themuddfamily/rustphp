@@ -384,20 +384,25 @@ fn parse(
                 .map(|(r, message)| Diagnostic::error(range(source, r), "smarty-syntax", message))
                 .collect()
         }
-        Language::Neon => rustphp_project::php_config::phpstan::validate(
-            source,
-            path.unwrap_or(Path::new("config.neon")),
-        )
-        .into_iter()
-        .take(MAX_DIAGNOSTICS + 1)
-        .map(|p| {
-            if p.error {
-                Diagnostic::error(range(source, p.range), "neon", p.message)
+        Language::Neon => {
+            let path = path.unwrap_or(Path::new("config.neon"));
+            let problems = if rustphp_project::php_config::nette::is_nette_config(path) {
+                rustphp_project::php_config::nette::validate(source)
             } else {
-                Diagnostic::warning(range(source, p.range), "neon", p.message)
-            }
-        })
-        .collect(),
+                rustphp_project::php_config::phpstan::validate(source, path)
+            };
+            problems
+                .into_iter()
+                .take(MAX_DIAGNOSTICS + 1)
+                .map(|p| {
+                    if p.error {
+                        Diagnostic::error(range(source, p.range), "neon", p.message)
+                    } else {
+                        Diagnostic::warning(range(source, p.range), "neon", p.message)
+                    }
+                })
+                .collect()
+        }
         Language::Ini => {
             let editorconfig = path
                 .and_then(Path::file_name)
