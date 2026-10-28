@@ -376,3 +376,58 @@ fn preview_serves_php_pages_and_reloads_on_save() {
     ));
     assert!(!state.exists(), "state removed with the server");
 }
+
+#[test]
+fn docker_preview_publishes_and_cleans_up_a_real_container() {
+    if std::env::var_os("RUSTPHP_DOCKER_PREVIEW_ACCEPTANCE").is_none() {
+        return;
+    }
+    use rustphp_project::php::{DockerTarget, PhpInterpreter, PhpTarget};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("site");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(
+        root.join("index.php"),
+        "<?php echo '<html><body>remote PHP preview</body></html>';",
+    )
+    .unwrap();
+    let interpreter = PhpInterpreter::remote(
+        "Docker PHP",
+        PhpTarget::Docker(DockerTarget {
+            image: "php:8.3-cli".into(),
+            ..Default::default()
+        }),
+        "php",
+    );
+    let state = dir.path().join("state");
+    let mut server = php::PreviewServer::start_remote(&interpreter, &root, &state, true)
+        .expect("mapped Docker PHP preview starts");
+    let start = Instant::now();
+    let page = loop {
+        let page = http_get(server.port, "/index.php");
+        if page.contains("remote PHP preview") || start.elapsed() >= Duration::from_secs(10) {
+            break page;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(page.contains("remote PHP preview"), "{page}");
+    assert!(page.contains("/_rustphp/revision"), "{page}");
+    assert!(http_get(server.port, "/_rustphp/revision").ends_with("\r\n\r\n1"));
+    server.note_saved(&root.join("index.php"));
+    assert!(http_get(server.port, "/_rustphp/revision").ends_with("\r\n\r\n2"));
+    let port = server.port;
+    let name = format!("rustphp-preview-{}-{port}", std::process::id());
+    drop(server);
+    assert!(!state.exists());
+    assert!(!php::is_listening(
+        "127.0.0.1",
+        port,
+        Duration::from_millis(200)
+    ));
+    let container = std::process::Command::new("docker")
+        .args(["inspect", "--type=container", &name])
+        .output()
+        .unwrap();
+    assert!(!container.status.success(), "{name} must be removed");
+}
