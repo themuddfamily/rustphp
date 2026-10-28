@@ -136,7 +136,15 @@ impl Cache {
                     "Syntax checking skipped: document exceeds 2 MiB",
                 )];
             }
-            if matches!(language, Language::Json | Language::Yaml | Language::Toml) {
+            let composer_document = language == Language::Json
+                && path
+                    .and_then(Path::file_name)
+                    .is_some_and(|name| name == "composer.json");
+            // Composer's local schema path is handled offline below. Do not
+            // schedule a generic schema-store network request for this file.
+            if matches!(language, Language::Json | Language::Yaml | Language::Toml)
+                && !composer_document
+            {
                 if let Some(resource) = path.and_then(|path| {
                     rustphp_project::data_schemas::resource(
                         &source,
@@ -160,14 +168,11 @@ impl Cache {
                 inputs.django_template_engine,
                 key.ini_interpreter.as_deref(),
             );
-            if language == Language::Json
-                && path
-                    .and_then(Path::file_name)
-                    .is_some_and(|n| n == "composer.json")
-            {
+            if composer_document {
                 diagnostics.extend(crate::app::composer_json_diagnostics(
                     &source,
                     path.and_then(Path::parent),
+                    inputs.trusted,
                 ));
             }
             if language == Language::Json

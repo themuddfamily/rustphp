@@ -331,6 +331,18 @@ pub fn complete(
     project: Option<&Path>,
     packages: &dyn PackageSource,
 ) -> Vec<CompletionItem> {
+    complete_with_local_schema(text, offset, project, false, packages)
+}
+
+/// Completion with explicit project trust for local `$schema` documents.
+/// Untrusted or unavailable references leave bundled Composer completion intact.
+pub fn complete_with_local_schema(
+    text: &str,
+    offset: usize,
+    project: Option<&Path>,
+    trusted: bool,
+    packages: &dyn PackageSource,
+) -> Vec<CompletionItem> {
     let Some(position) = json_position(text, offset) else {
         return Vec::new();
     };
@@ -348,6 +360,7 @@ pub fn complete(
         };
     // Members already present in the enclosing object are not proposed again.
     let members = json_members(text);
+    let local_schema = project_schema(&members, project, trusted).ok().flatten();
     let siblings = |path: &[String]| -> Vec<String> {
         members
             .iter()
@@ -376,7 +389,7 @@ pub fn complete(
                     format!("\"{key}\": {value}")
                 }
             };
-            let keys: Vec<(&str, String, JsonKind)> = match path.as_slice() {
+            let mut keys: Vec<(&str, String, JsonKind)> = match path.as_slice() {
                 [] => ROOT_KEYS
                     .iter()
                     .map(|(k, d, t)| (*k, d.to_string(), *t))
@@ -426,6 +439,27 @@ pub fn complete(
                     .collect(),
                 _ => Vec::new(),
             };
+            if path.is_empty() {
+                if let Some(properties) = local_schema
+                    .as_ref()
+                    .and_then(|schema| schema.value.get("properties"))
+                    .and_then(serde_json::Value::as_object)
+                {
+                    for (name, definition) in properties {
+                        if !keys.iter().any(|(builtin, _, _)| *builtin == name) {
+                            keys.push((
+                                name.as_str(),
+                                definition
+                                    .get("description")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or("Local schema property")
+                                    .to_string(),
+                                schema_value_kind(definition),
+                            ));
+                        }
+                    }
+                }
+            }
             for (key, detail, kind) in keys {
                 if present.iter().any(|p| p == key) || !key.starts_with(prefix.as_str()) {
                     continue;
@@ -708,9 +742,19 @@ pub struct ManifestProblem {
     pub severity: Severity,
 }
 
-/// Validates a `composer.json` source; `project` enables PSR-4 path
-/// checks.
+/// Validates a `composer.json` source; `project` enables PSR-4 path checks.
+/// Local schema files require the explicit trusted-project variant below.
 pub fn validate(text: &str, project: Option<&Path>) -> Vec<ManifestProblem> {
+    validate_with_local_schema(text, project, false)
+}
+
+/// Validate using a trusted project's local `$schema` when available. Remote
+/// references are never fetched; the bundled Composer schema remains fallback.
+pub fn validate_with_local_schema(
+    text: &str,
+    project: Option<&Path>,
+    trusted: bool,
+) -> Vec<ManifestProblem> {
     let mut problems = Vec::new();
     let mut add = |range: Range<usize>, message: String, severity: Severity| {
         problems.push(ManifestProblem {
@@ -740,6 +784,15 @@ pub fn validate(text: &str, project: Option<&Path>) -> Vec<ManifestProblem> {
         Ok(_) => {}
     }
     let members = json_members(text);
+    let schema = match project_schema(&members, project, trusted) {
+        Ok(schema) => schema,
+        Err(message) => {
+            if let Some(reference) = members.iter().find(|m| m.path == ["$schema"]) {
+                add(reference.value_range.clone(), message, Severity::Warning);
+            }
+            None
+        }
+    };
     let at = |path: &[&str]| {
         members
             .iter()
@@ -748,7 +801,7 @@ pub fn validate(text: &str, project: Option<&Path>) -> Vec<ManifestProblem> {
     for m in members.iter().filter(|m| m.path.len() == 1) {
         let key = m.key();
         match ROOT_KEYS.iter().find(|(k, _, _)| *k == key) {
-            None if schema_root_key(key) => {}
+            None if schema.is_some() || schema_root_key(key) => {}
             None => add(
                 m.key_range.clone(),
                 format!("Unknown property `{key}`"),
@@ -929,7 +982,11 @@ pub fn validate(text: &str, project: Option<&Path>) -> Vec<ManifestProblem> {
     // (`$ref`'d definitions such as `repositories`, `config`, `extra`
     // shapes), reported once per member.
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
-        for (range, message) in schema_problems(&value, &members) {
+        for (range, message) in schema_problems(
+            &value,
+            &members,
+            schema.as_ref().map(|loaded| &loaded.validator),
+        ) {
             let covered = problems.iter().any(|p: &ManifestProblem| {
                 p.range.start <= range.start && range.end <= p.range.end.max(p.range.start + 1)
             });
@@ -1035,6 +1092,109 @@ fn composer_schema() -> Option<&'static serde_json::Value> {
         .as_ref()
 }
 
+const MAX_LOCAL_SCHEMA_BYTES: u64 = 256 * 1024;
+
+struct LoadedSchema {
+    value: serde_json::Value,
+    validator: jsonschema::Validator,
+}
+
+fn project_schema(
+    members: &[JsonMember],
+    project: Option<&Path>,
+    trusted: bool,
+) -> Result<Option<LoadedSchema>, String> {
+    use std::io::Read;
+    use std::path::Component;
+
+    let Some(reference) = members
+        .iter()
+        .find(|member| member.path == ["$schema"])
+        .and_then(|member| member.string_value.as_deref())
+    else {
+        return Ok(None);
+    };
+    if matches!(
+        reference,
+        "https://getcomposer.org/schema.json" | "http://getcomposer.org/schema.json"
+    ) {
+        return Ok(None);
+    }
+    if reference.contains("://") || reference.starts_with("file:") {
+        return Err(
+            "Remote JSON schema is unavailable offline; using bundled Composer schema".into(),
+        );
+    }
+    if !trusted {
+        return Err(
+            "Trust the project to use its local JSON schema; using bundled Composer schema".into(),
+        );
+    }
+    let root = project.ok_or("Open a project to resolve its local JSON schema")?;
+    let relative = Path::new(reference);
+    if reference.is_empty()
+        || reference.len() > 4096
+        || reference
+            .chars()
+            .any(|c| matches!(c, '\\' | ':' | '#' | '?' | '\0'))
+        || !relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+    {
+        return Err("JSON schema must be a relative project-local file path".into());
+    }
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|_| "Cannot resolve project directory for local JSON schema")?;
+    let path = root
+        .join(relative)
+        .canonicalize()
+        .map_err(|_| "Cannot read local JSON schema; using bundled Composer schema")?;
+    if !path.starts_with(&canonical_root) || !path.is_file() {
+        return Err("JSON schema must be a regular file inside the project".into());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path)
+        .map_err(|_| "Cannot open local JSON schema")?
+        .take(MAX_LOCAL_SCHEMA_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Cannot read local JSON schema")?;
+    if bytes.len() as u64 > MAX_LOCAL_SCHEMA_BYTES {
+        return Err("Local JSON schema exceeds 256 KiB".into());
+    }
+    let value: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|_| "Local JSON schema is not valid JSON; using bundled Composer schema")?;
+    let Some(object) = value.as_object() else {
+        return Err("Local JSON schema must contain an object".into());
+    };
+    if let Some(draft) = object.get("$schema").and_then(serde_json::Value::as_str) {
+        if !matches!(
+            draft,
+            "http://json-schema.org/draft-04/schema#" | "https://json-schema.org/draft-04/schema#"
+        ) {
+            return Err("Only Draft 4 local JSON schemas are supported offline".into());
+        }
+    }
+    let mut compiled = value.clone();
+    compiled["$schema"] = "http://json-schema.org/draft-04/schema#".into();
+    // jsonschema's default retriever never fetches external `$ref` resources.
+    let validator = jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft4)
+        .build(&compiled)
+        .map_err(|_| "Cannot compile local JSON schema offline; using bundled Composer schema")?;
+    Ok(Some(LoadedSchema { value, validator }))
+}
+
+fn schema_value_kind(value: &serde_json::Value) -> JsonKind {
+    match value.get("type").and_then(serde_json::Value::as_str) {
+        Some("object") => JsonKind::Object,
+        Some("array") => JsonKind::Array,
+        Some("boolean") => JsonKind::Bool,
+        Some("integer" | "number") => JsonKind::Number,
+        _ => JsonKind::String,
+    }
+}
+
 fn schema_root_key(key: &str) -> bool {
     composer_schema()
         .and_then(|schema| schema.get("properties"))
@@ -1046,24 +1206,26 @@ fn schema_root_key(key: &str) -> bool {
 fn schema_problems(
     value: &serde_json::Value,
     members: &[super::manifest::JsonMember],
+    local_validator: Option<&jsonschema::Validator>,
 ) -> Vec<(Range<usize>, String)> {
     static VALIDATOR: std::sync::OnceLock<Option<jsonschema::Validator>> =
         std::sync::OnceLock::new();
-    let Some(validator) = VALIDATOR
-        .get_or_init(|| {
-            let mut schema = composer_schema()?.clone();
-            // The bundled meta-schema (the `https` URL would be fetched).
-            schema.as_object_mut()?.insert(
-                "$schema".into(),
-                "http://json-schema.org/draft-04/schema#".into(),
-            );
-            jsonschema::options()
-                .with_draft(jsonschema::Draft::Draft4)
-                .build(&schema)
-                .ok()
-        })
-        .as_ref()
-    else {
+    let Some(validator) = local_validator.or_else(|| {
+        VALIDATOR
+            .get_or_init(|| {
+                let mut schema = composer_schema()?.clone();
+                // The bundled meta-schema (the `https` URL would be fetched).
+                schema.as_object_mut()?.insert(
+                    "$schema".into(),
+                    "http://json-schema.org/draft-04/schema#".into(),
+                );
+                jsonschema::options()
+                    .with_draft(jsonschema::Draft::Draft4)
+                    .build(&schema)
+                    .ok()
+            })
+            .as_ref()
+    }) else {
         return Vec::new();
     };
     let mut out: Vec<(Range<usize>, String)> = Vec::new();
@@ -1094,7 +1256,10 @@ fn schema_problems(
             }
         }
         // Unknown top-level keys are reported by the key check above.
-        if pointer.is_empty() && error.to_string().contains("Additional properties") {
+        if pointer.is_empty()
+            && local_validator.is_none()
+            && error.to_string().contains("Additional properties")
+        {
             continue;
         }
         let field = if pointer.is_empty() {
@@ -1405,5 +1570,90 @@ mod tests {
         assert!(found[0].0 == "\"App\"" && found[0].2.contains("must end with"));
         assert!(found[1].0 == "\"lib/\"" && found[1].2.contains("does not exist"));
         assert!(found[2].0 == "\"@lint\"" && found[2].2.contains("Unknown script"));
+    }
+
+    #[test]
+    fn trusted_local_schema_validates_and_completes_offline() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/composer/tiny");
+        let valid = include_str!("../../tests/fixtures/composer/tiny/local-schema-valid.json");
+        let invalid = include_str!("../../tests/fixtures/composer/tiny/local-schema-invalid.json");
+        assert!(validate_with_local_schema(valid, Some(&root), true).is_empty());
+        let errors = validate_with_local_schema(invalid, Some(&root), true);
+        assert!(
+            errors.iter().any(|error| {
+                &invalid[error.range.clone()] == "42"
+                    && error.severity == Severity::Error
+                    && error.message.contains("local-setting")
+            }),
+            "{errors:#?}"
+        );
+        assert!(!validate(invalid, Some(&root))
+            .iter()
+            .any(|error| error.severity == Severity::Error
+                && error.message.contains("local-setting")));
+
+        let source = r#"{"$schema":"./local-composer-schema.json","name":"vendor/package","loc|"}"#;
+        let offset = source.find('|').unwrap();
+        let text = source.replacen('|', "", 1);
+        let proposals = complete_with_local_schema(&text, offset, Some(&root), true, &NoPackages);
+        let item = proposals
+            .iter()
+            .find(|item| item.label == "local-setting")
+            .unwrap();
+        assert_eq!(item.detail, "Project-local setting");
+        assert!(!complete(&text, offset, Some(&root), &NoPackages)
+            .iter()
+            .any(|item| item.label == "local-setting"));
+    }
+
+    #[test]
+    fn local_schema_rejection_keeps_bundled_validation_and_diagnostics() {
+        let root = tempfile::tempdir().unwrap();
+        let cases = [
+            ("../outside.json", "project-local"),
+            ("https://example.test/schema.json", "unavailable offline"),
+            ("missing.json", "Cannot read local JSON schema"),
+        ];
+        for (reference, expected) in cases {
+            let text = format!(
+                r#"{{"$schema":"{reference}","require":{{"php":"^8.2"}},"config":{{"process-timeout":"soon"}}}}"#
+            );
+            let problems = validate_with_local_schema(&text, Some(root.path()), true);
+            assert!(
+                problems
+                    .iter()
+                    .any(|p| p.severity == Severity::Warning && p.message.contains(expected)),
+                "{reference}: {problems:#?}"
+            );
+            assert!(
+                problems.iter().any(|p| p.severity == Severity::Error
+                    && p.message.contains("config.process-timeout")),
+                "{reference}: {problems:#?}"
+            );
+        }
+        let composer =
+            r#"{"$schema":"https://getcomposer.org/schema.json","require":{"php":"^8.2"}}"#;
+        assert!(validate_with_local_schema(composer, Some(root.path()), false).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_schema_symlink_cannot_escape_the_project() {
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("schema.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("schema.json"),
+            project.path().join("schema.json"),
+        )
+        .unwrap();
+        let text = r#"{"$schema":"schema.json","name":"vendor/package"}"#;
+        let found = validate_with_local_schema(text, Some(project.path()), true);
+        assert!(
+            found
+                .iter()
+                .any(|p| p.message.contains("inside the project")),
+            "{found:#?}"
+        );
     }
 }
