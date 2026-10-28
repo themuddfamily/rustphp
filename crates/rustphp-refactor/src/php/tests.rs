@@ -305,6 +305,103 @@ fn rename_function_constant_and_namespace() {
 }
 
 #[test]
+fn rename_namespace_uses_configured_test_root_and_unsaved_source() {
+    let path = Path::new("/p/tests/Before/WidgetTest.php");
+    let f = Fixture {
+        roots: vec![
+            Psr4Root {
+                prefix: "App".into(),
+                dir: "/p/src".into(),
+            },
+            Psr4Root {
+                prefix: "Domain\\Specs".into(),
+                dir: "/p/tests".into(),
+            },
+        ],
+        ..Fixture::new(&[
+            (
+                "/p/tests/Before/WidgetTest.php",
+                "<?php\nnamespace Domain\\Specs\\Before;\nclass WidgetTest {}\n",
+            ),
+            (
+                "/p/src/Main.php",
+                "<?php\nnamespace App;\nuse Domain\\Specs\\Before\\WidgetTest;\nnew WidgetTest();\n",
+            ),
+        ])
+    };
+    let unsaved =
+        "<?php\nnamespace Domain\\Specs\\Before;\n// unsaved test note\nclass WidgetTest {}\n";
+    f.db.set_overlay(path.to_path_buf(), unsaved);
+    let at = f.at("/p/tests/Before/WidgetTest.php", "Before", 0);
+    let plan = rename(
+        &f.ws(),
+        path,
+        at,
+        "Domain\\Specs\\After",
+        RenameOptions::default(),
+    )
+    .unwrap();
+    assert!(plan.ops.iter().any(|op| matches!(
+        op,
+        FileOp::Move(source, target)
+            if source == path && target == Path::new("/p/tests/After/WidgetTest.php")
+    )));
+    let moved = apply_edits(unsaved, &plan.edits_for(path));
+    assert!(moved.contains("namespace Domain\\Specs\\After;"), "{moved}");
+    assert!(moved.contains("// unsaved test note"), "{moved}");
+    let source = apply_edits(
+        &f.texts[Path::new("/p/src/Main.php")],
+        &plan.edits_for(Path::new("/p/src/Main.php")),
+    );
+    assert!(
+        source.contains("use Domain\\Specs\\After\\WidgetTest;"),
+        "{source}"
+    );
+
+    let unmapped = rename(
+        &f.ws(),
+        path,
+        at,
+        "Elsewhere\\After",
+        RenameOptions::default(),
+    )
+    .unwrap();
+    assert!(unmapped
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("No PSR-4 root")));
+    assert!(!unmapped.ops.iter().any(|op| matches!(op, FileOp::Move(..))));
+}
+
+#[test]
+fn rename_namespace_does_not_overwrite_an_open_destination_file() {
+    let f = Fixture::new(&[
+        (
+            "/p/src/Before/Widget.php",
+            "<?php\nnamespace App\\Before;\nclass Widget {}\n",
+        ),
+        (
+            "/p/src/After/Widget.php",
+            "<?php\nnamespace App\\After;\nclass Existing {}\n",
+        ),
+    ]);
+    let path = Path::new("/p/src/Before/Widget.php");
+    let plan = rename(
+        &f.ws(),
+        path,
+        f.at("/p/src/Before/Widget.php", "Before", 0),
+        "App\\After",
+        RenameOptions::default(),
+    )
+    .unwrap();
+    assert!(plan
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("exists")));
+    assert!(!plan.ops.iter().any(|op| matches!(op, FileOp::Move(..))));
+}
+
+#[test]
 fn rename_rejects_invalid_names_and_reports_conflicts() {
     let f = project();
     let at = f.at("/p/src/Models/User.php", "class User", 0) + TextSize::from(6);

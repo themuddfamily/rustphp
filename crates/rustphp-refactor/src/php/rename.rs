@@ -284,11 +284,28 @@ pub fn rename_symbol(
             let new_dir = ws
                 .psr4_path(&format!("{}\\X", new_name.trim_start_matches('\\')))
                 .and_then(|p| p.parent().map(Path::to_path_buf));
-            if let (Some(old_dir), Some(new_dir)) = (old_dir, new_dir) {
-                for file in ws.files.iter().filter(|f| f.starts_with(&old_dir)) {
-                    let rel = file.strip_prefix(&old_dir).expect("prefix");
-                    ops_extra.push(FileOp::Move(file.clone(), new_dir.join(rel)));
+            match (old_dir, new_dir) {
+                (Some(old_dir), Some(new_dir)) => {
+                    for file in ws.files.iter().filter(|f| f.starts_with(&old_dir)) {
+                        let rel = file.strip_prefix(&old_dir).expect("prefix");
+                        let target = new_dir.join(rel);
+                        if target == *file {
+                            continue;
+                        }
+                        if target.exists() || ws.files.contains(&target) {
+                            warnings.push(format!(
+                                "{} exists; the file was not moved",
+                                target.display()
+                            ));
+                        } else {
+                            ops_extra.push(FileOp::Move(file.clone(), target));
+                        }
+                    }
                 }
+                (Some(_), None) => warnings.push(format!(
+                    "No PSR-4 root covers the target namespace {new_name}; files stay where they are"
+                )),
+                _ => {}
             }
         }
         _ => {}
