@@ -125,8 +125,11 @@ pub(crate) struct OutputChunk {
 }
 
 /// A spawned process with line-streamed output.
+type Retirement = Arc<Mutex<(bool, Vec<Box<dyn Send>>)>>;
+
 pub(crate) struct Streamed {
     child: Arc<Mutex<Child>>,
+    retirement: Retirement,
     tree: Arc<ProcessTree>,
     capture_cancel: Arc<AtomicBool>,
     readers: Arc<AtomicUsize>,
@@ -212,7 +215,18 @@ impl Streamed {
         let child = Arc::new(Mutex::new(child));
         let waiter = child.clone();
         let owner = tree.clone();
+        let retirement: Retirement = Arc::new(Mutex::new((false, Vec::new())));
+        let retained = retirement.clone();
         std::thread::spawn(move || {
+            struct Retire(Retirement);
+            impl Drop for Retire {
+                fn drop(&mut self) {
+                    let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
+                    state.1.clear();
+                    state.0 = true;
+                }
+            }
+            let _retire = Retire(retained);
             let status = loop {
                 let r = waiter.lock().map(|mut child| owner.poll(&mut child));
                 match r {
@@ -239,6 +253,7 @@ impl Streamed {
         });
         Ok(Streamed {
             child,
+            retirement,
             tree,
             capture_cancel,
             readers,
@@ -249,6 +264,16 @@ impl Streamed {
             started: Instant::now(),
             finished_at: None,
         })
+    }
+
+    pub(crate) fn retain_until_retired(&self, resource: Box<dyn Send>) {
+        let mut state = self
+            .retirement
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if !state.0 {
+            state.1.push(resource);
+        }
     }
 
     /// Console-compatible chunks (long physical lines keep their existing
@@ -486,5 +511,57 @@ mod lifecycle_tests {
         }
         assert_eq!(process.exit().and_then(Exit::code), Some(0));
         assert_eq!(lines, vec![("€ helper".into(), false)]);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod resource_tests {
+    use super::*;
+
+    struct Notify(std::sync::mpsc::Sender<()>);
+    impl Drop for Notify {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
+    #[test]
+    fn measured_transport_services_follow_waiter_after_stream_drop() {
+        let stream = Streamed::spawn_with_environment(
+            Path::new("/bin/sh"),
+            &["-c".into(), "read input".into()],
+            Path::new("/"),
+            &BTreeMap::new(),
+            Stdio::piped(),
+            true,
+        )
+        .unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        stream.retain_until_retired(Box::new(Notify(send)));
+        assert!(receive.try_recv().is_err());
+        drop(stream);
+        receive.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+
+    #[test]
+    fn completed_transport_releases_late_services_immediately() {
+        let mut stream = Streamed::spawn_with_environment(
+            Path::new("/bin/sh"),
+            &["-c".into(), "exit 0".into()],
+            Path::new("/"),
+            &BTreeMap::new(),
+            Stdio::null(),
+            true,
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !stream.retirement.lock().unwrap().0 && Instant::now() < deadline {
+            stream.poll_chunks();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(stream.retirement.lock().unwrap().0);
+        let (send, receive) = std::sync::mpsc::channel();
+        stream.retain_until_retired(Box::new(Notify(send)));
+        receive.recv_timeout(Duration::from_secs(1)).unwrap();
     }
 }
