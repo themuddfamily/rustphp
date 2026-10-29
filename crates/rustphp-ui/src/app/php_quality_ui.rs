@@ -11,97 +11,19 @@ use rustphp_run::php::quality::{
     self, Finding, FindingSeverity, QualityTool, QualityToolsSettings, ToolConfig,
 };
 use rustphp_run::php::PhpInterpreterRegistry;
-use std::io::Read;
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::process::Command;
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 
-struct OwnedQualityChild {
-    child: Child,
-    tree: rustphp_run::ProcessTree,
-}
-
-impl Drop for OwnedQualityChild {
-    fn drop(&mut self) {
-        self.tree.force(&mut self.child);
-    }
-}
-
-/// Run only this job's process tree; a cancelled task ends the live tool and
-/// its children rather than waiting for the configured quality-tool timeout.
+/// Shared runner owns both the process tree and SSH credential responder.
 fn owned_quality_output(
     command: &quality::ToolCommand,
     timeout: Duration,
     progress: &rustphp_core::ProgressReporter,
 ) -> Result<quality::ToolOutput, String> {
-    if progress.is_cancelled() {
-        return Err("PHP quality job cancelled".into());
-    }
-    let mut process = Command::new(&command.program);
-    process
-        .args(&command.args)
-        .current_dir(&command.cwd)
-        .envs(command.env.iter().cloned())
-        .env("NO_COLOR", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    rustphp_run::ProcessTree::prepare(&mut process);
-    let mut child = process
-        .spawn()
-        .map_err(|error| format!("Cannot run {}: {error}", command.program.display()))?;
-    let tree = match rustphp_run::ProcessTree::new(&mut child) {
-        Ok(tree) => tree,
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error.to_string());
-        }
-    };
-    let reader = |mut pipe: Box<dyn Read + Send>| {
-        std::thread::spawn(move || {
-            let mut output = Vec::new();
-            let _ = pipe.read_to_end(&mut output);
-            output
-        })
-    };
-    let stdout = reader(Box::new(child.stdout.take().expect("piped stdout")));
-    let stderr = reader(Box::new(child.stderr.take().expect("piped stderr")));
-    let mut owner = OwnedQualityChild { child, tree };
-    let started = Instant::now();
-    let mut cancelled = false;
-    let mut timed_out = false;
-    let status = loop {
-        cancelled |= progress.is_cancelled();
-        timed_out |= started.elapsed() >= timeout;
-        if cancelled || timed_out {
-            owner.tree.request_force();
-        }
-        match owner.tree.poll(&mut owner.child) {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(error) => {
-                owner.tree.force(&mut owner.child);
-                return Err(error.to_string());
-            }
-        }
-    };
-    drop(owner);
-    let output = quality::ToolOutput {
-        stdout: String::from_utf8_lossy(&stdout.join().unwrap_or_default()).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned(),
-        code: status.and_then(|status| status.code()),
-    };
-    if cancelled || progress.is_cancelled() {
-        Err("PHP quality job cancelled".into())
-    } else if timed_out {
-        Err(format!(
-            "{} timed out after {}s",
-            command.tool.label(),
-            timeout.as_secs()
-        ))
-    } else {
-        Ok(output)
-    }
+    quality::run_tool_cancellable(command, timeout, progress.token())
 }
 
 pub(super) fn analyze_owned(
@@ -155,6 +77,16 @@ pub(super) fn format_owned(
     trusted: bool,
     progress: &rustphp_core::ProgressReporter,
 ) -> Result<String, String> {
+    if let Some(command) =
+        quality::remote_format_command(tool, config, root, path, text, registry, trusted)?
+    {
+        let output = owned_quality_output(
+            &command,
+            Duration::from_secs(config.timeout_secs.max(1)),
+            progress,
+        )?;
+        return quality::formatted_output(tool, output);
+    }
     let dir = tempfile::Builder::new()
         .prefix("php-quality-")
         .tempdir()
@@ -1034,6 +966,8 @@ mod tests {
             cwd: root.to_path_buf(),
             env: Vec::new(),
             mapper: Default::default(),
+            password_key: None,
+            input: None,
         };
         let progress = rustphp_core::ProgressReporter::new();
         let cancel = progress.token().clone();

@@ -110,6 +110,12 @@ fn zend_http_request_text(spec: &ConfigurationSpec, port: u16) -> Result<String,
     Ok(text.replacen(original, &triggered, 1))
 }
 
+type PhpRunBinding = (
+    RunConfig,
+    Option<rustphp_run::php::PathMapper>,
+    Option<rustphp_project::php::credentials::SshPasswordBridge>,
+);
+
 impl IdeApp {
     /// The PHP interpreters of the open project (Settings › PHP › CLI Interpreter).
     pub(super) fn php_registry(&self) -> rustphp_run::php::PhpInterpreterRegistry {
@@ -135,6 +141,25 @@ impl IdeApp {
         let bound = rustphp_run::php::bind_launch(cfg, &self.php_registry(), &self.project_root())?;
         let mapper = (!bound.mapper.is_empty()).then_some(bound.mapper);
         Ok((bound.config, mapper))
+    }
+
+    /// Prepare authentication only for the owned native process launcher.
+    pub(super) fn bind_php_run_launch(&self, cfg: RunConfig) -> Result<PhpRunBinding, String> {
+        if !cfg
+            .type_options
+            .as_ref()
+            .is_some_and(|spec| spec.kind.is_php())
+        {
+            return Ok((cfg, None, None));
+        }
+        let mut bound = rustphp_run::php::interpreter::bind_launch_owned(
+            cfg,
+            &self.php_registry(),
+            &self.project_root(),
+        )?;
+        let credentials = bound.prepare_credentials()?;
+        let mapper = (!bound.mapper.is_empty()).then_some(bound.mapper);
+        Ok((bound.config, mapper, credentials))
     }
 
     /// "Open in browser" for a PHP file: the default deployment server's web

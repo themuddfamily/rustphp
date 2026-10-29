@@ -52,21 +52,53 @@ impl RemoteSnapshotExecutor for ProcessSnapshotExecutor {
         timeout: Duration,
         cancelled: &AtomicBool,
     ) -> Result<Vec<u8>> {
+        self.execute_with_helper(command, limit, timeout, cancelled, None)
+    }
+}
+
+impl ProcessSnapshotExecutor {
+    fn execute_with_helper(
+        &self,
+        command: CommandLine,
+        limit: usize,
+        timeout: Duration,
+        cancelled: &AtomicBool,
+        helper: Option<&Path>,
+    ) -> Result<Vec<u8>> {
         if cancelled.load(Ordering::Relaxed) {
             bail!("remote snapshot retrieval cancelled");
         }
-        // SSH password authentication requires the IDE's interactive askpass
-        // bridge, which this noninteractive reader deliberately does not use.
-        if command.password_key.is_some() {
-            bail!("SSH password authentication is unsupported for remote snapshots");
+        let mut process = command.to_command();
+        let credentials = match helper {
+            Some(helper) => command.prepare_credentials_with_helper(&mut process, helper),
+            None => command.prepare_credentials(&mut process),
         }
-        let mut child = command
-            .to_command()
+        .map_err(anyhow::Error::msg)?;
+        process
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        crate::ProcessTree::prepare(&mut process);
+        let mut child = process
             .spawn()
             .context("cannot start remote PHP snapshot reader")?;
+        let tree = match crate::ProcessTree::new(&mut child) {
+            Ok(tree) => tree,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error.into());
+            }
+        };
+        struct ReaderOwner {
+            child: std::process::Child,
+            tree: crate::ProcessTree,
+        }
+        impl Drop for ReaderOwner {
+            fn drop(&mut self) {
+                self.tree.force(&mut self.child);
+            }
+        }
         let stdout = child.stdout.take().context("missing snapshot stdout")?;
         let stderr = child.stderr.take().context("missing snapshot stderr")?;
         let oversized = Arc::new(AtomicBool::new(false));
@@ -86,20 +118,25 @@ impl RemoteSnapshotExecutor for ProcessSnapshotExecutor {
             let _ = std::io::copy(&mut stderr, &mut std::io::sink());
             read.map(|_| message)
         });
+        let mut owner = ReaderOwner { child, tree };
         let deadline = Instant::now() + timeout;
         let status = loop {
             if cancelled.load(Ordering::Relaxed)
                 || Instant::now() >= deadline
                 || oversized.load(Ordering::Relaxed)
             {
-                let _ = child.kill();
-                break child.wait().context("cannot reap remote PHP reader")?;
+                owner.tree.request_force();
             }
-            if let Some(status) = child.try_wait().context("cannot poll remote PHP reader")? {
+            if let Some(status) = owner
+                .tree
+                .poll(&mut owner.child)
+                .context("cannot poll remote PHP reader")?
+            {
                 break status;
             }
             std::thread::sleep(Duration::from_millis(10));
         };
+        drop(owner);
         let bytes = output
             .join()
             .map_err(|_| anyhow::anyhow!("snapshot reader panicked"))??;
@@ -114,6 +151,12 @@ impl RemoteSnapshotExecutor for ProcessSnapshotExecutor {
         }
         if Instant::now() >= deadline {
             bail!("remote snapshot retrieval timed out");
+        }
+        if let Some(reason) = credentials
+            .as_ref()
+            .and_then(|bridge| bridge.failure_reason())
+        {
+            bail!(reason);
         }
         if !status.success() {
             bail!(
@@ -186,9 +229,6 @@ pub fn read_remote_snapshot_with_executor(
     let command = interpreter
         .command_line(project_root, &args, None)
         .map_err(anyhow::Error::msg)?;
-    if command.password_key.is_some() {
-        bail!("SSH password authentication is unsupported for remote snapshots");
-    }
     let bytes = executor.execute(
         command,
         REMOTE_SNAPSHOT_LIMIT,
@@ -285,13 +325,45 @@ pub fn newest_snapshot(dir: &Path, since: SystemTime) -> Option<PathBuf> {
 
 /// Reads a snapshot file (plain or gzip).
 pub fn read_snapshot(path: &Path) -> Result<String> {
-    let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-    if bytes.starts_with(&[0x1f, 0x8b]) {
-        let mut text = String::new();
+    read_snapshot_limited(path, REMOTE_SNAPSHOT_LIMIT, 64 * 1024 * 1024)
+}
+
+fn read_snapshot_limited(
+    path: &Path,
+    compressed_limit: usize,
+    expanded_limit: usize,
+) -> Result<String> {
+    let mut file =
+        std::fs::File::open(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let mut header = Vec::with_capacity(2);
+    (&mut file).take(2).read_to_end(&mut header)?;
+    let gzip = header == [0x1f, 0x8b];
+    let limit = if gzip {
+        compressed_limit
+    } else {
+        expanded_limit
+    };
+    anyhow::ensure!(
+        file.metadata()?.len() <= limit as u64,
+        "cachegrind snapshot exceeds the input size limit"
+    );
+    let mut bytes = header;
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(
+        bytes.len() <= limit,
+        "cachegrind snapshot exceeds the input size limit"
+    );
+    if gzip {
+        let mut decoded = Vec::new();
         flate2::read::MultiGzDecoder::new(&bytes[..])
-            .read_to_string(&mut text)
-            .with_context(|| format!("cannot decompress {}", path.display()))?;
-        Ok(text)
+            .take(expanded_limit as u64 + 1)
+            .read_to_end(&mut decoded)
+            .context("cannot decompress cachegrind snapshot")?;
+        anyhow::ensure!(
+            decoded.len() <= expanded_limit,
+            "expanded cachegrind snapshot exceeds the size limit"
+        );
+        String::from_utf8(decoded).context("cachegrind snapshot is not UTF-8")
     } else {
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
@@ -671,9 +743,74 @@ mod tests {
 
     const SAMPLE: &str = "version: 1\ncreator: xdebug 3.5.3 (PHP 8.4.27)\ncmd: /p/a.php\npart: 1\npositions: line\n\nevents: Time_(10ns) Memory_(bytes)\n\nfl=(1) php:internal\nfn=(1) php::strlen\n3 100 0\n\nfl=(2) /p/a.php\nfn=(2) helper\n3 200 0\ncfl=(1)\ncfn=(1)\ncalls=1 0 0\n3 100 0\n\nfl=(2)\nfn=(3) rec\n5 50 0\n\nfl=(2)\nfn=(3)\n5 70 0\ncfl=(2)\ncfn=(3)\ncalls=1 0 0\n5 50 0\n\nfl=(2)\nfn=(4) {main}\n1 1000 0\ncfl=(2)\ncfn=(2)\ncalls=1 0 0\n7 300 0\ncfl=(2)\ncfn=(3)\ncalls=1 0 0\n8 120 0\n\nsummary: 1420 0\n";
 
+    #[cfg(unix)]
+    #[test]
+    fn saved_password_snapshot_reader_preserves_binary_gzip_and_retires_bridge() {
+        use crate::php::interpreter::ssh_fixture as fixture;
+        let Some(php) = which::which("php").ok() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (ssh, helper) = fixture::scripts(dir.path());
+        let interpreter = fixture::interpreter(dir.path(), &php);
+        let mut command = interpreter
+            .command_line(
+                dir.path(),
+                &["-r".into(), "echo gzencode('snapshot fixture');".into()],
+                None,
+            )
+            .unwrap();
+        command.program = ssh;
+        command.env.extend(fixture::env(dir.path()));
+        let bytes = ProcessSnapshotExecutor
+            .execute_with_helper(
+                command,
+                1024,
+                Duration::from_secs(5),
+                &AtomicBool::new(false),
+                Some(&helper),
+            )
+            .unwrap();
+        assert!(bytes.starts_with(&[0x1f, 0x8b]));
+        let mut decoded = String::new();
+        flate2::read::GzDecoder::new(&bytes[..])
+            .read_to_string(&mut decoded)
+            .unwrap();
+        assert_eq!(decoded, "snapshot fixture");
+    }
+
+    #[test]
+    fn snapshot_reader_bounds_compressed_input_and_expanded_gzip() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cachegrind.out.fixture.gz");
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&vec![b'x'; 4096]).unwrap();
+        let bytes = encoder.finish().unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(read_snapshot_limited(&path, bytes.len(), 1024)
+            .unwrap_err()
+            .to_string()
+            .contains("expanded"));
+        assert!(read_snapshot_limited(&path, bytes.len() - 1, 8192)
+            .unwrap_err()
+            .to_string()
+            .contains("input size"));
+        assert_eq!(
+            read_snapshot_limited(&path, bytes.len(), 4096)
+                .unwrap()
+                .len(),
+            4096
+        );
+        std::fs::write(&path, b"ordinary snapshot").unwrap();
+        assert!(read_snapshot_limited(&path, 1024, 4).is_err());
+    }
+
     #[test]
     fn remote_reader_uses_structured_transport_and_bounded_executor() {
-        use rustphp_project::php::remote::{ComposeTarget, DockerTarget, SshTarget, WslTarget};
+        use rustphp_project::php::remote::{
+            ComposeTarget, DockerTarget, SshAuth, SshTarget, WslTarget,
+        };
         use std::sync::Mutex;
 
         struct Fake(Mutex<Vec<CommandLine>>, Vec<u8>);
@@ -695,6 +832,11 @@ mod tests {
         let path = "/tmp/cachegrind.out.$(touch-pwned)'\\n";
         let fake = Fake(Mutex::new(Vec::new()), SAMPLE.as_bytes().to_vec());
         let targets = [
+            PhpTarget::Ssh(SshTarget {
+                host: "password-fixture.invalid".into(),
+                auth: SshAuth::Password,
+                ..Default::default()
+            }),
             PhpTarget::Ssh(SshTarget {
                 host: "example.test".into(),
                 ..Default::default()
@@ -743,7 +885,8 @@ mod tests {
                     .collect::<String>()
             ));
         }
-        assert_eq!(fake.0.lock().unwrap().len(), 4);
+        assert_eq!(fake.0.lock().unwrap().len(), 5);
+        assert!(fake.0.lock().unwrap()[0].password_key.is_some());
     }
 
     #[test]

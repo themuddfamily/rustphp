@@ -115,6 +115,9 @@ fn remote_profile_command(
     }
     args.extend_from_slice(php_args);
     let command = interpreter.command_line_with(root, &args, Some(cwd), true)?;
+    if command.password_key.is_some() {
+        return Err("Saved SSH password authentication is not yet supported for remote Profile launches; use SSH keys".into());
+    }
     Ok((command, snapshot))
 }
 
@@ -524,6 +527,30 @@ mod remote_import_tests {
             .data(|data| data.get_temp::<RemoteSnapshotJob>(remote_snapshot_job_id()))
             .is_none());
         resume_tx.send(()).unwrap();
+    }
+
+    #[test]
+    fn remote_profile_refuses_password_transport_without_an_owned_profile_bridge() {
+        use rustphp_project::php::remote::{SshAuth, SshTarget};
+        let interpreter = rustphp_project::php::PhpInterpreter::remote(
+            "SSH PHP",
+            PhpTarget::Ssh(SshTarget {
+                host: "profile-fixture.invalid".into(),
+                auth: SshAuth::Password,
+                ..Default::default()
+            }),
+            "php",
+        );
+        let error = remote_profile_command(
+            &interpreter,
+            Path::new("/project"),
+            Path::new("/project"),
+            &[],
+            99,
+        )
+        .unwrap_err();
+        assert!(error.contains("SSH password authentication"));
+        assert!(error.contains("use SSH keys"));
     }
 
     #[test]

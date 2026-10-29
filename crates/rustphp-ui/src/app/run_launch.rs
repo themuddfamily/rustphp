@@ -402,7 +402,13 @@ impl IdeApp {
         };
         // PHP configurations: bind the configured / project interpreter (local
         // executable, or a remote target's wrapped command) for this launch.
-        let (cfg, php_links) = match self.bind_php_launch(cfg) {
+        let binding = if mode == RunMode::Run {
+            self.bind_php_run_launch(cfg)
+        } else {
+            self.bind_php_launch(cfg)
+                .map(|(cfg, mapper)| (cfg, mapper, None))
+        };
+        let (cfg, php_links, php_credentials) = match binding {
             Ok(bound) => bound,
             Err(error) => {
                 self.set_status(error);
@@ -427,7 +433,7 @@ impl IdeApp {
             self.run_panel.link_mappers.insert(new_session, mapper);
         }
         match mode {
-            RunMode::Run => self.start_run(cfg, replaces),
+            RunMode::Run => self.start_run(cfg, replaces, php_credentials),
             RunMode::Debug => self.start_debug(cfg),
             RunMode::Coverage | RunMode::Profile => self.start_measured(cfg, mode),
             RunMode::Concurrency => self.start_concurrency_config(cfg),
@@ -468,7 +474,12 @@ impl IdeApp {
         }
     }
 
-    fn start_run(&mut self, cfg: RunConfig, replaces: Option<u64>) {
+    fn start_run(
+        &mut self,
+        cfg: RunConfig,
+        replaces: Option<u64>,
+        php_credentials: Option<rustphp_project::php::credentials::SshPasswordBridge>,
+    ) {
         if self.project_safe_mode() {
             self.set_status("Trust the project before launching or probing execution backends");
             return;
@@ -501,6 +512,9 @@ impl IdeApp {
         } else {
             RunSession::spawn(id, &launch, p.interpreter.as_ref(), &p.root)
         };
+        if let Some(credentials) = php_credentials {
+            session.retain_until_retired(Box::new(credentials));
+        }
         self.run_panel.settings = self.settings.run_console.clone();
         // Preserve the old tab and its output if spawning the replacement failed.
         if !matches!(session.status, rustphp_run::SessionStatus::Failed(_)) {

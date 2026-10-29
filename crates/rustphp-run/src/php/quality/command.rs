@@ -1,9 +1,8 @@
 //! Command lines of the quality tools (analysis, fix, format) on a local or
 //! remote PHP interpreter, and running them with a timeout.
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 use super::{tool_executable, Finding, QualityTool, ToolConfig};
 use crate::php::{PathMapper, PhpInterpreterLookup};
@@ -18,7 +17,7 @@ pub enum Purpose<'a> {
 }
 
 /// A prepared tool process.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ToolCommand {
     pub tool: QualityTool,
     pub program: PathBuf,
@@ -27,9 +26,56 @@ pub struct ToolCommand {
     pub env: Vec<(String, String)>,
     /// Remote → local paths of the reported files.
     pub mapper: PathMapper,
+    /// Safe key only; passwords are supplied by an owned askpass bridge.
+    pub password_key: Option<String>,
+    /// Unsaved formatter source travels through stdin, never command arguments.
+    pub input: Option<Vec<u8>>,
+}
+
+impl std::fmt::Debug for ToolCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolCommand")
+            .field("tool", &self.tool)
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("cwd", &self.cwd)
+            .field("password_key", &self.password_key)
+            .field("input_bytes", &self.input.as_ref().map(Vec::len))
+            .finish_non_exhaustive()
+    }
 }
 
 impl ToolCommand {
+    fn transport(&self) -> rustphp_project::php::CommandLine {
+        rustphp_project::php::CommandLine {
+            program: self.program.clone(),
+            args: self.args.clone(),
+            cwd: Some(self.cwd.clone()),
+            env: self.env.clone(),
+            password_key: self.password_key.clone(),
+        }
+    }
+
+    pub fn to_command(&self) -> Command {
+        self.transport().to_command()
+    }
+
+    pub fn prepare_credentials(
+        &self,
+        process: &mut Command,
+    ) -> Result<Option<rustphp_project::php::credentials::SshPasswordBridge>, String> {
+        self.transport().prepare_credentials(process)
+    }
+
+    pub(crate) fn prepare_credentials_with_helper(
+        &self,
+        process: &mut Command,
+        helper: &Path,
+    ) -> Result<Option<rustphp_project::php::credentials::SshPasswordBridge>, String> {
+        self.transport()
+            .prepare_credentials_with_helper(process, helper)
+    }
+
     pub fn command_line(&self) -> String {
         std::iter::once(self.program.to_string_lossy().into_owned())
             .chain(self.args.iter().cloned())
@@ -239,6 +285,28 @@ fn php_script(path: &Path) -> bool {
         || (head.starts_with("#!") && head.lines().next().is_some_and(|l| l.contains("php")))
 }
 
+pub(super) fn remote_arg(
+    interpreter: &rustphp_project::php::PhpInterpreter,
+    root: &Path,
+    arg: String,
+) -> String {
+    let map = |path: &str| {
+        interpreter
+            .map_to_remote(root, Path::new(path))
+            .unwrap_or_else(|| path.into())
+    };
+    if let Some((name, value)) = arg.split_once('=') {
+        if Path::new(value).is_absolute() {
+            return format!("{name}={}", map(value));
+        }
+    }
+    if Path::new(&arg).is_absolute() {
+        map(&arg)
+    } else {
+        arg
+    }
+}
+
 /// The tool process for `purpose`, on the configured interpreter.
 pub fn tool_command(
     tool: QualityTool,
@@ -292,6 +360,16 @@ pub fn tool_command(
     argv.extend(tool_args.iter().cloned());
     match interpreter {
         Some(interpreter) if interpreter.target.is_remote() => {
+            if !trusted {
+                return Err("Trust the project before running remote PHP quality tools".into());
+            }
+            if interpreter.map_to_remote(root, root).is_none() {
+                return Err("The PHP quality project has no interpreter path mapping".into());
+            }
+            let argv = argv
+                .into_iter()
+                .map(|arg| remote_arg(&interpreter, root, arg))
+                .collect::<Vec<_>>();
             let line = interpreter.command_line(root, &argv, Some(root))?;
             let mappings = interpreter.mappings(root);
             Ok(ToolCommand {
@@ -300,6 +378,8 @@ pub fn tool_command(
                 args: line.args,
                 cwd: line.cwd.unwrap_or_else(|| root.to_path_buf()),
                 env: line.env,
+                password_key: line.password_key,
+                input: None,
                 mapper: PathMapper::new(
                     mappings
                         .iter()
@@ -325,6 +405,8 @@ pub fn tool_command(
                 cwd: root.to_path_buf(),
                 env: Vec::new(),
                 mapper: PathMapper::default(),
+                password_key: None,
+                input: None,
             })
         }
     }
@@ -332,52 +414,11 @@ pub fn tool_command(
 
 /// Runs a tool command, killing it after `timeout`.
 pub fn run_tool(command: &ToolCommand, timeout: Duration) -> Result<ToolOutput, String> {
-    let mut process = Command::new(&command.program);
-    process
-        .args(&command.args)
-        .current_dir(&command.cwd)
-        .envs(command.env.iter().cloned())
-        .env("NO_COLOR", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = process
-        .spawn()
-        .map_err(|error| format!("Cannot run {}: {error}", command.program.display()))?;
-    let mut stdout = child.stdout.take().expect("piped stdout");
-    let mut stderr = child.stderr.take().expect("piped stderr");
-    let out = std::thread::spawn(move || {
-        let mut text = Vec::new();
-        let _ = stdout.read_to_end(&mut text);
-        text
-    });
-    let err = std::thread::spawn(move || {
-        let mut text = Vec::new();
-        let _ = stderr.read_to_end(&mut text);
-        text
-    });
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() >= timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "{} timed out after {}s",
-                    command.tool.label(),
-                    timeout.as_secs()
-                ));
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(error) => return Err(error.to_string()),
-        }
-    };
-    Ok(ToolOutput {
-        stdout: String::from_utf8_lossy(&out.join().unwrap_or_default()).into_owned(),
-        stderr: String::from_utf8_lossy(&err.join().unwrap_or_default()).into_owned(),
-        code: status.code(),
-    })
+    super::execution::run_tool_cancellable(
+        command,
+        timeout,
+        &rustphp_core::CancellationToken::new(),
+    )
 }
 
 /// Analyses `files` with `tool` and returns its findings (local paths).
@@ -457,6 +498,12 @@ pub fn format_text(
     lookup: &dyn PhpInterpreterLookup,
     trusted: bool,
 ) -> Result<String, String> {
+    if let Some(command) =
+        super::remote_format::format_command(tool, config, root, path, text, lookup, trusted)?
+    {
+        let output = run_tool(&command, Duration::from_secs(config.timeout_secs.max(1)))?;
+        return super::remote_format::formatted_output(tool, output);
+    }
     let dir = tempfile::Builder::new()
         .prefix("rustphp-format-")
         .tempdir()
