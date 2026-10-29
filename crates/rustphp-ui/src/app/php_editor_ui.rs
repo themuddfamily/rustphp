@@ -908,6 +908,49 @@ mod tests {
     const CODE: &str = "<?php\nnamespace App;\n\nclass User\n{\n    private string $name;\n    private bool $active = false;\n\n    public function rename(string $to): void\n    {\n        $this->name = $to;\n    }\n}\n\nfunction run(User $u): void\n{\n    $u->rename('x');\n}\n";
 
     #[test]
+    fn phpdoc_provider_refreshes_after_tag_and_exception_policy_changes() {
+        let source = "<?php namespace App; class Failure extends \\Exception {} function leaf(): void { throw new Failure(); } function target(int $value): void { leaf(); }";
+        let (mut app, _dir, _) = php_app(source);
+        let i = app.active.unwrap();
+        let offset = source.find("function target").unwrap();
+        app.settings.inspections.php_unchecked_exceptions.clear();
+        app.settings.inspections.php_doc_throws_depth = 0;
+        app.settings.editor.preferences.php_doc.native_types = true;
+        app.settings.editor.preferences.php_doc.throws = true;
+        app.php_editor_tick(i, 100.0);
+        let tags = (app.tabs[i].state.phpdoc_tags.as_ref().unwrap().0)(source, offset);
+        assert!(
+            tags.iter().any(|tag| tag.contains("@param int $value")),
+            "{tags:?}"
+        );
+        assert!(
+            !tags.iter().any(|tag| tag.starts_with("@throws")),
+            "{tags:?}"
+        );
+
+        app.settings.editor.preferences.php_doc.native_types = false;
+        app.settings.inspections.php_doc_throws_depth = 1;
+        app.php_editor_tick(i, 101.0);
+        let tags = (app.tabs[i].state.phpdoc_tags.as_ref().unwrap().0)(source, offset);
+        assert!(
+            !tags.iter().any(|tag| tag.starts_with("@param")),
+            "{tags:?}"
+        );
+        assert!(
+            tags.iter().any(|tag| tag.contains("@throws Failure")),
+            "{tags:?}"
+        );
+
+        app.settings.inspections.php_unchecked_exceptions = vec!["App\\Failure".into()];
+        app.php_editor_tick(i, 102.0);
+        let tags = (app.tabs[i].state.phpdoc_tags.as_ref().unwrap().0)(source, offset);
+        assert!(
+            !tags.iter().any(|tag| tag.starts_with("@throws")),
+            "{tags:?}"
+        );
+    }
+
+    #[test]
     fn php_postfix_popup_requires_a_real_php_code_receiver() {
         let (mut app, _dir, _) = php_app(CODE);
         for (source, offered) in [
