@@ -263,6 +263,10 @@ pub trait PackageSource {
     fn search(&self, prefix: &str) -> Vec<(String, String)>;
     /// Versions of `package`, newest first.
     fn versions(&self, package: &str) -> Vec<String>;
+    /// Named dev branches and provenance-backed numeric aliases, with details.
+    fn development_versions(&self, _package: &str) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
 impl PackageSource for Packagist {
@@ -278,6 +282,11 @@ impl PackageSource for Packagist {
 
     fn versions(&self, package: &str) -> Vec<String> {
         Packagist::versions(self, package).unwrap_or_default()
+    }
+    fn development_versions(&self, package: &str) -> Vec<(String, String)> {
+        self.package(package)
+            .map(|(package, _)| package.development_proposals())
+            .unwrap_or_default()
     }
 }
 
@@ -305,6 +314,12 @@ impl PackageSource for CachedPackages<'_> {
         self.0
             .cached_package(package)
             .map(|p| p.versions)
+            .unwrap_or_default()
+    }
+    fn development_versions(&self, package: &str) -> Vec<(String, String)> {
+        self.0
+            .cached_package(package)
+            .map(|package| package.development_proposals())
             .unwrap_or_default()
     }
 }
@@ -686,6 +701,11 @@ pub fn version_proposals(package: &str, packages: &dyn PackageSource) -> Vec<(St
         let exact = v.trim_start_matches(['v', 'V']).to_string();
         if !out.iter().any(|(l, _)| *l == exact) {
             out.push((exact, "exact version".into()));
+        }
+    }
+    for (version, detail) in packages.development_versions(package) {
+        if !out.iter().any(|(label, _)| *label == version) {
+            out.push((version, detail));
         }
     }
     out.push(("*".into(), "any version".into()));

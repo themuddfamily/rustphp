@@ -406,6 +406,34 @@ impl Constraint {
         })
     }
 
+    /// Match a provenance-backed provider branch and its comparable alias.
+    /// Named-branch tests/exclusions keep the original identity; numeric tests
+    /// use the alias. A root inline alias can explicitly choose another numeric
+    /// version, independently of the package's published branch-alias default.
+    /// This does not implement stability selection or dependency solving.
+    pub fn matches_provider_alias(
+        &self,
+        source: &ComposerVersion,
+        numeric: &ComposerVersion,
+    ) -> bool {
+        self.alternatives.iter().any(|all| {
+            let comparable = all
+                .iter()
+                .find(|simple| simple.op == Op::Alias && simple.version == *source)
+                .and_then(|simple| simple.alias.as_ref())
+                .unwrap_or(numeric);
+            all.iter().all(|simple| {
+                if simple.op == Op::Alias {
+                    simple.version == *source && simple.alias.as_ref() == Some(comparable)
+                } else if simple.version.branch.is_some() {
+                    simple.matches(source)
+                } else {
+                    simple.matches(comparable)
+                }
+            })
+        })
+    }
+
     /// Whether every alternative has contradictory numeric bounds. This is
     /// deliberately conservative: branch aliases and general inequality
     /// exclusions are not enough on their own to prove impossibility. A

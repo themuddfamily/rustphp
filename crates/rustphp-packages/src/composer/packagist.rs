@@ -3,9 +3,13 @@
 //! (`repo.packagist.org/p2/<vendor>/<name>.json`), cached on disk with an
 //! offline fallback: when Packagist cannot be reached, cached answers are
 //! used however old they are, and search falls back to ranking the package
-//! names seen so far.
+//! names seen so far. Separate `~dev` providers retain package/branch/source
+//! commit identity for numeric branch aliases. Reads are capped at 32 MiB,
+//! development lists at 512 entries, with one-hour TTL and failed-fetch backoff.
+//! See <https://getcomposer.org/doc/05-repositories.md#metadata-url-available-packages-and-available-package-patterns>
+//! and <https://getcomposer.org/doc/articles/aliases.md>.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -13,7 +17,13 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::constraint::ComposerVersion;
+use super::constraint::{ComposerVersion, Stability};
+
+#[path = "packagist_dev.rs"]
+mod development;
+pub use development::PackagistBranchAlias;
+
+const MAX_METADATA_BYTES: u64 = 32 * 1024 * 1024;
 use super::manifest::is_valid_package_name;
 
 /// Cached package metadata is fresh for an hour, searches for a day.
@@ -43,6 +53,13 @@ pub struct PackagistPackage {
     pub license: Vec<String>,
     /// Tagged releases, newest first (as written: `v5.4.1`, `3.5.0`).
     pub versions: Vec<String>,
+    /// Named/numeric development branches, kept separate from release tags.
+    #[serde(default)]
+    pub dev_versions: Vec<String>,
+    #[serde(default)]
+    pub branch_aliases: Vec<PackagistBranchAlias>,
+    #[serde(default)]
+    pub development_truncated: bool,
     pub abandoned: Option<String>,
 }
 
@@ -110,9 +127,12 @@ fn get_json(url: &str) -> Result<Option<Value>> {
         Ok(resp) => {
             let mut text = String::new();
             resp.into_reader()
-                .take(32 * 1024 * 1024)
+                .take(MAX_METADATA_BYTES + 1)
                 .read_to_string(&mut text)
                 .context("cannot read the Packagist response")?;
+            if text.len() as u64 > MAX_METADATA_BYTES {
+                bail!("Packagist response exceeds 32 MiB");
+            }
             Ok(Some(
                 serde_json::from_str(&text).context("cannot parse the Packagist response")?,
             ))
@@ -123,6 +143,49 @@ fn get_json(url: &str) -> Result<Option<Value>> {
             "cannot reach Packagist: {}",
             rustphp_net::describe_transport_error(&t)
         ),
+    }
+}
+
+fn cached_json(path: &Path) -> Option<Value> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_METADATA_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_METADATA_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn write_cached_json(path: &Path, value: &Value) {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    let Ok(bytes) = serde_json::to_vec(value) else {
+        return;
+    };
+    if bytes.len() as u64 > MAX_METADATA_BYTES || std::fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let temporary = path.with_extension(format!(
+        "{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+    {
+        let written = file.write_all(&bytes).is_ok();
+        drop(file);
+        if written {
+            let _ = std::fs::rename(&temporary, path);
+        }
+        let _ = std::fs::remove_file(temporary);
     }
 }
 
@@ -142,9 +205,14 @@ fn safe_file_name(key: &str) -> String {
         .collect()
 }
 
+type AttemptKey = (String, Option<PathBuf>, String);
+static ATTEMPTS: std::sync::Mutex<Vec<(AttemptKey, std::time::Instant)>> =
+    std::sync::Mutex::new(Vec::new());
+const FAILED_RETRY: Duration = Duration::from_secs(60);
+
 impl Packagist {
-    /// A client without network access to `site`/`repo` URLs given, e.g.
-    /// for tests; caching under `cache_dir`.
+    /// A client using explicit `site`/`repo` URLs, e.g. a local fixture server,
+    /// with optional caching under `cache_dir`.
     pub fn with(site: &str, repo: &str, cache_dir: Option<PathBuf>) -> Packagist {
         Packagist {
             site: site.trim_end_matches('/').to_string(),
@@ -153,11 +221,24 @@ impl Packagist {
         }
     }
 
+    fn metadata_cache_root(&self) -> Option<PathBuf> {
+        let root = self.cache_dir.as_ref()?;
+        if self.repo == "https://repo.packagist.org" {
+            return Some(root.clone());
+        }
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(self.repo.as_bytes());
+        Some(root.join("repositories").join(format!("{digest:x}")))
+    }
+
     fn cache_file(&self, kind: &str, key: &str) -> Option<PathBuf> {
+        let root = if kind.starts_with("p2") {
+            self.metadata_cache_root()?
+        } else {
+            self.cache_dir.as_ref()?.clone()
+        };
         Some(
-            self.cache_dir
-                .as_ref()?
-                .join(kind)
+            root.join(kind)
                 .join(format!("{}.json", safe_file_name(key))),
         )
     }
@@ -172,10 +253,7 @@ impl Packagist {
         ttl: Duration,
     ) -> Result<(Option<Value>, Freshness)> {
         let file = self.cache_file(kind, key);
-        let read = || -> Option<Value> {
-            let bytes = std::fs::read(file.as_ref()?).ok()?;
-            serde_json::from_slice(&bytes).ok()
-        };
+        let read = || -> Option<Value> { cached_json(file.as_ref()?) };
         if file
             .as_deref()
             .and_then(file_age)
@@ -188,12 +266,7 @@ impl Packagist {
         match get_json(url) {
             Ok(value) => {
                 if let (Some(v), Some(path)) = (&value, &file) {
-                    if let Some(parent) = path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    if let Ok(bytes) = serde_json::to_vec(v) {
-                        let _ = std::fs::write(path, bytes);
-                    }
+                    write_cached_json(path, v);
                 }
                 Ok((value, Freshness::Live))
             }
@@ -207,6 +280,46 @@ impl Packagist {
         }
     }
 
+    /// Cache-only admission for the completion worker. A warm release cache
+    /// must still acquire its separate dev provider, without retrying a failed
+    /// provider endlessly when the popup reopens after each background result.
+    pub fn needs_metadata_refresh(&self, name: &str) -> bool {
+        let name = name.trim().to_ascii_lowercase();
+        if !is_valid_package_name(&name) {
+            return false;
+        }
+        let fresh = ["p2", "p2-dev"].iter().all(|kind| {
+            self.cache_file(kind, &name).is_some_and(|path| {
+                file_age(&path).is_some_and(|age| age < PACKAGE_TTL)
+                    && cached_json(&path).is_some_and(|doc| {
+                        doc.get("packages")
+                            .and_then(Value::as_object)
+                            .is_some_and(|packages| packages.contains_key(&name))
+                    })
+            })
+        });
+        if fresh {
+            return false;
+        }
+        let key = (self.repo.clone(), self.cache_dir.clone(), name);
+        !ATTEMPTS.lock().is_ok_and(|attempts| {
+            attempts
+                .iter()
+                .any(|(old, at)| *old == key && at.elapsed() < FAILED_RETRY)
+        })
+    }
+
+    fn record_attempt(&self, name: &str) {
+        if let Ok(mut attempts) = ATTEMPTS.lock() {
+            let key = (self.repo.clone(), self.cache_dir.clone(), name.into());
+            attempts.retain(|(old, at)| *old != key && at.elapsed() < FAILED_RETRY);
+            if attempts.len() >= 512 {
+                attempts.remove(0);
+            }
+            attempts.push((key, std::time::Instant::now()));
+        }
+    }
+
     /// Package metadata; `Err` when it does not exist or Packagist is
     /// unreachable without a cached copy.
     pub fn package(&self, name: &str) -> Result<(PackagistPackage, Freshness)> {
@@ -214,12 +327,45 @@ impl Packagist {
         if !is_valid_package_name(&name) {
             bail!("`{name}` is not a valid package name");
         }
+        self.record_attempt(&name);
         let url = format!("{}/p2/{name}.json", self.repo);
-        let (doc, freshness) = self.cached("p2", &name, &url, PACKAGE_TTL)?;
-        let doc = doc.ok_or_else(|| anyhow!("package `{name}` not found on Packagist"))?;
-        let package = parse_p2(&doc, &name)
-            .ok_or_else(|| anyhow!("package `{name}` not found on Packagist"))?;
-        Ok((package, freshness))
+        let release = self.cached("p2", &name, &url, PACKAGE_TTL);
+        let dev_url = format!("{}/p2/{name}~dev.json", self.repo);
+        let development = self.cached("p2-dev", &name, &dev_url, PACKAGE_TTL);
+        // Missing dev providers are normal. Negative-cache them separately so
+        // opening completion repeatedly cannot cause an endless stream of 404s.
+        if matches!(&development, Ok((None, _))) {
+            if let Some(path) = self.cache_file("p2-dev", &name) {
+                let empty = serde_json::json!({"packages":{name.clone():[]}});
+                write_cached_json(&path, &empty);
+            }
+        }
+        let parsed_release = release.as_ref().ok().and_then(|(doc, freshness)| {
+            doc.as_ref()
+                .and_then(|doc| parse_p2(doc, &name))
+                .filter(|package| !package.versions.is_empty() || !package.dev_versions.is_empty())
+                .map(|package| (package, freshness.clone()))
+        });
+        let parsed_dev = development.as_ref().ok().and_then(|(doc, freshness)| {
+            doc.as_ref()
+                .and_then(|doc| parse_p2(doc, &name))
+                .map(|package| (package, freshness.clone()))
+        });
+        match (parsed_release, parsed_dev) {
+            (Some((mut package, mut freshness)), Some((dev, dev_freshness))) => {
+                package.merge_development(dev);
+                if dev_freshness == Freshness::Offline {
+                    freshness = Freshness::Offline;
+                }
+                Ok((package, freshness))
+            }
+            (Some(package), None) => Ok(package),
+            (None, Some(package)) if !package.0.dev_versions.is_empty() => Ok(package),
+            _ => match release {
+                Err(error) => Err(error),
+                _ => Err(anyhow!("package `{name}` not found on Packagist")),
+            },
+        }
     }
 
     /// Searches Packagist (up to `limit` hits). Offline, the names of
@@ -285,9 +431,27 @@ impl Packagist {
 
     /// Metadata from the cache only (no network).
     pub fn cached_package(&self, name: &str) -> Option<PackagistPackage> {
-        let file = self.cache_file("p2", &name.to_ascii_lowercase())?;
-        let doc: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
-        parse_p2(&doc, &name.to_ascii_lowercase())
+        let name = name.trim().to_ascii_lowercase();
+        if !is_valid_package_name(&name) {
+            return None;
+        }
+        let release = self
+            .cache_file("p2", &name)
+            .and_then(|path| cached_json(&path))
+            .and_then(|doc| parse_p2(&doc, &name));
+        let development = self
+            .cache_file("p2-dev", &name)
+            .and_then(|path| cached_json(&path))
+            .and_then(|doc| parse_p2(&doc, &name));
+        match (release, development) {
+            (Some(mut release), Some(dev)) => {
+                release.merge_development(dev);
+                Some(release)
+            }
+            (Some(release), None) => Some(release),
+            (None, Some(dev)) if !dev.dev_versions.is_empty() => Some(dev),
+            _ => None,
+        }
     }
 
     /// Package names known from the cache: cached metadata and search hits.
@@ -296,17 +460,28 @@ impl Packagist {
             return Vec::new();
         };
         let mut names = Vec::new();
-        for entry in std::fs::read_dir(dir.join("p2"))
+        for kind in ["p2", "p2-dev"] {
+            for entry in std::fs::read_dir(
+                self.metadata_cache_root()
+                    .unwrap_or_else(|| dir.clone())
+                    .join(kind),
+            )
             .into_iter()
             .flatten()
             .flatten()
-        {
-            if let Some(doc) = std::fs::read(entry.path())
-                .ok()
-                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             {
-                if let Some(map) = doc.get("packages").and_then(Value::as_object) {
-                    names.extend(map.keys().cloned());
+                if let Some(doc) = cached_json(&entry.path()) {
+                    if let Some(map) = doc.get("packages").and_then(Value::as_object) {
+                        names.extend(
+                            map.iter()
+                                .filter(|(_, versions)| {
+                                    versions
+                                        .as_array()
+                                        .is_some_and(|versions| !versions.is_empty())
+                                })
+                                .map(|(name, _)| name.clone()),
+                        );
+                    }
                 }
             }
         }
@@ -315,10 +490,7 @@ impl Packagist {
             .flatten()
             .flatten()
         {
-            if let Some(doc) = std::fs::read(entry.path())
-                .ok()
-                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            {
+            if let Some(doc) = cached_json(&entry.path()) {
                 names.extend(parse_search(&doc).into_iter().map(|h| h.name));
             }
         }
@@ -357,13 +529,25 @@ pub fn parse_search(doc: &Value) -> Vec<PackagistHit> {
 /// `"__unset"` removes a key), newest first.
 pub fn parse_p2(doc: &Value, name: &str) -> Option<PackagistPackage> {
     let entries = doc.get("packages")?.get(name)?.as_array()?;
+    let minified = match doc.get("minified").and_then(Value::as_str) {
+        None => false,
+        Some("composer/2.0") => true,
+        Some(_) => return None,
+    };
     let mut current = serde_json::Map::new();
     let mut versions = Vec::new();
+    let mut dev_versions = Vec::new();
+    let mut branch_aliases = Vec::new();
+    let mut development_truncated = false;
     let mut newest: Option<serde_json::Map<String, Value>> = None;
-    for entry in entries {
+    let mut newest_development = None;
+    for entry in entries.iter().take(8192) {
         let Some(obj) = entry.as_object() else {
             continue;
         };
+        if !minified {
+            current.clear();
+        }
         for (k, v) in obj {
             if v.as_str() == Some("__unset") {
                 current.remove(k);
@@ -374,14 +558,38 @@ pub fn parse_p2(doc: &Value, name: &str) -> Option<PackagistPackage> {
         let Some(version) = current.get("version").and_then(Value::as_str) else {
             continue;
         };
-        if ComposerVersion::parse(version).is_some_and(|v| v.branch.is_none()) {
+        if current
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|entry_name| !entry_name.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        let Some(parsed) = ComposerVersion::parse(version) else {
+            continue;
+        };
+        if parsed.stability == Stability::Dev {
+            if newest_development.is_none() {
+                newest_development = Some(current.clone());
+            }
+            if dev_versions.len() >= development::MAX_DEVELOPMENT_VERSIONS {
+                development_truncated = true;
+                continue;
+            }
+            if !dev_versions.iter().any(|branch| branch == version) {
+                dev_versions.push(version.to_string());
+                if let Some(alias) = development::branch_alias(&current, name, version) {
+                    branch_aliases.push(alias);
+                }
+            }
+        } else {
             versions.push(version.to_string());
             if newest.is_none() {
                 newest = Some(current.clone());
             }
         }
     }
-    let newest = newest.unwrap_or(current);
+    let newest = newest.or(newest_development).unwrap_or(current);
     let s = |k: &str| newest.get(k).and_then(Value::as_str).map(str::to_string);
     let mut sorted: Vec<(ComposerVersion, String)> = versions
         .into_iter()
@@ -409,6 +617,9 @@ pub fn parse_p2(doc: &Value, name: &str) -> Option<PackagistPackage> {
             })
             .unwrap_or_default(),
         versions: sorted.into_iter().map(|(_, v)| v).collect(),
+        dev_versions,
+        branch_aliases,
+        development_truncated: development_truncated || entries.len() > 8192,
         abandoned: match newest.get("abandoned") {
             Some(Value::String(s)) => Some(s.clone()),
             Some(Value::Bool(true)) => Some(String::new()),
@@ -516,8 +727,9 @@ mod tests {
         );
         assert!(offline.package("monolog/monolog").is_err());
         assert!(offline.search("mono", 5).is_err());
-        std::fs::create_dir_all(dir.path().join("p2")).unwrap();
-        std::fs::write(dir.path().join("p2/monolog~monolog.json"), P2).unwrap();
+        let metadata = offline.cache_file("p2", "monolog/monolog").unwrap();
+        std::fs::create_dir_all(metadata.parent().unwrap()).unwrap();
+        std::fs::write(&metadata, P2).unwrap();
         let (p, freshness) = offline.package("Monolog/Monolog").unwrap();
         // Fresh by age: served from the cache without a request.
         assert_eq!(freshness, Freshness::Live);
@@ -532,7 +744,7 @@ mod tests {
         let old = std::time::SystemTime::now() - Duration::from_secs(10 * 86_400);
         let f = std::fs::File::options()
             .write(true)
-            .open(dir.path().join("p2/monolog~monolog.json"))
+            .open(&metadata)
             .unwrap();
         f.set_modified(old).unwrap();
         assert_eq!(

@@ -682,7 +682,7 @@ impl IdeApp {
                     if path.len() == 2
                         && matches!(path[0].as_str(), "require" | "require-dev")
                         && manifest::is_valid_package_name(&path[1])
-                        && client.cached_package(&path[1]).is_none() =>
+                        && client.needs_metadata_refresh(&path[1]) =>
                 {
                     Some((false, path[1].clone()))
                 }

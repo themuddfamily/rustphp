@@ -27,7 +27,7 @@ pub use executable::{
 };
 pub use lock::{project_packages, Dependency, LockedPackage, ProjectPackage};
 pub use manifest::{ComposerJson, Psr4Root, Script, Section};
-pub use packagist::{Freshness, Packagist, PackagistHit, PackagistPackage};
+pub use packagist::{Freshness, Packagist, PackagistBranchAlias, PackagistHit, PackagistPackage};
 pub use project::{
     banner, ide_sync, parse_outdated, ComposerBanner, ComposerChoice, ComposerSettings, IdeSync,
     OutdatedPackage,
