@@ -19,7 +19,7 @@ impl ProfilerPanel {
                     self.baseline = Some(report);
                     self.view = ProfileView::Comparison;
                 } else {
-                    if report.engine.starts_with("xhprof") {
+                    if report.engine.starts_with("xhprof") || report.engine == "spx" {
                         self.project_only = false;
                     }
                     self.report = Some(report);
@@ -72,7 +72,7 @@ impl ProfilerPanel {
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.file_path)
-                    .hint_text(".pstat / .json / .xhprof.json / cachegrind.out.* / .svg path"),
+                    .hint_text(".pstat / .json / .xhprof.json / spx-full-*.json / cachegrind.out.* / .svg path"),
             );
             for (label, action) in [
                 ("Open profile file", 0),
