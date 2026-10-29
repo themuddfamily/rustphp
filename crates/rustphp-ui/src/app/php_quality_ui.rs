@@ -202,6 +202,16 @@ struct QualityAnalysis {
     errors: Vec<String>,
 }
 
+struct FormatterJob {
+    root: PathBuf,
+    document: rustphp_text::DocumentId,
+    version: u64,
+    path: PathBuf,
+    text: String,
+    tool: QualityTool,
+    handle: TaskHandle<String>,
+}
+
 struct Job {
     document: rustphp_text::DocumentId,
     version: u64,
@@ -215,6 +225,7 @@ pub(crate) struct PhpQuality {
     /// Settings per project root (re-read when they change on disk).
     settings: Option<(PathBuf, QualityToolsSettings)>,
     jobs: Vec<Job>,
+    formatter: Option<FormatterJob>,
     /// `(document, version)` analysed or being analysed.
     analysed: std::collections::HashSet<(rustphp_text::DocumentId, u64)>,
     /// When the active document's version was first seen (idle detection).
@@ -306,6 +317,9 @@ impl IdeApp {
     /// Cancel queued jobs and terminate their running, owned quality-tool
     /// process trees promptly when project trust is revoked.
     pub(super) fn cancel_php_quality(&mut self) {
+        if let Some(job) = self.php_quality.formatter.take() {
+            job.handle.cancel();
+        }
         for job in self.php_quality.jobs.drain(..) {
             job.handle.cancel();
         }
@@ -439,6 +453,7 @@ impl IdeApp {
             self.cancel_php_quality();
             return;
         }
+        self.poll_php_formatter();
         if let Some(index) = self.active.filter(|&i| i < self.tabs.len()) {
             let state = &self.tabs[index].state;
             if state.language == Language::Php && !state.doc.is_modified() {
@@ -568,25 +583,85 @@ impl IdeApp {
             return false;
         };
         let text = state.doc.text();
+        let document = state.doc.identity();
+        let version = state.doc.version();
         let config = settings.tool(tool);
-        let registry = PhpInterpreterRegistry::load(&root);
-        let trusted = !self.project_safe_mode();
-        match quality::format_text(tool, &config, &root, &path, &text, &registry, trusted) {
-            Ok(formatted) if formatted == text => self.set_status("Already formatted"),
+        if let Some(job) = self.php_quality.formatter.take() {
+            job.handle.cancel();
+        }
+        let worker_root = root.clone();
+        let worker_path = path.clone();
+        let worker_text = text.clone();
+        let handle = TaskManager::global()
+            .task(format!("Reformat Code: {}", tool.label()))
+            .spawn(move |progress| {
+                progress.check()?;
+                let registry = PhpInterpreterRegistry::load(&worker_root);
+                format_owned(
+                    tool,
+                    &config,
+                    &worker_root,
+                    &worker_path,
+                    &worker_text,
+                    &registry,
+                    true,
+                    progress,
+                )
+                .map_err(TaskError::Failed)
+            });
+        self.php_quality.formatter = Some(FormatterJob {
+            root,
+            document,
+            version,
+            path,
+            text,
+            tool,
+            handle,
+        });
+        self.set_status(format!("Formatting with {}", tool.label()));
+        true
+    }
+
+    /// Keep the UI responsive so trust revocation can cancel the owned process
+    /// tree. Never apply a result to a changed document or another project.
+    fn poll_php_formatter(&mut self) {
+        let Some(job) = self.php_quality.formatter.as_mut() else {
+            return;
+        };
+        let index = self.tabs.iter().position(|tab| {
+            tab.state.doc.identity() == job.document
+                && tab.state.doc.version() == job.version
+                && tab.state.path.as_ref() == Some(&job.path)
+        });
+        if self.project.as_ref().map(|project| &project.root) != Some(&job.root) || index.is_none()
+        {
+            job.handle.cancel();
+            self.php_quality.formatter = None;
+            return;
+        }
+        let Some(result) = job.handle.try_result() else {
+            return;
+        };
+        let job = self.php_quality.formatter.take().unwrap();
+        match result {
+            Ok(formatted) if formatted == job.text => self.set_status("Already formatted"),
             Ok(formatted) => {
-                let lines = crate::editor::save_actions::changed_lines(&text, &formatted).len();
-                self.tabs[index].state.apply_text_edits(
+                let lines = crate::editor::save_actions::changed_lines(&job.text, &formatted).len();
+                self.tabs[index.unwrap()].state.apply_text_edits(
                     vec![(
-                        TextRange::new(0.into(), (text.len() as u32).into()),
+                        TextRange::new(0.into(), (job.text.len() as u32).into()),
                         formatted,
                     )],
                     "Reformat Code",
                 );
-                self.set_status(format!("{lines} lines reformatted with {}", tool.label()));
+                self.set_status(format!(
+                    "{lines} lines reformatted with {}",
+                    job.tool.label()
+                ));
             }
-            Err(error) => self.set_status(error),
+            Err(TaskError::Cancelled) => {}
+            Err(TaskError::Failed(error)) => self.set_status(error),
         }
-        true
     }
 
     /// Inspect Code: the enabled tools over the project's PHP files, as
@@ -977,6 +1052,91 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    fn formatter_project(script: &str) -> (tempfile::TempDir, IdeApp, usize) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let executable = root.join("formatter.sh");
+        std::fs::write(&executable, script).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let file = root.join("Sample.php");
+        std::fs::write(&file, SAMPLE).unwrap();
+        let mut settings = QualityToolsSettings::default();
+        settings.external_formatter = Some(QualityTool::PhpCsFixer);
+        settings.tool_mut(QualityTool::PhpCsFixer).path = executable.to_string_lossy().into();
+        settings.save(&root).unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(&root);
+        app.settings.trust_project(&root);
+        app.safe_mode = false;
+        app.open_file(&file);
+        let index = app.active.unwrap();
+        (dir, app, index)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn formatter_trust_revocation_cancels_owned_tree_and_keeps_document() {
+        let (dir, mut app, index) = formatter_project(
+            "#!/bin/sh\nprintf started > started\n(sleep 0.6; printf late > late) &\nwait\n",
+        );
+        let text = app.tabs[index].state.doc.text();
+        let mut unrelated = Command::new("sh")
+            .args(["-c", "sleep 0.8; printf ok > unrelated"])
+            .current_dir(dir.path())
+            .spawn()
+            .unwrap();
+        assert!(app.php_external_format(index));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !dir.path().join("started").exists() {
+            assert!(Instant::now() < deadline, "formatter did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        app.settings.trusted_projects.clear();
+        app.refresh_project_trust();
+        assert!(app.safe_mode);
+        assert!(app.php_quality.formatter.is_none());
+        assert!(unrelated.wait().unwrap().success());
+        assert!(
+            !dir.path().join("late").exists(),
+            "formatter descendant survived trust loss"
+        );
+        assert!(dir.path().join("unrelated").exists());
+        app.poll_php_quality();
+        assert_eq!(app.tabs[index].state.doc.text(), text);
+        std::fs::remove_file(dir.path().join("started")).unwrap();
+        assert!(app.php_external_format(index));
+        assert!(app.php_quality.formatter.is_none());
+        assert!(!dir.path().join("started").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn formatter_applies_only_to_unchanged_document() {
+        let (_dir, mut app, index) = formatter_project(
+            "#!/bin/sh\nfor file do :; done\nprintf '<?php // formatted\\n' > \"$file\"\n",
+        );
+        assert!(app.php_external_format(index));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.php_quality.formatter.is_some() {
+            assert!(Instant::now() < deadline, "formatter did not finish");
+            app.poll_php_quality();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(app.tabs[index].state.doc.text(), "<?php // formatted\n");
+        assert!(app.php_external_format(index));
+        app.tabs[index].state.apply_text_edits(
+            vec![(TextRange::new(0.into(), 0.into()), "// user edit\n".into())],
+            "User edit",
+        );
+        app.poll_php_quality();
+        assert!(app.php_quality.formatter.is_none());
+        assert_eq!(
+            app.tabs[index].state.doc.text(),
+            "// user edit\n<?php // formatted\n"
+        );
+    }
+
     /// A scratch project inside the quality-tool fixture (tools in `vendor/bin`).
     fn project() -> Option<(tempfile::TempDir, PathBuf)> {
         let fixture = std::env::var_os("RUSTPHP_PHP_QUALITY_PROJECT")
@@ -1177,6 +1337,12 @@ mod tests {
         );
         // Reformat Code uses the selected external formatter.
         assert!(app.php_external_format(index));
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while app.php_quality.formatter.is_some() {
+            assert!(Instant::now() < deadline, "formatter did not finish");
+            app.poll_php_quality();
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert!(app.tabs[index].state.doc.text().contains("class Sample\n{"));
     }
 }
