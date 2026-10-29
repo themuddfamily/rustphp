@@ -2859,5 +2859,7 @@
   "Use interface where possible": "尽可能使用接口",
   "Create reusable indexes for this project's PHP sources, bundled runtime stubs and installed Composer packages. Bundles stay on this computer.": "为此项目的 PHP 源文件、内置运行时存根和已安装的 Composer 包创建可复用索引。索引包保存在此计算机上。",
   "Debugger engine:": "调试引擎：",
-  "Auto (detected debugger)": "自动（检测到的调试器）"
+  "Auto (detected debugger)": "自动（检测到的调试器）",
+  "Choose a PHP data source": "选择 PHP 数据源",
+  "The data source changed; import again": "数据源已更改，请重新导入"
 }

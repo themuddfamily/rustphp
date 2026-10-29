@@ -604,6 +604,7 @@ enum ChoiceKind {
     PasteHistory,
     /// Add `use` statements for pasted PHP code (Ask).
     PhpPasteImports,
+    PhpDataSources,
     CopyPath,
     Bookmarks,
     Generate,
@@ -653,6 +654,7 @@ impl ChoiceKind {
                 | ChoiceKind::RestoreLayout
                 | ChoiceKind::DeleteLayout
                 | ChoiceKind::QuickList
+                | ChoiceKind::PhpDataSources
         )
     }
 }
@@ -1247,6 +1249,7 @@ pub struct IdeApp {
     php_inspections: php_inspections_ui::PhpInspections,
     /// The terminal tab running the PHP console.
     php_console_tab: Option<usize>,
+    php_data_source_choices: Option<(PathBuf, Vec<(String, String)>)>,
     /// Phar Info window: (archive, manifest summary, loader stub).
     phar_info: Option<(PathBuf, String, String)>,
     /// PHP gutter icons of one editor version and PHP index generation.
@@ -1632,6 +1635,7 @@ impl IdeApp {
             php_index: Default::default(),
             php_inspections: Default::default(),
             php_console_tab: None,
+            php_data_source_choices: None,
             phar_info: None,
             php_gutter: None,
             dumb_mode: Default::default(),
@@ -5544,6 +5548,7 @@ impl IdeApp {
                 }
             }
             ChoiceKind::Generate => self.generate_member(key.clone()),
+            ChoiceKind::PhpDataSources => self.php_data_source_chosen(idx),
             ChoiceKind::PhpPasteImports => self.php_paste_imports_chosen(key),
             #[cfg(feature = "python")]
             ChoiceKind::Extract(kind) => {

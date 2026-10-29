@@ -2873,5 +2873,7 @@
   "Use interface where possible": "Use interface where possible",
   "Create reusable indexes for this project's PHP sources, bundled runtime stubs and installed Composer packages. Bundles stay on this computer.": "Create reusable indexes for this project's PHP sources, bundled runtime stubs and installed Composer packages. Bundles stay on this computer.",
   "Debugger engine:": "Debugger engine:",
-  "Auto (detected debugger)": "Auto (detected debugger)"
+  "Auto (detected debugger)": "Auto (detected debugger)",
+  "Choose a PHP data source": "Choose a PHP data source",
+  "The data source changed; import again": "The data source changed; import again"
 }
