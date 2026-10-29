@@ -6,6 +6,11 @@ license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: process execution, consoles, coverage and profiling"
 
+[features]
+default = []
+# Python documentation dumping is opt-in; shared DTOs and native PHP stay available.
+python = ["rustphp-project/python"]
+
 [dependencies]
 rustphp-project.workspace = true
 rustphp-core.workspace = true

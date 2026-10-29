@@ -6,12 +6,15 @@
 //! version and platform and is cached as JSON.
 
 use std::hash::{Hash, Hasher};
+#[cfg(feature = "python")]
 use std::io::Read;
 use std::path::Path;
+#[cfg(feature = "python")]
 use std::time::Duration;
 
 use rustphp_project::interpreter::Interpreter;
 
+#[cfg(feature = "python")]
 pub const DUMP_SOURCE: &str = include_str!("docs_dump.py");
 
 /// Version of the dump's content: older caches are not used.
@@ -20,6 +23,7 @@ const FORMAT: u32 = 1;
 /// Interpreters reached through a wrapper (SSH, Docker, WSL) are not run for
 /// documentation: the dump would land on the other side, and Docker would
 /// start a container.
+#[cfg(feature = "python")]
 pub fn supports(interpreter: &Interpreter) -> bool {
     !matches!(interpreter.kind.as_str(), "ssh" | "docker" | "wsl")
 }
@@ -57,6 +61,7 @@ pub fn cache_file_name(interpreter: &Interpreter) -> String {
 
 /// The dump for `interpreter` from `cache_dir`, or a new one (then cached).
 /// `None` when the interpreter cannot run the script.
+#[cfg(feature = "python")]
 pub fn load_or_dump(interpreter: &Interpreter, cache_dir: &Path) -> Option<String> {
     let name = cache_file_name(interpreter);
     let path = cache_dir.join(&name);
@@ -89,7 +94,9 @@ pub fn load_or_dump(interpreter: &Interpreter, cache_dir: &Path) -> Option<Strin
     text
 }
 
+#[cfg(feature = "python")]
 const MAX_DUMP: usize = 32 * 1024 * 1024;
+#[cfg(feature = "python")]
 fn read_dump(path: &Path) -> Option<String> {
     let before = std::fs::symlink_metadata(path).ok()?;
     if !before.is_file() || before.len() > MAX_DUMP as u64 {
@@ -106,6 +113,7 @@ fn read_dump(path: &Path) -> Option<String> {
         .ok()?;
     (text.len() <= MAX_DUMP).then_some(text)
 }
+#[cfg(feature = "python")]
 fn valid_for(text: &str, interpreter: &Interpreter) -> bool {
     looks_valid(text)
         && serde_json::from_str::<serde_json::Value>(text)
@@ -114,6 +122,7 @@ fn valid_for(text: &str, interpreter: &Interpreter) -> bool {
 
 /// Runs the dump script with the interpreter at `python`, writing the JSON to
 /// `out`: isolated mode (nothing from the project is imported), at most a minute.
+#[cfg(feature = "python")]
 pub fn dump_to(python: &Path, out: &Path) -> bool {
     let out = out.to_string_lossy();
     rustphp_project::probe::probe_output(
@@ -125,6 +134,7 @@ pub fn dump_to(python: &Path, out: &Path) -> bool {
 }
 
 /// A complete dump of the current format (a truncated or older file is redone).
+#[cfg(feature = "python")]
 fn looks_valid(text: &str) -> bool {
     text.len() <= MAX_DUMP
         && serde_json::from_str::<serde_json::Value>(text).is_ok_and(|v| {
@@ -138,7 +148,7 @@ fn looks_valid(text: &str) -> bool {
         })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     use std::path::PathBuf;
@@ -228,5 +238,54 @@ mod tests {
             std::fs::write(&path, value.to_string()).unwrap();
             assert_eq!(load_or_dump(&interpreter, dir.path()), None);
         }
+    }
+}
+
+/// Python documentation dumping is unavailable without the `python` feature.
+#[cfg(not(feature = "python"))]
+pub fn supports(_interpreter: &Interpreter) -> bool {
+    false
+}
+
+/// Disabled builds neither read Python documentation caches nor launch an interpreter.
+#[cfg(not(feature = "python"))]
+pub fn load_or_dump(_interpreter: &Interpreter, _cache_dir: &Path) -> Option<String> {
+    None
+}
+
+/// Returns false without creating an output file when Python support is disabled.
+#[cfg(not(feature = "python"))]
+pub fn dump_to(_python: &Path, _out: &Path) -> bool {
+    false
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod disabled_tests {
+    use super::*;
+
+    #[test]
+    fn disabled_dump_ignores_caches_and_never_creates_output() {
+        let root = tempfile::tempdir().unwrap();
+        let interpreter = Interpreter {
+            path: root.path().join("missing-python"),
+            version: "3.12.3".into(),
+            prefix: root.path().into(),
+            sys_path: Vec::new(),
+            is_venv: false,
+            platform: "linux".into(),
+            kind: "system".into(),
+        };
+        let cached =
+            r#"{"format":1,"version":"3.12.3","docs":{"builtins.len":"cached documentation"}}"#;
+        std::fs::write(root.path().join(cache_file_name(&interpreter)), cached).unwrap();
+        assert!(!supports(&interpreter));
+        assert_eq!(load_or_dump(&interpreter, root.path()), None);
+        let destination = root.path().join("new-cache/dump.json");
+        assert!(!dump_to(&interpreter.path, &destination));
+        assert!(!destination.parent().unwrap().exists());
+        let untouched = root.path().join("existing.json");
+        std::fs::write(&untouched, "untouched").unwrap();
+        assert!(!dump_to(&interpreter.path, &untouched));
+        assert_eq!(std::fs::read_to_string(untouched).unwrap(), "untouched");
     }
 }
