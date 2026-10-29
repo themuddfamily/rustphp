@@ -62,6 +62,8 @@ pub struct PackageTask {
     readers_done: bool,
     exit: Option<i32>,
     killed: bool,
+    /// Retired only after the owned child has been reaped.
+    credentials: Option<Box<dyn Send>>,
 }
 
 impl PackageTask {
@@ -69,8 +71,18 @@ impl PackageTask {
     /// ownership. No shell is involved.
     pub fn spawn_command(
         kind: PackageTaskKind,
+        cmd: Command,
+        command_line: String,
+    ) -> Result<Self> {
+        Self::spawn_command_owned(kind, cmd, command_line, None)
+    }
+
+    /// Retain a transport's private resources until physical child retirement.
+    pub fn spawn_command_owned(
+        kind: PackageTaskKind,
         mut cmd: Command,
         command_line: String,
+        credentials: Option<Box<dyn Send>>,
     ) -> Result<Self> {
         #[cfg(feature = "python")]
         {
@@ -143,6 +155,7 @@ impl PackageTask {
             readers_done: false,
             exit: None,
             killed: false,
+            credentials,
         })
     }
 
@@ -164,6 +177,7 @@ impl PackageTask {
                 if let Ok(Some(status)) = child.try_wait() {
                     self.exit = Some(status.code().unwrap_or(if self.killed { 130 } else { -1 }));
                     self.child = None;
+                    self.credentials = None;
                 }
             }
         }
@@ -190,6 +204,9 @@ impl PackageTask {
 
     /// Terminates the process (and its process group on Unix).
     pub fn stop(&mut self) {
+        if self.killed {
+            return;
+        }
         if let Some(child) = &mut self.child {
             self.killed = true;
             #[cfg(unix)]
@@ -199,7 +216,17 @@ impl PackageTask {
                 unsafe { kill(-pid, 15) };
                 std::thread::sleep(Duration::from_millis(50));
             }
+            #[cfg(unix)]
+            {
+                // SAFETY: spawn_command_owned assigns this child its own
+                // process group; force only that owned group after TERM.
+                unsafe { kill(-(child.id() as i32), 9) };
+            }
             let _ = child.kill();
+            let _ = child.wait();
+            // Keep the reaped child until poll drains its remaining output and
+            // publishes the cached exit status.
+            self.credentials = None;
         }
     }
 }

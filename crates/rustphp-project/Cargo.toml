@@ -20,6 +20,8 @@ ignore.workspace = true
 crossbeam-channel.workspace = true
 rustphp-settings.workspace = true
 rustphp-secrets.workspace = true
+# Share the existing authenticated askpass transport and executable dispatch.
+rustphp-vcs.workspace = true
 # WordPress core download (.tar.gz with its SHA-1).
 tar = "0.4.46"
 flate2 = "1.1"

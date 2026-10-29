@@ -23,6 +23,7 @@ pub use audit::{check_project, AuditReport, ComposerAdvisory, VulnerablePackage}
 pub use constraint::{ComposerVersion, Constraint, Stability};
 pub use executable::{
     detect, download_phar, ComposerAction, ComposerExecutable, LocalPhp, PhpLauncher,
+    PreparedPhpCommand,
 };
 pub use lock::{project_packages, Dependency, LockedPackage, ProjectPackage};
 pub use manifest::{ComposerJson, Psr4Root, Script, Section};
