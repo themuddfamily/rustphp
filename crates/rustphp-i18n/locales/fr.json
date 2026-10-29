@@ -2465,7 +2465,6 @@
   "Browser extensions: configure your Xdebug Helper extension with the same IDE key, enable Debug for the target site, and turn it off afterward. Xdebug 3 needs xdebug.mode=debug and xdebug.start_with_request=trigger; the server must connect to the IDE listener.": "Extensions du navigateur : configurez Xdebug Helper avec la même clé IDE, activez le débogage pour le site cible, puis désactivez-le après utilisation. Xdebug 3 nécessite xdebug.mode=debug et xdebug.start_with_request=trigger ; le serveur doit se connecter à l’écoute de l’IDE.",
   "The helper is generated locally; it never installs files in your web root or contacts a server.": "La page d’aide est générée localement ; elle n’installe aucun fichier à la racine web et ne contacte aucun serveur.",
   "Supply a toolbar cookie to enable bookmarklets; the web-page URL action above does not require one.": "Fournissez un cookie de la barre d’outils pour activer les marque-pages scriptés ; l’action d’URL de page web ci-dessus n’en nécessite pas.",
-  "Pre-scanned declarations of the bundled rustphp-stubs (one bundle per PHP version) and of Composer packages by name@version. A PHP index build takes a file's declarations from a bundle holding the same content instead of scanning it. Bundles are generated locally into the index directory (or shipped in shared-indexes/ next to RustPHP); nothing is uploaded.": "Déclarations préanalysées des rustphp-stubs intégrés (un lot par version de PHP) et des paquets Composer identifiés par name@version. Lors de la construction de l’index PHP, les déclarations d’un fichier sont reprises d’un lot au contenu identique au lieu d’analyser le fichier. Les lots sont générés localement dans le répertoire de l’index (ou fournis dans shared-indexes/ à côté de RustPHP) ; rien n’est téléversé.",
   "Generate for every installed package": "Générer pour chaque paquet installé",
   "Delete PHP bundles": "Supprimer les lots PHP",
   "Add a private property (optional; uses PHP Field Doc Comment)": "Ajouter une propriété privée (facultatif ; utilise le commentaire de documentation de champ PHP)",
@@ -2885,5 +2884,6 @@
   "Setter name (empty: automatic):": "Nom du setter (vide : automatique) :",
   "Property visibility:": "Visibilité de la propriété :",
   "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "Pour un fichier PHP enregistré dont le nom correspond à sa classe, interface, trait ou énumération, l’aperçu du renommage met aussi à jour les utilisations du symbole. Les autres fichiers sont simplement renommés.",
-  "Use interface where possible": "Utiliser l’interface lorsque possible"
+  "Use interface where possible": "Utiliser l’interface lorsque possible",
+  "Create reusable indexes for this project's PHP sources, bundled runtime stubs and installed Composer packages. Bundles stay on this computer.": "Créez des index réutilisables pour les sources PHP de ce projet, les stubs intégrés et les paquets Composer installés. Les fichiers restent sur cet ordinateur."
 }

@@ -243,6 +243,16 @@ pub fn export_shared(
     php_versions: &[String],
     all_packages: bool,
 ) -> Result<Vec<(PathBuf, usize)>, String> {
+    export_shared_with_excludes(root, cache_dir, php_versions, all_packages, &[])
+}
+
+pub fn export_shared_with_excludes(
+    root: &Path,
+    cache_dir: &Path,
+    php_versions: &[String],
+    all_packages: bool,
+    excluded: &[PathBuf],
+) -> Result<Vec<(PathBuf, usize)>, String> {
     let out_dir = cache_dir.join(SHARED_DIR);
     let mut written = Vec::new();
     let stubs_dir = stubs::materialize(&cache_dir.join("stubs")).map_err(|e| e.to_string())?;
@@ -257,57 +267,38 @@ pub fn export_shared(
         let count = bundle.entries.len();
         written.push((bundle.save(&out_dir).map_err(|e| e.to_string())?, count));
     }
-    if let Some(autoload) = ProjectAutoload::load(root) {
-        // The project's own sources (its PSR-4/PSR-0 directories), so a
-        // fresh checkout or another machine can start from them.
-        let project_name = std::fs::read_to_string(root.join("composer.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|j| j["name"].as_str().map(str::to_string))
-            .unwrap_or_else(|| {
-                root.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "project".into())
-            });
-        let mut dirs: Vec<PathBuf> = autoload
-            .project
-            .psr4
-            .iter()
-            .chain(&autoload.project.psr0)
-            .map(|rule| rule.path.clone())
-            .filter(|dir| {
-                dir.is_dir()
-                    && dir.starts_with(root)
-                    && !dir.starts_with(&autoload.project.vendor_dir)
-            })
-            .collect();
-        dirs.sort();
-        dirs.dedup();
-        for dir in dirs {
-            let relative = dir
-                .strip_prefix(root)
-                .map(|r| r.to_string_lossy().replace('/', "-"))
-                .unwrap_or_default();
-            let bundle = rustphp_index::php::PhpSharedIndex::export(
-                &format!(
-                    "{project_name}/{}",
-                    if relative.is_empty() {
-                        "root"
-                    } else {
-                        &relative
-                    }
-                ),
-                "local",
-                None,
-                &dir,
-                &ParserScanner,
-            );
-            if bundle.entries.is_empty() {
-                continue;
-            }
-            let count = bundle.entries.len();
-            written.push((bundle.save(&out_dir).map_err(|e| e.to_string())?, count));
-        }
+    let autoload = ProjectAutoload::load(root);
+    let project_name = std::fs::read_to_string(root.join("composer.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|json| json["name"].as_str().map(str::to_string))
+        .unwrap_or_else(|| {
+            root.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "project".into())
+        });
+    let mut project_excluded = excluded.to_vec();
+    project_excluded.push(
+        autoload
+            .as_ref()
+            .map(|autoload| autoload.project.vendor_dir.clone())
+            .unwrap_or_else(|| root.join("vendor")),
+    );
+    let bundle = rustphp_index::php::PhpSharedIndex::export_project(
+        &format!("{project_name}/project"),
+        "local",
+        root,
+        &project_excluded,
+        &ParserScanner,
+    );
+    if !bundle.entries.is_empty() {
+        let count = bundle.entries.len();
+        written.push((
+            bundle.save(&out_dir).map_err(|error| error.to_string())?,
+            count,
+        ));
+    }
+    if let Some(autoload) = autoload {
         for package in &autoload.packages {
             if !all_packages && !popular(&package.name) {
                 continue;
@@ -527,11 +518,24 @@ impl PhpIndexService {
             return;
         }
         let cache = cache_dir.to_path_buf();
+        let excluded = self
+            .current
+            .as_ref()
+            .map(|build| build.plan.input.excluded.clone())
+            .unwrap_or_default();
         self.export_message = Some("Generating PHP shared indexes…".into());
         self.export = Some(
             TaskManager::global()
                 .task("Generating PHP shared indexes")
-                .spawn(move |_| Ok(export_shared(&root, &cache, &php_versions, all_packages))),
+                .spawn(move |_| {
+                    Ok(export_shared_with_excludes(
+                        &root,
+                        &cache,
+                        &php_versions,
+                        all_packages,
+                        &excluded,
+                    ))
+                }),
         );
     }
 
@@ -757,9 +761,34 @@ mod tests {
             .collect();
         assert!(
             written.iter().any(|(p, files)| *files == 1
-                && p.file_name().unwrap().to_string_lossy().contains("src")),
+                && p.file_name().unwrap().to_string_lossy().contains("project")),
             "{names:?}"
         );
+    }
+
+    #[test]
+    fn shared_export_includes_plain_projects_and_honors_exclusions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("plain");
+        write(&root.join("entry.php"), "<?php function entry() {}");
+        write(&root.join("legacy/Plain.inc"), "<?php class Plain {}");
+        write(&root.join("skip/Skipped.php"), "<?php class Skipped {}");
+        write(
+            &root.join("vendor/acme/Library.php"),
+            "<?php class Library {}",
+        );
+        let cache = tempfile::tempdir().unwrap();
+        let written =
+            export_shared_with_excludes(&root, cache.path(), &[], false, &[root.join("skip")])
+                .unwrap();
+        assert_eq!(written.len(), 1);
+        let bundle = rustphp_index::php::PhpSharedIndex::load(&written[0].0).unwrap();
+        let paths: Vec<_> = bundle
+            .entries
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect();
+        assert_eq!(paths, ["entry.php", "legacy/Plain.inc"]);
     }
 
     /// Indexes a real Composer project and reports the timing:

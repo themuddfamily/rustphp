@@ -2451,7 +2451,6 @@
   "Browser extensions: configure your Xdebug Helper extension with the same IDE key, enable Debug for the target site, and turn it off afterward. Xdebug 3 needs xdebug.mode=debug and xdebug.start_with_request=trigger; the server must connect to the IDE listener.": "Browser extensions: configure your Xdebug Helper extension with the same IDE key, enable Debug for the target site, and turn it off afterward. Xdebug 3 needs xdebug.mode=debug and xdebug.start_with_request=trigger; the server must connect to the IDE listener.",
   "The helper is generated locally; it never installs files in your web root or contacts a server.": "The helper is generated locally; it never installs files in your web root or contacts a server.",
   "Supply a toolbar cookie to enable bookmarklets; the web-page URL action above does not require one.": "Supply a toolbar cookie to enable bookmarklets; the web-page URL action above does not require one.",
-  "Pre-scanned declarations of the bundled rustphp-stubs (one bundle per PHP version) and of Composer packages by name@version. A PHP index build takes a file's declarations from a bundle holding the same content instead of scanning it. Bundles are generated locally into the index directory (or shipped in shared-indexes/ next to RustPHP); nothing is uploaded.": "Pre-scanned declarations of the bundled rustphp-stubs (one bundle per PHP version) and of Composer packages by name@version. A PHP index build takes a file's declarations from a bundle holding the same content instead of scanning it. Bundles are generated locally into the index directory (or shipped in shared-indexes/ next to RustPHP); nothing is uploaded.",
   "Generate for every installed package": "Generate for every installed package",
   "Delete PHP bundles": "Delete PHP bundles",
   "Add a private property (optional; uses PHP Field Doc Comment)": "Add a private property (optional; uses PHP Field Doc Comment)",
@@ -2871,5 +2870,6 @@
   "Setter name (empty: automatic):": "Setter name (empty: automatic):",
   "Property visibility:": "Property visibility:",
   "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.",
-  "Use interface where possible": "Use interface where possible"
+  "Use interface where possible": "Use interface where possible",
+  "Create reusable indexes for this project's PHP sources, bundled runtime stubs and installed Composer packages. Bundles stay on this computer.": "Create reusable indexes for this project's PHP sources, bundled runtime stubs and installed Composer packages. Bundles stay on this computer."
 }

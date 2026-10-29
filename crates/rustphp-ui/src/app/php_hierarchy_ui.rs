@@ -453,7 +453,7 @@ impl IdeApp {
         let dim = self.theme.text_dim;
         ui.heading(crate::i18n::tr_static("PHP"));
         ui.label(
-            egui::RichText::new(crate::i18n::tr_static("Pre-scanned declarations of the bundled rustphp-stubs (one bundle per PHP version) and of Composer packages by name@version. A PHP index build takes a file's declarations from a bundle holding the same content instead of scanning it. Bundles are generated locally into the index directory (or shipped in shared-indexes/ next to RustPHP); nothing is uploaded."))
+            egui::RichText::new(crate::i18n::tr_static("Create reusable indexes for this project's PHP sources, bundled runtime stubs and installed Composer packages. Bundles stay on this computer."))
                 .color(dim),
         );
         let cache = crate::symbol_index::index_dir();
