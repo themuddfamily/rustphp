@@ -1,3 +1,4 @@
+#[cfg(feature = "python")]
 use rustphp_format::comments_preserved;
 #[cfg(feature = "python")]
 use rustphp_format::{
@@ -32,6 +33,7 @@ fn custom_cst_wraps_free_binary_expressions_without_losing_comments() {
     );
 }
 #[test]
+#[cfg(feature = "python")]
 fn comment_contract_distinguishes_strings_bodies_and_multiplicity() {
     assert!(comments_preserved(
         "x='# literal' #body\n",

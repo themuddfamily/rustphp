@@ -10,7 +10,7 @@ description = "RustPHP IDE: Black / PEP 8 style Python code formatter"
 default = []
 # Python import optimization and semantic class arrangement require the
 # Python semantic model; native PHP and CST formatting do not.
-python = ["rustphp-semantic/python"]
+python = ["rustphp-semantic/python", "rustphp-syntax/python", "rustphp-highlight/python"]
 
 [dependencies]
 rustphp-core.workspace = true
@@ -24,8 +24,6 @@ similar.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-# Python fixtures resolve builtins through the bundled typeshed stubs.
-rustphp-semantic = { workspace = true, features = ["python"] }
 pretty_assertions.workspace = true
 serde.workspace = true
 serde_json.workspace = true

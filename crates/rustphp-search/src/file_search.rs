@@ -286,6 +286,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(feature = "python")]
     fn lexical_filters_keep_code_separate_from_strings_and_comments() {
         let text = "needle = 'needle' # needle\nother = f'{needle} needle'\n";
         for (context, count) in [

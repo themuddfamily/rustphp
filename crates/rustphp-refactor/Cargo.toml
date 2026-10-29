@@ -19,8 +19,6 @@ rustphp-semantic.workspace = true
 rustphp-search = { workspace = true, optional = true }
 
 [dev-dependencies]
-# Python fixtures resolve builtins through the bundled typeshed stubs.
-rustphp-semantic = { workspace = true, features = ["python"] }
 rustphp-text.workspace = true
 pretty_assertions.workspace = true
 tempfile.workspace = true
