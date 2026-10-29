@@ -166,6 +166,18 @@ pub(crate) fn parse_statement_run(
     Some((green, errors, max_depth))
 }
 
+/// Parse a bounded file-level run with the exact source-file loop. Token
+/// ranges remain absolute; the sink only emits the supplied tokens. Callers
+/// must prove both boundaries with unchanged guard statements.
+pub(crate) fn parse_file_run(text: &str, tokens: &[PhpToken]) -> (GreenNode, Vec<Diagnostic>, u32) {
+    let mut p = Parser::new(text, tokens);
+    grammar::source_file(&mut p);
+    let max_depth = p.max_depth;
+    let (events, mut errors) = p.finish();
+    let green = Sink::new(text, tokens, events).build(&mut errors);
+    (green, errors, max_depth)
+}
+
 // ---------------------------------------------------------------------------
 // Token sets
 

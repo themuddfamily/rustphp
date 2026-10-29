@@ -18,8 +18,12 @@
 //!    tried) when the re-lexed tokens leave the braces, when the braces
 //!    themselves changed, when the loop does not stop exactly at the final
 //!    `}`, or when the nesting budget could be reached.
-//! 3. [`ReparseKind::Full`]: otherwise (edits at the file level, edits of
-//!    the braces themselves, strings or comments opened across them).
+//! 3. [`ReparseKind::FileRun`]: a file-level statement run between two
+//!    unchanged sibling guards. Both guards must parse identically, the lexer
+//!    must resynchronize inside the run, and the run must be free of parser
+//!    recovery. Unchanged siblings (including the guards) retain their greens.
+//! 4. [`ReparseKind::Full`]: otherwise, including unproven boundaries,
+//!    lexical-state changes across guards, parser recovery and depth limits.
 
 use std::sync::Arc;
 
@@ -28,7 +32,8 @@ use rustphp_core::{Diagnostic, TextRange, TextSize};
 
 use super::lexer::PhpLexed;
 use super::parser::{
-    parse_lexed, parse_statement_run, PhpParse, StatementList, MAX_DEPTH, MAX_TREE_DEPTH,
+    parse_file_run, parse_lexed, parse_statement_run, PhpParse, StatementList, MAX_DEPTH,
+    MAX_TREE_DEPTH,
 };
 use super::syntax_kind::{PhpNodeKind as N, PhpSyntaxNode};
 use super::token::PhpTokenKind as T;
@@ -45,6 +50,8 @@ pub enum ReparseKind {
     Unchanged,
     /// One braced list was re-parsed and spliced in.
     Block,
+    /// A guarded file-level statement run was re-parsed.
+    FileRun,
     /// The whole text was parsed again (after an incremental re-lex).
     Full,
 }
@@ -92,8 +99,19 @@ pub fn reparse_with_kind(
     }
     let inserted_len = TextSize::new(inserted.len() as u32);
     let (lexed, relexed) = old.lexed().relex(new_text, edit_range, inserted_len);
-    if let Some(parse) = reparse_block(old, &lexed, relexed, edit_range, inserted_len, new_text) {
+    if let Some(parse) = reparse_block(
+        old,
+        &lexed,
+        relexed.clone(),
+        edit_range,
+        inserted_len,
+        new_text,
+    ) {
         return (parse, ReparseKind::Block);
+    }
+    if let Some(parse) = reparse_file_run(old, &lexed, relexed, edit_range, inserted_len, new_text)
+    {
+        return (parse, ReparseKind::FileRun);
     }
     (parse_lexed(new_text, lexed), ReparseKind::Full)
 }
@@ -201,6 +219,84 @@ fn reparse_block(
         return Some(parse);
     }
     None
+}
+
+/// A source-file loop has no inherited namespace or declaration state. Its
+/// only context is token lookahead and the depth budget. Parse one unchanged
+/// statement on either side of the edit to prove that no clause, expression,
+/// attribute or recovery has crossed either boundary. Require a clean old
+/// parse and a clean run: diagnostic recovery can otherwise depend on EOF or
+/// tokens beyond the guard. Lexical diagnostics are supplied by the complete
+/// incrementally re-lexed stream, exactly as with a full parse.
+fn reparse_file_run(
+    old: &PhpParse,
+    lexed: &PhpLexed,
+    relexed: std::ops::Range<usize>,
+    edit: TextRange,
+    inserted: TextSize,
+    text: &str,
+) -> Option<PhpParse> {
+    if !old.parse_errors().is_empty() {
+        return None;
+    }
+    let root = old.syntax_node();
+    let children = root.children_with_tokens().collect::<Vec<_>>();
+    let (left_index, left) = children.iter().enumerate().rev().find_map(|(i, child)| {
+        let node = child.as_node()?;
+        (node.text_range().end() <= edit.start()).then_some((i, node))
+    })?;
+    let (right_index, right) = children.iter().enumerate().find_map(|(i, child)| {
+        let node = child.as_node()?;
+        (node.text_range().start() >= edit.end() && i > left_index).then_some((i, node))
+    })?;
+    let start = left.text_range().start();
+    let end = right.text_range().end();
+    let delta = i64::from(u32::from(inserted)) - i64::from(u32::from(edit.len()));
+    let shift = |offset: TextSize| -> Option<TextSize> {
+        let value = i64::from(u32::from(offset)) + delta;
+        Some(TextSize::new(u32::try_from(value).ok()?))
+    };
+    let new_end = shift(end)?;
+    let tokens = lexed.tokens();
+    let first = tokens.partition_point(|t| t.range.start() < start);
+    let last = tokens.partition_point(|t| t.range.start() < new_end);
+    // Re-lex's unchanged prefix/suffix guarantee the outside token stream.
+    // A changed string/comment/tag/halt state escaping a guard is rejected.
+    if first >= last
+        || tokens.get(first)?.range.start() != start
+        || tokens.get(last - 1)?.range.end() != new_end
+        || relexed.start < first
+        || relexed.end > last
+    {
+        return None;
+    }
+    let (run, errors, depth) = parse_file_run(text, &tokens[first..last]);
+    if !errors.is_empty() || depth >= MAX_DEPTH || run.text_len() != new_end - start {
+        return None;
+    }
+    let parsed = PhpSyntaxNode::new_root(run.clone());
+    let first_node = parsed.children().next()?;
+    let last_node = parsed.children().last()?;
+    if first_node.text_range().start() != TextSize::new(0)
+        || first_node.green() != left.green()
+        || last_node.text_range().end() != run.text_len()
+        || last_node.text_range().start() != shift(right.text_range().start())? - start
+        || last_node.green() != right.green()
+        || first_node == last_node
+    {
+        return None;
+    }
+    // Splice only the interior, preserving the original guard greens as well
+    // as every node/token before and after them (including parent trivia).
+    let count = run.children().len();
+    let green = root.green().splice_children(
+        left_index + 1..right_index,
+        run.children()
+            .skip(1)
+            .take(count.checked_sub(2)?)
+            .map(|c| c.to_owned()),
+    );
+    Some(PhpParse::new(green, Vec::new(), Arc::new(lexed.clone())))
 }
 
 /// The braced lists that can be re-parsed alone: node kind and loop.
