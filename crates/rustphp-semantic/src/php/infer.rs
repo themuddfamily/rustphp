@@ -33,6 +33,10 @@ use super::names::{NameContext, NameRole};
 use super::phpdoc;
 use super::types::PhpType;
 
+#[path = "infer_symbols.rs"]
+mod symbols;
+pub use symbols::SymbolEffects;
+
 /// Variable (and `$var->prop` path) types.
 pub type Env = FxHashMap<String, PhpType>;
 
@@ -46,6 +50,8 @@ pub struct BodyTypes {
     /// The environment at the end of each statement (for completion of
     /// variables): statement range → variables in scope after it.
     pub scopes: Vec<(TextRange, Env)>,
+    /// Indirect local reads/writes from resolved native compact()/extract().
+    pub symbol_calls: FxHashMap<TextRange, SymbolEffects>,
 }
 
 impl BodyTypes {
@@ -63,6 +69,7 @@ pub struct Analyzer<'a> {
     depth: u32,
     /// Infer the return types of untyped functions/methods called (bounded).
     pub infer_calls: u32,
+    symbol_aliases: bool,
 }
 
 const SUPERGLOBALS: &[&str] = &[
@@ -141,6 +148,7 @@ impl<'a> Analyzer<'a> {
             out: BodyTypes::default(),
             depth: 0,
             infer_calls: 2,
+            symbol_aliases: false,
         }
     }
 
@@ -287,6 +295,13 @@ impl<'a> Analyzer<'a> {
         let result = self.stmt_inner(node, env);
         let result = result.map(|mut env| {
             self.apply_doc_vars(node, &mut env);
+            if self.symbol_aliases {
+                for (name, ty) in env.iter_mut() {
+                    if name != "this" {
+                        *ty = PhpType::Mixed;
+                    }
+                }
+            }
             env
         });
         if let Some(env) = &result {
@@ -937,6 +952,9 @@ impl<'a> Analyzer<'a> {
                 let Some(name) = var_name(node) else {
                     return PhpType::Mixed;
                 };
+                if self.symbol_aliases && name != "this" {
+                    return PhpType::Mixed;
+                }
                 if let Some(t) = env.get(&name) {
                     return t.clone();
                 }
@@ -1476,6 +1494,28 @@ impl<'a> Analyzer<'a> {
                             }
                         });
                         let new = match current {
+                            PhpType::Shape(mut fields) => {
+                                if let Some(name) = parts.get(1).and_then(string_literal_value) {
+                                    if let Some(field) =
+                                        fields.iter_mut().find(|(key, _, _)| key == &name)
+                                    {
+                                        *field = (name, ty, false);
+                                    } else {
+                                        fields.push((name, ty, false));
+                                    }
+                                    PhpType::Shape(fields)
+                                } else {
+                                    PhpType::array(
+                                        PhpType::union([PhpType::String, elem_key]),
+                                        PhpType::union(
+                                            fields
+                                                .into_iter()
+                                                .map(|(_, value, _)| value)
+                                                .chain([ty]),
+                                        ),
+                                    )
+                                }
+                            }
                             PhpType::Array { key, value } => PhpType::array(
                                 PhpType::union([*key, elem_key]),
                                 PhpType::union([*value, ty]),
@@ -1551,7 +1591,9 @@ impl<'a> Analyzer<'a> {
         }
         // A separate walk for the closure's own returns.
         let saved = std::mem::take(&mut self.out.returns);
+        let saved_aliases = self.symbol_aliases;
         self.function(&func, inner);
+        self.symbol_aliases = saved_aliases;
         self.out.returns = saved;
     }
 
@@ -1593,6 +1635,9 @@ impl<'a> Analyzer<'a> {
         let candidates = self
             .names
             .resolve_function_or_constant(&text, NameRole::Function);
+        if let Some(ty) = self.symbol_call(node, &candidates, &arg_types, env) {
+            return ty;
+        }
         let literal = first_arg_literal(node);
         let Some(func) = self.db.first_function(&candidates) else {
             // Functions the extensions know without a declaration.

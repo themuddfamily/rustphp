@@ -1299,3 +1299,109 @@ class Complete {
         render(text, &problems)
     );
 }
+
+#[test]
+fn compact_extract_symbol_evidence_keeps_variable_inspections_enabled() {
+    let path = Path::new("/project/symbols.php");
+    let check = |text: &str| {
+        let files = MemorySource::new();
+        files.insert(path, text);
+        let db = PhpDb::new(Arc::new(files));
+        inspect(&db, path)
+            .into_iter()
+            .filter(|p| {
+                matches!(
+                    p.diagnostic.code.as_str(),
+                    UNDEFINED_VARIABLE | UNUSED_PARAMETER | UNUSED_LOCAL
+                )
+            })
+            .map(|p| p.diagnostic.message)
+            .collect::<Vec<_>>()
+    };
+    let messages = check(
+        "<?php function f($used,$unused) {$kept=1; $dead=2; compact('used',['kept','missing']);}",
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("Undefined variable '$missing'")),
+        "{messages:?}"
+    );
+    assert!(
+        messages.iter().any(|m| m.contains("Parameter '$unused'")),
+        "{messages:?}"
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("Local variable '$dead'")),
+        "{messages:?}"
+    );
+    assert!(
+        !messages
+            .iter()
+            .any(|m| m.contains("'$used'") || m.contains("'$kept'")),
+        "{messages:?}"
+    );
+    let messages=check("<?php function f($unused) {extract(['name'=>'Ada'],EXTR_PREFIX_ALL,'p'); echo $p_name; echo $missing;}");
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("Undefined variable '$missing'")),
+        "{messages:?}"
+    );
+    assert!(
+        !messages.iter().any(|m| m.contains("'$p_name'")),
+        "{messages:?}"
+    );
+    assert!(
+        messages.iter().any(|m| m.contains("Parameter '$unused'")),
+        "{messages:?}"
+    );
+    // Unknown names can read any local, but cannot define an ordinary missing variable.
+    let messages = check("<?php function f($name,$maybe) {compact($name); echo $missing;}");
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("Undefined variable '$missing'")),
+        "{messages:?}"
+    );
+    assert!(
+        !messages.iter().any(|m| m.contains("Parameter '$maybe'")),
+        "{messages:?}"
+    );
+    // Unknown extraction may introduce locals, yet does not read every parameter.
+    let messages = check("<?php function f($data,$unused) {extract($data); echo $maybe;}");
+    assert!(
+        !messages
+            .iter()
+            .any(|m| m.contains("Undefined variable '$maybe'")),
+        "{messages:?}"
+    );
+    assert!(
+        messages.iter().any(|m| m.contains("Parameter '$unused'")),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn custom_compact_extract_functions_do_not_get_builtin_variable_privileges() {
+    let files = MemorySource::new();
+    let path = Path::new("/project/custom-symbols.php");
+    files.insert(path,"<?php namespace App; function compact($name): array {return [];} function extract($data): void {} function f($unused) {compact('unused'); extract(['created'=>1]); echo $created;}");
+    let db = PhpDb::new(Arc::new(files));
+    let messages = inspect(&db, path)
+        .into_iter()
+        .map(|p| p.diagnostic.message)
+        .collect::<Vec<_>>();
+    assert!(
+        messages.iter().any(|m| m.contains("Parameter '$unused'")),
+        "{messages:?}"
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("Undefined variable '$created'")),
+        "{messages:?}"
+    );
+}

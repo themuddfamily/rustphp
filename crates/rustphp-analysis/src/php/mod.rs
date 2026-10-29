@@ -1450,10 +1450,21 @@ impl<'a> Cx<'a> {
     fn variables(&mut self, node: &PhpSyntaxNode, func: &FunctionLike, body: &PhpSyntaxNode) {
         // Skip scopes whose variables are not all visible syntactically.
         let mut dynamic = false;
+        let types = self.types(node);
+        let mut indirect_reads = Vec::new();
+        let mut indirect_writes = HashSet::new();
+        let mut dynamic_reads = false;
+        let mut dynamic_writes = false;
         for n in own_descendants(body) {
             match kind(&n) {
                 Some(N::VariableVariable | N::IncludeExpr | N::EvalExpr) => dynamic = true,
                 Some(N::FuncCall) => {
+                    if let Some(effects) = types.symbol_calls.get(&n.text_range()) {
+                        indirect_reads.extend(effects.reads.iter().cloned());
+                        indirect_writes.extend(effects.writes.iter().cloned());
+                        dynamic_reads |= effects.dynamic_reads;
+                        dynamic_writes |= effects.dynamic_writes;
+                    }
                     let name = ast::FuncCall::cast(n.clone())
                         .and_then(|c| c.name())
                         .map(|n| {
@@ -1464,9 +1475,7 @@ impl<'a> Cx<'a> {
                     if matches!(
                         name.as_deref(),
                         Some(
-                            "extract"
-                                | "compact"
-                                | "get_defined_vars"
+                            "get_defined_vars"
                                 | "func_get_args"
                                 | "func_get_arg"
                                 | "parse_str"
@@ -1482,7 +1491,7 @@ impl<'a> Cx<'a> {
         if dynamic {
             return;
         }
-        let mut defined: HashSet<String> = HashSet::new();
+        let mut defined: HashSet<String> = indirect_writes;
         let mut params: Vec<(String, TextRange, bool)> = Vec::new();
         for param in func.params() {
             if let Some(name) = param.name() {
@@ -1521,7 +1530,7 @@ impl<'a> Cx<'a> {
             }
         }
         // Definitions and reads.
-        let mut reads: Vec<(String, TextRange)> = Vec::new();
+        let mut reads: Vec<(String, TextRange)> = indirect_reads;
         let mut assigned: Vec<(String, TextRange)> = Vec::new();
         for n in own_descendants(body) {
             match kind(&n) {
@@ -1625,7 +1634,8 @@ impl<'a> Cx<'a> {
         ];
         let mut reported = HashSet::new();
         for (name, range) in &reads {
-            if range.is_empty()
+            if dynamic_writes
+                || range.is_empty()
                 || defined.contains(name)
                 || SUPERGLOBALS.contains(&name.as_str())
                 || !reported.insert(name.clone())
@@ -1638,6 +1648,11 @@ impl<'a> Cx<'a> {
                 format!("Undefined variable '${name}'"),
             );
         }
+        // Dynamic compact() may read any existing local; retain ordinary
+        // undefined-read diagnostics but avoid speculative unused reports.
+        if dynamic_reads {
+            return;
+        }
         let read_names: HashSet<&String> = reads.iter().map(|(n, _)| n).collect();
         // Unused locals: assigned with `=`, never read.
         let mut seen = HashSet::new();
@@ -1647,10 +1662,6 @@ impl<'a> Cx<'a> {
                 || uses.iter().any(|(u, _, _)| u == name)
                 || !seen.insert(name.clone())
             {
-                continue;
-            }
-            // Strings naming the variable (compact-like helpers).
-            if self.text.contains(&format!("'{name}'")) {
                 continue;
             }
             self.problem(
