@@ -34,10 +34,23 @@ fn native_type(
         P::Iterable { .. } if level >= (7, 1) => "iterable",
         P::Object if level >= (7, 2) => "object",
         P::Callable if position != Position::Property => "callable",
+        P::CallableSignature(signature) if signature.is_closure => {
+            return Some(rustphp_semantic::php::signature::short_type(
+                &P::named("Closure"),
+                names,
+            ));
+        }
+        P::CallableSignature(_) if position != Position::Property => "callable",
         P::Static if position == Position::Return && level >= (8, 0) => "static",
         P::SelfType => "self",
         P::Parent => "parent",
         P::Named { fqn, .. } => {
+            if fqn.eq_ignore_ascii_case("Closure") {
+                return Some(rustphp_semantic::php::signature::short_type(
+                    &P::named(fqn),
+                    names,
+                ));
+            }
             let class = db.class(fqn)?;
             if class.kind == ClassKind::Trait || class.kind == ClassKind::Enum && level < (8, 1) {
                 return None;
@@ -61,7 +74,7 @@ fn native_type(
             let object = items.contains(&P::Object);
             let iterable = items.iter().any(|t| matches!(t, P::Iterable { .. }));
             let items = items.iter().filter(|item| {
-                if object && matches!(item,P::Named{..}|P::Intersection(_)|P::SelfType|P::Static|P::Parent) {return false;}
+                if object && (matches!(item,P::Named{..}|P::Intersection(_)|P::SelfType|P::Static|P::Parent) || matches!(item, P::CallableSignature(signature) if signature.is_closure)) {return false;}
                 if iterable && matches!(item,P::Array{..}|P::Shape(_)) {return false;}
                 if iterable && matches!(item,P::Named{fqn,..} if fqn.eq_ignore_ascii_case("Traversable") || db.is_subclass(fqn,"Traversable")) {return false;}
                 if let P::Intersection(members)=item {
@@ -78,6 +91,8 @@ fn native_type(
                         value: Box::new(P::Mixed),
                     },
                     P::Named { fqn, .. } => P::named(fqn),
+                    P::CallableSignature(signature) if signature.is_closure => P::named("Closure"),
+                    P::CallableSignature(_) => P::Callable,
                     item => item,
                 };
                 if !projected.contains(&item) {

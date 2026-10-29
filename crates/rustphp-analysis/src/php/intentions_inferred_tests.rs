@@ -258,3 +258,23 @@ fn magic_parameter_contracts_are_preserved() {
         (8, 2),
     );
 }
+
+#[test]
+fn structured_closure_results_lower_to_native_closure_without_doc_signature_syntax() {
+    let result = apply(
+        "<?php namespace App; function make<|>() { return static fn(int $value): string => (string) $value; }",
+        (8, 0),
+        "Add declared return type '\\Closure' (inferred)",
+    );
+    assert!(result.contains("function make(): \\Closure"), "{result}");
+    assert!(!result.contains("Closure(int"), "{result}");
+    let result = apply(
+        "<?php function make<|>(bool $null) { if ($null) { return null; } return static fn(): int => 1; }",
+        (7, 4),
+        "Add declared return type '?Closure' (inferred)",
+    );
+    assert!(
+        result.contains("function make(bool $null): ?Closure"),
+        "{result}"
+    );
+}
