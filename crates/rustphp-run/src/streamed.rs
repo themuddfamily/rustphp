@@ -132,6 +132,7 @@ pub(crate) struct Streamed {
 }
 
 impl Streamed {
+    #[cfg(feature = "python")]
     pub(crate) fn spawn(
         python: &Path,
         args: &[String],
@@ -291,6 +292,7 @@ impl Streamed {
         self.exit.as_ref()
     }
 
+    #[cfg(any(feature = "python", test))]
     pub(crate) fn is_running(&self) -> bool {
         self.exit.is_none()
     }
@@ -404,6 +406,7 @@ fn spawn_reader<R: Read + Send + 'static>(
 }
 
 /// Runs `python args…` to completion with a timeout, returning stdout on success.
+#[cfg(feature = "python")]
 pub(crate) fn run_quiet(
     python: &Path,
     args: &[&str],

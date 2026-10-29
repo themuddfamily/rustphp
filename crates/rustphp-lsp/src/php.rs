@@ -89,6 +89,7 @@ impl PhpState {
     }
 
     /// Whether the folder looks like a PHP project.
+    #[cfg(feature = "python")]
     pub fn is_php_project(root: &Path) -> bool {
         root.join("composer.json").is_file()
             || ["", "src", "app", "public", "lib"].iter().any(|d| {
