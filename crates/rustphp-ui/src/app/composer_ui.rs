@@ -27,6 +27,7 @@ pub(super) struct ComposerUi {
     /// Project and full selected interpreter configuration the launcher uses.
     launcher_for: Option<(PathBuf, Option<rustphp_project::php::PhpInterpreter>)>,
     launcher: Option<Arc<dyn PhpLauncher>>,
+    reruns: std::collections::HashMap<u64, (PathBuf, ComposerAction)>,
     /// `composer.json` modification time last synchronized into the IDE
     /// settings (PSR-4 roots).
     synced: Option<(PathBuf, Option<std::time::SystemTime>)>,
@@ -42,21 +43,13 @@ struct InterpreterLauncher {
     root: PathBuf,
 }
 
-impl PhpLauncher for InterpreterLauncher {
-    fn label(&self) -> String {
-        self.interpreter.name.clone()
-    }
-
-    fn php(&self) -> String {
-        self.interpreter.php.clone()
-    }
-
-    fn command(
+impl InterpreterLauncher {
+    fn command_line(
         &self,
         program: &str,
         args: &[String],
         cwd: &Path,
-    ) -> Result<std::process::Command, String> {
+    ) -> Result<rustphp_project::php::remote::CommandLine, String> {
         if self.interpreter.target.is_remote()
             && self.interpreter.map_to_remote(&self.root, cwd).is_none()
         {
@@ -83,10 +76,47 @@ impl PhpLauncher for InterpreterLauncher {
         let line = self
             .interpreter
             .command_line(&self.root, &php_args, Some(cwd))?;
+        Ok(line)
+    }
+}
+
+impl PhpLauncher for InterpreterLauncher {
+    fn label(&self) -> String {
+        self.interpreter.name.clone()
+    }
+
+    fn php(&self) -> String {
+        self.interpreter.php.clone()
+    }
+
+    fn command(
+        &self,
+        program: &str,
+        args: &[String],
+        cwd: &Path,
+    ) -> Result<std::process::Command, String> {
+        let line = self.command_line(program, args, cwd)?;
         if line.password_key.is_some() {
-            return Err("SSH password authentication is unavailable for Composer commands".into());
+            return Err("SSH password authentication requires an owned Composer command".into());
         }
         Ok(line.to_command())
+    }
+
+    fn prepare_command(
+        &self,
+        program: &str,
+        args: &[String],
+        cwd: &Path,
+    ) -> Result<composer::PreparedPhpCommand, String> {
+        let line = self.command_line(program, args, cwd)?;
+        let mut command = line.to_command();
+        let credentials = line
+            .prepare_credentials(&mut command)?
+            .map(|bridge| Box::new(bridge) as Box<dyn Send>);
+        Ok(composer::PreparedPhpCommand {
+            command,
+            credentials,
+        })
     }
 
     fn map_path(&self, local: &Path) -> Result<String, String> {
@@ -202,10 +232,40 @@ impl IdeApp {
     }
 
     fn composer_run_at(&mut self, root: PathBuf, action: ComposerAction) {
+        self.composer_run_at_replacing(root, action, None);
+    }
+
+    pub(super) fn rerun_composer_session(&mut self, id: u64) -> bool {
+        let Some((root, action)) = self.composer_ui.reruns.get(&id).cloned() else {
+            return false;
+        };
+        if self.project.as_ref().map(|project| &project.root) != Some(&root) {
+            self.set_status("Return to the Composer project before rerunning its command");
+            return true;
+        }
+        self.composer_run_at_replacing(root, action, Some(id));
+        true
+    }
+
+    pub(super) fn composer_run_at_replacing(
+        &mut self,
+        root: PathBuf,
+        action: ComposerAction,
+        replaces: Option<u64>,
+    ) {
         // Install, update, require and scripts run the project's code (plugins,
         // scripts, a project-local composer.phar): never in safe mode.
         if self.project_safe_mode() {
             self.set_status(crate::composer_panel::UNTRUSTED);
+            return;
+        }
+        if self.defer_run_replacement(
+            replaces,
+            super::run_configuration_workflows::ReplacementLaunch::Composer(
+                root.clone(),
+                action.clone(),
+            ),
+        ) {
             return;
         }
         let launcher = self.composer_launcher(&root);
@@ -215,13 +275,17 @@ impl IdeApp {
             self.bottom = Some(BottomTool::Composer);
             return;
         };
-        let (cmd, _) = match exe.command(&root, &action.args()) {
+        let (prepared, _) = match exe.prepared_command(&root, &action.args()) {
             Ok(command) => command,
             Err(error) => {
                 self.set_status(format!("Cannot run Composer: {error}"));
                 return;
             }
         };
+        let composer::PreparedPhpCommand {
+            command: cmd,
+            credentials,
+        } = prepared;
         let spec = crate::run_anything::CommandSpec {
             program: PathBuf::from(cmd.get_program()),
             args: cmd
@@ -252,7 +316,36 @@ impl IdeApp {
         {
             self.composer_panel.audit_pending = true;
         }
-        self.spawn_command_session(&action.label(), spec);
+        // Rebuild the launcher for every rerun: a saved command line would
+        // capture an expired askpass token and the previous interpreter choice.
+        let id = self.next_session_id;
+        self.next_session_id += 1;
+        let env = spec.env.into_iter().collect();
+        let session = RunSession::spawn_command(
+            id,
+            &action.label(),
+            &spec.program,
+            &spec.args,
+            &spec.cwd,
+            &env,
+        );
+        if let Some(credentials) = credentials {
+            session.retain_until_retired(credentials);
+        }
+        if !matches!(session.status, rustphp_run::SessionStatus::Failed(_)) {
+            if let Some(old) = replaces.filter(|id| self.run_panel.can_replace(*id)) {
+                self.run_panel.sessions.retain(|session| session.id != old);
+            }
+        }
+        self.composer_ui.reruns.retain(|id, _| {
+            self.run_panel
+                .sessions
+                .iter()
+                .any(|session| session.id == *id)
+        });
+        self.composer_ui.reruns.insert(id, (root, action));
+        self.run_panel.add_session(session);
+        self.bottom = Some(BottomTool::Run);
         // The banner and package list follow the files the command changes.
         self.composer_ui.checked = None;
     }
@@ -1136,5 +1229,69 @@ mod tests {
             launcher.map_path(Path::new("/p/composer.phar")).unwrap(),
             "/p/composer.phar"
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod prepared_composer_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn composer_rerun_rebuilds_current_launcher_instead_of_reusing_credential_environment() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        std::fs::write(root.join("composer.json"), "{}").unwrap();
+        let first = root.join("first-composer");
+        let second = root.join("second-composer");
+        for (file, marker) in [(&first, "FIRST"), (&second, "SECOND")] {
+            std::fs::write(file, format!("#!/bin/sh\nprintf '{marker}\\n'\n")).unwrap();
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut app = super::super::php_run_ui::tests::app_with_project(&root);
+        app.settings.trust_project(&root);
+        app.safe_mode = false;
+        app.composer_sync();
+        app.composer_panel.settings.executable =
+            composer::ComposerChoice::Executable { path: first };
+        app.composer_run(ComposerAction::Install);
+        let old = app.run_panel.active.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app
+            .run_panel
+            .sessions
+            .iter()
+            .any(|session| session.id == old && session.owns_process())
+        {
+            assert!(Instant::now() < deadline);
+            app.run_panel.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.run_panel.launcher.commands.is_empty());
+        app.composer_panel.settings.executable =
+            composer::ComposerChoice::Executable { path: second };
+        app.rerun_session(old);
+        let new = app.run_panel.active.unwrap();
+        assert_ne!(old, new);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app
+            .run_panel
+            .sessions
+            .iter()
+            .any(|session| session.id == new && session.owns_process())
+        {
+            assert!(Instant::now() < deadline);
+            app.run_panel.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let output = app
+            .run_panel
+            .sessions
+            .iter()
+            .find(|session| session.id == new)
+            .unwrap()
+            .text();
+        assert!(output.contains("SECOND"), "{output}");
     }
 }
