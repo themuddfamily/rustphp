@@ -34,10 +34,12 @@ use rustphp_syntax::php::{PhpSyntaxNode, PhpSyntaxToken, PhpTokenKind as T};
 
 use super::registry::UNUSED_IMPORT;
 use super::smells::{line_indent, trimmed};
-use super::{kind, name_text, own_descendants, Cx, Options, N};
+use super::{Cx, N, Options, kind, name_text, own_descendants};
 
 #[path = "intentions_conversions.rs"]
 mod conversions;
+#[path = "intentions_match_switch.rs"]
+mod match_switch;
 
 /// A class declaration and the text of its file.
 struct ClassSite {
@@ -2132,6 +2134,11 @@ impl Cx<'_> {
                     }
                 }
                 Some(N::SwitchStmt) => self.switch_to_match(&node, out),
+                Some(N::MatchExpr) => {
+                    if let Some(action) = match_switch::convert(self, &node) {
+                        out.push(action);
+                    }
+                }
                 Some(N::Closure) => self.closure_conversions(&node, out),
                 Some(N::ArrowFunction) => self.arrow_to_closure(&node, out),
                 Some(N::TernaryExpr) => self.ternary_conversions(&node, out),
