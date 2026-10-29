@@ -86,6 +86,13 @@ fn closure_use_edit(closure: &ast::Closure, name: &str) -> Option<(TextRange, St
     ))
 }
 
+#[path = "intentions_inferred.rs"]
+mod inferred;
+
+#[cfg(test)]
+#[path = "intentions_inferred_tests.rs"]
+mod inferred_tests;
+
 #[cfg(test)]
 #[path = "intentions_closure_tests.rs"]
 mod closure_use_tests;
@@ -1582,6 +1589,16 @@ impl Cx<'_> {
                 }
             }
         }
+        if param.ty().is_none()
+            && !out.iter().any(|a| {
+                a.title.starts_with("Add declared type")
+                    && a.edits
+                        .iter()
+                        .any(|(r, _)| param.syntax().text_range().contains_inclusive(r.start()))
+            })
+        {
+            self.inferred_parameter(param, out);
+        }
         // Constructor promotion.
         if !param.is_promoted() {
             self.promote(param, out);
@@ -1749,7 +1766,17 @@ impl Cx<'_> {
                     .any(|r| r.expr().is_some());
                 let generator = own_descendants(body.syntax())
                     .any(|n| matches!(kind(&n), Some(N::YieldExpr | N::YieldFromExpr)));
-                if !returns_value && !generator {
+                let inferred = if !generator {
+                    self.inferred_function_return(func)
+                } else {
+                    None
+                };
+                if !returns_value
+                    && !generator
+                    && self.options.level() >= (7, 1)
+                    && (inferred == Some(PhpType::Void)
+                        || inferred == Some(PhpType::Never) && self.options.level() < (8, 1))
+                {
                     out.push(edit(
                         "Add ': void' return type",
                         vec![(TextRange::empty(at), ": void".into())],
@@ -1764,19 +1791,9 @@ impl Cx<'_> {
                         vec![(TextRange::empty(at), format!(": {ty}"))],
                     ));
                 }
-                // The type the `return` statements give (when it is native).
-                if returns_value && !generator && from_doc.is_none() {
-                    let types = self.types(body.syntax());
-                    let ty = PhpType::union(types.returns.iter().cloned());
-                    if ty.is_known() && !types.returns.iter().any(|t| !t.is_known()) {
-                        let names = self.names(func.syntax());
-                        let written = rustphp_semantic::php::signature::short_type(&ty, &names);
-                        if let Some(native) = native_doc_type(&written) {
-                            out.push(edit(
-                                format!("Add declared return type '{native}' (inferred)"),
-                                vec![(TextRange::empty(at), format!(": {native}"))],
-                            ));
-                        }
+                if !generator && from_doc.is_none() {
+                    if let Some(ty) = inferred {
+                        self.inferred_return_action(func, ty, at, out);
                     }
                 }
             }
@@ -2059,6 +2076,12 @@ impl Cx<'_> {
             ));
         }
         if prop.ty().is_none() {
+            if doc_comment(prop.syntax())
+                .and_then(|d| doc_tag_type(d.text(), "@var", None))
+                .is_none()
+            {
+                self.inferred_property(prop, out);
+            }
             if let Some(ty) = doc_comment(prop.syntax())
                 .and_then(|d| doc_tag_type(d.text(), "@var", None))
                 .and_then(|t| native_doc_type(&t))
