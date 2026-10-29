@@ -411,7 +411,7 @@ fn multihop_documented_exceptions_stop_at_catches_and_fix_only_one_caller() {
 }
 
 #[test]
-fn propagation_stops_after_four_local_edges_and_on_cycles() {
+fn propagation_crosses_old_four_edge_limit_and_stops_on_unseeded_cycles() {
     let text = "<?php\nclass Checked extends \\Exception {}\n/** @throws Checked */\nfunction f0(): void { throw new Checked(); }\nfunction f1(): void { f0(); }\nfunction f2(): void { f1(); }\nfunction f3(): void { f2(); }\nfunction f4(): void { f3(); }\nfunction f5(): void { f4(); }\nfunction cycleA(): void { cycleB(); }\nfunction cycleB(): void { cycleA(); }\n";
     let path = PathBuf::from("/project/throw_depth.php");
     let db = db_with(&[(path.clone(), text.into())]);
@@ -421,9 +421,9 @@ fn propagation_stops_after_four_local_edges_and_on_cycles() {
         .lines()
         .filter(|line| line.contains(UNHANDLED_EXCEPTION))
         .collect();
-    assert_eq!(throws.len(), 4, "{rendered}");
+    assert_eq!(throws.len(), 5, "{rendered}");
     assert!(throws.iter().any(|line| line.starts_with("8:")));
-    assert!(!throws.iter().any(|line| line.starts_with("9:")));
+    assert!(throws.iter().any(|line| line.starts_with("9:")));
 }
 
 #[test]

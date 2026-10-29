@@ -2,7 +2,7 @@
 //! members (opt-in), `@param` names that match no parameter (with a rename
 //! fix when the mismatch is unambiguous), class names in PHPDoc types that
 //! resolve to nothing, tags without their required type, and checked
-//! exceptions thrown or declared by bounded local callees without a matching
+//! exceptions thrown or declared by bounded project callees without a matching
 //! `@throws` ("Unhandled exception", with an "Add @throws" fix; `Error`, `LogicException` and
 //! `RuntimeException` subclasses are unchecked by default; the policy is configurable).
 
@@ -23,6 +23,10 @@ use super::{kind, name_text, own_descendants, Cx, N};
 #[cfg(test)]
 #[path = "doc_tests.rs"]
 mod tests;
+
+#[path = "doc_throws.rs"]
+mod throws;
+pub(super) use throws::Cache as ThrowsCache;
 
 /// Records the class names a PHPDoc type mentions.
 struct Recorder<'a> {
@@ -76,16 +80,16 @@ fn thrown_new(throw: &PhpSyntaxNode) -> Option<ast::NewExpr> {
     None
 }
 
-/// At most one local call layer and 4,096 syntax nodes per function. Nested
+/// At most 4,096 syntax nodes and 64 calls per function. Nested
 /// functions and closures own their own exceptions, not the enclosing method's.
-fn direct_calls(body: &PhpSyntaxNode) -> Vec<PhpSyntaxNode> {
+fn direct_calls(body: &PhpSyntaxNode, options: &super::Options) -> Vec<PhpSyntaxNode> {
     let mut calls = Vec::new();
     let mut stack: Vec<_> = body.children().collect();
     stack.reverse();
     let mut visited = 0;
     while let Some(node) = stack.pop() {
         visited += 1;
-        if visited > 4_096 || calls.len() >= 64 {
+        if visited > 4_096 || calls.len() >= 64 || options.cancelled() {
             break;
         }
         if matches!(
@@ -104,7 +108,10 @@ fn direct_calls(body: &PhpSyntaxNode) -> Vec<PhpSyntaxNode> {
         ) {
             continue;
         }
-        if matches!(kind(&node), Some(N::FuncCall | N::MethodCall)) {
+        if matches!(
+            kind(&node),
+            Some(N::FuncCall | N::MethodCall | N::StaticCall | N::NewExpr)
+        ) {
             calls.push(node.clone());
         }
         let mut children: Vec<_> = node.children().collect();
@@ -123,214 +130,7 @@ fn external_source_path(path: &std::path::Path) -> bool {
     })
 }
 
-/// A declaration with known dispatch, either local or a uniquely indexed
-/// project function or non-overridable method with documented throws.
-struct LocalCallee {
-    name_range: TextRange,
-    throws: Vec<String>,
-    same_file: bool,
-}
-
 impl Cx<'_> {
-    fn indexed_project_path(&self, path: &std::path::Path) -> bool {
-        let project_owned = self.options.composer.as_ref().is_some_and(|facts| {
-            self.path.starts_with(&facts.root) && path.starts_with(&facts.root)
-        }) || self
-            .options
-            .root_prefixes
-            .iter()
-            .any(|(_, root)| self.path.starts_with(root) && path.starts_with(root));
-        project_owned
-            && self.path.is_absolute()
-            && path.is_absolute()
-            && path.extension().and_then(|extension| extension.to_str()) == Some("php")
-            && !external_source_path(self.path)
-            && !external_source_path(path)
-    }
-
-    /// Dynamic receivers, inherited methods and overridable methods cannot
-    /// identify which declaration will run, so they do not enter the call tree.
-    fn local_callee(&mut self, node: &PhpSyntaxNode) -> Option<LocalCallee> {
-        if let Some(call) = ast::FuncCall::cast(node.clone()) {
-            let name = call.name()?;
-            let candidates = self
-                .names(node)
-                .resolve_function_or_constant(&name_text(name.syntax()), super::NameRole::Function);
-            let function = self.db.first_function(&candidates)?;
-            if function.location.path.as_path() == self.path {
-                return Some(LocalCallee {
-                    name_range: function.location.range,
-                    throws: function.throws.clone(),
-                    same_file: true,
-                });
-            }
-            // Only an indexed, uniquely resolved declaration below a known
-            // project root is stable. Library/stub paths, duplicate declarations
-            // and namespace/global ambiguity are skipped.
-            let path = function.location.path.as_path();
-            if !self.indexed_project_path(path)
-                || candidates
-                    .iter()
-                    .take(8)
-                    .filter_map(|candidate| self.db.function(candidate))
-                    .count()
-                    != 1
-            {
-                return None;
-            }
-            let indexed = self.db.source().function_files(&function.fqn);
-            if indexed.len() != 1 || indexed[0].as_path() != path {
-                return None;
-            }
-            let model = self.db.file_model(path)?;
-            if model
-                .functions
-                .iter()
-                .filter(|entry| entry.fqn.eq_ignore_ascii_case(&function.fqn))
-                .count()
-                != 1
-                || !model.functions.iter().any(|entry| {
-                    entry.fqn.eq_ignore_ascii_case(&function.fqn)
-                        && entry.location.range == function.location.range
-                })
-            {
-                return None;
-            }
-            return Some(LocalCallee {
-                name_range: function.location.range,
-                throws: function.throws.clone(),
-                same_file: false,
-            });
-        }
-        if let Some(call) = ast::MethodCall::cast(node.clone()) {
-            let (Some(object), Some(name)) = (call.object(), call.name()) else {
-                return None;
-            };
-            if object.syntax().text() != "$this" {
-                // A precise, non-null named receiver is required: no unions,
-                // interfaces, late-static receivers or inferred mixed types.
-                let super::PhpType::Named { fqn, .. } = self.type_of(object.syntax())? else {
-                    return None;
-                };
-                let indexed = self.db.source().class_files(&fqn);
-                if indexed.len() != 1
-                    || indexed[0].as_path() == self.path
-                    || !self.indexed_project_path(&indexed[0])
-                {
-                    return None;
-                }
-                let model = self.db.file_model(&indexed[0])?;
-                let mut classes = model
-                    .classes
-                    .iter()
-                    .filter(|class| class.fqn.eq_ignore_ascii_case(&fqn));
-                let class = classes.next()?;
-                if classes.next().is_some() {
-                    return None;
-                }
-                let method_name = name.name();
-                let method = class.method(&method_name)?;
-                if method.magic
-                    || method.is_abstract
-                    || method.is_static
-                    || method.visibility != super::Visibility::Public
-                    || (!class.is_final && !method.is_final)
-                    || method.location.path.as_path() != indexed[0].as_path()
-                    || class
-                        .methods
-                        .iter()
-                        .filter(|candidate| candidate.name.eq_ignore_ascii_case(&method_name))
-                        .count()
-                        != 1
-                {
-                    return None;
-                }
-                return Some(LocalCallee {
-                    name_range: method.location.range,
-                    throws: method.throws.clone(),
-                    same_file: false,
-                });
-            }
-            let class = self.enclosing_class(node)?;
-            let method = class.method(&name.name())?;
-            if method.magic
-                || method.is_abstract
-                || method.location.path.as_path() != self.path
-                || (method.visibility != super::Visibility::Private
-                    && !method.is_final
-                    && !class.is_final)
-            {
-                return None;
-            }
-            return Some(LocalCallee {
-                name_range: method.location.range,
-                throws: method.throws.clone(),
-                same_file: true,
-            });
-        }
-        None
-    }
-
-    /// Follow at most four call edges, with only one final indexed cross-file
-    /// function or non-overridable method edge. A shared 256-declaration budget and path-local visited
-    /// set stop cycles; nested catches stop each propagated exception.
-    fn propagated_throws(
-        &mut self,
-        call: &PhpSyntaxNode,
-        remaining: usize,
-        visited: &mut Vec<TextRange>,
-        budget: &mut usize,
-    ) -> Vec<String> {
-        if remaining == 0 || *budget == 0 {
-            return Vec::new();
-        }
-        *budget -= 1;
-        let Some(mut callee) = self.local_callee(call) else {
-            return Vec::new();
-        };
-        if !callee.same_file {
-            return callee.throws;
-        }
-        if visited.contains(&callee.name_range) {
-            return Vec::new();
-        }
-        if remaining == 1 {
-            return callee.throws;
-        }
-        let Some(declaration) = self.root.descendants().take(16_384).find(|node| {
-            matches!(kind(node), Some(N::FunctionDecl | N::MethodDecl))
-                && node.children().any(|child| {
-                    kind(&child) == Some(N::Identifier) && child.text_range() == callee.name_range
-                })
-        }) else {
-            return callee.throws;
-        };
-        let Some(body) =
-            FunctionLike::cast(declaration.clone()).and_then(|function| function.body())
-        else {
-            return callee.throws;
-        };
-        visited.push(callee.name_range);
-        let names = self.names(&declaration);
-        for nested in direct_calls(body.syntax()) {
-            for exception in self.propagated_throws(&nested, remaining - 1, visited, budget) {
-                if !self.caught(&nested, &exception, &names)
-                    && !callee
-                        .throws
-                        .iter()
-                        .any(|known| known.eq_ignore_ascii_case(&exception))
-                {
-                    callee.throws.push(exception);
-                }
-            }
-            if *budget == 0 {
-                break;
-            }
-        }
-        visited.pop();
-        callee.throws
-    }
-
     pub(super) fn doc_checks(&mut self, node: &PhpSyntaxNode) {
         match kind(node) {
             Some(N::FunctionDecl | N::MethodDecl) => {
@@ -584,6 +384,9 @@ impl Cx<'_> {
 
     /// `throw new X` (checked) without `@throws X` or a surrounding catch.
     fn unhandled_exceptions(&mut self, node: &PhpSyntaxNode) {
+        if self.options.cancelled() {
+            return;
+        }
         let Some(func) = FunctionLike::cast(node.clone()) else {
             return;
         };
@@ -617,7 +420,13 @@ impl Cx<'_> {
             return;
         }
         let mut missing: Vec<(String, TextRange)> = Vec::new();
-        for throw in own_descendants(body.syntax()).filter(|n| kind(n) == Some(N::ThrowExpr)) {
+        for throw in own_descendants(body.syntax())
+            .filter(|n| kind(n) == Some(N::ThrowExpr))
+            .take(4096)
+        {
+            if self.options.cancelled() {
+                return;
+            }
             let Some(new) = thrown_new(&throw) else {
                 continue;
             };
@@ -640,19 +449,9 @@ impl Cx<'_> {
                 missing.push((info.fqn.clone(), class.text_range()));
             }
         }
-        let mut budget = 256;
-        let mut visited: Vec<TextRange> = node
-            .children()
-            .find(|child| kind(child) == Some(N::Identifier))
-            .map(|name| name.text_range())
-            .into_iter()
-            .collect();
-        for call in direct_calls(body.syntax()) {
-            for fqn in self
-                .propagated_throws(&call, 4, &mut visited, &mut budget)
-                .into_iter()
-                .take(16)
-            {
+        let calls = direct_calls(body.syntax(), self.options);
+        for (call, exceptions) in throws::propagated(self, calls) {
+            for fqn in exceptions {
                 let Some(info) = self.db.class(&fqn) else {
                     continue;
                 };
@@ -676,6 +475,9 @@ impl Cx<'_> {
                     missing.push((info.fqn.clone(), call.text_range()));
                 }
             }
+        }
+        if self.options.cancelled() {
+            return;
         }
         for (fqn, range) in missing {
             let short = fqn.rsplit('\\').next().unwrap_or(&fqn).to_string();
@@ -723,36 +525,7 @@ impl Cx<'_> {
 
     /// Whether a `try` around `node` (inside its function) catches `fqn`.
     fn caught(&self, node: &PhpSyntaxNode, fqn: &str, names: &NameContext) -> bool {
-        let mut child = node.clone();
-        for a in node.ancestors().skip(1) {
-            if matches!(
-                kind(&a),
-                Some(N::FunctionDecl | N::MethodDecl | N::Closure | N::ArrowFunction)
-            ) {
-                return false;
-            }
-            if let Some(try_stmt) = ast::TryStmt::cast(a.clone()) {
-                let in_body = try_stmt
-                    .body()
-                    .is_some_and(|b| b.syntax().text_range().contains_range(child.text_range()));
-                if in_body {
-                    for clause in try_stmt.catches() {
-                        for ty in clause.types() {
-                            let caught = names.resolve_class_name(&name_text(ty.syntax()));
-                            if caught.eq_ignore_ascii_case(fqn)
-                                || caught.eq_ignore_ascii_case("Throwable")
-                                || caught.eq_ignore_ascii_case("Exception")
-                                || self.db.is_subclass(fqn, &caught)
-                            {
-                                return true;
-                            }
-                        }
-                    }
-                }
-            }
-            child = a;
-        }
-        false
+        throws::is_caught(self.db, fqn, &throws::catch_types(node, names))
     }
 }
 
