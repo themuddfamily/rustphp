@@ -988,12 +988,6 @@ impl Cx<'_> {
         }
     }
 
-    /// The class-like declaration node of `ty` when it is declared in this file.
-    fn class_node_in_file(&self, ty: &PhpType) -> Option<PhpSyntaxNode> {
-        let site = self.class_site(ty)?;
-        (site.path == self.path).then_some(site.node)
-    }
-
     /// Where the project class `ty` is declared (this file or another
     /// project file; never vendor code or stubs).
     fn class_site(&self, ty: &PhpType) -> Option<ClassSite> {
