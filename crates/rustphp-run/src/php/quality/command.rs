@@ -1,5 +1,6 @@
 //! Command lines of the quality tools (analysis, fix, format) on a local or
 //! remote PHP interpreter, and running them with a timeout.
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;

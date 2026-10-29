@@ -235,29 +235,43 @@ impl IdeApp {
                     })
                     .combo_named(crate::i18n::tr_static("Member kind"));
                 egui::ComboBox::from_id_salt(("php-rule-visibility", i))
-                    .selected_text(rule.visibility.clone().unwrap_or_else(|| "any".into()))
+                    .selected_text(
+                        crate::i18n::tr(rule.visibility.as_deref().unwrap_or("any")).into_owned(),
+                    )
                     .width(90.0)
                     .show_ui(ui, |ui| {
                         for v in [None, Some("public"), Some("protected"), Some("private")] {
                             ui.selectable_value(
                                 &mut rule.visibility,
                                 v.map(str::to_string),
-                                v.unwrap_or("any"),
+                                crate::i18n::tr_static(v.unwrap_or("any")),
                             );
                         }
                     })
                     .combo_named(crate::i18n::tr_static("Visibility"));
                 egui::ComboBox::from_id_salt(("php-rule-static", i))
-                    .selected_text(match rule.is_static {
+                    .selected_text(crate::i18n::tr_static(match rule.is_static {
                         Some(true) => "static",
                         Some(false) => "instance",
                         None => "any",
-                    })
+                    }))
                     .width(80.0)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut rule.is_static, None, "any");
-                        ui.selectable_value(&mut rule.is_static, Some(true), "static");
-                        ui.selectable_value(&mut rule.is_static, Some(false), "instance");
+                        ui.selectable_value(
+                            &mut rule.is_static,
+                            None,
+                            crate::i18n::tr_static("any"),
+                        );
+                        ui.selectable_value(
+                            &mut rule.is_static,
+                            Some(true),
+                            crate::i18n::tr_static("static"),
+                        );
+                        ui.selectable_value(
+                            &mut rule.is_static,
+                            Some(false),
+                            crate::i18n::tr_static("instance"),
+                        );
                     })
                     .combo_named(crate::i18n::tr_static("Static"));
                 ui.add(
@@ -308,34 +322,35 @@ impl IdeApp {
 }
 
 fn choice_label(name: &str) -> String {
-    match name {
-        "end_of_line" => "End of line".into(),
-        "next_line" => "Next line".into(),
-        "next_line_shifted" => "Next line shifted".into(),
-        "next_line_shifted2" => "Next line, each shifted".into(),
-        "next_line_if_wrapped" => "Next line if wrapped".into(),
-        "off" => "Do not wrap".into(),
-        "normal" => "Wrap if long".into(),
-        "on_every_item" => "Chop down if long".into(),
-        "split_into_lines" => "Wrap always".into(),
-        "never" => "Do not force".into(),
-        "if_multiline" => "When multiline".into(),
-        "always" => "Always".into(),
-        "as_is" => "As is".into(),
-        "combine" => "Combine ('elseif')".into(),
-        "separate" => "Separate ('else if')".into(),
-        "mixed" => "Mixed".into(),
-        "camel_case" => "camelCase".into(),
-        "snake_case" => "Snake case (snake_case)".into(),
-        "alphabetical" => "Alphabetically".into(),
-        "length" => "By length".into(),
-        "none" => "Do not sort".into(),
-        other => other.into(),
-    }
+    let source = match name {
+        "end_of_line" => "End of line",
+        "next_line" => "Next line",
+        "next_line_shifted" => "Next line shifted",
+        "next_line_shifted2" => "Next line, each shifted",
+        "next_line_if_wrapped" => "Next line if wrapped",
+        "off" => "Do not wrap",
+        "normal" => "Wrap if long",
+        "on_every_item" => "Chop down if long",
+        "split_into_lines" => "Wrap always",
+        "never" => "Do not force",
+        "if_multiline" => "When multiline",
+        "always" => "Always",
+        "as_is" => "As is",
+        "combine" => "Combine ('elseif')",
+        "separate" => "Separate ('else if')",
+        "mixed" => "Mixed",
+        "camel_case" => "camelCase",
+        "snake_case" => "Snake case (snake_case)",
+        "alphabetical" => "Alphabetically",
+        "length" => "By length",
+        "none" => "Do not sort",
+        other => other,
+    };
+    crate::i18n::tr(source).into_owned()
 }
 
 fn kind_label(kind: Option<MemberKind>) -> &'static str {
-    match kind {
+    crate::i18n::tr_static(match kind {
         None => "any member",
         Some(MemberKind::TraitUse) => "trait use",
         Some(MemberKind::Constant) => "constant",
@@ -343,7 +358,7 @@ fn kind_label(kind: Option<MemberKind>) -> &'static str {
         Some(MemberKind::Property) => "property",
         Some(MemberKind::Constructor) => "constructor",
         Some(MemberKind::Method) => "method",
-    }
+    })
 }
 
 #[cfg(test)]
