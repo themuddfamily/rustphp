@@ -6064,6 +6064,7 @@ dependencies = [
  "rustphp-secrets",
  "rustphp-settings",
  "rustphp-syntax",
+ "rustphp-vcs",
  "serde",
  "serde_json",
  "sha1 0.10.7",
