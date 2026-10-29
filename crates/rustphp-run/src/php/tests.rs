@@ -166,7 +166,7 @@ fn debug_launches_forward_xdebug_and_map_docker_hosts_without_executing() {
     let (_, args) = program(&bound.config);
     assert!(args.contains(&"-dxdebug.client_port=9017".into()));
     assert!(args.contains(&format!("-dxdebug.idekey={key}")));
-    assert!(args.contains(&"-e".into()));
+    assert!(args.contains(&"env".into()));
     assert!(args.contains(&"XDEBUG_MODE=debug".into()));
     if cfg!(target_os = "linux") {
         assert!(args.contains(&"--add-host=host.docker.internal:host-gateway".into()));
@@ -379,4 +379,49 @@ fn remote_servers_refuse_unpublishable_targets_and_external_hosts() {
 fn run_line_is_the_open_tag() {
     assert_eq!(run_line("#!/usr/bin/env php\n<?php\necho 1;\n"), 1);
     assert_eq!(run_line("<html>\n"), 0);
+}
+
+#[test]
+fn remote_script_binding_uses_owned_reverse_forwarding_for_legacy_debugger() {
+    use super::debug_connection::DebuggerKind;
+    use rustphp_project::php::{PathMapping, SshTarget};
+    let root = Path::new("/project");
+    let mut interpreter = PhpInterpreter::remote(
+        "remote",
+        PhpTarget::Ssh(SshTarget {
+            host: "fixture.invalid".into(),
+            ..Default::default()
+        }),
+        "php",
+    );
+    interpreter.debugger_kind = Some(DebuggerKind::Xdebug2);
+    interpreter.path_mappings = vec![PathMapping::new(root, "/srv/app")];
+    let mut cfg = php_script_config(&root.join("app.php"));
+    cfg.type_options.as_mut().unwrap().php.directives.extend([
+        rustphp_project::php_run::PhpDirective {
+            name: "xdebug.remote_enable".into(),
+            value: "1".into(),
+        },
+        rustphp_project::php_run::PhpDirective {
+            name: "xdebug.remote_port".into(),
+            value: "9011".into(),
+        },
+        rustphp_project::php_run::PhpDirective {
+            name: "xdebug.idekey".into(),
+            value: "RUSTPHP-LEGACY".into(),
+        },
+    ]);
+    let bound = super::interpreter::bind_launch_owned(
+        lowered(&cfg),
+        &registry(vec![interpreter], Some("remote")),
+        root,
+    )
+    .unwrap();
+    let (_, args) = program(&bound.config);
+    assert!(args
+        .iter()
+        .any(|arg| arg == "127.0.0.1:9011:127.0.0.1:9011"));
+    assert!(args.join(" ").contains("xdebug.remote_autostart=1"));
+    assert!(args.join(" ").contains("/srv/app/app.php"));
+    assert!(!args.join(" ").contains("xdebug.start_with_request=yes"));
 }

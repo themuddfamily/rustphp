@@ -35,8 +35,6 @@ fn effective_test_frameworks(
 }
 
 /// Default Xdebug client port and IDE key of the test Debug seam.
-const DEBUG_PORT: u16 = 9003;
-const DEBUG_IDE_KEY: &str = "RUSTPHP";
 static NEXT_PHP_COVERAGE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// State of PHP test features kept on the app.
@@ -161,7 +159,18 @@ impl IdeApp {
             self.configure_php_test_coverage(&cfg.name, &mut php, frameworks.coverage_driver);
         }
         if mode == RunMode::Debug {
-            php.debug = Some(self.php_test_debug_started(&cfg.name));
+            let selected_interpreter = self
+                .php_registry()
+                .interpreters
+                .find(&php.interpreter)
+                .cloned();
+            let kind = self.php_debugger_kind(selected_interpreter.as_ref());
+            php.debugger_kind = Some(kind);
+            php.debug = Some(self.php_test_debug_started_kind(
+                &cfg.name,
+                kind,
+                selected_interpreter.as_ref(),
+            ));
         }
         if mode == RunMode::Profile {
             if let Err(error) = self.configure_php_test_profile(&cfg.name, &root, &mut php) {
@@ -402,13 +411,21 @@ impl IdeApp {
     /// test launch under a fresh IDE key, so the test process's Xdebug
     /// connection opens a debug session. Returns the `(port, IDE key)` the
     /// run's Xdebug directives use (the defaults when listening failed).
-    pub(super) fn php_test_debug_started(&mut self, name: &str) -> (u16, String) {
-        match self.ensure_php_listening() {
+    pub(super) fn php_test_debug_started_kind(
+        &mut self,
+        name: &str,
+        kind: rustphp_run::php::debug_connection::DebuggerKind,
+        interpreter: Option<&rustphp_project::php::PhpInterpreter>,
+    ) -> (u16, String) {
+        match self.php_debug_port(kind) {
             Some(port) => {
-                let key = self.register_php_test_debug(name);
+                let mappings = interpreter
+                    .map(|interpreter| interpreter.mappings(&self.project_root()))
+                    .unwrap_or_default();
+                let key = self.register_php_test_debug_kind(name, kind, mappings);
                 (port, key)
             }
-            None => (DEBUG_PORT, DEBUG_IDE_KEY.into()),
+            None => (0, String::new()),
         }
     }
 
@@ -422,7 +439,15 @@ impl IdeApp {
         php.coverage = None;
         php.profile_dir = None;
         self.php_tests.profile = None;
-        php.debug = Some(self.php_test_debug_started(&id));
+        let selected_interpreter = self
+            .php_registry()
+            .interpreters
+            .find(&php.interpreter)
+            .cloned();
+        let kind = self.php_debugger_kind(selected_interpreter.as_ref());
+        php.debugger_kind = Some(kind);
+        php.debug =
+            Some(self.php_test_debug_started_kind(&id, kind, selected_interpreter.as_ref()));
         options.php = Some(php);
         if let Err(error) = self.test_panel.start_with(
             last.framework,

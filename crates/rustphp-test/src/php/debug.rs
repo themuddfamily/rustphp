@@ -30,12 +30,16 @@ pub(super) fn remote_command(
     {
         let flags: Vec<_> = args
             .iter()
-            .filter(|arg| arg.starts_with("-dxdebug.") || arg.starts_with("-dzend_extension="))
+            .filter(|arg| {
+                arg.starts_with("-dxdebug.")
+                    || arg.starts_with("-dzend_debugger.")
+                    || arg.starts_with("-dzend_extension=")
+            })
             .cloned()
             .collect();
         super::profile::worker_arguments(&mut args, &flags, false);
     }
-    rustphp_run::php::debug_connection::command(
+    rustphp_run::php::debug_connection::command_with_kind(
         interpreter,
         root,
         cwd,
@@ -46,6 +50,11 @@ pub(super) fn remote_command(
         *port,
         key,
         php.coverage == Some(CoverageDriver::Xdebug),
+        interpreter
+            .debugger_kind
+            .or(php.debugger_kind)
+            .unwrap_or(rustphp_run::php::debug_connection::DebuggerKind::Xdebug3),
+        true,
     )
 }
 
@@ -53,7 +62,9 @@ pub(super) fn local_environment(php: &PhpTestOptions) -> Result<Vec<(String, Str
     let Some((port, key)) = &php.debug else {
         return Ok(Vec::new());
     };
-    rustphp_run::php::debug_connection::environment(
+    rustphp_run::php::debug_connection::environment_with_kind(
+        php.debugger_kind
+            .unwrap_or(rustphp_run::php::debug_connection::DebuggerKind::Xdebug3),
         "127.0.0.1",
         *port,
         key,
@@ -65,6 +76,42 @@ pub(super) fn local_environment(php: &PhpTestOptions) -> Result<Vec<(String, Str
 mod tests {
     use super::*;
     use rustphp_project::php::remote::{DockerTarget, PathMapping, PhpTarget};
+    #[test]
+    fn local_and_parallel_legacy_zend_options_preserve_selected_engine() {
+        use rustphp_run::php::debug_connection::DebuggerKind;
+        for kind in [DebuggerKind::Xdebug2, DebuggerKind::ZendDebugger] {
+            let options = PhpTestOptions {
+                runner: Some("phpunit.phar".into()),
+                debug: Some((9011, "RUSTPHP-TEST-1".into())),
+                debugger_kind: Some(kind),
+                ..Default::default()
+            };
+            let (_, args, env) = super::super::command_args(
+                crate::Framework::PhpUnit,
+                Path::new("php"),
+                Path::new("/project"),
+                &[],
+                &[],
+                &options,
+                true,
+            )
+            .unwrap();
+            assert!(!args.iter().any(|arg| arg == "-dxdebug.mode=debug"));
+            if kind == DebuggerKind::Xdebug2 {
+                assert!(args.contains(&"-dxdebug.remote_autostart=1".into()));
+                assert!(env
+                    .iter()
+                    .any(|(name, value)| name == "XDEBUG_CONFIG"
+                        && value.contains("remote_port=9011")));
+            } else {
+                assert!(args.iter().any(|arg| arg.starts_with("-dzend_debugger.")));
+                assert!(env.iter().any(|(name, _)| name == "QUERY_STRING"));
+            }
+            let json = serde_json::to_string(&options).unwrap();
+            let restored: PhpTestOptions = serde_json::from_str(&json).unwrap();
+            assert_eq!(restored.debugger_kind, Some(kind));
+        }
+    }
     #[test]
     fn remote_parallel_test_debug_preserves_worker_options_and_authoritative_environment() {
         let root = Path::new("/project");

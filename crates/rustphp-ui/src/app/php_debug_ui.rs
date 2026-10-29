@@ -10,9 +10,9 @@
 use super::*;
 use crate::a11y::DialogWindow;
 use crate::i18n::tr_static;
-use rustphp_debug::php::launch::{
-    debug_environment, xdebug_extension_to_load, DebuggerKind, INSTALL_XDEBUG_HINT,
-};
+#[cfg(test)]
+use rustphp_debug::php::launch::xdebug_extension_to_load;
+use rustphp_debug::php::launch::{debug_environment, DebuggerKind, INSTALL_XDEBUG_HINT};
 use rustphp_debug::php::routing::{break_at_first_line, route, suggested_remote_root, Route};
 use rustphp_debug::php::{
     request_info, start_bridge, DbgpBackend, DbgpConnection, DbgpOptions, PathMapper, RequestInfo,
@@ -146,7 +146,7 @@ pub(super) struct PhpDebugState {
 
 impl PhpDebugState {
     pub(super) fn is_listening(&self) -> bool {
-        self.listener.is_some()
+        self.listener.is_some() || self.zend.is_some()
     }
 }
 
@@ -159,7 +159,8 @@ impl IdeApp {
 
     /// Toolbar toggle "Start / Stop Listening for PHP Debug Connections".
     pub(super) fn toggle_php_listening(&mut self) {
-        if self.php_debug.listener.take().is_some() {
+        if self.php_debug.is_listening() {
+            self.php_debug.listener = None;
             self.php_debug_listening = None;
             self.php_debug.zend = None;
             // Remote Debug configurations wait only while listening.
@@ -470,6 +471,33 @@ impl IdeApp {
         let settings = self.php_settings_snapshot();
         let root = self.project_root();
         let script = backend.script.clone();
+        let uri_for_launch = rustphp_debug::php::mapping::path_to_uri(&script);
+        let candidates: Vec<_> = self
+            .php_debug
+            .launches
+            .iter()
+            .enumerate()
+            .filter(|(_, launch)| {
+                let zend = launch
+                    .config
+                    .env
+                    .get("RUSTPHP_DEBUG_KIND")
+                    .is_some_and(|kind| kind == "\"ZendDebugger\"");
+                let local = PathMapper::new(launch.mappings.clone()).to_local(&uri_for_launch);
+                zend && local.is_some_and(|path| path.starts_with(&root))
+            })
+            .collect();
+        if candidates.len() == 1 {
+            let (index, launch) = candidates[0];
+            let mappings = launch.mappings.clone();
+            let config = launch.config.clone();
+            let name = launch.name.clone();
+            self.php_debug.launches[index].connections += 1;
+            backend.set_mapper(PathMapper::new(mappings));
+            self.start_php_backend(Box::new(backend), name, config);
+            return;
+        }
+
         let uri = rustphp_debug::php::mapping::path_to_uri(&script);
         let mappings = settings
             .servers
@@ -551,9 +579,6 @@ impl IdeApp {
             self.set_status("Trust the project before launching or probing execution backends");
             return true;
         }
-        let Some(port) = self.ensure_php_listening() else {
-            return true;
-        };
         self.php_debug.next_key += 1;
         let key = format!("RUSTPHP-{}-{}", std::process::id(), self.php_debug.next_key);
         let mut debug_cfg = cfg.clone();
@@ -573,7 +598,39 @@ impl IdeApp {
                 return true;
             }
         };
-        let (php, client_host, mut mappings) = match &runtime {
+        let composer_target = if composer {
+            match self.composer_debug_target(cfg) {
+                Ok(target) => Some(target.0),
+                Err(error) => {
+                    self.set_status(error);
+                    return true;
+                }
+            }
+        } else {
+            None
+        };
+        let selected = composer_target.as_ref().or_else(|| match &runtime {
+            Some(rustphp_run::php::PhpRuntime::Interpreter(interpreter)) => Some(interpreter),
+            _ => None,
+        });
+        let debugger_kind = self.php_debugger_kind(selected);
+        let Some(port) = self.php_debug_port(debugger_kind) else {
+            return true;
+        };
+        if selected.is_some_and(|interpreter| {
+            interpreter.target.is_remote()
+                && matches!(
+                    interpreter.target,
+                    rustphp_project::php::PhpTarget::Docker(_)
+                        | rustphp_project::php::PhpTarget::Compose(_)
+                        | rustphp_project::php::PhpTarget::Wsl(_)
+                )
+        }) && !self.php_settings_snapshot().debug.accept_external
+        {
+            self.set_status("Enable accepting external PHP debug connections before debugging container or WSL scripts");
+            return true;
+        }
+        let (_php, client_host, mut mappings) = match &runtime {
             Some(rustphp_run::php::PhpRuntime::Interpreter(interpreter))
                 if interpreter.target.is_remote() =>
             {
@@ -597,16 +654,39 @@ impl IdeApp {
                     .map(|(local, remote)| PathMapping::new(local, remote.as_str())),
             );
         }
-        let load = php.as_deref().and_then(xdebug_extension_to_load);
-        let environment = debug_environment(
-            DebuggerKind::Xdebug3,
-            client_host,
-            port,
-            &key,
-            load.as_deref(),
+        // Configured extensions are loaded by the interpreter's owned launcher;
+        // command planning never probes or executes a PHP binary.
+        let load: Option<String> = None;
+        let environment =
+            debug_environment(debugger_kind, client_host, port, &key, load.as_deref());
+        debug_cfg.env.extend(environment.env.iter().cloned());
+        debug_cfg
+            .env
+            .insert("RUSTPHP_DEBUG_KEY".into(), key.clone());
+        debug_cfg
+            .env
+            .insert("RUSTPHP_DEBUG_PORT".into(), port.to_string());
+        debug_cfg.env.insert(
+            "RUSTPHP_DEBUG_KIND".into(),
+            serde_json::to_string(&debugger_kind).unwrap(),
         );
+        if let Some(interpreter) = &composer_target {
+            debug_cfg.env.insert(
+                "RUSTPHP_DEBUG_INTERPRETER".into(),
+                debug_launch::interpreter_fingerprint(interpreter),
+            );
+            mappings = interpreter.mappings(&root);
+        }
         if let Some(spec) = debug_cfg.type_options.as_mut() {
             spec.php.use_xdebug = false;
+            if debugger_kind == DebuggerKind::ZendDebugger {
+                spec.php
+                    .directives
+                    .push(rustphp_project::php_run::PhpDirective {
+                        name: "xdebug.idekey".into(),
+                        value: key.clone(),
+                    });
+            }
             for arg in &environment.php_args {
                 if let Some((name, value)) = arg.trim_start_matches("-d").split_once('=') {
                     spec.php.directives.retain(|d| d.name != name);
@@ -639,7 +719,14 @@ impl IdeApp {
         self.php_debug.launches.push(PhpLaunch {
             key,
             name: cfg.name.clone(),
-            config: cfg.clone(),
+            config: {
+                let mut original = cfg.clone();
+                original.env.insert(
+                    "RUSTPHP_DEBUG_KIND".into(),
+                    serde_json::to_string(&debugger_kind).unwrap(),
+                );
+                original
+            },
             mappings,
             run_session: Some(run_session),
             test_run: false,
@@ -671,6 +758,23 @@ impl IdeApp {
             test_run: true,
             connections: 0,
         });
+        key
+    }
+
+    pub(super) fn register_php_test_debug_kind(
+        &mut self,
+        name: &str,
+        kind: DebuggerKind,
+        mappings: Vec<PathMapping>,
+    ) -> String {
+        let key = self.register_php_test_debug(name);
+        if let Some(launch) = self.php_debug.launches.last_mut() {
+            launch.mappings = mappings;
+            launch.config.env.insert(
+                "RUSTPHP_DEBUG_KIND".into(),
+                serde_json::to_string(&kind).unwrap(),
+            );
+        }
         key
     }
 
@@ -1141,3 +1245,6 @@ mod tests {
 #[cfg(test)]
 #[path = "php_debug_mapping_tests.rs"]
 mod mapping_tests;
+
+#[path = "php_debug_launch.rs"]
+mod debug_launch;
