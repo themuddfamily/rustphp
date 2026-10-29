@@ -21,7 +21,8 @@ impl IndexHandle for crate::php_index::PhpIndexBuild {
 /// index generation lands).
 #[derive(Default)]
 pub(super) struct PhpNativeUi {
-    db: Option<(u64, Arc<PhpDb>)>,
+    db: Option<(u64, Option<PathBuf>, Arc<PhpDb>)>,
+    cold_overlay: Option<PathBuf>,
 }
 
 impl PhpNativeUi {
@@ -29,6 +30,7 @@ impl PhpNativeUi {
     /// framework extensions).
     pub(super) fn reset(&mut self) {
         self.db = None;
+        self.cold_overlay = None;
     }
 }
 
@@ -60,21 +62,22 @@ impl IdeApp {
         // The trust state is part of the key: an untrusted project's
         // `.rustphp.meta.php` does not reach code insight.
         let trusted = !self.project_safe_mode();
+        let project_root = self.project.as_ref().map(|project| project.root.clone());
+        let current = self.php_index.current_for(project_root.as_deref());
         let generation = self.php_index.generation() * 2 + u64::from(trusted);
         let db = match &self.php_native.db {
-            Some((g, db)) if *g == generation => db.clone(),
+            Some((g, root, db)) if *g == generation && *root == project_root => db.clone(),
             _ => {
-                let source: Arc<dyn rustphp_semantic::php::PhpSource> =
-                    match self.php_index.current() {
-                        Some(build) => {
-                            let filter = build.plan.filter.clone();
-                            Arc::new(IndexSource {
-                                index: build,
-                                filter,
-                            })
-                        }
-                        None => Arc::new(MemorySource::new()),
-                    };
+                let source: Arc<dyn rustphp_semantic::php::PhpSource> = match current.clone() {
+                    Some(build) => {
+                        let filter = build.plan.filter.clone();
+                        Arc::new(IndexSource {
+                            index: build,
+                            filter,
+                        })
+                    }
+                    None => Arc::new(MemorySource::new()),
+                };
                 let source: Arc<dyn rustphp_semantic::php::PhpSource> = if trusted {
                     source
                 } else {
@@ -85,12 +88,34 @@ impl IdeApp {
                 for extension in self.php_framework_extensions() {
                     db.add_extension(extension);
                 }
-                self.php_native.db = Some((generation, db.clone()));
+                self.php_native.db = Some((generation, project_root.clone(), db.clone()));
                 db
             }
         };
-        for tab in &self.tabs {
-            if tab.state.language == Language::Php && tab.has_unsaved_changes() {
+        let cold = current.is_none();
+        let cold_path = cold
+            .then(|| self.active.and_then(|i| self.tabs.get(i)))
+            .flatten()
+            .filter(|tab| {
+                tab.state.language == Language::Php
+                    && !tab.state.is_large_file()
+                    && usize::from(tab.state.doc.len()) <= 2 * 1024 * 1024
+            })
+            .and_then(|tab| tab.state.path.clone());
+        if let Some(previous) = self.php_native.cold_overlay.take() {
+            if cold_path.as_ref() != Some(&previous)
+                && !self.tabs.iter().any(|tab| {
+                    tab.state.path.as_ref() == Some(&previous) && tab.has_unsaved_changes()
+                })
+            {
+                db.remove_overlay(&previous);
+            }
+        }
+        self.php_native.cold_overlay = cold_path.clone();
+        for (index, tab) in self.tabs.iter().enumerate() {
+            let current_file =
+                self.active == Some(index) && cold_path.as_ref() == tab.state.path.as_ref();
+            if tab.state.language == Language::Php && (tab.has_unsaved_changes() || current_file) {
                 if let Some(path) = &tab.state.path {
                     db.set_overlay(path.clone(), &tab.state.doc.text());
                 }
@@ -409,6 +434,21 @@ mod tests {
     }
 
     const CODE: &str = "<?php\nnamespace App;\n\nclass User {\n    /** The display name. */\n    public function name(string $format = 'full'): string { return ''; }\n}\n\nclass Repo {\n    public function find(int $id, bool $lock = false): User {}\n}\n\n$repo = new Repo();\n$user = $repo->find(1);\n$user->\n";
+
+    #[test]
+    fn cold_php_db_indexes_only_the_current_saved_editor_as_a_bounded_overlay() {
+        let (mut app, dir) = php_app("<?php namespace App; class Current {}\n");
+        let other = dir.path().join("other.php");
+        std::fs::write(&other, "<?php namespace App; class Other {}\n").unwrap();
+        assert!(app.php_index.current().is_none());
+        let db = app.php_db();
+        assert!(db.class("App\\Current").is_some());
+        assert!(db.class("App\\Other").is_none());
+        app.open_file(&other);
+        let db = app.php_db();
+        assert!(db.class("App\\Other").is_some());
+        assert!(db.class("App\\Current").is_none());
+    }
 
     #[test]
     fn php_smart_completion_uses_known_comparison_operand_type() {
