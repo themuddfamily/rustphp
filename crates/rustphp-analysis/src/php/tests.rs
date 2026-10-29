@@ -1405,3 +1405,123 @@ fn custom_compact_extract_functions_do_not_get_builtin_variable_privileges() {
         "{messages:?}"
     );
 }
+
+#[test]
+fn immutable_class_scopes_and_storage_mutations() {
+    let code = r#"<?php
+use rustphp\rustphp\Immutable as Frozen;
+#[Frozen]
+class FrozenDto {
+    public int $id = 0;
+    public array $items = [];
+    public object $child;
+    public function __construct() { $this->id = 1; }
+    public function change() {
+        $this->id += 1;
+        ++$this->id;
+        $this->id--;
+        $this->items[] = 1;
+        unset($this->items[0]);
+        $alias =& $this->id;
+        $array = [&$this->id];
+        mutate($this->id);
+        mutate(value: $this->id);
+        read($this->id);
+        $this->child->field = 1;
+    }
+}
+function mutate(&$value) {}
+function read($value) {}
+#[Frozen(Frozen::PRIVATE_WRITE_SCOPE)]
+class PrivateDto {
+    public int $own = 0;
+    public function change(PrivateDto $other) { $other->own += 1; }
+}
+#[Frozen(allowedWriteScope: Frozen::PROTECTED_WRITE_SCOPE)]
+class ProtectedDto { public int $protectedValue = 0; }
+class ChildDto extends ProtectedDto {
+    public function change() { $this->protectedValue++; }
+}
+function outside(PrivateDto $private, ProtectedDto $protected) {
+    $private->own = 1;
+    $protected->protectedValue = 1;
+}
+"#;
+    let path = PathBuf::from("/project/immutable_scopes.php");
+    let db = db_with(&[(path.clone(), code.into())]);
+    let problems = inspect(&db, &path);
+    let names: Vec<_> = problems
+        .iter()
+        .filter(|problem| problem.diagnostic.code == IMMUTABLE_PROPERTY_WRITE)
+        .map(|problem| {
+            let range = problem.diagnostic.range;
+            &code[usize::from(range.start())..usize::from(range.end())]
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "id",
+            "id",
+            "id",
+            "items",
+            "items",
+            "id",
+            "id",
+            "id",
+            "id",
+            "own",
+            "protectedValue"
+        ],
+        "{}",
+        render(code, &problems)
+    );
+}
+
+#[test]
+fn immutable_property_policy_overrides_class_and_ignores_unresolved_contracts() {
+    let code = r#"<?php
+use rustphp\rustphp\Immutable as Frozen;
+#[Frozen]
+class Dto {
+    #[Frozen('private')]
+    public int $relaxed = 0;
+    #[Frozen(UNKNOWN_SCOPE)]
+    public int $unknown = 0;
+    public function change() { $this->relaxed++; $this->unknown++; }
+}
+#[Attribute] class Immutable {}
+class Ordinary {
+    #[Immutable] public int $value = 0;
+    public function change() { $this->value++; }
+}
+trait Fields { #[Frozen] public int $traitValue = 0; }
+class UsesFields {
+    use Fields;
+    public function __construct() { $this->traitValue = 1; }
+    public function change() { $this->traitValue++; }
+}
+#[Frozen]
+class Promoted {
+    public function __construct(public int $promoted = 0) { $this->promoted = 1; }
+    public function change() { $this->promoted++; }
+}
+"#;
+    let path = PathBuf::from("/project/immutable_policies.php");
+    let db = db_with(&[(path.clone(), code.into())]);
+    let problems = inspect(&db, &path);
+    let names: Vec<_> = problems
+        .iter()
+        .filter(|problem| problem.diagnostic.code == IMMUTABLE_PROPERTY_WRITE)
+        .map(|problem| {
+            let range = problem.diagnostic.range;
+            &code[usize::from(range.start())..usize::from(range.end())]
+        })
+        .collect();
+    assert_eq!(
+        names,
+        ["traitValue", "promoted"],
+        "{}",
+        render(code, &problems)
+    );
+}
