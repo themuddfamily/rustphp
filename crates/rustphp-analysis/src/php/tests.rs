@@ -333,6 +333,47 @@ fn every_php_inspection_is_registered_with_a_description() {
 }
 
 #[test]
+fn parenthesized_checked_throw_adds_phpdoc_without_rewriting_the_method() {
+    let text = include_str!("../../tests/fixtures/php-inspections/phpdoc_parenthesized_throws.php");
+    let path = PathBuf::from("/project/phpdoc_parenthesized_throws.php");
+    let db = db_with(&[(path.clone(), text.into())]);
+    let problems = inspect(&db, &path);
+    let throws: Vec<_> = problems
+        .iter()
+        .filter(|problem| problem.diagnostic.code == UNHANDLED_EXCEPTION)
+        .collect();
+    assert_eq!(throws.len(), 1, "{}", render(text, &problems));
+    assert_eq!(
+        PHP_REGISTRY
+            .iter()
+            .find(|inspection| inspection.id == UNHANDLED_EXCEPTION)
+            .unwrap()
+            .default_severity,
+        rustphp_core::Severity::WeakWarning
+    );
+    let fixed = rustphp_refactor::php::apply_edits(text, &throws[0].fixes[0].edits);
+    assert!(
+        fixed.contains("/**\n * Existing description.\n * @throws BusinessException\n */"),
+        "{fixed}"
+    );
+    assert!(fixed.contains("throw (new BusinessException('broken'));"));
+    let fixed_db = db_with(&[(path.clone(), fixed)]);
+    assert!(inspect(&fixed_db, &path)
+        .iter()
+        .all(|problem| problem.diagnostic.code != UNHANDLED_EXCEPTION));
+}
+
+#[test]
+fn unknown_and_dynamic_thrown_classes_do_not_claim_a_phpdoc_type() {
+    let text = "<?php\nfunction existing(\\Throwable $error): void { throw $error; }\nfunction dynamic(string $class): void { throw new $class(); }\nfunction unknown(): void { throw (new NotIndexedException()); }\n";
+    let path = PathBuf::from("/project/dynamic_throws.php");
+    let db = db_with(&[(path.clone(), text.into())]);
+    assert!(inspect(&db, &path)
+        .iter()
+        .all(|problem| problem.diagnostic.code != UNHANDLED_EXCEPTION));
+}
+
+#[test]
 fn quick_fixes_apply_cleanly() {
     let text = "<?php\nnamespace A;\n\nuse B\\Unused;\n\nfunction f(int $a): bool\n{\n    return $a == 1;\n}\n";
     let path = PathBuf::from("/project/fix.php");
