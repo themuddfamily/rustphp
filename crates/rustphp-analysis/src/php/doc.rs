@@ -75,7 +75,89 @@ fn thrown_new(throw: &PhpSyntaxNode) -> Option<ast::NewExpr> {
     None
 }
 
+/// At most one local call layer and 4,096 syntax nodes per function. Nested
+/// functions and closures own their own exceptions, not the enclosing method's.
+fn direct_calls(body: &PhpSyntaxNode) -> Vec<PhpSyntaxNode> {
+    let mut calls = Vec::new();
+    let mut stack: Vec<_> = body.children().collect();
+    stack.reverse();
+    let mut visited = 0;
+    while let Some(node) = stack.pop() {
+        visited += 1;
+        if visited > 4_096 || calls.len() >= 64 {
+            break;
+        }
+        if matches!(
+            kind(&node),
+            Some(
+                N::FunctionDecl
+                    | N::MethodDecl
+                    | N::Closure
+                    | N::ArrowFunction
+                    | N::ClassDecl
+                    | N::InterfaceDecl
+                    | N::TraitDecl
+                    | N::EnumDecl
+                    | N::AnonymousClass
+            )
+        ) {
+            continue;
+        }
+        if matches!(kind(&node), Some(N::FuncCall | N::MethodCall)) {
+            calls.push(node.clone());
+        }
+        let mut children: Vec<_> = node.children().collect();
+        children.reverse();
+        stack.extend(children);
+    }
+    calls
+}
+
 impl Cx<'_> {
+    /// Only one hop into a declaration in this file is considered. Calls on
+    /// dynamic receivers, inherited methods and overridable methods are not
+    /// evidence that a particular checked exception escapes.
+    fn local_callee_throws(&mut self, node: &PhpSyntaxNode) -> Vec<String> {
+        if let Some(call) = ast::FuncCall::cast(node.clone()) {
+            let Some(name) = call.name() else {
+                return Vec::new();
+            };
+            let candidates = self
+                .names(node)
+                .resolve_function_or_constant(&name_text(name.syntax()), super::NameRole::Function);
+            return self
+                .db
+                .first_function(&candidates)
+                .filter(|function| function.location.path.as_path() == self.path)
+                .map_or_else(Vec::new, |function| function.throws.clone());
+        }
+        if let Some(call) = ast::MethodCall::cast(node.clone()) {
+            let (Some(object), Some(name)) = (call.object(), call.name()) else {
+                return Vec::new();
+            };
+            if object.syntax().text().to_string() != "$this" {
+                return Vec::new();
+            }
+            let Some(class) = self.enclosing_class(node) else {
+                return Vec::new();
+            };
+            let Some(method) = class.method(&name.name()) else {
+                return Vec::new();
+            };
+            if method.magic
+                || method.is_abstract
+                || method.location.path.as_path() != self.path
+                || (method.visibility != super::Visibility::Private
+                    && !method.is_final
+                    && !class.is_final)
+            {
+                return Vec::new();
+            }
+            return method.throws.clone();
+        }
+        Vec::new()
+    }
+
     pub(super) fn doc_checks(&mut self, node: &PhpSyntaxNode) {
         match kind(node) {
             Some(N::FunctionDecl | N::MethodDecl) => {
@@ -386,6 +468,31 @@ impl Cx<'_> {
             }
             if !missing.iter().any(|(m, _)| m == &info.fqn) {
                 missing.push((info.fqn.clone(), class.text_range()));
+            }
+        }
+        for call in direct_calls(body.syntax()) {
+            for fqn in self.local_callee_throws(&call).into_iter().take(16) {
+                let Some(info) = self.db.class(&fqn) else {
+                    continue;
+                };
+                if !self.db.is_subclass(&info.fqn, "Exception")
+                    || UNCHECKED.iter().any(|unchecked| {
+                        info.fqn.eq_ignore_ascii_case(unchecked)
+                            || self.db.is_subclass(&info.fqn, unchecked)
+                    })
+                {
+                    continue;
+                }
+                let covered = |declared: &String| {
+                    declared.eq_ignore_ascii_case(&info.fqn)
+                        || self.db.is_subclass(&info.fqn, declared)
+                };
+                if declared.iter().any(covered) || self.caught(&call, &info.fqn, &names) {
+                    continue;
+                }
+                if !missing.iter().any(|(name, _)| name == &info.fqn) {
+                    missing.push((info.fqn.clone(), call.text_range()));
+                }
             }
         }
         for (fqn, range) in missing {

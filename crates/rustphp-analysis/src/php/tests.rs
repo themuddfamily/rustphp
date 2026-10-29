@@ -364,6 +364,40 @@ fn parenthesized_checked_throw_adds_phpdoc_without_rewriting_the_method() {
 }
 
 #[test]
+fn local_call_throws_fix_documents_only_the_callers_missing_the_tag() {
+    let text = include_str!("../../tests/fixtures/php-inspections/phpdoc_called_throws.php");
+    let path = PathBuf::from("/project/phpdoc_called_throws.php");
+    let db = db_with(&[(path.clone(), text.into())]);
+    let problems = inspect(&db, &path);
+    let throws: Vec<_> = problems
+        .iter()
+        .filter(|problem| problem.diagnostic.code == UNHANDLED_EXCEPTION)
+        .collect();
+    assert_eq!(throws.len(), 2, "{}", render(text, &problems));
+    let fixed = rustphp_refactor::php::apply_edits(text, &throws[0].fixes[0].edits);
+    assert!(fixed.contains("/**\n * Existing description.\n * @throws Checked\n */"));
+    let corrected = db_with(&[(path.clone(), fixed)]);
+    assert_eq!(
+        inspect(&corrected, &path)
+            .iter()
+            .filter(|problem| problem.diagnostic.code == UNHANDLED_EXCEPTION)
+            .count(),
+        2,
+        "the method and newly documented caller each have an undocumented direct caller"
+    );
+}
+
+#[test]
+fn unknown_and_dynamic_calls_do_not_claim_propagated_exceptions() {
+    let text = "<?php\nnamespace CallDocs;\nfunction dynamic(callable $callback): void { $callback(); }\nfunction missing(): void { unknownLocalFunction(); }\n";
+    let path = PathBuf::from("/project/phpdoc_dynamic_calls.php");
+    let db = db_with(&[(path.clone(), text.into())]);
+    assert!(inspect(&db, &path)
+        .iter()
+        .all(|problem| problem.diagnostic.code != UNHANDLED_EXCEPTION));
+}
+
+#[test]
 fn unknown_and_dynamic_thrown_classes_do_not_claim_a_phpdoc_type() {
     let text = "<?php\nfunction existing(\\Throwable $error): void { throw $error; }\nfunction dynamic(string $class): void { throw new $class(); }\nfunction unknown(): void { throw (new NotIndexedException()); }\n";
     let path = PathBuf::from("/project/dynamic_throws.php");
