@@ -109,6 +109,17 @@ impl IdeApp {
                 }
                 None => php::search(&pattern, &text),
             };
+            // Closed-file decoding is temporary semantic context. Keep the
+            // shared inspection database reading the disk after this query.
+            if !self
+                .tabs
+                .iter()
+                .any(|tab| tab.state.path.as_ref() == Some(&path))
+            {
+                if let Some(db) = &db {
+                    db.remove_overlay(&path);
+                }
+            }
             for m in matches {
                 let start = usize::from(m.range.start()).min(text.len());
                 let line = text[..start].matches('\n').count();
@@ -156,6 +167,9 @@ impl IdeApp {
                 self.tabs[i]
                     .state
                     .apply_text_edits(edits, "Structural replace");
+                if let Some(db) = &db {
+                    db.set_overlay(path.clone(), &self.tabs[i].state.doc.text());
+                }
             } else {
                 let selected = match self.encoding_override(&path) {
                     Ok(selected) => selected,
@@ -180,6 +194,9 @@ impl IdeApp {
                         Ok((structural::apply_edits(text, &edits), count))
                     },
                 );
+                if let Some(db) = &db {
+                    db.remove_overlay(&path);
+                }
                 match result {
                     Ok(count) => n += count,
                     Err(error) => st.error = Some(error),
