@@ -115,9 +115,6 @@ fn remote_profile_command(
     }
     args.extend_from_slice(php_args);
     let command = interpreter.command_line_with(root, &args, Some(cwd), true)?;
-    if command.password_key.is_some() {
-        return Err("Saved SSH password authentication is not yet supported for remote Profile launches; use SSH keys".into());
-    }
     Ok((command, snapshot))
 }
 
@@ -329,8 +326,21 @@ impl IdeApp {
                         return true;
                     }
                 };
+            let mut prepared = command.to_command();
+            let credentials = match command.prepare_credentials(&mut prepared) {
+                Ok(credentials) => credentials,
+                Err(error) => {
+                    self.set_status(format!("Cannot profile: {error}"));
+                    return true;
+                }
+            };
             let (mut env, _) = launch.load_env(&root);
-            env.extend(command.env);
+            env.extend(prepared.get_envs().filter_map(|(key, value)| {
+                Some((
+                    key.to_string_lossy().into_owned(),
+                    value?.to_string_lossy().into_owned(),
+                ))
+            }));
             let working_dir = command.cwd.unwrap_or(cwd);
             match rustphp_run::profile::run_with_remote_xdebug_profiler(
                 id,
@@ -345,6 +355,9 @@ impl IdeApp {
                 snapshot,
             ) {
                 Ok(run) => {
+                    if let Some(credentials) = credentials {
+                        run.retain_until_retired(Box::new(credentials));
+                    }
                     self.begin_measurement(super::run_configuration_sessions::Kind::Profile, name);
                     self.profiler_panel.start(run);
                     if self.settings.profiler.activate_view {
@@ -530,7 +543,7 @@ mod remote_import_tests {
     }
 
     #[test]
-    fn remote_profile_refuses_password_transport_without_an_owned_profile_bridge() {
+    fn remote_profile_preserves_password_metadata_for_owned_launch() {
         use rustphp_project::php::remote::{SshAuth, SshTarget};
         let interpreter = rustphp_project::php::PhpInterpreter::remote(
             "SSH PHP",
@@ -541,16 +554,17 @@ mod remote_import_tests {
             }),
             "php",
         );
-        let error = remote_profile_command(
+        let (command, snapshot) = remote_profile_command(
             &interpreter,
             Path::new("/project"),
             Path::new("/project"),
             &[],
             99,
         )
-        .unwrap_err();
-        assert!(error.contains("SSH password authentication"));
-        assert!(error.contains("use SSH keys"));
+        .unwrap();
+        assert!(command.password_key.is_some());
+        assert!(snapshot.contains("cachegrind.out"));
+        assert!(command.env.iter().all(|(key, _)| !key.contains("PASSWORD")));
     }
 
     #[test]

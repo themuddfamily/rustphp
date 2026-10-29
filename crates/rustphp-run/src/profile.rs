@@ -537,6 +537,12 @@ fn fetch_remote_xdebug(remote: &RemoteXdebug) -> anyhow::Result<ProfileReport> {
 }
 
 impl ProfileRun {
+    /// Keep transport-scoped services alive through physical process-tree
+    /// retirement, including asynchronous cancellation and console closure.
+    pub fn retain_until_retired(&self, resource: Box<dyn Send>) {
+        self.process.retain_until_retired(resource);
+    }
+
     /// New program output lines as `(text, is_stderr)`; profile lines are consumed.
     pub fn poll(&mut self) -> Vec<(String, bool)> {
         let mut out = Vec::new();
