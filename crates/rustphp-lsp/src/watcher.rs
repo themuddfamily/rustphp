@@ -50,6 +50,9 @@ pub fn relevant(path: &Path) -> bool {
     if in_rustphp_dir {
         return matches!(name, "workspace.json" | "project.json");
     }
+    if crate::php::is_php(path) || matches!(name, "composer.json" | "composer.lock") {
+        return true;
+    }
     match path.extension().and_then(|e| e.to_str()) {
         Some("py" | "pyi") => true,
         // Folders (package directories appearing or disappearing).

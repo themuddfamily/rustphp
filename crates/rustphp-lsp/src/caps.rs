@@ -5,7 +5,8 @@ use lsp_types::{
     CompletionOptions, CompletionOptionsCompletionItem, DeclarationCapability,
     FoldingRangeProviderCapability, HoverProviderCapability, ImplementationProviderCapability,
     InlayHintOptions, InlayHintServerCapabilities, OneOf, RenameOptions, SaveOptions,
-    SelectionRangeProviderCapability, ServerCapabilities, SignatureHelpOptions,
+    SelectionRangeProviderCapability, SemanticTokensFullOptions, SemanticTokensOptions,
+    SemanticTokensServerCapabilities, ServerCapabilities, SignatureHelpOptions,
     TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
     TextDocumentSyncSaveOptions, TypeDefinitionProviderCapability, WorkDoneProgressOptions,
     WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities,
@@ -13,10 +14,7 @@ use lsp_types::{
 
 use crate::line_index::Encoding;
 #[cfg(feature = "python")]
-use lsp_types::{
-    ClientCapabilities, MarkupKind, SemanticTokensFullOptions, SemanticTokensOptions,
-    SemanticTokensServerCapabilities,
-};
+use lsp_types::{ClientCapabilities, MarkupKind};
 
 /// The client features that change what the Python server sends.
 #[cfg(feature = "python")]
@@ -104,17 +102,14 @@ impl ClientCaps {
 }
 
 pub fn server_capabilities(enc: Encoding) -> ServerCapabilities {
-    #[cfg(feature = "python")]
     let semantic_tokens_provider = Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
         SemanticTokensOptions {
             work_done_progress_options: WorkDoneProgressOptions::default(),
-            legend: crate::semantic_tokens::legend(),
+            legend: crate::php_presentation::legend(),
             range: Some(true),
             full: Some(SemanticTokensFullOptions::Bool(true)),
         },
     ));
-    #[cfg(not(feature = "python"))]
-    let semantic_tokens_provider = None;
     ServerCapabilities {
         position_encoding: Some(enc.kind()),
         text_document_sync: Some(TextDocumentSyncCapability::Options(

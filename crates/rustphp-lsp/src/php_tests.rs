@@ -17,10 +17,24 @@ struct PhpClient {
     next: i32,
     notes: Vec<Notification>,
     dir: tempfile::TempDir,
+    capabilities: Value,
 }
 
 impl PhpClient {
     fn start(files: &[(&str, &str)]) -> PhpClient {
+        Self::start_with_workspace(files, true)
+    }
+
+    fn start_with_workspace(files: &[(&str, &str)], workspace: bool) -> PhpClient {
+        Self::start_configured(files, workspace, None, None)
+    }
+
+    fn start_configured(
+        files: &[(&str, &str)],
+        workspace: bool,
+        settings: Option<rustphp_settings::Settings>,
+        capabilities: Option<Value>,
+    ) -> PhpClient {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         for (rel, text) in files {
@@ -29,7 +43,7 @@ impl PhpClient {
             std::fs::write(p, text).unwrap();
         }
         let (server_conn, conn) = Connection::memory();
-        let mut settings = rustphp_settings::Settings::default();
+        let mut settings = settings.unwrap_or_default();
         settings.code_style.php = rustphp_settings::php_style::PhpStyle::preset("PSR-12").unwrap();
         let options = ServerOptions {
             settings: Some(settings),
@@ -42,14 +56,15 @@ impl PhpClient {
             next: 0,
             notes: Vec::new(),
             dir,
+            capabilities: Value::Null,
         };
         let root_uri = client.uri("");
         let init = client.request(
             "initialize",
             json!({
                 "processId": null,
-                "capabilities": {"textDocument": {"completion": {"completionItem": {"snippetSupport": false}}}},
-                "workspaceFolders": [{"uri": root_uri, "name": "project"}],
+                "capabilities": capabilities.unwrap_or_else(|| json!({"textDocument": {"completion": {"completionItem": {"snippetSupport": false}}}})),
+                "workspaceFolders": if workspace { json!([{"uri": root_uri, "name": "project"}]) } else { Value::Null },
                 "initializationOptions": {"interpreter": "none"},
             }),
         );
@@ -60,13 +75,13 @@ impl PhpClient {
                 .iter()
                 .any(|c| c == "$")
         );
-        #[cfg(not(feature = "python"))]
-        assert!(
-            init["capabilities"]
-                .get("semanticTokensProvider")
-                .is_none_or(Value::is_null),
-            "PHP-only server must not advertise Python semantic tokens: {init}"
+        assert_eq!(init["capabilities"]["semanticTokensProvider"]["full"], true);
+        assert_eq!(
+            init["capabilities"]["semanticTokensProvider"]["range"],
+            true
         );
+        assert_ne!(init["capabilities"]["inlayHintProvider"], Value::Null);
+        client.capabilities = init["capabilities"].clone();
         client.notify("initialized", json!({}));
         client
     }
@@ -232,11 +247,14 @@ fn php_code_actions_do_not_invoke_python_import_optimizer_in_either_mode() {
             "context": {"diagnostics": [], "only": ["source.organizeImports"]}
         }),
     );
-    assert_eq!(
-        actions,
-        json!([]),
-        "PHP actions must stay native: {actions}"
-    );
+    let action = actions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["kind"] == "source.organizeImports")
+        .expect("native PHP organize imports");
+    let edits = &action["edit"]["changes"][&uri];
+    assert!(!edits[0]["newText"].as_str().unwrap().contains("Missing"));
     let formatting = client.request(
         "textDocument/formatting",
         json!({
@@ -346,4 +364,353 @@ fn php_documents_are_served_by_the_native_engine() {
     assert_eq!(symbols[0]["name"], "Service");
     assert_eq!(symbols[0]["children"][0]["name"], "greet");
     c.shutdown();
+}
+
+#[test]
+fn php_workspace_symbols_follow_unsaved_declarations_and_members() {
+    let mut client = PhpClient::start(&[(
+        "main.php",
+        "<?php\nclass First { public function member() {} }\n",
+    )]);
+    let uri = client.open("main.php");
+    let symbols = client.request("workspace/symbol", json!({"query": "member"}));
+    assert!(
+        symbols
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "member"
+                && s["containerName"] == "First"
+                && s["location"]["uri"] == uri),
+        "{symbols}"
+    );
+    client.notify("textDocument/didChange", json!({"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": "<?php\nclass Replacement {}\n"}]}));
+    let symbols = client.request("workspace/symbol", json!({"query": "Replacement"}));
+    assert!(
+        symbols
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "Replacement"),
+        "{symbols}"
+    );
+    let old = client.request("workspace/symbol", json!({"query": "First"}));
+    assert!(old.as_array().unwrap().is_empty(), "{old}");
+}
+
+#[test]
+fn php_quick_fix_uses_native_inspection_ranges_and_filters_kinds() {
+    let mut client = PhpClient::start(&[("main.php", "<?php\n$value = (int) 42;\n")]);
+    let uri = client.open("main.php");
+    let params = json!({"textDocument": {"uri": uri}, "range": {"start": {"line": 1, "character": 10}, "end": {"line": 1, "character": 10}}, "context": {"diagnostics": [], "only": ["quickfix"]}});
+    let actions = client.request("textDocument/codeAction", params.clone());
+    let fix = actions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["title"] == "Remove the cast")
+        .expect("native redundant cast fix");
+    assert_eq!(fix["kind"], "quickfix");
+    assert_eq!(fix["edit"]["changes"][&uri][0]["newText"], "42");
+    assert_eq!(fix["diagnostics"][0]["source"], "rustphp");
+    let mut params = params;
+    params["context"]["only"] = json!(["refactor"]);
+    assert_eq!(client.request("textDocument/codeAction", params), json!([]));
+}
+
+#[test]
+fn php_watched_disk_changes_refresh_workspace_symbols() {
+    let mut client = PhpClient::start(&[("main.php", "<?php\nclass BeforeRefresh {}\n")]);
+    let uri = client.open("main.php");
+    // Closing removes the overlay so subsequent requests use the refreshed disk model.
+    client.notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    std::fs::write(
+        client.dir.path().join("main.php"),
+        "<?php\nclass AfterRefresh {}\n",
+    )
+    .unwrap();
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": uri, "type": 2}]}),
+    );
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let symbols = client.request("workspace/symbol", json!({"query": "AfterRefresh"}));
+        if symbols
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "AfterRefresh")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "disk symbol index did not refresh: {symbols}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let old = client.request("workspace/symbol", json!({"query": "BeforeRefresh"}));
+    assert!(old.as_array().unwrap().is_empty(), "stale overlay: {old}");
+}
+
+/// Exercise the standalone server's own watcher, without client file events.
+#[cfg(not(feature = "python"))]
+#[test]
+fn php_workspace_replacement_rebinds_watcher_and_discards_old_project() {
+    let mut client = PhpClient::start(&[
+        ("main.php", "<?php\nclass PreviousProject {}\n"),
+        (
+            "next/composer.json",
+            "{\"autoload\":{\"psr-4\":{\"Next\\\\\":\"src/\"}}}",
+        ),
+        (
+            "next/src/main.php",
+            "<?php\nnamespace Next; class CurrentProject {}\n",
+        ),
+    ]);
+    let old_uri = client.uri("");
+    let next_uri = client.uri("next");
+    client.notify("workspace/didChangeWorkspaceFolders", json!({"event": {"removed": [{"uri": old_uri, "name": "project"}], "added": [{"uri": next_uri, "name": "next"}]}}));
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let symbols = client.request("workspace/symbol", json!({"query": "CurrentProject"}));
+        if symbols
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "CurrentProject")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "new project index did not load");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        client.request("workspace/symbol", json!({"query": "PreviousProject"})),
+        json!([])
+    );
+    std::fs::write(
+        client.dir.path().join("next/src/created.php"),
+        "<?php\nclass WatchedInNewProject {}\n",
+    )
+    .unwrap();
+    loop {
+        let symbols = client.request("workspace/symbol", json!({"query": "WatchedInNewProject"}));
+        if symbols
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "WatchedInNewProject")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "watcher was not rebound to the new root"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // A Composer-triggered reload must continue to use the selected root.
+    std::fs::write(
+        client.dir.path().join("next/composer.lock"),
+        "{\"packages\":[]}",
+    )
+    .unwrap();
+    client.notify("workspace/didChangeWatchedFiles", json!({"changes": [{"uri": client.uri("next/composer.lock"), "type": 1}, {"uri": client.uri("next/composer.json"), "type": 2}]}));
+    client.notify(
+        "workspace/didChangeWorkspaceFolders",
+        json!({"event": {"removed": [{"uri": next_uri, "name": "next"}], "added": []}}),
+    );
+    // Even a queued Composer rebuild must not reinstall the removed project.
+    for _ in 0..3 {
+        assert_eq!(
+            client.request("workspace/symbol", json!({"query": "Project"})),
+            json!([])
+        );
+    }
+}
+
+#[cfg(not(feature = "python"))]
+#[test]
+fn php_single_file_root_discovery_attaches_filesystem_watcher() {
+    let mut client =
+        PhpClient::start_with_workspace(&[("main.php", "<?php\nclass SingleFile {}\n")], false);
+    client.open("main.php");
+    // Wait for an indexed sibling, so creating the next file cannot be covered
+    // accidentally by the initial root-discovery scan.
+    std::fs::write(
+        client.dir.path().join("first.php"),
+        "<?php\nclass FirstSibling {}\n",
+    )
+    .unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    for name in ["FirstSibling", "SecondSibling"] {
+        if name == "SecondSibling" {
+            std::fs::write(
+                client.dir.path().join("second.php"),
+                "<?php\nclass SecondSibling {}\n",
+            )
+            .unwrap();
+        }
+        loop {
+            let symbols = client.request("workspace/symbol", json!({"query": name}));
+            if symbols
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["name"] == name)
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "single-file root watcher failed to index {name}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+fn decoded_php_tokens(tokens: &Value) -> Vec<(u32, u32, u32, u32, u32)> {
+    let mut line = 0;
+    let mut start = 0;
+    tokens["data"]
+        .as_array()
+        .unwrap()
+        .chunks_exact(5)
+        .map(|token| {
+            let delta = token[0].as_u64().unwrap() as u32;
+            line += delta;
+            start = if delta == 0 {
+                start + token[1].as_u64().unwrap() as u32
+            } else {
+                token[1].as_u64().unwrap() as u32
+            };
+            (
+                line,
+                start,
+                token[2].as_u64().unwrap() as u32,
+                token[3].as_u64().unwrap() as u32,
+                token[4].as_u64().unwrap() as u32,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn php_semantic_tokens_encode_utf16_ranges_and_split_multiline_comments() {
+    let text =
+        "<?php\r\n/** Doc\r\n * comment */\r\nclass Demo {}\r\n$emoji = '😀'; $result = 42;\r\n";
+    let mut client = PhpClient::start(&[("main.php", text)]);
+    let uri = client.open("main.php");
+    let response = client.request(
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    let tokens = decoded_php_tokens(&response);
+    let legend = client.capabilities["semanticTokensProvider"]["legend"]["tokenTypes"]
+        .as_array()
+        .unwrap();
+    let comment = legend.iter().position(|t| t == "comment").unwrap() as u32;
+    let class = legend.iter().position(|t| t == "class").unwrap() as u32;
+    assert!(
+        tokens
+            .iter()
+            .any(|t| t.0 == 3 && t.1 == 6 && t.2 == 4 && t.3 == class),
+        "{tokens:?}"
+    );
+    assert!(tokens.iter().any(|t| t.0 == 1 && t.3 == comment));
+    assert!(tokens.iter().any(|t| t.0 == 2 && t.3 == comment));
+    for token in &tokens {
+        let length = text
+            .lines()
+            .nth(token.0 as usize)
+            .unwrap()
+            .encode_utf16()
+            .count() as u32;
+        assert!(
+            token.2 > 0 && token.1 + token.2 <= length,
+            "multiline token: {token:?}"
+        );
+    }
+    for pair in tokens.windows(2) {
+        assert!(
+            pair[0].0 < pair[1].0 || pair[0].1 + pair[0].2 <= pair[1].1,
+            "overlapping tokens: {pair:?}"
+        );
+    }
+    let line = text.lines().nth(4).unwrap();
+    let start = line[..line.find("$result").unwrap()].encode_utf16().count();
+    let response = client.request("textDocument/semanticTokens/range", json!({"textDocument": {"uri": uri}, "range": {"start": {"line": 4, "character": start}, "end": {"line": 4, "character": start + 7}}}));
+    let ranged = decoded_php_tokens(&response);
+    assert_eq!(ranged.len(), 1, "{ranged:?}");
+    assert_eq!(
+        (ranged[0].0, ranged[0].1, ranged[0].2),
+        (4, start as u32, 7)
+    );
+}
+
+#[test]
+fn php_inlay_hints_use_native_signatures_utf16_positions_and_requested_range() {
+    let text = "<?php\nfunction greet(string $name): string { return $name; }\n$emoji = '😀'; $result = greet('Ada');\n";
+    let mut client = PhpClient::start(&[("main.php", text)]);
+    let uri = client.open("main.php");
+    let line = text.lines().nth(2).unwrap();
+    let argument = line[..line.find("'Ada'").unwrap()].encode_utf16().count();
+    let hints = client.request("textDocument/inlayHint", json!({"textDocument": {"uri": uri}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 3, "character": 0}}}));
+    assert!(
+        hints
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["label"] == "name:"
+                && h["kind"] == 2
+                && h["position"] == json!({"line": 2, "character": argument})),
+        "{hints}"
+    );
+    assert!(
+        hints
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["label"] == ": string" && h["kind"] == 1),
+        "{hints}"
+    );
+    let ranged = client.request("textDocument/inlayHint", json!({"textDocument": {"uri": uri}, "range": {"start": {"line": 2, "character": argument}, "end": {"line": 2, "character": argument + 1}}}));
+    assert_eq!(ranged.as_array().unwrap().len(), 1, "{ranged}");
+    assert_eq!(ranged[0]["label"], "name:");
+}
+
+#[test]
+fn php_presentation_respects_client_tokens_and_disabled_hints() {
+    let mut settings = rustphp_settings::Settings::default();
+    settings.editor.show_inlay_hints = false;
+    let client_caps = json!({"textDocument": {"semanticTokens": {"requests": {"full": true, "range": true}, "tokenTypes": ["keyword", "function"], "tokenModifiers": [], "formats": ["relative"]}}});
+    let mut client = PhpClient::start_configured(
+        &[(
+            "main.php",
+            "<?php\nfunction greet(string $name): string { return $name; }\ngreet('Ada');\n",
+        )],
+        true,
+        Some(settings),
+        Some(client_caps),
+    );
+    let uri = client.open("main.php");
+    let response = client.request(
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    let tokens = decoded_php_tokens(&response);
+    assert!(!tokens.is_empty());
+    assert!(tokens.iter().any(|t| t.3 == 2), "{tokens:?}");
+    assert!(
+        tokens.iter().all(|t| (t.3 == 8 || t.3 == 2) && t.4 == 0),
+        "{tokens:?}"
+    );
+    let hints = client.request("textDocument/inlayHint", json!({"textDocument": {"uri": uri}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 4, "character": 0}}}));
+    assert_eq!(hints, json!([]));
 }

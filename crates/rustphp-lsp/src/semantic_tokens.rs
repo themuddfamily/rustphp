@@ -3,42 +3,13 @@
 //! highlighting colors parameters, locals, classes and functions at their
 //! uses as well as at their definitions.
 
-use lsp_types::{SemanticToken, SemanticTokenModifier, SemanticTokenType, SemanticTokensLegend};
+use lsp_types::SemanticToken;
 use rustphp_core::{TextRange, TextSize};
 use rustphp_highlight::HighlightTag;
 use rustphp_semantic::scope::{BindingKind, ScopeKind};
 use rustphp_semantic::FileInfo;
 
 use crate::line_index::{Encoding, LineIndex};
-
-/// Token types, in legend order.
-const TYPES: &[&str] = &[
-    "namespace",
-    "class",
-    "function",
-    "method",
-    "parameter",
-    "variable",
-    "property",
-    "decorator",
-    "keyword",
-    "comment",
-    "string",
-    "number",
-    "operator",
-    "selfParameter",
-    "typeParameter",
-];
-/// Token modifiers, in legend order (bit `i` is `MODIFIERS[i]`).
-const MODIFIERS: &[&str] = &[
-    "declaration",
-    "definition",
-    "readonly",
-    "documentation",
-    "defaultLibrary",
-    "async",
-    "static",
-];
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -64,16 +35,6 @@ pub const DECLARATION: u32 = 1 << 0;
 pub const DEFINITION: u32 = 1 << 1;
 pub const DOCUMENTATION: u32 = 1 << 3;
 pub const DEFAULT_LIBRARY: u32 = 1 << 4;
-
-pub fn legend() -> SemanticTokensLegend {
-    SemanticTokensLegend {
-        token_types: TYPES.iter().map(|t| SemanticTokenType::new(t)).collect(),
-        token_modifiers: MODIFIERS
-            .iter()
-            .map(|m| SemanticTokenModifier::new(m))
-            .collect(),
-    }
-}
 
 /// A classified range of the file.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
