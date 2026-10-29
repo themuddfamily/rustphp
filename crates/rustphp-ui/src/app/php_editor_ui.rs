@@ -78,7 +78,7 @@ pub(super) struct PhpEditorUi {
     /// Imports offered for a paste (Ask): `(document, fqns)`.
     pending_imports: Option<(rustphp_text::DocumentId, Vec<String>)>,
     pub(super) generate: Option<GenerateDialog>,
-    /// `(document, index generation)` the PHPDoc provider was made for.
+    /// Inputs captured by the PHPDoc provider.
     doc_provider_for: Option<PhpDocProviderKey>,
     /// Incremental overlays for reader-mode inherited docs.
     reader_generation: Option<u64>,
@@ -625,7 +625,7 @@ impl IdeApp {
             .iter()
             .filter(|f| match mode {
                 GenerateMode::Constructor | GenerateMode::ToString => !f.is_static,
-                GenerateMode::Setters | GenerateMode::GettersSetters => !f.readonly,
+                GenerateMode::Setters => !f.readonly,
                 _ => true,
             })
             .map(|f| (f.name.clone(), true))
