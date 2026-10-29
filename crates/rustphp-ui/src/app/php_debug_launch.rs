@@ -310,6 +310,7 @@ impl IdeApp {
             config: cfg,
             mapper,
             password_command: command.password_key.is_some().then_some(command),
+            managed_server: None,
         };
         let credentials = bound.prepare_credentials()?;
         Ok((

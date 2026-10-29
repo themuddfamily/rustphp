@@ -6,6 +6,7 @@
 //! persistence, the Run/Debug dialog preview and every launcher lower them the
 //! same way); this module adds what happens around the process: choosing the
 //! interpreter, built-in server readiness and URLs, and output hyperlinks.
+pub mod configured_server;
 pub mod console_filters;
 pub mod debug_connection;
 pub mod framework_console;

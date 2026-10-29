@@ -239,7 +239,7 @@ fn debug_server_uses_request_trigger_and_rejects_unpublished_wsl() {
     assert!(
         bind_launch(lowered(&cfg), &registry(vec![wsl], Some("WSL")), root)
             .unwrap_err()
-            .contains("need port forwarding")
+            .contains("owned managed PHP server launcher")
     );
 
     // A normal Run, even one with user-configured Xdebug, is not a debug launch.
