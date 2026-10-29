@@ -167,24 +167,30 @@ impl IdeApp {
             return;
         }
         let reload = self.settings.web_browsers.reload_on_save;
+        let runtime = match rustphp_run::php::select_runtime(
+            &rustphp_project::configuration_types::ConfigurationSpec::new(
+                ConfigurationType::PhpBuiltInServer,
+            ),
+            &self.php_registry(),
+        ) {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                self.php_preview = None;
+                self.set_status(format!("Cannot serve the PHP preview: {error}"));
+                return;
+            }
+        };
         let canonical = root.canonicalize().unwrap_or(root.clone());
-        let reuse = self
-            .php_preview
-            .as_mut()
-            .is_some_and(|server| server.root == canonical && server.running());
+        let reuse = self.php_preview.as_mut().is_some_and(|server| {
+            server.root == canonical && server.uses_runtime(&runtime, reload) && server.running()
+        });
         if !reuse {
             self.php_preview = None;
-            let runtime = rustphp_run::php::select_runtime(
-                &rustphp_project::configuration_types::ConfigurationSpec::new(
-                    ConfigurationType::PhpBuiltInServer,
-                ),
-                &self.php_registry(),
-            );
             let state = rustphp_settings::Settings::system_dir()
                 .join("php-preview")
                 .join(std::process::id().to_string());
             let started = match runtime {
-                Ok(rustphp_run::php::PhpRuntime::Interpreter(interpreter))
+                rustphp_run::php::PhpRuntime::Interpreter(interpreter)
                     if interpreter.target.is_remote() =>
                 {
                     rustphp_run::php::PreviewServer::start_remote(
@@ -194,12 +200,11 @@ impl IdeApp {
                         reload,
                     )
                 }
-                Ok(runtime) => {
+                runtime => {
                     let (php, options) = rustphp_run::php::local_php(&runtime)
                         .expect("the selected preview interpreter is local");
                     rustphp_run::php::PreviewServer::start(&php, &options, &root, &state, reload)
                 }
-                Err(error) => Err(error),
             };
             match started {
                 Ok(server) => self.php_preview = Some(server),
@@ -733,5 +738,51 @@ pub(super) mod tests {
             std::time::Duration::from_millis(200)
         ));
         let _ = std::fs::remove_dir_all(&dir.0);
+    }
+
+    #[test]
+    fn selecting_unmapped_remote_preview_retires_local_server_without_local_fallback() {
+        let php = match which::which("php") {
+            Ok(php) => php,
+            Err(_) => return,
+        };
+        let dir = crate::run_context::tests::ScratchDir::new("php-preview-selected-target");
+        let page = dir.0.join("index.php");
+        std::fs::write(&page, "<?php echo 'selected preview';").unwrap();
+        let mut app = app_with_project(&dir.0);
+        app.php_preview = Some(
+            rustphp_run::php::PreviewServer::start(&php, &[], &dir.0, &dir.0.join("state"), true)
+                .unwrap(),
+        );
+        let old_port = app.php_preview.as_ref().unwrap().port;
+        let interpreter = rustphp_project::php::PhpInterpreter::remote(
+            "Selected SSH",
+            rustphp_project::php::PhpTarget::Ssh(rustphp_project::php::SshTarget {
+                host: "preview.invalid".into(),
+                ..Default::default()
+            }),
+            "php",
+        );
+        rustphp_project::php::PhpInterpreterList {
+            interpreters: vec![interpreter],
+        }
+        .save(&rustphp_project::php::project_store_path(&dir.0))
+        .unwrap();
+        let settings = rustphp_project::php::PhpProjectSettings {
+            interpreter: Some("Selected SSH".into()),
+            ..Default::default()
+        };
+        settings.save(&dir.0).unwrap();
+        app.open_php_preview(&page, None, false);
+        assert!(
+            app.php_preview.is_none(),
+            "remote preview must not fall back to local PHP"
+        );
+        assert!(!rustphp_run::php::is_listening(
+            "127.0.0.1",
+            old_port,
+            std::time::Duration::from_millis(100)
+        ));
+        assert!(format!("{:?}", app.status).contains("Map the PHP preview root"));
     }
 }
