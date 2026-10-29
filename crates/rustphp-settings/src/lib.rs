@@ -544,6 +544,10 @@ impl Default for EditorSettings {
     }
 }
 
+/// Default and hard upper bound for PHPDoc exception call-tree edges.
+pub const DEFAULT_PHPDOC_THROWS_DEPTH: u32 = 16;
+pub const MAX_PHPDOC_THROWS_DEPTH: u32 = 64;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InspectionSettings {
@@ -568,6 +572,9 @@ pub struct InspectionSettings {
     /// Fully qualified unchecked PHP exception bases, including subclasses.
     /// An explicitly empty list treats every exception as checked.
     pub php_unchecked_exceptions: Vec<String>,
+    /// Call edges followed for PHPDoc exception propagation; zero checks only
+    /// explicit throws in the current declaration. Effective values clamp to 64.
+    pub php_doc_throws_depth: u32,
     /// Grammar checks in comments, docstrings, Markdown and commit messages.
     pub grammar: bool,
     /// Supported grammar locale key; unknown values are retained and reported.
@@ -600,6 +607,7 @@ impl Default for InspectionSettings {
                 "LogicException".into(),
                 "RuntimeException".into(),
             ],
+            php_doc_throws_depth: DEFAULT_PHPDOC_THROWS_DEPTH,
             grammar: true,
             grammar_language: "en-US".into(),
             grammar_disabled_categories: Vec::new(),
@@ -2722,5 +2730,23 @@ mod php_unchecked_exception_settings_tests {
         let explicit: InspectionSettings =
             serde_json::from_str(r#"{"php_unchecked_exceptions":[]}"#).unwrap();
         assert!(explicit.php_unchecked_exceptions.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod phpdoc_depth_settings_tests {
+    use super::*;
+
+    #[test]
+    fn phpdoc_call_depth_defaults_and_zero_and_custom_depths_roundtrip() {
+        let old: InspectionSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.php_doc_throws_depth, DEFAULT_PHPDOC_THROWS_DEPTH);
+        for depth in [0, 1, 7, MAX_PHPDOC_THROWS_DEPTH, u32::MAX] {
+            let mut settings = Settings::default();
+            settings.inspections.php_doc_throws_depth = depth;
+            let saved = serde_json::to_string(&settings).unwrap();
+            let loaded: Settings = serde_json::from_str(&saved).unwrap();
+            assert_eq!(loaded.inspections.php_doc_throws_depth, depth);
+        }
     }
 }

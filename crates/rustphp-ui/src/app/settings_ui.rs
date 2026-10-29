@@ -3309,6 +3309,14 @@ impl IdeApp {
                 }
             }
         }
+        ui.collapsing(tr_static("PHPDoc exception analysis"), |ui| {
+            ui.add(egui::Slider::new(&mut i.php_doc_throws_depth, 0..=rustphp_settings::MAX_PHPDOC_THROWS_DEPTH)
+                .text(tr_static("PHPDoc exception propagation depth")));
+            ui.label(tr_static("Maximum call edges followed for @throws. Zero checks only direct throw expressions."));
+            if ui.button(tr_static("Restore default PHPDoc depth")).clicked() {
+                i.php_doc_throws_depth = rustphp_settings::DEFAULT_PHPDOC_THROWS_DEPTH;
+            }
+        });
         ui.collapsing(tr_static("PHP unchecked exceptions"), |ui| {
             ui.label(tr_static("Fully qualified exception base classes; subclasses also need no @throws. Empty means all exceptions are checked."));
             let mut classes = i.php_unchecked_exceptions.join(", ");
@@ -3402,7 +3410,9 @@ impl IdeApp {
             &mut i.spelling,
             "Spelling (typos in identifiers, comments, strings and text files)",
         );
-        if before.php_unchecked_exceptions != self.settings.inspections.php_unchecked_exceptions {
+        if before.php_unchecked_exceptions != self.settings.inspections.php_unchecked_exceptions
+            || before.php_doc_throws_depth != self.settings.inspections.php_doc_throws_depth
+        {
             self.php_options_changed();
         }
         if before != self.settings.inspections {

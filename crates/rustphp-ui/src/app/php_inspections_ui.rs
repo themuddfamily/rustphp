@@ -217,6 +217,13 @@ impl IdeApp {
         let generation = self.php_index.generation();
         if let Some((cached, options)) = &self.php_inspections.options {
             if *cached == generation
+                && options.throws_depth
+                    == Some(
+                        self.settings
+                            .inspections
+                            .php_doc_throws_depth
+                            .min(rustphp_settings::MAX_PHPDOC_THROWS_DEPTH),
+                    )
                 && options.unchecked_exceptions.as_ref()
                     == Some(&self.settings.inspections.php_unchecked_exceptions)
             {
@@ -250,6 +257,12 @@ impl IdeApp {
             }
             None => Default::default(),
         };
+        options.throws_depth = Some(
+            self.settings
+                .inspections
+                .php_doc_throws_depth
+                .min(rustphp_settings::MAX_PHPDOC_THROWS_DEPTH),
+        );
         options.unchecked_exceptions =
             Some(self.settings.inspections.php_unchecked_exceptions.clone());
         let options = Arc::new(options);
@@ -692,5 +705,29 @@ impl IdeApp {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod phpdoc_depth_tests {
+    use super::*;
+
+    #[test]
+    fn changing_depth_refreshes_cached_options_without_an_index_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(dir.path());
+        let before = app.php_options();
+        assert_eq!(before.exception_call_depth(), 16);
+        app.settings.inspections.php_doc_throws_depth = 0;
+        let zero = app.php_options();
+        assert_eq!(zero.exception_call_depth(), 0);
+        assert!(!Arc::ptr_eq(&before, &zero));
+        app.settings.inspections.php_doc_throws_depth = u32::MAX;
+        let bounded = app.php_options();
+        assert_eq!(bounded.exception_call_depth(), 64);
+        assert!(
+            bounded.cancellation.is_none(),
+            "project cache must remain task-token free"
+        );
     }
 }

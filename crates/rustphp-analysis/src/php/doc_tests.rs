@@ -448,7 +448,8 @@ fn cancellation_during_cross_file_read_does_not_publish_partial_graph_findings()
 
 #[test]
 fn declaration_graph_file_budget_fails_closed_without_a_depth_guess() {
-    let (source, db, caller, options) = graph_project();
+    let (source, db, caller, mut options) = graph_project();
+    options.throws_depth = Some(64);
     for number in 0..40 {
         let text = if number == 0 {
             "<?php namespace Bounded; /** @throws \\Domain\\Checked */ function edge0() {}".into()
@@ -466,5 +467,59 @@ fn declaration_graph_file_budget_fails_closed_without_a_depth_guess() {
     );
     // The source set exceeds the explicit file budget. Unvisited declarations
     // contribute no invented exceptions and the task still terminates.
+    assert!(unhandled(&db, &caller, &options).is_empty());
+}
+
+#[test]
+fn configurable_depth_counts_call_edges_and_zero_retains_only_direct_throw_checks() {
+    let (source, db, caller, mut options) = graph_project();
+    let text = include_str!("../../tests/fixtures/phpdoc-depth/call_tree.php");
+    source.insert(caller.clone(), text);
+    for (depth, expected) in [
+        (0, vec!["Checked"]),
+        (1, vec!["leaf()", "Checked"]),
+        (2, vec!["leaf()", "one()", "Checked"]),
+        (3, vec!["leaf()", "one()", "two()", "Checked"]),
+        (16, vec!["leaf()", "one()", "two()", "Checked"]),
+    ] {
+        options.throws_depth = Some(depth);
+        let problems = unhandled(&db, &caller, &options);
+        let calls: Vec<_> = problems
+            .iter()
+            .map(|problem| {
+                let range = problem.diagnostic.range;
+                &text[usize::from(range.start())..usize::from(range.end())]
+            })
+            .collect();
+        assert_eq!(calls, expected, "depth={depth}, {problems:?}");
+    }
+    // This same-file order populates summaries at different remaining depths;
+    // two's deeper summary must never leak into three's shallower call budget.
+    options.throws_depth = Some(2);
+    assert_eq!(unhandled(&db, &caller, &options).len(), 3);
+    options.throws_depth = Some(u32::MAX);
+    assert_eq!(options.exception_call_depth(), 64);
+    assert_eq!(unhandled(&db, &caller, &options).len(), 4);
+    options.throws_depth = None;
+    assert_eq!(options.exception_call_depth(), 16);
+}
+
+#[test]
+fn depth_budget_is_consistent_across_files_and_seeded_cycles() {
+    let (source, db, caller, mut options) = graph_project();
+    source.insert(
+        caller.clone(),
+        "<?php function outer(): void { \\Pipeline\\cycleA(); }",
+    );
+    for (depth, expected) in [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 1)] {
+        options.throws_depth = Some(depth);
+        assert_eq!(
+            unhandled(&db, &caller, &options).len(),
+            expected,
+            "depth={depth}"
+        );
+    }
+    // outer -> cycleA -> cycleB -> second -> first -> leaf is five edges.
+    options.unchecked_exceptions = Some(vec!["Domain\\Checked".into(), "RuntimeException".into()]);
     assert!(unhandled(&db, &caller, &options).is_empty());
 }

@@ -830,7 +830,8 @@ pub fn run_with(
             policy,
             &format!("{}:{:?}", profile.name, profile.source),
         )
-        .with_unchecked_exceptions(profile.groups.php_unchecked_exceptions.clone());
+        .with_unchecked_exceptions(profile.groups.php_unchecked_exceptions.clone())
+        .with_throws_depth(profile.groups.php_doc_throws_depth);
         if verbose >= 2 {
             let _ = writeln!(
                 out,
