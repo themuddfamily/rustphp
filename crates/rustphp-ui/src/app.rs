@@ -96,7 +96,7 @@ mod php_config_ui;
 mod php_orm_ui;
 mod php_profiler_ui;
 mod template_php_ui;
-pub(crate) use composer_ui::composer_json_diagnostics;
+pub(crate) use composer_ui::{composer_json_diagnostics, composer_unused_revision};
 #[cfg(test)]
 mod accessibility_connected_tests;
 mod accessibility_workspace;
