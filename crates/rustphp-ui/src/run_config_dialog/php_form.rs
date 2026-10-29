@@ -167,7 +167,11 @@ fn server_rows(ui: &mut egui::Ui, spec: &mut ConfigurationSpec) -> bool {
     );
     changed |= text_row(
         ui,
-        "Server URL",
+        if spec.kind == ConfigurationType::PhpWebPage {
+            "Server URL (fallback when no server is selected)"
+        } else {
+            "Server URL"
+        },
         &mut spec.php.server_url,
         "http://localhost:8000",
     );
