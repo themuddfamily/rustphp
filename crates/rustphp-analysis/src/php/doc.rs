@@ -2,8 +2,8 @@
 //! members (opt-in), `@param` names that match no parameter (with a rename
 //! fix when the mismatch is unambiguous), class names in PHPDoc types that
 //! resolve to nothing, tags without their required type, and checked
-//! exceptions thrown without a matching `@throws` ("Unhandled exception",
-//! with an "Add @throws" fix; `Error`, `LogicException` and
+//! exceptions thrown or declared by bounded local callees without a matching
+//! `@throws` ("Unhandled exception", with an "Add @throws" fix; `Error`, `LogicException` and
 //! `RuntimeException` subclasses are unchecked).
 
 use std::cell::RefCell;
@@ -113,37 +113,36 @@ fn direct_calls(body: &PhpSyntaxNode) -> Vec<PhpSyntaxNode> {
     calls
 }
 
+/// A declaration in this file whose dispatch target is known.
+struct LocalCallee {
+    name_range: TextRange,
+    throws: Vec<String>,
+}
+
 impl Cx<'_> {
-    /// Only one hop into a declaration in this file is considered. Calls on
-    /// dynamic receivers, inherited methods and overridable methods are not
-    /// evidence that a particular checked exception escapes.
-    fn local_callee_throws(&mut self, node: &PhpSyntaxNode) -> Vec<String> {
+    /// Dynamic receivers, inherited methods and overridable methods cannot
+    /// identify which declaration will run, so they do not enter the call tree.
+    fn local_callee(&mut self, node: &PhpSyntaxNode) -> Option<LocalCallee> {
         if let Some(call) = ast::FuncCall::cast(node.clone()) {
-            let Some(name) = call.name() else {
-                return Vec::new();
-            };
+            let name = call.name()?;
             let candidates = self
                 .names(node)
                 .resolve_function_or_constant(&name_text(name.syntax()), super::NameRole::Function);
-            return self
-                .db
-                .first_function(&candidates)
-                .filter(|function| function.location.path.as_path() == self.path)
-                .map_or_else(Vec::new, |function| function.throws.clone());
+            let function = self.db.first_function(&candidates)?;
+            return (function.location.path.as_path() == self.path).then(|| LocalCallee {
+                name_range: function.location.range,
+                throws: function.throws.clone(),
+            });
         }
         if let Some(call) = ast::MethodCall::cast(node.clone()) {
             let (Some(object), Some(name)) = (call.object(), call.name()) else {
-                return Vec::new();
+                return None;
             };
             if object.syntax().text() != "$this" {
-                return Vec::new();
+                return None;
             }
-            let Some(class) = self.enclosing_class(node) else {
-                return Vec::new();
-            };
-            let Some(method) = class.method(&name.name()) else {
-                return Vec::new();
-            };
+            let class = self.enclosing_class(node)?;
+            let method = class.method(&name.name())?;
             if method.magic
                 || method.is_abstract
                 || method.location.path.as_path() != self.path
@@ -151,11 +150,71 @@ impl Cx<'_> {
                     && !method.is_final
                     && !class.is_final)
             {
-                return Vec::new();
+                return None;
             }
-            return method.throws.clone();
+            return Some(LocalCallee {
+                name_range: method.location.range,
+                throws: method.throws.clone(),
+            });
         }
-        Vec::new()
+        None
+    }
+
+    /// Follow at most four same-file call edges, with a shared 256-declaration
+    /// budget and a path-local visited set to stop cycles. Only documented
+    /// exception types originate a propagation; nested catches stop each edge.
+    fn propagated_throws(
+        &mut self,
+        call: &PhpSyntaxNode,
+        remaining: usize,
+        visited: &mut Vec<TextRange>,
+        budget: &mut usize,
+    ) -> Vec<String> {
+        if remaining == 0 || *budget == 0 {
+            return Vec::new();
+        }
+        *budget -= 1;
+        let Some(mut callee) = self.local_callee(call) else {
+            return Vec::new();
+        };
+        if visited.contains(&callee.name_range) {
+            return Vec::new();
+        }
+        if remaining == 1 {
+            return callee.throws;
+        }
+        let Some(declaration) = self.root.descendants().take(16_384).find(|node| {
+            matches!(kind(node), Some(N::FunctionDecl | N::MethodDecl))
+                && node.children().any(|child| {
+                    kind(&child) == Some(N::Identifier) && child.text_range() == callee.name_range
+                })
+        }) else {
+            return callee.throws;
+        };
+        let Some(body) =
+            FunctionLike::cast(declaration.clone()).and_then(|function| function.body())
+        else {
+            return callee.throws;
+        };
+        visited.push(callee.name_range);
+        let names = self.names(&declaration);
+        for nested in direct_calls(body.syntax()) {
+            for exception in self.propagated_throws(&nested, remaining - 1, visited, budget) {
+                if !self.caught(&nested, &exception, &names)
+                    && !callee
+                        .throws
+                        .iter()
+                        .any(|known| known.eq_ignore_ascii_case(&exception))
+                {
+                    callee.throws.push(exception);
+                }
+            }
+            if *budget == 0 {
+                break;
+            }
+        }
+        visited.pop();
+        callee.throws
     }
 
     pub(super) fn doc_checks(&mut self, node: &PhpSyntaxNode) {
@@ -470,8 +529,19 @@ impl Cx<'_> {
                 missing.push((info.fqn.clone(), class.text_range()));
             }
         }
+        let mut budget = 256;
+        let mut visited: Vec<TextRange> = node
+            .children()
+            .find(|child| kind(child) == Some(N::Identifier))
+            .map(|name| name.text_range())
+            .into_iter()
+            .collect();
         for call in direct_calls(body.syntax()) {
-            for fqn in self.local_callee_throws(&call).into_iter().take(16) {
+            for fqn in self
+                .propagated_throws(&call, 4, &mut visited, &mut budget)
+                .into_iter()
+                .take(16)
+            {
                 let Some(info) = self.db.class(&fqn) else {
                     continue;
                 };

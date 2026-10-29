@@ -373,7 +373,7 @@ fn local_call_throws_fix_documents_only_the_callers_missing_the_tag() {
         .iter()
         .filter(|problem| problem.diagnostic.code == UNHANDLED_EXCEPTION)
         .collect();
-    assert_eq!(throws.len(), 2, "{}", render(text, &problems));
+    assert_eq!(throws.len(), 3, "{}", render(text, &problems));
     let fixed = rustphp_refactor::php::apply_edits(text, &throws[0].fixes[0].edits);
     assert!(fixed.contains("/**\n * Existing description.\n * @throws Checked\n */"));
     let corrected = db_with(&[(path.clone(), fixed)]);
@@ -388,10 +388,60 @@ fn local_call_throws_fix_documents_only_the_callers_missing_the_tag() {
 }
 
 #[test]
+fn multihop_documented_exceptions_stop_at_catches_and_fix_only_one_caller() {
+    let text = include_str!("../../tests/fixtures/php-inspections/phpdoc_multihop_throws.php");
+    let path = PathBuf::from("/project/phpdoc_multihop_throws.php");
+    let db = db_with(&[(path.clone(), text.into())]);
+    let problems = inspect(&db, &path);
+    let throws: Vec<_> = problems
+        .iter()
+        .filter(|problem| problem.diagnostic.code == UNHANDLED_EXCEPTION)
+        .collect();
+    assert_eq!(throws.len(), 4, "{}", render(text, &problems));
+    let fixed = rustphp_refactor::php::apply_edits(text, &throws[1].fixes[0].edits);
+    assert!(fixed.contains("/**\n * Another caller.\n * @throws Checked\n */"));
+    let corrected = db_with(&[(path.clone(), fixed)]);
+    assert_eq!(
+        inspect(&corrected, &path)
+            .iter()
+            .filter(|problem| problem.diagnostic.code == UNHANDLED_EXCEPTION)
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn propagation_stops_after_four_local_edges_and_on_cycles() {
+    let text = "<?php\nclass Checked extends \\Exception {}\n/** @throws Checked */\nfunction f0(): void { throw new Checked(); }\nfunction f1(): void { f0(); }\nfunction f2(): void { f1(); }\nfunction f3(): void { f2(); }\nfunction f4(): void { f3(); }\nfunction f5(): void { f4(); }\nfunction cycleA(): void { cycleB(); }\nfunction cycleB(): void { cycleA(); }\n";
+    let path = PathBuf::from("/project/throw_depth.php");
+    let db = db_with(&[(path.clone(), text.into())]);
+    let problems = inspect(&db, &path);
+    let rendered = render(text, &problems);
+    let throws: Vec<_> = rendered
+        .lines()
+        .filter(|line| line.contains(UNHANDLED_EXCEPTION))
+        .collect();
+    assert_eq!(throws.len(), 4, "{rendered}");
+    assert!(throws.iter().any(|line| line.starts_with("8:")));
+    assert!(!throws.iter().any(|line| line.starts_with("9:")));
+}
+
+#[test]
 fn unknown_and_dynamic_calls_do_not_claim_propagated_exceptions() {
     let text = "<?php\nnamespace CallDocs;\nfunction dynamic(callable $callback): void { $callback(); }\nfunction missing(): void { unknownLocalFunction(); }\n";
     let path = PathBuf::from("/project/phpdoc_dynamic_calls.php");
     let db = db_with(&[(path.clone(), text.into())]);
+    assert!(inspect(&db, &path)
+        .iter()
+        .all(|problem| problem.diagnostic.code != UNHANDLED_EXCEPTION));
+    let external = PathBuf::from("/project/external_throw.php");
+    let external_text = "<?php namespace CallDocs; /** @throws \\Exception */ function external(): void { throw new \\Exception(); }";
+    let local = "<?php namespace CallDocs; function local(): void { external(); }";
+    let db = db_with(&[
+        (path.clone(), local.into()),
+        (external, external_text.into()),
+    ]);
+    assert!(!db.function("CallDocs\\external").unwrap().throws.is_empty());
     assert!(inspect(&db, &path)
         .iter()
         .all(|problem| problem.diagnostic.code != UNHANDLED_EXCEPTION));
