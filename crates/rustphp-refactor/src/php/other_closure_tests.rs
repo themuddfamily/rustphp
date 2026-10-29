@@ -123,3 +123,54 @@ fn creation_and_invocation_expressions_are_not_eagerly_evaluated_or_duplicated()
         output.contains("private function invokeExtracted(&$x, object $arg = new Token()): object")
     );
 }
+
+#[test]
+fn dominating_straight_line_local_initializers_support_arrow_captures() {
+    for source in [
+        "<?php class C { function make() { $items = load(); return fn(): int => count($items); } }",
+        "<?php class C { function make($ok) { if ($ok) { $items = load(); return fn(): int => count($items); } } }",
+        "<?php class C { function make() { $items = []; { return fn(): int => count($items); } } }",
+    ] {
+        let (_, output) = convert(source, "fn", "countItems").unwrap();
+        assert!(output.contains("fn(): int => $this->countItems($items)"));
+        assert!(output.contains("private function countItems(&$items): int"));
+        assert_eq!(output.matches("load()").count(), source.matches("load()").count());
+    }
+}
+
+#[test]
+fn foreach_and_catch_bindings_dominate_only_their_bodies() {
+    for source in [
+        "<?php class C { function make($items) { foreach ($items as $item) { $f = fn() => $item; } } }",
+        "<?php class C { function make($items) { foreach ($items as $key => &$item) { $f = fn() => [$key, $item]; } } }",
+        "<?php class C { function make($items) { foreach ($items as $item) $f = fn() => $item; } }",
+        "<?php class C { function make() { try { fail(); } catch (RuntimeException $error) { return fn() => $error->getMessage(); } } }",
+    ] {
+        assert!(convert(source, "fn", "handle").is_ok(), "{source}");
+    }
+    for source in [
+        "<?php class C { function make($items) { foreach ($items as $item) {} return fn() => false ? $item : null; } }",
+        "<?php class C { function make() { try { fail(); } catch (RuntimeException $error) {} return fn() => false ? $error : null; } }",
+        "<?php class C { function make($items) { foreach ([fn() => false ? $item : null] as $item) {} } }",
+    ] {
+        assert!(convert(source, "fn", "handle").is_err(), "{source}");
+    }
+}
+
+#[test]
+fn ambiguous_or_non_dominating_initializers_keep_lazy_undefined_reads_guarded() {
+    for source in [
+        "<?php class C { function make($ok) { if ($ok) { $items = []; } return fn() => false ? $items : null; } }",
+        "<?php class C { function make($ok) { $ok && ($items = []); return fn() => false ? $items : null; } }",
+        "<?php class C { function make() { $f = fn() => false ? $items : null; $items = []; return $f; } }",
+        "<?php class C { function make() { $items = [fn() => false ? $items : null]; } }",
+        "<?php class C { function make() { goto later; $items = []; later: return fn() => false ? $items : null; } }",
+        "<?php class C { function make() { $items = []; unset($items); return fn() => false ? $items : null; } }",
+        "<?php class C { function make() { $items = []; eval($code); return fn() => false ? $items : null; } }",
+        "<?php class C { function make() { $items = []; extract($data); return fn() => false ? $items : null; } }",
+        "<?php class C { function make() { $items = []; $$name = 1; return fn() => false ? $items : null; } }",
+        "<?php class C { function make() { $items = []; include 'mutate.php'; return fn() => false ? $items : null; } }",
+    ] {
+        assert!(convert(source, "fn", "countItems").is_err(), "{source}");
+    }
+}
