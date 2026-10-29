@@ -11,6 +11,182 @@ use rustphp_run::php::quality::{
     self, Finding, FindingSeverity, QualityTool, QualityToolsSettings, ToolConfig,
 };
 use rustphp_run::php::PhpInterpreterRegistry;
+use std::io::Read;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+struct OwnedQualityChild {
+    child: Child,
+    tree: rustphp_run::ProcessTree,
+}
+
+impl Drop for OwnedQualityChild {
+    fn drop(&mut self) {
+        self.tree.force(&mut self.child);
+    }
+}
+
+/// Run only this job's process tree; a cancelled task ends the live tool and
+/// its children rather than waiting for the configured quality-tool timeout.
+fn owned_quality_output(
+    command: &quality::ToolCommand,
+    timeout: Duration,
+    progress: &rustphp_core::ProgressReporter,
+) -> Result<quality::ToolOutput, String> {
+    if progress.is_cancelled() {
+        return Err("PHP quality job cancelled".into());
+    }
+    let mut process = Command::new(&command.program);
+    process
+        .args(&command.args)
+        .current_dir(&command.cwd)
+        .envs(command.env.iter().cloned())
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    rustphp_run::ProcessTree::prepare(&mut process);
+    let mut child = process
+        .spawn()
+        .map_err(|error| format!("Cannot run {}: {error}", command.program.display()))?;
+    let tree = match rustphp_run::ProcessTree::new(&mut child) {
+        Ok(tree) => tree,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error.to_string());
+        }
+    };
+    let reader = |mut pipe: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut output = Vec::new();
+            let _ = pipe.read_to_end(&mut output);
+            output
+        })
+    };
+    let stdout = reader(Box::new(child.stdout.take().expect("piped stdout")));
+    let stderr = reader(Box::new(child.stderr.take().expect("piped stderr")));
+    let mut owner = OwnedQualityChild { child, tree };
+    let started = Instant::now();
+    let mut cancelled = false;
+    let mut timed_out = false;
+    let status = loop {
+        cancelled |= progress.is_cancelled();
+        timed_out |= started.elapsed() >= timeout;
+        if cancelled || timed_out {
+            owner.tree.request_force();
+        }
+        match owner.tree.poll(&mut owner.child) {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(error) => {
+                owner.tree.force(&mut owner.child);
+                return Err(error.to_string());
+            }
+        }
+    };
+    drop(owner);
+    let output = quality::ToolOutput {
+        stdout: String::from_utf8_lossy(&stdout.join().unwrap_or_default()).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned(),
+        code: status.and_then(|status| status.code()),
+    };
+    if cancelled || progress.is_cancelled() {
+        Err("PHP quality job cancelled".into())
+    } else if timed_out {
+        Err(format!(
+            "{} timed out after {}s",
+            command.tool.label(),
+            timeout.as_secs()
+        ))
+    } else {
+        Ok(output)
+    }
+}
+
+fn analyze_owned(
+    tool: QualityTool,
+    config: &ToolConfig,
+    root: &Path,
+    files: &[PathBuf],
+    registry: &PhpInterpreterRegistry,
+    trusted: bool,
+    progress: &rustphp_core::ProgressReporter,
+) -> Result<Vec<Finding>, String> {
+    let command = quality::tool_command(
+        tool,
+        config,
+        root,
+        quality::Purpose::Analyze(files),
+        registry,
+        trusted,
+    )?;
+    let output = owned_quality_output(
+        &command,
+        Duration::from_secs(config.timeout_secs.max(1)),
+        progress,
+    )?;
+    let mut findings =
+        quality::parse_output(tool, &output.stdout, root, config).map_err(|error| {
+            let detail = output
+                .stderr
+                .lines()
+                .rev()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or("");
+            format!("{}: {error} {detail}", tool.label())
+        })?;
+    if !command.mapper.is_empty() {
+        for finding in &mut findings {
+            finding.path = command.mapper.map(&finding.path);
+        }
+    }
+    Ok(findings)
+}
+
+fn format_owned(
+    tool: QualityTool,
+    config: &ToolConfig,
+    root: &Path,
+    path: &Path,
+    text: &str,
+    registry: &PhpInterpreterRegistry,
+    trusted: bool,
+    progress: &rustphp_core::ProgressReporter,
+) -> Result<String, String> {
+    let dir = tempfile::Builder::new()
+        .prefix("php-quality-")
+        .tempdir()
+        .map_err(|error| error.to_string())?;
+    let copy = dir.path().join(path.file_name().unwrap_or_default());
+    std::fs::write(&copy, text).map_err(|error| error.to_string())?;
+    let command = quality::tool_command(
+        tool,
+        config,
+        root,
+        quality::Purpose::Fix(&copy),
+        registry,
+        trusted,
+    )?;
+    let output = owned_quality_output(
+        &command,
+        Duration::from_secs(config.timeout_secs.max(1)),
+        progress,
+    )?;
+    let ok = match tool {
+        QualityTool::Phpcs => matches!(output.code, Some(0..=2)),
+        _ => output.code == Some(0),
+    };
+    if !ok {
+        return Err(format!(
+            "{} failed ({:?}): {}",
+            tool.label(),
+            output.code,
+            output.stderr.trim()
+        ));
+    }
+    std::fs::read_to_string(copy).map_err(|error| error.to_string())
+}
 
 /// How long a clean PHP editor must be idle before the tools run.
 const IDLE: std::time::Duration = std::time::Duration::from_millis(1500);
@@ -126,9 +302,8 @@ pub(super) fn finding_range(text: &str, finding: &Finding) -> TextRange {
 }
 
 impl IdeApp {
-    /// Discard queued quality work when project trust is revoked. A worker
-    /// already inside a tool exits through its bounded process timeout; no
-    /// later tool from that job may start or publish stale findings.
+    /// Cancel queued jobs and terminate their running, owned quality-tool
+    /// process trees promptly when project trust is revoked.
     pub(super) fn cancel_php_quality(&mut self) {
         for job in self.php_quality.jobs.drain(..) {
             job.handle.cancel();
@@ -193,7 +368,14 @@ impl IdeApp {
         }
         let key = (tab.state.doc.identity(), tab.state.doc.version());
         self.php_quality.analysed.insert(key);
-        self.php_quality.jobs.retain(|job| job.path != path);
+        self.php_quality.jobs.retain(|job| {
+            if job.path == path {
+                job.handle.cancel();
+                false
+            } else {
+                true
+            }
+        });
         let text = tab.state.doc.text();
         let file = path.clone();
         let trusted = !self.project_safe_mode();
@@ -212,20 +394,22 @@ impl IdeApp {
                 for (tool, config) in tools {
                     progress.check()?;
                     progress.set_text(tool.label());
-                    match quality::analyze(
+                    match analyze_owned(
                         tool,
                         &config,
                         &root,
                         std::slice::from_ref(&file),
                         &registry,
                         trusted,
+                        &progress,
                     ) {
                         Ok(findings) => {
                             let findings: Vec<Finding> =
                                 findings.into_iter().filter(|f| f.path == file).collect();
                             if tool.fixes() && !findings.is_empty() {
-                                if let Ok(fixed) = quality::format_text(
+                                if let Ok(fixed) = format_owned(
                                     tool, &config, &root, &file, &text, &registry, trusted,
+                                    &progress,
                                 ) {
                                     if fixed != text {
                                         analysis.fixed.push((tool, fixed));
@@ -449,7 +633,8 @@ impl IdeApp {
                 }
                 progress.set_text(tool.label());
                 let findings =
-                    match quality::analyze(tool, &config, &root, &files, &registry, trusted) {
+                    match analyze_owned(tool, &config, &root, &files, &registry, trusted, progress)
+                    {
                         Ok(findings) => findings,
                         Err(error) => {
                             log::warn!("{error}");
@@ -732,6 +917,64 @@ mod tests {
     use super::*;
 
     const SAMPLE: &str = include_str!("../../../rustphp-run/tests/fixtures/php_quality/Sample.php");
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelled_quality_job_kills_only_its_owned_process_tree() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::Builder::new()
+            .prefix("qt-cancel-")
+            .tempdir()
+            .unwrap();
+        let root = dir.path();
+        let marker = root.join("started");
+        let late = root.join("late");
+        let unrelated = root.join("unrelated");
+        let executable = root.join("quality.sh");
+        std::fs::write(
+            &executable,
+            "#!/bin/sh\nprintf started > \"$1\"\nsleep 30\nprintf late > \"$2\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut other = Command::new("sh")
+            .args(["-c", "sleep 0.2; printf ok > \"$1\"", "unrelated"])
+            .arg(&unrelated)
+            .spawn()
+            .unwrap();
+        let command = quality::ToolCommand {
+            tool: QualityTool::Phpcs,
+            program: executable,
+            args: vec![
+                marker.to_string_lossy().into_owned(),
+                late.to_string_lossy().into_owned(),
+            ],
+            cwd: root.to_path_buf(),
+            env: Vec::new(),
+            mapper: Default::default(),
+        };
+        let progress = rustphp_core::ProgressReporter::new();
+        let cancel = progress.token().clone();
+        let worker = std::thread::spawn(move || {
+            owned_quality_output(&command, Duration::from_secs(30), &progress)
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !marker.exists() {
+            assert!(Instant::now() < deadline, "quality child did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let started = Instant::now();
+        cancel.cancel();
+        assert!(worker.join().unwrap().unwrap_err().contains("cancelled"));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(other.wait().unwrap().success());
+        assert!(unrelated.exists(), "unrelated process was interrupted");
+        assert!(
+            !late.exists(),
+            "cancelled quality tool wrote after trust loss"
+        );
+    }
 
     /// A scratch project inside the quality-tool fixture (tools in `vendor/bin`).
     fn project() -> Option<(tempfile::TempDir, PathBuf)> {
