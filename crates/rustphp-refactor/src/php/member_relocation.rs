@@ -152,6 +152,17 @@ pub(super) fn relocate(
         }
     }
     // PHPDoc has its own name grammar. Do not silently rebind an annotation.
+    if text[range].contains("/**")
+        && text[range].contains('@')
+        && text[range]
+            .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+            .any(|word| matches!(word, "self" | "parent"))
+    {
+        return Err(
+            "Contextual self/parent PHPDoc types require explicit normalization before relocation"
+                .into(),
+        );
+    }
     if !same_namespace && text[range].contains("/**") && text[range].contains('@') {
         return Err(
             "PHPDoc type names need explicit relocation across different import contexts".into(),
