@@ -743,7 +743,7 @@ mod php_only_tests {
     }
 
     #[test]
-    fn php_only_structural_routes_reject_unsupported_engines_and_filters() {
+    fn php_only_structural_routes_reject_python_engine() {
         let mut app = IdeApp::new(Settings::default(), None);
         let mut state = StructuralState::default();
         app.structural_search(&mut state);
@@ -757,26 +757,82 @@ mod php_only_tests {
             .error
             .as_deref()
             .is_some_and(|error| error.contains("PHP project")));
+    }
+}
 
-        app.push_tab(crate::editor::EditorState::from_text(
-            "<?php $user->save();",
-            Language::Php,
-        ));
-        state.pattern = "$o$->save()".into();
-        state
-            .options
-            .constraints
-            .insert("o".into(), structural::Constraint::default());
-        app.structural_search(&mut state);
-        assert_eq!(
-            state.error.as_deref(),
-            Some("PHP structural placeholder filters are not supported")
+#[cfg(test)]
+mod native_filter_regressions {
+    use super::*;
+
+    #[test]
+    fn filtered_native_search_replaces_only_matching_receiver_and_keeps_disk_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("sample.php");
+        let source = "<?php\nclass User { function save() {} function persist() {} }\n$user = new User; $other = new User;\n$user->save(); $other->save();\n";
+        std::fs::write(&path, source).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        let mut app = IdeApp::new(settings, Some(root.path().to_path_buf()));
+        app.open_file(&path);
+        let mut state = StructuralState {
+            pattern: "$receiver$->save()".into(),
+            replacement: "$receiver$->persist()".into(),
+            ..Default::default()
+        };
+        state.options.constraints.insert(
+            "receiver".into(),
+            structural::Constraint {
+                regex: Some(r"^\$user$".into()),
+                type_regex: Some("^User$".into()),
+                ..Default::default()
+            },
         );
-        assert!(state.results.is_empty());
-        assert_eq!(app.structural_replace_all(&mut state), 0);
+        app.structural_search(&mut state);
+        assert!(state.error.is_none(), "{:?}", state.error);
+        assert_eq!(state.results.len(), 1);
+        assert_eq!(app.structural_replace_all(&mut state), 1);
+        let editor = &mut app.tabs[app.active.unwrap()].state;
         assert_eq!(
-            state.error.as_deref(),
-            Some("PHP structural placeholder filters are not supported")
+            editor.doc.text(),
+            source.replace("$user->save()", "$user->persist()")
+        );
+        assert!(editor.undo());
+        assert_eq!(editor.doc.text(), source);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+    }
+
+    #[test]
+    fn closed_native_search_and_replace_honor_php_declared_encoding() {
+        let root = tempfile::tempdir().unwrap();
+        let anchor = root.path().join("anchor.php");
+        let path = root.path().join("legacy.php");
+        let codec = rustphp_text::Encoding::Legacy(rustphp_text::LegacyCodec::Iso8859_15);
+        let source = "<?php\r\ndeclare(encoding='ISO-8859-15');\r\nlegacy('€');\r\n";
+        std::fs::write(&anchor, "<?php\n").unwrap();
+        std::fs::write(&path, codec.encode(source).unwrap()).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        let mut app = IdeApp::new(settings, Some(root.path().to_path_buf()));
+        app.open_file(&anchor);
+        let mut state = StructuralState {
+            pattern: "legacy($value$)".into(),
+            replacement: "modern($value$)".into(),
+            ..Default::default()
+        };
+        state.options.constraints.insert(
+            "value".into(),
+            structural::Constraint {
+                type_regex: Some("^string$".into()),
+                ..Default::default()
+            },
+        );
+        app.structural_search(&mut state);
+        assert!(state.error.is_none(), "{:?}", state.error);
+        assert_eq!(state.results.len(), 1);
+        assert_eq!(app.structural_replace_all(&mut state), 1);
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            codec.encode(&source.replace("legacy(", "modern(")).unwrap()
         );
     }
 }
