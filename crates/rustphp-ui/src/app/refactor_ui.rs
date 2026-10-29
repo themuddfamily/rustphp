@@ -22,6 +22,7 @@ pub(super) fn file_op_paths(ops: &[FileOp]) -> Vec<PathBuf> {
 
 /// Applies refactoring edits to a file that is not open, refusing (rather
 /// than panicking or corrupting it) when they do not fit its current text.
+#[cfg(test)]
 pub(super) fn edit_closed_file(path: &Path, edits: &[(TextRange, String)]) -> Result<(), String> {
     transform_closed_file(path, false, |text| {
         rustphp_syntax::printer::apply_text_edits(text, edits)

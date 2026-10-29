@@ -4,16 +4,16 @@ use std::path::{Component, Path, PathBuf};
 
 use rustphp_core::{TextRange, TextSize};
 use rustphp_semantic::php::names::NameContext;
-use rustphp_semantic::php::{Resolved, resolve_at};
+use rustphp_semantic::php::{resolve_at, Resolved};
 use rustphp_syntax::php::ast::{ConstDecl, PhpAstNode, UseDecl, UseKind};
 use rustphp_syntax::php::query::significant_token_at;
 use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T};
 
 use super::super::occurrences::{
-    Occurrence, OccurrenceKind, Search, Symbol, occurrences, symbol_at,
+    occurrences, symbol_at, Occurrence, OccurrenceKind, Search, Symbol,
 };
 use super::super::syntax::{kind, range, sig_tokens, tkind, trimmed_range};
-use super::super::{EditSet, FileOp, PhpRefactoring, PhpWorkspace, apply_edits, is_namespace_name};
+use super::super::{apply_edits, is_namespace_name, EditSet, FileOp, PhpRefactoring, PhpWorkspace};
 
 /// Input snapshots must be checked immediately before applying the entire plan.
 /// `None` means the path must still be absent, including unsaved editor buffers.

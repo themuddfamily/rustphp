@@ -184,29 +184,26 @@ fn rejects_collisions_ambiguous_declarations_and_unproven_fallbacks() {
         ("/p/source.php", "<?php namespace A; function work() {}"),
         ("/p/existing.php", "<?php namespace B; function WORK() {}"),
     ]);
-    assert!(
-        f.plan("work()", "B", "/p/target.php")
-            .unwrap_err()
-            .contains("already declares")
-    );
+    assert!(f
+        .plan("work()", "B", "/p/target.php")
+        .unwrap_err()
+        .contains("already declares"));
     let f = Fixture::new(&[
         ("/p/source.php", "<?php namespace A; function work() {}"),
         ("/p/duplicate.php", "<?php namespace A; function WORK() {}"),
     ]);
-    assert!(
-        f.plan("work()", "B", "/p/target.php")
-            .unwrap_err()
-            .contains("ambiguous")
-    );
+    assert!(f
+        .plan("work()", "B", "/p/target.php")
+        .unwrap_err()
+        .contains("ambiguous"));
     let f = Fixture::new(&[(
         "/p/source.php",
         "<?php namespace A; function work() { return unknown(); }",
     )]);
-    assert!(
-        f.plan("work()", "B", "/p/target.php")
-            .unwrap_err()
-            .contains("Cannot prove")
-    );
+    assert!(f
+        .plan("work()", "B", "/p/target.php")
+        .unwrap_err()
+        .contains("Cannot prove"));
 }
 
 #[test]
@@ -222,11 +219,10 @@ fn rejects_lexical_runtime_changes_and_multi_constant_or_conditional_moves() {
         "/p/source.php",
         "<?php namespace A; const VALUE = 1, OTHER = 2;",
     )]);
-    assert!(
-        f.plan("VALUE =", "B", "/p/target.php")
-            .unwrap_err()
-            .contains("multi-constant")
-    );
+    assert!(f
+        .plan("VALUE =", "B", "/p/target.php")
+        .unwrap_err()
+        .contains("multi-constant"));
     let f = Fixture::new(&[
         (
             "/p/source.php",
@@ -234,11 +230,10 @@ fn rejects_lexical_runtime_changes_and_multi_constant_or_conditional_moves() {
         ),
         ("/p/target.php", "<?php namespace B;"),
     ]);
-    assert!(
-        f.plan("work()", "B", "/p/target.php")
-            .unwrap_err()
-            .contains("strict_types")
-    );
+    assert!(f
+        .plan("work()", "B", "/p/target.php")
+        .unwrap_err()
+        .contains("strict_types"));
     assert!(f.plan("work()", "B", "/p/../escape.php").is_err());
 }
 
@@ -305,20 +300,18 @@ fn preserves_same_namespace_dependencies_and_refuses_target_alias_collisions() {
     assert!(moved.contains("\\A\\help()"));
     assert!(moved.contains("\\A\\LIMIT"));
     assert!(f.after(&p, "/p/source.php").contains("const LIMIT = 4"));
-    assert!(
-        f.plan("work()", "B", "/p/target.php")
-            .unwrap_err()
-            .contains("import already binds")
-    );
+    assert!(f
+        .plan("work()", "B", "/p/target.php")
+        .unwrap_err()
+        .contains("import already binds"));
     let f = Fixture::new(&[(
         "/p/source.php",
         "<?php namespace A; const VALUE = 1; const OTHER = VALUE + 1;",
     )]);
-    assert!(
-        f.plan("VALUE =", "B", "/p/moved.php")
-            .unwrap_err()
-            .contains("initializer depends")
-    );
+    assert!(f
+        .plan("VALUE =", "B", "/p/moved.php")
+        .unwrap_err()
+        .contains("initializer depends"));
 }
 
 #[test]
@@ -330,20 +323,18 @@ fn no_metadata_warns_about_manual_bootstrap_and_complex_docs_are_not_silently_re
         "/p/source.php",
         "<?php namespace A; /** @template T of Item @param T $x */ function work($x) {}",
     )]);
-    assert!(
-        f.plan("work(", "B", "/p/moved.php")
-            .unwrap_err()
-            .contains("@template")
-    );
+    assert!(f
+        .plan("work(", "B", "/p/moved.php")
+        .unwrap_err()
+        .contains("@template"));
     let f = Fixture::new(&[(
         "/p/source.php",
         "<?php namespace A; function work() { include 'relative.php'; }",
     )]);
-    assert!(
-        f.plan("work()", "B", "/p/moved.php")
-            .unwrap_err()
-            .contains("include/eval")
-    );
+    assert!(f
+        .plan("work()", "B", "/p/moved.php")
+        .unwrap_err()
+        .contains("include/eval"));
 }
 
 #[test]

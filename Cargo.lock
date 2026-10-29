@@ -6088,6 +6088,7 @@ dependencies = [
  "rustphp-semantic",
  "rustphp-syntax",
  "rustphp-text",
+ "serde_json",
  "tempfile",
 ]
 
