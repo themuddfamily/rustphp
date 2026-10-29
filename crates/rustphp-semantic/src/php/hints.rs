@@ -92,7 +92,14 @@ pub fn inlay_hints(db: &PhpDb, path: &Path, options: HintOptions) -> Vec<InlayHi
         }
         if matches!(
             k,
-            Some(N::MethodCall | N::NullsafeMethodCall | N::PropertyFetch)
+            Some(
+                N::MethodCall
+                    | N::NullsafeMethodCall
+                    | N::StaticCall
+                    | N::FuncCall
+                    | N::PropertyFetch
+                    | N::NullsafePropertyFetch
+            )
         ) {
             chain_hint(&text, unit_of(&node), &node, &mut out);
         }
@@ -262,7 +269,8 @@ fn assignment_hint(unit: &Unit, assign: &PhpSyntaxNode, out: &mut Vec<InlayHint>
     });
 }
 
-/// `$q->where(…)⏎ ->orderBy(…)⏎ ->get()`: the type at each line end.
+/// `$q->where(…)⏎ ->orderBy(…)`, `Factory::make()⏎ ->run()`:
+/// the resolved type of the receiver at each continued method-chain line.
 fn chain_hint(text: &str, unit: &Unit, node: &PhpSyntaxNode, out: &mut Vec<InlayHint>) {
     let Some(parent) = node.parent() else { return };
     if !matches!(
@@ -638,6 +646,33 @@ mod tests {
             },
         );
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn factory_method_chains_show_only_resolved_result_types() {
+        let library = "<?php namespace App; class Chain { public static function start(): Chain {} public function next(): Chain {} } function make(): Chain {}";
+        let db = db(&[("/p/Chain.php", library)]);
+        let code = "<?php namespace App; function run() {\n    $a = Chain::start()\n        ->next();\n    $b = make()\n        ->next();\n    $c = missingFactory()\n        ->next();\n}\n";
+        db.set_overlay("/p/chain.php", code);
+        let hints = inlay_hints(
+            &db,
+            Path::new("/p/chain.php"),
+            HintOptions {
+                parameters: true,
+                types: true,
+            },
+        );
+        let type_at = |needle: &str| {
+            let at = code.find(needle).unwrap() + needle.len();
+            hints
+                .iter()
+                .find(|hint| usize::from(hint.offset) == at && hint.kind == InlayKind::Type)
+                .map(|hint| hint.label.as_str())
+        };
+        assert_eq!(type_at("Chain::start()"), Some(" Chain"));
+        assert_eq!(type_at("make()"), Some(" Chain"));
+        assert_eq!(type_at("missingFactory()"), None);
+        assert!(hints.iter().all(|hint| !hint.label.contains("mixed")));
     }
 
     #[test]
