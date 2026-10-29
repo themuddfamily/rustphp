@@ -58,6 +58,7 @@ pub(super) fn expand(
     call: &PhpSyntaxNode,
     declaring_class: Option<&str>,
     used: &mut HashSet<String>,
+    allow_expression: bool,
 ) -> Result<(TextRange, String), String> {
     let site_root = call
         .ancestors()
@@ -115,28 +116,34 @@ pub(super) fn expand(
         );
     }
     let parent = call.parent().ok_or("The call has no statement context")?;
-    let (statement, consumer) = match kind(&parent) {
-        Some(N::ExprStmt) => (parent.clone(), None),
-        Some(N::ReturnStmt) => (parent.clone(), Some("return".to_string())),
+    let context = match kind(&parent) {
+        Some(N::ExprStmt) => Some((parent.clone(), None)),
+        Some(N::ReturnStmt) => Some((parent.clone(), Some("return".to_string()))),
         Some(N::AssignExpr) if parent.children().last().as_ref() == Some(call) => {
             let target = parent.first_child().ok_or("Missing assignment target")?;
-            if kind(&target) != Some(N::Variable)
-                || !sig_tokens(&parent).any(|token| token.text() == "=")
+            if kind(&target) == Some(N::Variable)
+                && sig_tokens(&parent).any(|token| token.text() == "=")
             {
-                return Err(
-                    "Only a plain local-variable assignment can consume an inlined result".into(),
-                );
+                parent
+                    .parent()
+                    .filter(|node| kind(node) == Some(N::ExprStmt))
+                    .map(|statement| {
+                        (
+                            statement,
+                            Some(site_text[trimmed_range(&target)].to_string()),
+                        )
+                    })
+            } else {
+                None
             }
-            let statement = parent
-                .parent()
-                .filter(|node| kind(node) == Some(N::ExprStmt))
-                .ok_or("Nested assignment calls cannot be expanded safely")?;
-            (
-                statement,
-                Some(site_text[trimmed_range(&target)].to_string()),
-            )
         }
-        _ => return Err(
+        _ => None,
+    };
+    let expression_context = context.is_none();
+    let (statement, consumer) = match context {
+        Some(context) => context,
+        None if allow_expression => (call.clone(), None),
+        None => return Err(
             "This body needs a standalone call, a plain assignment, or a direct return statement"
                 .into(),
         ),
@@ -145,6 +152,11 @@ pub(super) fn expand(
         .children()
         .find(|node| kind(node) == Some(N::ParamList))
         .ok_or("Missing parameter list")?;
+    if sig_tokens(&parameter_node).any(|token| tkind(&token).is_magic_constant()) {
+        return Err(
+            "Magic constants in parameter defaults need their original declaration context".into(),
+        );
+    }
     let parameters = decl_text[trimmed_range(&parameter_node)].to_string();
     let return_node = decl
         .children()
@@ -154,6 +166,13 @@ pub(super) fn expand(
         .map(|node| decl_text[trimmed_range(node)].trim().to_string())
         .unwrap_or_default();
     let result_type = return_type.trim_start_matches(':').trim();
+    if result_type
+        .split(|character: char| !character.is_alphanumeric() && character != '_')
+        .any(|word| word.eq_ignore_ascii_case("static"))
+    {
+        return Err("Late static return types must keep their original called-class scope".into());
+    }
+
     let static_method = decl
         .children_with_tokens()
         .filter_map(|element| element.into_token())
@@ -187,6 +206,18 @@ pub(super) fn expand(
     } else {
         None
     };
+    if kind(call) == Some(N::MethodCall) {
+        let mut receiver = call.first_child();
+        while let Some(node) = receiver {
+            if matches!(
+                kind(&node),
+                Some(N::NullsafeMethodCall | N::NullsafePropertyFetch)
+            ) {
+                return Err("An ordinary method call after an earlier nullsafe receiver chain must keep its original short-circuit boundary".into());
+            }
+            receiver = node.first_child();
+        }
+    }
     let receiver = receiver_text(site_text, call);
     if declaring_class.is_some() && !static_method && receiver.is_none() {
         return Err("An instance method needs an explicit object receiver".into());
@@ -211,6 +242,21 @@ pub(super) fn expand(
         if tkind(&token) == T::Variable {
             used.insert(token.text().trim_start_matches('$').into());
         }
+    }
+    if expression_context {
+        return expression_invocation(
+            decl_text,
+            block,
+            site_text,
+            call,
+            declaring_class,
+            static_method,
+            static_class.as_deref(),
+            receiver.as_deref(),
+            &parameters,
+            &return_type,
+            used,
+        );
     }
     let result = fresh(used, "result");
     let function = fresh(used, "callable");
@@ -417,4 +463,67 @@ pub(super) fn expand(
         .replace("\r\n", "\n")
         .replace('\n', &format!("{newline}{indent}"));
     Ok((trimmed_range(&statement), content))
+}
+
+/// Value expressions keep raw arguments outside the receiver-binding factory.
+/// PHP itself evaluates each argument once, in the caller's original lexical
+/// context, then enforces the copied parameter and return signature.
+#[allow(clippy::too_many_arguments)]
+fn expression_invocation(
+    decl_text: &str,
+    block: &PhpSyntaxNode,
+    site_text: &str,
+    call: &PhpSyntaxNode,
+    class: Option<&str>,
+    static_method: bool,
+    static_class: Option<&str>,
+    receiver: Option<&str>,
+    parameters: &str,
+    return_type: &str,
+    used: &mut HashSet<String>,
+) -> Result<(TextRange, String), String> {
+    let list = call
+        .children()
+        .find(|node| kind(node) == Some(N::ArgList))
+        .ok_or("Missing argument list")?;
+    if sig_tokens(&list).any(|token| tkind(&token) == T::Ellipsis) {
+        return Err("Unpacked or first-class-callable arguments need their original call".into());
+    }
+    let arguments = &site_text[trimmed_range(&list)];
+    let (_, body) = body_text(decl_text, block)?;
+    let anonymous = format!(
+        "{}function{parameters}{return_type} {{{body}}}",
+        if class.is_none() || static_method {
+            "static "
+        } else {
+            ""
+        }
+    );
+    let value = match class {
+        None => format!("({anonymous}){arguments}"),
+        Some(class) => {
+            let object = fresh(used, "receiver");
+            let nullable = kind(call) == Some(N::NullsafeMethodCall);
+            let binding = format!(
+                "\\Closure::bind({anonymous}, {}, {})",
+                if static_method { "null" } else { &object },
+                string(class)
+            );
+            let (factory_parameter, actual_receiver, checks) = match receiver {
+                Some(receiver) => {
+                    let mut checks = if nullable { format!("if ({object} === null) {{ return null; }} ") } else { String::new() };
+                    checks.push_str(&format!("if (!\\is_object({object})) {{ throw new \\Error('The inlined method receiver is not an object'); }} "));
+                    (object.clone(), receiver.to_string(), checks)
+                }
+                None => (String::new(), String::new(), format!("if (!\\class_exists({})) {{ throw new \\Error('The inlined declaring class is unavailable'); }} ", string(static_class.unwrap_or(class)))),
+            };
+            let factory = format!("(static function({factory_parameter}) {{ {checks}return {binding}; }})({actual_receiver})");
+            if nullable {
+                format!("({factory})?->__invoke{arguments}")
+            } else {
+                format!("({factory}){arguments}")
+            }
+        }
+    };
+    Ok((trimmed_range(call), format!("({value})")))
 }

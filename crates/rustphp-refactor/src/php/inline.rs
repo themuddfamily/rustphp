@@ -1,6 +1,5 @@
 //! Inline Variable / Constant / Method (Function) for PHP.
 
-use std::collections::HashMap;
 use std::path::Path;
 
 use rustphp_core::{TextRange, TextSize};
@@ -13,7 +12,7 @@ use rustphp_syntax::php::{
 use super::occurrences::{call_sites, occurrences, symbol_at, OccurrenceKind, Search, Symbol};
 use super::syntax::{
     child_token, indent_at, is_scope, kind, needs_parens, scope_of, sig_tokens, statement_deletion,
-    statement_of, tkind, trimmed_range,
+    tkind, trimmed_range,
 };
 use super::{EditSet, PhpRefactoring, PhpWorkspace};
 
@@ -269,16 +268,9 @@ pub fn inline_constant(
     })
 }
 
-/// The body of a function-like suitable for inlining.
-enum Body {
-    /// `return <expr>;`
-    Expression(PhpSyntaxNode),
-    /// Complete bodies with scoped locals and structured/native exits.
-    Scoped,
-}
-
 /// Inline Method / Function: replaces calls with the body. Bodies made of a
-/// single `return expr;` inline anywhere; full bodies expand standalone calls,
+/// single `return expr;` use checked scoped invocations in value expressions;
+/// full bodies expand standalone calls,
 /// assignments and direct returns with isolated locals and preserved exits.
 /// `this_call_only` keeps the declaration.
 pub fn inline_method(
@@ -332,26 +324,6 @@ pub fn inline_method(
             );
         }
     }
-    let params: Vec<(String, Option<String>)> = decl
-        .children()
-        .find(|c| kind(c) == Some(N::ParamList))
-        .map(|l| {
-            l.children()
-                .filter(|p| kind(p) == Some(N::Param))
-                .map(|p| {
-                    let name = sig_tokens(&p)
-                        .find(|t| tkind(t) == T::Variable)
-                        .map(|t| t.text()[1..].to_string())
-                        .unwrap_or_default();
-                    let default = p
-                        .children()
-                        .find(super::syntax::is_expr)
-                        .map(|d| decl_text[trimmed_range(&d)].to_string());
-                    (name, default)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
     if decl
         .children()
         .find(|node| kind(node) == Some(N::ParamList))
@@ -376,15 +348,7 @@ pub fn inline_method(
         .find(|c| kind(c) == Some(N::Block))
         .ok_or("Abstract methods cannot be inlined")?;
     let stmts: Vec<PhpSyntaxNode> = block.children().collect();
-    let body = match stmts.as_slice() {
-        [only] if kind(only) == Some(N::ReturnStmt) => {
-            match only.children().find(super::syntax::is_expr) {
-                Some(expression) => Body::Expression(expression),
-                None => Body::Scoped,
-            }
-        }
-        _ => Body::Scoped,
-    };
+    let expression_body = matches!(stmts.as_slice(), [only] if kind(only) == Some(N::ReturnStmt) && only.children().any(super::syntax::is_expr));
     let declaring_class = match &symbol {
         Symbol::Member { declaring, .. } => Some(declaring.clone()),
         _ => None,
@@ -395,12 +359,20 @@ pub fn inline_method(
         if sites.is_empty() {
             return Err("Place the caret on a call to inline it".into());
         }
+        if let Some(selected) = sites
+            .iter()
+            .map(|(_, call)| call.text_range())
+            .min_by_key(|range| range.len())
+        {
+            sites.retain(|(_, call)| call.text_range() == selected);
+        }
     }
     let mut edits = EditSet::default();
     let mut warnings = Vec::new();
     let mut inlined_all = true;
     let mut generated_names = std::collections::HashSet::new();
     let mut expanded = 0usize;
+    let mut planned_ranges: Vec<(std::path::PathBuf, TextRange)> = Vec::new();
     if found.iter().any(|occurrence| {
         occurrence.kind != OccurrenceKind::Declaration
             && !sites.iter().any(|(file, call)| {
@@ -419,67 +391,41 @@ pub fn inline_method(
             inlined_all = false;
             continue;
         }
-        let args = call_arguments(&site_text, call);
-        let mut subst: HashMap<String, String> = HashMap::new();
-        for (i, (name, default)) in params.iter().enumerate() {
-            let value = args
-                .named
-                .get(name)
-                .cloned()
-                .or_else(|| args.positional.get(i).cloned())
-                .or_else(|| default.clone());
-            match value {
-                Some(v) => {
-                    subst.insert(name.clone(), v);
-                }
-                None => return Err(format!("A call does not pass ${name}")),
-            }
+        if planned_ranges.iter().any(|(file, range)| {
+            file == site_path
+                && range
+                    .intersect(call.text_range())
+                    .is_some_and(|intersection| !intersection.is_empty())
+        }) {
+            warnings.push(
+                "A nested call keeps the original declaration to avoid overlapping edits".into(),
+            );
+            inlined_all = false;
+            continue;
         }
-        if let Some(receiver) = receiver_text(&site_text, call) {
-            subst.insert("this".into(), receiver);
-        }
-        match &body {
-            Body::Expression(expr) => {
+        match inline_returns::expand(
+            &decl_text,
+            &decl_root,
+            &decl,
+            &block,
+            &site_text,
+            call,
+            declaring_class.as_deref(),
+            &mut generated_names,
+            expression_body,
+        ) {
+            Ok((range, text)) => {
+                planned_ranges.push((site_path.clone(), range));
+                edits.add(site_path, range, text);
                 expanded += 1;
-                let mut replaced = substitute(&decl_text, expr, &subst);
-                if let Some(class) = &declaring_class {
-                    if !in_class(call, class) {
-                        replaced = replaced
-                            .replace("self::", &format!("\\{class}::"))
-                            .replace("static::", &format!("\\{class}::"));
-                    }
-                }
-                let node_for_wrap = expr.clone();
-                edits.add(
-                    site_path,
-                    trimmed_range(call),
-                    wrap(&node_for_wrap, &replaced, call),
-                );
             }
-            Body::Scoped => {
-                match inline_returns::expand(
-                    &decl_text,
-                    &decl_root,
-                    &decl,
-                    &block,
-                    &site_text,
-                    call,
-                    declaring_class.as_deref(),
-                    &mut generated_names,
-                ) {
-                    Ok((range, text)) => {
-                        edits.add(site_path, range, text);
-                        expanded += 1;
-                    }
-                    Err(error) if this_call_only => return Err(error),
-                    Err(error) => {
-                        warnings.push(format!(
-                            "A call in {} was not inlined: {error}",
-                            site_path.display()
-                        ));
-                        inlined_all = false;
-                    }
-                }
+            Err(error) if this_call_only => return Err(error),
+            Err(error) => {
+                warnings.push(format!(
+                    "A call in {} was not inlined: {error}",
+                    site_path.display()
+                ));
+                inlined_all = false;
             }
         }
     }
@@ -492,8 +438,6 @@ pub fn inline_method(
     if !this_call_only && inlined_all {
         edits.add(&decl_path, statement_deletion(&decl_text, &decl), "");
     }
-    let _ = statement_of;
-    let _ = child_token;
     Ok(PhpRefactoring {
         title: format!(
             "Inline {} {}()",
@@ -517,39 +461,6 @@ fn in_class(node: &PhpSyntaxNode, fqn: &str) -> bool {
         .is_some_and(|n| n.text().eq_ignore_ascii_case(short))
 }
 
-struct CallArgs {
-    positional: Vec<String>,
-    named: HashMap<String, String>,
-}
-
-fn call_arguments(text: &str, call: &PhpSyntaxNode) -> CallArgs {
-    let mut out = CallArgs {
-        positional: Vec::new(),
-        named: HashMap::new(),
-    };
-    let Some(list) = call.children().find(|c| kind(c) == Some(N::ArgList)) else {
-        return out;
-    };
-    for arg in list.children().filter(|c| kind(c) == Some(N::Arg)) {
-        let value = arg.children().find(super::syntax::is_expr);
-        let Some(value) = value else { continue };
-        let value_text = text[trimmed_range(&value)].to_string();
-        let wrapped = if needs_parens(&value) {
-            format!("({value_text})")
-        } else {
-            value_text
-        };
-        match arg.children().find(|c| kind(c) == Some(N::Identifier)) {
-            Some(id) if child_token(&arg, T::Colon).is_some() => {
-                out.named
-                    .insert(id.text().to_string().trim().to_string(), wrapped);
-            }
-            _ => out.positional.push(wrapped),
-        }
-    }
-    out
-}
-
 fn receiver_text(text: &str, call: &PhpSyntaxNode) -> Option<String> {
     match kind(call) {
         Some(N::MethodCall | N::NullsafeMethodCall) => {
@@ -563,31 +474,6 @@ fn receiver_text(text: &str, call: &PhpSyntaxNode) -> Option<String> {
         }
         _ => None,
     }
-}
-
-/// The text of `node` with variables replaced (`$this` → receiver).
-fn substitute(text: &str, node: &PhpSyntaxNode, subst: &HashMap<String, String>) -> String {
-    let range = trimmed_range(node);
-    let base = usize::from(range.start());
-    let mut out = String::new();
-    let mut last = base;
-    for t in node
-        .descendants_with_tokens()
-        .filter_map(|e| e.into_token())
-    {
-        if tkind(&t) != T::Variable || !range.contains_range(t.text_range()) {
-            continue;
-        }
-        let Some(v) = subst.get(&t.text()[1..]) else {
-            continue;
-        };
-        let start = usize::from(t.text_range().start());
-        out.push_str(&text[last..start]);
-        out.push_str(v);
-        last = usize::from(t.text_range().end());
-    }
-    out.push_str(&text[last..usize::from(range.end())]);
-    out
 }
 
 #[cfg(test)]
