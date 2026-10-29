@@ -258,6 +258,11 @@ impl IdeApp {
                 Some(file) => vec![file],
                 None => captured_project_scope.as_ref().map(|scope|rustphp_project::files::project_files_in_with_cancel(scope,&||progress.is_cancelled())).unwrap_or_else(||rustphp_search::project_files_with_progress(&root, &excluded, progress)).into_iter().filter(|p| p.extension().and_then(|s| s.to_str()).is_some_and(|extension|matches!(extension,"md"|"markdown"|"txt"|"rst"|"php") || (cfg!(feature = "python") && matches!(extension,"py"|"pyi")))).collect(),
             };
+            let composer_manifest = root.join("composer.json");
+            if rustphp_analysis::php::composer::unused::enabled(policy.as_ref(), &root)
+                && (selected_code == "*" || selected_code == rustphp_analysis::php::composer::unused::ID)
+                && explicit_boundary.as_ref().is_none_or(|boundary| composer_manifest.starts_with(boundary))
+                && !files.contains(&composer_manifest) { files.push(composer_manifest.clone()); }
             // Project membership comes from this run's actual ProjectScope enumeration,
             // even if the asynchronous editor file catalogue was not ready at launch.
             if shared_scope_context.project_files.is_empty() {
@@ -302,6 +307,8 @@ impl IdeApp {
                     if let Some(dictionary)=dictionary.as_deref(){found.extend(rustphp_analysis::file_analysis::spelling_problems(&rustphp_spell::check_plain_text(&text,dictionary),rustphp_analysis::file_analysis::DictionaryActionPolicy::ReplacementsOnly));}
                     if let Some(policy)=&policy{policy.apply(path,&mut found);}
                     found.into_iter().map(|problem|problem.diagnostic).collect()
+                } else if path == &composer_manifest && (selected_code == "*" || selected_code == rustphp_analysis::php::composer::unused::ID) {
+                    rustphp_analysis::php::composer::unused::project_problems(&root, &open_text, policy.as_ref(), progress.token()).map(|(_, problems)| problems.into_iter().map(|p| p.diagnostic).collect()).unwrap_or_default()
                 } else if language == Language::Php {
                     // PHP: native inspections and parser errors, spelling from the native PHP lexer.
                     let mut found=Vec::new();
@@ -372,7 +379,6 @@ impl IdeApp {
         let open_php: std::collections::BTreeMap<PathBuf, String> = self
             .tabs
             .iter()
-            .filter(|tab| tab.state.language == Language::Php)
             .filter_map(|tab| Some((tab.state.path.clone()?, tab.state.doc.text())))
             .collect();
         self.bg.problems.inspection = None;
@@ -465,6 +471,15 @@ impl IdeApp {
                         php_errors.push((path.clone(), errors));
                     }
                 }
+                let mut composer_inspected = false;
+                let manifest = root.join("composer.json");
+                if all_files.contains(&manifest) && !disabled.contains(rustphp_analysis::php::composer::unused::ID) {
+                    if let Some((text, problems)) = rustphp_analysis::php::composer::unused::project_problems(&root, &open_php, php_policy.as_ref(), progress.token()) {
+                        composer_inspected = true;
+                        let errors = problems.into_iter().map(|p| { let (line, col) = line_col(&text, usize::from(p.diagnostic.range.start())); (line, col, p.diagnostic) }).collect::<Vec<_>>();
+                        if !errors.is_empty() { php_errors.push((manifest, errors)); }
+                    }
+                }
                 progress.check()?;
                 #[cfg(feature = "python")]
                 let found = inspections::inspect_files(&db, &files, &opts, progress)?;
@@ -506,7 +521,7 @@ impl IdeApp {
                 let inspected_python = files.len();
                 #[cfg(not(feature = "python"))]
                 let inspected_python = 0;
-                Ok((errors, inspected_python + php_files.len(), fix_titles))
+                Ok((errors, inspected_python + php_files.len() + usize::from(composer_inspected), fix_titles))
             });
         self.bg.problems.job = Some(handle);
     }

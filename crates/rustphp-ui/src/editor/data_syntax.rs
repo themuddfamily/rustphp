@@ -69,6 +69,7 @@ fn composer_schema_revision(path: Option<&Path>) -> u64 {
         .is_some_and(|name| name == "composer.json")
     {
         rustphp_packages::composer::editing::remote_schema::revision()
+            .wrapping_add(crate::app::composer_unused_revision(path))
     } else {
         0
     }

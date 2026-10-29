@@ -104,6 +104,7 @@ pub const COMPOSER_EXTENSION: &str = "PhpComposerExtensionStubsInspection";
 pub const COMPOSER_DEV_DEPENDENCY: &str = "PhpComposerDevDependencyUsageInspection";
 pub const COMPOSER_UNDECLARED: &str = "PhpComposerUndeclaredDependencyInspection";
 pub const COMPOSER_LOCK_SYNC: &str = "ComposerLockOutOfSyncInspection";
+pub const COMPOSER_UNUSED: &str = "ComposerUnusedDependencyInspection";
 pub const COMPOSER_NOT_INSTALLED: &str = "ComposerPackageNotInstalledInspection";
 pub const SECURITY_EVAL: &str = "PhpSecurityEvalInspection";
 pub const SECURITY_UNSERIALIZE: &str = "PhpSecurityUnserializeInspection";
@@ -284,6 +285,8 @@ pub static PHP_REGISTRY: &[Inspection] = &[
         "<p>Reports a class of an installed package that <code>composer.json</code> does not require (it is only a dependency of another package).</p>"),
     php!("ComposerLockOutOfSyncInspection", "composer.lock out of date", "PHP|Composer", Warning,
         "<p>Reports a package <code>composer.json</code> requires that <code>composer.lock</code> does not contain. Quick-fix: run <code>composer update</code> for it.</p>"),
+    php!("ComposerUnusedDependencyInspection", "Composer dependency without static usages", "PHP|Composer", WeakWarning,
+        "<p>Opt-in project-wide analysis reports direct dependencies with no statically found usages in a complete PHP/configuration snapshot. Dynamic and framework usage may still require the package. No automatic removal is offered; incomplete or canceled inventories produce no findings.</p>"),
     php!("ComposerPackageNotInstalledInspection", "Composer package not installed", "PHP|Composer", Warning,
         "<p>Reports a locked package missing from <code>vendor/</code>. Quick-fix: run <code>composer install</code>.</p>"),
     php!("PhpSecurityEvalInspection", "'eval()' / 'assert()' with code strings", "PHP|Security", Warning,
@@ -323,6 +326,7 @@ pub const GROUPS: [&str; 11] = [
 
 /// Inspections the "rustphp default" preset disables (noisy on purpose).
 const OFF_BY_DEFAULT: &[&str] = &[
+    COMPOSER_UNUSED,
     LOOSE_COMPARISON,
     ASSIGNMENT_IN_CONDITION,
     IN_ARRAY_STRICT,
