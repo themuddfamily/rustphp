@@ -98,6 +98,27 @@ mod magic_doc_tests;
 #[path = "intentions_parameter_tests.rs"]
 mod parameter_tests;
 
+#[derive(Clone, Copy)]
+enum NewClassLike {
+    Class,
+    Interface,
+    Enum,
+}
+
+impl NewClassLike {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Class => "class",
+            Self::Interface => "interface",
+            Self::Enum => "enum",
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "intentions_classlike_tests.rs"]
+mod classlike_tests;
+
 /// One intention: edits of the current file and/or a file to create.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhpIntention {
@@ -779,6 +800,66 @@ impl Cx<'_> {
         if !self.writable_create_path(self.path) {
             return;
         }
+        if let Some(name) = start.ancestors().find(|node| kind(node) == Some(N::Name)) {
+            if let Some(parent) = name.parent() {
+                let kinds: &[NewClassLike] = match kind(&parent) {
+                    Some(N::ImplementsClause) => &[NewClassLike::Interface],
+                    Some(N::ExtendsClause)
+                        if parent
+                            .parent()
+                            .is_some_and(|p| kind(&p) == Some(N::InterfaceDecl)) =>
+                    {
+                        &[NewClassLike::Interface]
+                    }
+                    Some(N::ExtendsClause) => &[NewClassLike::Class],
+                    Some(N::NamedType) => &[
+                        NewClassLike::Class,
+                        NewClassLike::Interface,
+                        NewClassLike::Enum,
+                    ],
+                    _ => &[],
+                };
+                if !kinds.is_empty() {
+                    let written = name_text(&name);
+                    let primitive = matches!(
+                        written.to_ascii_lowercase().as_str(),
+                        "int"
+                            | "float"
+                            | "string"
+                            | "bool"
+                            | "array"
+                            | "callable"
+                            | "iterable"
+                            | "mixed"
+                            | "void"
+                            | "never"
+                            | "null"
+                            | "false"
+                            | "true"
+                            | "object"
+                            | "self"
+                            | "parent"
+                            | "static"
+                    );
+                    if !primitive {
+                        let fqn = self.names(&parent).resolve_class_name(&written);
+                        if self.db.class(&fqn).is_none() {
+                            for candidate in kinds {
+                                if matches!(*candidate, NewClassLike::Enum)
+                                    && self.options.level() < (8, 1)
+                                {
+                                    continue;
+                                }
+                                if let Some(intention) = self.create_class_file(&fqn, *candidate) {
+                                    out.push(intention);
+                                }
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+        }
         let Some(node) = start.ancestors().find(|a| {
             matches!(
                 kind(a),
@@ -983,7 +1064,7 @@ impl Cx<'_> {
                 if self.db.class(&fqn).is_some() {
                     return;
                 }
-                if let Some(intention) = self.create_class_file(&fqn) {
+                if let Some(intention) = self.create_class_file(&fqn, NewClassLike::Class) {
                     out.push(intention);
                 }
             }
@@ -1165,8 +1246,8 @@ impl Cx<'_> {
         out.push(self.site_edit(&site, title.to_string(), edits));
     }
 
-    fn create_class_file(&self, fqn: &str) -> Option<PhpIntention> {
-        let facts = self.options.composer.as_ref()?;
+    fn create_class_file(&self, fqn: &str, class_kind: NewClassLike) -> Option<PhpIntention> {
+        let facts = self.options.composer.as_deref();
         let (prefix, dir) = self
             .options
             .root_prefixes
@@ -1174,8 +1255,8 @@ impl Cx<'_> {
             .map(|(prefix, dir)| (prefix.as_str(), dir, true))
             .chain(
                 facts
-                    .psr4
-                    .iter()
+                    .into_iter()
+                    .flat_map(|facts| facts.psr4.iter())
                     .filter(|(_, dir, _)| {
                         !self
                             .options
@@ -1198,23 +1279,40 @@ impl Cx<'_> {
         };
         let mut path = dir;
         let parts: Vec<&str> = rest.split('\\').collect();
+        if parts
+            .iter()
+            .any(|part| part.is_empty() || part.contains(['/', '.', '\0']))
+        {
+            return None;
+        }
         for p in &parts[..parts.len() - 1] {
             path.push(p);
         }
         let short = parts.last()?;
         path.push(format!("{short}.php"));
-        if !self.writable_create_path(&path) || path.exists() || self.db.text(&path).is_some() {
+        if !self.writable_create_path(&path)
+            || path.exists()
+            || self.db.text(&path).is_some()
+            || path.ancestors().any(|parent| {
+                std::fs::symlink_metadata(parent)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink())
+            })
+        {
             return None;
         }
         let namespace = fqn.rsplit_once('\\').map(|(ns, _)| ns.to_string());
+        let declaration = class_kind.label();
         let content = match namespace {
-            Some(ns) => format!("<?php\n\nnamespace {ns};\n\nclass {short}\n{{\n}}\n"),
-            None => format!("<?php\n\nclass {short}\n{{\n}}\n"),
+            Some(ns) => format!("<?php\n\nnamespace {ns};\n\n{declaration} {short}\n{{\n}}\n"),
+            None => format!("<?php\n\n{declaration} {short}\n{{\n}}\n"),
         };
         Some(PhpIntention {
             title: format!(
-                "Create class '{short}' in {}",
-                path.strip_prefix(&facts.root).unwrap_or(&path).display()
+                "Create {declaration} '{short}' in {}",
+                facts
+                    .and_then(|facts| path.strip_prefix(&facts.root).ok())
+                    .unwrap_or(&path)
+                    .display()
             ),
             edits: Vec::new(),
             new_file: Some((path, content)),
