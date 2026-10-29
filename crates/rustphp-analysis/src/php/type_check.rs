@@ -161,7 +161,9 @@ impl Cx<'_> {
             }
             N::InterpolatedString | N::Heredoc => PhpType::String,
             N::ArrayExpr => PhpType::mixed_array(),
-            N::Closure | N::ArrowFunction => PhpType::named("Closure"),
+            N::Closure | N::ArrowFunction => self
+                .type_of(node)
+                .unwrap_or_else(|| PhpType::named("Closure")),
             N::CastExpr => {
                 let op = ast::CastExpr::cast(node.clone())?.op()?;
                 match op.kind().token()? {

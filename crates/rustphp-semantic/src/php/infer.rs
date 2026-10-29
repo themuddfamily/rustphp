@@ -19,6 +19,8 @@
 //! The recorded types answer "type of the expression at offset"
 //! ([`super::query`]).
 
+#[path = "infer_callable.rs"]
+mod callable;
 #[path = "infer_templates.rs"]
 mod template_calls;
 
@@ -171,8 +173,38 @@ impl<'a> Analyzer<'a> {
 
     /// Walks a function-like body: parameters, then the statements (arrow
     /// functions: the expression). Returns the inferred return type.
-    pub fn function(&mut self, func: &FunctionLike, mut env: Env) -> PhpType {
+    pub fn function(&mut self, func: &FunctionLike, env: Env) -> PhpType {
+        self.function_with_context(func, env, None)
+    }
+    fn function_with_context(
+        &mut self,
+        func: &FunctionLike,
+        mut env: Env,
+        expected: Option<&super::types::CallableSignature>,
+    ) -> PhpType {
         self.bind_params(func, &mut env);
+        if let Some(expected) = expected {
+            for (index, param) in func.params().enumerate() {
+                if let (Some(name), Some(wanted)) = (param.name(), expected.params.get(index)) {
+                    if env.get(&name).is_some_and(PhpType::is_mixed) && param.ty().is_none() {
+                        let ty = if param.is_variadic() {
+                            PhpType::array(PhpType::Int, wanted.ty.clone())
+                        } else {
+                            wanted.ty.clone()
+                        };
+                        if let Some(variable) = param.variable() {
+                            if let Some(parent) = variable.parent() {
+                                self.record_type(
+                                    (variable.text_range(), parent.kind().raw()),
+                                    ty.clone(),
+                                );
+                            }
+                        }
+                        env.insert(name, ty);
+                    }
+                }
+            }
+        }
         match func {
             FunctionLike::ArrowFunction(f) => {
                 if let Some(body) = f.body() {
@@ -187,8 +219,12 @@ impl<'a> Analyzer<'a> {
                     self.out.scopes.push((TextRange::empty(start), env.clone()));
                     let before = self.out.returns.len();
                     let normal = self.statements(body.syntax(), Some(env));
-                    if normal.is_some() && self.out.returns.len() == before {
-                        self.out.returns.push(PhpType::Void);
+                    if normal.is_some() {
+                        if self.out.returns.len() == before {
+                            self.out.returns.push(PhpType::Void);
+                        } else if matches!(func, FunctionLike::Closure(_)) {
+                            self.out.returns.push(PhpType::Null);
+                        }
                     }
                 }
             }
@@ -709,6 +745,9 @@ impl<'a> Analyzer<'a> {
                     .into_iter()
                     .filter(|m| match m {
                         PhpType::Named { fqn, .. } => self.db.is_subclass(fqn, &target_name),
+                        PhpType::CallableSignature(signature) => {
+                            signature.is_closure && target_name.eq_ignore_ascii_case("Closure")
+                        }
                         _ => false,
                     })
                     .cloned()
@@ -724,7 +763,7 @@ impl<'a> Analyzer<'a> {
                 if current.is_known() {
                     f_env.insert(
                         key,
-                        current.without(|m| matches!(m, PhpType::Named { fqn, .. } if self.db.is_subclass(fqn, &target_name))),
+                        current.without(|m| matches!(m, PhpType::Named { fqn, .. } if self.db.is_subclass(fqn, &target_name)) || m.callable_signature().is_some_and(|s|s.is_closure&&target_name.eq_ignore_ascii_case("Closure"))),
                     );
                 }
                 (t_env, f_env)
@@ -784,10 +823,12 @@ impl<'a> Analyzer<'a> {
                                 | PhpType::Object
                                 | PhpType::ObjectShape(_)
                                 | PhpType::Intersection(_)
-                        )
+                        ) || t.callable_signature().is_some_and(|s| s.is_closure)
                     },
                     "is_numeric" => |t| matches!(t, PhpType::Int | PhpType::Float),
-                    "is_callable" => |t| matches!(t, PhpType::Callable),
+                    "is_callable" => {
+                        |t| matches!(t, PhpType::Callable | PhpType::CallableSignature(_))
+                    }
                     "is_iterable" => {
                         |t| matches!(t, PhpType::Array { .. } | PhpType::Iterable { .. })
                     }
@@ -893,6 +934,13 @@ impl<'a> Analyzer<'a> {
             return PhpType::Mixed;
         };
         let parts = exprs(node);
+        if node
+            .children()
+            .find_map(ast::ArgList::cast)
+            .is_some_and(|list| list.is_first_class_callable())
+        {
+            return self.first_class_callable(node, env);
+        }
         match k {
             N::Variable => {
                 let Some(name) = var_name(node) else {
@@ -1088,7 +1136,7 @@ impl<'a> Analyzer<'a> {
                             .or_else(|| self.meta_override(node, called, &arg_types))
                         {
                             Some(t) => t,
-                            None => self.call_member(&receiver, name.trim(), &arg_types, node),
+                            None => self.call_member(&receiver, name.trim(), &arg_types, node, env),
                         }
                     }
                     None => {
@@ -1131,7 +1179,7 @@ impl<'a> Analyzer<'a> {
                             .or_else(|| self.meta_override(node, called, &arg_types))
                         {
                             Some(t) => t,
-                            None => self.call_member(&class_ty, name.trim(), &arg_types, node),
+                            None => self.call_member(&class_ty, name.trim(), &arg_types, node, env),
                         }
                     }
                     None => PhpType::Mixed,
@@ -1219,10 +1267,7 @@ impl<'a> Analyzer<'a> {
                 }
             }
             N::AssignExpr => self.assign(node, &parts, env),
-            N::Closure | N::ArrowFunction => {
-                self.closure(node, env);
-                PhpType::named("Closure")
-            }
+            N::Closure | N::ArrowFunction => self.closure_type(node, env, None),
             N::MatchExpr => {
                 if let Some(subject) = parts.first() {
                     self.expr(subject, env);
@@ -1505,42 +1550,6 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    fn closure(&mut self, node: &PhpSyntaxNode, env: &mut Env) {
-        let Some(func) = FunctionLike::cast(node.clone()) else {
-            return;
-        };
-        let mut inner = match &func {
-            // Arrow functions capture the whole scope by value.
-            FunctionLike::ArrowFunction(_) => env.clone(),
-            FunctionLike::Closure(c) => {
-                let mut inner = Env::default();
-                for u in c.uses() {
-                    if let Some(v) =
-                        ast::significant_tokens(u.syntax()).find(|t| t.kind() == T::Variable)
-                    {
-                        let name = v.text().trim_start_matches('$').to_string();
-                        let ty = env.get(&name).cloned().unwrap_or(PhpType::Mixed);
-                        self.record_type((v.text_range(), u.syntax().kind().raw()), ty.clone());
-                        inner.insert(name, ty);
-                    }
-                }
-                inner
-            }
-            _ => return,
-        };
-        if let Some(this) = env.get("this") {
-            inner.insert("this".into(), this.clone());
-        }
-        // A separate walk for the closure's own returns.
-        let saved = std::mem::take(&mut self.out.returns);
-        let saved_aliases = self.symbol_aliases;
-        let saved_edges = self.abrupt.len();
-        self.function(&func, inner);
-        self.abrupt.truncate(saved_edges);
-        self.symbol_aliases = saved_aliases;
-        self.out.returns = saved;
-    }
-
     fn arg_types(&mut self, node: &PhpSyntaxNode, env: &mut Env) -> Vec<PhpType> {
         let Some(list) = node.children().find(|c| kind(c) == Some(N::ArgList)) else {
             return Vec::new();
@@ -1564,14 +1573,18 @@ impl<'a> Analyzer<'a> {
 
     fn func_call(&mut self, node: &PhpSyntaxNode, env: &mut Env) -> PhpType {
         let callee = node.first_child();
-        let arg_types = self.arg_types(node, env);
+        let mut arg_types = self.arg_types(node, env);
         let Some(callee) = callee else {
             return PhpType::Mixed;
         };
         if kind(&callee) != Some(N::Name) {
             let t = self.expr(&callee, env);
             return match &t {
-                PhpType::Named { .. } => self.call_member(&t, "__invoke", &arg_types, node),
+                PhpType::CallableSignature(_) | PhpType::Union(_) => {
+                    self.invalidate_callable_references(&t, node, env);
+                    self.invoke_callable(&t, node, &arg_types)
+                }
+                PhpType::Named { .. } => self.call_member(&t, "__invoke", &arg_types, node, env),
                 _ => PhpType::Mixed,
             };
         }
@@ -1610,6 +1623,7 @@ impl<'a> Analyzer<'a> {
         ) {
             return ty;
         }
+        self.refine_callback_args(node, env, &func.params, &func.templates, &mut arg_types);
         let inferred =
             template_calls::call_bindings(&func.templates, &func.params, node, &arg_types);
         let bindings = phpdoc::complete_template_bindings(
@@ -1665,7 +1679,12 @@ impl<'a> Analyzer<'a> {
         name: &str,
         args: &[PhpType],
         call: &PhpSyntaxNode,
+        env: &mut Env,
     ) -> PhpType {
+        if name.eq_ignore_ascii_case("__invoke") && receiver.callable_signature().is_some() {
+            self.invalidate_callable_references(receiver, call, env);
+            return self.invoke_callable(receiver, call, args);
+        }
         let Some(member) = self.db.member(receiver, MemberKind::Method, name) else {
             // `__call` / `__callStatic` answer unknown methods.
             return PhpType::Mixed;
@@ -1673,6 +1692,9 @@ impl<'a> Analyzer<'a> {
         let Some(method) = &member.method else {
             return member.ty;
         };
+        let mut args = args.to_vec();
+        self.refine_callback_args(call, env, &method.params, &method.templates, &mut args);
+        let args = args.as_slice();
         let ty = if method.templates.is_empty() {
             member.ty.clone()
         } else {
@@ -1935,6 +1957,12 @@ pub fn bind_templates<'t>(
                 }
             }
             (PhpType::ClassString(Some(p)), PhpType::ClassString(Some(a))) => bind(p, a, out),
+            (PhpType::CallableSignature(p), PhpType::CallableSignature(a)) => {
+                for (p, a) in p.params.iter().zip(&a.params) {
+                    bind(&p.ty, &a.ty, out);
+                }
+                bind(&p.return_type, &a.return_type, out);
+            }
             (PhpType::Array { key: pk, value: pv }, PhpType::Array { key: ak, value: av }) => {
                 bind(pk, ak, out);
                 bind(pv, av, out);
@@ -2043,3 +2071,7 @@ mod iterable_generics_tests {
 #[cfg(test)]
 #[path = "call_template_tests.rs"]
 mod call_template_tests;
+
+#[cfg(test)]
+#[path = "callable_tests.rs"]
+mod callable_tests;

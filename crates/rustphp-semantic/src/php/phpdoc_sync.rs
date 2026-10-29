@@ -262,6 +262,13 @@ fn compatible(db: &PhpDb, doc: &PhpType, native: &PhpType, depth: usize) -> Rela
                 Relation::Unknown
             }
         }
+        (P::CallableSignature(_), P::Callable) => Relation::Yes,
+        (P::CallableSignature(signature), P::Named { fqn, .. })
+            if signature.is_closure && fqn.eq_ignore_ascii_case("Closure") =>
+        {
+            Relation::Yes
+        }
+        (P::CallableSignature(signature), P::Object) if signature.is_closure => Relation::Yes,
         (P::Named { fqn, .. }, P::Callable) => {
             if fqn.eq_ignore_ascii_case("Closure")
                 || db

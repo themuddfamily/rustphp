@@ -186,7 +186,9 @@ fn named_variadic_shape_and_callback_bindings_override_defaults() {
         inferred(&db, code, "$shape;"),
         PhpType::named("Fixture\\Other")
     );
-    assert_eq!(inferred(&db, code, "$closure;"), PhpType::named("Closure"));
+    assert!(inferred(&db, code, "$closure;")
+        .callable_signature()
+        .is_some_and(|signature| signature.is_closure));
     assert_eq!(
         inferred(&db, code, "$callbackDefault;"),
         PhpType::named("Closure")

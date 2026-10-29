@@ -15,7 +15,7 @@ use super::db::{MemberKind, PhpDb};
 use super::model::{ClassInfo, Location, ParamInfo};
 use super::names::{NameContext, NameRole};
 use super::query::{unit_at, Unit};
-use super::types::PhpType;
+use super::types::{CallableParameter, CallableSignature, PhpType};
 use crate::features::{SignatureHelp, SignatureLabel};
 
 /// A function, method or constructor a call invokes.
@@ -119,6 +119,31 @@ fn constructor(db: &PhpDb, fqn: &str) -> Option<Callee> {
 pub fn callee_of(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Option<Callee> {
     match call.kind().node()? {
         N::FuncCall => {
+            if let Some(receiver) = call
+                .first_child()
+                .filter(|n| n.kind().node() != Some(N::Name))
+            {
+                let ty = unit.types.type_of(&receiver)?;
+                if let Some(signature) = ty.members().iter().find_map(|t| t.callable_signature()) {
+                    return Some(callable_callee(
+                        signature,
+                        receiver.text().to_string().trim(),
+                    ));
+                }
+                let member = db.member(ty, MemberKind::Method, "__invoke")?;
+                let method = member.method?;
+                return Some(Callee {
+                    display: receiver.text().to_string().trim().to_string(),
+                    name: "__invoke".into(),
+                    params: method.params,
+                    return_type: member.ty,
+                    location: Some(method.location),
+                    description: method.description,
+                    deprecated: method.deprecated,
+                    constructor: false,
+                    throws: method.throws,
+                });
+            }
             let text = first_name_text(call)?;
             let candidates = unit
                 .names
@@ -144,6 +169,11 @@ pub fn callee_of(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Option<Callee
             } else {
                 unit.types.type_of(&receiver)?.without_null()
             };
+            if name.eq_ignore_ascii_case("__invoke") {
+                if let Some(signature) = ty.callable_signature() {
+                    return Some(callable_callee(signature, "__invoke"));
+                }
+            }
             let m = db.member(&ty, MemberKind::Method, &name)?;
             let method = m.method?;
             Some(Callee {
@@ -172,6 +202,24 @@ pub fn callee_of(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Option<Callee
 /// `@method` overload, a parent's different signature): Parameter Info
 /// overloads. Functions and constructors have one.
 pub fn overloads_of(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Vec<Callee> {
+    if call.kind().node() == Some(N::FuncCall) {
+        if let Some(receiver) = call
+            .first_child()
+            .filter(|n| n.kind().node() != Some(N::Name))
+        {
+            if let Some(ty) = unit.types.type_of(&receiver) {
+                let signatures = ty
+                    .members()
+                    .iter()
+                    .filter_map(|t| t.callable_signature())
+                    .map(|signature| callable_callee(signature, receiver.text().to_string().trim()))
+                    .collect::<Vec<_>>();
+                if !signatures.is_empty() {
+                    return signatures;
+                }
+            }
+        }
+    }
     let Some(first) = callee_of(db, unit, call) else {
         return Vec::new();
     };
@@ -382,8 +430,12 @@ pub fn param_text(p: &ParamInfo, names: &NameContext) -> String {
     if p.variadic {
         out.push_str("...");
     }
-    out.push('$');
-    out.push_str(&p.name);
+    if !p.name.is_empty() {
+        out.push('$');
+        out.push_str(&p.name);
+    } else {
+        out = out.trim_end().to_string();
+    }
     if let Some(default) = &p.default {
         out.push_str(" = ");
         out.push_str(default);
@@ -669,5 +721,98 @@ mod tests {
         let h = help_at(&db, path, "<?php\nApp\\User::find(|);\n").unwrap();
         assert_eq!(h.label, "User::find(int $id): ?\\App\\User");
         assert!(help_at(&db, path, "<?php\nunknown(|);\n").is_none());
+    }
+}
+
+/// Parameter metadata for signature help, named arguments and generic binding.
+pub fn callable_parameters(signature: &CallableSignature) -> Vec<ParamInfo> {
+    signature
+        .params
+        .iter()
+        .map(|p| ParamInfo {
+            name: p.name.clone().unwrap_or_default(),
+            ty: if p.variadic {
+                PhpType::array(PhpType::Int, p.ty.clone())
+            } else {
+                p.ty.clone()
+            },
+            has_default: p.optional,
+            default: if p.optional && !p.variadic {
+                Some("...".into())
+            } else {
+                None
+            },
+            variadic: p.variadic,
+            by_ref: p.by_ref,
+            promoted: false,
+        })
+        .collect()
+}
+fn callable_callee(signature: &CallableSignature, display: &str) -> Callee {
+    Callee {
+        display: display.into(),
+        name: display.into(),
+        params: callable_parameters(signature),
+        return_type: (*signature.return_type).clone(),
+        location: None,
+        description: String::new(),
+        deprecated: false,
+        constructor: false,
+        throws: Vec::new(),
+    }
+}
+/// Return-by-reference belongs to the header; references in parameter types or
+/// the body must not turn an ordinary closure into a reference-returning one.
+pub fn returns_by_reference(node: &PhpSyntaxNode) -> bool {
+    use rustphp_syntax::php::ast::{FunctionLike, PhpAstNode};
+    FunctionLike::cast(node.clone()).is_some_and(|function| function.by_ref())
+}
+/// A first-class callable retains the callable's documented contract, including
+/// generic defaults, rather than invoking its body when the value is created.
+pub fn callable_contract(
+    db: &PhpDb,
+    callee: &Callee,
+    receiver: Option<&PhpType>,
+    is_closure: bool,
+) -> CallableSignature {
+    let by_ref = callee
+        .location
+        .as_ref()
+        .and_then(|location| db.parse(&location.path).map(|p| (location, p)))
+        .is_some_and(|(location, parse)| {
+            parse
+                .syntax_node()
+                .covering_element(location.range)
+                .ancestors()
+                .find(|n| matches!(n.kind().node(), Some(N::FunctionDecl | N::MethodDecl)))
+                .is_some_and(|node| returns_by_reference(&node))
+        });
+    CallableSignature {
+        params: callee
+            .params
+            .iter()
+            .map(|p| CallableParameter {
+                name: Some(p.name.clone()),
+                ty: if p.variadic {
+                    match &p.ty {
+                        PhpType::Array { value, .. } => (**value).clone(),
+                        t => t.clone(),
+                    }
+                } else {
+                    p.ty.clone()
+                },
+                optional: p.has_default || p.variadic,
+                variadic: p.variadic,
+                by_ref: p.by_ref,
+            })
+            .collect(),
+        return_type: Box::new(callee.return_type.clone()),
+        is_closure,
+        by_ref,
+        templates: callee
+            .location
+            .as_ref()
+            .map(|l| db.call_template_declarations(l, receiver))
+            .unwrap_or_default(),
     }
 }

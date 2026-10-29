@@ -1996,7 +1996,7 @@ fn named_argument_items(file: &File, out: &mut PhpCompletion) {
         return;
     };
     for p in &callee.params {
-        if p.variadic {
+        if p.variadic || p.name.is_empty() {
             continue;
         }
         let label = format!("{}:", p.name);
@@ -2678,6 +2678,21 @@ pub fn assignable(db: &PhpDb, value: &PhpType, expected: &PhpType) -> bool {
         }
     }
     match (value, expected) {
+        (P::CallableSignature(value), P::CallableSignature(expected)) => {
+            super::types::callable_compatible(value, expected, |v, e| {
+                if v.is_mixed() || matches!(v, P::Template(_)) || matches!(e, P::Template(_)) {
+                    None
+                } else {
+                    Some(assignable(db, v, e))
+                }
+            }) == Some(true)
+        }
+        (P::CallableSignature(_), P::Callable) => true,
+        (P::CallableSignature(signature), P::Named { fqn, .. }) => {
+            signature.is_closure && fqn.eq_ignore_ascii_case("Closure")
+        }
+        (P::CallableSignature(signature), P::Object) => signature.is_closure,
+        (_, P::CallableSignature(_)) => false,
         (P::ObjectShape(_), P::Object) => true,
         (P::Named { fqn: v, .. }, P::Named { fqn: e, .. }) => {
             v.eq_ignore_ascii_case(e) || db.is_subclass(v, e)
@@ -2829,7 +2844,7 @@ fn smart_completion(file: &File, expected: &PhpType, word: &Word, out: &mut PhpC
                     closure_items(out);
                 }
             }
-            PhpType::Callable => closure_items(out),
+            PhpType::Callable | PhpType::CallableSignature(_) => closure_items(out),
             PhpType::Bool => keyword_items(&["true", "false"], out, 15),
             PhpType::True => keyword_items(&["true"], out, 15),
             PhpType::False => keyword_items(&["false"], out, 15),
