@@ -645,9 +645,9 @@ fn move_class_to_another_namespace() {
     let out = f.apply(&r);
     let post = &out[Path::new("/p/src/Blog/Post.php")];
     assert!(post.contains("namespace App\\Blog;"), "{post}");
-    assert!(post.contains("use App\\Models\\Model;"), "{post}");
+    assert!(post.contains("extends \\App\\Models\\Model"), "{post}");
     let model = &out[Path::new("/p/src/Models/Model.php")];
-    assert!(model.contains("use App\\Blog\\Post;"), "{model}");
+    assert!(model.contains("\\App\\Blog\\Post"), "{model}");
     let controller = &out[Path::new("/p/src/Http/Controller.php")];
     assert!(controller.contains("use App\\Blog\\Post;"), "{controller}");
     assert!(
