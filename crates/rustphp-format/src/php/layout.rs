@@ -15,6 +15,9 @@ use rustphp_core::{TextRange, TextSize};
 use rustphp_settings::php_style::PhpStyle;
 use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpSyntaxToken, PhpTokenKind as T};
 
+#[path = "alignment.rs"]
+mod alignment;
+
 /// One non-whitespace token with the whitespace before it.
 struct Item {
     token: PhpSyntaxToken,
@@ -49,7 +52,7 @@ pub(crate) struct Layout<'a> {
     pub(crate) chop: HashSet<usize>,
     /// Item indexes whose preceding gap wraps a normal-mode list at a comma.
     pub(crate) fill: HashSet<usize>,
-    /// Target columns for `=>` in multiline associative arrays.
+    /// Target columns for array arrows and consecutive assignment operators.
     pub(crate) align: HashMap<usize, usize>,
     /// The closing bracket of each opening bracket.
     partner: Vec<Option<usize>>,
@@ -67,6 +70,7 @@ pub(crate) struct Layout<'a> {
     pub(crate) append_comma: Vec<bool>,
     /// Whether a safe `else if` / `elseif` rewrite was selected.
     pub(crate) branch_changed: bool,
+    pub(crate) doc_changed: bool,
 }
 
 /// A keyword token used as a name (`Foo::CLASS_CONST`, `->list()`,
@@ -177,14 +181,6 @@ pub(crate) fn combinable_else_if(root: &PhpSyntaxNode, text: &str) -> Vec<(TextR
                 .then_some((else_token.text_range(), if_token.text_range()))
         })
         .collect()
-}
-
-pub(crate) fn phpdoc_tag_line(line: &str) -> bool {
-    line.trim()
-        .strip_prefix('*')
-        .map(str::trim_start)
-        .and_then(|line| line.strip_prefix('@'))
-        .is_some_and(|tag| tag.chars().next().is_some_and(|c| c.is_ascii_alphabetic()))
 }
 
 fn is_statement(kind: N) -> bool {
@@ -351,6 +347,7 @@ impl<'a> Layout<'a> {
             tab_size: style.number("TAB_SIZE").max(1),
             append_comma: vec![false; n],
             branch_changed: false,
+            doc_changed: false,
         }
     }
 
@@ -704,7 +701,7 @@ impl<'a> Layout<'a> {
             self.line_indent[b] = self.line_indent[a];
             let space = self.align.get(&b).map_or_else(
                 || self.space(a, b, &original),
-                |&column| self.whitespace(column.saturating_sub(self.end_column(a)).max(1)),
+                |&column| " ".repeat(column.saturating_sub(self.end_column(a)).max(1)),
             );
             return space;
         }
@@ -783,39 +780,40 @@ impl<'a> Layout<'a> {
         }
     }
 
-    /// Adds one blank PHPDoc line between prose and the first tag, after any
-    /// indentation rewrite has completed (including comments after `<?php`).
+    /// Apply bounded PHPDoc spacing, alignment and wrapping after indentation;
+    /// partial comments and comments on mixed PHP/HTML lines stay intact.
     fn phpdoc_separators(&mut self) {
-        if self.conservative || !self.style.flag("PHPDOC_BLANK_LINE_BEFORE_TAGS") {
+        if self.conservative {
             return;
         }
         for i in 0..self.items.len() {
-            if self.items[i].kind != T::DocComment || self.disabled[i] {
+            if self.items[i].kind != T::DocComment
+                || self.disabled[i]
+                || self
+                    .range
+                    .is_some_and(|range| !range.contains_range(self.items[i].token.text_range()))
+            {
                 continue;
             }
-            let mut out = self.replace[i]
+            let offset = usize::from(self.items[i].token.text_range().start());
+            let line_start = self.text[..offset].rfind('\n').map_or(0, |at| at + 1);
+            if !self.text[line_start..offset].trim().is_empty() {
+                continue;
+            }
+            let text = self.replace[i]
                 .as_deref()
-                .unwrap_or(self.items[i].token.text())
-                .replace("\r\n", "\n");
-            if out.contains("```") || out.contains("<pre") {
-                continue;
-            }
-            let lines: Vec<&str> = out.lines().collect();
-            if let Some(tag) = lines.iter().position(|line| phpdoc_tag_line(line)) {
-                if tag > 1 && lines[tag - 1].trim().starts_with("* ") {
-                    if let Some((at, _)) = out.match_indices('\n').nth(tag - 1) {
-                        out.insert_str(
-                            at + 1,
-                            &format!("{} *\n", self.whitespace(self.line_indent[i])),
-                        );
-                        self.replace[i] = Some(out);
-                    }
-                }
+                .unwrap_or(self.items[i].token.text());
+            let indent = self.whitespace(self.line_indent[i]);
+            if let Some(formatted) =
+                super::phpdoc::format(text, &indent, self.column[i], self.style)
+                    .or_else(|| super::phpdoc::separator(text, &indent, self.style))
+            {
+                self.replace[i] = Some(formatted);
+                self.doc_changed = true;
             }
         }
     }
 
-    /// Statement-level containers for blank-line caps.
     fn in_declarations(&self, b: usize) -> bool {
         let token = &self.items[b].token;
         for node in token.parent_ancestors() {
