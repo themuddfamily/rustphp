@@ -18,6 +18,9 @@ use super::{
     PhpWorkspace,
 };
 
+#[path = "rename_callables.rs"]
+mod callables;
+
 /// Rename options (the Rename dialog's check boxes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RenameOptions {
@@ -26,7 +29,8 @@ pub struct RenameOptions {
     pub hierarchy: bool,
     /// Classes: PHPDoc references.
     pub in_comments: bool,
-    /// Classes / functions: string literals holding the FQN.
+    /// Classes / functions: string literals holding the FQN. Also includes
+    /// semantically confirmed callable strings/arrays for methods.
     pub in_strings: bool,
     /// Classes: rename the file when it is named after the class.
     pub rename_file: bool,
@@ -168,7 +172,26 @@ pub fn rename_symbol(
         docs: options.in_comments,
         strings: options.in_strings,
     };
-    let found = occurrences(ws, symbol, search);
+    let mut found = occurrences(ws, symbol, search);
+    if options.in_strings {
+        let callable = callables::collect(ws, symbol);
+        found.retain(|occurrence| {
+            if occurrence.kind != OccurrenceKind::String {
+                return true;
+            }
+            if matches!(
+                symbol,
+                Symbol::Member {
+                    kind: MemberKind::Method,
+                    ..
+                }
+            ) {
+                return false;
+            }
+            !callable.covers(&occurrence.path, occurrence.range)
+        });
+        found.extend(callable.edits);
+    }
     if found.is_empty() {
         return Err("No occurrences found".into());
     }
@@ -566,3 +589,7 @@ fn find_word(line: &str, needle: &str, ignore_case: bool) -> Option<usize> {
     }
     None
 }
+
+#[cfg(test)]
+#[path = "rename_callable_tests.rs"]
+mod callable_tests;
