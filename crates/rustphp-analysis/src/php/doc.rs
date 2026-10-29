@@ -23,6 +23,10 @@ use super::{kind, name_text, own_descendants, Cx, N};
 /// Exception classes that need no `@throws`.
 pub(super) const UNCHECKED: &[&str] = &["Error", "LogicException", "RuntimeException"];
 
+#[cfg(test)]
+#[path = "doc_tests.rs"]
+mod tests;
+
 /// Records the class names a PHPDoc type mentions.
 struct Recorder<'a> {
     names: &'a NameContext,
@@ -113,10 +117,21 @@ fn direct_calls(body: &PhpSyntaxNode) -> Vec<PhpSyntaxNode> {
     calls
 }
 
-/// A declaration in this file whose dispatch target is known.
+fn external_source_path(path: &std::path::Path) -> bool {
+    path.components().any(|component| {
+        let name = component.as_os_str().to_string_lossy();
+        component == std::path::Component::ParentDir
+            || name.eq_ignore_ascii_case("vendor")
+            || name.eq_ignore_ascii_case("stubs")
+    })
+}
+
+/// A declaration with known dispatch, either local or a uniquely indexed
+/// project function whose documented throws are available across one file edge.
 struct LocalCallee {
     name_range: TextRange,
     throws: Vec<String>,
+    same_file: bool,
 }
 
 impl Cx<'_> {
@@ -129,9 +144,61 @@ impl Cx<'_> {
                 .names(node)
                 .resolve_function_or_constant(&name_text(name.syntax()), super::NameRole::Function);
             let function = self.db.first_function(&candidates)?;
-            return (function.location.path.as_path() == self.path).then(|| LocalCallee {
+            if function.location.path.as_path() == self.path {
+                return Some(LocalCallee {
+                    name_range: function.location.range,
+                    throws: function.throws.clone(),
+                    same_file: true,
+                });
+            }
+            // Only an indexed, uniquely resolved declaration below a known
+            // project root is stable. Library/stub paths, duplicate declarations
+            // and namespace/global ambiguity are skipped.
+            let path = function.location.path.as_path();
+            let project_owned = self.options.composer.as_ref().is_some_and(|facts| {
+                self.path.starts_with(&facts.root) && path.starts_with(&facts.root)
+            }) || self
+                .options
+                .root_prefixes
+                .iter()
+                .any(|(_, root)| self.path.starts_with(root) && path.starts_with(root));
+            if !project_owned
+                || !self.path.is_absolute()
+                || !path.is_absolute()
+                || path.extension().and_then(|extension| extension.to_str()) != Some("php")
+                || external_source_path(self.path)
+                || external_source_path(path)
+                || candidates
+                    .iter()
+                    .take(8)
+                    .filter_map(|candidate| self.db.function(candidate))
+                    .count()
+                    != 1
+            {
+                return None;
+            }
+            let indexed = self.db.source().function_files(&function.fqn);
+            if indexed.len() != 1 || indexed[0].as_path() != path {
+                return None;
+            }
+            let model = self.db.file_model(path)?;
+            if model
+                .functions
+                .iter()
+                .filter(|entry| entry.fqn.eq_ignore_ascii_case(&function.fqn))
+                .count()
+                != 1
+                || !model.functions.iter().any(|entry| {
+                    entry.fqn.eq_ignore_ascii_case(&function.fqn)
+                        && entry.location.range == function.location.range
+                })
+            {
+                return None;
+            }
+            return Some(LocalCallee {
                 name_range: function.location.range,
                 throws: function.throws.clone(),
+                same_file: false,
             });
         }
         if let Some(call) = ast::MethodCall::cast(node.clone()) {
@@ -155,14 +222,15 @@ impl Cx<'_> {
             return Some(LocalCallee {
                 name_range: method.location.range,
                 throws: method.throws.clone(),
+                same_file: true,
             });
         }
         None
     }
 
-    /// Follow at most four same-file call edges, with a shared 256-declaration
-    /// budget and a path-local visited set to stop cycles. Only documented
-    /// exception types originate a propagation; nested catches stop each edge.
+    /// Follow at most four call edges, with only one final indexed cross-file
+    /// function edge. A shared 256-declaration budget and path-local visited
+    /// set stop cycles; nested catches stop each propagated exception.
     fn propagated_throws(
         &mut self,
         call: &PhpSyntaxNode,
@@ -177,6 +245,9 @@ impl Cx<'_> {
         let Some(mut callee) = self.local_callee(call) else {
             return Vec::new();
         };
+        if !callee.same_file {
+            return callee.throws;
+        }
         if visited.contains(&callee.name_range) {
             return Vec::new();
         }
