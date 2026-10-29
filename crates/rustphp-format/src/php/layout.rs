@@ -23,6 +23,8 @@ mod attribute_match;
 mod chains;
 #[path = "list_fill.rs"]
 mod list_fill;
+#[path = "whitespace.rs"]
+mod whitespace;
 
 /// One non-whitespace token with the whitespace before it.
 struct Item {
@@ -418,12 +420,6 @@ impl<'a> Layout<'a> {
         self.disabled.last().copied().unwrap_or(false)
     }
 
-    fn width(&self, text: &str) -> usize {
-        text.chars()
-            .map(|c| if c == '\t' { self.tab_size } else { 1 })
-            .sum()
-    }
-
     /// The output column after item `i`.
     fn end_column(&self, i: usize) -> usize {
         let text = self.replace[i]
@@ -432,17 +428,7 @@ impl<'a> Layout<'a> {
         let comma = usize::from(self.append_comma[i]);
         match text.rfind('\n') {
             Some(pos) => self.width(&text[pos + 1..]) + comma,
-            None => self.column[i] + self.width(text) + comma,
-        }
-    }
-
-    fn whitespace(&self, columns: usize) -> String {
-        if self.tabs {
-            let mut s = "\t".repeat(columns / self.tab_size);
-            s.push_str(&" ".repeat(columns % self.tab_size));
-            s
-        } else {
-            " ".repeat(columns)
+            None => self.column_after(self.column[i], text) + comma,
         }
     }
 
@@ -474,7 +460,7 @@ impl<'a> Layout<'a> {
             self.column[i] = match gap.rfind('\n') {
                 Some(pos) => self.width(&gap[pos + 1..]),
                 None if i == 0 => self.width(&gap),
-                None => self.end_column(i - 1) + self.width(&gap),
+                None => self.column_after(self.end_column(i - 1), &gap),
             };
             self.gaps[i] = gap;
             let item = &self.items[i];
@@ -737,10 +723,7 @@ impl<'a> Layout<'a> {
         }
         let indent = if self.conservative {
             let last_line = original.rsplit('\n').next().unwrap_or("");
-            last_line
-                .chars()
-                .map(|c| if c == '\t' { self.tab_size } else { 1 })
-                .sum()
+            self.width(last_line)
         } else {
             self.special_wrap
                 .get(&b)
@@ -755,9 +738,7 @@ impl<'a> Layout<'a> {
         {
             self.realign_comment(b, indent);
         }
-        let mut gap = "\n".repeat(newlines);
-        gap.push_str(&self.whitespace(indent));
-        gap
+        self.line_gap(a, b, newlines, indent)
     }
 
     fn maybe_trailing_comma(&mut self, close: usize) {
@@ -793,7 +774,7 @@ impl<'a> Layout<'a> {
             let line = line.trim_end();
             let trimmed = line.trim_start();
             if trimmed.starts_with('*') {
-                out.push_str(&self.whitespace(indent));
+                out.push_str(&self.indentation(indent, self.structural_columns(i)));
                 out.push(' ');
                 out.push_str(trimmed);
             } else {
@@ -828,7 +809,7 @@ impl<'a> Layout<'a> {
             let text = self.replace[i]
                 .as_deref()
                 .unwrap_or(self.items[i].token.text());
-            let indent = self.whitespace(self.line_indent[i]);
+            let indent = self.indentation(self.line_indent[i], self.structural_columns(i));
             if let Some(formatted) =
                 super::phpdoc::format(text, &indent, self.column[i], self.style)
                     .or_else(|| super::phpdoc::separator(text, &indent, self.style))
