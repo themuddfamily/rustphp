@@ -174,7 +174,7 @@ impl IdeApp {
             self.completion.prefix_start,
             self.completion.caret,
         ));
-        let prefix = if tab.state.language == Language::Php {
+        let prefix = if matches!(tab.state.language, Language::Php | Language::Blade) {
             super::php_native_ui::method_match_prefix(&prefix)
         } else {
             &prefix

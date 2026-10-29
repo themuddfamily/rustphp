@@ -777,3 +777,6 @@ mod tests {
         );
     }
 }
+
+#[path = "blade_php.rs"]
+pub mod php;

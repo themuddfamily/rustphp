@@ -2970,12 +2970,15 @@ impl IdeApp {
         // PHP: spelling of comments, PHPDoc, string literals and declared
         // names, from the native PHP lexer (`rustphp_spell::check_php`).
         // Native PHP inspections (and parser errors) run in the background.
-        if tab.state.language == Language::Php {
+        if matches!(tab.state.language, Language::Php | Language::Blade) {
+            let blade = tab.state.language == Language::Blade;
             let dictionary = spelling_on.then(|| {
                 spell_dictionary_for(self.project.as_ref().map(|project| project.root.as_path()))
             });
             self.php_inspections_tick(i, now, dictionary);
-            self.php_editor_tick(i, now);
+            if !blade {
+                self.php_editor_tick(i, now);
+            }
             #[cfg(feature = "python")]
             return;
         }
@@ -10181,7 +10184,7 @@ impl IdeApp {
         if self.tabs[i].state.language != Language::Python || self.project.is_none() {
             self.document_completion_frame(ui, i, &typed, caret_rect, lookup_focused, now);
             self.php_parameter_info_frame(ui, i, &typed, caret_rect);
-            if self.tabs[i].state.language == Language::Php {
+            if matches!(self.tabs[i].state.language, Language::Php | Language::Blade) {
                 let hovered = if egui::Popup::is_any_open(ui.ctx()) {
                     None
                 } else {
