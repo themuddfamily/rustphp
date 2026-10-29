@@ -61,6 +61,7 @@ fn portable_export_roundtrips_and_html_escapes_source() {
     assert!(!page.contains("print('<script>')"));
 }
 #[test]
+#[cfg(feature = "python")]
 fn actual_bundled_coverage_runs_without_requiring_an_installed_coverage_package() {
     let Ok(python) = which::which(if cfg!(windows) { "python" } else { "python3" }) else {
         return;
@@ -92,4 +93,34 @@ fn actual_bundled_coverage_runs_without_requiring_an_installed_coverage_package(
     assert!(file.num_branches > 0);
     assert!(file.partial.contains(&2));
     assert!(file.missing.contains(&4));
+}
+
+#[cfg(not(feature = "python"))]
+#[test]
+fn disabled_python_coverage_keeps_native_clover_import_available() {
+    use rustphp_run::coverage;
+    let root = tempfile::tempdir().unwrap();
+    let python = root.path().join("must-not-launch");
+    assert!(!coverage::coverage_available(&python));
+    std::fs::write(root.path().join(".coveragerc"), "[run]\nsource=.\n").unwrap();
+    assert_eq!(coverage::find_config(root.path()), None);
+    let cfg = rustphp_project::config::RunConfig::for_script(&root.path().join("app.py"));
+    let error = match coverage::run_with_coverage(1, &cfg, None, root.path()) {
+        Ok(_) => panic!("disabled coverage started"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("requires the python feature"));
+    let data = root.path().join(".coverage");
+    let error = coverage::import_report(&data, root.path(), &python).unwrap_err();
+    assert!(error.to_string().contains("requires the python feature"));
+    let html = root.path().join("html");
+    assert!(coverage::html_report(&python, &data, None, &html, root.path()).is_err());
+    assert!(!html.exists());
+    assert!(!root.path().join(".rustphp").exists());
+    let clover = root.path().join("coverage.xml");
+    std::fs::write(&clover, r#"<coverage><project><file name="src/App.php"><line num="3" type="stmt" count="1"/><line num="4" type="stmt" count="0"/></file></project></coverage>"#).unwrap();
+    let report = coverage::import_report(&clover, root.path(), &python).unwrap();
+    let file = report.file(&root.path().join("src/App.php")).unwrap();
+    assert_eq!(file.line_state(3), Some(LineCoverage::Covered));
+    assert_eq!(file.line_state(4), Some(LineCoverage::Missed));
 }

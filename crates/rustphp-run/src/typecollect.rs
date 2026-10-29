@@ -8,6 +8,7 @@ use crate::process::RunSession;
 use rustphp_project::config::{RunConfig, RunConfigKind};
 use rustphp_project::interpreter::Interpreter;
 
+#[cfg(feature = "python")]
 pub const COLLECTOR_SOURCE: &str = include_str!("typecollect.py");
 
 pub fn output_path(project_root: &Path) -> PathBuf {
@@ -18,6 +19,7 @@ pub fn output_path(project_root: &Path) -> PathBuf {
 /// Test configurations are collected by the Test Runner instead
 /// (`rustphp_test::TestRunOptions::collect_runtime_types`), which wraps its
 /// reporter or runner module with [`wrap_args`].
+#[cfg(feature = "python")]
 pub fn supports(cfg: &RunConfig) -> bool {
     matches!(
         cfg.kind,
@@ -43,6 +45,7 @@ pub fn wrap_args(
 }
 
 /// Spawns `cfg` under the collector (falls back to a plain run for other kinds).
+#[cfg(feature = "python")]
 pub fn spawn_collecting(
     id: u64,
     cfg: &RunConfig,
@@ -132,6 +135,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn collected_process_gets_eof_when_redirect_disappears() {
         let dir = tempfile::tempdir().unwrap();
@@ -170,6 +174,7 @@ mod tests {
         assert_eq!(stdout, "redirect EOF:''\n");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn collects_types_end_to_end() {
         let python = if cfg!(windows) { "python" } else { "python3" };
@@ -221,5 +226,61 @@ mod tests {
         assert!(scale["params"].get("self").is_none());
         assert_eq!(scale["return"], serde_json::json!(["int"]));
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// Collection is unavailable in builds without Python support.
+#[cfg(not(feature = "python"))]
+pub fn supports(_cfg: &RunConfig) -> bool {
+    false
+}
+
+/// Refuse Python collection before preparing or starting a process. Native
+/// configurations retain the normal launch path when the shared setting is on.
+#[cfg(not(feature = "python"))]
+pub fn spawn_collecting(
+    id: u64,
+    cfg: &RunConfig,
+    interpreter: Option<&Interpreter>,
+    project_root: &Path,
+) -> RunSession {
+    if matches!(
+        cfg.kind,
+        RunConfigKind::Python { .. } | RunConfigKind::PythonModule { .. }
+    ) {
+        let mut session = RunSession::failed_preparation(
+            id,
+            &cfg.name,
+            "Python runtime type collection requires the python feature".into(),
+        );
+        session.config = Some(cfg.clone());
+        session
+    } else {
+        RunSession::spawn(id, cfg, interpreter, project_root)
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod disabled_tests {
+    use super::*;
+
+    #[test]
+    fn disabled_collection_rejects_python_before_process_preparation() {
+        let root = tempfile::tempdir().unwrap();
+        let script = root.path().join("must-not-run.py");
+        let mut cfg = RunConfig::for_script(&script);
+        cfg.interpreter = Some(root.path().join("missing-interpreter"));
+        assert!(!supports(&cfg));
+        let session = spawn_collecting(31, &cfg, None, root.path());
+        assert!(
+            matches!(session.status, crate::process::SessionStatus::Failed(ref message)
+            if message == "Python runtime type collection requires the python feature")
+        );
+        assert_eq!(
+            session.config.as_ref().map(|config| &config.name),
+            Some(&cfg.name)
+        );
+        assert!(!output_path(root.path()).exists());
+        assert!(!script.exists());
     }
 }

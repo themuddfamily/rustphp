@@ -311,7 +311,7 @@ impl RunSession {
         }
         session
     }
-    fn failed_preparation(id: u64, name: &str, error: String) -> Self {
+    pub(crate) fn failed_preparation(id: u64, name: &str, error: String) -> Self {
         let (_, rx) = unbounded();
         let (_, status_rx) = unbounded();
         let mut session = Self {

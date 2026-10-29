@@ -23,6 +23,7 @@ python = [
     "rustphp-highlight/python",
     "rustphp-templates/python",
     "rustphp-project/python",
+    "rustphp-run/python",
     "rustphp-console/python",
     "rustphp-debug/python",
     "rustphp-packages/python",

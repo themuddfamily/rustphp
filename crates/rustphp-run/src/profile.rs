@@ -10,11 +10,14 @@ use std::time::Duration;
 use rustphp_project::php::remote::PathMapping;
 use rustphp_project::php::PhpInterpreter;
 
-use crate::streamed::{PythonCommand, Streamed};
+#[cfg(feature = "python")]
+use crate::streamed::PythonCommand;
+use crate::streamed::Streamed;
 use rustphp_project::config::RunConfig;
 use rustphp_project::interpreter::Interpreter;
 
 /// The embedded runner (`python profile_runner.py [-m] target args…`).
+#[cfg(feature = "python")]
 pub const RUNNER_SOURCE: &str = include_str!("profile_runner.py");
 
 /// Prefix of the JSON lines the runner prints after the program finished.
@@ -328,6 +331,7 @@ pub fn run_with_profiler(
         &ProfileOptions::default(),
     )
 }
+#[cfg(feature = "python")]
 pub fn run_with_profiler_opts(
     id: u64,
     cfg: &RunConfig,
@@ -951,4 +955,17 @@ mod protocol_framing_tests {
             "no protocol chunk or continuation may leak to the console: {output:?}"
         );
     }
+}
+
+/// Python profiling is unavailable without the `python` feature. Native
+/// Xdebug launch and profile report operations remain available.
+#[cfg(not(feature = "python"))]
+pub fn run_with_profiler_opts(
+    _id: u64,
+    _cfg: &RunConfig,
+    _interpreter: Option<&Interpreter>,
+    _project_root: &Path,
+    _options: &ProfileOptions,
+) -> anyhow::Result<ProfileRun> {
+    anyhow::bail!("Python profiling requires the python feature")
 }

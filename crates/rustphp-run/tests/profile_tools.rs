@@ -71,6 +71,7 @@ fn svg_exports_vector_call_graph_with_escaped_labels() {
     assert!(!svg.contains("<script>"));
 }
 #[test]
+#[cfg(feature = "python")]
 fn saved_standard_pstats_roundtrip_through_selected_interpreter() {
     let Ok(python) = which::which(if cfg!(windows) { "python" } else { "python3" }) else {
         return;
@@ -215,4 +216,45 @@ fn sampling_and_thread_metadata_remain_distinct_from_call_counts() {
     assert!(report.sampling);
     assert_eq!(report.engine, "vmprof");
     assert_eq!(report.threads[0].name, "worker");
+}
+
+#[cfg(not(feature = "python"))]
+#[test]
+fn disabled_python_profile_operations_leave_native_reports_available() {
+    let root = tempfile::tempdir().unwrap();
+    let python = root.path().join("must-not-launch");
+    let cfg = rustphp_project::config::RunConfig::for_script(&root.path().join("app.py"));
+    let error = match rustphp_run::profile::run_with_profiler(1, &cfg, None, root.path()) {
+        Ok(_) => panic!("disabled profiler started"),
+        Err(error) => error,
+    };
+    assert_eq!(
+        error.to_string(),
+        "Python profiling requires the python feature"
+    );
+    let raw = root.path().join("snapshot.pstat");
+    assert!(profile_tools::import_report(&raw, &python, root.path())
+        .unwrap_err()
+        .to_string()
+        .contains("requires the python feature"));
+    let report = ProfileReport {
+        engine: "xdebug".into(),
+        ..Default::default()
+    };
+    assert!(
+        profile_tools::save_report(&report, &raw, &python, root.path())
+            .unwrap_err()
+            .to_string()
+            .contains("requires the python feature")
+    );
+    assert!(!raw.exists());
+    assert!(!root.path().join(".rustphp").exists());
+    let json = root.path().join("native.json");
+    profile_tools::save_report(&report, &json, &python, root.path()).unwrap();
+    assert_eq!(
+        profile_tools::import_report(&json, &python, root.path())
+            .unwrap()
+            .engine,
+        "xdebug"
+    );
 }

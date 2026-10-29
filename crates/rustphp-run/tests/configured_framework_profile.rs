@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Required-provider acceptance for named framework/test configurations.
 //! Run explicitly with RUSTPHP_REQUIRE_PROVIDER_TESTS=1 and an absolute
 //! RUSTPHP_PROVIDER_PYTHON, using --ignored --test-threads=1.

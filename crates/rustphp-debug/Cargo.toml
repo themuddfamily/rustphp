@@ -10,7 +10,7 @@ description = "RustPHP IDE: shared DAP client and optional debugpy backend"
 default = []
 # Opt in to debugpy/pydevd launch, attach and listen plus the embedded Python
 # bootstrap. PHP-only builds retain the DAP client and DBGp bridge.
-python = []
+python = ["rustphp-run/python"]
 
 [dependencies]
 rustphp-project.workspace = true

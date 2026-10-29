@@ -8,7 +8,7 @@ description = "RustPHP IDE: test discovery and pytest/unittest/behave/Twisted Tr
 
 [features]
 default = []
-python = ["rustphp-syntax/python"]
+python = ["rustphp-syntax/python", "rustphp-run/python", "dep:toml", "dep:getrandom"]
 
 [dependencies]
 rustphp-core.workspace = true
@@ -18,12 +18,12 @@ rustphp-gherkin.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-toml.workspace = true
+toml = { workspace = true, optional = true }
 ignore.workspace = true
 which.workspace = true
 tempfile.workspace = true
 log.workspace = true
-getrandom.workspace = true
+getrandom = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

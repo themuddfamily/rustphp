@@ -3,18 +3,27 @@
 //! marks partially covered lines; existing `.coverage`, `coverage.json` and
 //! Cobertura XML reports can be imported, and an HTML report generated.
 
+#[cfg(feature = "python")]
 use std::io::Read;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "python")]
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(feature = "python")]
+use std::time::Instant;
 
+#[cfg(feature = "python")]
 use crossbeam_channel::{unbounded, Receiver, Sender};
 
+#[cfg(feature = "python")]
 use crate::streamed::{run_quiet, PythonCommand, Streamed};
-use rustphp_project::config::{RunConfig, RunConfigKind};
+use rustphp_project::config::RunConfig;
+#[cfg(feature = "python")]
+use rustphp_project::config::RunConfigKind;
 use rustphp_project::interpreter::Interpreter;
 
 /// True when `import coverage` works for the interpreter.
+#[cfg(feature = "python")]
 pub fn coverage_available(interpreter: &Path) -> bool {
     run_quiet(
         interpreter,
@@ -413,46 +422,51 @@ pub fn import_report(path: &Path, root: &Path, python: &Path) -> anyhow::Result<
             }
             pick_base(&|base| load_cobertura_xml(&text, base))
         }
-        _ => {
-            if !path.is_file() {
-                anyhow::bail!("{} does not exist", path.display());
-            }
-            let json_file = std::env::temp_dir().join(format!(
-                "rustphp-coverage-import-{}-{}.json",
-                std::process::id(),
-                IMPORT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            ));
-            let result = run_coverage(
-                python,
-                &[
-                    "json".into(),
-                    format!("--data-file={}", path.display()),
-                    "-o".into(),
-                    json_file.to_string_lossy().into_owned(),
-                    "-q".into(),
-                    "--ignore-errors".into(),
-                ],
-                root,
-                Duration::from_secs(120),
-            );
-            let text = std::fs::read_to_string(&json_file);
-            let _ = std::fs::remove_file(&json_file);
-            result.map_err(|e| {
-                anyhow::anyhow!(
-                    "{} is not a readable coverage data file: {e}",
-                    path.display()
-                )
-            })?;
-            let mut report = load_json(&text?, root)?;
-            report.data_file = Some(path.to_path_buf());
-            Ok(report)
-        }
+        _ => import_python_report(path, root, python),
     }
 }
 
+#[cfg(feature = "python")]
+fn import_python_report(path: &Path, root: &Path, python: &Path) -> anyhow::Result<CoverageReport> {
+    if !path.is_file() {
+        anyhow::bail!("{} does not exist", path.display());
+    }
+    let json_file = std::env::temp_dir().join(format!(
+        "rustphp-coverage-import-{}-{}.json",
+        std::process::id(),
+        IMPORT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let result = run_coverage(
+        python,
+        &[
+            "json".into(),
+            format!("--data-file={}", path.display()),
+            "-o".into(),
+            json_file.to_string_lossy().into_owned(),
+            "-q".into(),
+            "--ignore-errors".into(),
+        ],
+        root,
+        Duration::from_secs(120),
+    );
+    let text = std::fs::read_to_string(&json_file);
+    let _ = std::fs::remove_file(&json_file);
+    result.map_err(|e| {
+        anyhow::anyhow!(
+            "{} is not a readable coverage data file: {e}",
+            path.display()
+        )
+    })?;
+    let mut report = load_json(&text?, root)?;
+    report.data_file = Some(path.to_path_buf());
+    Ok(report)
+}
+
+#[cfg(feature = "python")]
 static IMPORT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Writes coverage.py's HTML report for `data_file` into `out_dir`; returns `index.html`.
+#[cfg(feature = "python")]
 pub fn html_report(
     python: &Path,
     data_file: &Path,
@@ -482,6 +496,7 @@ pub fn html_report(
 }
 
 /// Runs `python -m coverage <args>`; the error carries coverage's message.
+#[cfg(feature = "python")]
 fn run_coverage(
     python: &Path,
     args: &[String],
@@ -491,6 +506,7 @@ fn run_coverage(
     run_coverage_with(python, args, cwd, timeout, &CoverageOptions::default())
 }
 
+#[cfg(feature = "python")]
 fn write_bundle(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     if std::fs::metadata(path).is_ok_and(|metadata| metadata.len() == bytes.len() as u64) {
         return Ok(());
@@ -509,6 +525,7 @@ fn write_bundle(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     }
     Ok(())
 }
+#[cfg(feature = "python")]
 fn coverage_prefix(
     python: &Path,
     cwd: &Path,
@@ -539,6 +556,7 @@ fn coverage_prefix(
     Ok((python.into(), vec!["-m".into(), "coverage".into()]))
 }
 
+#[cfg(feature = "python")]
 fn run_coverage_with(
     python: &Path,
     args: &[String],
@@ -601,6 +619,7 @@ fn run_coverage_with(
 /// or `setup.cfg` / `tox.ini` / `pyproject.toml` with coverage sections, and
 /// whether it chooses what to measure (`source`, `source_pkgs` or `include`
 /// in its run section).
+#[cfg(feature = "python")]
 pub fn find_config(dir: &Path) -> Option<(PathBuf, bool)> {
     for (name, run_sections, needs) in [
         (".coveragerc", &["run", "coverage:run"][..], None),
@@ -625,6 +644,7 @@ pub fn find_config(dir: &Path) -> Option<(PathBuf, bool)> {
     None
 }
 
+#[cfg(feature = "python")]
 fn config_selects_source(text: &str, run_sections: &[&str], toml: bool) -> bool {
     let mut in_run = false;
     for line in text.lines() {
@@ -673,12 +693,14 @@ impl Default for CoverageOptions {
     }
 }
 
+#[cfg(feature = "python")]
 enum Outcome {
     Report(CoverageReport),
     Failed(String),
 }
 
 /// Turns the data file into a report once the program has exited.
+#[cfg(feature = "python")]
 struct Exporter {
     options: CoverageOptions,
     python: PathBuf,
@@ -691,6 +713,7 @@ struct Exporter {
 }
 
 /// A run under `coverage run`; the report becomes available after the process exits.
+#[cfg(feature = "python")]
 pub struct CoverageRun {
     pub id: u64,
     pub name: String,
@@ -748,6 +771,7 @@ pub fn kept_data_file(project_root: &Path, config_name: &str) -> PathBuf {
 /// selects what to measure (`source`, `include`) the run does not force
 /// `--source=<project>`, and a configuration in the project root is passed
 /// with `--rcfile` when the run's working directory is elsewhere.
+#[cfg(feature = "python")]
 pub fn run_with_coverage_opts(
     id: u64,
     cfg: &RunConfig,
@@ -914,6 +938,7 @@ pub fn run_with_coverage_opts(
     })
 }
 
+#[cfg(feature = "python")]
 impl Exporter {
     /// `coverage json` on the data file, then keeps the data file for the HTML report.
     fn export(self) {
@@ -966,6 +991,7 @@ impl Exporter {
 }
 
 /// Moves (or copies) `from` to `dest`; `None` when that is not possible.
+#[cfg(feature = "python")]
 fn keep_file(from: &Path, dest: &Path) -> Option<PathBuf> {
     std::fs::create_dir_all(dest.parent()?).ok()?;
     if std::fs::rename(from, dest).is_err() {
@@ -974,6 +1000,7 @@ fn keep_file(from: &Path, dest: &Path) -> Option<PathBuf> {
     Some(dest.to_path_buf())
 }
 
+#[cfg(feature = "python")]
 impl CoverageRun {
     /// New output lines as `(text, is_stderr)`; the last lines announce the report.
     pub fn poll(&mut self) -> Vec<(String, bool)> {
@@ -1121,6 +1148,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "python")]
     fn coverage_configuration_is_found_and_read() {
         let dir = std::env::temp_dir().join(format!("rustphp-covcfg-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1178,5 +1206,73 @@ mod tests {
             kept_data_file(Path::new("/proj"), "a/../b"),
             Path::new("/proj/.rustphp/coverage/a_.._b.coverage")
         );
+    }
+}
+
+#[cfg(not(feature = "python"))]
+pub fn coverage_available(_interpreter: &Path) -> bool {
+    false
+}
+#[cfg(not(feature = "python"))]
+pub fn find_config(_dir: &Path) -> Option<(PathBuf, bool)> {
+    None
+}
+#[cfg(not(feature = "python"))]
+fn import_python_report(
+    _path: &Path,
+    _root: &Path,
+    _python: &Path,
+) -> anyhow::Result<CoverageReport> {
+    anyhow::bail!("Python coverage import requires the python feature")
+}
+#[cfg(not(feature = "python"))]
+pub fn html_report(
+    _python: &Path,
+    _data_file: &Path,
+    _rcfile: Option<&Path>,
+    _out_dir: &Path,
+    _cwd: &Path,
+) -> anyhow::Result<PathBuf> {
+    anyhow::bail!("Python coverage HTML generation requires the python feature")
+}
+#[cfg(not(feature = "python"))]
+pub fn run_with_coverage_opts(
+    _id: u64,
+    _cfg: &RunConfig,
+    _interpreter: Option<&Interpreter>,
+    _project_root: &Path,
+    _options: &CoverageOptions,
+) -> anyhow::Result<CoverageRun> {
+    anyhow::bail!("Python coverage execution requires the python feature")
+}
+
+/// Compatibility handle: Python coverage cannot construct a run in this build.
+#[cfg(not(feature = "python"))]
+pub struct CoverageRun {
+    pub id: u64,
+    pub name: String,
+    pub command_line: String,
+    _unavailable: (),
+}
+#[cfg(not(feature = "python"))]
+impl CoverageRun {
+    pub fn poll(&mut self) -> Vec<(String, bool)> {
+        Vec::new()
+    }
+    pub fn is_running(&self) -> bool {
+        false
+    }
+    pub fn stop(&mut self) {}
+    pub fn report(&self) -> Option<&CoverageReport> {
+        None
+    }
+    pub fn exit_code(&self) -> Option<i32> {
+        None
+    }
+    pub fn error(&self) -> Option<&str> {
+        Some("Python coverage execution requires the python feature")
+    }
+    pub fn elapsed(&self) -> Duration {
+        Duration::ZERO
     }
 }
