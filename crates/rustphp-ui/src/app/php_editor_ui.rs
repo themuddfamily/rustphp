@@ -897,6 +897,31 @@ mod tests {
     }
 
     #[test]
+    fn php_editor_shows_known_factory_chain_types_without_unknown_hints() {
+        let code = "<?php\nclass Chain { public static function start(): Chain {} public function next(string $label): Chain {} }\nfunction run() {\n    $item = Chain::start()\n        ->next('ok');\n    $unknown = missingFactory()\n        ->next('x');\n    $f = fn(int $n) => $n + 1;\n}\n";
+        let (mut app, _dir, _) = php_app(code);
+        let i = app.active.unwrap();
+        app.settings.editor.inlay_parameter_hints = true;
+        app.settings.editor.inlay_type_hints = true;
+        app.last_edit_time = -10.0;
+        app.php_editor_tick(i, 100.0);
+        let hints = &app.tabs[i].state.inlay_hints;
+        let at = |needle: &str, label: &str| {
+            let offset = code.find(needle).unwrap() + needle.len();
+            hints
+                .iter()
+                .any(|hint| usize::from(hint.offset) == offset && hint.label == label)
+        };
+        assert!(at("Chain::start()", " Chain"), "{hints:?}");
+        assert!(at("'ok'", "label:") || hints.iter().any(|hint| hint.label == "label:"));
+        assert!(hints.iter().any(|hint| hint.label == ": int"), "{hints:?}");
+        assert!(!hints.iter().any(|hint| {
+            usize::from(hint.offset)
+                == code.find("missingFactory()").unwrap() + "missingFactory()".len()
+        }));
+    }
+
+    #[test]
     fn generate_getters_setters_and_constructor() {
         let (mut app, _dir, _) = php_app(CODE);
         let i = app.active.unwrap();
