@@ -415,7 +415,12 @@ fn php_quick_fix_uses_native_inspection_ranges_and_filters_kinds() {
     assert_eq!(fix["diagnostics"][0]["source"], "rustphp");
     let mut params = params;
     params["context"]["only"] = json!(["refactor"]);
-    assert_eq!(client.request("textDocument/codeAction", params), json!([]));
+    let actions = client.request("textDocument/codeAction", params);
+    assert!(actions
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|a| a["kind"] == "refactor.rewrite"));
 }
 
 #[test]
@@ -713,4 +718,350 @@ fn php_presentation_respects_client_tokens_and_disabled_hints() {
     );
     let hints = client.request("textDocument/inlayHint", json!({"textDocument": {"uri": uri}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 4, "character": 0}}}));
     assert_eq!(hints, json!([]));
+}
+
+fn php_intention_params(uri: &str, text: &str, marker: &str) -> Value {
+    let index = crate::line_index::LineIndex::new(text.to_string());
+    let position = index.position(
+        rustphp_core::TextSize::from((text.find(marker).unwrap() + 1) as u32),
+        crate::line_index::Encoding::Utf16,
+    );
+    json!({"textDocument": {"uri": uri}, "range": {"start": position, "end": position}, "context": {"diagnostics": [], "only": ["refactor"]}})
+}
+
+fn php_intention_client(
+    files: &[(&str, &str)],
+    document_changes: bool,
+    operations: &[&str],
+) -> PhpClient {
+    PhpClient::start_configured(
+        files,
+        true,
+        None,
+        Some(
+            json!({"workspace": {"workspaceEdit": {"documentChanges": document_changes, "resourceOperations": operations}}}),
+        ),
+    )
+}
+
+#[test]
+fn php_create_intentions_require_resource_capabilities_and_include_initial_content() {
+    let text = "<?php\nnamespace App;\nnew Missing();\n";
+    let composer = r#"{"autoload":{"psr-4":{"App\\":"src/"}}}"#;
+    for (document_changes, operations, supported) in [
+        (false, vec!["create"], false),
+        (true, vec![], false),
+        (true, vec!["create"], true),
+    ] {
+        let mut client = php_intention_client(
+            &[("composer.json", composer), ("src/main.php", text)],
+            document_changes,
+            &operations,
+        );
+        let uri = client.open("src/main.php");
+        let params = php_intention_params(&uri, text, "Missing");
+        let actions = client.request("textDocument/codeAction", params.clone());
+        let create = actions.as_array().unwrap().iter().find(|a| {
+            a["title"]
+                .as_str()
+                .unwrap()
+                .starts_with("Create class 'Missing'")
+        });
+        assert_eq!(create.is_some(), supported, "{actions}");
+        if let Some(create) = create {
+            assert_eq!(create["kind"], "refactor.rewrite");
+            let changes = create["edit"]["documentChanges"].as_array().unwrap();
+            assert_eq!(changes[0]["kind"], "create");
+            assert_eq!(changes[0]["uri"], client.uri("src/Missing.php"));
+            assert_eq!(changes[0]["options"]["overwrite"], false);
+            assert_eq!(changes[1]["textDocument"]["uri"], changes[0]["uri"]);
+            let content = changes[1]["edits"][0]["newText"].as_str().unwrap();
+            assert!(
+                content.contains("namespace App;") && content.contains("class Missing"),
+                "{content}"
+            );
+            assert!(
+                !client.dir.path().join("src/Missing.php").exists(),
+                "request must only propose creation"
+            );
+        }
+        let mut filtered = params;
+        filtered["context"]["only"] = json!(["quickfix"]);
+        assert!(client
+            .request("textDocument/codeAction", filtered)
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| !a["title"].as_str().unwrap().starts_with("Create class")));
+    }
+}
+
+fn apply_php_action_edits(text: &str, edits: &Value) -> String {
+    let index = crate::line_index::LineIndex::new(text.to_string());
+    let mut edits = edits
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let range = index.text_range(
+                serde_json::from_value(e["range"].clone()).unwrap(),
+                crate::line_index::Encoding::Utf16,
+            );
+            (range, e["newText"].as_str().unwrap().to_string())
+        })
+        .collect::<Vec<_>>();
+    edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start()));
+    let mut result = text.to_string();
+    for (range, replacement) in edits {
+        result.replace_range(
+            usize::from(range.start())..usize::from(range.end()),
+            &replacement,
+        );
+    }
+    result
+}
+
+#[test]
+fn php_cross_file_intentions_use_unsaved_target_and_versioned_edits() {
+    let source = "<?php\nfunction use_target(Target $target) { $target->missing('Ada'); }\n";
+    let target = "<?php\nclass Target {}\n";
+    let unsaved = "<?php\n// 😀 unsaved\nclass Target {\n    public string $marker;\n}\n";
+    for versioned in [false, true] {
+        let mut client = php_intention_client(
+            &[("main.php", source), ("Target.php", target)],
+            versioned,
+            &[],
+        );
+        let uri = client.open("main.php");
+        let target_uri = client.open("Target.php");
+        client.notify("textDocument/didChange", json!({"textDocument": {"uri": target_uri, "version": 7}, "contentChanges": [{"text": unsaved}]}));
+        let actions = client.request(
+            "textDocument/codeAction",
+            php_intention_params(&uri, source, "missing"),
+        );
+        let action = actions
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| {
+                a["title"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Create method 'missing'")
+            })
+            .expect("cross-file native method intention");
+        let edits = if versioned {
+            let changes = action["edit"]["documentChanges"].as_array().unwrap();
+            let change = changes
+                .iter()
+                .find(|c| c["textDocument"]["uri"] == target_uri)
+                .unwrap();
+            assert_eq!(change["textDocument"]["version"], 7);
+            &change["edits"]
+        } else {
+            &action["edit"]["changes"][&target_uri]
+        };
+        let applied = apply_php_action_edits(unsaved, edits);
+        assert!(
+            applied.contains("function missing(")
+                && applied.contains("public string $marker;")
+                && applied.contains("😀 unsaved"),
+            "{applied}"
+        );
+        assert!(
+            rustphp_syntax::php::parse(&applied).errors().is_empty(),
+            "{applied}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(client.dir.path().join("Target.php")).unwrap(),
+            target
+        );
+        let outside = client.request(
+            "textDocument/codeAction",
+            php_intention_params(&uri, source, "function"),
+        );
+        assert!(
+            outside.as_array().unwrap().iter().all(|a| !a["title"]
+                .as_str()
+                .unwrap()
+                .starts_with("Create method 'missing'")),
+            "{outside}"
+        );
+    }
+}
+
+#[test]
+fn php_create_intentions_refuse_existing_and_unsaved_destinations() {
+    let text = "<?php\nnamespace App;\nnew Missing();\n";
+    for existing in [true, false] {
+        let mut client = php_intention_client(
+            &[
+                (
+                    "composer.json",
+                    r#"{"autoload":{"psr-4":{"App\\":"src/"}}}"#,
+                ),
+                ("src/main.php", text),
+            ],
+            true,
+            &["create"],
+        );
+        let uri = client.open("src/main.php");
+        if existing {
+            std::fs::write(
+                client.dir.path().join("src/Missing.php"),
+                "<?php // owned content",
+            )
+            .unwrap();
+        } else {
+            client.notify("textDocument/didOpen", json!({"textDocument": {"uri": client.uri("src/Missing.php"), "languageId": "php", "version": 4, "text": "<?php // unsaved destination"}}));
+        }
+        let actions = client.request(
+            "textDocument/codeAction",
+            php_intention_params(&uri, text, "Missing"),
+        );
+        assert!(
+            actions.as_array().unwrap().iter().all(|a| !a["title"]
+                .as_str()
+                .unwrap()
+                .starts_with("Create class 'Missing'")),
+            "{actions}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn php_intentions_refuse_symlink_and_vendor_targets() {
+    let source = "<?php\nnamespace App;\nnew Linked\\Missing();\n";
+    let mut client = php_intention_client(
+        &[
+            (
+                "composer.json",
+                r#"{"autoload":{"psr-4":{"App\\":"src/"}}}"#,
+            ),
+            ("src/main.php", source),
+            ("external/.keep", ""),
+        ],
+        true,
+        &["create"],
+    );
+    std::os::unix::fs::symlink(
+        client.dir.path().join("external"),
+        client.dir.path().join("src/Linked"),
+    )
+    .unwrap();
+    let uri = client.open("src/main.php");
+    let actions = client.request(
+        "textDocument/codeAction",
+        php_intention_params(&uri, source, "Missing"),
+    );
+    assert!(
+        actions.as_array().unwrap().iter().all(|a| !a["title"]
+            .as_str()
+            .unwrap()
+            .starts_with("Create class 'Missing'")),
+        "{actions}"
+    );
+    assert!(!client.dir.path().join("external/Missing.php").exists());
+    let vendor_uri = client.uri("vendor/library.php");
+    let vendor = "<?php\nmissing_vendor_function();\n";
+    client.notify("textDocument/didOpen", json!({"textDocument": {"uri": vendor_uri, "languageId": "php", "version": 1, "text": vendor}}));
+    let actions = client.request(
+        "textDocument/codeAction",
+        php_intention_params(&vendor_uri, vendor, "missing_vendor_function"),
+    );
+    assert!(actions.as_array().unwrap().is_empty(), "{actions}");
+}
+
+#[test]
+fn php_local_intentions_use_current_version_and_import_unsaved_declarations() {
+    let source = "<?php\nnamespace App;\nnew Helper();\n";
+    let mut client = php_intention_client(
+        &[("main.php", source), ("Helper.php", "<?php // original")],
+        true,
+        &[],
+    );
+    let uri = client.open("main.php");
+    let helper_uri = client.open("Helper.php");
+    client.notify("textDocument/didChange", json!({"textDocument": {"uri": helper_uri, "version": 4}, "contentChanges": [{"text": "<?php namespace Library; class Helper {}"}]}));
+    let current = "<?php\n// 😀 current source\nnamespace App;\nnew Helper();\n";
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument": {"uri": uri, "version": 9}, "contentChanges": [{"text": current}]}),
+    );
+    let actions = client.request(
+        "textDocument/codeAction",
+        php_intention_params(&uri, current, "Helper"),
+    );
+    let import = actions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["title"] == "Import class 'Library\\Helper'")
+        .expect("import unsaved native declaration");
+    let edit = &import["edit"]["documentChanges"][0];
+    assert_eq!(edit["textDocument"]["uri"], uri);
+    assert_eq!(edit["textDocument"]["version"], 9);
+    let applied = apply_php_action_edits(current, &edit["edits"]);
+    assert!(
+        applied.contains("use Library\\Helper;") && applied.contains("😀 current source"),
+        "{applied}"
+    );
+    assert!(
+        rustphp_syntax::php::parse(&applied).errors().is_empty(),
+        "{applied}"
+    );
+}
+
+#[test]
+fn php_intention_settings_disable_native_actions() {
+    let source = "<?php\nmissing_function();\n";
+    let mut settings = rustphp_settings::Settings::default();
+    settings
+        .disabled_intentions
+        .push("Create function 'missing_function'".to_string());
+    let mut client =
+        PhpClient::start_configured(&[("main.php", source)], true, Some(settings), None);
+    let uri = client.open("main.php");
+    let actions = client.request(
+        "textDocument/codeAction",
+        php_intention_params(&uri, source, "missing_function"),
+    );
+    assert!(
+        actions
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["title"] != "Create function 'missing_function'"),
+        "{actions}"
+    );
+}
+
+#[test]
+fn php_cross_file_intentions_reject_declarations_outside_selected_root() {
+    let source = "<?php\nfunction use_target(Target $target) { $target->missing(); }\n";
+    let mut client = php_intention_client(
+        &[
+            ("project/main.php", source),
+            ("outside/Target.php", "<?php class Target {}"),
+        ],
+        true,
+        &[],
+    );
+    let old_root = client.uri("");
+    let selected = client.uri("project");
+    client.notify("workspace/didChangeWorkspaceFolders", json!({"event": {"removed": [{"uri": old_root, "name": "project"}], "added": [{"uri": selected, "name": "selected"}]}}));
+    let uri = client.open("project/main.php");
+    client.open("outside/Target.php");
+    let actions = client.request(
+        "textDocument/codeAction",
+        php_intention_params(&uri, source, "missing"),
+    );
+    assert!(
+        actions.as_array().unwrap().iter().all(|a| !a["title"]
+            .as_str()
+            .unwrap()
+            .starts_with("Create method 'missing'")),
+        "{actions}"
+    );
 }

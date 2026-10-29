@@ -32,6 +32,7 @@ mod handlers;
 mod line_index;
 mod paths;
 mod php;
+mod php_actions;
 mod php_presentation;
 #[cfg(feature = "python")]
 mod project;

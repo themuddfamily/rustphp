@@ -49,6 +49,7 @@ pub fn run(connection: Connection, options: ServerOptions) -> anyhow::Result<()>
     {
         options.code_action_kinds = Some(vec![
             lsp_types::CodeActionKind::QUICKFIX,
+            lsp_types::CodeActionKind::REFACTOR_REWRITE,
             lsp_types::CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
         ]);
     }
@@ -125,6 +126,7 @@ fn initial_root(init: &InitializeParams) -> Option<PathBuf> {
 }
 
 fn load_index(state: &Arc<php::PhpState>, root: &Path, settings: &Settings, done: &Sender<()>) {
+    state.set_action_root(Some(root));
     let (state, root, settings, done) = (
         state.clone(),
         root.to_path_buf(),
