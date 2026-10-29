@@ -350,7 +350,7 @@ impl IdeApp {
                 let field = |ui: &mut egui::Ui, label: &'static str, value: &mut String, hint: &str| {
                     ui.horizontal(|ui| {
                         let label = ui.label(tr_static(label));
-                        ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(320.0))
+                        ui.add(egui::TextEdit::singleline(value).hint_text(crate::i18n::tr(hint)).desired_width(320.0))
                             .labelled_by(label.id);
                     });
                 };
@@ -359,7 +359,7 @@ impl IdeApp {
                     AddKind::Local => (None, None, None),
                     AddKind::Docker => (Some(("Image:", "php:8.3-cli")), Some(("Network:", "default")), Some(("Run options:", "--add-host db:10.0.0.2"))),
                     AddKind::Compose => (Some(("Service:", "app")), Some(("Compose files:", "docker-compose.yml"),), Some(("Env files:", ".env"))),
-                    AddKind::Wsl => (Some(("Distribution:", "default distribution")), Some(("User:", "default WSL user")), None),
+                    AddKind::Wsl => (Some(("Distribution:", crate::i18n::tr_static("default distribution"))), Some(("User:", crate::i18n::tr_static("default WSL user"))), None),
                     AddKind::Ssh => (Some(("Host:", "example.com")), Some(("User:", "deploy")), Some(("Port:", "22"))),
                     AddKind::Vagrant => (Some(("Vagrantfile directory:", "project root")), None, Some(("Machine:", "default"))),
                 };
@@ -656,7 +656,7 @@ impl IdeApp {
                     let response = ui
                         .add(
                             egui::TextEdit::singleline(&mut wsl.distribution)
-                                .hint_text("default distribution")
+                                .hint_text(crate::i18n::tr_static("default distribution"))
                                 .desired_width(320.0),
                         )
                         .labelled_by(label.id);
@@ -670,7 +670,7 @@ impl IdeApp {
                     let response = ui
                         .add(
                             egui::TextEdit::singleline(wsl.user.get_or_insert_with(String::new))
-                                .hint_text("default WSL user")
+                                .hint_text(crate::i18n::tr_static("default WSL user"))
                                 .desired_width(320.0),
                         )
                         .labelled_by(label.id);
@@ -840,7 +840,7 @@ impl IdeApp {
                     let (local, remote) = &mut page.new_mapping;
                     ui.add(
                         egui::TextEdit::singleline(local)
-                            .hint_text("local directory")
+                            .hint_text(crate::i18n::tr_static("local directory"))
                             .desired_width(200.0),
                     );
                     ui.add(

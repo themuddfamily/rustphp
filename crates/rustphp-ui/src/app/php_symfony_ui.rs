@@ -341,7 +341,7 @@ impl IdeApp {
             .unwrap_or_default();
         let mut open = true;
         let mut run: Option<String> = None;
-        egui::Window::new("Run Symfony Command")
+        egui::Window::new(crate::i18n::tr_static("Run Symfony Command"))
             .collapsible(false)
             .default_width(560.0)
             .open(&mut open)
@@ -350,18 +350,18 @@ impl IdeApp {
                     ui.label("bin/console");
                     let response = ui.add(
                         egui::TextEdit::singleline(filter)
-                            .hint_text("command, e.g. cache:clear")
+                            .hint_text(crate::i18n::tr_static("command, e.g. cache:clear"))
                             .desired_width(240.0),
                     );
                     response.request_focus();
                     ui.add(
                         egui::TextEdit::singleline(arguments)
-                            .hint_text("arguments")
+                            .hint_text(crate::i18n::tr_static("arguments"))
                             .desired_width(200.0),
                     );
                 });
                 if commands.is_empty() {
-                    ui.label("Loading the commands…");
+                    ui.label(crate::i18n::tr_static("Loading the commands…"));
                 }
                 egui::ScrollArea::vertical()
                     .max_height(320.0)
@@ -385,7 +385,9 @@ impl IdeApp {
                         }
                     });
                 ui.horizontal(|ui| {
-                    if ui.button("Run").clicked() && !filter.trim().is_empty() {
+                    if ui.button(crate::i18n::tr_static("Run")).clicked()
+                        && !filter.trim().is_empty()
+                    {
                         run = Some(filter.trim().to_string());
                     }
                     if let Some(location) = commands
@@ -393,7 +395,10 @@ impl IdeApp {
                         .find(|c| c.name == filter.trim())
                         .and_then(|c| c.location.clone())
                     {
-                        if ui.button("Go to command class").clicked() {
+                        if ui
+                            .button(crate::i18n::tr_static("Go to command class"))
+                            .clicked()
+                        {
                             run = Some(format!(
                                 "\u{0}{}\u{0}{}",
                                 location.path.display(),
@@ -435,7 +440,10 @@ impl IdeApp {
         let dim = self.theme.text_dim;
         let Some((root, mut settings)) = self.symfony_settings() else {
             ui.label(
-                egui::RichText::new("Open a project to configure Symfony support.").color(dim),
+                egui::RichText::new(crate::i18n::tr_static(
+                    "Open a project to configure Symfony support.",
+                ))
+                .color(dim),
             );
             return;
         };
@@ -446,10 +454,11 @@ impl IdeApp {
         if ui
             .checkbox(
                 &mut enabled,
-                format!(
-                    "Enable Symfony support{}",
-                    if detected { " (detected)" } else { "" }
-                ),
+                crate::i18n::tr_static(if detected {
+                    "Enable Symfony support (detected)"
+                } else {
+                    "Enable Symfony support"
+                }),
             )
             .changed()
         {
@@ -459,21 +468,21 @@ impl IdeApp {
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
-                ui.label("Console");
+                ui.label(crate::i18n::tr_static("Console"));
                 ui.add(
                     egui::TextEdit::singleline(&mut settings.console)
                         .hint_text("bin/console")
                         .desired_width(320.0),
                 );
                 ui.end_row();
-                ui.label("Container XML");
+                ui.label(crate::i18n::tr_static("Container XML"));
                 ui.add(
                     egui::TextEdit::singleline(&mut settings.container_xml)
                         .hint_text("var/cache/dev/*Container.xml")
                         .desired_width(320.0),
                 );
                 ui.end_row();
-                ui.label("Templates");
+                ui.label(crate::i18n::tr_static("Templates"));
                 ui.add(
                     egui::TextEdit::singleline(&mut settings.templates)
                         .hint_text("templates")
@@ -483,7 +492,7 @@ impl IdeApp {
                 ui.label("");
                 ui.checkbox(
                     &mut settings.use_console,
-                    "Read routes and commands with bin/console",
+                    crate::i18n::tr_static("Read routes and commands with bin/console"),
                 );
                 ui.end_row();
             });
@@ -497,24 +506,23 @@ impl IdeApp {
         ui.add_space(6.0);
         match self.symfony_project() {
             Some(project) => {
-                ui.label(format!(
-                    "{} routes · {} services · {} parameters · {} commands · {} templates",
-                    project.routes.len(),
-                    project.services.len(),
-                    project.parameters.len(),
-                    project.commands.len(),
-                    project.templates.len()
+                ui.label(crate::i18n::tr_fmt(
+                    "{routes} routes · {services} services · {parameters} parameters · {commands} commands · {templates} templates",
+                    &[("routes", &project.routes.len()), ("services", &project.services.len()), ("parameters", &project.parameters.len()), ("commands", &project.commands.len()), ("templates", &project.templates.len())],
                 ));
                 for error in &project.errors {
                     ui.label(egui::RichText::new(error).color(self.theme.warning).small());
                 }
             }
             None if self.symfony.job.is_some() => {
-                ui.label("Loading the application…");
+                ui.label(crate::i18n::tr_static("Loading the application…"));
             }
             None => {}
         }
-        if ui.button("Reload the application model").clicked() {
+        if ui
+            .button(crate::i18n::tr_static("Reload the application model"))
+            .clicked()
+        {
             self.symfony.model = None;
         }
     }

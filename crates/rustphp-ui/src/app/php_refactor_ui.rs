@@ -666,21 +666,27 @@ impl IdeApp {
         let mut run: Option<bool> = None;
         let mut cancel = false;
         let title = match &st.kind {
-            PhpRefactorKind::Rename(t) => format!("Rename {}", t.what),
-            PhpRefactorKind::ExtractVariable => "Extract Variable".into(),
-            PhpRefactorKind::ExtractConstant => "Extract Constant".into(),
-            PhpRefactorKind::ExtractField(_) => "Extract Field".into(),
-            PhpRefactorKind::ExtractMethod => "Extract Method".into(),
-            PhpRefactorKind::Move => "Move Class".into(),
-            PhpRefactorKind::ChangeSignature => "Change Signature".into(),
-            PhpRefactorKind::PullUp => "Pull Members Up".into(),
-            PhpRefactorKind::PushDown => "Push Members Down".into(),
-            PhpRefactorKind::SafeDelete => "Safe Delete".into(),
-            PhpRefactorKind::MakeStatic => "Make Static".into(),
-            PhpRefactorKind::CopyClass => "Copy Class".into(),
-            PhpRefactorKind::IntroduceParameter => "Introduce Parameter".into(),
-            PhpRefactorKind::ExtractType(_) => "Extract Interface / Superclass / Trait".into(),
-            PhpRefactorKind::Chooser => "Refactor This".into(),
+            PhpRefactorKind::Rename(t) => {
+                crate::i18n::tr_fmt("Rename {kind}", &[("kind", &crate::i18n::tr(t.what))])
+            }
+            PhpRefactorKind::ExtractVariable => crate::i18n::tr_static("Extract Variable").into(),
+            PhpRefactorKind::ExtractConstant => crate::i18n::tr_static("Extract Constant").into(),
+            PhpRefactorKind::ExtractField(_) => crate::i18n::tr_static("Extract Field").into(),
+            PhpRefactorKind::ExtractMethod => crate::i18n::tr_static("Extract Method").into(),
+            PhpRefactorKind::Move => crate::i18n::tr_static("Move Class").into(),
+            PhpRefactorKind::ChangeSignature => crate::i18n::tr_static("Change Signature").into(),
+            PhpRefactorKind::PullUp => crate::i18n::tr_static("Pull Members Up").into(),
+            PhpRefactorKind::PushDown => crate::i18n::tr_static("Push Members Down").into(),
+            PhpRefactorKind::SafeDelete => crate::i18n::tr_static("Safe Delete").into(),
+            PhpRefactorKind::MakeStatic => crate::i18n::tr_static("Make Static").into(),
+            PhpRefactorKind::CopyClass => crate::i18n::tr_static("Copy Class").into(),
+            PhpRefactorKind::IntroduceParameter => {
+                crate::i18n::tr_static("Introduce Parameter").into()
+            }
+            PhpRefactorKind::ExtractType(_) => {
+                crate::i18n::tr_static("Extract Interface / Superclass / Trait").into()
+            }
+            PhpRefactorKind::Chooser => crate::i18n::tr_static("Refactor This").into(),
         };
         egui::Window::new(title)
             .collapsible(false)
@@ -690,18 +696,18 @@ impl IdeApp {
             .show_modal(ctx, |ui| {
                 ui.set_min_width(420.0);
                 let label = match &st.kind {
-                    PhpRefactorKind::Rename(t) => format!("Rename {} '{}' and its usages to:", t.what, t.old_name),
-                    PhpRefactorKind::Move => "To namespace:".into(),
-                    PhpRefactorKind::ChangeSignature => "Name:".into(),
-                    PhpRefactorKind::PullUp => "To class / interface / trait:".into(),
-                    PhpRefactorKind::PushDown => "Push the member into every direct subclass.".into(),
-                    PhpRefactorKind::SafeDelete => "The symbol is still used. Delete it anyway?".into(),
-                    PhpRefactorKind::MakeStatic => "Parameter replacing $this (when used):".into(),
-                    PhpRefactorKind::CopyClass => "New class name:".into(),
-                    PhpRefactorKind::IntroduceParameter => "Parameter name:".into(),
-                    PhpRefactorKind::ExtractType(_) => "Name of the new type:".into(),
-                    PhpRefactorKind::Chooser => "Refactorings available at the caret:".into(),
-                    _ => "Name:".into(),
+                    PhpRefactorKind::Rename(t) => crate::i18n::tr_fmt("Rename {kind} '{name}' and its usages to:", &[("kind", &crate::i18n::tr(t.what)), ("name", &t.old_name)]),
+                    PhpRefactorKind::Move => crate::i18n::tr_static("To namespace:").into(),
+                    PhpRefactorKind::ChangeSignature => crate::i18n::tr_static("Name:").into(),
+                    PhpRefactorKind::PullUp => crate::i18n::tr_static("To class / interface / trait:").into(),
+                    PhpRefactorKind::PushDown => crate::i18n::tr_static("Push the member into every direct subclass.").into(),
+                    PhpRefactorKind::SafeDelete => crate::i18n::tr_static("The symbol is still used. Delete it anyway?").into(),
+                    PhpRefactorKind::MakeStatic => crate::i18n::tr_static("Parameter replacing $this (when used):").into(),
+                    PhpRefactorKind::CopyClass => crate::i18n::tr_static("New class name:").into(),
+                    PhpRefactorKind::IntroduceParameter => crate::i18n::tr_static("Parameter name:").into(),
+                    PhpRefactorKind::ExtractType(_) => crate::i18n::tr_static("Name of the new type:").into(),
+                    PhpRefactorKind::Chooser => crate::i18n::tr_static("Refactorings available at the caret:").into(),
+                    _ => crate::i18n::tr_static("Name:").into(),
                 };
                 ui.label(label);
                 if !matches!(st.kind, PhpRefactorKind::PushDown | PhpRefactorKind::SafeDelete | PhpRefactorKind::Chooser) {
@@ -719,67 +725,67 @@ impl IdeApp {
                         use rustphp_refactor::php::occurrences::Symbol;
                         match &target.symbol {
                             Symbol::Member { .. } => {
-                                ui.checkbox(&mut st.options.hierarchy, format!("Rename in the hierarchy ({} related class(es))", target.related.len()));
+                                ui.checkbox(&mut st.options.hierarchy, crate::i18n::tr_fmt("Rename in the hierarchy ({count} related class(es))", &[("count", &target.related.len())]));
                                 if st.options.hierarchy && !target.related.is_empty() {
                                     ui.label(egui::RichText::new(target.related.join(", ")).small().weak());
                                 }
                             }
                             Symbol::Class { .. } => {
-                                ui.checkbox(&mut st.options.in_comments, "Search in comments (PHPDoc)");
-                                ui.checkbox(&mut st.options.in_strings, "Search for text occurrences in strings");
-                                ui.checkbox(&mut st.options.rename_file, "Rename the file (PSR-4)");
+                                ui.checkbox(&mut st.options.in_comments, crate::i18n::tr_static("Search in comments (PHPDoc)"));
+                                ui.checkbox(&mut st.options.in_strings, crate::i18n::tr_static("Search for text occurrences in strings"));
+                                ui.checkbox(&mut st.options.rename_file, crate::i18n::tr_static("Rename the file (PSR-4)"));
                             }
                             Symbol::Function { .. } => {
-                                ui.checkbox(&mut st.options.in_strings, "Search for text occurrences in strings");
+                                ui.checkbox(&mut st.options.in_strings, crate::i18n::tr_static("Search for text occurrences in strings"));
                             }
                             Symbol::Namespace { .. } => {
-                                ui.checkbox(&mut st.options.move_directory, "Move the directory (PSR-4)");
+                                ui.checkbox(&mut st.options.move_directory, crate::i18n::tr_static("Move the directory (PSR-4)"));
                             }
                             _ => {}
                         }
                     }
                     PhpRefactorKind::ExtractVariable | PhpRefactorKind::ExtractConstant => {
-                        ui.checkbox(&mut st.replace_all, "Replace all occurrences");
+                        ui.checkbox(&mut st.replace_all, crate::i18n::tr_static("Replace all occurrences"));
                     }
                     PhpRefactorKind::ExtractField(init) => {
                         ui.horizontal(|ui| {
-                            ui.label("Initialize in:");
-                            ui.radio_value(init, FieldInit::CurrentMethod, "current method");
-                            ui.radio_value(init, FieldInit::Declaration, "field declaration");
-                            ui.radio_value(init, FieldInit::Constructor, "constructor");
+                            ui.label(crate::i18n::tr_static("Initialize in:"));
+                            ui.radio_value(init, FieldInit::CurrentMethod, crate::i18n::tr_static("current method"));
+                            ui.radio_value(init, FieldInit::Declaration, crate::i18n::tr_static("field declaration"));
+                            ui.radio_value(init, FieldInit::Constructor, crate::i18n::tr_static("constructor"));
                         });
                     }
                     PhpRefactorKind::ChangeSignature => {
-                        ui.label("Parameters, one per line ([type] $name [= default] [=> value for existing calls]):");
+                        ui.label(crate::i18n::tr_static("Parameters, one per line ([type] $name [= default] [=> value for existing calls]):"));
                         ui.add(egui::TextEdit::multiline(&mut st.params).desired_rows(5).code_editor());
                         ui.horizontal(|ui| {
-                            ui.label("Return type:");
+                            ui.label(crate::i18n::tr_static("Return type:"));
                             ui.text_edit_singleline(&mut st.return_type);
                         });
                     }
                     PhpRefactorKind::PullUp => {
-                        ui.checkbox(&mut st.flag, "Make abstract (keep the implementation here)");
+                        ui.checkbox(&mut st.flag, crate::i18n::tr_static("Make abstract (keep the implementation here)"));
                     }
                     PhpRefactorKind::PushDown => {
-                        ui.checkbox(&mut st.flag, "Keep an abstract declaration");
+                        ui.checkbox(&mut st.flag, crate::i18n::tr_static("Keep an abstract declaration"));
                     }
                     PhpRefactorKind::CopyClass => {
                         ui.horizontal(|ui| {
-                            ui.label("To namespace (empty: same):");
+                            ui.label(crate::i18n::tr_static("To namespace (empty: same):"));
                             ui.text_edit_singleline(&mut st.params);
                         });
                     }
                     PhpRefactorKind::IntroduceParameter => {
-                        ui.checkbox(&mut st.flag, "Optional (the expression becomes the default value)");
+                        ui.checkbox(&mut st.flag, crate::i18n::tr_static("Optional (the expression becomes the default value)"));
                     }
                     PhpRefactorKind::ExtractType(what) => {
                         use php_refactor::other::ExtractKind;
                         ui.horizontal(|ui| {
-                            ui.radio_value(what, ExtractKind::Interface, "Interface");
-                            ui.radio_value(what, ExtractKind::Superclass, "Superclass");
-                            ui.radio_value(what, ExtractKind::Trait, "Trait");
+                            ui.radio_value(what, ExtractKind::Interface, crate::i18n::tr_static("Interface"));
+                            ui.radio_value(what, ExtractKind::Superclass, crate::i18n::tr_static("Superclass"));
+                            ui.radio_value(what, ExtractKind::Trait, crate::i18n::tr_static("Trait"));
                         });
-                        ui.label("Members (comma separated; empty: all public methods for an interface):");
+                        ui.label(crate::i18n::tr_static("Members (comma separated; empty: all public methods for an interface):"));
                         ui.text_edit_singleline(&mut st.params);
                     }
                     PhpRefactorKind::Chooser => {
@@ -807,11 +813,11 @@ impl IdeApp {
                                 st.focused = false;
                             }
                         }
-                        if ui.button("Introduce Constructor Property Promotion").clicked() {
+                        if ui.button(crate::i18n::tr_static("Introduce Constructor Property Promotion")).clicked() {
                             run = Some(true);
                             st.flag = true;
                         }
-                        if ui.button("Inline Field").clicked() {
+                        if ui.button(crate::i18n::tr_static("Inline Field")).clicked() {
                             run = Some(true);
                             st.flag = false;
                             st.params = "inline-field".into();
@@ -824,13 +830,13 @@ impl IdeApp {
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button("Refactor").clicked() {
+                    if ui.button(crate::i18n::tr_static("Refactor")).clicked() {
                         run = Some(false);
                     }
-                    if ui.button("Preview").clicked() {
+                    if ui.button(crate::i18n::tr_static("Preview")).clicked() {
                         run = Some(true);
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(crate::i18n::tr_static("Cancel")).clicked() {
                         cancel = true;
                     }
                 });

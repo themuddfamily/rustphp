@@ -451,21 +451,24 @@ impl IdeApp {
     /// local generation of stubs (per PHP version) and package bundles.
     pub(super) fn php_shared_indexes_section(&mut self, ui: &mut egui::Ui) {
         let dim = self.theme.text_dim;
-        ui.heading("PHP");
+        ui.heading(crate::i18n::tr_static("PHP"));
         ui.label(
-            egui::RichText::new("Pre-scanned declarations of the bundled rustphp-stubs (one bundle per PHP version) and of Composer packages by name@version. A PHP index build takes a file's declarations from a bundle holding the same content instead of scanning it. Bundles are generated locally into the index directory (or shipped in shared-indexes/ next to RustPHP); nothing is uploaded.")
+            egui::RichText::new(crate::i18n::tr_static("Pre-scanned declarations of the bundled rustphp-stubs (one bundle per PHP version) and of Composer packages by name@version. A PHP index build takes a file's declarations from a bundle holding the same content instead of scanning it. Bundles are generated locally into the index directory (or shipped in shared-indexes/ next to RustPHP); nothing is uploaded."))
                 .color(dim),
         );
         let cache = crate::symbol_index::index_dir();
         let bundles =
             rustphp_index::php::shared::bundles_in(&[cache.join(crate::php_index::SHARED_DIR)]);
         if let Some(build) = self.php_index.current() {
-            ui.label(format!(
-                "Project index: {} files, {} symbols; {} files from shared indexes in the last build",
-                build.stats.files, build.stats.symbols, build.stats.from_shared
+            ui.label(crate::i18n::tr_fmt(
+                "Project index: {files} files, {symbols} symbols; {shared} files from shared indexes in the last build",
+                &[("files", &build.stats.files), ("symbols", &build.stats.symbols), ("shared", &build.stats.from_shared)]
             ));
             if let Some(shared) = &build.plan.input.shared {
-                ui.label(format!("In use: {}", shared.names.join(", ")));
+                ui.label(crate::i18n::tr_fmt(
+                    "In use: {names}",
+                    &[("names", &shared.names.join(", "))],
+                ));
             }
         }
         for bundle in &bundles {
@@ -501,7 +504,9 @@ impl IdeApp {
             if ui
                 .add_enabled(
                     !busy,
-                    egui::Button::new("Generate for every installed package"),
+                    egui::Button::new(crate::i18n::tr_static(
+                        "Generate for every installed package",
+                    )),
                 )
                 .clicked()
             {
@@ -510,7 +515,10 @@ impl IdeApp {
             }
             if !bundles.is_empty()
                 && ui
-                    .add_enabled(!busy, egui::Button::new("Delete PHP bundles"))
+                    .add_enabled(
+                        !busy,
+                        egui::Button::new(crate::i18n::tr_static("Delete PHP bundles")),
+                    )
                     .clicked()
             {
                 for bundle in &bundles {
