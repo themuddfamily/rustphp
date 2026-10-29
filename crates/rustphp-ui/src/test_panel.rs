@@ -269,7 +269,7 @@ impl TestPanel {
         root: &Path,
         targets: Vec<String>,
         mut extra_args: Vec<String>,
-        options: TestRunOptions,
+        mut options: TestRunOptions,
     ) -> Result<(), String> {
         if self.execution_blocked {
             return Err("Safe mode: trust the project before running tests".into());
@@ -277,6 +277,13 @@ impl TestPanel {
         #[cfg(not(feature = "python"))]
         if !framework.is_php() {
             return Err("Python test execution requires the python feature".into());
+        }
+        if matches!(framework, Framework::PhpUnit | Framework::Pest) {
+            rustphp_test::php::settings::resolve_options(
+                root,
+                framework == Framework::Pest,
+                options.php.get_or_insert_with(Default::default),
+            )?;
         }
         if let Some(r) = &mut self.run {
             r.stop();
@@ -1679,7 +1686,14 @@ mod tests {
             panel.last_run().unwrap().targets,
             [failed_id.clone(), dataset_id.clone()]
         );
-        assert_eq!(panel.last_run().unwrap().options, options);
+        let mut expected = options;
+        rustphp_test::php::settings::resolve_options(
+            &root,
+            true,
+            expected.php.get_or_insert_with(Default::default),
+        )
+        .unwrap();
+        assert_eq!(panel.last_run().unwrap().options, expected);
         wait(&mut panel);
         assert!(
             !panel.is_running(),
@@ -1970,5 +1984,74 @@ mod tests {
             panel.results.get(id).map(|r| r.outcome),
             Some(Outcome::Passed)
         );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn php_gutter_launches_snapshot_interpreter_framework_defaults_and_reruns() {
+        use rustphp_project::php::{PhpInterpreter, PhpInterpreterList, PhpProjectSettings};
+        use rustphp_test::php::settings::{PhpTestFrameworks, PhpUnitSource};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // A transport-free fake PHP executable: this fixture never needs PHP,
+        // Composer, a test installation or a real interpreter host.
+        let executable = root.join("fake-php");
+        std::fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        PhpInterpreterList {
+            interpreters: vec![
+                PhpInterpreter::local("Panel fixture PHP A", &executable),
+                PhpInterpreter::local("Panel fixture PHP B", &executable),
+            ],
+        }
+        .save(&rustphp_project::php::project_store_path(root))
+        .unwrap();
+        let mut project = PhpProjectSettings::default();
+        project.interpreter = Some("Panel fixture PHP A".into());
+        project.save(root).unwrap();
+        let mut settings = PhpTestFrameworks::default();
+        settings.defaults.phpunit_source = PhpUnitSource::Phar;
+        settings.defaults.phpunit_path = "project.phar".into();
+        settings.customize("Panel fixture PHP A");
+        settings
+            .interpreters
+            .get_mut("Panel fixture PHP A")
+            .unwrap()
+            .phpunit_path = "a.phar".into();
+        settings.customize("Panel fixture PHP B");
+        settings
+            .interpreters
+            .get_mut("Panel fixture PHP B")
+            .unwrap()
+            .phpunit_path = "b.phar".into();
+        settings.save(root).unwrap();
+        let mut panel = TestPanel::default();
+        panel
+            .start_with(
+                Framework::PhpUnit,
+                &executable,
+                root,
+                Vec::new(),
+                Vec::new(),
+                TestRunOptions::default(),
+            )
+            .unwrap();
+        let snapshot = panel.last_run().unwrap().options.clone();
+        let php = snapshot.php.as_ref().unwrap();
+        assert_eq!(php.interpreter, "Panel fixture PHP A");
+        assert_eq!(php.runner, Some("a.phar".into()));
+        assert!(php.framework_defaults_applied);
+        project.interpreter = Some("Panel fixture PHP B".into());
+        project.save(root).unwrap();
+        settings
+            .interpreters
+            .get_mut("Panel fixture PHP A")
+            .unwrap()
+            .phpunit_path = "changed.phar".into();
+        settings.save(root).unwrap();
+        panel.stop();
+        panel.rerun().unwrap();
+        assert_eq!(panel.last_run().unwrap().options, snapshot);
+        panel.stop();
     }
 }

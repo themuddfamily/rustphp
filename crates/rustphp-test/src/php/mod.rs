@@ -78,6 +78,10 @@ pub struct PhpTestOptions {
     pub profile_dir: Option<PathBuf>,
     /// Pest `--parallel` / ParaTest (`vendor/bin/paratest`) for PHPUnit.
     pub parallel: bool,
+    /// An explicit serial/parallel request, distinct from inherited defaults.
+    pub parallel_override: Option<bool>,
+    /// Framework paths and parallel mode have already been resolved for a run.
+    pub framework_defaults_applied: bool,
     /// Debug seam (the Xdebug client is owned by the debugger): load Xdebug in
     /// debug mode connecting to `127.0.0.1:debug_port` with this IDE key.
     pub debug: Option<(u16, String)>,
@@ -425,24 +429,14 @@ pub(crate) fn start(
     extra_args: &[String],
     options: &TestRunOptions,
 ) -> anyhow::Result<TestRun> {
-    let php_options = options.php.clone().unwrap_or_default();
-    let registry = rustphp_run::php::PhpInterpreterRegistry::load(root);
-    let configured = if php_options.interpreter.trim().is_empty() {
-        rustphp_run::php::PhpInterpreterLookup::project_interpreter(&registry)
+    let mut php_options = options.php.clone().unwrap_or_default();
+    let configured = if matches!(framework, Framework::PhpUnit | Framework::Pest) {
+        settings::resolve_options(root, framework == Framework::Pest, &mut php_options)
     } else {
-        Some(
-            rustphp_run::php::PhpInterpreterLookup::interpreter(
-                &registry,
-                php_options.interpreter.trim(),
-            )
-            .with_context(|| {
-                format!(
-                    "PHP interpreter '{}' is not configured",
-                    php_options.interpreter
-                )
-            })?,
-        )
-    };
+        let registry = rustphp_run::php::PhpInterpreterRegistry::load(root);
+        settings::effective_interpreter(&registry, &php_options.interpreter)
+    }
+    .map_err(anyhow::Error::msg)?;
     let remote = configured
         .as_ref()
         .filter(|i| i.target.is_remote())
