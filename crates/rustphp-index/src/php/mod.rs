@@ -11,7 +11,7 @@ pub mod shared;
 pub mod stubs;
 
 pub use extract::{
-    scan, DeclarationScanner, PhpFileSymbols, PhpSymbol, PhpSymbolKind, TokenScanner,
+    scan, DeclarationScanner, PhpDocTypeRef, PhpFileSymbols, PhpSymbol, PhpSymbolKind, TokenScanner,
 };
 pub use hierarchy::{HierarchyItem, Relation, TypeGraph};
 pub use index::{
