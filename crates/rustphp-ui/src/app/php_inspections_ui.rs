@@ -205,12 +205,15 @@ impl IdeApp {
     pub(super) fn php_options(&mut self) -> Arc<rustphp_analysis::php::Options> {
         let generation = self.php_index.generation();
         if let Some((cached, options)) = &self.php_inspections.options {
-            if *cached == generation {
+            if *cached == generation
+                && options.unchecked_exceptions.as_ref()
+                    == Some(&self.settings.inspections.php_unchecked_exceptions)
+            {
                 return options.clone();
             }
         }
         let root = self.project.as_ref().map(|p| p.root.clone());
-        let options = Arc::new(match &root {
+        let mut options = match &root {
             Some(root) => {
                 let settings =
                     rustphp_project::php::project_settings::PhpProjectSettings::load(root);
@@ -231,10 +234,14 @@ impl IdeApp {
                                 .collect()
                         })
                         .unwrap_or_default(),
+                    ..Default::default()
                 }
             }
             None => Default::default(),
-        });
+        };
+        options.unchecked_exceptions =
+            Some(self.settings.inspections.php_unchecked_exceptions.clone());
+        let options = Arc::new(options);
         self.php_inspections.options = Some((generation, options.clone()));
         options
     }

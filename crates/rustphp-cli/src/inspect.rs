@@ -829,7 +829,8 @@ pub fn run_with(
             cache.as_deref(),
             policy,
             &format!("{}:{:?}", profile.name, profile.source),
-        );
+        )
+        .with_unchecked_exceptions(profile.groups.php_unchecked_exceptions.clone());
         if verbose >= 2 {
             let _ = writeln!(
                 out,

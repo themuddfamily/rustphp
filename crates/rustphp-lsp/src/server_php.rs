@@ -343,6 +343,21 @@ impl PhpServer {
                     );
                 }
             }
+            DidChangeConfiguration::METHOD => {
+                if let Ok(p) =
+                    serde_json::from_value::<lsp_types::DidChangeConfigurationParams>(params)
+                {
+                    let section = p.settings.get("rustphp").unwrap_or(&p.settings);
+                    let settings = section.get("settings").unwrap_or(section);
+                    if let Some(value) = settings.pointer("/inspections/php_unchecked_exceptions") {
+                        if let Ok(classes) = serde_json::from_value::<Vec<String>>(value.clone()) {
+                            self.settings.inspections.php_unchecked_exceptions = classes;
+                            self.state.apply_inspection_settings(&self.settings);
+                            self.publish_all();
+                        }
+                    }
+                }
+            }
             DidChangeWorkspaceFolders::METHOD => {
                 if let Ok(p) =
                     serde_json::from_value::<lsp_types::DidChangeWorkspaceFoldersParams>(params)

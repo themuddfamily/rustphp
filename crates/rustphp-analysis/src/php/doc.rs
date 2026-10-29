@@ -4,7 +4,7 @@
 //! resolve to nothing, tags without their required type, and checked
 //! exceptions thrown or declared by bounded local callees without a matching
 //! `@throws` ("Unhandled exception", with an "Add @throws" fix; `Error`, `LogicException` and
-//! `RuntimeException` subclasses are unchecked).
+//! `RuntimeException` subclasses are unchecked by default; the policy is configurable).
 
 use std::cell::RefCell;
 
@@ -19,9 +19,6 @@ use rustphp_syntax::php::{PhpSyntaxNode, PhpSyntaxToken};
 use super::registry::*;
 use super::smells::line_indent;
 use super::{kind, name_text, own_descendants, Cx, N};
-
-/// Exception classes that need no `@throws`.
-pub(super) const UNCHECKED: &[&str] = &["Error", "LogicException", "RuntimeException"];
 
 #[cfg(test)]
 #[path = "doc_tests.rs"]
@@ -631,10 +628,7 @@ impl Cx<'_> {
             let Some(info) = self.db.class(&fqn) else {
                 continue;
             };
-            let unchecked = UNCHECKED
-                .iter()
-                .any(|u| info.fqn.eq_ignore_ascii_case(u) || self.db.is_subclass(&info.fqn, u));
-            if unchecked {
+            if self.options.unchecked_exception(self.db, &info.fqn) {
                 continue;
             }
             let covered =
@@ -662,11 +656,12 @@ impl Cx<'_> {
                 let Some(info) = self.db.class(&fqn) else {
                     continue;
                 };
-                if !self.db.is_subclass(&info.fqn, "Exception")
-                    || UNCHECKED.iter().any(|unchecked| {
-                        info.fqn.eq_ignore_ascii_case(unchecked)
-                            || self.db.is_subclass(&info.fqn, unchecked)
-                    })
+                if !(info.fqn.eq_ignore_ascii_case("Exception")
+                    || info.fqn.eq_ignore_ascii_case("Error")
+                    || self.db.is_subclass(&info.fqn, "Throwable")
+                    || self.db.is_subclass(&info.fqn, "Exception")
+                    || self.db.is_subclass(&info.fqn, "Error"))
+                    || self.options.unchecked_exception(self.db, &info.fqn)
                 {
                     continue;
                 }

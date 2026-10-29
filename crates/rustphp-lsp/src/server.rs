@@ -356,8 +356,11 @@ impl Server {
         let enc = self.enc;
         self.pool.spawn(move || {
             if let Some(doc) = docs.get(&path) {
+                let generation = php.generation();
                 let diagnostics = crate::php::diagnostics(&php, &docs, &path, enc);
-                publish(&sender, doc, diagnostics);
+                if php.generation() == generation {
+                    publish(&sender, doc, diagnostics);
+                }
             }
         });
     }
@@ -1008,6 +1011,16 @@ impl Server {
         let new = Config::new(&self.base_settings, Some(&options));
         let rediscover = new.interpreter != self.config.interpreter;
         self.config = Arc::new(new);
+        self.php.apply_inspection_settings(&self.config.settings);
+        let open_php = self
+            .docs
+            .keys()
+            .filter(|p| crate::php::is_php(p))
+            .cloned()
+            .collect::<Vec<_>>();
+        for path in open_php {
+            self.php_diagnostics(path);
+        }
         self.documents_changed();
         self.diag_epoch += 1;
         self.trusted = self

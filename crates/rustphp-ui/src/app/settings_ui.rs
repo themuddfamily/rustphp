@@ -3309,6 +3309,16 @@ impl IdeApp {
                 }
             }
         }
+        ui.collapsing("PHP unchecked exceptions", |ui| {
+            ui.label("Fully qualified exception base classes; subclasses also need no @throws. Empty means all exceptions are checked.");
+            let mut classes = i.php_unchecked_exceptions.join(", ");
+            if ui.text_edit_singleline(&mut classes).changed() {
+                i.php_unchecked_exceptions = classes.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
+            }
+            if ui.button("Restore default unchecked exceptions").clicked() {
+                i.php_unchecked_exceptions = rustphp_settings::InspectionSettings::default().php_unchecked_exceptions;
+            }
+        });
         ui.collapsing("Style, naming, documentation and metrics",|ui|{
             let style=&mut i.style;
             egui::ComboBox::from_id_salt("style_backend").selected_text(&style.pep8_backend).show_ui(ui,|ui|{for value in ["auto","builtin","external"]{ui.selectable_value(&mut style.pep8_backend,value.into(),crate::i18n::tr_static(value));}}).combo_named(tr_static("PEP 8 backend"));
@@ -3392,6 +3402,9 @@ impl IdeApp {
             &mut i.spelling,
             "Spelling (typos in identifiers, comments, strings and text files)",
         );
+        if before.php_unchecked_exceptions != self.settings.inspections.php_unchecked_exceptions {
+            self.php_options_changed();
+        }
         if before != self.settings.inspections {
             self.invalidate_inspection_profile();
         }

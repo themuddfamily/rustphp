@@ -18,6 +18,7 @@ pub struct PhpInspector {
     pub project: ProjectIndex,
     pub db: PhpDb,
     pub policy: Option<Policy>,
+    unchecked_exceptions: Option<Vec<String>>,
     cache: Option<ResultCache>,
 }
 
@@ -128,8 +129,22 @@ impl PhpInspector {
             project: index,
             db,
             policy,
+            unchecked_exceptions: None,
             cache,
         }
+    }
+
+    /// Applies persisted unchecked exception classes and separates cache entries
+    /// even when the source, index declarations and named profile are unchanged.
+    pub fn with_unchecked_exceptions(mut self, classes: Vec<String>) -> Self {
+        if let Some(cache) = &mut self.cache {
+            cache.context.push_str(":unchecked:");
+            cache
+                .context
+                .push_str(&serde_json::to_string(&classes).expect("string list serializes"));
+        }
+        self.unchecked_exceptions = Some(classes);
+        self
     }
 
     /// The diagnostics of one PHP file (syntax errors, then inspections,
@@ -149,7 +164,14 @@ impl PhpInspector {
             })
             .collect();
         if out.is_empty() {
-            let mut problems = rustphp_analysis::php::inspect(&self.db, path);
+            let mut problems = rustphp_analysis::php::inspect_with(
+                &self.db,
+                path,
+                &rustphp_analysis::php::Options {
+                    unchecked_exceptions: self.unchecked_exceptions.clone(),
+                    ..Default::default()
+                },
+            );
             problems.retain(|p| {
                 rustphp_analysis::php::registry::enabled_by_default(p.diagnostic.code.as_str())
                     || self
@@ -224,5 +246,42 @@ mod tests {
             describe("PhpUndefinedClassInspection").unwrap().1,
             "PHP|Undefined symbols"
         );
+    }
+
+    #[test]
+    fn unchecked_policy_separates_cached_results_for_unchanged_php() {
+        let project = tempfile::tempdir().unwrap();
+        let cache = project.path().join(".cache");
+        let path = project.path().join("main.php");
+        let text = "<?php\nnamespace App;\nclass Base extends \\Exception {}\nclass Child extends Base {}\nfunction run() { throw new Child(); }\n";
+        std::fs::write(&path, text).unwrap();
+        let configured = PhpInspector::new(project.path(), Some(&cache), None, "same-profile")
+            .with_unchecked_exceptions(vec!["\\App\\Base".into()]);
+        let unchecked = configured.diagnostics(&path, text);
+        assert!(
+            !unchecked
+                .iter()
+                .any(|d| d.code == "PhpUnhandledExceptionInspection"),
+            "{unchecked:?}"
+        );
+        let checked = PhpInspector::new(project.path(), Some(&cache), None, "same-profile")
+            .with_unchecked_exceptions(Vec::new())
+            .diagnostics(&path, text);
+        assert!(
+            checked
+                .iter()
+                .any(|d| d.code == "PhpUnhandledExceptionInspection"),
+            "{checked:?}"
+        );
+        let repeated = PhpInspector::new(project.path(), Some(&cache), None, "same-profile")
+            .with_unchecked_exceptions(vec!["\\App\\Base".into()])
+            .diagnostics(&path, text);
+        assert!(
+            !repeated
+                .iter()
+                .any(|d| d.code == "PhpUnhandledExceptionInspection"),
+            "{repeated:?}"
+        );
+        assert!(cache.join("inspect-results").read_dir().unwrap().count() >= 2);
     }
 }

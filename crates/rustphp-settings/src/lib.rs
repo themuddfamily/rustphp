@@ -565,6 +565,9 @@ pub struct InspectionSettings {
     pub probable_bugs: bool,
     /// Exact diagnostic inspection codes disabled in the editor profile.
     pub disabled_inspections: Vec<String>,
+    /// Fully qualified unchecked PHP exception bases, including subclasses.
+    /// An explicitly empty list treats every exception as checked.
+    pub php_unchecked_exceptions: Vec<String>,
     /// Grammar checks in comments, docstrings, Markdown and commit messages.
     pub grammar: bool,
     /// Supported grammar locale key; unknown values are retained and reported.
@@ -592,6 +595,11 @@ impl Default for InspectionSettings {
             missing_docstrings: false,
             probable_bugs: true,
             disabled_inspections: Vec::new(),
+            php_unchecked_exceptions: vec![
+                "Error".into(),
+                "LogicException".into(),
+                "RuntimeException".into(),
+            ],
             grammar: true,
             grammar_language: "en-US".into(),
             grammar_disabled_categories: Vec::new(),
@@ -2686,3 +2694,33 @@ pub mod shared_indexes;
 
 pub mod php_language_server;
 pub mod web_development;
+
+#[cfg(test)]
+mod php_unchecked_exception_settings_tests {
+    use super::*;
+
+    #[test]
+    fn absent_unchecked_classes_keep_defaults_and_empty_and_custom_lists_roundtrip() {
+        let old: InspectionSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            old.php_unchecked_exceptions,
+            ["Error", "LogicException", "RuntimeException"]
+        );
+        for classes in [
+            Vec::new(),
+            vec![
+                "\\App\\Unchecked".to_string(),
+                "Vendor\\Failure".to_string(),
+            ],
+        ] {
+            let mut settings = Settings::default();
+            settings.inspections.php_unchecked_exceptions = classes.clone();
+            let json = serde_json::to_string(&settings).unwrap();
+            let loaded: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(loaded.inspections.php_unchecked_exceptions, classes);
+        }
+        let explicit: InspectionSettings =
+            serde_json::from_str(r#"{"php_unchecked_exceptions":[]}"#).unwrap();
+        assert!(explicit.php_unchecked_exceptions.is_empty());
+    }
+}

@@ -57,9 +57,20 @@ pub struct Options {
     /// PSR-4 prefixes of the project's Sources/Test Sources roots ("Edit
     /// Properties"), used with Composer's: (namespace prefix, directory).
     pub root_prefixes: Vec<(String, std::path::PathBuf)>,
+    /// Absolute unchecked exception bases; None preserves the built-in defaults,
+    /// while Some(empty) checks every exception class.
+    pub unchecked_exceptions: Option<Vec<String>>,
 }
 
 impl Options {
+    fn unchecked_exception(&self, db: &PhpDb, fqn: &str) -> bool {
+        use rustphp_semantic::php::exceptions::{is_unchecked, DEFAULT_UNCHECKED};
+        match &self.unchecked_exceptions {
+            Some(classes) => is_unchecked(db, fqn, classes.iter().map(String::as_str)),
+            None => is_unchecked(db, fqn, DEFAULT_UNCHECKED.iter().copied()),
+        }
+    }
+
     /// The language level to judge features against.
     pub fn level(&self) -> (u8, u8) {
         self.level.unwrap_or(level::NEWEST)

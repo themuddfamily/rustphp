@@ -1065,3 +1065,54 @@ fn php_cross_file_intentions_reject_declarations_outside_selected_root() {
         "{actions}"
     );
 }
+
+#[test]
+fn php_unchecked_configuration_updates_diagnostics_and_quickfixes_without_edits() {
+    let text = "<?php\nnamespace App;\nclass Base extends \\Exception {}\nclass Child extends Base {}\nfunction run() { throw new Child(); }\n";
+    let mut settings = rustphp_settings::Settings::default();
+    settings.inspections.php_unchecked_exceptions = vec!["App\\Base".into()];
+    let mut client = PhpClient::start_configured(&[("main.php", text)], true, Some(settings), None);
+    let uri = client.open("main.php");
+    let initial = client.diagnostics(&uri, |d| {
+        !d.iter()
+            .any(|d| d["code"] == "PhpUnhandledExceptionInspection")
+    });
+    assert!(!initial
+        .iter()
+        .any(|d| d["code"] == "PhpUnhandledExceptionInspection"));
+    let mut params = php_intention_params(&uri, text, "Child();");
+    params["context"]["only"] = json!(["quickfix"]);
+    assert!(client
+        .request("textDocument/codeAction", params.clone())
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|a| !a["title"].as_str().unwrap().starts_with("Add '@throws")));
+    client.notify("workspace/didChangeConfiguration", json!({"settings": {"rustphp": {"settings": {"inspections": {"php_unchecked_exceptions": []}}}}}));
+    let changed = client.diagnostics(&uri, |d| {
+        d.iter()
+            .any(|d| d["code"] == "PhpUnhandledExceptionInspection")
+    });
+    assert!(changed
+        .iter()
+        .any(|d| d["code"] == "PhpUnhandledExceptionInspection"));
+    let actions = client.request("textDocument/codeAction", params.clone());
+    assert!(
+        actions
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["title"].as_str().unwrap().contains("@throws Child")),
+        "{actions}"
+    );
+    client.notify("workspace/didChangeConfiguration", json!({"settings": {"rustphp": {"settings": {"inspections": {"php_unchecked_exceptions": ["\\aPP\\bASE"]}}}}}));
+    let actions = client.request("textDocument/codeAction", params);
+    assert!(
+        actions
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| !a["title"].as_str().unwrap().starts_with("Add '@throws")),
+        "{actions}"
+    );
+}

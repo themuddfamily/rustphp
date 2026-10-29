@@ -228,10 +228,17 @@ impl IdeApp {
             .clone()
             .unwrap_or_else(|| PathBuf::from("untitled.php"));
         let options = self.php_doc_options();
+        let unchecked = self.settings.inspections.php_unchecked_exceptions.clone();
         self.tabs[i].state.phpdoc_tags = Some(crate::editor::state::PhpDocTagsProvider(Arc::new(
             move |text: &str, offset: usize| {
                 db.set_overlay(path.clone(), text);
-                phpdoc_gen::doc_tags(&db, &path, TextSize::new(offset as u32), options)
+                phpdoc_gen::doc_tags_with_unchecked(
+                    &db,
+                    &path,
+                    TextSize::new(offset as u32),
+                    options,
+                    &unchecked,
+                )
             },
         )));
     }
@@ -242,7 +249,13 @@ impl IdeApp {
         let db = self.php_db();
         db.set_overlay(path.clone(), &self.tabs[i].state.doc.text());
         let caret = self.tabs[i].state.primary().head();
-        match phpdoc_gen::generate_or_update(&db, &path, caret, self.php_doc_options()) {
+        match phpdoc_gen::generate_or_update_with_unchecked(
+            &db,
+            &path,
+            caret,
+            self.php_doc_options(),
+            &self.settings.inspections.php_unchecked_exceptions,
+        ) {
             Some((range, doc)) => {
                 let text = self.tabs[i].state.doc.text();
                 let doc =
@@ -274,9 +287,13 @@ impl IdeApp {
         let db = self.php_db();
         db.set_overlay(path.clone(), &text);
         let caret = self.tabs[i].state.primary().head();
-        let Some((range, doc)) =
-            phpdoc_gen::generate_or_update(&db, &path, caret, self.php_doc_options())
-        else {
+        let Some((range, doc)) = phpdoc_gen::generate_or_update_with_unchecked(
+            &db,
+            &path,
+            caret,
+            self.php_doc_options(),
+            &self.settings.inspections.php_unchecked_exceptions,
+        ) else {
             return Vec::new();
         };
         let at = usize::from(caret);
@@ -318,7 +335,13 @@ impl IdeApp {
                 c.syntax().text_range()
             })
         };
-        let edits = phpdoc_gen::generate_all(&db, &path, range, self.php_doc_options());
+        let edits = phpdoc_gen::generate_all_with_unchecked(
+            &db,
+            &path,
+            range,
+            self.php_doc_options(),
+            &self.settings.inspections.php_unchecked_exceptions,
+        );
         if edits.is_empty() {
             self.set_status("Everything is documented");
             return;
@@ -720,8 +743,8 @@ mod tests {
         assert!(generated.contains(" * @param int $n"), "{generated}");
         assert!(generated.contains(" * @return Repo"), "{generated}");
         assert!(
-            generated.contains(" * @throws \\RuntimeException"),
-            "{generated}"
+            generated.matches("@throws \\RuntimeException").count() == 1,
+            "default UI policy keeps the authored tag but must not add another: {generated}"
         );
         assert!(app.tabs[i].state.undo());
         assert_eq!(app.tabs[i].state.doc.text(), CODE);
@@ -771,7 +794,7 @@ mod tests {
         app.tabs[i].state.newline(&opts);
         let text = app.tabs[i].state.doc.text();
         assert!(
-            text.contains("/**\n * \n * @param Repo $r\n * @param int $n\n * @return Repo\n * @throws \\RuntimeException\n */\nfunction load"),
+            text.contains("/**\n * \n * @param Repo $r\n * @param int $n\n * @return Repo\n */\nfunction load"),
             "{text}"
         );
         // Generate › PHPDoc Comment on an undocumented function updates nothing twice.
@@ -947,5 +970,24 @@ mod tests {
         let regions = doc_render::regions(&mut state);
         assert_eq!(regions.len(), 1);
         assert_eq!((regions[0].first_line, regions[0].last_line), (1, 4));
+    }
+
+    #[test]
+    fn unchecked_policy_changes_refresh_cached_inspection_options_without_index_edits() {
+        let (mut app, _dir) = php_app(CODE);
+        let before = app.php_options();
+        assert_eq!(
+            before.unchecked_exceptions.as_ref().unwrap(),
+            &app.settings.inspections.php_unchecked_exceptions
+        );
+        let expected = rustphp_semantic::php::exceptions::DEFAULT_UNCHECKED
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(app.settings.inspections.php_unchecked_exceptions, expected);
+        app.settings.inspections.php_unchecked_exceptions.clear();
+        let after = app.php_options();
+        assert_eq!(after.unchecked_exceptions, Some(Vec::new()));
+        assert!(!Arc::ptr_eq(&before, &after));
     }
 }
