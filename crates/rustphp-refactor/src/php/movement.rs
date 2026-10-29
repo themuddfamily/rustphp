@@ -7,13 +7,13 @@
 
 use std::path::Path;
 
-use rustphp_core::{TextRange, TextSize};
+use rustphp_core::TextSize;
 use rustphp_semantic::php::names::NameContext;
 use rustphp_syntax::php::query::significant_token_at;
-use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T};
+use rustphp_syntax::php::{PhpNodeKind as N, PhpTokenKind as T};
 
 use super::occurrences::{occurrences, symbol_at, OccurrenceKind, Search, Symbol};
-use super::syntax::{file_namespace, kind, range, trimmed_range};
+use super::syntax::{kind, range, trimmed_range};
 #[path = "movement_namespace.rs"]
 mod namespace;
 pub use namespace::move_namespace;
@@ -22,37 +22,6 @@ mod globals;
 pub use globals::{move_global_symbol, move_global_symbol_checked, MoveGlobalPlan};
 
 use super::{is_namespace_name, EditSet, FileOp, PhpRefactoring, PhpWorkspace};
-
-/// The edit adding `use <fqn>;` to a file (after the last top-level import
-/// of the first namespace, else after the namespace / opening tag).
-pub(crate) fn add_import(text: &str, root: &PhpSyntaxNode, fqn: &str) -> (TextRange, String) {
-    let line = format!("use {};", fqn.trim_start_matches('\\'));
-    let container = file_namespace(root)
-        .and_then(|ns| ns.children().find(|c| kind(c) == Some(N::Block)))
-        .unwrap_or_else(|| root.clone());
-    let last_use = container
-        .children()
-        .filter(|c| kind(c) == Some(N::UseDecl))
-        .last();
-    if let Some(u) = last_use {
-        let end = usize::from(trimmed_range(&u).end());
-        let indent = super::syntax::indent_at(text, usize::from(trimmed_range(&u).start()));
-        return (range(end, end), format!("\n{indent}{line}"));
-    }
-    if let Some(ns) = file_namespace(root) {
-        if let Some(block) = ns.children().find(|c| kind(c) == Some(N::Block)) {
-            let open = super::syntax::child_token(&block, T::LBrace)
-                .map_or(0, |t| usize::from(t.text_range().end()));
-            let indent = super::syntax::indent_unit(text);
-            return (range(open, open), format!("\n{indent}{line}\n"));
-        }
-        let end = usize::from(trimmed_range(&ns).end());
-        return (range(end, end), format!("\n\n{line}"));
-    }
-    let open = text.find("<?php").map_or(0, |i| i + 5);
-    let after = text[open..].find('\n').map_or(text.len(), |i| open + i + 1);
-    (range(after, after), format!("\n{line}\n"))
-}
 
 fn namespace_of(fqn: &str) -> &str {
     fqn.rsplit_once('\\').map_or("", |(ns, _)| ns)
