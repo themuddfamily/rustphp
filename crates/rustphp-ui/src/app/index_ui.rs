@@ -351,6 +351,7 @@ impl IdeApp {
             );
             self.symbol_indexes.maintain();
         }
+        let php_generation = self.php_index.generation();
         self.php_index.sync(
             self.project.as_ref().map(|p| p.root.as_path()),
             self.project
@@ -359,6 +360,11 @@ impl IdeApp {
                 .unwrap_or_default()
                 .into_iter(),
         );
+        if self.php_index.generation() != php_generation && self.php_index.current().is_none() {
+            // A project switch invalidates the old PHP snapshot immediately;
+            // don't keep offering its symbols while the new root indexes.
+            self.everywhere.set_php_index(None);
+        }
         self.php_index.poll_export();
         if self.php_index.maintain(&crate::symbol_index::index_dir()) {
             self.everywhere.set_php_index(self.php_index.current());
@@ -402,9 +408,9 @@ impl IdeApp {
             self.replay_after_indexing(pending, ctx);
         }
         #[cfg(feature = "python")]
-        let indexing = self.symbol_indexes.busy() || self.php_index.busy();
+        let indexing = self.symbol_indexes.busy() || self.php_index.is_dumb();
         #[cfg(not(feature = "python"))]
-        let indexing = self.php_index.busy();
+        let indexing = self.php_index.is_dumb();
         if indexing {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
@@ -418,11 +424,11 @@ impl IdeApp {
         }
         #[cfg(feature = "python")]
         {
-            self.symbol_indexes.is_dumb()
+            self.symbol_indexes.is_dumb() || self.php_index.is_dumb()
         }
         #[cfg(not(feature = "python"))]
         {
-            self.php_index.busy()
+            self.php_index.is_dumb()
         }
     }
 
@@ -574,10 +580,20 @@ impl IdeApp {
     /// the status text.
     #[cfg(feature = "python")]
     pub(super) fn index_status_widget(&mut self, ui: &mut egui::Ui) {
+        self.dumb_mode_notice(ui);
+        if self.php_index.is_dumb() {
+            let label = if self.php_index.is_stale() {
+                "Refreshing PHP index (project symbols may be stale)…"
+            } else {
+                "Indexing PHP project (current-file symbols only)…"
+            };
+            ui.label(label).on_hover_text(
+                "PHP index builds in the background; the current editor remains available",
+            );
+        }
         let Some(status) = self.symbol_indexes.status() else {
             return;
         };
-        self.dumb_mode_notice(ui);
         let room = ui.available_width() - ui.spacing().item_spacing.x;
         let text_width = ui
             .painter()
@@ -623,10 +639,16 @@ impl IdeApp {
 
     #[cfg(not(feature = "python"))]
     pub(super) fn index_status_widget(&mut self, ui: &mut egui::Ui) {
-        if self.php_index.busy() {
+        if self.php_index.is_dumb() {
             self.dumb_mode_notice(ui);
-            ui.label("Indexing PHP project…")
-                .on_hover_text("PHP symbols are being indexed in the background");
+            let label = if self.php_index.is_stale() {
+                "Refreshing PHP index (project symbols may be stale)…"
+            } else {
+                "Indexing PHP project (current-file symbols only)…"
+            };
+            ui.label(label).on_hover_text(
+                "PHP index builds in the background; the current editor remains available",
+            );
         }
     }
 

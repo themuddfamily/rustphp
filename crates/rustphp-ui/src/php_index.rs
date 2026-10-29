@@ -447,6 +447,16 @@ impl PhpIndexService {
         self.job.is_some()
     }
 
+    /// Pending refreshes are dumb mode too: the last published snapshot is
+    /// usable for partial queries but may be stale until the job completes.
+    pub fn is_dumb(&self) -> bool {
+        self.root.is_some() && (self.job.is_some() || self.dirty_since.is_some())
+    }
+
+    pub fn is_stale(&self) -> bool {
+        self.current.is_some() && self.is_dumb()
+    }
+
     /// Starts a due build and collects a finished one; true when a new index
     /// is available.
     pub fn maintain(&mut self, cache_dir: &Path) -> bool {
@@ -553,6 +563,14 @@ impl PhpIndexService {
         self.current.clone()
     }
 
+    /// Never hand a snapshot to a query for another just-opened project,
+    /// even before the next UI index tick has called [`Self::sync`].
+    pub fn current_for(&self, root: Option<&Path>) -> Option<Arc<PhpIndexBuild>> {
+        (self.root.as_deref() == root)
+            .then(|| self.current())
+            .flatten()
+    }
+
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -565,6 +583,78 @@ mod tests {
     fn write(path: &Path, text: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn cold_canceled_and_warm_php_projects_never_publish_the_previous_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        for (root, class) in [(&first, "First"), (&second, "Second")] {
+            write(
+                &root.join("composer.json"),
+                "{\"autoload\":{\"psr-4\":{\"App\\\\\":\"src/\"}}}",
+            );
+            write(
+                &root.join("src/Type.php"),
+                &format!("<?php namespace App; class {class} {{}}"),
+            );
+        }
+        let cache = dir.path().join("cache");
+        let mut service = PhpIndexService::default();
+        service.sync(Some(&first), std::iter::empty());
+        assert!(service.is_dumb());
+        assert!(!service.is_stale());
+        assert!(service.current().is_none());
+        service.maintain(&cache);
+        assert!(service.busy());
+        service.sync(Some(&second), std::iter::empty());
+        assert!(service.current().is_none());
+        assert!(service.is_dumb());
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            service.maintain(&cache);
+            if service.current().is_some() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "PHP index did not publish the new project"
+            );
+            std::thread::yield_now();
+        }
+        let build = service.current().unwrap();
+        assert!(service.current_for(Some(&first)).is_none());
+        assert!(service.current_for(Some(&second)).is_some());
+        assert!(build
+            .index
+            .class("App\\Second", &build.plan.filter)
+            .is_some());
+        assert!(build
+            .index
+            .class("App\\First", &build.plan.filter)
+            .is_none());
+        assert!(!service.is_dumb());
+
+        let mut warm = PhpIndexService::default();
+        warm.sync(Some(&second), std::iter::empty());
+        while warm.current().is_none() {
+            warm.maintain(&cache);
+            assert!(Instant::now() < deadline, "warm PHP index did not load");
+            std::thread::yield_now();
+        }
+        assert_eq!(warm.current().unwrap().stats.scanned, 0);
+        warm.files_changed();
+        assert!(warm.is_stale());
+        assert!(warm
+            .current()
+            .unwrap()
+            .index
+            .class("App\\Second", &build.plan.filter)
+            .is_some());
+        warm.sync(None, std::iter::empty());
+        assert!(warm.current().is_none());
+        assert!(!warm.is_dumb());
     }
 
     #[test]
