@@ -2856,5 +2856,6 @@
   "Getter name (empty: automatic):": "ゲッター名（空欄なら自動）:",
   "Setter name (empty: automatic):": "セッター名（空欄なら自動）:",
   "Property visibility:": "プロパティの可視性:",
-  "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "保存済みの PHP ファイル名がクラス、インターフェイス、トレイト、列挙型の名前と一致する場合、名前変更のプレビューでシンボルの使用箇所も更新されます。それ以外はファイル名のみ変更されます。"
+  "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "保存済みの PHP ファイル名がクラス、インターフェイス、トレイト、列挙型の名前と一致する場合、名前変更のプレビューでシンボルの使用箇所も更新されます。それ以外はファイル名のみ変更されます。",
+  "Use interface where possible": "可能な箇所でインターフェースを使用"
 }

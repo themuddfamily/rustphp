@@ -2884,5 +2884,6 @@
   "Getter name (empty: automatic):": "Nom du getter (vide : automatique) :",
   "Setter name (empty: automatic):": "Nom du setter (vide : automatique) :",
   "Property visibility:": "Visibilité de la propriété :",
-  "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "Pour un fichier PHP enregistré dont le nom correspond à sa classe, interface, trait ou énumération, l’aperçu du renommage met aussi à jour les utilisations du symbole. Les autres fichiers sont simplement renommés."
+  "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "Pour un fichier PHP enregistré dont le nom correspond à sa classe, interface, trait ou énumération, l’aperçu du renommage met aussi à jour les utilisations du symbole. Les autres fichiers sont simplement renommés.",
+  "Use interface where possible": "Utiliser l’interface lorsque possible"
 }

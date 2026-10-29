@@ -2870,5 +2870,6 @@
   "Getter name (empty: automatic):": "Name des Getters (leer: automatisch):",
   "Setter name (empty: automatic):": "Name des Setters (leer: automatisch):",
   "Property visibility:": "Sichtbarkeit der Eigenschaft:",
-  "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "Bei einer gespeicherten PHP-Datei, deren Name zur Klasse, Schnittstelle, zum Trait oder Enum passt, aktualisiert die Umbenennungsvorschau auch Symbolverwendungen. Andere Dateien werden einfach umbenannt."
+  "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "Bei einer gespeicherten PHP-Datei, deren Name zur Klasse, Schnittstelle, zum Trait oder Enum passt, aktualisiert die Umbenennungsvorschau auch Symbolverwendungen. Andere Dateien werden einfach umbenannt.",
+  "Use interface where possible": "Schnittstelle verwenden, wo möglich"
 }

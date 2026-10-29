@@ -2870,5 +2870,6 @@
   "Getter name (empty: automatic):": "Getter name (empty: automatic):",
   "Setter name (empty: automatic):": "Setter name (empty: automatic):",
   "Property visibility:": "Property visibility:",
-  "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename."
+  "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.",
+  "Use interface where possible": "Use interface where possible"
 }

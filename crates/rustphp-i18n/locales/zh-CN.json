@@ -2856,5 +2856,6 @@
   "Getter name (empty: automatic):": "Getter 名称（留空则自动）：",
   "Setter name (empty: automatic):": "Setter 名称（留空则自动）：",
   "Property visibility:": "属性可见性：",
-  "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "对于已保存且文件名与其类、接口、trait 或枚举名称匹配的 PHP 文件，重命名预览还会更新符号用法。其他文件仅更改文件名。"
+  "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "对于已保存且文件名与其类、接口、trait 或枚举名称匹配的 PHP 文件，重命名预览还会更新符号用法。其他文件仅更改文件名。",
+  "Use interface where possible": "尽可能使用接口"
 }

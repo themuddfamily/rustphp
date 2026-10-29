@@ -2856,5 +2856,6 @@
   "Getter name (empty: automatic):": "게터 이름(비우면 자동):",
   "Setter name (empty: automatic):": "세터 이름(비우면 자동):",
   "Property visibility:": "속성 가시성:",
-  "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "저장된 PHP 파일 이름이 클래스, 인터페이스, 트레이트 또는 열거형 이름과 일치하면 이름 변경 미리 보기에서 심벌 사용도 갱신됩니다. 그 외에는 파일 이름만 변경됩니다."
+  "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "저장된 PHP 파일 이름이 클래스, 인터페이스, 트레이트 또는 열거형 이름과 일치하면 이름 변경 미리 보기에서 심벌 사용도 갱신됩니다. 그 외에는 파일 이름만 변경됩니다.",
+  "Use interface where possible": "가능한 곳에서 인터페이스 사용"
 }

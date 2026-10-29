@@ -85,7 +85,8 @@
       "Method name:",
       "Getter name (empty: automatic):",
       "Setter name (empty: automatic):",
-      "Property visibility:"
+      "Property visibility:",
+      "Use interface where possible"
     ],
     "app/php_settings_ui.rs": [
       "default distribution",

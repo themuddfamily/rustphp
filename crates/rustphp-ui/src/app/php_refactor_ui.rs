@@ -755,13 +755,17 @@ impl IdeApp {
                     .filter(|n| !n.is_empty())
                     .map(String::from)
                     .collect();
-                php_refactor::other::extract_type(
+                php_refactor::other::extract_type_with_options(
                     &ws,
                     &st.path,
                     st.offset,
                     st.name.trim(),
                     *what,
                     &names,
+                    &php_refactor::other::ExtractTypeOptions {
+                        use_interface_where_possible: st.flag
+                            && *what == php_refactor::other::ExtractKind::Interface,
+                    },
                 )
             }
             PhpRefactorKind::Chooser if st.params == "inline-field" => {
@@ -943,6 +947,9 @@ impl IdeApp {
                         });
                         ui.label(crate::i18n::tr_static("Members (comma separated; empty: all public methods for an interface):"));
                         ui.text_edit_singleline(&mut st.params);
+                        if *what == ExtractKind::Interface {
+                            ui.checkbox(&mut st.flag, crate::i18n::tr_static("Use interface where possible"));
+                        }
                     }
                     PhpRefactorKind::Chooser => {
                         use php_refactor::other::ExtractKind;
