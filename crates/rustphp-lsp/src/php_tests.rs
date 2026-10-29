@@ -232,11 +232,14 @@ fn php_code_actions_do_not_invoke_python_import_optimizer_in_either_mode() {
             "context": {"diagnostics": [], "only": ["source.organizeImports"]}
         }),
     );
-    assert_eq!(
-        actions,
-        json!([]),
-        "PHP actions must stay native: {actions}"
-    );
+    let action = actions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["kind"] == "source.organizeImports")
+        .expect("native PHP organize imports");
+    let edits = &action["edit"]["changes"][&uri];
+    assert!(!edits[0]["newText"].as_str().unwrap().contains("Missing"));
     let formatting = client.request(
         "textDocument/formatting",
         json!({
@@ -346,4 +349,95 @@ fn php_documents_are_served_by_the_native_engine() {
     assert_eq!(symbols[0]["name"], "Service");
     assert_eq!(symbols[0]["children"][0]["name"], "greet");
     c.shutdown();
+}
+
+#[test]
+fn php_workspace_symbols_follow_unsaved_declarations_and_members() {
+    let mut client = PhpClient::start(&[(
+        "main.php",
+        "<?php\nclass First { public function member() {} }\n",
+    )]);
+    let uri = client.open("main.php");
+    let symbols = client.request("workspace/symbol", json!({"query": "member"}));
+    assert!(
+        symbols
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "member"
+                && s["containerName"] == "First"
+                && s["location"]["uri"] == uri),
+        "{symbols}"
+    );
+    client.notify("textDocument/didChange", json!({"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": "<?php\nclass Replacement {}\n"}]}));
+    let symbols = client.request("workspace/symbol", json!({"query": "Replacement"}));
+    assert!(
+        symbols
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "Replacement"),
+        "{symbols}"
+    );
+    let old = client.request("workspace/symbol", json!({"query": "First"}));
+    assert!(old.as_array().unwrap().is_empty(), "{old}");
+}
+
+#[test]
+fn php_quick_fix_uses_native_inspection_ranges_and_filters_kinds() {
+    let mut client = PhpClient::start(&[("main.php", "<?php\n$value = (int) 42;\n")]);
+    let uri = client.open("main.php");
+    let params = json!({"textDocument": {"uri": uri}, "range": {"start": {"line": 1, "character": 10}, "end": {"line": 1, "character": 10}}, "context": {"diagnostics": [], "only": ["quickfix"]}});
+    let actions = client.request("textDocument/codeAction", params.clone());
+    let fix = actions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["title"] == "Remove the cast")
+        .expect("native redundant cast fix");
+    assert_eq!(fix["kind"], "quickfix");
+    assert_eq!(fix["edit"]["changes"][&uri][0]["newText"], "42");
+    assert_eq!(fix["diagnostics"][0]["source"], "rustphp");
+    let mut params = params;
+    params["context"]["only"] = json!(["refactor"]);
+    assert_eq!(client.request("textDocument/codeAction", params), json!([]));
+}
+
+#[test]
+fn php_watched_disk_changes_refresh_workspace_symbols() {
+    let mut client = PhpClient::start(&[("main.php", "<?php\nclass BeforeRefresh {}\n")]);
+    let uri = client.open("main.php");
+    // Closing removes the overlay so subsequent requests use the refreshed disk model.
+    client.notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    std::fs::write(
+        client.dir.path().join("main.php"),
+        "<?php\nclass AfterRefresh {}\n",
+    )
+    .unwrap();
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": uri, "type": 2}]}),
+    );
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let symbols = client.request("workspace/symbol", json!({"query": "AfterRefresh"}));
+        if symbols
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "AfterRefresh")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "disk symbol index did not refresh: {symbols}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let old = client.request("workspace/symbol", json!({"query": "BeforeRefresh"}));
+    assert!(old.as_array().unwrap().is_empty(), "stale overlay: {old}");
 }

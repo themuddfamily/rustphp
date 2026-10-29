@@ -292,6 +292,11 @@ impl Server {
             let watchers: Vec<lsp_types::FileSystemWatcher> = [
                 "**/*.py",
                 "**/*.pyi",
+                "**/*.php",
+                "**/*.phtml",
+                "**/*.inc",
+                "**/composer.json",
+                "**/composer.lock",
                 "**/.editorconfig",
                 "**/.rustphp/workspace.json",
                 "**/.rustphp/project.json",
@@ -584,7 +589,20 @@ impl Server {
                 self.spawn::<DocumentSymbolRequest>(req, handlers::document_symbol)
             }
             WorkspaceSymbolRequest::METHOD => {
-                self.spawn::<WorkspaceSymbolRequest>(req, handlers::workspace_symbol)
+                let php = self.php.clone();
+                let docs = self.docs.clone();
+                let enc = self.enc;
+                self.spawn::<WorkspaceSymbolRequest>(req, move |snap, params| {
+                    let native = crate::php::workspace_symbols(&php, &docs, enc, &params.query);
+                    let mut result = handlers::workspace_symbol(snap, params)?;
+                    if let Some(lsp_types::WorkspaceSymbolResponse::Flat(symbols)) = &mut result {
+                        symbols.extend(
+                            serde_json::from_value::<Vec<lsp_types::SymbolInformation>>(native)
+                                .map_err(|e| crate::snapshot::LspError::failed(e.to_string()))?,
+                        );
+                    }
+                    Ok(result)
+                })
             }
             FoldingRangeRequest::METHOD => {
                 self.spawn::<FoldingRangeRequest>(req, handlers::folding_range)
@@ -620,8 +638,11 @@ impl Server {
     }
 
     /// Runs `handler` on a worker thread with a snapshot of the current state.
-    fn spawn<R>(&mut self, req: Request, handler: fn(&Snapshot, R::Params) -> HResult<R::Result>)
-    where
+    fn spawn<R>(
+        &mut self,
+        req: Request,
+        handler: impl FnOnce(&Snapshot, R::Params) -> HResult<R::Result> + Send + 'static,
+    ) where
         R: lsp_types::request::Request,
         R::Params: DeserializeOwned + Send + 'static,
         R::Result: Serialize + 'static,
@@ -955,6 +976,11 @@ impl Server {
                 Err(error) => report_project_error(&self.sender, error),
                 _ => {}
             }
+        }
+        if paths.iter().any(|p| {
+            crate::php::is_php(p) || p.ends_with("composer.json") || p.ends_with("composer.lock")
+        }) {
+            self.load_php_project();
         }
         self.documents_changed();
         if changes

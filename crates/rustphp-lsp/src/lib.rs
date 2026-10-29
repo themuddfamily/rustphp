@@ -50,7 +50,6 @@ mod snapshot;
 mod symbols;
 #[cfg(feature = "python")]
 mod syntax;
-#[cfg(feature = "python")]
 mod watcher;
 
 #[cfg(test)]

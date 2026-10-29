@@ -35,6 +35,8 @@ pub fn is_php(path: &Path) -> bool {
 
 /// The PHP engine state shared by the request workers.
 pub struct PhpState {
+    load_lock: Mutex<()>,
+    overlays: Mutex<std::collections::HashSet<PathBuf>>,
     project: RwLock<Option<Arc<ProjectIndex>>>,
     db: RwLock<Arc<PhpDb>>,
     files: RwLock<Vec<PathBuf>>,
@@ -56,6 +58,8 @@ const DIAGNOSTIC_CACHE: usize = 512;
 impl PhpState {
     pub fn new(style: PhpStyle, cache_dir: Option<PathBuf>) -> Arc<PhpState> {
         Arc::new(PhpState {
+            load_lock: Mutex::new(()),
+            overlays: Mutex::new(Default::default()),
             project: RwLock::new(None),
             db: RwLock::new(Arc::new(PhpDb::new(Arc::new(MemorySource::new())))),
             files: RwLock::new(Vec::new()),
@@ -81,6 +85,7 @@ impl PhpState {
 
     /// Builds the project index of `root` (blocking; run on a worker).
     pub fn load_project(&self, root: &Path, settings: &rustphp_settings::Settings) {
+        let _loading = self.load_lock.lock();
         let index = ProjectIndex::build(root, self.cache_dir.as_deref(), None);
         log::info!(
             "lsp: PHP index of {}: {} files ({} scanned) in {:?}",
@@ -110,6 +115,7 @@ impl PhpState {
             *self.style.write() = effective.code_style.php.clone();
         }
         *self.db.write() = db;
+        self.overlays.lock().clear();
         *self.files.write() = files;
         *self.roots.write() = roots;
         *self.project.write() = Some(Arc::new(index));
@@ -119,9 +125,19 @@ impl PhpState {
     /// The database with the open PHP documents as overlays.
     fn db(&self, docs: &HashMap<PathBuf, Doc>) -> Arc<PhpDb> {
         let db = self.db.read().clone();
+        let mut overlays = self.overlays.lock();
+        overlays.retain(|path| {
+            if docs.contains_key(path) {
+                true
+            } else {
+                db.remove_overlay(path);
+                false
+            }
+        });
         for (path, doc) in docs {
             if is_php(path) {
                 db.set_overlay(path.clone(), doc.text());
+                overlays.insert(path.clone());
             }
         }
         db
@@ -236,6 +252,17 @@ pub fn handle(
     method: &str,
     params: &Value,
 ) -> HResult<Value> {
+    if method == "workspace/symbol" {
+        return Ok(workspace_symbols(
+            state,
+            docs,
+            enc,
+            params
+                .get("query")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        ));
+    }
     let uri = params
         .pointer("/textDocument/uri")
         .and_then(Value::as_str)
@@ -455,9 +482,9 @@ pub fn handle(
             ))
         }
         "textDocument/documentSymbol" => Ok(document_symbols(&db, &path, &index, enc)),
+        "textDocument/codeAction" => code_actions(state, &db, &path, &index, enc, params),
         // Python-only features have no PHP counterpart yet: empty answers.
         "textDocument/foldingRange"
-        | "textDocument/codeAction"
         | "textDocument/inlayHint"
         | "textDocument/selectionRange"
         | "textDocument/prepareCallHierarchy" => Ok(json!([])),
@@ -599,4 +626,117 @@ fn document_symbols(db: &PhpDb, path: &Path, index: &LineIndex, enc: Encoding) -
 /// Methods answered by the PHP engine for PHP documents.
 pub fn handles(method: &str) -> bool {
     method.starts_with("textDocument/")
+}
+
+/// Workspace declarations use the same native models as document symbols,
+/// including unsaved buffers and members, with stable ordering and a bounded result.
+pub fn workspace_symbols(
+    state: &PhpState,
+    docs: &HashMap<PathBuf, Doc>,
+    enc: Encoding,
+    query: &str,
+) -> Value {
+    let db = state.db(docs);
+    let mut files = state.files.read().clone();
+    files.extend(docs.keys().filter(|p| is_php(p)).cloned());
+    files.sort();
+    files.dedup();
+    let query = query.trim().to_lowercase();
+    fn collect(
+        items: &[Value],
+        uri: &Value,
+        container: Option<&str>,
+        query: &str,
+        out: &mut Vec<Value>,
+    ) {
+        for item in items {
+            let name = item["name"].as_str().unwrap_or_default();
+            if name.to_lowercase().contains(query) && out.len() < 256 {
+                let mut symbol = json!({"name": name, "kind": item["kind"], "location": {"uri": uri, "range": item["selectionRange"]}});
+                if let Some(container) = container {
+                    symbol["containerName"] = json!(container);
+                }
+                out.push(symbol);
+            }
+            if let Some(children) = item["children"].as_array() {
+                collect(children, uri, Some(name), query, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for path in files {
+        if out.len() >= 256 {
+            break;
+        }
+        let Some(index) = text_of(&db, &path) else {
+            continue;
+        };
+        let symbols = document_symbols(&db, &path, &index, enc);
+        if let Some(items) = symbols.as_array() {
+            collect(items, &uri_of(&path), None, &query, &mut out);
+        }
+    }
+    json!(out)
+}
+
+fn code_actions(
+    state: &PhpState,
+    db: &PhpDb,
+    path: &Path,
+    index: &LineIndex,
+    enc: Encoding,
+    params: &Value,
+) -> HResult<Value> {
+    let requested: lsp_types::Range =
+        serde_json::from_value(params.get("range").cloned().unwrap_or(Value::Null))
+            .map_err(|e| LspError::invalid_params(e.to_string()))?;
+    let range = index.text_range(requested, enc);
+    let allowed = |kind: &str| {
+        params
+            .pointer("/context/only")
+            .and_then(Value::as_array)
+            .is_none_or(|only| {
+                only.iter().any(|k| {
+                    k.as_str()
+                        .is_some_and(|k| kind == k || kind.starts_with(&format!("{k}.")))
+                })
+            })
+    };
+    let mut out = Vec::new();
+    let action = |title: &str, kind: &str, edits: &[(TextRange, String)]| json!({"title": title, "kind": kind, "edit": {"changes": {(uri_of(path).as_str().unwrap_or_default()): edits.iter().map(|(range, text)| json!({"range": range_json(index, *range, enc), "newText": text})).collect::<Vec<_>>()}}});
+    if allowed("quickfix") {
+        for problem in rustphp_analysis::php::inspect(db, path) {
+            let d = &problem.diagnostic;
+            if !rustphp_analysis::php::registry::enabled_by_default(d.code.as_str())
+                || !(d.range.intersect(range).is_some()
+                    || d.range.contains_inclusive(range.start()))
+            {
+                continue;
+            }
+            for fix in problem.fixes {
+                if fix.edits.is_empty() {
+                    continue;
+                }
+                let mut value = action(&fix.title, "quickfix", &fix.edits);
+                value["diagnostics"] = json!([{"range": range_json(index, d.range, enc), "severity": severity_code(d.severity), "code": d.code.to_string(), "source": "rustphp", "message": d.message}]);
+                out.push(value);
+            }
+        }
+    }
+    if allowed("source.organizeImports") {
+        let formatted =
+            rustphp_format::php::optimize_php_imports(index.text(), &state.style.read())
+                .map_err(|e| LspError::failed(e.to_string()))?;
+        if formatted != index.text() {
+            out.push(action(
+                "Optimize PHP imports",
+                "source.organizeImports",
+                &[(
+                    TextRange::new(TextSize::from(0), TextSize::from(index.text().len() as u32)),
+                    formatted,
+                )],
+            ));
+        }
+    }
+    Ok(json!(out))
 }

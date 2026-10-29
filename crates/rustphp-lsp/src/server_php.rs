@@ -42,8 +42,6 @@ pub fn run(connection: Connection, options: ServerOptions) -> anyhow::Result<()>
     // Do not advertise Python-only methods which the PHP handler cannot implement.
     capabilities.type_definition_provider = None;
     capabilities.implementation_provider = None;
-    capabilities.workspace_symbol_provider = None;
-    capabilities.code_action_provider = None;
     capabilities.selection_range_provider = None;
     capabilities.semantic_tokens_provider = None;
     capabilities.inlay_hint_provider = None;
@@ -89,7 +87,14 @@ pub fn run(connection: Connection, options: ServerOptions) -> anyhow::Result<()>
         index_tx,
         shutdown: false,
     };
-    server.main_loop(&connection.receiver, &index_rx)
+    let (fs_tx, fs_rx) = crossbeam_channel::unbounded();
+    let _watcher = crate::watcher::watch(
+        &server.root.clone().into_iter().collect::<Vec<_>>(),
+        move |changes| {
+            let _ = fs_tx.send(changes);
+        },
+    );
+    server.main_loop(&connection.receiver, &index_rx, &fs_rx)
 }
 
 #[allow(deprecated)]
@@ -134,6 +139,7 @@ impl PhpServer {
         &mut self,
         incoming: &Receiver<Message>,
         index: &Receiver<()>,
+        files: &Receiver<Vec<(PathBuf, lsp_types::FileChangeType)>>,
     ) -> anyhow::Result<()> {
         loop {
             crossbeam_channel::select! {
@@ -149,6 +155,9 @@ impl PhpServer {
                     }
                     Ok(Message::Response(_)) => {},
                     Err(_) => return Err(anyhow::anyhow!("the client closed the connection")),
+                },
+                recv(files) -> changes => if changes.is_ok() {
+                    if let Some(root) = &self.root { load_index(&self.state, root, &self.settings, &self.index_tx); }
                 },
                 recv(index) -> ready => if ready.is_ok() {
                     self.publish_all();
@@ -167,14 +176,15 @@ impl PhpServer {
                 ErrorCode::InvalidRequest as i32,
                 "server is shutting down".into(),
             )
-        } else if php::handles(&request.method)
-            && request
-                .params
-                .pointer("/textDocument/uri")
-                .and_then(serde_json::Value::as_str)
-                .and_then(|uri| uri.parse::<Uri>().ok())
-                .and_then(|uri| paths::path_from_uri(&uri))
-                .is_some_and(|path| php::is_php(&path))
+        } else if request.method == "workspace/symbol"
+            || (php::handles(&request.method)
+                && request
+                    .params
+                    .pointer("/textDocument/uri")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|uri| uri.parse::<Uri>().ok())
+                    .and_then(|uri| paths::path_from_uri(&uri))
+                    .is_some_and(|path| php::is_php(&path)))
         {
             let id = request.id;
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
