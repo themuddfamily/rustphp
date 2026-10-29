@@ -24,8 +24,8 @@ pub(super) struct ComposerUi {
     checked: Option<std::time::Instant>,
     /// Banners dismissed this session, per project.
     dismissed: Vec<PathBuf>,
-    /// Interpreter name the launcher was built for.
-    launcher_for: Option<(PathBuf, Option<String>)>,
+    /// Project and full selected interpreter configuration the launcher uses.
+    launcher_for: Option<(PathBuf, Option<rustphp_project::php::PhpInterpreter>)>,
     launcher: Option<Arc<dyn PhpLauncher>>,
     /// `composer.json` modification time last synchronized into the IDE
     /// settings (PSR-4 roots).
@@ -51,7 +51,17 @@ impl PhpLauncher for InterpreterLauncher {
         self.interpreter.php.clone()
     }
 
-    fn command(&self, program: &str, args: &[String], cwd: &Path) -> std::process::Command {
+    fn command(
+        &self,
+        program: &str,
+        args: &[String],
+        cwd: &Path,
+    ) -> Result<std::process::Command, String> {
+        if self.interpreter.target.is_remote()
+            && self.interpreter.map_to_remote(&self.root, cwd).is_none()
+        {
+            return Err("Composer project directory has no PHP interpreter path mapping".into());
+        }
         // `php <args>` maps straight to the interpreter; another program
         // (the environment's `composer`) is started by PHP itself, so every
         // transport the interpreter model supports works unchanged.
@@ -70,24 +80,24 @@ impl PhpLauncher for InterpreterLauncher {
                 ),
             ]
         };
-        match self
+        let line = self
             .interpreter
-            .command_line(&self.root, &php_args, Some(cwd))
-        {
-            Ok(line) => line.to_command(),
-            Err(e) => {
-                log::warn!("cannot run Composer through {}: {e}", self.interpreter.name);
-                let mut c = std::process::Command::new(program);
-                c.args(args).current_dir(cwd);
-                c
-            }
+            .command_line(&self.root, &php_args, Some(cwd))?;
+        if line.password_key.is_some() {
+            return Err("SSH password authentication is unavailable for Composer commands".into());
         }
+        Ok(line.to_command())
     }
 
-    fn map_path(&self, local: &Path) -> String {
+    fn map_path(&self, local: &Path) -> Result<String, String> {
         self.interpreter
             .map_to_remote(&self.root, local)
-            .unwrap_or_else(|| local.display().to_string())
+            .ok_or_else(|| {
+                format!(
+                    "Composer path {} has no interpreter mapping",
+                    local.display()
+                )
+            })
     }
 }
 
@@ -106,19 +116,22 @@ fn line_of(text: &str, offset: usize) -> usize {
 
 impl IdeApp {
     /// The project interpreter as a Composer launcher (rebuilt when the
-    /// selected interpreter changes; checked every few seconds).
+    /// selected interpreter or its target settings change).
     pub(super) fn composer_launcher(&mut self, root: &Path) -> Option<Arc<dyn PhpLauncher>> {
         let selected =
             rustphp_project::php::project_settings::PhpProjectSettings::load(root).interpreter;
-        let key = (root.to_path_buf(), selected.clone());
+        let interpreter = selected.as_deref().and_then(|name| {
+            rustphp_project::php::PhpInterpreters::load(Some(root))
+                .find(name)
+                .cloned()
+        });
+        let key = (root.to_path_buf(), interpreter.clone());
         if self.composer_ui.launcher_for.as_ref() != Some(&key) {
-            self.composer_ui.launcher = selected.and_then(|name| {
-                let interpreters = rustphp_project::php::PhpInterpreters::load(Some(root));
-                let interpreter = interpreters.find(&name)?.clone();
-                Some(Arc::new(InterpreterLauncher {
+            self.composer_ui.launcher = interpreter.map(|interpreter| {
+                Arc::new(InterpreterLauncher {
                     interpreter,
                     root: root.to_path_buf(),
-                }) as Arc<dyn PhpLauncher>)
+                }) as Arc<dyn PhpLauncher>
             });
             self.composer_ui.launcher_for = Some(key);
         }
@@ -185,23 +198,30 @@ impl IdeApp {
 
     /// Runs a Composer action in the Run tool window.
     pub(super) fn composer_run(&mut self, action: ComposerAction) {
+        self.composer_run_at(self.project_root(), action);
+    }
+
+    fn composer_run_at(&mut self, root: PathBuf, action: ComposerAction) {
         // Install, update, require and scripts run the project's code (plugins,
         // scripts, a project-local composer.phar): never in safe mode.
         if self.project_safe_mode() {
             self.set_status(crate::composer_panel::UNTRUSTED);
             return;
         }
-        let root = self.project_root();
-        if self.composer_panel.project() != Some(root.as_path()) {
-            let launcher = self.composer_launcher(&root);
-            self.composer_panel.set_project(Some(&root), launcher);
-        }
+        let launcher = self.composer_launcher(&root);
+        self.composer_panel.set_project(Some(&root), launcher);
         let Some(exe) = self.composer_panel.executable() else {
             self.set_status("Composer not found: download composer.phar or set the executable in the Composer tool window");
             self.bottom = Some(BottomTool::Composer);
             return;
         };
-        let (cmd, _) = exe.command(&root, &action.args());
+        let (cmd, _) = match exe.command(&root, &action.args()) {
+            Ok(command) => command,
+            Err(error) => {
+                self.set_status(format!("Cannot run Composer: {error}"));
+                return;
+            }
+        };
         let spec = crate::run_anything::CommandSpec {
             program: PathBuf::from(cmd.get_program()),
             args: cmd
@@ -429,6 +449,25 @@ impl IdeApp {
                 .and_then(Path::parent)
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| self.project_root());
+            if matches!(
+                composer::ComposerSettings::load(&root).executable,
+                composer::ComposerChoice::Interpreter { .. }
+            ) {
+                if mode != RunMode::Run {
+                    self.set_status(format!(
+                        "{} is not available for Composer scripts yet; running it",
+                        mode.label()
+                    ));
+                }
+                self.composer_run_at(
+                    root,
+                    ComposerAction::RunScript {
+                        name: script,
+                        args: Vec::new(),
+                    },
+                );
+                return true;
+            }
             let composer = self.composer_panel.executable().and_then(|e| match e {
                 composer::ComposerExecutable::Binary(p) => Some(p),
                 composer::ComposerExecutable::Phar { phar, .. } => Some(phar),
@@ -666,6 +705,176 @@ pub(crate) fn composer_json_diagnostics(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_docker_and_compose_composer_phars_use_remote_project_paths() {
+        use rustphp_project::php::{
+            ComposeMode, ComposeTarget, DockerTarget, PathMapping, PhpInterpreter, PhpTarget,
+        };
+
+        let root = PathBuf::from("/project/app");
+        let docker = composer::ComposerExecutable::Interpreter {
+            launcher: Arc::new(InterpreterLauncher {
+                interpreter: PhpInterpreter::remote(
+                    "Docker PHP",
+                    PhpTarget::Docker(DockerTarget {
+                        image: "php:8.3-cli".into(),
+                        ..Default::default()
+                    }),
+                    "php",
+                ),
+                root: root.clone(),
+            }),
+            phar: Some(root.join("composer.phar")),
+        };
+        let (command, _) = docker.command(&root, &["install".into()]).unwrap();
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(command.get_program().to_string_lossy(), "docker");
+        assert!(args.iter().any(|arg| arg == "/opt/project/composer.phar"));
+        assert!(args.iter().any(|arg| arg == "/opt/project"));
+
+        let mut interpreter = PhpInterpreter::remote(
+            "Compose PHP",
+            PhpTarget::Compose(ComposeTarget {
+                service: "php".into(),
+                mode: ComposeMode::Run,
+                ..Default::default()
+            }),
+            "php",
+        );
+        interpreter
+            .path_mappings
+            .push(PathMapping::new(&root, "/srv/app"));
+        let compose = composer::ComposerExecutable::Interpreter {
+            launcher: Arc::new(InterpreterLauncher {
+                interpreter,
+                root: root.clone(),
+            }),
+            phar: Some(root.join("composer.phar")),
+        };
+        let (command, _) = compose.command(&root, &["validate".into()]).unwrap();
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.iter().any(|arg| arg == "/srv/app/composer.phar"));
+        assert!(args.windows(2).any(|part| part == ["--", "php"]));
+    }
+
+    #[test]
+    fn composer_launcher_refreshes_after_saved_target_changes_under_same_name() {
+        use rustphp_project::php::{
+            project_store_path, ComposeMode, ComposeTarget, DockerTarget, InterpreterScope,
+            PathMapping, PhpInterpreter, PhpInterpreterList, PhpProjectSettings, PhpTarget,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let name = "Composer test interpreter 901";
+        let mut settings = PhpProjectSettings::default();
+        settings.interpreter = Some(name.into());
+        settings.save(&root).unwrap();
+        let mut interpreter = PhpInterpreter::remote(
+            name,
+            PhpTarget::Docker(DockerTarget {
+                image: "php:8.3-cli".into(),
+                ..Default::default()
+            }),
+            "php",
+        );
+        interpreter.scope = InterpreterScope::Project;
+        let path = project_store_path(&root);
+        PhpInterpreterList {
+            interpreters: vec![interpreter.clone()],
+        }
+        .save(&path)
+        .unwrap();
+        let mut app = IdeApp::new(Settings::default(), Some(root.clone()));
+        let first = app.composer_launcher(&root).unwrap();
+        interpreter.target = PhpTarget::Compose(ComposeTarget {
+            service: "php".into(),
+            mode: ComposeMode::Run,
+            ..Default::default()
+        });
+        interpreter
+            .path_mappings
+            .push(PathMapping::new(&root, "/srv/app"));
+        PhpInterpreterList {
+            interpreters: vec![interpreter],
+        }
+        .save(&path)
+        .unwrap();
+        let second = app.composer_launcher(&root).unwrap();
+        assert!(!Arc::ptr_eq(&first, &second));
+        let command = second.command("composer", &[], &root).unwrap();
+        assert_eq!(
+            command.get_args().next().unwrap().to_string_lossy(),
+            "compose"
+        );
+    }
+
+    #[test]
+    fn remote_composer_never_falls_back_to_local_on_invalid_target_or_unmapped_phar() {
+        use rustphp_project::php::{DockerTarget, PhpInterpreter, PhpTarget};
+
+        let root = PathBuf::from("/project/app");
+        let invalid = InterpreterLauncher {
+            interpreter: PhpInterpreter::remote(
+                "Docker PHP",
+                PhpTarget::Docker(DockerTarget::default()),
+                "php",
+            ),
+            root: root.clone(),
+        };
+        assert!(invalid.command("composer", &[], &root).is_err());
+        let valid = InterpreterLauncher {
+            interpreter: PhpInterpreter::remote(
+                "Docker PHP",
+                PhpTarget::Docker(DockerTarget {
+                    image: "php:8.3-cli".into(),
+                    ..Default::default()
+                }),
+                "php",
+            ),
+            root: root.clone(),
+        };
+        assert!(valid
+            .command("composer", &[], Path::new("/other/project"))
+            .is_err());
+        let composer = composer::ComposerExecutable::Interpreter {
+            launcher: Arc::new(valid),
+            phar: Some("/other/composer.phar".into()),
+        };
+        assert!(composer.command(&root, &["install".into()]).is_err());
+    }
+
+    #[test]
+    fn composer_script_gutter_respects_saved_remote_choice_without_local_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let manifest = root.join("composer.json");
+        std::fs::write(&manifest, "{\"scripts\":{\"test\":\"phpunit\"}}").unwrap();
+        composer::ComposerSettings {
+            executable: composer::ComposerChoice::Interpreter { phar: None },
+            ..Default::default()
+        }
+        .save(&root)
+        .unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(&root);
+        let mut app = IdeApp::new(settings, Some(root.clone()));
+        app.open_file(&manifest);
+        let index = app.active.unwrap();
+        assert!(app.composer_gutter_run(index, 0, RunMode::Run));
+        assert!(app.run_panel.sessions.is_empty());
+        assert!(app
+            .status
+            .as_ref()
+            .is_some_and(|(message, _)| { message.contains("Composer not found") }));
+    }
 
     /// PHP trust rules: an untrusted project never runs Composer, whether
     /// from the tool window, the composer.json gutter or a run configuration.

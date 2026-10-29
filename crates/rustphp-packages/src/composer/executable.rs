@@ -28,11 +28,11 @@ pub trait PhpLauncher: Send + Sync + fmt::Debug {
     fn php(&self) -> String;
     /// A local command that runs `program args` in the environment, in the
     /// directory corresponding to the local project directory `cwd`.
-    fn command(&self, program: &str, args: &[String], cwd: &Path) -> Command;
+    fn command(&self, program: &str, args: &[String], cwd: &Path) -> Result<Command, String>;
     /// The environment's path for a local path (identity for local
     /// interpreters; mapped for containers and remote hosts).
-    fn map_path(&self, local: &Path) -> String {
-        local.display().to_string()
+    fn map_path(&self, local: &Path) -> Result<String, String> {
+        Ok(local.display().to_string())
     }
 }
 
@@ -51,10 +51,10 @@ impl PhpLauncher for LocalPhp {
         self.php.display().to_string()
     }
 
-    fn command(&self, program: &str, args: &[String], cwd: &Path) -> Command {
+    fn command(&self, program: &str, args: &[String], cwd: &Path) -> Result<Command, String> {
         let mut cmd = Command::new(program);
         cmd.args(args).current_dir(cwd);
-        cmd
+        Ok(cmd)
     }
 }
 
@@ -126,10 +126,10 @@ impl ComposerExecutable {
         &self,
         args: &[String],
         launcher_paths: Option<&dyn PhpLauncher>,
-    ) -> (String, Vec<String>) {
+    ) -> Result<(String, Vec<String>), String> {
         let mut full: Vec<String> = GLOBAL_OPTIONS.iter().map(|s| s.to_string()).collect();
         full.extend(args.iter().cloned());
-        match self {
+        Ok(match self {
             Self::Binary(p) => (p.display().to_string(), full),
             Self::Phar { phar, php } => {
                 let mut v = vec![phar.display().to_string()];
@@ -144,28 +144,28 @@ impl ComposerExecutable {
             Self::Interpreter { launcher, phar } => match phar {
                 Some(phar) => {
                     let mapped = launcher_paths
-                        .map(|l| l.map_path(phar))
-                        .unwrap_or_else(|| phar.display().to_string());
+                        .ok_or("Composer interpreter has no path mapper")?
+                        .map_path(phar)?;
                     let mut v = vec![mapped];
                     v.extend(full);
                     (launcher.php(), v)
                 }
                 None => ("composer".into(), full),
             },
-        }
+        })
     }
 
     /// A command running `composer <args>` in `project`, and its display
     /// line. Output is plain (no ANSI) and Composer never prompts.
-    pub fn command(&self, project: &Path, args: &[String]) -> (Command, String) {
+    pub fn command(&self, project: &Path, args: &[String]) -> Result<(Command, String), String> {
         let (mut cmd, line) = match self {
             Self::Interpreter { launcher, .. } => {
-                let (program, full) = self.program_and_args(args, Some(launcher.as_ref()));
+                let (program, full) = self.program_and_args(args, Some(launcher.as_ref()))?;
                 let line = display_line(&program, &full);
-                (launcher.command(&program, &full, project), line)
+                (launcher.command(&program, &full, project)?, line)
             }
             _ => {
-                let (program, full) = self.program_and_args(args, None);
+                let (program, full) = self.program_and_args(args, None)?;
                 let line = display_line(&program, &full);
                 let mut cmd = Command::new(&program);
                 cmd.args(&full).current_dir(project);
@@ -176,12 +176,12 @@ impl ComposerExecutable {
         cmd.env("NO_COLOR", "1");
         cmd.envs(rustphp_net::proxy_env_vars());
         cmd.stdin(Stdio::null());
-        (cmd, line)
+        Ok((cmd, line))
     }
 
     /// Starts `composer <args>` with streamed output (the IDE console).
     pub fn spawn(&self, project: &Path, label: &str, args: &[String]) -> Result<PackageTask> {
-        let (cmd, line) = self.command(project, args);
+        let (cmd, line) = self.command(project, args).map_err(anyhow::Error::msg)?;
         PackageTask::spawn_command(
             PackageTaskKind::Command {
                 label: label.to_string(),
@@ -195,7 +195,7 @@ impl ComposerExecutable {
     /// A non-zero exit is not an error (`composer audit` and `outdated
     /// --strict` report findings through it); failing to start is.
     pub fn run(&self, project: &Path, args: &[String]) -> Result<(i32, String, String)> {
-        let (mut cmd, line) = self.command(project, args);
+        let (mut cmd, line) = self.command(project, args).map_err(anyhow::Error::msg)?;
         let out = cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -468,20 +468,20 @@ mod tests {
         fn php(&self) -> String {
             "php".into()
         }
-        fn command(&self, program: &str, args: &[String], cwd: &Path) -> Command {
+        fn command(&self, program: &str, args: &[String], cwd: &Path) -> Result<Command, String> {
             let mut cmd = Command::new("docker");
             cmd.args(["exec", "-w"])
-                .arg(self.map_path(cwd))
+                .arg(self.map_path(cwd)?)
                 .arg("app")
                 .arg(program)
                 .args(args);
-            cmd
+            Ok(cmd)
         }
-        fn map_path(&self, local: &Path) -> String {
+        fn map_path(&self, local: &Path) -> Result<String, String> {
             match local.strip_prefix("/home/me/proj") {
-                Ok(rel) if rel.as_os_str().is_empty() => "/app".into(),
-                Ok(rel) => Path::new("/app").join(rel).display().to_string(),
-                Err(_) => local.display().to_string(),
+                Ok(rel) if rel.as_os_str().is_empty() => Ok("/app".into()),
+                Ok(rel) => Ok(Path::new("/app").join(rel).display().to_string()),
+                Err(_) => Err("path is outside the container project".into()),
             }
         }
     }
@@ -497,8 +497,9 @@ mod tests {
     fn builds_commands_for_each_executable() {
         let project = Path::new("/home/me/proj");
         let args = ComposerAction::Install.args();
-        let (cmd, line) =
-            ComposerExecutable::Binary("/usr/local/bin/composer".into()).command(project, &args);
+        let (cmd, line) = ComposerExecutable::Binary("/usr/local/bin/composer".into())
+            .command(project, &args)
+            .unwrap();
         assert_eq!(
             argv(&cmd),
             [
@@ -518,7 +519,7 @@ mod tests {
             php: Some("/usr/bin/php8.4".into()),
         };
         assert_eq!(
-            argv(&phar.command(project, &args).0),
+            argv(&phar.command(project, &args).unwrap().0),
             [
                 "/usr/bin/php8.4",
                 "/home/me/proj/composer.phar",
@@ -533,7 +534,7 @@ mod tests {
             phar: None,
         };
         assert_eq!(
-            argv(&remote.command(project, &args).0),
+            argv(&remote.command(project, &args).unwrap().0),
             [
                 "docker",
                 "exec",
@@ -551,13 +552,18 @@ mod tests {
             phar: Some(project.join("composer.phar")),
         };
         assert_eq!(
-            argv(&remote_phar.command(project, &args).0)[5..7],
+            argv(&remote_phar.command(project, &args).unwrap().0)[5..7],
             ["php".to_string(), "/app/composer.phar".to_string()]
         );
         assert_eq!(
             remote_phar.label(),
             "php /home/me/proj/composer.phar (Docker: app)"
         );
+        let outside = ComposerExecutable::Interpreter {
+            launcher: Arc::new(Docker),
+            phar: Some("/outside/composer.phar".into()),
+        };
+        assert!(outside.command(project, &args).is_err());
     }
 
     #[test]
