@@ -764,3 +764,5 @@ These RustPy rows have no rustphp equivalent. They are dropped from the roadmap,
 - 2026-10-22: Forked from RustPy at 52d68af3 and renamed mechanically (22c6ce1d). The roadmap was rewritten for rustphp parity: language-neutral rows are inherited as `[x]`/`[~]` pending re-verification, and PHP rows are new and tagged P1–P5. RustPy's status log and verification evidence remain in RustPy history (`git show 52d68af3:roadmap.md`).
 
 - 2026-10-29 integration checkpoint at 97465d79: PHP-only and default-feature `cargo check -p rustphp-ui` pass with two-core/two-job limits. New feature fixtures, suites, GUI and performance acceptance remain deferred; no new items marked complete (180 `[x]`, 158 `[~]`). Push remains pending the required final checks.
+
+- 2026-10-29 integration checkpoint at 96e49585: capped PHP-only/default `cargo check -p rustphp-ui` passes after debugger routing, native generation/completion, conversions, PHPDoc and formatter integrations. Suites, explicit PHP engine fixtures, GUI, performance and push gates remain deferred. Generate is reopened for corrected cases while its prior evidence is retained: 179 `[x]`, 159 `[~]`.
