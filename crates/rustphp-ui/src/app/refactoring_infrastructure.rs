@@ -22,6 +22,7 @@ pub(super) struct PreviewState {
     title: String,
     ops: Vec<FileOp>,
     baselines: BTreeMap<PathBuf, Baseline>,
+    inputs: BTreeMap<PathBuf, Option<String>>,
     tree: RefactorPreview,
     #[cfg(feature = "python")]
     single: Option<SinglePreview>,
@@ -60,7 +61,15 @@ impl IdeApp {
         );
     }
     pub(super) fn preview_file_ops(&mut self, ops: Vec<FileOp>, title: &str) {
-        self.open_refactoring_preview(ops, title, None);
+        self.preview_file_ops_with_inputs(ops, title, &BTreeMap::new());
+    }
+    pub(super) fn preview_file_ops_with_inputs(
+        &mut self,
+        ops: Vec<FileOp>,
+        title: &str,
+        inputs: &BTreeMap<PathBuf, Option<String>>,
+    ) {
+        self.open_refactoring_preview(ops, title, None, inputs);
     }
     #[cfg(feature = "python")]
     pub(super) fn preview_single_refactoring(&mut self, r: Refactoring) {
@@ -76,6 +85,7 @@ impl IdeApp {
             vec![FileOp::Edit(path, r.edits.clone())],
             &title,
             Some((tab.view.id, r)),
+            &BTreeMap::new(),
         );
     }
     fn open_refactoring_preview(
@@ -83,12 +93,16 @@ impl IdeApp {
         ops: Vec<FileOp>,
         title: &str,
         single: Option<SinglePreview>,
+        inputs: &BTreeMap<PathBuf, Option<String>>,
     ) {
         let mut baselines = BTreeMap::new();
         let mut code = Vec::new();
         let mut noncode = Vec::new();
         let mut conflicts = Vec::new();
-        for path in refactor_ui::file_op_paths(&ops) {
+        for path in refactor_ui::file_op_paths(&ops)
+            .into_iter()
+            .chain(inputs.keys().cloned())
+        {
             if baselines.contains_key(&path) {
                 continue;
             }
@@ -104,9 +118,15 @@ impl IdeApp {
                 }
             };
             let text = tab.map(|t| t.state.doc.text()).or_else(|| {
-                bytes
-                    .as_ref()
-                    .and_then(|b| rustphp_text::Encoding::decode(b).ok().map(|(s, _)| s))
+                bytes.as_ref().and_then(|b| {
+                    rustphp_text::Encoding::decode_for_path(
+                        b,
+                        &path,
+                        self.encoding_override(&path).ok().flatten(),
+                    )
+                    .ok()
+                    .map(|(s, _)| s)
+                })
             });
             let document = tab.map(|t| (t.state.doc.identity(), t.state.doc.version()));
             let readonly = tab.is_some_and(|t| t.state.doc.is_read_only())
@@ -131,6 +151,19 @@ impl IdeApp {
                     metadata: metadata(&path),
                 },
             );
+        }
+        if !inputs.is_empty() {
+            match self.capture_checked_inputs(&ops, inputs) {
+                Ok(captured) => baselines = captured,
+                Err(error) => {
+                    self.set_status(error);
+                    return;
+                }
+            }
+        }
+        if let Err(error) = checked_inputs::check_planning_inputs(inputs, &baselines) {
+            self.set_status(error);
+            return;
         }
         for op in &ops {
             match op {
@@ -246,6 +279,7 @@ impl IdeApp {
             title: title.into(),
             ops,
             baselines,
+            inputs: inputs.clone(),
             tree,
             #[cfg(feature = "python")]
             single,
@@ -254,6 +288,19 @@ impl IdeApp {
     }
     fn refactoring_baselines_current(&self, state: &PreviewState) -> Result<(), String> {
         for (path, baseline) in &state.baselines {
+            if !state.inputs.is_empty()
+                && self
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.state.path.as_ref() == Some(path))
+                    .map(|tab| (tab.state.doc.identity(), tab.state.doc.version()))
+                    != baseline.document
+            {
+                return Err(format!(
+                    "{} changed editor ownership; rebuild the preview",
+                    path.display()
+                ));
+            }
             if let Some((document, version)) = baseline.document {
                 let Some(tab) = self
                     .tabs
@@ -271,7 +318,10 @@ impl IdeApp {
                             .into(),
                     );
                 }
-            } else if metadata(path) != baseline.metadata || disk_bytes(path)? != baseline.bytes {
+            }
+            if (baseline.document.is_none() || !state.inputs.is_empty())
+                && (metadata(path) != baseline.metadata || disk_bytes(path)? != baseline.bytes)
+            {
                 return Err(format!("{} changed; rebuild the preview", path.display()));
             }
         }
@@ -377,7 +427,11 @@ impl IdeApp {
                     other => Some(other),
                 })
                 .collect();
-            self.apply_file_ops_failures(ops, &state.title);
+            if state.inputs.is_empty() {
+                self.apply_file_ops_failures(ops, &state.title);
+            } else {
+                self.apply_file_ops_atomically_with_inputs(ops, &state.title, &state.inputs);
+            }
         } else if open && !cancel && !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.dialog = Dialog::RefactoringPreview(state);
         } else {
@@ -768,9 +822,13 @@ impl IdeApp {
                             return Err(format!("{} is read-only", path.display()));
                         }
                         let bytes = disk_bytes(path)?.ok_or("Missing refactoring file")?;
-                        rustphp_text::Encoding::decode(&bytes)
-                            .map_err(|e| e.to_string())?
-                            .0
+                        rustphp_text::Encoding::decode_for_path(
+                            &bytes,
+                            path,
+                            self.encoding_override(path)?,
+                        )
+                        .map_err(|e| e.to_string())?
+                        .0
                     };
                     rustphp_syntax::printer::apply_text_edits(&text, edits)
                         .map_err(|e| e.to_string())?;
@@ -1034,9 +1092,25 @@ impl UndoGroup {
 impl IdeApp {
     pub(super) fn apply_file_ops_atomically(
         &mut self,
-        mut ops: Vec<FileOp>,
+        ops: Vec<FileOp>,
         title: &str,
     ) -> Vec<String> {
+        self.apply_file_ops_atomically_with_inputs(ops, title, &BTreeMap::new())
+    }
+
+    pub(super) fn apply_file_ops_atomically_with_inputs(
+        &mut self,
+        mut ops: Vec<FileOp>,
+        title: &str,
+        inputs: &BTreeMap<PathBuf, Option<String>>,
+    ) -> Vec<String> {
+        let baselines = match self.capture_checked_inputs(&ops, inputs) {
+            Ok(baselines) => baselines,
+            Err(error) => {
+                self.set_status(&error);
+                return vec![error];
+            }
+        };
         if ops.is_empty() {
             return Vec::new();
         }
@@ -1059,6 +1133,10 @@ impl IdeApp {
             self.set_status(error);
             return vec![error.into()];
         };
+        if let Err(error) = self.revalidate_checked_inputs(&baselines, &group) {
+            self.set_status(&error);
+            return vec![error];
+        }
         group.set_title(title);
         let mut scopes = Vec::new();
         for (document, _, _) in &group.documents {
@@ -1092,16 +1170,29 @@ impl IdeApp {
         let mut moves = Vec::new();
         let mut deletes = Vec::new();
         let mut failed = None;
+        let mut remaining_baselines = baselines;
         for op in &ops {
+            if let Err(error) = self.revalidate_checked_inputs(&remaining_baselines, &group) {
+                failed = Some(error);
+                break;
+            }
             if let Err(error) = self.apply_refactoring_operation(op, title) {
                 failed = Some(error);
                 break;
             }
+            let changed = refactor_ui::file_op_paths(std::slice::from_ref(op));
+            remaining_baselines
+                .retain(|path, _| !changed.iter().any(|changed| path.starts_with(changed)));
             match op {
                 FileOp::Move(from, to) => moves.push((from.clone(), to.clone())),
                 FileOp::Delete(path) => deletes.push(path.clone()),
                 _ => {}
             }
+        }
+        if failed.is_none() {
+            failed = self
+                .revalidate_checked_inputs(&remaining_baselines, &group)
+                .err();
         }
         if failed.is_none() {
             failed = group.prepare_poststate().err();
@@ -1208,7 +1299,16 @@ impl IdeApp {
                             &format!("Before {title}"),
                         );
                     }
-                    refactor_ui::edit_closed_file(path, edits)
+                    refactor_ui::transform_closed_file_with_encoding(
+                        path,
+                        false,
+                        self.encoding_override(path)?,
+                        |text| {
+                            rustphp_syntax::printer::apply_text_edits(text, edits)
+                                .map(|text| (text, ()))
+                                .map_err(|error| error.to_string())
+                        },
+                    )
                 }
             }
             FileOp::Create(path, text) => {
@@ -1612,3 +1712,6 @@ impl IdeApp {
         })
     }
 }
+
+#[path = "refactoring_checked_inputs.rs"]
+mod checked_inputs;
