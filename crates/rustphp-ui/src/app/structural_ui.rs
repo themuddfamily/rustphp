@@ -50,8 +50,13 @@ impl IdeApp {
         let snapshot = rustphp_core::vfs::Vfs::new()
             .read(path, rustphp_core::vfs::ReadLimits::default())
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        rustphp_text::Encoding::decode_python_source(&snapshot.bytes)
-            .map_err(|e| format!("{}: {e}", path.display()))
+        rustphp_text::Encoding::decode_for_path(
+            &snapshot.bytes,
+            path,
+            self.encoding_override(path)?,
+        )
+        .map(|(text, _)| text)
+        .map_err(|e| format!("{}: {e}", path.display()))
     }
 
     pub(super) fn structural_search_now(&mut self, st: &mut StructuralState) {
@@ -90,8 +95,12 @@ impl IdeApp {
         st.files_searched = files.len();
         let db = self.php_index_db();
         for path in files {
-            let Ok(text) = self.file_text(&path) else {
-                continue;
+            let text = match self.file_text(&path) {
+                Ok(text) => text,
+                Err(error) => {
+                    st.error = Some(error);
+                    continue;
+                }
             };
             let matches = match &db {
                 Some(db) => {
@@ -148,17 +157,29 @@ impl IdeApp {
                     .state
                     .apply_text_edits(edits, "Structural replace");
             } else {
-                let result = super::refactor_ui::transform_closed_file(&path, false, |text| {
-                    let edits = match &db {
-                        Some(db) => {
-                            db.set_overlay(path.clone(), text);
-                            php::replace_with_db(&pattern, &st.replacement, text, db, &path)
-                        }
-                        None => php::replace(&pattern, &st.replacement, text),
-                    };
-                    let count = edits.len();
-                    Ok((structural::apply_edits(text, &edits), count))
-                });
+                let selected = match self.encoding_override(&path) {
+                    Ok(selected) => selected,
+                    Err(error) => {
+                        st.error = Some(error);
+                        continue;
+                    }
+                };
+                let result = super::refactor_ui::transform_closed_file_with_encoding(
+                    &path,
+                    false,
+                    selected,
+                    |text| {
+                        let edits = match &db {
+                            Some(db) => {
+                                db.set_overlay(path.clone(), text);
+                                php::replace_with_db(&pattern, &st.replacement, text, db, &path)
+                            }
+                            None => php::replace(&pattern, &st.replacement, text),
+                        };
+                        let count = edits.len();
+                        Ok((structural::apply_edits(text, &edits), count))
+                    },
+                );
                 match result {
                     Ok(count) => n += count,
                     Err(error) => st.error = Some(error),

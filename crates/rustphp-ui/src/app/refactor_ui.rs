@@ -36,6 +36,16 @@ pub(super) fn transform_closed_file<T>(
     python_source: bool,
     transform: impl FnOnce(&str) -> Result<(String, T), String>,
 ) -> Result<T, String> {
+    transform_closed_file_with_encoding(path, python_source, None, transform)
+}
+
+/// PHP-aware transforms can supply the same per-directory codec as the editor.
+pub(super) fn transform_closed_file_with_encoding<T>(
+    path: &Path,
+    python_source: bool,
+    selected: Option<rustphp_text::Encoding>,
+    transform: impl FnOnce(&str) -> Result<(String, T), String>,
+) -> Result<T, String> {
     let vfs = rustphp_core::vfs::Vfs::new();
     let limits = rustphp_core::vfs::ReadLimits::default();
     let snapshot = vfs
@@ -45,8 +55,12 @@ pub(super) fn transform_closed_file<T>(
         rustphp_text::Encoding::decode_python_source(&snapshot.bytes)
             .map_err(|e| format!("{}: {e}", path.display()))?;
     }
-    let (text, encoding) = rustphp_text::Encoding::decode(&snapshot.bytes)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let (text, encoding) = if rustphp_text::is_php_source_path(path) {
+        rustphp_text::Encoding::decode_for_path(&snapshot.bytes, path, selected)
+    } else {
+        rustphp_text::Encoding::decode(&snapshot.bytes)
+    }
+    .map_err(|e| format!("{}: {e}", path.display()))?;
     let (new_text, result) = transform(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     if new_text != text {
         let bytes = encoding
@@ -510,5 +524,47 @@ mod tests {
             !is_module_file(Path::new("/p/__init__.py"))
                 && !is_module_file(Path::new("/p/notes.txt"))
         );
+    }
+}
+
+#[cfg(test)]
+mod php_transform_encoding_tests {
+    use super::*;
+    use rustphp_text::{Encoding, LegacyCodec};
+
+    #[test]
+    fn closed_php_transform_preserves_declaration_codec_and_crlf() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("legacy.php");
+        let encoding = Encoding::Legacy(LegacyCodec::Iso8859_15);
+        let source = "<?php\r\ndeclare(encoding='ISO-8859-15');\r\nlegacy('€');\r\n";
+        std::fs::write(&path, encoding.encode(source).unwrap()).unwrap();
+        transform_closed_file(&path, false, |text| {
+            assert_eq!(text, source);
+            Ok((text.replace("legacy(", "modern("), ()))
+        })
+        .unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            encoding
+                .encode(&source.replace("legacy(", "modern("))
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn closed_php_transform_uses_selected_codec_and_refuses_unrepresentable_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("legacy.php");
+        let encoding = Encoding::Legacy(LegacyCodec::Windows1251);
+        let source = "<?php legacy('Привет');\n";
+        let bytes = encoding.encode(source).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let result = transform_closed_file_with_encoding(&path, false, Some(encoding), |text| {
+            assert_eq!(text, source);
+            Ok((text.replace("Привет", "🙂"), ()))
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
 }
