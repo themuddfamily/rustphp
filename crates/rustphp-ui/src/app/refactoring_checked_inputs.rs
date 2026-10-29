@@ -265,6 +265,78 @@ mod tests {
         );
     }
     #[test]
+    fn later_foreign_manifest_and_target_survive_owned_write_rollback() {
+        for future_exists in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let owned = dir.path().join("first.php");
+            let future = dir.path().join(if future_exists {
+                "composer.json"
+            } else {
+                "next.php"
+            });
+            std::fs::write(&owned, "<?php old();").unwrap();
+            if future_exists {
+                std::fs::write(&future, "{}").unwrap();
+            }
+            let mut app = app();
+            let op = FileOp::Edit(
+                owned.clone(),
+                vec![(
+                    TextRange::new(TextSize::new(6), TextSize::new(9)),
+                    "new".into(),
+                )],
+            );
+            let next = if future_exists {
+                FileOp::Edit(future.clone(), vec![])
+            } else {
+                FileOp::Create(future.clone(), "<?php".into())
+            };
+            let ops = vec![op.clone(), next];
+            let inputs = BTreeMap::from([
+                (owned.clone(), Some("<?php old();".into())),
+                (future.clone(), future_exists.then(|| "{}".into())),
+            ]);
+            let mut baselines = app.capture_checked_inputs(&ops, &inputs).unwrap();
+            let group = app.capture_refactoring_group(&ops).unwrap();
+            let mut write = capture_owned_write(&op, false).unwrap().unwrap();
+            app.apply_refactoring_operation(&op, "Move").unwrap();
+            write.finish().unwrap();
+            baselines.remove(&owned);
+            // Deterministic external change after the first owned write, before the next op.
+            std::fs::write(&future, "foreign bytes").unwrap();
+            assert!(app.revalidate_checked_inputs(&baselines, &group).is_err());
+            rollback_owned_writes(&[write]).unwrap();
+            assert_eq!(std::fs::read_to_string(&owned).unwrap(), "<?php old();");
+            assert_eq!(std::fs::read_to_string(&future).unwrap(), "foreign bytes");
+        }
+    }
+    #[test]
+    fn rollback_preserves_foreign_changes_to_a_completed_owned_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("owned.php");
+        std::fs::write(&path, "before").unwrap();
+        let op = FileOp::Edit(path.clone(), vec![]);
+        let mut write = capture_owned_write(&op, false).unwrap().unwrap();
+        std::fs::write(&path, "owned poststate").unwrap();
+        write.finish().unwrap();
+        std::fs::write(&path, "later foreign poststate").unwrap();
+        assert!(rollback_owned_writes(&[write]).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "later foreign poststate"
+        );
+    }
+    #[test]
+    fn failed_partial_create_is_not_claimed_without_a_proven_poststate() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.php");
+        let op = FileOp::Create(path.clone(), "complete".into());
+        let write = capture_owned_write(&op, false).unwrap().unwrap();
+        std::fs::write(&path, "partial or foreign").unwrap();
+        assert!(rollback_owned_writes(&[write]).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "partial or foreign");
+    }
+    #[test]
     fn undo_capture_cannot_accept_a_different_planning_baseline() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("source.php");
@@ -279,5 +351,39 @@ mod tests {
         // Restoring the planning bytes still cannot validate the different Undo bytes.
         std::fs::write(&path, "<?php old();").unwrap();
         assert!(app.revalidate_checked_inputs(&baselines, &group).is_err());
+    }
+}
+
+/// Exact operation roots, deliberately excluding missing parents and future operations.
+/// Empty directories created for an operation may remain after a failed transaction.
+pub(super) fn capture_owned_write(
+    op: &FileOp,
+    open: bool,
+) -> Result<Option<FilesystemUndo>, String> {
+    if open && matches!(op, FileOp::Edit(_, _)) {
+        return Ok(None);
+    }
+    let roots = refactor_ui::file_op_paths(std::slice::from_ref(op));
+    let before = capture_tree(&roots)?;
+    // Until a successful write has a retained poststate, only the original state
+    // is safe to claim. A partial failed write is preserved and reported.
+    Ok(Some(FilesystemUndo {
+        roots,
+        after: before.clone(),
+        before,
+    }))
+}
+
+pub(super) fn rollback_owned_writes(writes: &[FilesystemUndo]) -> Result<(), String> {
+    let mut errors = Vec::new();
+    for write in writes.iter().rev() {
+        if let Err(error) = write.restore() {
+            errors.push(error);
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
     }
 }

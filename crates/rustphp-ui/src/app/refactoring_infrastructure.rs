@@ -1171,13 +1171,47 @@ impl IdeApp {
         let mut deletes = Vec::new();
         let mut failed = None;
         let mut remaining_baselines = baselines;
+        let mut checked_writes = Vec::new();
         for op in &ops {
             if let Err(error) = self.revalidate_checked_inputs(&remaining_baselines, &group) {
                 failed = Some(error);
                 break;
             }
-            if let Err(error) = self.apply_refactoring_operation(op, title) {
+            let mut owned_write = if inputs.is_empty() {
+                None
+            } else {
+                match checked_inputs::capture_owned_write(
+                    op,
+                    self.tab_of(match op {
+                        FileOp::Edit(path, _) | FileOp::Create(path, _) | FileOp::Delete(path) => {
+                            path
+                        }
+                        FileOp::Move(from, _) => from,
+                    })
+                    .is_some(),
+                ) {
+                    Ok(write) => write,
+                    Err(error) => {
+                        failed = Some(error);
+                        break;
+                    }
+                }
+            };
+            let operation_result = self.apply_refactoring_operation(op, title);
+            if let Some(write) = &mut owned_write {
+                if operation_result.is_ok() {
+                    if let Err(error) = write.finish() {
+                        failed = Some(error);
+                    }
+                }
+            }
+            if let Some(write) = owned_write {
+                checked_writes.push(write);
+            }
+            if let Err(error) = operation_result {
                 failed = Some(error);
+            }
+            if failed.is_some() {
                 break;
             }
             let changed = refactor_ui::file_op_paths(std::slice::from_ref(op));
@@ -1200,7 +1234,12 @@ impl IdeApp {
         if let Some(error) = failed {
             let mut errors = vec![error];
             errors.extend(self.rollback_refactoring_scopes(&mut scopes));
-            if let Err(error) = group.rollback_disk() {
+            let rollback = if inputs.is_empty() {
+                group.rollback_disk()
+            } else {
+                checked_inputs::rollback_owned_writes(&checked_writes)
+            };
+            if let Err(error) = rollback {
                 errors.push(format!("Rollback could not restore all files: {error}"));
             }
             self.invalidate_analysis_paths(&touched_paths);
