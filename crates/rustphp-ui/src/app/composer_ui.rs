@@ -442,6 +442,13 @@ impl IdeApp {
             .into_iter()
             .find(|(_, r)| line_of(&text, r.start) == line)
         {
+            if mode != RunMode::Run {
+                self.set_status(format!(
+                    "{} is not available for Composer scripts",
+                    mode.label()
+                ));
+                return true;
+            }
             let root = self.tabs[i]
                 .state
                 .path
@@ -453,12 +460,6 @@ impl IdeApp {
                 composer::ComposerSettings::load(&root).executable,
                 composer::ComposerChoice::Interpreter { .. }
             ) {
-                if mode != RunMode::Run {
-                    self.set_status(format!(
-                        "{} is not available for Composer scripts yet; running it",
-                        mode.label()
-                    ));
-                }
                 self.composer_run_at(
                     root,
                     ComposerAction::RunScript {
@@ -475,12 +476,6 @@ impl IdeApp {
             });
             let mut cfg = RunConfig::for_composer_script(&script, &root, composer.as_deref());
             cfg.interpreter = self.composer_panel.settings.php.clone();
-            if mode != RunMode::Run {
-                self.set_status(format!(
-                    "{} is not available for Composer scripts yet; running it",
-                    mode.label()
-                ));
-            }
             self.launch_config(cfg, RunMode::Run);
             return true;
         }
@@ -874,6 +869,44 @@ mod tests {
             .status
             .as_ref()
             .is_some_and(|(message, _)| { message.contains("Composer not found") }));
+    }
+
+    #[test]
+    fn composer_script_gutter_never_runs_on_unsupported_modes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let manifest = root.join("composer.json");
+        std::fs::write(&manifest, "{\"scripts\":{\"test\":\"phpunit\"}}").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(&root);
+        let mut app = IdeApp::new(settings, Some(root.clone()));
+        app.open_file(&manifest);
+        let index = app.active.unwrap();
+        for executable in [
+            composer::ComposerChoice::Interpreter { phar: None },
+            composer::ComposerChoice::Executable {
+                path: "/nonexistent/composer".into(),
+            },
+        ] {
+            composer::ComposerSettings {
+                executable,
+                ..Default::default()
+            }
+            .save(&root)
+            .unwrap();
+            for mode in [
+                RunMode::Debug,
+                RunMode::Profile,
+                RunMode::Coverage,
+                RunMode::Concurrency,
+            ] {
+                assert!(app.composer_gutter_run(index, 0, mode));
+                assert!(app.run_panel.sessions.is_empty());
+                assert!(app.status.as_ref().is_some_and(|(message, _)| {
+                    message.contains(mode.label()) && message.contains("not available")
+                }));
+            }
+        }
     }
 
     /// PHP trust rules: an untrusted project never runs Composer, whether
