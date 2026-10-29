@@ -8,7 +8,7 @@
 //! answers lookups by fully qualified name with duplicate handling (project
 //! declarations win over vendor ones, vendor over stubs).
 
-use super::extract::{DeclarationScanner, PhpFileSymbols, PhpSymbol, PhpSymbolKind};
+use super::extract::{DeclarationScanner, PhpDocTypeRef, PhpFileSymbols, PhpSymbol, PhpSymbolKind};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -63,6 +63,9 @@ pub struct PhpFile {
     /// read from shared bundles).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<String>,
+    /// PHPDoc type references for project sources (not shared/vendor bundles).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub doc_types: Vec<PhpDocTypeRef>,
     /// See [`PhpFileSymbols::todos`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<(u32, String)>,
@@ -149,7 +152,7 @@ pub struct PhpIndex {
     by_fqn: FxHashMap<String, Vec<(u32, u32)>>,
 }
 
-const FORMAT: &str = "rustphp-php-index-3";
+const FORMAT: &str = "rustphp-php-index-4";
 
 fn key(symbol: &PhpSymbol) -> String {
     match symbol.kind {
@@ -283,7 +286,12 @@ impl PhpIndex {
                 }
                 let scanned_file = if size <= max {
                     let bytes = std::fs::read(path).ok()?;
-                    match shared.and_then(|set| set.symbols(&bytes)) {
+                    // Project files need exact PHPDoc references and mention/TODO
+                    // metadata; shared bundles carry declarations only.
+                    match shared
+                        .filter(|_| !matches!(origin, PhpOrigin::Project))
+                        .and_then(|set| set.symbols(&bytes))
+                    {
                         Some(symbols) => {
                             from_shared.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             PhpFileSymbols {
@@ -309,6 +317,11 @@ impl PhpIndex {
                     symbols: scanned_file.symbols,
                     refs: if project {
                         scanned_file.refs
+                    } else {
+                        Vec::new()
+                    },
+                    doc_types: if project {
+                        scanned_file.doc_types
                     } else {
                         Vec::new()
                     },
@@ -360,6 +373,7 @@ impl PhpIndex {
                         mtime,
                         symbols: scanner.scan(&String::from_utf8_lossy(&bytes)).symbols,
                         refs: Vec::new(),
+                        doc_types: Vec::new(),
                         todos: Vec::new(),
                     })
                 })
@@ -392,6 +406,7 @@ impl PhpIndex {
             mtime: 0,
             symbols: symbols.symbols,
             refs: symbols.refs,
+            doc_types: symbols.doc_types,
             todos: symbols.todos,
         });
         self.files
@@ -450,6 +465,34 @@ impl PhpIndex {
             })
             .map(|f| f.path.as_path())
             .collect()
+    }
+
+    /// Resolved class types from project PHPDoc (vendor/stub comments are not
+    /// project usages). Source ranges name the final class segment.
+    pub fn doc_type_references<'a>(
+        &'a self,
+        fqn: &'a str,
+    ) -> impl Iterator<Item = (&'a Path, &'a PhpDocTypeRef)> + 'a {
+        self.files
+            .iter()
+            .filter(|file| file.origin == PhpOrigin::Project)
+            .flat_map(|file| {
+                file.doc_types
+                    .iter()
+                    .filter(move |reference| reference.fqn.eq_ignore_ascii_case(fqn))
+                    .map(move |reference| (file.path.as_path(), reference))
+            })
+    }
+
+    /// Exact references from a project file only while its disk stamp still
+    /// matches the index. Open editor overlays must be scanned from their text.
+    pub fn current_doc_types(&self, path: &Path) -> Option<&[PhpDocTypeRef]> {
+        let file = self
+            .files
+            .iter()
+            .find(|file| file.origin == PhpOrigin::Project && file.path == path)?;
+        let (size, mtime) = stamp(path)?;
+        (file.size == size && file.mtime == mtime).then_some(file.doc_types.as_slice())
     }
 
     /// `TODO` / `FIXME` comments of project files: (path, 0-based line, text).
@@ -704,6 +747,64 @@ mod tests {
     fn write(path: &Path, text: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn project_phpdoc_type_references_survive_cache_and_refresh_without_vendor_leakage() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let usage = root.join("src/Usage.php");
+        write(
+            &root.join("src/Model.php"),
+            "<?php namespace App; class Model {}",
+        );
+        write(
+            &usage,
+            "<?php namespace App; /** @param Model $model */ function useModel($model) {}",
+        );
+        write(
+            &root.join("vendor/acme/Note.php"),
+            "<?php /** @var \\App\\Model */ class Note {}",
+        );
+        let input = PhpIndexInput {
+            roots: vec![
+                PhpRoot {
+                    path: root.to_path_buf(),
+                    origin: PhpOrigin::Project,
+                },
+                PhpRoot {
+                    path: root.join("vendor/acme"),
+                    origin: PhpOrigin::Vendor("acme/lib".into()),
+                },
+            ],
+            excluded: vec![root.join("vendor")],
+            ..Default::default()
+        };
+        let (index, _) = PhpIndex::build(&input, &super::super::parse_scan::ParserScanner, None);
+        let references: Vec<_> = index.doc_type_references("App\\Model").collect();
+        assert_eq!(references.len(), 1);
+        assert_eq!(references[0].0, usage);
+        let cached = root.join("index.json.gz");
+        index.save(&cached).unwrap();
+        let restored = PhpIndex::load(&cached).unwrap();
+        let (warm, stats) = PhpIndex::build(
+            &input,
+            &super::super::parse_scan::ParserScanner,
+            Some(&restored),
+        );
+        assert_eq!(stats.scanned, 0);
+        assert_eq!(warm.doc_type_references("App\\Model").count(), 1);
+        write(
+            &usage,
+            "<?php namespace App; /** @return Model */ function useModel(): object {}\n",
+        );
+        let (changed, stats) = PhpIndex::build(
+            &input,
+            &super::super::parse_scan::ParserScanner,
+            Some(&warm),
+        );
+        assert_eq!(stats.scanned, 1);
+        assert_eq!(changed.doc_type_references("App\\Model").count(), 1);
     }
 
     #[test]

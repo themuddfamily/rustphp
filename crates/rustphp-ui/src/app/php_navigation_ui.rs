@@ -617,6 +617,92 @@ fn usage_group(
     (if write { Kind::Write } else { Kind::Read }, group, write)
 }
 
+/// Keep only PHPDoc type slots for class usages. The refactoring scanner's
+/// broader comment-name matches are useful for rename prompts, not confirmed
+/// Find Usages; indexed project references also recover imported aliases.
+fn phpdoc_type_usages(
+    ws: &rustphp_refactor::php::PhpWorkspace<'_>,
+    index: Option<&rustphp_index::php::PhpIndex>,
+    open: &[(PathBuf, String)],
+    fqn: &str,
+    occurrences: &mut Vec<rustphp_refactor::php::occurrences::Occurrence>,
+) {
+    use rustphp_index::php::{PhpDocTypeRef, PhpOrigin};
+    use rustphp_refactor::php::occurrences::{Occurrence, OccurrenceKind};
+
+    const MAX_DOC_BYTES: usize = 5 * 1024 * 1024;
+    let mut known = std::collections::HashMap::<PathBuf, Vec<PhpDocTypeRef>>::new();
+    let scan = |path: &Path| {
+        let text = open
+            .iter()
+            .find(|(p, _)| p == path)
+            .map(|(_, text)| text.as_str());
+        let text = match text {
+            Some(text) => Some(std::borrow::Cow::Borrowed(text)),
+            None => ws
+                .db
+                .text(path)
+                .map(|text| std::borrow::Cow::Owned(text.to_string())),
+        };
+        text.filter(|text| text.len() <= MAX_DOC_BYTES)
+            .map(|text| rustphp_index::php::parse_scan(&text).doc_types)
+            .unwrap_or_default()
+    };
+    if let Some(index) = index {
+        for file in index
+            .files()
+            .iter()
+            .filter(|file| file.origin == PhpOrigin::Project)
+        {
+            let cached = index.current_doc_types(&file.path);
+            if cached.is_some_and(|refs| !refs.iter().any(|r| r.fqn.eq_ignore_ascii_case(fqn)))
+                && !open.iter().any(|(path, _)| *path == file.path)
+            {
+                continue;
+            }
+            let refs = if open.iter().any(|(path, _)| *path == file.path) || cached.is_none() {
+                scan(&file.path)
+            } else {
+                cached.unwrap_or_default().to_vec()
+            };
+            known.insert(file.path.clone(), refs);
+        }
+    } else {
+        for path in ws.files.iter().take(2_000) {
+            known.insert(path.clone(), scan(path));
+        }
+    }
+    for (path, _) in open {
+        known.insert(path.clone(), scan(path));
+    }
+    for occurrence in occurrences.iter().filter(|o| o.kind == OccurrenceKind::Doc) {
+        if !known.contains_key(&occurrence.path) {
+            known.insert(occurrence.path.clone(), scan(&occurrence.path));
+        }
+    }
+    occurrences.retain(|occurrence| {
+        occurrence.kind != OccurrenceKind::Doc
+            || known.get(&occurrence.path).is_some_and(|refs| {
+                refs.iter().any(|reference| {
+                    reference.fqn.eq_ignore_ascii_case(fqn)
+                        && reference.start == u32::from(occurrence.range.start())
+                        && reference.end == u32::from(occurrence.range.end())
+                })
+            })
+    });
+    for (path, refs) in known {
+        for reference in refs.into_iter().filter(|r| r.fqn.eq_ignore_ascii_case(fqn)) {
+            occurrences.push(Occurrence {
+                path: path.clone(),
+                range: TextRange::new(reference.start.into(), reference.end.into()),
+                kind: OccurrenceKind::Doc,
+            });
+        }
+    }
+    occurrences.sort_by(|a, b| (&a.path, a.range.start()).cmp(&(&b.path, b.range.start())));
+    occurrences.dedup();
+}
+
 impl IdeApp {
     /// Native Find Usages (Alt+F7) in PHP editors: occurrences of the
     /// symbol under the caret across the project's PHP files (overriding
@@ -638,7 +724,7 @@ impl IdeApp {
             return false;
         };
         let name = symbol.name();
-        let occurrences = rustphp_refactor::php::occurrences::occurrences(
+        let mut occurrences = rustphp_refactor::php::occurrences::occurrences(
             &ws,
             &symbol,
             rustphp_refactor::php::occurrences::Search {
@@ -646,6 +732,22 @@ impl IdeApp {
                 strings: true,
             },
         );
+        if let rustphp_refactor::php::occurrences::Symbol::Class { fqn } = &symbol {
+            let open: Vec<_> = self
+                .tabs
+                .iter()
+                .filter(|tab| tab.state.language == Language::Php)
+                .filter_map(|tab| Some((tab.state.path.clone()?, tab.state.doc.text())))
+                .collect();
+            let build = self.php_index.current();
+            phpdoc_type_usages(
+                &ws,
+                build.as_ref().map(|b| &b.index),
+                &open,
+                fqn,
+                &mut occurrences,
+            );
+        }
         let mut parsed: std::collections::HashMap<
             PathBuf,
             (String, rustphp_syntax::php::PhpSyntaxNode),
@@ -735,6 +837,57 @@ mod tests {
             app.tabs[i].state.path.clone().unwrap(),
             usize::from(app.tabs[i].state.primary().range().start()),
         )
+    }
+
+    #[test]
+    fn php_find_usages_indexes_doc_types_not_matching_prose_and_tracks_open_edits() {
+        let model = "<?php namespace App; class Model {}";
+        let use_file = "<?php namespace Other; use App\\Model as Alias;\n/** @param Alias $item A Model in prose */\nfunction useIt($item) {}\n/** @return \\App\\Model A different Model in prose */\nfunction make(): object {}\n";
+        let (mut app, dir) = app_with(&[("src/Model.php", model), ("src/Use.php", use_file)]);
+        let target = dir.path().join("src/Model.php");
+        let use_path = dir.path().join("src/Use.php");
+        app.open_file(&use_path);
+        app.open_file(&target);
+        caret(&mut app, model.find("Model").unwrap() + 1);
+        assert!(app.php_native_find_usages());
+        let docs: Vec<_> = app
+            .usages
+            .iter()
+            .filter(|usage| usage.non_code && usage.path == use_path)
+            .collect();
+        assert_eq!(docs.len(), 2, "{docs:?}");
+        assert!(docs.iter().any(|usage| &use_file[usage.range] == "Alias"));
+        assert!(docs.iter().any(|usage| &use_file[usage.range] == "Model"));
+        assert!(!docs
+            .iter()
+            .any(|usage| usage.line_text.contains("prose") && &use_file[usage.range] == "prose"));
+
+        let index = app
+            .tabs
+            .iter()
+            .position(|tab| tab.state.path.as_deref() == Some(use_path.as_path()))
+            .unwrap();
+        let edited = use_file.replace("@param Alias", "@param \\App\\Model");
+        app.tabs[index].state.apply_text_edits(
+            vec![(
+                TextRange::new(
+                    (use_file.find("@param Alias").unwrap() as u32 + 7).into(),
+                    (use_file.find("@param Alias").unwrap() as u32 + 12).into(),
+                ),
+                "\\App\\Model".into(),
+            )],
+            "Edit PHPDoc",
+        );
+        assert_eq!(app.tabs[index].state.doc.text(), edited);
+        caret(&mut app, model.find("Model").unwrap() + 1);
+        assert!(app.php_native_find_usages());
+        let docs: Vec<_> = app
+            .usages
+            .iter()
+            .filter(|usage| usage.non_code && usage.path == use_path)
+            .collect();
+        assert_eq!(docs.len(), 2, "{docs:?}");
+        assert!(docs.iter().all(|usage| &edited[usage.range] == "Model"));
     }
 
     #[test]

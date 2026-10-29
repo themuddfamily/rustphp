@@ -89,6 +89,15 @@ pub struct PhpSymbol {
     pub deprecated: bool,
 }
 
+/// A class referenced in a PHPDoc type slot, resolved with that file's imports.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhpDocTypeRef {
+    pub fqn: String,
+    /// The last class-name segment in the source comment (byte offsets).
+    pub start: u32,
+    pub end: u32,
+}
+
 /// Everything declared in one file.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhpFileSymbols {
@@ -101,6 +110,9 @@ pub struct PhpFileSymbols {
     /// refactorings read only the files that mention a name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<String>,
+    /// Resolved PHPDoc `@param`, `@return` and `@var` class type references.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub doc_types: Vec<PhpDocTypeRef>,
     /// `TODO` / `FIXME` comments: (0-based line, text).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<(u32, String)>,

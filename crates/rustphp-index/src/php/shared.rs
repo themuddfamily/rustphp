@@ -106,6 +106,7 @@ impl PhpSharedIndex {
                         mtime: 0,
                         symbols: Vec::new(),
                         refs: Vec::new(),
+                        doc_types: Vec::new(),
                         todos: Vec::new(),
                     };
                     symbols.retain(|symbol| {

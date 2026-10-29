@@ -11,7 +11,9 @@ use rustphp_syntax::php::{
     parse, PhpNodeKind as N, PhpSyntaxNode, PhpSyntaxToken, PhpTokenKind as K,
 };
 
-use super::extract::{doc_tag, DeclarationScanner, PhpFileSymbols, PhpSymbol, PhpSymbolKind};
+use super::extract::{
+    doc_tag, DeclarationScanner, PhpDocTypeRef, PhpFileSymbols, PhpSymbol, PhpSymbolKind,
+};
 
 /// Parser-based declaration scanner.
 #[derive(Copy, Clone, Debug, Default)]
@@ -64,6 +66,149 @@ impl Scope {
     }
 }
 
+fn doc_type_refs(token: &PhpSyntaxToken, scope: &Scope) -> Vec<PhpDocTypeRef> {
+    let doc = token.text();
+    let templates: Vec<&str> = doc
+        .lines()
+        .filter_map(|line| {
+            let line = line
+                .trim_start()
+                .trim_start_matches(['/', '*'])
+                .trim_start();
+            line.strip_prefix("@template ")
+                .and_then(|rest| rest.split_whitespace().next())
+        })
+        .collect();
+    let mut refs = Vec::new();
+    let mut line_offset = 0;
+    for line in doc.split_inclusive('\n') {
+        let mut body = line.trim_start_matches([' ', '\t']);
+        let mut at = line.len() - body.len();
+        if let Some(rest) = body.strip_prefix("/**") {
+            body = rest;
+            at += 3;
+        } else if let Some(rest) = body.strip_prefix('*') {
+            body = rest;
+            at += 1;
+        } else {
+            line_offset += line.len();
+            continue;
+        }
+        let trimmed = body.trim_start_matches([' ', '\t']);
+        at += body.len() - trimmed.len();
+        let tag = ["@param", "@return", "@var"].into_iter().find(|tag| {
+            trimmed.starts_with(tag) && trimmed[tag.len()..].starts_with(char::is_whitespace)
+        });
+        let Some(tag) = tag else {
+            line_offset += line.len();
+            continue;
+        };
+        let body = &trimmed[tag.len()..];
+        at += tag.len();
+        let trimmed = body.trim_start_matches([' ', '\t']);
+        at += body.len() - trimmed.len();
+        let bytes = trimmed.as_bytes();
+        let mut end = 0;
+        let mut depth = 0usize;
+        while end < bytes.len() {
+            let byte = bytes[end];
+            match byte {
+                b'<' | b'{' | b'(' | b'[' => depth += 1,
+                b'>' | b'}' | b')' | b']' => depth = depth.saturating_sub(1),
+                b' ' | b'\t' | b'\r' | b'\n' if depth == 0 => {
+                    let next = trimmed[end..].trim_start();
+                    let previous = trimmed[..end].trim_end();
+                    if !next.starts_with(['|', '&']) && !previous.ends_with(['|', '&']) {
+                        break;
+                    }
+                }
+                b'$' if depth == 0 => break,
+                b'*' | b'/' if depth == 0 && trimmed[end..].starts_with("*/") => break,
+                _ => {}
+            }
+            end += 1;
+        }
+        let ty = &trimmed[..end];
+        let mut i = 0;
+        while i < ty.len() {
+            let bytes = ty.as_bytes();
+            if matches!(bytes[i], b'\'' | b'"') {
+                let quote = bytes[i];
+                i += 1;
+                while i < ty.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(ty.len());
+                    } else if bytes[i] == quote {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            if !matches!(bytes[i], b'A'..=b'Z' | b'a'..=b'z' | b'_' | b'\\') {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            i += 1;
+            while i < ty.len()
+                && matches!(bytes[i], b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'\\' | b'-')
+            {
+                i += 1;
+            }
+            let name = &ty[start..i];
+            let short = name.rsplit('\\').next().unwrap_or(name);
+            if name.contains('-')
+                || short.is_empty()
+                || templates.iter().any(|template| *template == name)
+                || (ty.as_bytes().get(i) == Some(&b':') && ty.as_bytes().get(i + 1) != Some(&b':'))
+                || matches!(
+                    short.to_ascii_lowercase().as_str(),
+                    "array"
+                        | "list"
+                        | "iterable"
+                        | "callable"
+                        | "closure"
+                        | "class-string"
+                        | "int"
+                        | "integer"
+                        | "float"
+                        | "double"
+                        | "string"
+                        | "bool"
+                        | "boolean"
+                        | "true"
+                        | "false"
+                        | "null"
+                        | "mixed"
+                        | "void"
+                        | "never"
+                        | "object"
+                        | "resource"
+                        | "self"
+                        | "static"
+                        | "parent"
+                        | "scalar"
+                        | "numeric"
+                )
+            {
+                continue;
+            }
+            let offset =
+                u32::from(token.text_range().start()) + (line_offset + at + i - short.len()) as u32;
+            refs.push(PhpDocTypeRef {
+                fqn: scope.resolve_class(name),
+                start: offset,
+                end: offset + short.len() as u32,
+            });
+        }
+        line_offset += line.len();
+    }
+    refs
+}
+
 struct Collector {
     line_starts: Vec<u32>,
     out: PhpFileSymbols,
@@ -81,7 +226,17 @@ pub fn parse_scan(src: &str) -> PhpFileSymbols {
     };
     let mut scope = Scope::default();
     c.list(&root, &mut scope);
-    let (refs, todos) = mentions(src, &root, &c.line_starts);
+    let (mut refs, todos) = mentions(src, &root, &c.line_starts);
+    refs.extend(c.out.doc_types.iter().map(|reference| {
+        reference
+            .fqn
+            .rsplit('\\')
+            .next()
+            .unwrap_or(&reference.fqn)
+            .to_ascii_lowercase()
+    }));
+    refs.sort();
+    refs.dedup();
     c.out.refs = refs;
     c.out.todos = todos;
     c.out
@@ -139,7 +294,6 @@ fn mentions(
             | T::NameFullyQualified
             | T::NameRelative
             | T::Variable => add(text, &mut refs),
-            T::DocComment => words(text, &mut refs, &mut add),
             T::ConstantEncapsedString
                 if text.len() > 2 && text.contains('\\')
                     || text.len() > 2
@@ -167,6 +321,12 @@ fn mentions(
 }
 
 impl Collector {
+    fn record_doc(&mut self, node: &PhpSyntaxNode, scope: &Scope) {
+        if let Some(doc) = doc_comment(node) {
+            self.out.doc_types.extend(doc_type_refs(&doc, scope));
+        }
+    }
+
     fn line(&self, offset: u32) -> u32 {
         self.line_starts.partition_point(|start| *start <= offset) as u32 - 1
     }
@@ -239,6 +399,19 @@ impl Collector {
     }
 
     fn node(&mut self, node: &PhpSyntaxNode, scope: &mut Scope) {
+        if matches!(
+            node.kind().node(),
+            Some(
+                N::ClassDecl
+                    | N::InterfaceDecl
+                    | N::TraitDecl
+                    | N::EnumDecl
+                    | N::FunctionDecl
+                    | N::ExprStmt
+            )
+        ) {
+            self.record_doc(node, scope);
+        }
         match node.kind().node() {
             Some(N::NamespaceDecl) => {
                 let name = node
@@ -406,6 +579,15 @@ impl Collector {
         for member in class.members() {
             match member {
                 Member::MethodDecl(m) => {
+                    self.record_doc(m.syntax(), scope);
+                    for token in m
+                        .syntax()
+                        .descendants_with_tokens()
+                        .filter_map(|element| element.into_token())
+                        .filter(|token| token.kind() == K::DocComment)
+                    {
+                        self.out.doc_types.extend(doc_type_refs(&token, scope));
+                    }
                     if let Some(t) = m.name().and_then(|i| i.token()) {
                         let name = t.text().to_owned();
                         self.push(
@@ -418,6 +600,7 @@ impl Collector {
                     }
                 }
                 Member::PropertyDecl(p) => {
+                    self.record_doc(p.syntax(), scope);
                     for (i, item) in p.items().enumerate() {
                         if let Some(t) = item.variable() {
                             let name = t.text().to_owned();
@@ -589,6 +772,44 @@ namespace Other { class X {} }
             );
         }
         assert_eq!(out.todos, vec![(7, "TODO: tidy up".to_string())]);
+    }
+
+    #[test]
+    fn phpdoc_type_slots_resolve_imports_without_indexing_prose() {
+        let src = "<?php\nnamespace App;\nuse Vendor\\Model as Alias;\n/**\n * Prose about Alias and Imaginary.\n * @template T\n * @param array<int, Alias|\\Other\\Foo> $items extra Alias\n * @return Alias The Alias is returned\n */\nfunction build($items) {}\nclass Holder {\n    /** @var Alias An Alias description */\n    public $value;\n    function run() { /** @var Alias $local */ $local = null; }\n}\n";
+        let out = parse_scan(src);
+        let rendered: Vec<_> = out
+            .doc_types
+            .iter()
+            .map(|reference| {
+                (
+                    reference.fqn.as_str(),
+                    &src[reference.start as usize..reference.end as usize],
+                )
+            })
+            .collect();
+        assert_eq!(
+            rendered,
+            [
+                ("Vendor\\Model", "Alias"),
+                ("Other\\Foo", "Foo"),
+                ("Vendor\\Model", "Alias"),
+                ("Vendor\\Model", "Alias"),
+                ("Vendor\\Model", "Alias"),
+            ]
+        );
+        assert!(!out.refs.iter().any(|name| name == "imaginary"));
+        assert!(out.refs.iter().any(|name| name == "model"));
+    }
+
+    #[test]
+    fn phpdoc_shape_string_keys_are_not_class_references() {
+        let src =
+            "<?php namespace App; /** @param array{'Model': Model} $shape */ function f($shape) {}";
+        let refs = parse_scan(src).doc_types;
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].fqn, "App\\Model");
+        assert_eq!(&src[refs[0].start as usize..refs[0].end as usize], "Model");
     }
 
     #[test]
