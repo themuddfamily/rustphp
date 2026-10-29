@@ -448,6 +448,79 @@ fn documented_string_literals_complete_only_for_the_resolved_parameter() {
 }
 
 #[test]
+fn attribute_completion_filters_classes_and_known_targets() {
+    let source = MemorySource::new();
+    for (path, code) in MODELS {
+        source.insert(*path, code);
+    }
+    source.insert(
+        "/p/src/attributes.php",
+        include_str!("../../../tests/fixtures/php-attributes/classes.php"),
+    );
+    let db = PhpDb::new(Arc::new(source));
+    let c = basic(&db, "<?php namespace App;\n#[|] class C {}\n");
+    let names = labels(&c);
+    for expected in ["Entity", "Anywhere", "UnknownTarget"] {
+        assert!(names.contains(&expected.into()), "{expected}: {names:?}");
+    }
+    for excluded in ["Route", "Field", "Regular", "UnresolvedMarker"] {
+        assert!(!names.contains(&excluded.into()), "{excluded}: {names:?}");
+    }
+    let c = basic(&db, "<?php namespace App;\n#[Ro|] function run() {}\n");
+    assert!(labels(&c).contains(&"Route".into()), "{:?}", labels(&c));
+    assert!(!labels(&c).contains(&"Entity".into()));
+    let c = basic(
+        &db,
+        "<?php namespace App;\nclass C { #[Ro|] public function run() {} }\n",
+    );
+    assert!(labels(&c).contains(&"Route".into()), "{:?}", labels(&c));
+    let c = basic(
+        &db,
+        "<?php namespace App;\nclass C { #[Fi|] public string $name; }\n",
+    );
+    assert!(labels(&c).contains(&"Field".into()), "{:?}", labels(&c));
+    let c = basic(
+        &db,
+        "<?php namespace App;\nfunction f(#[Fi|] string $name) {}\n",
+    );
+    assert!(labels(&c).contains(&"Field".into()), "{:?}", labels(&c));
+    let c = basic(
+        &db,
+        "<?php namespace App;\n#[\\Demo\\Attributes\\En|] class C {}\n",
+    );
+    assert!(labels(&c).contains(&"Entity".into()), "{:?}", labels(&c));
+    assert!(!labels(&c).contains(&"Regular".into()));
+}
+
+#[test]
+fn attribute_aliases_do_not_hide_regular_class_completion() {
+    let source = MemorySource::new();
+    for (path, code) in MODELS {
+        source.insert(*path, code);
+    }
+    source.insert(
+        "/p/src/attributes.php",
+        include_str!("../../../tests/fixtures/php-attributes/classes.php"),
+    );
+    let db = PhpDb::new(Arc::new(source));
+    let code =
+        "<?php namespace App;\nuse Demo\\Attributes\\Entity as Marked;\n#[Mar|] class C {}\n";
+    let (c, _) = run(&db, code, &CompletionOptions::default());
+    let (index, alias) = find(&c, "marked").expect("imported attribute alias");
+    assert_eq!(alias.insert, "marked");
+    assert_eq!(c.imports[index], None);
+    assert!(!labels(&c).contains(&"Regular".into()));
+    let c = basic(&db, "<?php namespace App;\nnew \\Demo\\Attributes\\Reg|\n");
+    assert!(labels(&c).contains(&"Regular".into()), "{:?}", labels(&c));
+    let c = basic(&db, "<?php namespace App;\n#[Missing|] class C {}\n");
+    assert!(
+        c.items.is_empty(),
+        "unknown attribute is not a known class: {:?}",
+        labels(&c)
+    );
+}
+
+#[test]
 fn attribute_shape_keys_and_values_complete_only_for_resolved_literals() {
     let source = MemorySource::new();
     for (path, code) in MODELS {
