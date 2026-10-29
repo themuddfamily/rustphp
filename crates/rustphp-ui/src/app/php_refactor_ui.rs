@@ -786,7 +786,8 @@ impl IdeApp {
                         ui.checkbox(&mut st.replace_all, crate::i18n::tr_static("Replace all occurrences"));
                     }
                     PhpRefactorKind::ExtractMethod => {
-                        ui.checkbox(&mut st.flag, crate::i18n::tr_static("Preserve output bindings by reference"));
+                        if st.replace_all { st.flag = true; }
+                        ui.add_enabled(!st.replace_all, egui::Checkbox::new(&mut st.flag, crate::i18n::tr_static("Preserve output bindings by reference")));
                         if ui.checkbox(&mut st.replace_all, crate::i18n::tr_static("Replace equivalent statement fragments")).changed() && st.replace_all { st.flag = true; }
                         ui.horizontal(|ui| {
                             ui.label(crate::i18n::tr_static("Helper kind:"));

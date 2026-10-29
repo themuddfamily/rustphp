@@ -2841,5 +2841,10 @@
   "By reference": "By reference",
   "Variadic": "Variadic",
   "Add parameter": "Add parameter",
-  "The signature changed while this dialog was open. Reopen Change Signature.": "The signature changed while this dialog was open. Reopen Change Signature."
+  "The signature changed while this dialog was open. Reopen Change Signature.": "The signature changed while this dialog was open. Reopen Change Signature.",
+  "Preserve output bindings by reference": "Preserve output bindings by reference",
+  "Replace equivalent statement fragments": "Replace equivalent statement fragments",
+  "Helper kind:": "Helper kind:",
+  "Automatic": "Automatic",
+  "Instance": "Instance"
 }

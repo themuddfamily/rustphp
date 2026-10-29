@@ -2827,5 +2827,10 @@
   "By reference": "参照渡し",
   "Variadic": "可変長引数",
   "Add parameter": "パラメーターを追加",
-  "The signature changed while this dialog was open. Reopen Change Signature.": "このダイアログを開いている間にシグネチャーが変更されました。「シグネチャーを変更」を開き直してください。"
+  "The signature changed while this dialog was open. Reopen Change Signature.": "このダイアログを開いている間にシグネチャーが変更されました。「シグネチャーを変更」を開き直してください。",
+  "Preserve output bindings by reference": "出力変数の参照を保持",
+  "Replace equivalent statement fragments": "同等のステートメント断片を置換",
+  "Helper kind:": "ヘルパーの種類:",
+  "Automatic": "自動",
+  "Instance": "インスタンス"
 }

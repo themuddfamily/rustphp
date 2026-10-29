@@ -2827,5 +2827,10 @@
   "By reference": "按引用传递",
   "Variadic": "可变参数",
   "Add parameter": "添加参数",
-  "The signature changed while this dialog was open. Reopen Change Signature.": "此对话框打开期间签名已发生更改。请重新打开“更改签名”。"
+  "The signature changed while this dialog was open. Reopen Change Signature.": "此对话框打开期间签名已发生更改。请重新打开“更改签名”。",
+  "Preserve output bindings by reference": "按引用保留输出变量",
+  "Replace equivalent statement fragments": "替换等效的语句片段",
+  "Helper kind:": "辅助函数类型：",
+  "Automatic": "自动",
+  "Instance": "实例"
 }

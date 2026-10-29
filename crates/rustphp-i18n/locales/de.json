@@ -2841,5 +2841,10 @@
   "By reference": "Per Referenz",
   "Variadic": "Variadisch",
   "Add parameter": "Parameter hinzufügen",
-  "The signature changed while this dialog was open. Reopen Change Signature.": "Die Signatur wurde geändert, während dieser Dialog geöffnet war. Öffnen Sie „Signatur ändern“ erneut."
+  "The signature changed while this dialog was open. Reopen Change Signature.": "Die Signatur wurde geändert, während dieser Dialog geöffnet war. Öffnen Sie „Signatur ändern“ erneut.",
+  "Preserve output bindings by reference": "Ausgabevariablen per Referenz beibehalten",
+  "Replace equivalent statement fragments": "Äquivalente Anweisungsfragmente ersetzen",
+  "Helper kind:": "Art der Hilfsfunktion:",
+  "Automatic": "Automatisch",
+  "Instance": "Instanz"
 }

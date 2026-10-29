@@ -2855,5 +2855,10 @@
   "By reference": "Por referencia",
   "Variadic": "Variádico",
   "Add parameter": "Añadir parámetro",
-  "The signature changed while this dialog was open. Reopen Change Signature.": "La firma cambió mientras este diálogo estaba abierto. Vuelva a abrir Cambiar firma."
+  "The signature changed while this dialog was open. Reopen Change Signature.": "La firma cambió mientras este diálogo estaba abierto. Vuelva a abrir Cambiar firma.",
+  "Preserve output bindings by reference": "Conservar las variables de salida por referencia",
+  "Replace equivalent statement fragments": "Reemplazar fragmentos de instrucciones equivalentes",
+  "Helper kind:": "Tipo de función auxiliar:",
+  "Automatic": "Automático",
+  "Instance": "De instancia"
 }

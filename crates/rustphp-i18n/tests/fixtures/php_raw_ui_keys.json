@@ -72,7 +72,12 @@
       "Optional (the expression becomes the default value)",
       "current method",
       "field declaration",
-      "Superclass"
+      "Superclass",
+      "Preserve output bindings by reference",
+      "Replace equivalent statement fragments",
+      "Helper kind:",
+      "Automatic",
+      "Instance"
     ],
     "app/php_settings_ui.rs": [
       "default distribution",

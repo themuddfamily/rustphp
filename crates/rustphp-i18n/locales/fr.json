@@ -2855,5 +2855,10 @@
   "By reference": "Par référence",
   "Variadic": "Variadique",
   "Add parameter": "Ajouter un paramètre",
-  "The signature changed while this dialog was open. Reopen Change Signature.": "La signature a changé pendant que cette boîte de dialogue était ouverte. Rouvrez Modifier la signature."
+  "The signature changed while this dialog was open. Reopen Change Signature.": "La signature a changé pendant que cette boîte de dialogue était ouverte. Rouvrez Modifier la signature.",
+  "Preserve output bindings by reference": "Préserver les variables de sortie par référence",
+  "Replace equivalent statement fragments": "Remplacer les fragments d’instructions équivalents",
+  "Helper kind:": "Type de fonction auxiliaire :",
+  "Automatic": "Automatique",
+  "Instance": "Instance"
 }

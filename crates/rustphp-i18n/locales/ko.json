@@ -2827,5 +2827,10 @@
   "By reference": "참조 전달",
   "Variadic": "가변 인수",
   "Add parameter": "매개변수 추가",
-  "The signature changed while this dialog was open. Reopen Change Signature.": "이 대화 상자가 열려 있는 동안 시그니처가 변경되었습니다. 시그니처 변경을 다시 여세요."
+  "The signature changed while this dialog was open. Reopen Change Signature.": "이 대화 상자가 열려 있는 동안 시그니처가 변경되었습니다. 시그니처 변경을 다시 여세요.",
+  "Preserve output bindings by reference": "출력 변수의 참조 유지",
+  "Replace equivalent statement fragments": "동등한 구문 조각 바꾸기",
+  "Helper kind:": "헬퍼 종류:",
+  "Automatic": "자동",
+  "Instance": "인스턴스"
 }
