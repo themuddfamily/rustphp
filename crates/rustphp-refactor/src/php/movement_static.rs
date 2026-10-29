@@ -20,7 +20,33 @@ use std::{
     path::{Path, PathBuf},
 };
 
-type Changes = BTreeMap<TextRange, String>;
+/// Ordered endpoints avoid requiring `TextRange: Ord`. Identical ranges retain
+/// the last semantic rewrite; callers explicitly prioritize enclosing edits.
+#[derive(Default)]
+struct Changes(BTreeMap<(TextSize, TextSize), String>);
+impl Changes {
+    fn new() -> Self {
+        Self::default()
+    }
+    fn insert(&mut self, range: TextRange, replacement: String) {
+        self.0.insert((range.start(), range.end()), replacement);
+    }
+    fn iter(&self) -> impl Iterator<Item = (TextRange, &String)> {
+        self.0
+            .iter()
+            .map(|(&(start, end), replacement)| (TextRange::new(start, end), replacement))
+    }
+    fn keys(&self) -> impl Iterator<Item = TextRange> + '_ {
+        self.0
+            .keys()
+            .map(|&(start, end)| TextRange::new(start, end))
+    }
+    fn into_edits(self) -> impl Iterator<Item = (TextRange, String)> {
+        self.0
+            .into_iter()
+            .map(|((start, end), replacement)| (TextRange::new(start, end), replacement))
+    }
+}
 fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
 }
@@ -162,7 +188,7 @@ fn strict(root: &PhpSyntaxNode) -> bool {
 fn apply(text: &str, range: TextRange, changes: &Changes) -> String {
     let mut candidates: Vec<_> = changes
         .iter()
-        .filter(|(edit, _)| range.contains_range(**edit))
+        .filter(|(edit, _)| range.contains_range(*edit))
         .collect();
     candidates.sort_by_key(|(edit, _)| (edit.start(), std::cmp::Reverse(edit.len())));
     let mut out = String::new();
@@ -437,7 +463,7 @@ pub fn move_static_member(
             target,
             &mut references,
         );
-        for (range, replacement) in references {
+        for (range, replacement) in references.into_edits() {
             if file == &source_path && contained(&parts, range) {
                 local.insert(range, replacement.clone());
             }
@@ -478,7 +504,7 @@ pub fn move_static_member(
     insert(&mut edits, &target_path, &target_text, &target_node, &moved)?;
     for (file, file_changes) in changes {
         writable(&file)?;
-        for (range, replacement) in file_changes {
+        for (range, replacement) in file_changes.into_edits() {
             edits.add(&file, range, replacement);
         }
     }
@@ -749,7 +775,7 @@ fn lexical_bindings(
                 continue;
             }
             if out.keys().any(|range| {
-                range.contains_range(trimmed_range(&node)) && *range != trimmed_range(&node)
+                range.contains_range(trimmed_range(&node)) && range != trimmed_range(&node)
             }) {
                 continue;
             }
