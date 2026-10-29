@@ -347,13 +347,19 @@ impl TestPanel {
                 self.output.push((format!("$ {}", run.command_line), false));
                 self.process_epoch = crate::app::window_lifecycle::next_process_owner();
                 self.run = Some(run);
+                // Profile output belongs to this launch. A generic rerun is
+                // an ordinary test run; Profile creates its own fresh directory.
+                let mut stored_options = options;
+                if let Some(php) = &mut stored_options.php {
+                    php.profile_dir = None;
+                }
                 self.last = Some(LastRun {
                     framework,
                     interpreter: interpreter.to_path_buf(),
                     root: root.to_path_buf(),
                     targets,
                     args: requested_args,
-                    options,
+                    options: stored_options,
                 });
                 Ok(())
             }

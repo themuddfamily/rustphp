@@ -34,8 +34,17 @@ struct TestProfile {
     name: String,
     epoch: u64,
     previous_report: Option<rustphp_run::profile::ProfileReport>,
+    remote: Option<rustphp_project::php::PhpInterpreter>,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     receiver:
         Option<std::sync::mpsc::Receiver<Result<rustphp_run::profile::ProfileReport, String>>>,
+}
+
+impl Drop for TestProfile {
+    fn drop(&mut self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 struct CreateTest {
@@ -222,9 +231,29 @@ impl IdeApp {
         php: &mut PhpTestOptions,
     ) -> Result<(), String> {
         if self.profiler_panel.is_running() {
-            return Err("Wait for the active profiler before profiling tests".into());
+            return Err(crate::i18n::tr_static(
+                "Wait for the active profiler before profiling tests",
+            )
+            .to_string());
         }
-        let directory = Settings::system_dir().join("php-test-profiles");
+        use rustphp_run::php::PhpInterpreterLookup;
+        let registry = rustphp_run::php::PhpInterpreterRegistry::load(root);
+        let selected = if php.interpreter.trim().is_empty() {
+            registry.project_interpreter()
+        } else {
+            Some(
+                registry
+                    .interpreter(php.interpreter.trim())
+                    .ok_or_else(|| {
+                        format!("PHP interpreter '{}' is not configured", php.interpreter)
+                    })?,
+            )
+        };
+        let remote = selected.filter(|interpreter| {
+            interpreter.target.is_remote()
+                && !rustphp_test::php::profile::ephemeral_docker(interpreter)
+        });
+        let directory = root.join(".rustphp").join("php-test-profiles");
         std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
         let temporary = tempfile::Builder::new()
             .prefix("session-")
@@ -242,6 +271,8 @@ impl IdeApp {
             name: name.into(),
             epoch: self.test_panel.next_id,
             previous_report: self.profiler_panel.report.clone(),
+            remote,
+            cancelled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             receiver: None,
         });
         Ok(())
@@ -264,9 +295,20 @@ impl IdeApp {
         if profile.receiver.is_none() {
             let (sender, receiver) = std::sync::mpsc::channel();
             let directory = profile.directory.clone();
+            let root = profile.root.clone();
+            let remote = profile.remote.clone();
+            let cancelled = std::sync::Arc::clone(&profile.cancelled);
             std::thread::spawn(move || {
-                let result =
-                    rustphp_test::php::profile::load_report(&directory).map_err(|e| e.to_string());
+                let result = match remote {
+                    Some(interpreter) => rustphp_test::php::profile::load_remote_report(
+                        &interpreter,
+                        &root,
+                        &directory,
+                        &cancelled,
+                    ),
+                    None => rustphp_test::php::profile::load_report(&directory),
+                }
+                .map_err(|e| e.to_string());
                 let _ = sender.send(result);
             });
             profile.receiver = Some(receiver);
@@ -277,18 +319,26 @@ impl IdeApp {
                 if self.profiler_panel.is_running()
                     || self.profiler_panel.report != profile.previous_report
                 {
-                    self.set_status("Test profiling completed; a newer Profiler view is active. Open the saved test snapshot to inspect it");
+                    self.set_status(crate::i18n::tr_static("Test profiling completed; a newer Profiler view is active. Open the saved test snapshot to inspect it"));
                     return;
                 }
-                self.profiler_panel
-                    .show_report(report, format!("Xdebug test profile: {}", profile.name));
+                self.profiler_panel.show_report(
+                    report,
+                    crate::i18n::tr_fmt(
+                        "Xdebug PHP test profile: {path}",
+                        &[("path", &profile.name)],
+                    ),
+                );
                 self.bottom = Some(BottomTool::Profiler);
             }
-            Ok(Err(error)) => self.set_status(format!("Cannot profile PHP tests: {error}")),
+            Ok(Err(error)) => self.set_status(crate::i18n::tr_fmt(
+                "Cannot profile PHP tests: {error}",
+                &[("error", &error)],
+            )),
             Err(std::sync::mpsc::TryRecvError::Empty) => self.php_tests.profile = Some(profile),
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.set_status("Test profile import ended unexpectedly")
-            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.set_status(
+                crate::i18n::tr_static("Test profile import ended unexpectedly"),
+            ),
         }
     }
 
@@ -653,6 +703,66 @@ impl IdeApp {
 mod tests {
     use super::*;
     use crate::run_context::{self, GutterTarget, RunMode};
+
+    #[test]
+    fn test_profile_import_preserves_reports_and_rejects_stale_generations() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let mut app = super::super::php_run_ui::tests::app_with_project(root);
+        let previous = rustphp_run::profile::ProfileReport {
+            engine: "previous".into(),
+            ..Default::default()
+        };
+        app.profiler_panel.report = Some(previous.clone());
+        let mut options = PhpTestOptions {
+            debug: Some((9003, "test".into())),
+            coverage: Some(CoverageDriver::Xdebug),
+            ..Default::default()
+        };
+        app.configure_php_test_profile("unit tests", root, &mut options)
+            .unwrap();
+        assert!(options.profile_dir.is_some());
+        assert!(options.coverage.is_none() && options.debug.is_none());
+        assert_eq!(app.profiler_panel.report, Some(previous.clone()));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        app.php_tests.profile.as_mut().unwrap().receiver = Some(receiver);
+        let report = rustphp_run::profile::ProfileReport {
+            engine: "xdebug".into(),
+            total_calls: 3,
+            ..Default::default()
+        };
+        sender.send(Ok(report.clone())).unwrap();
+        app.poll_php_test_profile();
+        assert_eq!(app.profiler_panel.report, Some(report));
+        assert_eq!(app.bottom, Some(BottomTool::Profiler));
+        app.configure_php_test_profile("stale", root, &mut options)
+            .unwrap();
+        let cancelled = app.php_tests.profile.as_ref().unwrap().cancelled.clone();
+        app.test_panel.next_id += 1;
+        app.poll_php_test_profile();
+        assert!(app.php_tests.profile.is_none());
+        assert!(cancelled.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn failed_test_profile_import_keeps_previous_profile() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let mut app = super::super::php_run_ui::tests::app_with_project(root);
+        let previous = rustphp_run::profile::ProfileReport {
+            engine: "previous".into(),
+            ..Default::default()
+        };
+        app.profiler_panel.report = Some(previous.clone());
+        app.configure_php_test_profile("broken", root, &mut PhpTestOptions::default())
+            .unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        app.php_tests.profile.as_mut().unwrap().receiver = Some(receiver);
+        sender.send(Err("No Xdebug snapshot".into())).unwrap();
+        app.poll_php_test_profile();
+        assert_eq!(app.profiler_panel.report, Some(previous));
+        assert!(app.php_tests.profile.is_none());
+    }
 
     /// The PHPUnit/Pest fixture project (`rustphp-test/tests/fixtures/php/project`
     /// with Composer dependencies installed).
