@@ -9,11 +9,14 @@ use std::path::Path;
 use rustphp_core::TextSize;
 use rustphp_semantic::php::MemberKind;
 use rustphp_syntax::php::query::significant_token_at;
-use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T};
+use rustphp_syntax::php::{ast::PhpAstNode, PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T};
 
 use super::occurrences::{call_sites, occurrences, symbol_at, OccurrenceKind, Search, Symbol};
 use super::syntax::{child_token, kind, scope_of, sig_tokens, tkind, trimmed_range};
 use super::{is_identifier, EditSet, PhpRefactoring, PhpWorkspace};
+
+#[path = "change_signature_args.rs"]
+mod arguments;
 
 /// One parameter of the new signature.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -178,11 +181,22 @@ pub fn change_signature(
         if !is_identifier(&p.name) {
             return Err(format!("'{}' is not a valid parameter name", p.name));
         }
-        if p.old_index.is_none() && p.default.is_empty() && p.call_value.is_empty() {
+        if p.old_index.is_none() && !p.variadic && p.default.is_empty() && p.call_value.is_empty() {
             return Err(format!(
                 "New parameter ${} needs a default or a value for existing calls",
                 p.name
             ));
+        }
+    }
+    let mut origins = std::collections::HashSet::new();
+    for (index, p) in params.iter().enumerate() {
+        if let Some(origin) = p.old_index {
+            if origin >= current.params.len() || !origins.insert(origin) {
+                return Err("A parameter must refer to a unique original parameter".into());
+            }
+        }
+        if p.variadic && (index + 1 != params.len() || !p.default.trim().is_empty()) {
+            return Err("A variadic parameter must be last and cannot have a default".into());
         }
     }
     let mut seen = std::collections::HashSet::new();
@@ -329,34 +343,34 @@ pub fn change_signature(
         let Some(list) = call.children().find(|c| kind(c) == Some(N::ArgList)) else {
             continue;
         };
-        let args: Vec<PhpSyntaxNode> = list
-            .children()
-            .filter(|c| kind(c) == Some(N::Arg))
-            .collect();
-        if args.iter().any(|a| {
-            sig_tokens(a)
-                .next()
-                .is_some_and(|t| tkind(&t) == T::Ellipsis)
-        }) {
-            warnings.push(format!(
-                "{}: a call with unpacked arguments was not updated",
-                site_path.display()
-            ));
+        // A first-class callable keeps its placeholder; renaming the target
+        // still follows the ordinary semantic occurrence edits above.
+        if rustphp_syntax::php::ast::ArgList::cast(list.clone())
+            .is_some_and(|args| args.is_first_class_callable())
+        {
             continue;
         }
+        let values = match arguments::read(&list, &text) {
+            Ok(values) => values,
+            Err(reason) => {
+                warnings.push(format!(
+                    "{}: {reason}; the call was not updated",
+                    site_path.display()
+                ));
+                continue;
+            }
+        };
         let mut positional: Vec<String> = Vec::new();
         let mut named: HashMap<String, String> = HashMap::new();
-        for a in &args {
-            let value = a
-                .children()
-                .find(super::syntax::is_expr)
-                .map(|v| text[trimmed_range(&v)].to_string())
-                .unwrap_or_default();
-            match a.children().find(|c| kind(c) == Some(N::Identifier)) {
-                Some(id) if child_token(a, T::Colon).is_some() => {
-                    named.insert(id.text().to_string().trim().to_string(), value);
+        for (name, value) in &values {
+            if let Some(name) = name {
+                if named.insert(name.clone(), value.clone()).is_some() {
+                    return Err("A call contains duplicate named arguments".into());
                 }
-                _ => positional.push(value),
+            } else if named.is_empty() {
+                positional.push(value.clone());
+            } else {
+                return Err("A call has positional arguments after named arguments".into());
             }
         }
         // Variadic tail of the old signature.
@@ -419,6 +433,27 @@ pub fn change_signature(
                     out.push(v);
                 }
                 None => pending_defaults += 1,
+            }
+        }
+        if let Some(old_variadic) = old_variadic {
+            if params
+                .iter()
+                .any(|p| p.old_index == Some(old_variadic) && p.variadic)
+            {
+                for (key, value) in &values {
+                    let Some(key) = key else {
+                        continue;
+                    };
+                    if current.params.iter().any(|p| p.name == *key) {
+                        continue;
+                    }
+                    if params.iter().any(|p| p.name == *key) {
+                        return Err(format!(
+                            "Named variadic argument '{key}' would bind to a different parameter"
+                        ));
+                    }
+                    out.push(format!("{key}: {value}"));
+                }
             }
         }
         let rendered = out.join(", ");
@@ -514,3 +549,7 @@ fn rewrite_doc_params(
     }
     Some((super::syntax::range(start, end), out))
 }
+
+#[cfg(test)]
+#[path = "change_signature_args_tests.rs"]
+mod argument_tests;

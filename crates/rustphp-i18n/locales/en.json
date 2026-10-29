@@ -2833,5 +2833,13 @@
   "PHP interpreter": "PHP interpreter",
   "Project defaults": "Project defaults",
   "Inherit project defaults": "Inherit project defaults",
-  "Reset to project defaults": "Reset to project defaults"
+  "Reset to project defaults": "Reset to project defaults",
+  "Parameters": "Parameters",
+  "Type": "Type",
+  "Default": "Default",
+  "Value for existing calls": "Value for existing calls",
+  "By reference": "By reference",
+  "Variadic": "Variadic",
+  "Add parameter": "Add parameter",
+  "The signature changed while this dialog was open. Reopen Change Signature.": "The signature changed while this dialog was open. Reopen Change Signature."
 }

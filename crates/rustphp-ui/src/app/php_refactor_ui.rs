@@ -14,6 +14,9 @@ use rustphp_refactor::php::{
 };
 use rustphp_semantic::php::{MemorySource, PhpDb};
 
+#[path = "php_signature_ui.rs"]
+mod signature_table;
+
 /// The semantic database, editable files and PSR-4 roots of the project.
 pub(super) struct PhpProjectModel {
     db: Arc<PhpDb>,
@@ -102,8 +105,9 @@ pub(super) struct PhpRefactorState {
     pub offset: TextSize,
     pub selection: TextRange,
     pub name: String,
-    /// Change Signature: one parameter per line; Move: unused.
+    /// Auxiliary refactoring input (legacy signature lines remain accepted).
     pub params: String,
+    pub signature_rows: Option<signature_table::ParameterTable>,
     pub return_type: String,
     pub options: RenameOptions,
     pub replace_all: bool,
@@ -238,6 +242,7 @@ impl IdeApp {
             selection,
             name: String::new(),
             params: String::new(),
+            signature_rows: None,
             return_type: String::new(),
             options: RenameOptions::default(),
             replace_all: true,
@@ -386,6 +391,9 @@ impl IdeApp {
                             })
                             .collect::<Vec<_>>()
                             .join("\n"),
+                        signature_rows: Some(signature_table::ParameterTable::new(
+                            sig.params.clone(),
+                        )),
                         return_type: sig.return_type.clone(),
                         ..base
                     },
@@ -494,6 +502,7 @@ impl IdeApp {
                 String::new()
             },
             params: String::new(),
+            signature_rows: None,
             return_type: String::new(),
             options: RenameOptions::default(),
             replace_all: true,
@@ -578,7 +587,10 @@ impl IdeApp {
                 let current =
                     php_refactor::change_signature::signature_at(&ws, &st.path, st.offset)
                         .ok_or("The function was not found")?;
-                let params = parse_param_lines(&st.params, &current.params)?;
+                let params = match &st.signature_rows {
+                    Some(table) => table.parameters(&current.params)?,
+                    None => parse_param_lines(&st.params, &current.params)?,
+                };
                 php_refactor::change_signature::change_signature(
                     &ws,
                     &st.path,
@@ -756,8 +768,12 @@ impl IdeApp {
                         });
                     }
                     PhpRefactorKind::ChangeSignature => {
-                        ui.label(crate::i18n::tr_static("Parameters, one per line ([type] $name [= default] [=> value for existing calls]):"));
-                        ui.add(egui::TextEdit::multiline(&mut st.params).desired_rows(5).code_editor());
+                        if let Some(table) = &mut st.signature_rows {
+                            table.ui(ui);
+                        } else {
+                            ui.label(crate::i18n::tr_static("Parameters, one per line ([type] $name [= default] [=> value for existing calls]):"));
+                            ui.add(egui::TextEdit::multiline(&mut st.params).desired_rows(5).code_editor());
+                        }
                         ui.horizontal(|ui| {
                             ui.label(crate::i18n::tr_static("Return type:"));
                             ui.text_edit_singleline(&mut st.return_type);

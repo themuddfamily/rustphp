@@ -2847,5 +2847,13 @@
   "PHP interpreter": "Intérprete de PHP",
   "Project defaults": "Valores predeterminados del proyecto",
   "Inherit project defaults": "Heredar los valores predeterminados del proyecto",
-  "Reset to project defaults": "Restablecer los valores predeterminados del proyecto"
+  "Reset to project defaults": "Restablecer los valores predeterminados del proyecto",
+  "Parameters": "Parámetros",
+  "Type": "Tipo",
+  "Default": "Valor predeterminado",
+  "Value for existing calls": "Valor para las llamadas existentes",
+  "By reference": "Por referencia",
+  "Variadic": "Variádico",
+  "Add parameter": "Añadir parámetro",
+  "The signature changed while this dialog was open. Reopen Change Signature.": "La firma cambió mientras este diálogo estaba abierto. Vuelva a abrir Cambiar firma."
 }
