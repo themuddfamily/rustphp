@@ -90,6 +90,10 @@ fn closure_use_edit(closure: &ast::Closure, name: &str) -> Option<(TextRange, St
 #[path = "intentions_closure_tests.rs"]
 mod closure_use_tests;
 
+#[cfg(test)]
+#[path = "intentions_magic_doc_tests.rs"]
+mod magic_doc_tests;
+
 /// One intention: edits of the current file and/or a file to create.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhpIntention {
@@ -1073,7 +1077,7 @@ impl Cx<'_> {
         }
     }
 
-    /// For classes with `__get`/`__call`: document the magic member.
+    /// For classes with `__get`/`__call`: document a missing magic member.
     fn add_magic_doc(&mut self, ty: &PhpType, tag: &str, title: &str, out: &mut Vec<PhpIntention>) {
         let magic = if tag.starts_with("@property") {
             "__get"
@@ -1083,29 +1087,84 @@ impl Cx<'_> {
         if !self.has_magic(ty, magic) {
             return;
         }
-        let Some(class_node) = self.class_node_in_file(ty) else {
+        let Some(site) = self.class_site(ty) else {
             return;
         };
-        let indent = line_indent(self.text, class_node.text_range().start());
-        let edits = match doc_comment(&class_node) {
+        if site.path != self.path
+            && self.options.composer.is_none()
+            && self.options.root_prefixes.is_empty()
+        {
+            // Without project roots, the other declaration may be an include-path library.
+            return;
+        }
+        let indent = line_indent(&site.text, site.node.text_range().start());
+        let newline = if site.text.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let doc = doc_comment(&site.node);
+        if let Some(doc) = &doc {
+            let root = site
+                .node
+                .ancestors()
+                .last()
+                .unwrap_or_else(|| site.node.clone());
+            let names = NameContext::at(&root, site.node.text_range().start());
+            let parsed = rustphp_semantic::php::phpdoc::parse(doc.text(), &names);
+            let duplicate = if let Some(name) = tag.strip_prefix("@property mixed $") {
+                parsed
+                    .properties
+                    .iter()
+                    .any(|property| property.name == name)
+            } else if let Some(name) = tag
+                .strip_prefix("@method mixed ")
+                .and_then(|text| text.strip_suffix("()"))
+            {
+                parsed
+                    .methods
+                    .iter()
+                    .any(|method| method.name.eq_ignore_ascii_case(name))
+            } else {
+                true
+            };
+            if duplicate {
+                return;
+            }
+        }
+        let edits = match doc {
             Some(doc) if doc.text().contains('\n') => {
                 let end = doc.text_range().end() - TextSize::from(2);
-                vec![(TextRange::empty(end), format!("* {tag}\n{indent} "))]
+                vec![(TextRange::empty(end), format!("* {tag}{newline}{indent} "))]
             }
-            Some(doc) => vec![(
-                doc.text_range(),
-                format!("/**\n{indent} * {tag}\n{indent} */"),
-            )],
+            Some(doc) => {
+                let body = doc
+                    .text()
+                    .trim_start_matches("/**")
+                    .trim_end_matches("*/")
+                    .trim();
+                let description = if body.is_empty() {
+                    String::new()
+                } else {
+                    format!("{body}{newline}{indent} * ")
+                };
+                vec![(
+                    doc.text_range(),
+                    format!("/**{newline}{indent} * {description}{tag}{newline}{indent} */"),
+                )]
+            }
             None => {
-                let start = super::first_token(&class_node)
-                    .map_or(class_node.text_range().start(), |t| t.text_range().start());
+                let start = super::first_token(&site.node)
+                    .map_or(site.node.text_range().start(), |token| {
+                        token.text_range().start()
+                    });
                 vec![(
                     TextRange::empty(start),
-                    format!("/**\n{indent} * {tag}\n{indent} */\n{indent}"),
+                    format!("/**{newline}{indent} * {tag}{newline}{indent} */{newline}{indent}"),
                 )]
             }
         };
-        out.push(edit(title, edits));
+        out.push(self.site_edit(&site, title.to_string(), edits));
     }
 
     fn create_class_file(&self, fqn: &str) -> Option<PhpIntention> {
