@@ -10,25 +10,27 @@ mod closure_conversion;
 pub use closure_conversion::closure_to_method;
 #[path = "other_encapsulate.rs"]
 mod encapsulate;
-pub use encapsulate::{encapsulate_field, EncapsulateFieldOptions};
+pub use encapsulate::{EncapsulateFieldOptions, encapsulate_field};
+
+#[path = "other_interface.rs"]
+mod interface_context;
+pub use interface_context::ExtractTypeOptions;
 
 use std::path::Path;
 
 use rustphp_core::{TextRange, TextSize};
-use rustphp_semantic::php::names::NameContext;
 use rustphp_semantic::php::MemberKind;
+use rustphp_semantic::php::names::NameContext;
 use rustphp_syntax::php::query::significant_token_at;
 use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T};
 
-use super::members::{
-    class_node, dedent, insert_member, member_at, member_name, member_text, signature_text,
-};
-use super::occurrences::{call_sites, occurrences, symbol_at, OccurrenceKind, Search, Symbol};
+use super::members::{class_node, dedent, insert_member, member_at, member_name, member_text};
+use super::occurrences::{OccurrenceKind, Search, Symbol, call_sites, occurrences, symbol_at};
 use super::syntax::{
     child_token, decl_name, enclosing_class, indent_at, indent_unit, kind, scope_of, sig_tokens,
     statement_deletion, tkind, trimmed_range,
 };
-use super::{is_identifier, is_reserved_class_name, EditSet, FileOp, PhpRefactoring, PhpWorkspace};
+use super::{EditSet, FileOp, PhpRefactoring, PhpWorkspace, is_identifier, is_reserved_class_name};
 
 fn class_fqn(root: &PhpSyntaxNode, class: &PhpSyntaxNode) -> Option<String> {
     let name = decl_name(class)?;
@@ -776,11 +778,39 @@ pub fn extract_type(
     what: ExtractKind,
     members: &[String],
 ) -> Result<PhpRefactoring, String> {
+    extract_type_with_options(
+        ws,
+        path,
+        offset,
+        name,
+        what,
+        members,
+        &ExtractTypeOptions::default(),
+    )
+}
+
+/// Extracts a type and optionally generalizes proven interface consumers.
+pub fn extract_type_with_options(
+    ws: &PhpWorkspace,
+    path: &Path,
+    offset: TextSize,
+    name: &str,
+    what: ExtractKind,
+    members: &[String],
+    options: &ExtractTypeOptions,
+) -> Result<PhpRefactoring, String> {
     if !is_identifier(name) || is_reserved_class_name(name) {
         return Err(format!("'{name}' is not a valid name"));
     }
     let text = ws.text(path).ok_or("Cannot read the file")?;
-    let root = ws.db.parse(path).ok_or("Cannot parse")?.syntax_node();
+    let parse = ws.db.parse(path).ok_or("Cannot parse")?;
+    if what == ExtractKind::Interface && !parse.ok() {
+        return Err("Fix source syntax errors before interface extraction".into());
+    }
+    let root = parse.syntax_node();
+    if root.text().to_string() != text.as_ref() {
+        return Err("The source changed while planning extraction".into());
+    }
     let class = significant_token_at(&root, offset)
         .and_then(|t| {
             t.parent_ancestors()
@@ -843,24 +873,18 @@ pub fn extract_type(
                     if modifiers_have(m, T::Private) || modifiers_have(m, T::Protected) {
                         return Err(format!("{}() is not public", member_name(m)));
                     }
-                    let mut sig = signature_text(&text, m, range, false);
-                    // Attributes such as `#[\Override]` do not belong on the interface.
-                    for group in m.children().filter(|c| kind(c) == Some(N::AttributeGroup)) {
-                        let g = &text[trimmed_range(&group)];
-                        let with_ws = format!("{g}\n");
-                        sig = match sig.find(&with_ws) {
-                            Some(at) => {
-                                let end = at + with_ws.len();
-                                let rest = sig[end..].trim_start_matches([' ', '\t']).to_string();
-                                format!("{}{rest}", &sig[..at])
-                            }
-                            None => sig.replacen(g, "", 1),
-                        };
-                    }
-                    let sig = sig.replace("abstract ", "").replace("final ", "");
+                    let sig = interface_context::signature(ws, path, &root, m, range, &fqn)?;
                     body.push(format!("{sig};"));
                 } else {
-                    body.push(dedent(&text, range).0);
+                    if modifiers_have(m, T::Private) || modifiers_have(m, T::Protected) {
+                        return Err(
+                            "Only public constants can be extracted into an interface".into()
+                        );
+                    }
+                    body.push(format!(
+                        "{};",
+                        interface_context::signature(ws, path, &root, m, range, &fqn)?
+                    ));
                     edits.add(path, statement_deletion(&text, m), "");
                 }
             }
@@ -914,17 +938,20 @@ pub fn extract_type(
         })
         .collect::<Vec<_>>()
         .join("\n\n");
-    let uses: String = root
-        .children()
-        .chain(
-            super::syntax::file_namespace(&root)
-                .and_then(|n| n.children().find(|c| kind(c) == Some(N::Block)))
-                .into_iter()
-                .flat_map(|b| b.children().collect::<Vec<_>>()),
-        )
-        .filter(|c| kind(c) == Some(N::UseDecl))
-        .map(|u| format!("{}\n", &text[trimmed_range(&u)]))
-        .collect();
+    let uses: String = if what == ExtractKind::Interface {
+        interface_context::scoped_imports(&root, class.text_range().start(), name)?
+    } else {
+        root.children()
+            .chain(
+                super::syntax::file_namespace(&root)
+                    .and_then(|n| n.children().find(|c| kind(c) == Some(N::Block)))
+                    .into_iter()
+                    .flat_map(|b| b.children().collect::<Vec<_>>()),
+            )
+            .filter(|c| kind(c) == Some(N::UseDecl))
+            .map(|u| format!("{}\n", &text[trimmed_range(&u)]))
+            .collect()
+    };
     let ns_line = if ns.is_empty() {
         String::new()
     } else {
@@ -940,7 +967,7 @@ pub fn extract_type(
     let target = ws
         .psr4_path(&new_fqn)
         .unwrap_or_else(|| path.with_file_name(format!("{name}.php")));
-    if target.exists() {
+    if target.exists() || ws.text(&target).is_some() {
         return Err(format!("{} already exists", target.display()));
     }
     // Link the class to the new type.
@@ -985,6 +1012,19 @@ pub fn extract_type(
                 format!("\n{indent}use {name};\n"),
             );
         }
+    }
+    if what == ExtractKind::Interface && options.use_interface_where_possible {
+        interface_context::generalize_consumers(
+            ws,
+            &fqn,
+            &new_fqn,
+            &chosen,
+            &mut edits,
+            &mut warnings,
+        )?;
+    }
+    if ws.text(path).as_deref() != Some(text.as_ref()) {
+        return Err("The source changed while planning extraction".into());
     }
     let mut ops = edits.into_ops()?;
     ops.push(FileOp::Create(target, file_text));
@@ -1129,7 +1169,7 @@ pub fn pull_up_members(
         let at = decl_name(&member)
             .map(|t| t.text_range().start())
             .unwrap_or_else(|| trimmed_range(&member).start());
-        let r = super::members::pull_up(ws, path, at, target, make_abstract)?;
+        let r = super::members::pull_up_with_members(ws, path, at, target, make_abstract, names)?;
         warnings.extend(r.warnings);
         titles.push(bare.to_string());
         for op in r.ops {
