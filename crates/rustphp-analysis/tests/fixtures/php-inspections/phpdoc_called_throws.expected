@@ -1,0 +1,2 @@
+15:5 PhpUnhandledExceptionInspection: Unhandled 'Checked': add '@throws Checked' or catch it [fix: Add '@throws Checked' to the PHPDoc]
+52:9 PhpUnhandledExceptionInspection: Unhandled 'Checked': add '@throws Checked' or catch it [fix: Add '@throws Checked' to the PHPDoc]
