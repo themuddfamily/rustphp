@@ -30,3 +30,5 @@ verification evidence for newer code until regenerated.
 
 This is not the million-line performance project (that stays deferred to final
 verification).
+
+The separate parser AST/CST golden CI hook is documented in [GOLDEN_CI.md](GOLDEN_CI.md). It is dispatch-only and does not run this analysis/performance corpus.

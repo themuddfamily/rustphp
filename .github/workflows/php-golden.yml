@@ -1,0 +1,49 @@
+name: PHP parser goldens (manual)
+# Deliberately no push/PR/schedule triggers: execution stays deferred until an
+# operator dispatches this workflow after the required local verification.
+on:
+  workflow_dispatch:
+    inputs:
+      corpus_url:
+        description: 'Optional HTTPS tar.gz golden corpus bundle (never a benchmark)'
+        required: false
+        default: ''
+        type: string
+      corpus_sha256:
+        description: 'Required SHA-256 when corpus_url is supplied (64 lowercase hex digits)'
+        required: false
+        default: ''
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: php-golden-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  php-golden:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: '2'
+      RAYON_NUM_THREADS: '2'
+      RUST_TEST_THREADS: '2'
+      CARGO_TERM_COLOR: always
+      RUSTPHP_CORPUS_URL: ${{ inputs.corpus_url }}
+      RUSTPHP_CORPUS_SHA256: ${{ inputs.corpus_sha256 }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Prepare one temporary root
+        shell: bash
+        run: |
+          mkdir -p -- "$RUNNER_TEMP/rustphp"
+          printf 'RUSTPHP_TMP_ROOT=%s\n' "$RUNNER_TEMP/rustphp" >> "$GITHUB_ENV"
+      - name: Fixed nikic parity and byte-identical CST gate; optional pinned corpus
+        shell: bash
+        run: |
+          golden_args=(--install-toolchain)
+          if [[ -n "$RUSTPHP_CORPUS_URL" || -n "$RUSTPHP_CORPUS_SHA256" ]]; then
+            golden_args+=(--corpus-url "$RUSTPHP_CORPUS_URL" --corpus-sha256 "$RUSTPHP_CORPUS_SHA256")
+          fi
+          scripts/qa/php-golden.sh "${golden_args[@]}"

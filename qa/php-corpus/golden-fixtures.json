@@ -1,0 +1,36 @@
+{
+  "format": "rustphp-fixed-php-goldens-v1",
+  "expected_files": 21,
+  "oracle": {
+    "package": "nikic/php-parser",
+    "version": "v5.9.0",
+    "source_url": "https://github.com/nikic/PHP-Parser",
+    "source_reference": "9e33da9553fe7786f0962b35f4e4ecf01be89def"
+  },
+  "artifacts": {
+    "crates/rustphp-syntax/examples/support/php/goldens/alternative.php": "5df01916ba455312c66465b2c893271be9872978811df0d037c5ca7c51f1d7cd",
+    "crates/rustphp-syntax/examples/support/php/goldens/braced_namespaces.php": "be16edc1692e8e5f72764866201e655576efa46f6ac2212abc99612b2fc4e42d",
+    "crates/rustphp-syntax/examples/support/php/goldens/builtins.php": "ecff895297566dc103244346d77fc8a479bff9db20a405163f551c148a06f874",
+    "crates/rustphp-syntax/examples/support/php/goldens/calls.php": "2166db7635067fe783877dad181a02b1e7867b52e348c379ad44a022feab5803",
+    "crates/rustphp-syntax/examples/support/php/goldens/class.php": "7b26bedf89a3970df9e3950c4b61cb7550a208a72d7b244e0346c5bea79294d7",
+    "crates/rustphp-syntax/examples/support/php/goldens/clone_exit.php": "e210300b622d726272bc68114ab003b62fbe0276519a5859dcf280da62c12d97",
+    "crates/rustphp-syntax/examples/support/php/goldens/closures.php": "cc7542c2daf45f75173d5dc9dc1322ff681f74d19b4b245177d593f194452a75",
+    "crates/rustphp-syntax/examples/support/php/goldens/destructuring.php": "b4aa778a1992aa3710e1c9efe47bd9cb95aecf83fcbfc665268537bdb8ff90b9",
+    "crates/rustphp-syntax/examples/support/php/goldens/generators.php": "53b7774dc74ec63ac9bfb1609b5fd7064a6c279c6b510ff74805468dc2494475",
+    "crates/rustphp-syntax/examples/support/php/goldens/halt.php": "7b579498ed7e4c8006733b30fd7122b4cc9103de108c46b15ba5d1f246a77c7c",
+    "crates/rustphp-syntax/examples/support/php/goldens/hooks.php": "acb84a64c6499ba034ec2f35129d2f63abe3f47e2e2512ca8ad7e782b2240533",
+    "crates/rustphp-syntax/examples/support/php/goldens/keywords_as_names.php": "4058678d0f4acf0e0aad6fe4b1fa37ef7b92a38dbd76d0470cd249c1050a9ad9",
+    "crates/rustphp-syntax/examples/support/php/goldens/match_throw.php": "dbb034dcd903177d9810f9932bf29eae5b6037bb23306a15382626dfcd3fb0fe",
+    "crates/rustphp-syntax/examples/support/php/goldens/namespaces.php": "f417565048d41473d3836c52c6692d50ba1e8c33df0251bfc3ab1b1b434f88e3",
+    "crates/rustphp-syntax/examples/support/php/goldens/numbers.php": "11a75adbba6e947599ba21710f37aefabd8ea0228fef66dc0e92f54a01caba20",
+    "crates/rustphp-syntax/examples/support/php/goldens/operators.php": "df13fda5b6da415b85bebcff6ab707517725b4626e049eda22ff8d659978fde8",
+    "crates/rustphp-syntax/examples/support/php/goldens/partial_application.php": "d0e65f6fae9e6a97219228dc0b994ebcc2d8fbad01d572bde25a015a6598d665",
+    "crates/rustphp-syntax/examples/support/php/goldens/readonly_enum.php": "2a9a61b9229664b42354ab46108454480be8cc59d3892252d1ed78a16eb884f4",
+    "crates/rustphp-syntax/examples/support/php/goldens/statements.php": "470f609b493c32cd9ea87e330408ddd41bda158cfc7dc8b5a116ffb0914fc64b",
+    "crates/rustphp-syntax/examples/support/php/goldens/strings.php": "3855ab0256ad2dd1b42a2fd6f9b4eff5a722123fafbc5b5af14881c8847ee489",
+    "crates/rustphp-syntax/examples/support/php/goldens/types.php": "e8baee4504bafa078160af372b4aa5771a0ffe94202ae3eedf1abdae61f2a46a",
+    "crates/rustphp-syntax/examples/support/php/goldens/nikic.jsonl": "fbb97508fc1489841c4705813b0b8878d20c6a460ec46bc9bb61663888b19a4c",
+    "crates/rustphp-syntax/examples/support/php/nikic_dump.php": "9f8417bb633925605af7cb0df092e3b3948734bb7d96a2ef9626ee89c3863e81",
+    "crates/rustphp-syntax/examples/support/php_nikic.rs": "461e01543c6bea4171303cfcd561755a21135761cedf06125b5d671cf0492a69"
+  }
+}
