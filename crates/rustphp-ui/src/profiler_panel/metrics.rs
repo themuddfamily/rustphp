@@ -25,7 +25,11 @@ impl ProfilerPanel {
         ui.horizontal(|ui| {
             ui.label(crate::i18n::tr_static("Recorded metric"));
             egui::ComboBox::from_id_salt("profile_metric")
-                .selected_text(self.metric_key.as_deref().unwrap_or("Time"))
+                .selected_text(
+                    self.metric_key
+                        .as_deref()
+                        .unwrap_or(crate::i18n::tr_static("Time")),
+                )
                 .show_ui(ui, |ui| {
                     if report.has_timing() {
                         ui.selectable_value(

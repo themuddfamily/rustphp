@@ -203,14 +203,14 @@ impl ProfilerPanel {
         }
         ui.horizontal(|ui| {
             if self.is_running() {
-                ui.label(egui::RichText::new("Profiling…").color(theme.warning));
+                ui.label(egui::RichText::new(crate::i18n::tr_static("Profiling…")).color(theme.warning));
                 if ui
-                    .button(egui::RichText::new("■ Stop").color(theme.error))
+                    .button(egui::RichText::new(crate::i18n::tr_static("■ Stop")).color(theme.error))
                     .clicked()
                 {
                     self.stop();
                 }
-                if ui.button("Finish and collect").on_hover_text("Interrupt the program and save its profile, including long-running servers").clicked(){if let Some(run)=&mut self.run{run.finish_and_collect();}}
+                if ui.button(crate::i18n::tr_static("Finish and collect")).on_hover_text(crate::i18n::tr_static("Interrupt the program and save its profile, including long-running servers")).clicked(){if let Some(run)=&mut self.run{run.finish_and_collect();}}
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(80));
             } else if let Some(r) = &self.report {
@@ -218,24 +218,23 @@ impl ProfilerPanel {
                     ui.label(crate::i18n::tr_static("Timing was not recorded"));
                 } else {
                 ui.label(
-                    egui::RichText::new(format!(
-                        "{} function(s), {} {}, {:.3}s{}",
-                        r.functions.len(),
-                        r.total_calls,
-                        if r.sampling{"weighted samples"}else{"calls"},
-                        r.total_time,
-                        match r.effective_time_metric() {
-                            rustphp_run::profile::TimeMetric::Cpu => " CPU time",
-                            rustphp_run::profile::TimeMetric::Idle => " idle time",
-                            _ => "",
-                        }
+                    egui::RichText::new(crate::i18n::tr_fmt(
+                        "{functions} functions, {count} {unit}, {seconds}s ({metric})",
+                        &[("functions", &r.functions.len()), ("count", &r.total_calls),
+                        ("unit", &crate::i18n::tr_static(if r.sampling { "weighted samples" } else { "calls" })),
+                        ("seconds", &format!("{:.3}", r.total_time)),
+                        ("metric", &crate::i18n::tr_static(match r.effective_time_metric() {
+                            rustphp_run::profile::TimeMetric::Cpu => "CPU time",
+                            rustphp_run::profile::TimeMetric::Idle => "Idle time",
+                            _ => "Wall time",
+                        }))],
                     ))
                     .strong(),
                 );
                 }
             } else {
                 ui.label(
-                    egui::RichText::new("Run → Profile to collect cProfile statistics.")
+                    egui::RichText::new(crate::i18n::tr_static(empty_profile_hint()))
                         .color(theme.text_dim),
                 );
             }
@@ -254,7 +253,7 @@ impl ProfilerPanel {
             }
             if self.metric_key.is_none() && self.report.as_ref().is_some_and(|report| report.functions.iter().any(|f| f.own_memory_bytes.is_some() || f.total_memory_bytes.is_some())) {
                 for (label, sort) in [("Own memory", SortBy::OwnMemory), ("Total memory", SortBy::TotalMemory)] {
-                    if ui.selectable_label(self.sort == sort, label).clicked() {
+                    if ui.selectable_label(self.sort == sort, crate::i18n::tr_static(label)).clicked() {
                         self.sort = sort;
                     }
                 }
@@ -264,19 +263,19 @@ impl ProfilerPanel {
                 .as_ref()
                 .is_some_and(|report| report.functions.iter().any(|f| f.peak_memory_bytes.is_some()))
                 && ui
-                    .selectable_label(self.sort == SortBy::PeakMemory, "Peak memory")
+                    .selectable_label(self.sort == SortBy::PeakMemory, crate::i18n::tr_static("Peak memory"))
                     .clicked()
             {
                 self.sort = SortBy::PeakMemory;
             }
-            ui.checkbox(&mut self.project_only, "Project code only");
+            ui.checkbox(&mut self.project_only, crate::i18n::tr_static("Project code only"));
             ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Filter")
+                    .hint_text(crate::i18n::tr_static("Filter"))
                     .desired_width(140.0),
             );
             ui.toggle_value(&mut self.show_log, "Output");
-            ui.checkbox(&mut self.descending,"Descending");
+            ui.checkbox(&mut self.descending,crate::i18n::tr_static("Descending"));
         });
         let source = self
             .report
@@ -287,7 +286,7 @@ impl ProfilerPanel {
         if ui
             .add_enabled(
                 !self.accessibility_blocked && source.is_some(),
-                egui::Button::new("Open selected source"),
+                egui::Button::new(crate::i18n::tr_static("Open selected source")),
             )
             .clicked()
         {
@@ -364,11 +363,16 @@ impl ProfilerPanel {
             }
         });
         if !r.threads.is_empty() {
-            ui.collapsing("Threads", |ui| {
+            ui.collapsing(crate::i18n::tr_static("Threads"), |ui| {
                 for thread in &r.threads {
-                    ui.label(format!(
-                        "{} · {} · {:.6}s · {} schedules",
-                        thread.id, thread.name, thread.total_time, thread.schedules
+                    ui.label(crate::i18n::tr_fmt(
+                        "{id} · {name} · {seconds}s · {schedules} schedules",
+                        &[
+                            ("id", &thread.id),
+                            ("name", &thread.name),
+                            ("seconds", &format!("{:.6}", thread.total_time)),
+                            ("schedules", &thread.schedules),
+                        ],
                     ));
                 }
             });
@@ -432,8 +436,11 @@ impl ProfilerPanel {
                 .show(ui, |ui| {
                     let f = &r.functions[sel];
                     ui.label(
-                        egui::RichText::new(format!("{}  — callers / callees", f.display_name()))
-                            .strong(),
+                        egui::RichText::new(crate::i18n::tr_fmt(
+                            "{function} — callers / callees",
+                            &[("function", &f.display_name())],
+                        ))
+                        .strong(),
                     );
                     ui.columns(2, |cols| {
                         for (col, (title, list)) in [
@@ -444,7 +451,10 @@ impl ProfilerPanel {
                         .enumerate()
                         {
                             let ui = &mut cols[col];
-                            ui.label(egui::RichText::new(title).color(theme.text_dim));
+                            ui.label(
+                                egui::RichText::new(crate::i18n::tr_static(title))
+                                    .color(theme.text_dim),
+                            );
                             egui::ScrollArea::vertical()
                                 .id_salt(("profile_calls", col))
                                 .max_height(100.0)
@@ -497,14 +507,21 @@ impl ProfilerPanel {
                             "Total time",
                             "Total/call",
                         ] {
-                            ui.label(egui::RichText::new(h).strong());
+                            ui.label(egui::RichText::new(crate::i18n::tr_static(h)).strong());
                         }
                         if has_memory {
-                            ui.label(egui::RichText::new("Own memory").strong());
-                            ui.label(egui::RichText::new("Total memory").strong());
+                            ui.label(
+                                egui::RichText::new(crate::i18n::tr_static("Own memory")).strong(),
+                            );
+                            ui.label(
+                                egui::RichText::new(crate::i18n::tr_static("Total memory"))
+                                    .strong(),
+                            );
                         }
                         if has_peak_memory {
-                            ui.label(egui::RichText::new("Peak memory").strong());
+                            ui.label(
+                                egui::RichText::new(crate::i18n::tr_static("Peak memory")).strong(),
+                            );
                         }
                         ui.end_row();
                         for i in order {
@@ -701,5 +718,32 @@ mod tests {
             .count();
         assert_eq!(stopped, 1, "{:?}", panel.log);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn empty_profile_hint() -> &'static str {
+    #[cfg(feature = "python")]
+    {
+        "Run → Profile to collect Python or Xdebug statistics, or open a PHP snapshot."
+    }
+    #[cfg(not(feature = "python"))]
+    {
+        "Run → Profile to collect Xdebug statistics, or open an XHProf or SPX snapshot."
+    }
+}
+
+#[cfg(test)]
+mod localized_empty_profile_tests {
+    #[test]
+    fn empty_state_describes_available_profile_sources() {
+        let hint = super::empty_profile_hint();
+        assert!(hint.contains("Xdebug"));
+        #[cfg(not(feature = "python"))]
+        {
+            assert!(!hint.contains("Python") && !hint.contains("cProfile"));
+            assert!(hint.contains("XHProf") && hint.contains("SPX"));
+        }
+        #[cfg(feature = "python")]
+        assert!(hint.contains("Python"));
     }
 }
