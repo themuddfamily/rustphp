@@ -152,7 +152,7 @@ pub struct PhpIndex {
     by_fqn: FxHashMap<String, Vec<(u32, u32)>>,
 }
 
-const FORMAT: &str = "rustphp-php-index-4";
+const FORMAT: &str = "rustphp-php-index-5";
 
 fn key(symbol: &PhpSymbol) -> String {
     match symbol.kind {
@@ -760,7 +760,7 @@ mod tests {
         );
         write(
             &usage,
-            "<?php namespace App; /** @param Model $model */ function useModel($model) {}",
+            "<?php namespace App; /** @mixin Model */ class UsesModel {}",
         );
         write(
             &root.join("vendor/acme/Note.php"),
@@ -796,7 +796,7 @@ mod tests {
         assert_eq!(warm.doc_type_references("App\\Model").count(), 1);
         write(
             &usage,
-            "<?php namespace App; /** @return Model */ function useModel(): object {}\n",
+            "<?php namespace App; /** @property-read Model $value */ class UsesModel {}\n",
         );
         let (changed, stats) = PhpIndex::build(
             &input,

@@ -110,7 +110,7 @@ pub struct PhpFileSymbols {
     /// refactorings read only the files that mention a name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<String>,
-    /// Resolved PHPDoc `@param`, `@return` and `@var` class type references.
+    /// Resolved PHPDoc class references in type slots, including generic bounds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub doc_types: Vec<PhpDocTypeRef>,
     /// `TODO` / `FIXME` comments: (0-based line, text).
