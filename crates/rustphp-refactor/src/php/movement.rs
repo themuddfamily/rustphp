@@ -17,6 +17,9 @@ use super::syntax::{file_namespace, kind, range, trimmed_range};
 #[path = "movement_namespace.rs"]
 mod namespace;
 pub use namespace::move_namespace;
+#[path = "movement_globals.rs"]
+mod globals;
+pub use globals::{move_global_symbol, move_global_symbol_checked, MoveGlobalPlan};
 
 use super::{is_namespace_name, EditSet, FileOp, PhpRefactoring, PhpWorkspace};
 

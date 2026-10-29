@@ -17,6 +17,7 @@ rustphp-core.workspace = true
 rustphp-syntax.workspace = true
 rustphp-semantic.workspace = true
 rustphp-search = { workspace = true, optional = true }
+serde_json.workspace = true
 
 [dev-dependencies]
 rustphp-text.workspace = true
