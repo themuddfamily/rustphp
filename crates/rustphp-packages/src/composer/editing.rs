@@ -5,6 +5,10 @@
 
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
+
+#[path = "remote_schema_cache.rs"]
+pub mod remote_schema;
 
 use super::constraint::{recommended_constraint, ComposerVersion, Constraint, Stability};
 use super::manifest::{
@@ -334,7 +338,7 @@ pub fn complete(
     complete_with_local_schema(text, offset, project, false, packages)
 }
 
-/// Completion with explicit project trust for local `$schema` documents.
+/// Completion with explicit project trust for local and cached remote `$schema` documents.
 /// Untrusted or unavailable references leave bundled Composer completion intact.
 pub fn complete_with_local_schema(
     text: &str,
@@ -748,8 +752,8 @@ pub fn validate(text: &str, project: Option<&Path>) -> Vec<ManifestProblem> {
     validate_with_local_schema(text, project, false)
 }
 
-/// Validate using a trusted project's local `$schema` when available. Remote
-/// references are never fetched; the bundled Composer schema remains fallback.
+/// Validate using a trusted local or cached remote `$schema`. This function
+/// never fetches remote resources; request them asynchronously via `remote_schema`.
 pub fn validate_with_local_schema(
     text: &str,
     project: Option<&Path>,
@@ -793,6 +797,20 @@ pub fn validate_with_local_schema(
             None
         }
     };
+    if schema.is_some() {
+        if let (Some(project), Some(reference)) = (
+            project,
+            members.iter().find(|member| member.path == ["$schema"]),
+        ) {
+            if let Some(message) = reference
+                .string_value
+                .as_deref()
+                .and_then(|url| remote_schema::warning(project, url))
+            {
+                add(reference.value_range.clone(), message, Severity::Warning);
+            }
+        }
+    }
     let at = |path: &[&str]| {
         members
             .iter()
@@ -1154,7 +1172,7 @@ fn project_schema(
     members: &[JsonMember],
     project: Option<&Path>,
     trusted: bool,
-) -> Result<Option<LoadedSchema>, String> {
+) -> Result<Option<Arc<LoadedSchema>>, String> {
     use std::io::Read;
     use std::path::Component;
 
@@ -1171,9 +1189,13 @@ fn project_schema(
     ) {
         return Ok(None);
     }
+    if reference.starts_with("http://") || reference.starts_with("https://") {
+        let root = project.ok_or("Open a project to resolve its remote JSON schema")?;
+        return remote_schema::cached(root, reference, trusted).map(Some);
+    }
     if reference.contains("://") || reference.starts_with("file:") {
         return Err(
-            "Remote JSON schema is unavailable offline; using bundled Composer schema".into(),
+            "Only HTTP(S) remote JSON schemas are supported; using bundled Composer schema".into(),
         );
     }
     if !trusted {
@@ -1215,25 +1237,46 @@ fn project_schema(
     }
     let value: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|_| "Local JSON schema is not valid JSON; using bundled Composer schema")?;
+    compile_project_schema(value).map(|schema| Some(Arc::new(schema)))
+}
+
+/// Compile only self-contained Draft 4 schemas. Reject external refs before
+/// invoking jsonschema, whose default retriever must never perform implicit IO.
+fn compile_project_schema(value: serde_json::Value) -> Result<LoadedSchema, String> {
     let Some(object) = value.as_object() else {
-        return Err("Local JSON schema must contain an object".into());
+        return Err("Custom JSON schema must contain an object".into());
     };
+    fn external_ref(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::Object(object) => object.iter().any(|(key, value)| {
+                (key == "$ref"
+                    && value
+                        .as_str()
+                        .is_some_and(|reference| !reference.starts_with('#')))
+                    || external_ref(value)
+            }),
+            serde_json::Value::Array(values) => values.iter().any(external_ref),
+            _ => false,
+        }
+    }
+    if external_ref(&value) {
+        return Err("External $ref resources are unsupported in custom JSON schemas; bundle definitions with internal # references".into());
+    }
     if let Some(draft) = object.get("$schema").and_then(serde_json::Value::as_str) {
         if !matches!(
             draft,
             "http://json-schema.org/draft-04/schema#" | "https://json-schema.org/draft-04/schema#"
         ) {
-            return Err("Only Draft 4 local JSON schemas are supported offline".into());
+            return Err("Only Draft 4 custom JSON schemas are supported offline".into());
         }
     }
     let mut compiled = value.clone();
     compiled["$schema"] = "http://json-schema.org/draft-04/schema#".into();
-    // jsonschema's default retriever never fetches external `$ref` resources.
     let validator = jsonschema::options()
         .with_draft(jsonschema::Draft::Draft4)
         .build(&compiled)
-        .map_err(|_| "Cannot compile local JSON schema offline; using bundled Composer schema")?;
-    Ok(Some(LoadedSchema { value, validator }))
+        .map_err(|_| "Cannot compile custom JSON schema offline; using bundled Composer schema")?;
+    Ok(LoadedSchema { value, validator })
 }
 
 fn schema_value_kind(value: &serde_json::Value) -> JsonKind {
