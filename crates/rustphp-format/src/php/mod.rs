@@ -18,6 +18,7 @@ pub mod arrange;
 pub mod imports;
 mod layout;
 mod phpdoc;
+mod statement_conversion;
 
 #[cfg(test)]
 mod tests;
@@ -94,7 +95,25 @@ pub fn php_format_edits(
     style: &PhpStyle,
     range: Option<TextRange>,
 ) -> Result<Vec<PhpEdit>, PhpFormatError> {
+    php_format_edits_inner(text, style, range, true)
+}
+
+fn php_format_edits_inner(
+    text: &str,
+    style: &PhpStyle,
+    range: Option<TextRange>,
+    conversions: bool,
+) -> Result<Vec<PhpEdit>, PhpFormatError> {
     let root = check_syntax(text)?;
+    if conversions {
+        if let Some(converted) = statement_conversion::prepare(&root, text, style, range)? {
+            let delta = TextSize::from((converted.len() - text.len()) as u32);
+            let adjusted = range.map(|r| TextRange::new(r.start(), r.end() + delta));
+            let layout = php_format_edits_inner(&converted, style, adjusted, true)?;
+            let formatted = apply(&converted, &layout);
+            return Ok(conversion_edit(text, &formatted));
+        }
+    }
     let crlf = text.contains("\r\n");
     // Wrapping and alignment decisions need the line widths of a pass:
     // re-run until chopped, fill-wrapped and aligned lists are stable.
@@ -218,11 +237,93 @@ pub fn php_format_edits(
         doc_changed,
         layout.branch_changed,
     )?;
+    if conversions
+        && [
+            "IF_BRACE_FORCE",
+            "FOR_BRACE_FORCE",
+            "WHILE_BRACE_FORCE",
+            "DOWHILE_BRACE_FORCE",
+        ]
+        .iter()
+        .any(|key| style.choice(key) == "if_multiline")
+    {
+        let after_root = check_syntax(&formatted)?;
+        if let Some(converted) = statement_conversion::prepare(
+            &after_root,
+            &formatted,
+            style,
+            conversion_range(range, &edits),
+        )? {
+            let delta = TextSize::from((converted.len() - formatted.len()) as u32);
+            let adjusted =
+                conversion_range(range, &edits).map(|r| TextRange::new(r.start(), r.end() + delta));
+            let laid_out = php_format_edits_inner(&converted, style, adjusted, false)?;
+            return Ok(conversion_edit(text, &apply(&converted, &laid_out)));
+        }
+    }
     Ok(edits)
 }
 
 /// Applies sorted, non-overlapping edits.
-pub fn apply(text: &str, edits: &[PhpEdit]) -> String {
+pub fn conversion_range(range: Option<TextRange>, edits: &[PhpEdit]) -> Option<TextRange> {
+    let range = range?;
+    let offset = |position: TextSize, end: bool| {
+        let mut delta = 0isize;
+        for edit in edits {
+            if edit.range.end() <= position {
+                delta += edit.text.len() as isize - usize::from(edit.range.len()) as isize;
+            } else if edit.range.start() <= position {
+                return TextSize::from(
+                    (usize::from(edit.range.start()) as isize
+                        + delta
+                        + if end { edit.text.len() as isize } else { 0 })
+                        as u32,
+                );
+            } else {
+                break;
+            }
+        }
+        TextSize::from((usize::from(position) as isize + delta) as u32)
+    };
+    Some(TextRange::new(
+        offset(range.start(), false),
+        offset(range.end(), true),
+    ))
+}
+
+fn conversion_edit(before: &str, after: &str) -> Vec<PhpEdit> {
+    let mut start = before
+        .bytes()
+        .zip(after.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !before.is_char_boundary(start) || !after.is_char_boundary(start) {
+        start -= 1;
+    }
+    if start == before.len() && start == after.len() {
+        return Vec::new();
+    }
+    let mut suffix = before[start..]
+        .bytes()
+        .rev()
+        .zip(after[start..].bytes().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !before.is_char_boundary(before.len() - suffix)
+        || !after.is_char_boundary(after.len() - suffix)
+    {
+        suffix -= 1;
+    }
+    vec![PhpEdit {
+        range: TextRange::new(
+            TextSize::from(start as u32),
+            TextSize::from((before.len() - suffix) as u32),
+        ),
+        text: after[start..after.len() - suffix].to_string(),
+    }]
+}
+
+fn apply(text: &str, edits: &[PhpEdit]) -> String {
     let mut out = String::with_capacity(text.len() + 64);
     let mut last = 0;
     for edit in edits {
