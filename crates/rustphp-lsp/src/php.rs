@@ -306,6 +306,7 @@ pub fn diagnostics(
 }
 
 /// Answers a request on a PHP document; `Ok(None)`: not a PHP request.
+#[cfg(any(not(feature = "python"), test))]
 pub fn handle(
     state: &PhpState,
     docs: &HashMap<PathBuf, Doc>,
