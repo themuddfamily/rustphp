@@ -2,6 +2,13 @@
 //! Property Promotion, Copy Class, Introduce Parameter, Extract Interface /
 //! Superclass / Trait, Inline Field, and multi-member Pull Up.
 
+#[path = "other_file_sync.rs"]
+mod file_sync;
+pub use file_sync::rename_file_with_class;
+#[path = "other_closure.rs"]
+mod closure_conversion;
+pub use closure_conversion::closure_to_method;
+
 use std::path::Path;
 
 use rustphp_core::{TextRange, TextSize};

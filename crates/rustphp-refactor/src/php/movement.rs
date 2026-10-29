@@ -20,6 +20,9 @@ pub use namespace::move_namespace;
 #[path = "movement_globals.rs"]
 mod globals;
 pub use globals::{move_global_symbol, move_global_symbol_checked, MoveGlobalPlan};
+#[path = "movement_static.rs"]
+mod static_members;
+pub use static_members::move_static_member;
 
 use super::{is_namespace_name, EditSet, FileOp, PhpRefactoring, PhpWorkspace};
 
