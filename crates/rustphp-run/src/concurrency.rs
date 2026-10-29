@@ -1,14 +1,17 @@
 //! Live thread/task timelines captured by a dependency-free Python instrumenter.
 //! Process ownership, environment and termination use the shared streamed runner.
+#[cfg(feature = "python")]
 use crate::streamed::{PythonCommand, Streamed};
 use rustphp_project::{Interpreter, RunConfig};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "python")]
+use std::io::{Read, Seek, SeekFrom};
 use std::{
     collections::HashMap,
-    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::Duration,
 };
+#[cfg(feature = "python")]
 pub const RUNNER_SOURCE: &str = include_str!("concurrency_runner.py");
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -222,6 +225,7 @@ pub fn load_trace(text: &str) -> Result<ConcurrencyReport, String> {
     }
     Ok(report)
 }
+#[cfg(feature = "python")]
 pub struct ConcurrencyRun {
     pub id: u64,
     pub name: String,
@@ -236,6 +240,7 @@ pub struct ConcurrencyRun {
     error: Option<String>,
     exit_code: Option<i32>,
 }
+#[cfg(feature = "python")]
 pub fn run_with_concurrency(
     id: u64,
     config: &RunConfig,
@@ -308,6 +313,7 @@ pub fn run_with_concurrency(
         exit_code: None,
     })
 }
+#[cfg(feature = "python")]
 impl ConcurrencyRun {
     pub fn poll(&mut self) -> Vec<(String, bool)> {
         let mut output = self.process.poll_lines();
@@ -400,6 +406,7 @@ impl ConcurrencyRun {
         self.error.as_deref()
     }
 }
+#[cfg(feature = "python")]
 impl Drop for ConcurrencyRun {
     fn drop(&mut self) {
         if !self.finished {
@@ -462,5 +469,80 @@ mod tests {
             load_trace(include_str!("../tests/fixtures/concurrency/timeline.jsonl")).unwrap();
         report.lanes[1].spans[0].end = -1.0;
         assert!(ConcurrencyReport::from_json(&serde_json::to_string(&report).unwrap()).is_err());
+    }
+}
+
+/// Compatibility handle for shared timeline views; disabled launches return an
+/// error and cannot construct a running collector.
+#[cfg(not(feature = "python"))]
+pub struct ConcurrencyRun {
+    pub id: u64,
+    pub name: String,
+    pub command_line: String,
+    report: ConcurrencyReport,
+}
+
+#[cfg(not(feature = "python"))]
+pub fn run_with_concurrency(
+    _id: u64,
+    _config: &RunConfig,
+    _interpreter: Option<&Interpreter>,
+    _root: &Path,
+    _options: &CaptureOptions,
+) -> anyhow::Result<ConcurrencyRun> {
+    anyhow::bail!("Python concurrency capture requires the python feature")
+}
+
+#[cfg(not(feature = "python"))]
+impl ConcurrencyRun {
+    pub fn poll(&mut self) -> Vec<(String, bool)> {
+        Vec::new()
+    }
+    pub fn lifecycle_stamp(&self) -> String {
+        format!("{}:unavailable", self.id)
+    }
+    pub fn report(&self) -> &ConcurrencyReport {
+        &self.report
+    }
+    pub fn is_running(&self) -> bool {
+        false
+    }
+    pub fn stop(&mut self) {}
+    pub fn interrupt(&mut self) {}
+    pub fn elapsed(&self) -> Duration {
+        Duration::ZERO
+    }
+    pub fn exit_code(&self) -> Option<i32> {
+        None
+    }
+    pub fn error(&self) -> Option<&str> {
+        Some("Python concurrency capture requires the python feature")
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod disabled_tests {
+    use super::*;
+
+    #[test]
+    fn disabled_capture_rejects_launch_without_creating_artifacts() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = RunConfig::for_script(&root.path().join("must-not-run.py"));
+        config.interpreter = Some(root.path().join("missing-interpreter"));
+        let error =
+            match run_with_concurrency(1, &config, None, root.path(), &CaptureOptions::default()) {
+                Ok(_) => panic!("disabled collector started"),
+                Err(error) => error,
+            };
+        assert_eq!(
+            error.to_string(),
+            "Python concurrency capture requires the python feature"
+        );
+        assert!(!root.path().join(".rustphp").exists());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        let report =
+            load_trace(include_str!("../tests/fixtures/concurrency/timeline.jsonl")).unwrap();
+        assert_eq!(report.lanes.len(), 3);
+        assert!(report.finished);
     }
 }
