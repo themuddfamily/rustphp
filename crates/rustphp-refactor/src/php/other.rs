@@ -8,6 +8,9 @@ pub use file_sync::rename_file_with_class;
 #[path = "other_closure.rs"]
 mod closure_conversion;
 pub use closure_conversion::closure_to_method;
+#[path = "other_encapsulate.rs"]
+mod encapsulate;
+pub use encapsulate::{encapsulate_field, EncapsulateFieldOptions};
 
 use std::path::Path;
 
