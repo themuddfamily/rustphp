@@ -70,10 +70,9 @@ impl ProfilerPanel {
         }
         let mut operation = None;
         ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.file_path)
-                    .hint_text(".pstat / .json / .xhprof.json / spx-full-*.json / cachegrind.out.* / .svg path"),
-            );
+            ui.add(egui::TextEdit::singleline(&mut self.file_path).hint_text(
+                ".pstat / .json / .xhprof.json / spx-full-*.json / cachegrind.out.* / .svg path",
+            ));
             for (label, action) in [
                 ("Open profile file", 0),
                 ("Save as…", 1),
