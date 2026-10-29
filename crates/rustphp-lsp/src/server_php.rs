@@ -77,23 +77,32 @@ pub fn run(connection: Connection, options: ServerOptions) -> anyhow::Result<()>
     if let Some(root) = &root {
         load_index(&state, root, &settings, &index_tx);
     }
+    let (fs_tx, fs_rx) = crossbeam_channel::unbounded();
+    let folders = init
+        .workspace_folders
+        .as_ref()
+        .map(|folders| {
+            folders
+                .iter()
+                .filter_map(|f| paths::path_from_uri(&f.uri))
+                .collect()
+        })
+        .unwrap_or_else(|| root.clone().into_iter().collect());
     let mut server = PhpServer {
         sender: connection.sender,
         docs: HashMap::new(),
         state,
         settings,
         root,
+        folders,
+        fs_tx,
+        watcher: None,
+        root_generation: 0,
         enc,
         index_tx,
         shutdown: false,
     };
-    let (fs_tx, fs_rx) = crossbeam_channel::unbounded();
-    let _watcher = crate::watcher::watch(
-        &server.root.clone().into_iter().collect::<Vec<_>>(),
-        move |changes| {
-            let _ = fs_tx.send(changes);
-        },
-    );
+    server.rebind_watcher();
     server.main_loop(&connection.receiver, &index_rx, &fs_rx)
 }
 
@@ -108,9 +117,6 @@ fn initial_root(init: &InitializeParams) -> Option<PathBuf> {
 }
 
 fn load_index(state: &Arc<php::PhpState>, root: &Path, settings: &Settings, done: &Sender<()>) {
-    if !php::PhpState::is_php_project(root) {
-        return;
-    }
     let (state, root, settings, done) = (
         state.clone(),
         root.to_path_buf(),
@@ -123,23 +129,69 @@ fn load_index(state: &Arc<php::PhpState>, root: &Path, settings: &Settings, done
     });
 }
 
+type WatchChanges = (u64, Vec<(PathBuf, lsp_types::FileChangeType)>);
+
 struct PhpServer {
     sender: Sender<Message>,
     docs: HashMap<PathBuf, Doc>,
     state: Arc<php::PhpState>,
     settings: Settings,
     root: Option<PathBuf>,
+    folders: Vec<PathBuf>,
+    fs_tx: Sender<WatchChanges>,
+    root_generation: u64,
+    watcher: Option<crate::watcher::FsWatcher>,
     enc: Encoding,
     index_tx: Sender<()>,
     shutdown: bool,
 }
 
 impl PhpServer {
+    fn rebind_watcher(&mut self) {
+        self.watcher = None;
+        self.root_generation += 1;
+        let generation = self.root_generation;
+        let tx = self.fs_tx.clone();
+        let roots = self.root.clone().into_iter().collect::<Vec<_>>();
+        self.watcher = crate::watcher::watch(&roots, move |changes| {
+            let _ = tx.send((generation, changes));
+        });
+    }
+
+    fn set_root(&mut self, root: Option<PathBuf>) {
+        if self.root == root {
+            return;
+        }
+        self.root = root;
+        // Previous background index builders hold the previous state. They cannot
+        // install stale declarations into the newly selected project.
+        self.state = self.state.empty_project();
+        self.rebind_watcher();
+        self.reload();
+        self.publish_all();
+    }
+
+    fn reload(&self) {
+        if let Some(root) = &self.root {
+            load_index(&self.state, root, &self.settings, &self.index_tx);
+        }
+    }
+
+    fn files_changed(&self, changes: Vec<(PathBuf, lsp_types::FileChangeType)>) {
+        if self.root.as_ref().is_some_and(|root| {
+            changes
+                .iter()
+                .any(|(path, _)| path.starts_with(root) && crate::watcher::relevant(path))
+        }) {
+            self.reload();
+        }
+    }
+
     fn main_loop(
         &mut self,
         incoming: &Receiver<Message>,
         index: &Receiver<()>,
-        files: &Receiver<Vec<(PathBuf, lsp_types::FileChangeType)>>,
+        files: &Receiver<WatchChanges>,
     ) -> anyhow::Result<()> {
         loop {
             crossbeam_channel::select! {
@@ -156,8 +208,8 @@ impl PhpServer {
                     Ok(Message::Response(_)) => {},
                     Err(_) => return Err(anyhow::anyhow!("the client closed the connection")),
                 },
-                recv(files) -> changes => if changes.is_ok() {
-                    if let Some(root) = &self.root { load_index(&self.state, root, &self.settings, &self.index_tx); }
+                recv(files) -> changes => if let Ok((generation, changes)) = changes {
+                    if generation == self.root_generation { self.files_changed(changes); }
                 },
                 recv(index) -> ready => if ready.is_ok() {
                     self.publish_all();
@@ -227,10 +279,7 @@ impl PhpServer {
                         paths::path_from_uri(&td.uri).filter(|path| php::is_php(path))
                     {
                         if self.root.is_none() {
-                            self.root = path.parent().map(Path::to_path_buf);
-                            if let Some(root) = &self.root {
-                                load_index(&self.state, root, &self.settings, &self.index_tx);
-                            }
+                            self.set_root(path.parent().map(Path::to_path_buf));
                         }
                         self.docs.insert(
                             path.clone(),
@@ -263,22 +312,46 @@ impl PhpServer {
                     }
                 }
             }
-            DidSaveTextDocument::METHOD | DidChangeWatchedFiles::METHOD => {
-                if let Some(root) = &self.root {
-                    load_index(&self.state, root, &self.settings, &self.index_tx);
+            DidSaveTextDocument::METHOD => {
+                if let Ok(p) =
+                    serde_json::from_value::<lsp_types::DidSaveTextDocumentParams>(params)
+                {
+                    if let Some(path) = paths::path_from_uri(&p.text_document.uri) {
+                        self.files_changed(vec![(path, lsp_types::FileChangeType::CHANGED)]);
+                    }
                 }
-                self.publish_all();
+            }
+            DidChangeWatchedFiles::METHOD => {
+                if let Ok(p) =
+                    serde_json::from_value::<lsp_types::DidChangeWatchedFilesParams>(params)
+                {
+                    self.files_changed(
+                        p.changes
+                            .into_iter()
+                            .filter_map(|c| paths::path_from_uri(&c.uri).map(|p| (p, c.typ)))
+                            .collect(),
+                    );
+                }
             }
             DidChangeWorkspaceFolders::METHOD => {
                 if let Ok(p) =
                     serde_json::from_value::<lsp_types::DidChangeWorkspaceFoldersParams>(params)
                 {
-                    if let Some(folder) = p.event.added.first() {
-                        self.root = paths::path_from_uri(&folder.uri);
-                        if let Some(root) = &self.root {
-                            load_index(&self.state, root, &self.settings, &self.index_tx);
+                    let removed: Vec<_> = p
+                        .event
+                        .removed
+                        .iter()
+                        .filter_map(|f| paths::path_from_uri(&f.uri))
+                        .collect();
+                    self.folders.retain(|f| !removed.contains(f));
+                    for folder in p.event.added {
+                        if let Some(path) = paths::path_from_uri(&folder.uri) {
+                            if !self.folders.contains(&path) {
+                                self.folders.push(path);
+                            }
                         }
                     }
+                    self.set_root(self.folders.first().cloned());
                 }
             }
             _ => {}

@@ -71,6 +71,11 @@ impl PhpState {
         })
     }
 
+    /// A fresh database when the active project changes; old workers stay isolated.
+    pub fn empty_project(&self) -> Arc<PhpState> {
+        Self::new(self.style.read().clone(), self.cache_dir.clone())
+    }
+
     /// Whether the folder looks like a PHP project.
     pub fn is_php_project(root: &Path) -> bool {
         root.join("composer.json").is_file()

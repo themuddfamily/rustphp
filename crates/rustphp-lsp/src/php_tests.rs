@@ -21,6 +21,10 @@ struct PhpClient {
 
 impl PhpClient {
     fn start(files: &[(&str, &str)]) -> PhpClient {
+        Self::start_with_workspace(files, true)
+    }
+
+    fn start_with_workspace(files: &[(&str, &str)], workspace: bool) -> PhpClient {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         for (rel, text) in files {
@@ -49,7 +53,7 @@ impl PhpClient {
             json!({
                 "processId": null,
                 "capabilities": {"textDocument": {"completion": {"completionItem": {"snippetSupport": false}}}},
-                "workspaceFolders": [{"uri": root_uri, "name": "project"}],
+                "workspaceFolders": if workspace { json!([{"uri": root_uri, "name": "project"}]) } else { Value::Null },
                 "initializationOptions": {"interpreter": "none"},
             }),
         );
@@ -440,4 +444,122 @@ fn php_watched_disk_changes_refresh_workspace_symbols() {
     }
     let old = client.request("workspace/symbol", json!({"query": "BeforeRefresh"}));
     assert!(old.as_array().unwrap().is_empty(), "stale overlay: {old}");
+}
+
+/// Exercise the standalone server's own watcher, without client file events.
+#[cfg(not(feature = "python"))]
+#[test]
+fn php_workspace_replacement_rebinds_watcher_and_discards_old_project() {
+    let mut client = PhpClient::start(&[
+        ("main.php", "<?php\nclass PreviousProject {}\n"),
+        (
+            "next/composer.json",
+            "{\"autoload\":{\"psr-4\":{\"Next\\\\\":\"src/\"}}}",
+        ),
+        (
+            "next/src/main.php",
+            "<?php\nnamespace Next; class CurrentProject {}\n",
+        ),
+    ]);
+    let old_uri = client.uri("");
+    let next_uri = client.uri("next");
+    client.notify("workspace/didChangeWorkspaceFolders", json!({"event": {"removed": [{"uri": old_uri, "name": "project"}], "added": [{"uri": next_uri, "name": "next"}]}}));
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let symbols = client.request("workspace/symbol", json!({"query": "CurrentProject"}));
+        if symbols
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "CurrentProject")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "new project index did not load");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        client.request("workspace/symbol", json!({"query": "PreviousProject"})),
+        json!([])
+    );
+    std::fs::write(
+        client.dir.path().join("next/src/created.php"),
+        "<?php\nclass WatchedInNewProject {}\n",
+    )
+    .unwrap();
+    loop {
+        let symbols = client.request("workspace/symbol", json!({"query": "WatchedInNewProject"}));
+        if symbols
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "WatchedInNewProject")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "watcher was not rebound to the new root"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // A Composer-triggered reload must continue to use the selected root.
+    std::fs::write(
+        client.dir.path().join("next/composer.lock"),
+        "{\"packages\":[]}",
+    )
+    .unwrap();
+    client.notify("workspace/didChangeWatchedFiles", json!({"changes": [{"uri": client.uri("next/composer.lock"), "type": 1}, {"uri": client.uri("next/composer.json"), "type": 2}]}));
+    client.notify(
+        "workspace/didChangeWorkspaceFolders",
+        json!({"event": {"removed": [{"uri": next_uri, "name": "next"}], "added": []}}),
+    );
+    // Even a queued Composer rebuild must not reinstall the removed project.
+    for _ in 0..3 {
+        assert_eq!(
+            client.request("workspace/symbol", json!({"query": "Project"})),
+            json!([])
+        );
+    }
+}
+
+#[cfg(not(feature = "python"))]
+#[test]
+fn php_single_file_root_discovery_attaches_filesystem_watcher() {
+    let mut client =
+        PhpClient::start_with_workspace(&[("main.php", "<?php\nclass SingleFile {}\n")], false);
+    client.open("main.php");
+    // Wait for an indexed sibling, so creating the next file cannot be covered
+    // accidentally by the initial root-discovery scan.
+    std::fs::write(
+        client.dir.path().join("first.php"),
+        "<?php\nclass FirstSibling {}\n",
+    )
+    .unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    for name in ["FirstSibling", "SecondSibling"] {
+        if name == "SecondSibling" {
+            std::fs::write(
+                client.dir.path().join("second.php"),
+                "<?php\nclass SecondSibling {}\n",
+            )
+            .unwrap();
+        }
+        loop {
+            let symbols = client.request("workspace/symbol", json!({"query": name}));
+            if symbols
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["name"] == name)
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "single-file root watcher failed to index {name}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
