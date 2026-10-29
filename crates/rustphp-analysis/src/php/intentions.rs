@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use rustphp_core::{TextRange, TextSize};
 use rustphp_semantic::php::model::{ClassKind, Visibility};
-use rustphp_semantic::php::names::NameRole;
+use rustphp_semantic::php::names::{NameContext, NameRole};
 use rustphp_semantic::php::{MemberKind, PhpDb, PhpType};
 use rustphp_syntax::php::ast::{self, ClassLike, Expr, FunctionLike, Member, PhpAstNode, Stmt};
 use rustphp_syntax::php::query::doc_comment;
@@ -42,6 +42,49 @@ struct ClassSite {
     node: PhpSyntaxNode,
     text: String,
 }
+
+fn closure_use_edit(closure: &ast::Closure, name: &str) -> Option<(TextRange, String)> {
+    let variable = format!("${name}");
+    if closure.uses().any(|capture| {
+        ast::significant_tokens(capture.syntax())
+            .any(|token| token.kind().token() == Some(T::Variable) && token.text() == variable)
+    }) || FunctionLike::Closure(closure.clone())
+        .params()
+        .any(|param| param.name().as_deref() == Some(name))
+    {
+        return None;
+    }
+    if let Some(list) = closure
+        .syntax()
+        .children()
+        .find(|child| kind(child) == Some(N::ClosureUseList))
+    {
+        let tokens = ast::significant_tokens(&list).collect::<Vec<_>>();
+        let close = tokens
+            .iter()
+            .rposition(|token| token.kind().token() == Some(T::RParen))?;
+        let separator = match tokens.get(close.checked_sub(1)?)?.kind().token() {
+            Some(T::LParen | T::Comma) => "",
+            _ => ", ",
+        };
+        return Some((
+            TextRange::empty(tokens[close].text_range().start()),
+            format!("{separator}{variable}"),
+        ));
+    }
+    let params = closure
+        .syntax()
+        .children()
+        .find(|child| kind(child) == Some(N::ParamList))?;
+    Some((
+        TextRange::empty(params.text_range().end()),
+        format!(" use ({variable})"),
+    ))
+}
+
+#[cfg(test)]
+#[path = "intentions_closure_tests.rs"]
+mod closure_use_tests;
 
 /// One intention: edits of the current file and/or a file to create.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1145,49 +1188,35 @@ impl Cx<'_> {
         }) else {
             return;
         };
-        // Inside a closure: import it when the enclosing function defines it.
+        // A closure must explicitly capture a variable that was already
+        // defined in its enclosing scope; arrow functions capture implicitly.
         if let Some(closure) = node.ancestors().find_map(ast::Closure::cast) {
-            let outer =
-                closure.syntax().ancestors().skip(1).find(|a| {
-                    matches!(kind(a), Some(N::FunctionDecl | N::MethodDecl | N::Closure))
-                });
-            let defined_outside = outer.as_ref().is_some_and(|o| {
-                own_descendants(o).any(|d| {
-                    kind(&d) == Some(N::Variable)
-                        && d.text().to_string().trim() == format!("${name}")
-                        && !closure.syntax().text_range().contains_range(d.text_range())
-                }) || FunctionLike::cast(o.clone()).is_some_and(|f| {
-                    f.params()
-                        .any(|p| p.name().as_deref() == Some(name.as_str()))
+            let outer = closure
+                .syntax()
+                .ancestors()
+                .skip(1)
+                .find(|a| matches!(kind(a), Some(N::FunctionDecl | N::MethodDecl | N::Closure)))
+                .unwrap_or_else(|| self.root.clone());
+            let namespace = NameContext::at(&self.root, closure.text_range().start()).namespace;
+            let defined_outside = own_descendants(&outer).any(|d| {
+                kind(&d) == Some(N::Variable)
+                    && d.text().to_string().trim() == format!("${name}")
+                    && d.text_range().end() <= closure.text_range().start()
+                    && NameContext::at(&self.root, d.text_range().start()).namespace == namespace
+                    && matches!(super::variable_role(&d), super::Role::Defined { .. })
+            }) || FunctionLike::cast(outer.clone()).is_some_and(|f| {
+                f.params()
+                    .any(|p| p.name().as_deref() == Some(name.as_str()))
+            }) || ast::Closure::cast(outer).is_some_and(|enclosing| {
+                enclosing.uses().any(|capture| {
+                    ast::significant_tokens(capture.syntax()).any(|token| {
+                        token.kind().token() == Some(T::Variable)
+                            && token.text() == format!("${name}")
+                    })
                 })
             });
             if defined_outside {
-                let list = closure
-                    .syntax()
-                    .children()
-                    .find(|c| kind(c) == Some(N::ClosureUseList));
-                let e = match list {
-                    Some(list) => ast::significant_tokens(&list)
-                        .filter(|t| t.kind().token() == Some(T::RParen))
-                        .last()
-                        .map(|close| {
-                            (
-                                TextRange::empty(close.text_range().start()),
-                                format!(", ${name}"),
-                            )
-                        }),
-                    None => closure
-                        .syntax()
-                        .children()
-                        .find(|c| kind(c) == Some(N::ParamList))
-                        .map(|p| {
-                            (
-                                TextRange::empty(p.text_range().end()),
-                                format!(" use (${name})"),
-                            )
-                        }),
-                };
-                if let Some(e) = e {
+                if let Some(e) = closure_use_edit(&closure, &name) {
                     out.push(edit(
                         format!("Import '${name}' into the closure with 'use'"),
                         vec![e],
