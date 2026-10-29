@@ -12,6 +12,7 @@ python = ["rustphp-syntax/python", "rustphp-run/python", "dep:toml", "dep:getran
 
 [dependencies]
 rustphp-core.workspace = true
+rustphp-project.workspace = true
 rustphp-run.workspace = true
 rustphp-syntax.workspace = true
 rustphp-gherkin.workspace = true
