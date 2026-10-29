@@ -125,6 +125,9 @@ impl NewClassLike {
 #[cfg(test)]
 #[path = "intentions_classlike_tests.rs"]
 mod classlike_tests;
+#[cfg(test)]
+#[path = "intentions_implementation_tests.rs"]
+mod implementation_tests;
 
 /// One intention: edits of the current file and/or a file to create.
 #[derive(Clone, Debug, PartialEq, Eq)]
