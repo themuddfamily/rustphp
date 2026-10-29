@@ -18,11 +18,14 @@ use rustphp_syntax::rowan::NodeOrToken;
 use super::db::PhpDb;
 use super::names::NameContext;
 use super::query::unit_at;
-use super::signature::{callee_of, short_type};
+use super::signature::short_type;
 use super::types::PhpType;
 
 #[path = "phpdoc_sync.rs"]
 mod sync;
+#[path = "phpdoc_throws.rs"]
+mod throws;
+pub use throws::ThrowsPolicy;
 
 /// Settings › Editor › Code Style › PHP › PHPDoc generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,62 +94,6 @@ fn type_node(node: &PhpSyntaxNode) -> Option<PhpSyntaxNode> {
     })
 }
 
-/// Nodes of a function body that belong to it (not to nested functions).
-fn own_nodes(func: &PhpSyntaxNode) -> Vec<PhpSyntaxNode> {
-    let mut out = Vec::new();
-    let mut stack: Vec<PhpSyntaxNode> = func.children().collect();
-    while let Some(n) = stack.pop() {
-        if matches!(
-            kind(&n),
-            Some(
-                N::Closure | N::ArrowFunction | N::FunctionDecl | N::AnonymousClass | N::ClassDecl
-            )
-        ) {
-            continue;
-        }
-        stack.extend(n.children());
-        out.push(n);
-    }
-    out.sort_by_key(|n| n.text_range().start());
-    out
-}
-
-/// The classes caught around `node` inside `func`.
-fn caught_around(node: &PhpSyntaxNode, func: &PhpSyntaxNode, names: &NameContext) -> Vec<String> {
-    let mut out = Vec::new();
-    for a in node.ancestors() {
-        if a == *func {
-            break;
-        }
-        if kind(&a) != Some(N::Block) {
-            continue;
-        }
-        let Some(try_stmt) = a.parent().filter(|p| kind(p) == Some(N::TryStmt)) else {
-            continue;
-        };
-        // Only the try's own block (not a catch or finally block).
-        if try_stmt
-            .children()
-            .find(|c| kind(c) == Some(N::Block))
-            .as_ref()
-            != Some(&a)
-        {
-            continue;
-        }
-        for catch in try_stmt
-            .children()
-            .filter(|c| kind(c) == Some(N::CatchClause))
-        {
-            for name in catch.descendants().filter(|n| kind(n) == Some(N::Name)) {
-                if let Some(t) = name.first_token() {
-                    out.push(names.resolve_class_name(t.text()));
-                }
-            }
-        }
-    }
-    out
-}
-
 /// The tag lines (`@param int $a`, …) for the declaration `decl`.
 fn tags_for(
     db: &PhpDb,
@@ -155,6 +102,7 @@ fn tags_for(
     decl: &PhpSyntaxNode,
     options: DocOptions,
     unchecked: &[String],
+    policy: &ThrowsPolicy,
 ) -> Vec<String> {
     let names = NameContext::at(root, decl.text_range().start());
     match kind(decl) {
@@ -241,49 +189,7 @@ fn tags_for(
                 }
             }
             if options.throws {
-                let mut thrown: Vec<String> = Vec::new();
-                for n in own_nodes(decl) {
-                    let classes: Vec<String> = match kind(&n) {
-                        Some(N::ThrowExpr) => n
-                            .children()
-                            .find(|c| kind(c) == Some(N::NewExpr))
-                            .and_then(|new| new.children().find(|c| kind(c) == Some(N::Name)))
-                            .and_then(|name| name.first_token())
-                            .map(|t| vec![names.resolve_class_name(t.text())])
-                            .unwrap_or_default(),
-                        Some(
-                            N::FuncCall
-                            | N::MethodCall
-                            | N::NullsafeMethodCall
-                            | N::StaticCall
-                            | N::NewExpr,
-                        ) => callee_of(db, &unit, &n)
-                            .map(|c| c.throws)
-                            .unwrap_or_default(),
-                        _ => Vec::new(),
-                    };
-                    if classes.is_empty() {
-                        continue;
-                    }
-                    let caught = caught_around(&n, decl, &names);
-                    for c in classes {
-                        if super::exceptions::is_unchecked(
-                            db,
-                            &c,
-                            unchecked.iter().map(String::as_str),
-                        ) {
-                            continue;
-                        }
-                        let is_caught = caught.iter().any(|k| {
-                            k.eq_ignore_ascii_case(&c)
-                                || k.eq_ignore_ascii_case("Throwable")
-                                || db.is_subclass(&c, k)
-                        });
-                        if !is_caught && !thrown.iter().any(|t| t.eq_ignore_ascii_case(&c)) {
-                            thrown.push(c);
-                        }
-                    }
-                }
+                let thrown = throws::collect(db, path, root, decl, unchecked, policy);
                 for c in thrown {
                     lines.push(format!(
                         "@throws {}",
@@ -392,11 +298,30 @@ pub fn doc_tags_with_unchecked(
     options: DocOptions,
     unchecked: &[String],
 ) -> Option<Vec<String>> {
+    doc_tags_with_policy(
+        db,
+        path,
+        offset,
+        options,
+        unchecked,
+        &ThrowsPolicy::default(),
+    )
+}
+
+/// Generate with explicit bounded exception traversal and cancellation policy.
+pub fn doc_tags_with_policy(
+    db: &PhpDb,
+    path: &Path,
+    offset: TextSize,
+    options: DocOptions,
+    unchecked: &[String],
+    policy: &ThrowsPolicy,
+) -> Option<Vec<String>> {
     let parse = db.parse(path)?;
     let root = parse.syntax_node();
     let text = root.text().to_string();
     let decl = declaration_at(&root, &text, offset)?;
-    Some(tags_for(db, path, &root, &decl, options, unchecked))
+    Some(tags_for(db, path, &root, &decl, options, unchecked, policy))
 }
 
 /// Generate PHPDoc (or Update PHPDoc Comment) for the declaration at
@@ -419,11 +344,30 @@ pub fn generate_or_update_with_unchecked(
     options: DocOptions,
     unchecked: &[String],
 ) -> Option<(TextRange, String)> {
+    generate_or_update_with_policy(
+        db,
+        path,
+        offset,
+        options,
+        unchecked,
+        &ThrowsPolicy::default(),
+    )
+}
+
+/// Generate with explicit bounded exception traversal and cancellation policy.
+pub fn generate_or_update_with_policy(
+    db: &PhpDb,
+    path: &Path,
+    offset: TextSize,
+    options: DocOptions,
+    unchecked: &[String],
+    policy: &ThrowsPolicy,
+) -> Option<(TextRange, String)> {
     let parse = db.parse(path)?;
     let root = parse.syntax_node();
     let text = root.text().to_string();
     let decl = declaration_at(&root, &text, offset)?;
-    let tags = tags_for(db, path, &root, &decl, options, unchecked);
+    let tags = tags_for(db, path, &root, &decl, options, unchecked, policy);
     let start = usize::from(decl.text_range().start());
     let ls = line_start(&text, start);
     let indent: String = text[ls..]
@@ -566,6 +510,25 @@ pub fn generate_all_with_unchecked(
     options: DocOptions,
     unchecked: &[String],
 ) -> Vec<(TextRange, String)> {
+    generate_all_with_policy(
+        db,
+        path,
+        range,
+        options,
+        unchecked,
+        &ThrowsPolicy::default(),
+    )
+}
+
+/// Generate with explicit bounded exception traversal and cancellation policy.
+pub fn generate_all_with_policy(
+    db: &PhpDb,
+    path: &Path,
+    range: Option<TextRange>,
+    options: DocOptions,
+    unchecked: &[String],
+    policy: &ThrowsPolicy,
+) -> Vec<(TextRange, String)> {
     let Some(parse) = db.parse(path) else {
         return Vec::new();
     };
@@ -587,7 +550,7 @@ pub fn generate_all_with_unchecked(
         {
             continue;
         }
-        let tags = tags_for(db, path, &root, &decl, options, unchecked);
+        let tags = tags_for(db, path, &root, &decl, options, unchecked, policy);
         let start = usize::from(decl.text_range().start());
         let ls = line_start(&text, start);
         if !text[ls..start].trim().is_empty() {
