@@ -89,7 +89,7 @@ impl IdeApp {
                         .filter(|p| rustphp_run::php::is_php_script(p))
                         .cloned()
                         .collect();
-                    let signature = self.commit_preparation_signature();
+                    let signature = self.php_commit_signature();
                     self.start_php_commit_quality(files, signature);
                     return;
                 }
@@ -188,6 +188,10 @@ impl IdeApp {
         hasher.finish()
     }
     pub(super) fn prepare_commit_workspace_submission(&mut self) -> bool {
+        if self.php_formatter_pending() {
+            self.set_status("Wait for PHP formatting and saves before submitting the commit");
+            return false;
+        }
         // PHP quality tools on the checked PHP files (Commit dialog option).
         if !self.php_commit_quality_ready() {
             return false;
@@ -222,6 +226,7 @@ impl IdeApp {
         }
         if self.bg.reformat.is_some()
             || self.bg.external_formatter.is_some()
+            || self.php_formatter_pending()
             || self.bg.problems.infrastructure.dialog
             || self.bg.problems.job.is_some()
             || !matches!(self.dialog, Dialog::None)
