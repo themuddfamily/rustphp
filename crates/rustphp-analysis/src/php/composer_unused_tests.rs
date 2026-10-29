@@ -1,0 +1,280 @@
+use super::*;
+use serde_json::json;
+
+fn package(name: &str, namespace: &str) -> Value {
+    json!({"name":name,"version":"1.0.0","autoload":{"psr-4":{(namespace):"src/"}}})
+}
+struct Fixture {
+    directory: tempfile::TempDir,
+    manifest: String,
+}
+impl Fixture {
+    fn new(packages: Vec<Value>, required: &[&str]) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::create_dir_all(root.join("vendor/composer")).unwrap();
+        std::fs::create_dir(root.join("src")).unwrap();
+        for package in &packages {
+            std::fs::create_dir_all(root.join("vendor").join(package["name"].as_str().unwrap()))
+                .unwrap();
+        }
+        let require: serde_json::Map<_, _> = required
+            .iter()
+            .map(|name| (name.to_string(), Value::String("*".into())))
+            .collect();
+        let manifest = json!({"require":require}).to_string();
+        std::fs::write(root.join("composer.json"), &manifest).unwrap();
+        std::fs::write(
+            root.join("composer.lock"),
+            json!({"packages":packages,"packages-dev":[]}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("vendor/composer/installed.json"),
+            json!({"packages":packages}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(root.join("src/main.php"), "<?php echo 'project';").unwrap();
+        Self {
+            directory,
+            manifest,
+        }
+    }
+    fn root(&self) -> &Path {
+        self.directory.path()
+    }
+    fn findings(&self, overlays: &BTreeMap<PathBuf, String>) -> Option<Vec<Problem>> {
+        let token = CancellationToken::new();
+        let snapshot = snapshot(self.root(), overlays, &token)?;
+        inspect(&snapshot, &token)
+    }
+}
+
+#[test]
+fn reports_only_direct_packages_without_namespace_import_string_or_config_evidence() {
+    let fixture = Fixture::new(
+        vec![
+            package("acme/used", "Acme\\Used\\"),
+            package("acme/unused", "Unused\\"),
+            package("acme/config", "ConfigLib\\"),
+            package("acme/string", "StringLib\\"),
+        ],
+        &["acme/used", "acme/unused", "acme/config", "acme/string"],
+    );
+    std::fs::write(fixture.root().join("src/main.php"), "<?php use Acme\\Used\\Thing as Alias; $thing = new Alias(); $class = 'StringLib\\\\Thing';").unwrap();
+    std::fs::write(
+        fixture.root().join("services.yaml"),
+        "service: ConfigLib\\Service\n",
+    )
+    .unwrap();
+    let findings = fixture.findings(&BTreeMap::new()).unwrap();
+    assert_eq!(findings.len(), 1);
+    assert!(findings[0].diagnostic.message.contains("acme/unused"));
+    assert!(
+        findings[0]
+            .diagnostic
+            .message
+            .contains("No statically found usages")
+            && findings[0].diagnostic.message.contains("dynamic")
+    );
+    assert!(findings[0].fixes.is_empty());
+    assert_eq!(
+        &fixture.manifest[findings[0].diagnostic.range],
+        "\"acme/unused\""
+    );
+}
+
+#[test]
+fn aliases_group_imports_and_unsaved_new_config_are_usage_evidence() {
+    let fixture = Fixture::new(vec![package("acme/lib", "Acme\\Lib\\")], &["acme/lib"]);
+    for text in [
+        "<?php use Acme as A; new A\\Lib\\Thing();",
+        "<?php use Acme\\{Lib\\Thing}; new Thing();",
+    ] {
+        let overlays = BTreeMap::from([(fixture.root().join("src/main.php"), text.into())]);
+        assert!(fixture.findings(&overlays).unwrap().is_empty());
+    }
+    let overlays = BTreeMap::from([(
+        fixture.root().join("services.yaml"),
+        "service: Acme\\Lib\\Thing".into(),
+    )]);
+    assert!(fixture.findings(&overlays).unwrap().is_empty());
+}
+
+#[test]
+fn runtime_dependencies_and_provide_replace_are_transitively_retained_with_cycles() {
+    let mut used = package("acme/used", "Used\\");
+    used["require"] = json!({"virtual/provider":"*"});
+    let mut provider = package("acme/provider", "Provider\\");
+    provider["provide"] = json!({"virtual/provider":"1.0"});
+    provider["require"] = json!({"replaced/name":"*"});
+    let mut replacement = package("acme/replacement", "Replacement\\");
+    replacement["replace"] = json!({"replaced/name":"*"});
+    replacement["require"] = json!({"acme/used":"*"});
+    let fixture = Fixture::new(
+        vec![used, provider, replacement],
+        &["acme/used", "virtual/provider", "replaced/name"],
+    );
+    std::fs::write(
+        fixture.root().join("src/main.php"),
+        "<?php new \\Used\\Thing();",
+    )
+    .unwrap();
+    assert!(fixture.findings(&BTreeMap::new()).unwrap().is_empty());
+}
+
+#[test]
+fn implicit_plugins_metapackages_files_bins_and_classmaps_are_never_reported() {
+    let mut packages = Vec::new();
+    for (name, field, value) in [
+        ("acme/plugin", "type", json!("composer-plugin")),
+        ("acme/meta", "type", json!("metapackage")),
+        ("acme/bin", "bin", json!(["bin/tool"])),
+        (
+            "acme/framework",
+            "extra",
+            json!({"laravel":{"providers":["Provider"]}}),
+        ),
+    ] {
+        let mut p = package(name, "Implicit\\");
+        p[field] = value;
+        packages.push(p);
+    }
+    let mut files = package("acme/files", "Files\\");
+    files["autoload"]["files"] = json!(["functions.php"]);
+    packages.push(files);
+    let mut classmap = package("acme/classmap", "Classmap\\");
+    classmap["autoload"]["classmap"] = json!(["src/"]);
+    packages.push(classmap);
+    let fixture = Fixture::new(
+        packages,
+        &[
+            "acme/plugin",
+            "acme/meta",
+            "acme/bin",
+            "acme/framework",
+            "acme/files",
+            "acme/classmap",
+        ],
+    );
+    assert!(fixture.findings(&BTreeMap::new()).unwrap().is_empty());
+}
+
+#[test]
+fn missing_invalid_incomplete_canceled_and_oversized_inventory_is_not_negative_evidence() {
+    let fixture = Fixture::new(vec![package("acme/lib", "Acme\\")], &["acme/lib"]);
+    let canceled = CancellationToken::new();
+    canceled.cancel();
+    assert!(snapshot(fixture.root(), &BTreeMap::new(), &canceled).is_none());
+    std::fs::write(fixture.root().join("src/main.php"), "<?php class {").unwrap();
+    assert!(fixture.findings(&BTreeMap::new()).is_none());
+    std::fs::write(fixture.root().join("src/main.php"), "<?php echo 'project';").unwrap();
+    let overlays = BTreeMap::from([(
+        fixture.root().join("services.yaml"),
+        "x".repeat(MAX_FILE + 1),
+    )]);
+    assert!(fixture.findings(&overlays).is_none());
+    std::fs::remove_file(fixture.root().join("vendor/composer/installed.json")).unwrap();
+    assert!(fixture.findings(&BTreeMap::new()).is_none());
+    let absent = Fixture::new(
+        vec![package("acme/lib", "Acme\\")],
+        &["acme/lib", "acme/missing"],
+    );
+    assert!(absent.findings(&BTreeMap::new()).is_none());
+}
+
+#[test]
+fn opt_in_policy_controls_severity_and_disabled_or_scoped_rules() {
+    use rustphp_settings::inspection_profiles::{Profiles, Rule};
+    let fixture = Fixture::new(vec![package("acme/lib", "Acme\\")], &["acme/lib"]);
+    let mut policy =
+        Policy::from_settings(&Profiles::default(), Some(fixture.root()), true).unwrap();
+    assert!(!enabled(Some(&policy), fixture.root()));
+    policy.profile.inspections.insert(
+        ID.into(),
+        Rule {
+            enabled: true,
+            severity: Some("Error".into()),
+            ..Default::default()
+        },
+    );
+    let (_, problems) = project_problems(
+        fixture.root(),
+        &BTreeMap::new(),
+        Some(&policy),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].diagnostic.severity, Severity::Error);
+    policy.profile.inspections.get_mut(ID).unwrap().enabled = false;
+    assert!(project_problems(
+        fixture.root(),
+        &BTreeMap::new(),
+        Some(&policy),
+        &CancellationToken::new()
+    )
+    .is_none());
+}
+
+#[test]
+fn platform_variants_and_classmap_packages_do_not_disable_other_candidates() {
+    let mut classmap = package("acme/classmap", "Classmap\\");
+    classmap["autoload"]["classmap"] = json!(["src/"]);
+    let fixture = Fixture::new(
+        vec![package("acme/unused", "Unused\\"), classmap],
+        &["acme/unused", "acme/classmap", "php-64bit", "ext-json"],
+    );
+    let findings = fixture.findings(&BTreeMap::new()).unwrap();
+    assert_eq!(findings.len(), 1);
+    assert!(findings[0].diagnostic.message.contains("acme/unused"));
+    let snapshot = snapshot(fixture.root(), &BTreeMap::new(), &CancellationToken::new()).unwrap();
+    let canceled = CancellationToken::new();
+    canceled.cancel();
+    assert!(inspect(&snapshot, &canceled).is_none());
+}
+
+#[test]
+fn missing_install_directory_or_mismatched_lock_version_is_incomplete() {
+    let fixture = Fixture::new(vec![package("acme/lib", "Acme\\")], &["acme/lib"]);
+    std::fs::remove_dir(fixture.root().join("vendor/acme/lib")).unwrap();
+    assert!(fixture.findings(&BTreeMap::new()).is_none());
+    std::fs::create_dir(fixture.root().join("vendor/acme/lib")).unwrap();
+    let mut changed = package("acme/lib", "Acme\\");
+    changed["version"] = json!("2.0.0");
+    std::fs::write(
+        fixture.root().join("composer.lock"),
+        json!({"packages":[changed],"packages-dev":[]}).to_string(),
+    )
+    .unwrap();
+    assert!(fixture.findings(&BTreeMap::new()).is_none());
+}
+
+#[test]
+fn manifest_scope_and_highlighting_levels_disable_async_eligibility() {
+    use rustphp_settings::inspection_profiles::{HighlightingLevel, Profiles, Rule};
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let mut policy = Policy::from_settings(&Profiles::default(), Some(root), false).unwrap();
+    policy.profile.inspections.insert(
+        ID.into(),
+        Rule {
+            include: vec!["src/**".into()],
+            ..Default::default()
+        },
+    );
+    assert!(!enabled(Some(&policy), root));
+    policy
+        .profile
+        .inspections
+        .get_mut(ID)
+        .unwrap()
+        .include
+        .clear();
+    assert!(enabled(Some(&policy), root));
+    policy.severities.file_levels.insert(
+        root.join("composer.json").to_string_lossy().into_owned(),
+        HighlightingLevel::Syntax,
+    );
+    assert!(!enabled(Some(&policy), root));
+}

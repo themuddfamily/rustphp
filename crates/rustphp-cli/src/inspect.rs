@@ -531,7 +531,10 @@ pub fn inspect_files(
                         if let Ok(mut p) = progress.lock() {
                             (*p)(path);
                         }
-                        let (text, diags) = if crate::php_format::is_php(path) {
+                        let (text, diags) = if path == &project.join("composer.json") {
+                            // Project-wide Composer inspection is emitted once after workers.
+                            (String::new(), Vec::new())
+                        } else if crate::php_format::is_php(path) {
                             let Some(php) = php else { continue };
                             match std::fs::read_to_string(path) {
                                 Ok(text) => {
@@ -621,6 +624,31 @@ pub fn inspect_files(
         return Err(error);
     }
     let mut all = results.into_inner().unwrap_or_default();
+    if files
+        .iter()
+        .any(|path| path == &project.join("composer.json"))
+    {
+        if let Some((text, problems)) = rustphp_analysis::php::composer::unused::project_problems(
+            project,
+            &std::collections::BTreeMap::new(),
+            opts.policy.as_ref(),
+            &token,
+        ) {
+            let index = LineIndex::new(&text);
+            all.extend(problems.iter().filter_map(|p| {
+                finding(
+                    project,
+                    &project.join("composer.json"),
+                    &text,
+                    &index,
+                    &p.diagnostic,
+                    profile,
+                )
+            }));
+        }
+    }
+    token.check()?;
+
     all.sort_by(|a, b| {
         (&a.rel, a.line, a.column, &a.inspection, &a.message).cmp(&(
             &b.rel,
@@ -731,7 +759,7 @@ pub fn run_with(
     } else {
         workspace.scope()
     };
-    let files = match collect_files_in(&project, &scope, args.changes) {
+    let mut files = match collect_files_in(&project, &scope, args.changes) {
         Ok(f) => f,
         Err(e) => {
             let _ = writeln!(err, "rustphp inspect: {e}");
@@ -814,6 +842,16 @@ pub fn run_with(
             return 2;
         }
     };
+    let composer_manifest = project.join("composer.json");
+    if !args.changes
+        && scope.contains(&composer_manifest)
+        && composer_manifest.is_file()
+        && rustphp_analysis::php::composer::unused::enabled(opts.policy.as_ref(), &project)
+    {
+        files.push(composer_manifest);
+        files.sort();
+        files.dedup();
+    }
     let progress_out: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let php = files.iter().any(|f| crate::php_format::is_php(f)).then(|| {
         let policy = rustphp_analysis::inspections::infrastructure::Policy::from_settings(
@@ -1631,5 +1669,78 @@ mod tests {
             "{error}"
         );
         assert!(!a.output.exists());
+    }
+    #[test]
+    fn composer_usage_report_emits_once_at_manifest_and_respects_explicit_file_scope() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::create_dir_all(root.join("vendor/composer")).unwrap();
+        std::fs::create_dir_all(root.join("vendor/acme/lib")).unwrap();
+        let manifest = root.join("composer.json");
+        std::fs::write(&manifest, "{\"require\":{\"acme/lib\":\"*\"}}").unwrap();
+        let package = serde_json::json!({"name":"acme/lib","version":"1.0.0","autoload":{"psr-4":{"Unused\\":"src/"}}});
+        std::fs::write(
+            root.join("composer.lock"),
+            serde_json::json!({"packages":[package],"packages-dev":[]}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("vendor/composer/installed.json"),
+            serde_json::json!({"packages":[package]}).to_string(),
+        )
+        .unwrap();
+        let source = root.join("a.php");
+        let other = root.join("b.php");
+        std::fs::write(&source, "<?php echo 1;").unwrap();
+        std::fs::write(&other, "<?php echo 2;").unwrap();
+        let analysis = Analysis::for_project(root);
+        let mut groups = InspectionSettings {
+            spelling: false,
+            grammar: false,
+            ..Default::default()
+        };
+        groups.profiles.ide[0].inspections.insert(
+            rustphp_analysis::php::composer::unused::ID.into(),
+            rustphp_settings::inspection_profiles::Rule::default(),
+        );
+        let profile = Profile::from_groups("Default", "fixture", groups);
+        let mut opts = inspection_options(&profile.groups, 120, (3, 12));
+        opts.policy = Some(
+            rustphp_analysis::inspections::infrastructure::Policy::from_settings(
+                &profile.groups.profiles,
+                Some(root),
+                true,
+            )
+            .unwrap(),
+        );
+        let findings = inspect_files(
+            &analysis,
+            root,
+            &[manifest.clone(), source.clone(), other.clone()],
+            &profile,
+            &opts,
+            None,
+            |_| {},
+        )
+        .unwrap();
+        let unused: Vec<_> = findings
+            .iter()
+            .filter(|f| f.inspection == rustphp_analysis::php::composer::unused::ID)
+            .collect();
+        assert_eq!(unused.len(), 1);
+        assert_eq!(unused[0].path, manifest);
+        let scoped = inspect_files(
+            &analysis,
+            root,
+            &[source, other],
+            &profile,
+            &opts,
+            None,
+            |_| {},
+        )
+        .unwrap();
+        assert!(scoped
+            .iter()
+            .all(|f| f.inspection != rustphp_analysis::php::composer::unused::ID));
     }
 }

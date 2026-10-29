@@ -16,9 +16,13 @@ use super::*;
 use crate::composer_panel::ComposerEvent;
 use crate::run_context::RunMode;
 
+#[path = "composer_unused_ui.rs"]
+mod unused;
+
 /// Banner and completion state.
 #[derive(Default)]
 pub(super) struct ComposerUi {
+    unused: unused::State,
     /// `(project, banner)` from the last check.
     banner: Option<(PathBuf, Option<ComposerBanner>)>,
     checked: Option<std::time::Instant>,
@@ -827,6 +831,7 @@ impl IdeApp {
     /// Reopens the `composer.json` completion when a Packagist lookup it
     /// started has filled the cache (and the document did not change).
     pub(super) fn poll_composer_completion(&mut self, ctx: &egui::Context) {
+        unused::poll(self, ctx);
         self.poll_composer_schemas(ctx);
         let Some((rx, id, version)) = &self.composer_ui.completion_fetch else {
             return;
@@ -847,6 +852,10 @@ impl IdeApp {
             }
         }
     }
+}
+
+pub(crate) fn composer_unused_revision(path: Option<&Path>) -> u64 {
+    unused::revision(path)
 }
 
 /// `composer.json` problems for the editor's data diagnostics (syntax
@@ -883,6 +892,11 @@ pub(crate) fn composer_json_diagnostics(
             }
         })
         .chain(lock_state)
+        .chain(
+            project
+                .map(|root| unused::diagnostics(root, source))
+                .unwrap_or_default(),
+        )
         .collect()
 }
 

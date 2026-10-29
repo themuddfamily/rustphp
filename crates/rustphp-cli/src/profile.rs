@@ -113,7 +113,7 @@ pub fn group_of(id: &str) -> Group {
         | "PyGlobalUndefined"
         | "PyFromFutureImport" => Group::Always,
         // PHP inspections are switched on/off one by one (profile rules).
-        _ if id.starts_with("Php") => Group::Always,
+        _ if id.starts_with("Php") || id == "ComposerUnusedDependencyInspection" => Group::Always,
         _ => Group::CodeSmells,
     }
 }

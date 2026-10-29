@@ -387,3 +387,6 @@ pub fn inspect_composer_json(root: &Path, text: &str) -> Vec<Problem> {
     }
     out
 }
+
+#[path = "composer_unused.rs"]
+pub mod unused;
