@@ -22,6 +22,9 @@ use super::smells::trimmed;
 use super::{kind, name_text, Cx, N};
 use crate::inspections::QuickFix;
 
+#[path = "level_85.rs"]
+mod php85;
+
 /// The newest language level the inspections know.
 pub(super) const NEWEST: (u8, u8) = (8, 5);
 
@@ -73,6 +76,7 @@ impl Cx<'_> {
         let Some(k) = kind(node) else { return };
         let range = node.text_range();
         let head = super::first_token(node).map_or(range, |t| t.text_range());
+        self.php85_language_level(node);
         match k {
             N::MatchExpr => self.unavailable(head, "'match' expressions", (8, 0)),
             N::NullsafeMethodCall | N::NullsafePropertyFetch => {
@@ -174,7 +178,12 @@ impl Cx<'_> {
                             Some(T::PublicSet | T::ProtectedSet | T::PrivateSet)
                         )
                     }) {
-                        self.unavailable(t.text_range(), "Asymmetric visibility", (8, 4));
+                        let (feature, since) = if m.has(ast::Modifier::Static) {
+                            ("Static asymmetric visibility", (8, 5))
+                        } else {
+                            ("Asymmetric visibility", (8, 4))
+                        };
+                        self.unavailable(t.text_range(), feature, since);
                     }
                 }
             }
