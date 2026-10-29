@@ -423,6 +423,16 @@ class Holder {}
     }
 
     #[test]
+    fn generic_bounds_and_defaults_are_type_references() {
+        let source = "<?php namespace App; /**\n * @template T of Bound = DefaultType\n * @template U = OtherType\n * @method T build(U $input)\n */ class Holder {}";
+        let refs = parse_scan(source).doc_types;
+        assert_eq!(
+            refs.iter().map(|r| r.fqn.as_str()).collect::<Vec<_>>(),
+            ["App\\Bound", "App\\DefaultType", "App\\OtherType"]
+        );
+    }
+
+    #[test]
     fn unicode_method_and_class_names_keep_byte_ranges() {
         let source = "<?php namespace App; /** @method Éntity\u{2003}méthode(\\外部\\型 $value) */ class Holder {}";
         let refs = parse_scan(source).doc_types;
