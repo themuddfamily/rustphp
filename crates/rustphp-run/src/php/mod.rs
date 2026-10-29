@@ -7,6 +7,7 @@
 //! same way); this module adds what happens around the process: choosing the
 //! interpreter, built-in server readiness and URLs, and output hyperlinks.
 pub mod console_filters;
+pub mod debug_connection;
 pub mod framework_console;
 pub mod imports;
 pub mod interpreter;
