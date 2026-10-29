@@ -7,7 +7,9 @@
 
 use rustphp_syntax::php::ast::{self, ClassLike, Expr, Member, PhpAstNode};
 use rustphp_syntax::php::query::doc_comment;
-use rustphp_syntax::php::{parse, PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as K};
+use rustphp_syntax::php::{
+    parse, PhpNodeKind as N, PhpSyntaxNode, PhpSyntaxToken, PhpTokenKind as K,
+};
 
 use super::extract::{doc_tag, DeclarationScanner, PhpFileSymbols, PhpSymbol, PhpSymbolKind};
 
