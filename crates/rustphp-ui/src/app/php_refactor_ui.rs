@@ -95,6 +95,8 @@ pub(super) enum PhpRefactorKind {
     /// Safe Delete with usages: confirm deleting anyway.
     SafeDelete,
     MakeStatic,
+    ClosureToMethod,
+    EncapsulateField,
     CopyClass,
     IntroduceParameter,
     ExtractType(php_refactor::other::ExtractKind),
@@ -711,6 +713,23 @@ impl IdeApp {
             PhpRefactorKind::MakeStatic => {
                 php_refactor::other::make_static(&ws, &st.path, st.offset, &st.name)
             }
+            PhpRefactorKind::ClosureToMethod => {
+                php_refactor::other::closure_to_method(&ws, &st.path, st.offset, &st.name)
+            }
+            PhpRefactorKind::EncapsulateField => php_refactor::other::encapsulate_field(
+                &ws,
+                &st.path,
+                st.offset,
+                &php_refactor::other::EncapsulateFieldOptions {
+                    getter_name: st.name.clone(),
+                    setter_name: st.params.clone(),
+                    visibility: match st.return_type.as_str() {
+                        "public" => rustphp_semantic::php::model::Visibility::Public,
+                        "protected" => rustphp_semantic::php::model::Visibility::Protected,
+                        _ => rustphp_semantic::php::model::Visibility::Private,
+                    },
+                },
+            ),
             PhpRefactorKind::CopyClass => {
                 let ns = st.params.trim();
                 php_refactor::other::copy_class(
@@ -780,6 +799,10 @@ impl IdeApp {
             PhpRefactorKind::PushDown => crate::i18n::tr_static("Push Members Down").into(),
             PhpRefactorKind::SafeDelete => crate::i18n::tr_static("Safe Delete").into(),
             PhpRefactorKind::MakeStatic => crate::i18n::tr_static("Make Static").into(),
+            PhpRefactorKind::ClosureToMethod => {
+                crate::i18n::tr_static("Convert Closure to Method").into()
+            }
+            PhpRefactorKind::EncapsulateField => crate::i18n::tr_static("Encapsulate Field").into(),
             PhpRefactorKind::CopyClass => crate::i18n::tr_static("Copy Class").into(),
             PhpRefactorKind::IntroduceParameter => {
                 crate::i18n::tr_static("Introduce Parameter").into()
@@ -799,6 +822,8 @@ impl IdeApp {
                 let label = match &st.kind {
                     PhpRefactorKind::Rename(t) => crate::i18n::tr_fmt("Rename {kind} '{name}' and its usages to:", &[("kind", &crate::i18n::tr(t.what)), ("name", &t.old_name)]),
                     PhpRefactorKind::Move(kind) => crate::i18n::tr_static(kind.prompt()).into(),
+                    PhpRefactorKind::ClosureToMethod => crate::i18n::tr_static("Method name:").into(),
+                    PhpRefactorKind::EncapsulateField => crate::i18n::tr_static("Getter name (empty: automatic):").into(),
                     PhpRefactorKind::ChangeSignature => crate::i18n::tr_static("Name:").into(),
                     PhpRefactorKind::PullUp => crate::i18n::tr_static("To class / interface / trait:").into(),
                     PhpRefactorKind::PushDown => crate::i18n::tr_static("Push the member into every direct subclass.").into(),
@@ -886,6 +911,20 @@ impl IdeApp {
                     PhpRefactorKind::PushDown => {
                         ui.checkbox(&mut st.flag, crate::i18n::tr_static("Keep an abstract declaration"));
                     }
+                    PhpRefactorKind::EncapsulateField => {
+                        ui.label(crate::i18n::tr_static("Setter name (empty: automatic):"));
+                        ui.text_edit_singleline(&mut st.params);
+                        ui.horizontal(|ui| {
+                            ui.label(crate::i18n::tr_static("Property visibility:"));
+                            egui::ComboBox::from_id_salt("php_encapsulation_visibility")
+                                .selected_text(if st.return_type.is_empty() { "private" } else { &st.return_type })
+                                .show_ui(ui, |ui| {
+                                    for value in ["private", "protected", "public"] {
+                                        ui.selectable_value(&mut st.return_type, value.to_string(), value);
+                                    }
+                                });
+                        });
+                    }
                     PhpRefactorKind::CopyClass => {
                         ui.horizontal(|ui| {
                             ui.label(crate::i18n::tr_static("To namespace (empty: same):"));
@@ -907,8 +946,10 @@ impl IdeApp {
                     }
                     PhpRefactorKind::Chooser => {
                         use php_refactor::other::ExtractKind;
-                        let choices: [(&str, PhpRefactorKind); 7] = [
+                        let choices: [(&str, PhpRefactorKind); 9] = [
                             ("Make Static…", PhpRefactorKind::MakeStatic),
+                            ("Convert Closure to Method…", PhpRefactorKind::ClosureToMethod),
+                            ("Encapsulate Field…", PhpRefactorKind::EncapsulateField),
                             ("Copy Class…", PhpRefactorKind::CopyClass),
                             ("Introduce Parameter…", PhpRefactorKind::IntroduceParameter),
                             ("Extract Interface…", PhpRefactorKind::ExtractType(ExtractKind::Interface)),
@@ -917,9 +958,10 @@ impl IdeApp {
                             ("Safe Delete…", PhpRefactorKind::SafeDelete),
                         ];
                         for (label, kind) in choices {
-                            if ui.button(label).clicked() {
+                            if ui.button(crate::i18n::tr_static(label)).clicked() {
                                 st.name = match &kind {
                                     PhpRefactorKind::MakeStatic => "self".into(),
+                                    PhpRefactorKind::ClosureToMethod => "extractedMethod".into(),
                                     PhpRefactorKind::ExtractType(ExtractKind::Interface) => "ExtractedInterface".into(),
                                     PhpRefactorKind::ExtractType(ExtractKind::Trait) => "ExtractedTrait".into(),
                                     PhpRefactorKind::ExtractType(_) => "AbstractBase".into(),

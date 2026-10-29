@@ -2847,5 +2847,14 @@
   "Use a fully qualified class name.": "请使用完全限定类名。",
   "Use a parameter name or $this->field.": "请使用参数名或 $this->field。",
   "Keep a forwarding method": "保留转发方法",
-  "Namespace usages and matching PSR-4 directories will be moved.": "命名空间的用法和匹配的 PSR-4 目录将被移动。"
+  "Namespace usages and matching PSR-4 directories will be moved.": "命名空间的用法和匹配的 PSR-4 目录将被移动。",
+  "Convert Closure to Method": "将闭包转换为方法",
+  "Convert Closure to Method…": "将闭包转换为方法…",
+  "Encapsulate Field": "封装字段",
+  "Encapsulate Field…": "封装字段…",
+  "Method name:": "方法名称：",
+  "Getter name (empty: automatic):": "Getter 名称（留空则自动）：",
+  "Setter name (empty: automatic):": "Setter 名称（留空则自动）：",
+  "Property visibility:": "属性可见性：",
+  "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "对于已保存且文件名与其类、接口、trait 或枚举名称匹配的 PHP 文件，重命名预览还会更新符号用法。其他文件仅更改文件名。"
 }

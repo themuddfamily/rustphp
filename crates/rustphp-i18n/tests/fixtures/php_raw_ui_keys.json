@@ -77,7 +77,15 @@
       "Replace equivalent statement fragments",
       "Helper kind:",
       "Automatic",
-      "Instance"
+      "Instance",
+      "Convert Closure to Method",
+      "Convert Closure to Method…",
+      "Encapsulate Field",
+      "Encapsulate Field…",
+      "Method name:",
+      "Getter name (empty: automatic):",
+      "Setter name (empty: automatic):",
+      "Property visibility:"
     ],
     "app/php_settings_ui.rs": [
       "default distribution",
@@ -358,6 +366,7 @@
     "By reference",
     "Variadic",
     "Add parameter",
-    "The signature changed while this dialog was open. Reopen Change Signature."
+    "The signature changed while this dialog was open. Reopen Change Signature.",
+    "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename."
   ]
 }

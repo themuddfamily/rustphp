@@ -2847,5 +2847,14 @@
   "Use a fully qualified class name.": "정규화된 전체 클래스 이름을 사용하세요.",
   "Use a parameter name or $this->field.": "매개변수 이름 또는 $this->field를 사용하세요.",
   "Keep a forwarding method": "전달 메서드 유지",
-  "Namespace usages and matching PSR-4 directories will be moved.": "네임스페이스 사용과 해당 PSR-4 디렉터리가 이동됩니다."
+  "Namespace usages and matching PSR-4 directories will be moved.": "네임스페이스 사용과 해당 PSR-4 디렉터리가 이동됩니다.",
+  "Convert Closure to Method": "클로저를 메서드로 변환",
+  "Convert Closure to Method…": "클로저를 메서드로 변환…",
+  "Encapsulate Field": "필드 캡슐화",
+  "Encapsulate Field…": "필드 캡슐화…",
+  "Method name:": "메서드 이름:",
+  "Getter name (empty: automatic):": "게터 이름(비우면 자동):",
+  "Setter name (empty: automatic):": "세터 이름(비우면 자동):",
+  "Property visibility:": "속성 가시성:",
+  "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "저장된 PHP 파일 이름이 클래스, 인터페이스, 트레이트 또는 열거형 이름과 일치하면 이름 변경 미리 보기에서 심벌 사용도 갱신됩니다. 그 외에는 파일 이름만 변경됩니다."
 }

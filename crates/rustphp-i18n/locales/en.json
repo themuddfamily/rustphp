@@ -2861,5 +2861,14 @@
   "Use a fully qualified class name.": "Use a fully qualified class name.",
   "Use a parameter name or $this->field.": "Use a parameter name or $this->field.",
   "Keep a forwarding method": "Keep a forwarding method",
-  "Namespace usages and matching PSR-4 directories will be moved.": "Namespace usages and matching PSR-4 directories will be moved."
+  "Namespace usages and matching PSR-4 directories will be moved.": "Namespace usages and matching PSR-4 directories will be moved.",
+  "Convert Closure to Method": "Convert Closure to Method",
+  "Convert Closure to Method…": "Convert Closure to Method…",
+  "Encapsulate Field": "Encapsulate Field",
+  "Encapsulate Field…": "Encapsulate Field…",
+  "Method name:": "Method name:",
+  "Getter name (empty: automatic):": "Getter name (empty: automatic):",
+  "Setter name (empty: automatic):": "Setter name (empty: automatic):",
+  "Property visibility:": "Property visibility:",
+  "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename."
 }

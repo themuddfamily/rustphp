@@ -2875,5 +2875,14 @@
   "Use a fully qualified class name.": "Utilice un nombre de clase completamente cualificado.",
   "Use a parameter name or $this->field.": "Utilice un nombre de parámetro o $this->field.",
   "Keep a forwarding method": "Conservar un método de delegación",
-  "Namespace usages and matching PSR-4 directories will be moved.": "Se moverán los usos del espacio de nombres y los directorios PSR-4 correspondientes."
+  "Namespace usages and matching PSR-4 directories will be moved.": "Se moverán los usos del espacio de nombres y los directorios PSR-4 correspondientes.",
+  "Convert Closure to Method": "Convertir cierre en método",
+  "Convert Closure to Method…": "Convertir cierre en método…",
+  "Encapsulate Field": "Encapsular campo",
+  "Encapsulate Field…": "Encapsular campo…",
+  "Method name:": "Nombre del método:",
+  "Getter name (empty: automatic):": "Nombre del getter (vacío: automático):",
+  "Setter name (empty: automatic):": "Nombre del setter (vacío: automático):",
+  "Property visibility:": "Visibilidad de la propiedad:",
+  "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "Si el nombre de un archivo PHP guardado coincide con su clase, interfaz, trait o enumeración, la vista previa del cambio de nombre también actualiza los usos del símbolo. Los demás archivos solo cambian de nombre."
 }
