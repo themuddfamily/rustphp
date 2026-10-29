@@ -1471,6 +1471,8 @@ function outside(PrivateDto $private, ProtectedDto $protected) {
             "items",
             "id",
             "id",
+            "items",
+            "id",
             "id",
             "id",
             "own",
