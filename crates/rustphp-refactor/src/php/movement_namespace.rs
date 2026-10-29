@@ -346,6 +346,31 @@ pub(super) fn preserve_bindings(
     unresolved_fallback
 }
 
+// Extracting a declaration changes which file the autoloader executes. Do not
+// silently detach bootstrap statements, even when they live in another braced
+// namespace. Declaration bodies are deliberately not traversed: method bodies
+// and property/default expressions are not source-file bootstrap statements.
+fn has_source_bootstrap(container: &PhpSyntaxNode) -> bool {
+    container.children().any(|node| match kind(&node) {
+        Some(N::NamespaceDecl) => node
+            .children()
+            .filter(|n| kind(n) == Some(N::Block))
+            .any(|block| has_source_bootstrap(&block)),
+        Some(
+            N::ClassDecl
+            | N::InterfaceDecl
+            | N::TraitDecl
+            | N::EnumDecl
+            | N::FunctionDecl
+            | N::ConstDecl
+            | N::UseDecl
+            | N::EmptyStmt,
+        ) => false,
+        Some(N::DeclareStmt) => node.children().any(|n| kind(&n) == Some(N::Block)),
+        _ => true,
+    })
+}
+
 pub(super) fn extract_class(
     ws: &PhpWorkspace,
     file: &Path,
@@ -355,6 +380,9 @@ pub(super) fn extract_class(
     destination: PathBuf,
     ops: Vec<FileOp>,
 ) -> Result<Vec<FileOp>, String> {
+    if has_source_bootstrap(root) {
+        return Err(format!("Cannot extract the class from {}: top-level executable statements, initializers or inline HTML would remain in the original file and no longer run when the new PSR-4 class file is autoloaded; separate the source bootstrap explicitly first", file.display()));
+    }
     let source = ws.text(file).ok_or("Missing source text")?;
     let nl = if source.contains("\r\n") {
         "\r\n"
