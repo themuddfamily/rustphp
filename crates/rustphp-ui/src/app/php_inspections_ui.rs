@@ -448,6 +448,43 @@ impl IdeApp {
     /// extension. Returns whether `title` was one of them.
     pub(super) fn apply_php_intention(&mut self, title: &str) -> bool {
         use rustphp_analysis::php::composer::{RUN_COMPOSER_INSTALL, RUN_COMPOSER_UPDATE};
+        if let Some(class_name) = title
+            .strip_prefix(rustphp_analysis::php::registry::MOVE_PSR4_FILE_PREFIX)
+            .and_then(|name| name.strip_suffix(".php"))
+        {
+            let source = self
+                .active
+                .and_then(|index| self.tabs.get(index))
+                .and_then(|tab| {
+                    tab.state
+                        .path
+                        .clone()
+                        .map(|path| (path, tab.state.doc.is_modified()))
+                });
+            let root = self.project.as_ref().map(|project| project.root.clone());
+            match (source, root) {
+                (Some((path, unsaved)), Some(root)) => {
+                    let plan = self
+                        .php_project_model()
+                        .ok_or("No PHP project model")
+                        .and_then(|model| {
+                            rustphp_refactor::php::file_move::move_class_file(
+                                &model.ws(),
+                                &root,
+                                &path,
+                                class_name,
+                                unsaved,
+                            )
+                        });
+                    match plan {
+                        Ok(plan) => self.preview_file_ops(plan.ops, &plan.title),
+                        Err(error) => self.set_status(error),
+                    }
+                }
+                _ => self.set_status("Open a PHP project file before moving it"),
+            }
+            return true;
+        }
         if let Some(CrossFileIntention { path, edits, .. }) = self
             .php_inspections
             .other_files
