@@ -569,7 +569,33 @@ impl IdeApp {
                 php_refactor::extract::extract_field(&st.path, &text, st.selection, &st.name, *init)
             }
             PhpRefactorKind::ExtractMethod => {
-                php_refactor::extract::extract_method(&st.path, &text, st.selection, &st.name)
+                use php_refactor::extract::{
+                    DuplicateStrategy, ExtractMethodOptions, MethodKind, OutputStrategy,
+                };
+                let options = ExtractMethodOptions {
+                    outputs: if st.flag {
+                        OutputStrategy::ByReference
+                    } else {
+                        OutputStrategy::ReturnValues
+                    },
+                    duplicates: if st.replace_all {
+                        DuplicateStrategy::Renamed
+                    } else {
+                        DuplicateStrategy::None
+                    },
+                    method_kind: match st.params.as_str() {
+                        "static" => MethodKind::Static,
+                        "instance" => MethodKind::Instance,
+                        _ => MethodKind::Auto,
+                    },
+                };
+                php_refactor::extract::extract_method_with_options(
+                    &st.path,
+                    &text,
+                    st.selection,
+                    &st.name,
+                    options,
+                )
             }
             PhpRefactorKind::Move => {
                 php_refactor::movement::move_class(&ws, &st.path, st.offset, &st.name)
@@ -746,6 +772,16 @@ impl IdeApp {
                     }
                     PhpRefactorKind::ExtractVariable | PhpRefactorKind::ExtractConstant => {
                         ui.checkbox(&mut st.replace_all, crate::i18n::tr_static("Replace all occurrences"));
+                    }
+                    PhpRefactorKind::ExtractMethod => {
+                        ui.checkbox(&mut st.flag, crate::i18n::tr_static("Preserve output bindings by reference"));
+                        if ui.checkbox(&mut st.replace_all, crate::i18n::tr_static("Replace equivalent statement fragments")).changed() && st.replace_all { st.flag = true; }
+                        ui.horizontal(|ui| {
+                            ui.label(crate::i18n::tr_static("Helper kind:"));
+                            ui.selectable_value(&mut st.params, String::new(), crate::i18n::tr_static("Automatic"));
+                            ui.selectable_value(&mut st.params, "static".to_string(), crate::i18n::tr_static("Static"));
+                            ui.selectable_value(&mut st.params, "instance".to_string(), crate::i18n::tr_static("Instance"));
+                        });
                     }
                     PhpRefactorKind::ExtractField(init) => {
                         ui.horizontal(|ui| {
