@@ -75,7 +75,7 @@ fn read_write(token: &rustphp_syntax::php::PhpSyntaxToken) -> (bool, bool) {
                 node = parent;
             }
             Some(N::AssignExpr) if parent.first_child().as_ref() == Some(&node) => {
-                let simple = sig_tokens(&parent).any(|token| tkind(&token) == T::Equal);
+                let simple = sig_tokens(&parent).any(|token| tkind(&token) == T::Eq);
                 return (!simple || kind(&node) == Some(N::ArrayDimFetch), true);
             }
             Some(N::PrefixExpr | N::PostfixExpr)
@@ -138,7 +138,7 @@ fn bound_before(scope: &PhpSyntaxNode, fragment: TextRange) -> BTreeSet<String> 
 
 fn initial_assignment(statement: &PhpSyntaxNode, bound: &BTreeSet<String>) -> Option<String> {
     let assignment = direct_assignment(statement)?;
-    if !sig_tokens(&assignment).any(|token| tkind(&token) == T::Equal) {
+    if !sig_tokens(&assignment).any(|token| tkind(&token) == T::Eq) {
         return None;
     }
     let mut children = assignment.children();
@@ -334,7 +334,7 @@ pub(super) fn validate_reference_fragment(
             return Err("The fragment observes its original declaration or source line".into());
         }
         if tokens.windows(2).any(|tokens| {
-            tkind(&tokens[0]) == T::Equal
+            tkind(&tokens[0]) == T::Eq
                 && matches!(
                     tkind(&tokens[1]),
                     T::AmpersandFollowedByVarOrVararg | T::AmpersandNotFollowedByVarOrVararg
