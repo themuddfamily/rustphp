@@ -34,7 +34,7 @@ use rustphp_syntax::php::{PhpSyntaxNode, PhpSyntaxToken, PhpTokenKind as T};
 
 use super::registry::UNUSED_IMPORT;
 use super::smells::{line_indent, trimmed};
-use super::{Cx, N, Options, kind, name_text, own_descendants};
+use super::{kind, name_text, own_descendants, Cx, Options, N};
 
 #[path = "intentions_conversions.rs"]
 mod conversions;
@@ -128,6 +128,9 @@ impl NewClassLike {
 #[cfg(test)]
 #[path = "intentions_classlike_tests.rs"]
 mod classlike_tests;
+#[cfg(test)]
+#[path = "intentions_conversion_behavior_tests.rs"]
+mod conversion_behavior_tests;
 #[cfg(test)]
 #[path = "intentions_implementation_tests.rs"]
 mod implementation_tests;
