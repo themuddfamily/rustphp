@@ -910,6 +910,7 @@ impl TestRun {
                 pending,
                 reporter_dir,
                 debug_events,
+                None,
             )
         }
     }
@@ -928,6 +929,7 @@ impl TestRun {
         pending: Vec<TestEvent>,
         reporter_dir: tempfile::TempDir,
         debug_events: Option<crate::debug_events::DebugEvents>,
+        credentials: Option<rustphp_project::php::credentials::SshPasswordBridge>,
     ) -> anyhow::Result<TestRun> {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -962,6 +964,9 @@ impl TestRun {
         let watcher = child.clone();
         let watcher_tree = tree.clone();
         std::thread::spawn(move || {
+            // The askpass responder must outlive UI cancellation and stay with
+            // the owned process tree until physical retirement.
+            let _credentials = credentials;
             let status = loop {
                 let r = watcher.lock().map(|mut c| watcher_tree.poll(&mut c));
                 match r {
