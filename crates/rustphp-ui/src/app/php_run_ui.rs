@@ -145,6 +145,11 @@ impl IdeApp {
 
     /// Prepare authentication only for the owned native process launcher.
     pub(super) fn bind_php_run_launch(&self, cfg: RunConfig) -> Result<PhpRunBinding, String> {
+        if matches!(cfg.kind, RunConfigKind::ComposerScript { .. })
+            && cfg.env.contains_key("RUSTPHP_DEBUG_KEY")
+        {
+            return self.bind_composer_debug_launch(cfg);
+        }
         if !cfg
             .type_options
             .as_ref()

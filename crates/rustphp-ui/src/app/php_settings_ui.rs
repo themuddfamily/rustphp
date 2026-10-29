@@ -224,6 +224,18 @@ impl PhpSettingsPage {
         }
     }
 
+    pub(super) fn probe_for(&self, root: &Path, interpreter: &PhpInterpreter) -> Option<&PhpInfo> {
+        if self.loaded.as_ref()?.as_deref() != Some(root)
+            || self.interpreters.find(&interpreter.name)? != interpreter
+        {
+            return None;
+        }
+        match self.states.get(&interpreter.name)? {
+            InterpreterState::Valid(info) => Some(info),
+            _ => None,
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn cache_probe_for_test(&mut self, root: &Path, name: &str, info: PhpInfo) {
         self.loaded = Some(Some(root.to_path_buf()));
@@ -706,6 +718,33 @@ impl IdeApp {
                         (!file.trim().is_empty()).then(|| file.trim().to_string());
                     changed = true;
                 }
+            });
+            ui.horizontal(|ui| {
+                use rustphp_project::php::model::DebuggerKind as Kind;
+                ui.label(tr_static("Debugger engine:"));
+                let before = interpreter.debugger_kind;
+                egui::ComboBox::from_id_salt("php_debugger_engine")
+                    .selected_text(match before {
+                        None => tr_static("Auto (detected debugger)"),
+                        Some(Kind::Xdebug2) => "Xdebug 2",
+                        Some(Kind::Xdebug3) => "Xdebug 3",
+                        Some(Kind::ZendDebugger) => "Zend Debugger",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut interpreter.debugger_kind,
+                            None,
+                            tr_static("Auto (detected debugger)"),
+                        );
+                        for (kind, label) in [
+                            (Kind::Xdebug2, "Xdebug 2"),
+                            (Kind::Xdebug3, "Xdebug 3"),
+                            (Kind::ZendDebugger, "Zend Debugger"),
+                        ] {
+                            ui.selectable_value(&mut interpreter.debugger_kind, Some(kind), label);
+                        }
+                    });
+                changed |= before != interpreter.debugger_kind;
             });
             ui.horizontal(|ui| {
                 let label = ui.label(tr_static("Debugger extension:"));
@@ -1792,6 +1831,29 @@ impl PhpSection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debugger_probe_access_rejects_changed_identity_and_project() {
+        let root = Path::new("/project");
+        let interpreter = PhpInterpreter::local("selected", "/php/old");
+        let mut page = PhpSettingsPage {
+            loaded: Some(Some(root.into())),
+            ..Default::default()
+        };
+        page.interpreters.interpreters.push(interpreter.clone());
+        page.states.insert(
+            interpreter.name.clone(),
+            InterpreterState::Valid(Box::new(PhpInfo::default())),
+        );
+        assert!(page.probe_for(root, &interpreter).is_some());
+        assert!(page.probe_for(Path::new("/other"), &interpreter).is_none());
+        let mut changed = interpreter;
+        changed.php = "/php/new".into();
+        assert!(page.probe_for(root, &changed).is_none());
+        changed.php = "/php/old".into();
+        changed.target = PhpTarget::Wsl(WslTarget::default());
+        assert!(page.probe_for(root, &changed).is_none());
+    }
 
     #[test]
     fn cached_probe_is_scoped_to_selected_project_and_interpreter() {

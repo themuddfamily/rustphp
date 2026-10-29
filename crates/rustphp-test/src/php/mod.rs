@@ -86,6 +86,7 @@ pub struct PhpTestOptions {
     /// Debug seam (the Xdebug client is owned by the debugger): localhost for
     /// local PHP, target-aware host/owned forwarding for remote interpreters.
     pub debug: Option<(u16, String)>,
+    pub debugger_kind: Option<rustphp_run::php::debug_connection::DebuggerKind>,
 }
 
 /// The test framework a PHP project uses: Pest when `pestphp/pest` is
@@ -304,19 +305,19 @@ pub fn command_args(
         }
     };
     if let Some((port, key)) = &options.debug {
-        load_xdebug(&mut args);
-        let mode = if options.coverage == Some(CoverageDriver::Xdebug) {
-            "debug,coverage"
-        } else {
-            "debug"
-        };
-        args.extend([
-            format!("-dxdebug.mode={mode}"),
-            "-dxdebug.start_with_request=yes".into(),
-            "-dxdebug.client_host=127.0.0.1".into(),
-            format!("-dxdebug.client_port={port}"),
-            format!("-dxdebug.idekey={key}"),
-        ]);
+        let kind = options
+            .debugger_kind
+            .unwrap_or(rustphp_run::php::debug_connection::DebuggerKind::Xdebug3);
+        if kind != rustphp_run::php::debug_connection::DebuggerKind::ZendDebugger {
+            load_xdebug(&mut args);
+        }
+        args.extend(rustphp_run::php::debug_connection::directives(
+            kind,
+            "127.0.0.1",
+            *port,
+            key,
+            options.coverage == Some(CoverageDriver::Xdebug),
+        )?);
         env.extend(debug::local_environment(options)?);
     }
     if let Some(directory) = &options.profile_dir {
@@ -438,6 +439,10 @@ pub(crate) fn start(
         settings::effective_interpreter(&registry, &php_options.interpreter)
     }
     .map_err(anyhow::Error::msg)?;
+    php_options.debugger_kind = configured
+        .as_ref()
+        .and_then(|interpreter| interpreter.debugger_kind)
+        .or(php_options.debugger_kind);
     let remote = configured
         .as_ref()
         .filter(|i| i.target.is_remote())
@@ -463,7 +468,12 @@ pub(crate) fn start(
     let interpreter_options: Vec<String> = configured
         .as_ref()
         .filter(|i| !i.target.is_remote())
-        .map(|i| i.php_prefix(false).into_iter().skip(1).collect())
+        .map(|i| {
+            i.php_prefix(php_options.debug.is_some())
+                .into_iter()
+                .skip(1)
+                .collect()
+        })
         .unwrap_or_default();
     if php_options.profile_dir.is_some() {
         profile::validate(framework, &php_options, extra_args)?;
@@ -524,7 +534,11 @@ pub(crate) fn start(
     {
         let flags: Vec<String> = args
             .iter()
-            .filter(|a| a.starts_with("-dxdebug.") || a.starts_with("-dzend_extension="))
+            .filter(|a| {
+                a.starts_with("-dxdebug.")
+                    || a.starts_with("-dzend_debugger.")
+                    || a.starts_with("-dzend_extension=")
+            })
             .cloned()
             .collect();
         profile::worker_arguments(&mut args, &flags, cfg!(windows));
@@ -537,7 +551,11 @@ pub(crate) fn start(
                 profile::prepare_remote_output(interpreter, root, directory)?;
                 profile::remote_command(interpreter, root, &cwd, &args, &env, options)?
             } else if php_options.debug.is_some() {
-                debug::remote_command(interpreter, root, &cwd, &args, &env, options)?
+                {
+                    let mut resolved = options.clone();
+                    resolved.php = Some(php_options.clone());
+                    debug::remote_command(interpreter, root, &cwd, &args, &env, &resolved)?
+                }
             } else {
                 interpreter
                     .command_line(root, &args, Some(&cwd))

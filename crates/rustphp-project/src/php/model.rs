@@ -36,6 +36,33 @@ impl IniDirective {
     }
 }
 
+/// Persisted debugger override; absence uses matching probe metadata, then Xdebug 3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DebuggerKind {
+    Xdebug3,
+    Xdebug2,
+    ZendDebugger,
+}
+impl DebuggerKind {
+    pub fn select(explicit: Option<Self>, info: Option<&super::probe::PhpInfo>) -> Self {
+        explicit.unwrap_or_else(|| match info {
+            Some(info) if info.xdebug.is_some() => {
+                if info
+                    .xdebug
+                    .as_ref()
+                    .is_some_and(|x| x.version.split('.').next() == Some("2"))
+                {
+                    Self::Xdebug2
+                } else {
+                    Self::Xdebug3
+                }
+            }
+            Some(info) if info.zend_debugger.is_some() => Self::ZendDebugger,
+            _ => Self::Xdebug3,
+        })
+    }
+}
+
 /// A configured PHP CLI interpreter.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhpInterpreter {
@@ -56,6 +83,8 @@ pub struct PhpInterpreter {
     /// so ordinary runs stay fast.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub debugger_extension: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub debugger_kind: Option<DebuggerKind>,
     /// Explicit path mappings (in addition to the target's implicit ones).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub path_mappings: Vec<PathMapping>,
@@ -71,6 +100,7 @@ impl PhpInterpreter {
             options: Vec::new(),
             config_file: None,
             debugger_extension: None,
+            debugger_kind: None,
             path_mappings: Vec::new(),
         }
     }

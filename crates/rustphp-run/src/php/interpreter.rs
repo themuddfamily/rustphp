@@ -158,12 +158,14 @@ pub fn debug_launch_key(spec: &ConfigurationSpec) -> Option<&str> {
     if !matches!(
         spec.kind,
         ConfigurationType::PhpScript | ConfigurationType::PhpBuiltInServer
-    ) || !spec
-        .php
-        .directives
-        .iter()
-        .any(|d| d.name == "xdebug.mode" && d.value == "debug")
-    {
+    ) {
+        return None;
+    }
+    if !spec.php.directives.iter().any(|d| {
+        (d.name == "xdebug.mode" && d.value == "debug")
+            || (d.name == "xdebug.remote_enable" && d.value == "1")
+            || d.name == "zend_debugger.expose_remotely"
+    }) {
         return None;
     }
     spec.php.directives.iter().find_map(|d| {
@@ -236,10 +238,39 @@ pub fn bind_launch_owned(
         };
         let host = directive("xdebug.client_host").unwrap_or("127.0.0.1");
         let port = directive("xdebug.client_port").unwrap_or("9003");
-        config.env.insert("XDEBUG_MODE".into(), "debug".into());
-        config.env.insert(
-            "XDEBUG_CONFIG".into(),
-            format!("client_host={host} client_port={port} idekey={key}"),
+        let kind = if spec
+            .php
+            .directives
+            .iter()
+            .any(|d| d.name == "xdebug.remote_enable")
+        {
+            super::debug_connection::DebuggerKind::Xdebug2
+        } else if spec
+            .php
+            .directives
+            .iter()
+            .any(|d| d.name == "zend_debugger.expose_remotely")
+        {
+            super::debug_connection::DebuggerKind::ZendDebugger
+        } else {
+            super::debug_connection::DebuggerKind::Xdebug3
+        };
+        let host = if kind == super::debug_connection::DebuggerKind::Xdebug2 {
+            directive("xdebug.remote_host").unwrap_or(host)
+        } else {
+            host
+        };
+        let port = config
+            .env
+            .get("RUSTPHP_DEBUG_PORT")
+            .map(String::as_str)
+            .or_else(|| directive("xdebug.remote_port"))
+            .unwrap_or(port)
+            .parse()
+            .map_err(|_| "Invalid debug port")?;
+        config.env.extend(
+            super::debug_connection::environment_with_kind(kind, host, port, key, false)
+                .map_err(|e| e.to_string())?,
         );
         if spec.kind == ConfigurationType::PhpScript {
             config.env.insert("XDEBUG_TRIGGER".into(), key.clone());
@@ -318,16 +349,77 @@ pub fn bind_launch_owned(
             {
                 return Err("The PHP Run working directory has no interpreter path mapping".into());
             }
-            let mut command = interpreter.command_line_with(
-                project_root,
-                &php_args,
-                Some(&cwd),
-                debug_key.is_some() && interpreter.target.is_remote(),
-            )?;
+            let mut command = if let Some(key) = debug_key.as_ref().filter(|_| {
+                spec.kind == ConfigurationType::PhpScript && interpreter.target.is_remote()
+            }) {
+                let kind = interpreter.debugger_kind.unwrap_or_else(|| {
+                    if spec
+                        .php
+                        .directives
+                        .iter()
+                        .any(|d| d.name == "xdebug.remote_enable")
+                    {
+                        super::debug_connection::DebuggerKind::Xdebug2
+                    } else if spec
+                        .php
+                        .directives
+                        .iter()
+                        .any(|d| d.name == "zend_debugger.expose_remotely")
+                    {
+                        super::debug_connection::DebuggerKind::ZendDebugger
+                    } else {
+                        super::debug_connection::DebuggerKind::Xdebug3
+                    }
+                });
+                let port = config
+                    .env
+                    .get("RUSTPHP_DEBUG_PORT")
+                    .and_then(|port| port.parse().ok())
+                    .or_else(|| {
+                        spec.php
+                            .directives
+                            .iter()
+                            .find(|d| {
+                                d.name == "xdebug.client_port" || d.name == "xdebug.remote_port"
+                            })
+                            .and_then(|d| d.value.parse().ok())
+                    })
+                    .unwrap_or(9003);
+                let environment: Vec<_> = config.load_env(project_root).0.into_iter().collect();
+                super::debug_connection::command_with_kind(
+                    &interpreter,
+                    project_root,
+                    &cwd,
+                    &php_args,
+                    &environment,
+                    &[],
+                    true,
+                    port,
+                    key,
+                    false,
+                    kind,
+                    true,
+                )
+                .map_err(|error| error.to_string())?
+            } else {
+                interpreter.command_line_with(
+                    project_root,
+                    &php_args,
+                    Some(&cwd),
+                    debug_key.is_some(),
+                )?
+            };
             if remote_server {
                 super::preview::publish_port(&mut command, &interpreter.target, spec.port)?;
             }
-            if debug_key.is_some() {
+            if debug_key.is_some()
+                && remote_server
+                && spec
+                    .php
+                    .directives
+                    .iter()
+                    .any(|d| d.name == "xdebug.mode" && d.value == "debug")
+            {
                 // The host process environment is not automatically forwarded by
                 // Docker/Compose. Supply Xdebug's override in the container too.
                 let env_option = match &interpreter.target {

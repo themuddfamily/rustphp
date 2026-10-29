@@ -2,6 +2,7 @@
 //! No probes run while constructing a command. SSH forwarding lives in the
 //! same owned SSH/Vagrant process as PHP, so cancellation retires both.
 use anyhow::{ensure, Context, Result};
+pub use rustphp_project::php::model::DebuggerKind;
 use rustphp_project::php::{
     remote::{map_to_remote, CommandLine},
     PhpInterpreter, PhpTarget,
@@ -16,6 +17,16 @@ pub fn client_host_for(target: &PhpTarget) -> &'static str {
 }
 
 pub fn environment(
+    host: &str,
+    port: u16,
+    key: &str,
+    coverage: bool,
+) -> Result<Vec<(String, String)>> {
+    environment_with_kind(DebuggerKind::Xdebug3, host, port, key, coverage)
+}
+
+pub fn environment_with_kind(
+    kind: DebuggerKind,
     host: &str,
     port: u16,
     key: &str,
@@ -38,19 +49,53 @@ pub fn environment(
                 .all(|c| c.is_ascii_alphanumeric() || b"_.:-".contains(&c)),
         "Invalid Xdebug client host"
     );
-    Ok(vec![
-        (
-            "XDEBUG_MODE".into(),
-            if coverage { "debug,coverage" } else { "debug" }.into(),
-        ),
-        (
-            "XDEBUG_CONFIG".into(),
-            format!("client_host={host} client_port={port} idekey={key}"),
-        ),
-        ("XDEBUG_SESSION".into(), key.into()),
-        ("XDEBUG_TRIGGER".into(), key.into()),
-        ("COMPOSER_ALLOW_XDEBUG".into(), "1".into()),
-    ])
+    ensure!(
+        !(kind == DebuggerKind::ZendDebugger && coverage),
+        "Zend debugging cannot provide Xdebug coverage"
+    );
+    let mut env = match kind {
+        DebuggerKind::Xdebug3 => vec![("XDEBUG_MODE".into(), if coverage { "debug,coverage" } else { "debug" }.into()), ("XDEBUG_CONFIG".into(), format!("client_host={host} client_port={port} idekey={key}")), ("XDEBUG_SESSION".into(),key.into()), ("XDEBUG_TRIGGER".into(),key.into())],
+        DebuggerKind::Xdebug2 => vec![("XDEBUG_CONFIG".into(),format!("remote_enable=1 remote_autostart=1 remote_connect_back=0 remote_host={host} remote_port={port} idekey={key}"))],
+        DebuggerKind::ZendDebugger => vec![("XDEBUG_MODE".into(),"off".into()),("QUERY_STRING".into(),format!("start_debug=1&debug_host={host}&debug_port={port}&debug_stop=1"))],
+    };
+    env.push(("COMPOSER_ALLOW_XDEBUG".into(), "1".into()));
+    Ok(env)
+}
+
+pub fn directives(
+    kind: DebuggerKind,
+    host: &str,
+    port: u16,
+    key: &str,
+    coverage: bool,
+) -> Result<Vec<String>> {
+    environment_with_kind(kind, host, port, key, coverage)?;
+    Ok(match kind {
+        DebuggerKind::Xdebug3 => vec![
+            format!(
+                "-dxdebug.mode={}",
+                if coverage { "debug,coverage" } else { "debug" }
+            ),
+            "-dxdebug.start_with_request=yes".into(),
+            format!("-dxdebug.client_host={host}"),
+            format!("-dxdebug.client_port={port}"),
+            format!("-dxdebug.idekey={key}"),
+        ],
+        DebuggerKind::Xdebug2 => vec![
+            "-dxdebug.remote_enable=1".into(),
+            "-dxdebug.remote_autostart=1".into(),
+            "-dxdebug.remote_connect_back=0".into(),
+            format!("-dxdebug.remote_host={host}"),
+            format!("-dxdebug.remote_port={port}"),
+            format!("-dxdebug.idekey={key}"),
+        ],
+        DebuggerKind::ZendDebugger => vec![
+            "-dxdebug.mode=off".into(),
+            "-dxdebug.remote_enable=0".into(),
+            format!("-dzend_debugger.allow_hosts={host}"),
+            "-dzend_debugger.expose_remotely=always".into(),
+        ],
+    })
 }
 
 fn quote(value: &str) -> String {
@@ -67,7 +112,7 @@ fn env_name(name: &str) -> bool {
 // the IPv4 default gateway for NAT: https://learn.microsoft.com/windows/wsl/networking
 // Compose Exec cannot add a host alias to an existing container: prefer its
 // existing Docker Desktop alias, otherwise use its IPv4 host bridge gateway.
-const HOST_RESOLVER: &str = r#"$mode=$argv[1]??'';if($mode==='container'){$h=gethostbyname('host.docker.internal');if($h!=='host.docker.internal'&&filter_var($h,FILTER_VALIDATE_IP,FILTER_FLAG_IPV4)){echo $h;exit;}}$best=null;$metric=PHP_INT_MAX;$rows=@file_get_contents('/proc/net/route',false,null,0,65536);foreach(explode("\n",$rows===false?'':$rows) as $row){$f=preg_split('/\s+/',trim($row));if(count($f)<8||$f[1]!=='00000000'||!preg_match('/^[a-fA-F0-9]{8}$/D',$f[2])||$f[2]==='00000000'||!(hexdec($f[3])&2)){continue;}$m=(int)$f[6];if($m<$metric){$metric=$m;$best=long2ip(unpack('V',hex2bin($f[2]))[1]);}}if($best!==null&&filter_var($best,FILTER_VALIDATE_IP,FILTER_FLAG_IPV4)){echo $best;exit;}fwrite(STDERR,'Cannot determine the IDE host for Xdebug');exit(2);"#;
+const HOST_RESOLVER: &str = r#"$mode=isset($argv[1])?$argv[1]:'';if($mode==='container'){$h=gethostbyname('host.docker.internal');if($h!=='host.docker.internal'&&filter_var($h,FILTER_VALIDATE_IP,FILTER_FLAG_IPV4)){echo $h;exit;}}$best=null;$metric=PHP_INT_MAX;$rows=@file_get_contents('/proc/net/route',false,null,0,65536);foreach(explode("\n",$rows===false?'':$rows) as $row){$f=preg_split('/\s+/',trim($row));if(count($f)<8||$f[1]!=='00000000'||!preg_match('/^[a-fA-F0-9]{8}$/D',$f[2])||$f[2]==='00000000'||!(hexdec($f[3])&2)){continue;}$m=(int)$f[6];if($m<$metric){$metric=$m;$best=long2ip(unpack('V',hex2bin($f[2]))[1]);}}if($best!==null&&filter_var($best,FILTER_VALIDATE_IP,FILTER_FLAG_IPV4)){echo $best;exit;}fwrite(STDERR,'Cannot determine the IDE host for Xdebug');exit(2);"#;
 
 /// Prepare a remote PHP command with authoritative debug environment, path
 /// mappings and owned reverse forwarding. The supplied PHP arguments include
@@ -85,6 +130,37 @@ pub fn command(
     key: &str,
     coverage: bool,
 ) -> Result<CommandLine> {
+    command_with_kind(
+        interpreter,
+        root,
+        cwd,
+        args,
+        base_env,
+        requested_env,
+        inherit_environment,
+        port,
+        key,
+        coverage,
+        DebuggerKind::Xdebug3,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn command_with_kind(
+    interpreter: &PhpInterpreter,
+    root: &Path,
+    cwd: &Path,
+    args: &[String],
+    base_env: &[(String, String)],
+    requested_env: &[(String, String)],
+    inherit_environment: bool,
+    port: u16,
+    key: &str,
+    coverage: bool,
+    kind: DebuggerKind,
+    php_directives: bool,
+) -> Result<CommandLine> {
     ensure!(
         interpreter.target.is_remote(),
         "Remote Xdebug planning requires a remote interpreter"
@@ -95,42 +171,42 @@ pub fn command(
         "The test working directory has no remote interpreter path mapping"
     );
     let host = client_host_for(&interpreter.target);
-    let authoritative = environment(host, port, key, coverage)?;
+    let authoritative = environment_with_kind(kind, host, port, key, coverage)?;
     let mut env: BTreeMap<String, String> = base_env.iter().chain(requested_env).cloned().collect();
     env.extend(authoritative);
     ensure!(
         env.keys().all(|name| env_name(name)),
         "Invalid remote test environment variable"
     );
-    let mut php_args: Vec<String> = args
-        .iter()
-        .filter(|arg| {
-            !arg.starts_with("-dxdebug.client_host=")
-                && !arg.starts_with("-dxdebug.client_port=")
-                && !arg.starts_with("-dxdebug.idekey=")
-                && !arg.starts_with("-dxdebug.mode=")
-                && !arg.starts_with("-dxdebug.start_with_request=")
-        })
+    let is_debug = |directive: &str| {
+        directive.starts_with("xdebug.") || directive.starts_with("zend_debugger.")
+    };
+    let mut cleaned = Vec::new();
+    let mut input = args.iter().peekable();
+    while let Some(arg) = input.next() {
+        if arg == "-d" && input.peek().is_some_and(|value| is_debug(value)) {
+            input.next();
+            continue;
+        }
+        if arg.strip_prefix("-d").is_some_and(is_debug) {
+            continue;
+        }
+        cleaned.push(arg.clone());
+    }
+    let mut php_args: Vec<String> = cleaned
+        .into_iter()
         .map(|arg| {
-            if Path::new(arg).is_absolute() {
-                map_to_remote(&mappings, Path::new(arg)).unwrap_or_else(|| arg.clone())
+            if Path::new(&arg).is_absolute() {
+                map_to_remote(&mappings, Path::new(&arg)).unwrap_or(arg)
             } else {
-                arg.clone()
+                arg
             }
         })
         .collect();
-    let directives = vec![
-        format!(
-            "-dxdebug.mode={}",
-            if coverage { "debug,coverage" } else { "debug" }
-        ),
-        "-dxdebug.start_with_request=yes".into(),
-        format!("-dxdebug.client_host={host}"),
-        format!("-dxdebug.client_port={port}"),
-        format!("-dxdebug.idekey={key}"),
-    ];
-    php_args.splice(0..0, directives);
-    let mut php = interpreter.php_prefix(false);
+    if php_directives {
+        php_args.splice(0..0, directives(kind, host, port, key, coverage)?);
+    }
+    let mut php = interpreter.php_prefix(php_directives);
     php.extend(php_args);
     let dynamic = match interpreter.target {
         PhpTarget::Wsl(_) => Some("wsl"),
@@ -164,14 +240,27 @@ pub fn command(
         }
         for (name, value) in &env {
             if name == "XDEBUG_CONFIG" {
-                words.push(format!("\"XDEBUG_CONFIG=client_host=$rustphp_xdebug_host client_port={port} idekey={key}\""));
+                let value = if kind == DebuggerKind::Xdebug2 {
+                    format!("remote_enable=1 remote_autostart=1 remote_connect_back=0 remote_host=$rustphp_xdebug_host remote_port={port} idekey={key}")
+                } else {
+                    format!("client_host=$rustphp_xdebug_host client_port={port} idekey={key}")
+                };
+                words.push(format!("\"XDEBUG_CONFIG={value}\""));
+            } else if name == "QUERY_STRING" && kind == DebuggerKind::ZendDebugger {
+                words.push(format!("\"QUERY_STRING=start_debug=1&debug_host=$rustphp_xdebug_host&debug_port={port}&debug_stop=1\""));
             } else {
                 words.push(quote(&format!("{name}={value}")));
             }
         }
         words.extend(php.iter().map(|arg| {
-            if arg.starts_with("-dxdebug.client_host=") {
-                "\"-dxdebug.client_host=$rustphp_xdebug_host\"".into()
+            if arg.starts_with("-dxdebug.client_host=")
+                || arg.starts_with("-dxdebug.remote_host=")
+                || arg.starts_with("-dzend_debugger.allow_hosts=")
+            {
+                format!(
+                    "\"{}=$rustphp_xdebug_host\"",
+                    arg.split_once('=').unwrap().0
+                )
             } else {
                 quote(arg)
             }
@@ -360,5 +449,113 @@ mod tests {
         assert!(environment("127.0.0.1", 0, "RUSTPHP", false).is_err());
         assert!(environment("host;touch", 9003, "KEY", false).is_err());
         assert!(environment("127.0.0.1", 9003, "bad key", false).is_err());
+    }
+}
+
+#[cfg(test)]
+mod engine_planning_tests {
+    use super::*;
+    use rustphp_project::php::remote::{PathMapping, SshTarget, WslTarget};
+    #[test]
+    fn legacy_and_zend_commands_keep_transport_forwarding_and_dynamic_host_routing() {
+        for kind in [DebuggerKind::Xdebug2, DebuggerKind::ZendDebugger] {
+            let mut interpreter = PhpInterpreter::remote(
+                "ssh",
+                PhpTarget::Ssh(SshTarget {
+                    host: "fixture.invalid".into(),
+                    ..Default::default()
+                }),
+                "php",
+            );
+            interpreter.path_mappings = vec![PathMapping::new("/project", "/srv/app")];
+            let planned = command_with_kind(
+                &interpreter,
+                Path::new("/project"),
+                Path::new("/project"),
+                &["/project/app.php".into()],
+                &[],
+                &[],
+                false,
+                9011,
+                "RUSTPHP-1",
+                false,
+                kind,
+                true,
+            )
+            .unwrap();
+            assert!(planned
+                .args
+                .iter()
+                .any(|arg| arg == "127.0.0.1:9011:127.0.0.1:9011"));
+            let text = planned.args.join(" ");
+            assert!(text.contains("/srv/app/app.php"));
+            if kind == DebuggerKind::Xdebug2 {
+                assert!(text.contains("xdebug.remote_autostart=1"));
+                assert!(!text.contains("xdebug.start_with_request=yes"));
+            } else {
+                assert!(text
+                    .contains("QUERY_STRING=start_debug=1&debug_host=127.0.0.1&debug_port=9011"));
+            }
+            interpreter.target = PhpTarget::Wsl(WslTarget::default());
+            let planned = command_with_kind(
+                &interpreter,
+                Path::new("/project"),
+                Path::new("/project"),
+                &["/project/app.php".into()],
+                &[],
+                &[],
+                false,
+                9011,
+                "RUSTPHP-1",
+                false,
+                kind,
+                true,
+            )
+            .unwrap();
+            let text = planned.args.join(" ");
+            assert!(text.contains("wslinfo --networking-mode"));
+            assert!(text.contains("$rustphp_xdebug_host"));
+            if kind == DebuggerKind::Xdebug2 {
+                assert!(text.contains("remote_host=$rustphp_xdebug_host"));
+            } else {
+                assert!(text.contains("debug_host=$rustphp_xdebug_host"));
+            }
+        }
+    }
+    #[test]
+    fn engine_selection_is_persisted_and_explicit_overrides_metadata() {
+        use rustphp_project::php::probe::{PhpInfo, XdebugInfo, ZendDebuggerInfo};
+        let info = PhpInfo {
+            xdebug: Some(XdebugInfo {
+                version: "2.9.8".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            DebuggerKind::select(None, Some(&info)),
+            DebuggerKind::Xdebug2
+        );
+        assert_eq!(
+            DebuggerKind::select(Some(DebuggerKind::ZendDebugger), Some(&info)),
+            DebuggerKind::ZendDebugger
+        );
+        let info = PhpInfo {
+            zend_debugger: Some(ZendDebuggerInfo::default()),
+            ..Default::default()
+        };
+        assert_eq!(
+            DebuggerKind::select(None, Some(&info)),
+            DebuggerKind::ZendDebugger
+        );
+        let mut interpreter = PhpInterpreter::local("legacy", "/php");
+        interpreter.debugger_kind = Some(DebuggerKind::Xdebug2);
+        let roundtrip: PhpInterpreter =
+            serde_json::from_str(&serde_json::to_string(&interpreter).unwrap()).unwrap();
+        assert_eq!(roundtrip.debugger_kind, Some(DebuggerKind::Xdebug2));
+        assert!(
+            environment_with_kind(DebuggerKind::ZendDebugger, "127.0.0.1", 9011, "key", true)
+                .is_err()
+        );
     }
 }

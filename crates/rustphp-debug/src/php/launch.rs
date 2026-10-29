@@ -9,13 +9,7 @@ use std::path::{Path, PathBuf};
 pub const XDEBUG_PORT: u16 = 9003;
 pub const XDEBUG2_PORT: u16 = 9000;
 
-/// The debugger extension of an interpreter.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum DebuggerKind {
-    Xdebug3,
-    Xdebug2,
-    ZendDebugger,
-}
+pub use rustphp_project::php::model::DebuggerKind;
 
 /// What to add to a PHP process so that it connects to the IDE.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -66,18 +60,19 @@ pub fn debug_environment(
             php_args.extend([
                 "-dxdebug.remote_enable=1".to_string(),
                 "-dxdebug.remote_autostart=1".to_string(),
+                "-dxdebug.remote_connect_back=0".to_string(),
                 format!("-dxdebug.remote_host={client_host}"),
                 format!("-dxdebug.remote_port={client_port}"),
                 format!("-dxdebug.idekey={idekey}"),
             ]);
             env.push((
                 "XDEBUG_CONFIG".to_string(),
-                format!("remote_enable=1 remote_autostart=1 remote_host={client_host} remote_port={client_port} idekey={idekey}"),
+                format!("remote_enable=1 remote_autostart=1 remote_connect_back=0 remote_host={client_host} remote_port={client_port} idekey={idekey}"),
             ));
         }
         DebuggerKind::ZendDebugger => {
             php_args.extend([
-                "-dzend_debugger.allow_hosts=127.0.0.1".to_string(),
+                format!("-dzend_debugger.allow_hosts={client_host}"),
                 "-dzend_debugger.expose_remotely=always".to_string(),
             ]);
             env.push((
