@@ -461,6 +461,10 @@ pub fn extract_field(
     })
 }
 
+#[path = "extract_method_options.rs"]
+mod method_options;
+pub use method_options::{DuplicateStrategy, ExtractMethodOptions, MethodKind, OutputStrategy};
+
 // ----- Extract Method ----------------------------------------------------
 
 /// The analysis of a fragment for Extract Method.
@@ -706,30 +710,52 @@ pub fn extract_method(
     selection: TextRange,
     name: &str,
 ) -> Result<PhpRefactoring, String> {
+    extract_method_with_options(path, text, selection, name, ExtractMethodOptions::default())
+}
+
+/// Explicit output, duplicate and static/instance choices. Reference output
+/// mode preserves caller bindings through reference parameters; see options.
+pub fn extract_method_with_options(
+    path: &Path,
+    text: &str,
+    selection: TextRange,
+    name: &str,
+    options: ExtractMethodOptions,
+) -> Result<PhpRefactoring, String> {
+    let start = usize::from(selection.start());
+    let end = usize::from(selection.end());
+    if start > end
+        || end > text.len()
+        || !text.is_char_boundary(start)
+        || !text.is_char_boundary(end)
+    {
+        return Err("Extraction selection must be a valid UTF-8 byte range".into());
+    }
     if !is_identifier(name) {
         return Err(format!("'{name}' is not a valid function name"));
     }
     let root = parse_ok(text)?;
-    let (fragment, expr) = match selected_statements(&root, text, selection) {
+    let (fragment, expr, statements) = match selected_statements(&root, text, selection) {
         Some(stmts) => {
             check_control_flow(&stmts)?;
             let r = TextRange::new(
                 trimmed_range(&stmts[0]).start(),
                 trimmed_range(stmts.last().unwrap()).end(),
             );
-            (r, None)
+            (r, None, Some(stmts))
         }
         None => {
             let expr = selected_expression(&root, text, selection)
                 .ok_or("Select whole statements or an expression")?;
             extraction_point(&expr)?;
-            (trimmed_range(&expr), Some(expr))
+            (trimmed_range(&expr), Some(expr), None)
         }
     };
     let anchor = covering_node(&root, fragment);
     let scope = scope_of(&anchor);
     let info = analyse_fragment(&scope, fragment);
-    if expr.is_some() && !info.outputs.is_empty() {
+    if expr.is_some() && !info.outputs.is_empty() && options.outputs == OutputStrategy::ReturnValues
+    {
         return Err("The expression assigns variables used later".into());
     }
     let method = scope.ancestors().find(|a| kind(a) == Some(N::MethodDecl));
@@ -748,22 +774,103 @@ pub fn extract_method(
     {
         // A closure inside a function: the new function goes after it.
     }
-    let params = info
-        .inputs
+    if options.duplicates != DuplicateStrategy::None
+        && (options.outputs != OutputStrategy::ByReference || statements.is_none())
+    {
+        return Err(
+            "Duplicate statement replacement requires the by-reference output strategy".into(),
+        );
+    }
+    let by_reference = options.outputs == OutputStrategy::ByReference;
+    let formals = if by_reference {
+        if usize::from(fragment.len()) > 128 * 1024 {
+            return Err("Reference extraction is limited to a 128 KiB fragment".into());
+        }
+        method_options::validate_reference_fragment(&scope, fragment)?;
+        method_options::bindings(&scope, fragment)
+    } else {
+        info.inputs.clone()
+    };
+    if formals.len() > 128 {
+        return Err("Extracted helpers are limited to 128 parameters".into());
+    }
+    let static_closure = scope
+        .ancestors()
+        .take_while(|node| kind(node) != Some(N::MethodDecl))
+        .any(|node| {
+            kind(&node) == Some(N::Closure)
+                && sig_tokens(&node)
+                    .take_while(|token| tkind(token) != T::LBrace)
+                    .any(|token| tkind(&token) == T::Static)
+        });
+    let instance = match options.method_kind {
+        MethodKind::Auto => info.uses_this,
+        MethodKind::Static if info.uses_this => {
+            return Err("A static helper cannot use $this".into())
+        }
+        MethodKind::Static => false,
+        MethodKind::Instance => true,
+    };
+    if instance && (class.is_none() || in_static || static_closure) {
+        return Err("An instance helper requires an instance method context".into());
+    }
+    if class.is_none() && options.method_kind != MethodKind::Auto {
+        return Err("Static/instance selection applies only to extracted methods".into());
+    }
+    let container = class.as_ref().unwrap_or(&root);
+    if container
+        .descendants()
+        .filter(|node| {
+            if class.is_some() {
+                kind(node) == Some(N::MethodDecl)
+            } else {
+                kind(node) == Some(N::FunctionDecl)
+            }
+        })
+        .filter_map(|node| {
+            node.children()
+                .find(|child| kind(child) == Some(N::Identifier))
+        })
+        .any(|identifier| identifier.text().to_string().eq_ignore_ascii_case(name))
+    {
+        return Err(format!(
+            "A {} named {name} already exists",
+            if class.is_some() {
+                "method"
+            } else {
+                "function"
+            }
+        ));
+    }
+    let parameters = formals
         .iter()
-        .map(|n| format!("${n}"))
+        .map(|name| format!("{}{name}", if by_reference { "&$" } else { "$" }))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let arguments = formals
+        .iter()
+        .map(|name| format!("${name}"))
         .collect::<Vec<_>>()
         .join(", ");
     let unit = indent_unit(text);
     let mut edits = EditSet::default();
-    // The call.
-    let call_target = match (&class, info.uses_this, in_static) {
-        (Some(_), true, _) => format!("$this->{name}({params})"),
-        (Some(_), false, _) => format!("self::{name}({params})"),
-        (None, _, _) => format!("{name}({params})"),
+    let target = if class.is_none() {
+        name.to_string()
+    } else if instance {
+        format!("$this->{name}")
+    } else {
+        format!("self::{name}")
     };
+    let call_target = format!("{target}({arguments})");
     let start = usize::from(fragment.start());
-    let call = match (expr.is_some(), info.outputs.as_slice()) {
+    let call = match (
+        expr.is_some(),
+        if by_reference {
+            &[][..]
+        } else {
+            info.outputs.as_slice()
+        },
+    ) {
         (true, _) => call_target.clone(),
         (false, []) => format!("{call_target};"),
         (false, [one]) => format!("${one} = {call_target};"),
@@ -776,6 +883,29 @@ pub fn extract_method(
         ),
     };
     edits.add(path, fragment, call);
+    let mut warnings = Vec::new();
+    if options.duplicates != DuplicateStrategy::None {
+        for duplicate in method_options::duplicates(
+            &scope,
+            statements.as_deref().unwrap_or_default(),
+            fragment,
+            options.duplicates,
+            &mut warnings,
+        ) {
+            let arguments = formals
+                .iter()
+                .map(|name| {
+                    duplicate
+                        .names
+                        .get(name)
+                        .map(|name| format!("${name}"))
+                        .ok_or_else(|| "Duplicate binding mapping is incomplete".to_string())
+                })
+                .collect::<Result<Vec<_>, _>>()?
+                .join(", ");
+            edits.add(path, duplicate.range, format!("{target}({arguments});"));
+        }
+    }
     // The body.
     let body_text = &text[fragment];
     let first_indent = String::new();
@@ -805,7 +935,11 @@ pub fn extract_method(
         None => {
             let fragment_indent = indent_at(text, start);
             let mut b = reindent(body_text, &fragment_indent, &body_indent);
-            match info.outputs.as_slice() {
+            match if by_reference {
+                &[][..]
+            } else {
+                info.outputs.as_slice()
+            } {
                 [] => {}
                 [one] => b.push_str(&format!("\n\n{body_indent}return ${one};")),
                 many => b.push_str(&format!(
@@ -824,9 +958,9 @@ pub fn extract_method(
         body = format!("{body_indent}// empty");
     }
     let header = match &class {
-        Some(_) if info.uses_this => format!("private function {name}({params})"),
-        Some(_) => format!("private static function {name}({params})"),
-        None => format!("function {name}({params})"),
+        Some(_) if instance => format!("private function {name}({parameters})"),
+        Some(_) => format!("private static function {name}({parameters})"),
+        None => format!("function {name}({parameters})"),
     };
     let declaration =
         format!("\n\n{decl_indent}{header}\n{decl_indent}{{\n{body}\n{decl_indent}}}");
@@ -836,7 +970,7 @@ pub fn extract_method(
         declaration
     };
     edits.add(path, range(insert_at, insert_at), declaration);
-    Ok(PhpRefactoring {
+    let result = PhpRefactoring {
         title: format!(
             "Extract {} {name}()",
             if class.is_some() {
@@ -846,6 +980,20 @@ pub fn extract_method(
             }
         ),
         ops: edits.into_ops()?,
-        warnings: Vec::new(),
-    })
+        warnings,
+    };
+    let mut changed = text.to_string();
+    let edits = result.edits_for(path);
+    for (range, replacement) in edits.iter().rev() {
+        changed.replace_range(
+            usize::from(range.start())..usize::from(range.end()),
+            replacement,
+        );
+    }
+    parse_ok(&changed).map_err(|error| format!("Extracted result is not valid PHP: {error}"))?;
+    Ok(result)
 }
+
+#[cfg(test)]
+#[path = "extract_method_tests.rs"]
+mod method_tests;
