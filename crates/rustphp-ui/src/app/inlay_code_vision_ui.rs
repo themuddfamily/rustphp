@@ -320,6 +320,7 @@ impl IdeApp {
     /// Runtime is passed explicitly so Root can integrate without borrow splitting.
     pub(super) fn code_vision_tick(&mut self, runtime: &mut Runtime, ctx: &egui::Context) {
         let usages_enabled = self.settings.editor.code_vision_usages;
+        let inheritors_enabled = self.settings.editor.preferences.code_vision_inheritors;
         #[cfg(feature = "python")]
         let options = Options {
             returns: self.settings.editor.inlay_return_hints,
@@ -331,7 +332,7 @@ impl IdeApp {
             return;
         };
         if self.tabs[index].state.language == Language::Php {
-            self.php_code_vision_tick(runtime, index, usages_enabled, ctx);
+            self.php_code_vision_tick(runtime, index, usages_enabled, inheritors_enabled, ctx);
             return;
         }
         #[cfg(feature = "python")]
@@ -483,9 +484,10 @@ impl IdeApp {
         runtime: &mut Runtime,
         index: usize,
         usages_enabled: bool,
+        inheritors_enabled: bool,
         ctx: &egui::Context,
     ) {
-        if !usages_enabled
+        if !(usages_enabled || inheritors_enabled)
             || self.safe_mode
             || self.settings.power_save_mode
             || self.tabs[index].state.is_large_file()
@@ -517,41 +519,56 @@ impl IdeApp {
             self.tabs[index].state.doc.version(),
         ));
         let generation = self.php_index.generation();
-        if runtime
-            .php_implementors
-            .as_ref()
-            .is_none_or(|(g, open, _, _)| *g != generation || *open != editors)
-        {
+        if !inheritors_enabled {
             if let Some((_, _, job, _)) = runtime.php_implementors.take() {
                 job.cancel();
             }
-            let (build, open) = self.php_vision_inputs();
-            let text = self.tabs[index_tab].state.doc.text();
-            let path_for_job = path.clone();
-            let job = rustphp_core::TaskManager::global()
-                .task("PHP implementor counts")
-                .hidden()
-                .spawn(move |progress| {
-                    progress.check()?;
-                    let result = Self::php_implementor_lenses(build, open, path_for_job, text);
-                    progress.check()?;
-                    Ok(result)
-                });
-            runtime.php_implementors = Some((generation, editors, job, None));
-        }
-        if let Some((_, _, job, cached)) = runtime.php_implementors.as_mut() {
-            if cached.is_none() {
-                if let Some(result) = job.try_result() {
-                    *cached = Some(result.unwrap_or_default());
+        } else {
+            if runtime
+                .php_implementors
+                .as_ref()
+                .is_none_or(|(g, open, _, _)| *g != generation || *open != editors)
+            {
+                if let Some((_, _, job, _)) = runtime.php_implementors.take() {
+                    job.cancel();
+                }
+                let (build, open) = self.php_vision_inputs();
+                let text = self.tabs[index_tab].state.doc.text();
+                let path_for_job = path.clone();
+                let job = rustphp_core::TaskManager::global()
+                    .task("PHP implementor counts")
+                    .hidden()
+                    .spawn(move |progress| {
+                        progress.check()?;
+                        let result = Self::php_implementor_lenses(build, open, path_for_job, text);
+                        progress.check()?;
+                        Ok(result)
+                    });
+                runtime.php_implementors = Some((generation, editors, job, None));
+            }
+            if let Some((_, _, job, cached)) = runtime.php_implementors.as_mut() {
+                if cached.is_none() {
+                    if let Some(result) = job.try_result() {
+                        *cached = Some(result.unwrap_or_default());
+                    }
                 }
             }
         }
-        let implementations = runtime
-            .php_implementors
-            .as_ref()
-            .and_then(|(_, _, _, cached)| cached.clone());
+        let implementations = if inheritors_enabled {
+            runtime
+                .php_implementors
+                .as_ref()
+                .and_then(|(_, _, _, cached)| cached.clone())
+        } else {
+            Some(Vec::new())
+        };
         let pending = implementations.is_none();
-        match self.php_code_vision_usages(index_tab) {
+        let usage_lenses = if usages_enabled {
+            self.php_code_vision_usages(index_tab)
+        } else {
+            Some(Vec::new())
+        };
+        match usage_lenses {
             Some(usages) => {
                 let state = &self.tabs[index_tab].state;
                 let php_implementors = implementations.unwrap_or_default();
@@ -974,6 +991,49 @@ mod tests {
 mod php_only_tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn php_inheritor_counts_work_without_usage_lenses_or_a_cached_index() {
+        let mut settings = Settings::default();
+        settings.editor.code_vision_usages = false;
+        settings.editor.preferences.code_vision_inheritors = true;
+        settings.php_language_server.automatic = false;
+        settings.php_language_server.engine = rustphp_settings::php_language_server::Engine::Native;
+        let mut app = IdeApp::new(settings, None);
+        for (name, source) in [
+            ("A.php", "<?php namespace App; class A implements Contract { public function run(): void {} }"),
+            ("B.php", "<?php namespace App; class B implements Contract { public function run(): void {} }"),
+            ("Contract.php", "<?php namespace App; interface Contract { public function run(): void; }"),
+        ] {
+            let mut state = EditorState::from_text(source, Language::Php);
+            state.path = Some(PathBuf::from("/cold/project/src").join(name));
+            app.push_tab(state);
+        }
+        let index = app.active.unwrap();
+        assert!(app.php_index.current().is_none());
+        let mut runtime = Runtime::default();
+        let ctx = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            app.code_vision_tick(&mut runtime, &ctx);
+            if let Some(display) = runtime.display_for(&app.tabs[index].state) {
+                if let Some(lens) = display
+                    .php_implementors
+                    .iter()
+                    .find(|lens| lens.name == "Contract")
+                {
+                    assert_eq!(lens.count, 2);
+                    assert!(display.usages.is_empty());
+                    break;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "PHP inheritor lenses were not published"
+            );
+            std::thread::yield_now();
+        }
+    }
 
     #[test]
     fn native_php_code_vision_tick_and_find_keep_working_without_python_analysis() {

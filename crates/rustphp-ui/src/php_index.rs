@@ -642,6 +642,9 @@ mod tests {
         let again = super::build(&root, &[root.join("legacy")], &cache, None);
         assert_eq!(again.stats.scanned, 0);
         assert_eq!(again.stats.symbols, build.stats.symbols);
+        assert!(again.index.files().iter().any(|file| {
+            file.origin == PhpOrigin::Project && file.path == root.join("app/Models/User.php")
+        }));
     }
 
     #[test]
