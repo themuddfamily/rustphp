@@ -337,3 +337,19 @@ fn phpdoc_shape_types_keep_source_namespace_without_rebinding_keys() {
     assert!(output[Path::new("/p/B.php")]
         .contains("array{value:\\Origin\\Value, optional?:\\Origin\\Value}"));
 }
+
+#[test]
+fn edit_ranges_deduplicate_deterministically_and_outer_rewrite_wins() {
+    let range = |start: u32, end: u32| TextRange::new(TextSize::from(start), TextSize::from(end));
+    let mut changes = Changes::new();
+    changes.insert(range(3, 4), "inner".into());
+    changes.insert(range(1, 5), "old".into());
+    changes.insert(range(1, 5), "outer".into());
+    changes.insert(range(1, 2), "same-start-inner".into());
+    changes.insert(range(6, 7), "tail".into());
+    assert_eq!(apply("012345678", range(0, 9), &changes), "0outer5tail78");
+    assert_eq!(
+        changes.into_edits().map(|(r, _)| r).collect::<Vec<_>>(),
+        [range(1, 2), range(1, 5), range(3, 4), range(6, 7)]
+    );
+}
