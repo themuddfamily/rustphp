@@ -1506,6 +1506,13 @@ class UsesFields {
     public function __construct() { $this->traitValue = 1; }
     public function change() { $this->traitValue++; }
 }
+trait PlainFields { public int $plainTrait = 0; }
+#[Frozen]
+class FrozenConsumer {
+    use PlainFields;
+    public function __construct() { $this->plainTrait = 1; }
+    public function change() { $this->plainTrait++; }
+}
 #[Frozen]
 class Promoted {
     public function __construct(public int $promoted = 0) { $this->promoted = 1; }
@@ -1525,7 +1532,7 @@ class Promoted {
         .collect();
     assert_eq!(
         names,
-        ["traitValue", "promoted"],
+        ["traitValue", "plainTrait", "promoted"],
         "{}",
         render(code, &problems)
     );

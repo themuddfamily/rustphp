@@ -73,7 +73,7 @@ fn policy(decl: &PhpSyntaxNode, names: &NameContext) -> Option<Option<WriteScope
 }
 
 impl Cx<'_> {
-    fn immutable_policy(&self, location: &Location) -> Option<WriteScope> {
+    fn immutable_policy(&self, location: &Location) -> Option<Option<WriteScope>> {
         let root = self.db.parse(&location.path)?.syntax_node();
         let decl = rustphp_syntax::php::query::covering_node(&root, location.range)
             .ancestors()
@@ -83,7 +83,7 @@ impl Cx<'_> {
         }
         let names = NameContext::at(&root, decl.text_range().start());
         if let Some(scope) = policy(&decl, &names) {
-            return scope;
+            return Some(scope);
         }
         let class = decl.ancestors().skip(1).find(|parent| {
             matches!(
@@ -91,7 +91,7 @@ impl Cx<'_> {
                 Some(N::ClassDecl | N::TraitDecl | N::EnumDecl)
             )
         })?;
-        policy(&class, &names).flatten()
+        policy(&class, &names)
     }
 
     /// Follow only writable storage paths. Mutating an object's own field
@@ -279,12 +279,30 @@ impl Cx<'_> {
         else {
             return;
         };
-        let Some(scope) = self.immutable_policy(&member.location) else {
+        let receiver_class = self
+            .known_classes(&receiver)
+            .and_then(|classes| classes.into_iter().next());
+        let own_policy = self.immutable_policy(&member.location);
+        let receiver_policy = receiver_class.as_ref().and_then(|class| {
+            let root = self.db.parse(&class.location.path)?.syntax_node();
+            let declaration = super::signature::declaration_at(&root, class.location.range)?;
+            policy(
+                &declaration,
+                &NameContext::at(&root, declaration.text_range().start()),
+            )
+        });
+        let receiver_policy_applies = own_policy.is_none() && receiver_policy.is_some();
+        let Some(Some(scope)) = own_policy.or(receiver_policy) else {
             return;
         };
         // Trait storage belongs to its effective consuming class. The member
         // location remains in the trait for the attribute lookup above.
-        let owner = if member.class.kind == ClassKind::Trait {
+        let owner = if receiver_policy_applies {
+            receiver_class
+                .as_ref()
+                .map(|class| class.fqn.clone())
+                .unwrap_or_else(|| member.class.fqn.clone())
+        } else if member.class.kind == ClassKind::Trait {
             self.db
                 .hierarchy(&receiver)
                 .into_iter()
