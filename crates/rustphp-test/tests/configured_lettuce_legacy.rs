@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Genuine untouched Lettuce 0.2.23 on an explicitly admitted Python 2.7 SDK.
 use rustphp_test::{Framework, Outcome, TestEvent, TestRun, TestRunOptions};
 use std::{

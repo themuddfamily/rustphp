@@ -17,6 +17,7 @@ use crate::behave::BehaveRun;
 #[cfg(feature = "python")]
 use crate::trial::TrialRun;
 
+#[cfg(feature = "python")]
 const REPORTER: &str = include_str!("reporter.py");
 #[cfg(feature = "python")]
 const PREFIX: &str = "##rustphp-test## ";
@@ -86,6 +87,7 @@ impl Framework {
 }
 
 /// True if `import pytest` succeeds in the interpreter (probe with a timeout).
+#[cfg(feature = "python")]
 pub fn pytest_available(interpreter: &Path) -> bool {
     run_ok(
         interpreter,
@@ -95,6 +97,7 @@ pub fn pytest_available(interpreter: &Path) -> bool {
 }
 
 /// True if `import behave` succeeds in the interpreter (probe with a timeout).
+#[cfg(feature = "python")]
 pub fn behave_available(interpreter: &Path) -> bool {
     run_ok(
         interpreter,
@@ -104,6 +107,7 @@ pub fn behave_available(interpreter: &Path) -> bool {
 }
 
 /// True if `import twisted.trial` succeeds in the interpreter (probe with a timeout).
+#[cfg(feature = "python")]
 pub fn trial_available(interpreter: &Path) -> bool {
     run_ok(
         interpreter,
@@ -112,6 +116,7 @@ pub fn trial_available(interpreter: &Path) -> bool {
     )
 }
 
+#[cfg(feature = "python")]
 fn run_ok(program: &Path, args: &[&str], timeout: Duration) -> bool {
     let Ok(mut child) = rustphp_core::interpreter_launch::interpreter_command(program)
         .args(args)
@@ -148,6 +153,7 @@ pub(crate) fn file_contains(path: &Path, needle: &str) -> bool {
 /// Structured INI header evidence: comments, values and continuations cannot
 /// impersonate a configuration section. Option diagnostics do not erase a real
 /// framework declaration; launching the framework owns configuration errors.
+#[cfg(feature = "python")]
 pub(crate) fn file_has_ini_section(path: &Path, expected: &str) -> bool {
     let Ok(source) = std::fs::read_to_string(path) else {
         return false;
@@ -160,6 +166,7 @@ pub(crate) fn file_has_ini_section(path: &Path, expected: &str) -> bool {
 }
 
 /// Config-file evidence that the project is set up for pytest.
+#[cfg(feature = "python")]
 pub fn project_uses_pytest(root: &Path) -> bool {
     crate::PytestConfiguration::load(root).path.is_some() || root.join("conftest.py").is_file()
 }
@@ -183,6 +190,7 @@ impl Framework {
     }
 }
 /// Pure configured preference; automatic probing remains the caller's background job.
+#[cfg(feature = "python")]
 pub fn configured_framework(root: &Path, preference: &str) -> Option<Framework> {
     Framework::from_key(preference).or_else(|| {
         if project_uses_pytest(root) {
@@ -200,6 +208,7 @@ pub fn configured_framework(root: &Path, preference: &str) -> Option<Framework> 
 /// pytest if the project is configured for it or the interpreter can import
 /// it (falls back to `python3`/`python` on PATH when no interpreter is given);
 /// otherwise unittest.
+#[cfg(feature = "python")]
 pub fn detect_framework(root: &Path, interpreter: Option<&Path>) -> Framework {
     if let Some(framework) = configured_framework(root, "auto") {
         return framework;
@@ -372,7 +381,7 @@ impl TestResult {
 /// (`-u <runner> …` or `-u -m <module> …`): the collector becomes the script
 /// and runs the reporter, debug bootstrap or runner module in-process, so the
 /// reporter plugins see the same process and `sys.setprofile` chain.
-#[cfg(any(feature = "python", test))]
+#[cfg(feature = "python")]
 fn runtime_types_args(args: &[String], collector: &Path, project_root: &Path) -> Vec<String> {
     let options = usize::from(args.first().is_some_and(|a| a == "-u"));
     rustphp_run::typecollect::wrap_args(
@@ -563,7 +572,7 @@ pub struct TestRun {
     debug_events: Option<crate::debug_events::DebugEvents>,
 }
 
-#[cfg(any(feature = "python", test))]
+#[cfg(feature = "python")]
 fn relative_target(root: &Path, target: &str) -> String {
     let (file_part, rest) = match target.split_once("::") {
         Some((f, r)) => (f, Some(r)),
@@ -598,7 +607,7 @@ fn absolute_target(root: &Path, target: &str) -> String {
 /// Whether unittest arguments ask for unittest's own discovery, as
 /// `python -m unittest discover` takes them: the word `discover` or a start
 /// directory, file pattern or top-level directory option (`-s`, `-p`, `-t`).
-#[cfg(any(feature = "python", test))]
+#[cfg(feature = "python")]
 fn unittest_discovery_requested(args: &[String]) -> bool {
     let mut args = args.iter();
     while let Some(a) = args.next() {
@@ -1140,7 +1149,7 @@ fn reporter_line(text: String, is_stderr: bool, project_root: &Path, events: &mu
     events.push(TestEvent::Output(text, is_stderr));
 }
 
-#[cfg(any(feature = "python", test))]
+#[cfg(feature = "python")]
 fn parse_reporter_event(json: &str, project_root: &Path) -> Option<TestEvent> {
     let v: serde_json::Value = serde_json::from_str(json.trim()).ok()?;
     let kind = v.get("event")?.as_str()?;
@@ -1870,6 +1879,7 @@ def test_never_runs_with_x():
     }
 
     #[test]
+    #[cfg(feature = "python")]
     fn runtime_type_collector_wraps_each_runner_command() {
         let c = Path::new("/r/rustphp_typecollect.py");
         let root = Path::new("/p");
@@ -2485,6 +2495,7 @@ def test_teardown_error(broken_teardown):
     }
 
     #[test]
+    #[cfg(feature = "python")]
     fn unittest_discovery_requests() {
         let args = |v: &[&str]| v.iter().map(|a| a.to_string()).collect::<Vec<String>>();
         for yes in [
@@ -3222,6 +3233,7 @@ commands = python -c "import sys; print('ACTUAL_TOX_BAD'); sys.exit(3)"
     }
 
     #[test]
+    #[cfg(feature = "python")]
     fn relative_targets() {
         let root = Path::new("/proj");
         assert_eq!(
@@ -3333,6 +3345,7 @@ commands = python -c "import sys; print('ACTUAL_TOX_BAD'); sys.exit(3)"
 
 /// Provision the same adapter for Debug/Coverage/Profile process launchers.
 /// Call only after project trust admission; returns the executable script path.
+#[cfg(feature = "python")]
 pub fn provision_reporter(directory: &Path) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(directory)?;
     for (name, content) in [
@@ -3365,7 +3378,7 @@ pub fn provision_reporter(directory: &Path) -> std::io::Result<PathBuf> {
     Ok(directory.join("rustphp_test_entry.py"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod framework_protocol_tests {
     use super::*;
     #[test]
@@ -3439,4 +3452,42 @@ pub fn provision_debugger_support(directory: &Path) -> anyhow::Result<()> {
         include_str!("debug_sitecustomize.py"),
     )?;
     Ok(())
+}
+
+// Compatibility entry points remain callable by shared launchers, but never
+// inspect Python configuration, locate an interpreter or provision scripts.
+#[cfg(not(feature = "python"))]
+pub fn provision_reporter(_directory: &Path) -> std::io::Result<PathBuf> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Python test execution requires the python feature",
+    ))
+}
+
+#[cfg(not(feature = "python"))]
+pub fn configured_framework(_root: &Path, _preference: &str) -> Option<Framework> {
+    None
+}
+
+#[cfg(not(feature = "python"))]
+pub fn project_uses_pytest(_root: &Path) -> bool {
+    false
+}
+
+#[cfg(not(feature = "python"))]
+pub fn pytest_available(_interpreter: &Path) -> bool {
+    false
+}
+#[cfg(not(feature = "python"))]
+pub fn behave_available(_interpreter: &Path) -> bool {
+    false
+}
+#[cfg(not(feature = "python"))]
+pub fn trial_available(_interpreter: &Path) -> bool {
+    false
+}
+
+#[cfg(not(feature = "python"))]
+pub fn detect_framework(_root: &Path, _interpreter: Option<&Path>) -> Framework {
+    Framework::Unittest
 }

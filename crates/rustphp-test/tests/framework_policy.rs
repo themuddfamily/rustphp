@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Configuration, selectors and discovery fixtures: no interpreter is executed.
 use rustphp_test::{configured_framework, tox_environment_plans, Framework, PytestConfiguration};
 #[cfg(feature = "python")]
