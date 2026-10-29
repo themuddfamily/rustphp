@@ -292,6 +292,7 @@ mod php_debug_ui;
 mod php_doc_ui;
 mod php_docs;
 mod php_editor_ui;
+mod php_file_sync_ui;
 mod php_format_ui;
 mod php_inspections_ui;
 mod php_native_ui;
@@ -12193,6 +12194,9 @@ impl IdeApp {
                                     .unwrap_or_default(),
                             )],
                         ));
+                        if path.extension().is_some_and(|extension| extension == "php") && path.is_file() {
+                            ui.label(crate::i18n::tr_static("A saved single-class PHP file with a matching name previews class and usage synchronization. Mismatched or multi-declaration files use a plain file rename."));
+                        }
                         let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(320.0));
                         r.request_focus();
                         if (r.lost_focus() || r.has_focus())
@@ -12214,6 +12218,10 @@ impl IdeApp {
                     });
                 if go && !name.trim().is_empty() {
                     let new_path = path.with_file_name(name.trim());
+                    if self.php_file_rename_preview(&path, &new_path) {
+                        self.focus_editor = true;
+                        return;
+                    }
                     let renamed = rustphp_vcs::RepositoryOperation::enter(&path, "Renaming file")
                         .and_then(|_operation| {
                             std::fs::rename(&path, &new_path)?;
