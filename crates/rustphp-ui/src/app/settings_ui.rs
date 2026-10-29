@@ -3309,13 +3309,13 @@ impl IdeApp {
                 }
             }
         }
-        ui.collapsing("PHP unchecked exceptions", |ui| {
-            ui.label("Fully qualified exception base classes; subclasses also need no @throws. Empty means all exceptions are checked.");
+        ui.collapsing(tr_static("PHP unchecked exceptions"), |ui| {
+            ui.label(tr_static("Fully qualified exception base classes; subclasses also need no @throws. Empty means all exceptions are checked."));
             let mut classes = i.php_unchecked_exceptions.join(", ");
             if ui.text_edit_singleline(&mut classes).changed() {
                 i.php_unchecked_exceptions = classes.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
             }
-            if ui.button("Restore default unchecked exceptions").clicked() {
+            if ui.button(tr_static("Restore default unchecked exceptions")).clicked() {
                 i.php_unchecked_exceptions = rustphp_settings::InspectionSettings::default().php_unchecked_exceptions;
             }
         });
