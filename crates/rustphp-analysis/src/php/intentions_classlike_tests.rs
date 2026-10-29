@@ -42,6 +42,14 @@ fn interface_and_enum_are_offered_only_in_valid_classlike_contexts() {
             "<?php namespace App; class Worker extends Missing<|>Type {}",
             vec!["class"],
         ),
+        (
+            "<?php namespace App; class Worker implements \\App\\Missing<|>Type {}",
+            vec!["interface"],
+        ),
+        (
+            "<?php namespace App; interface Worker extends \\App\\Missing<|>Type {}",
+            vec!["interface"],
+        ),
         ("<?php namespace App; new Missing<|>Type();", vec!["class"]),
         (
             "<?php namespace App; function run(Missing<|>Type $arg) {}",

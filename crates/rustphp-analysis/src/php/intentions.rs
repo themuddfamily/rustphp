@@ -801,7 +801,12 @@ impl Cx<'_> {
             return;
         }
         if let Some(name) = start.ancestors().find(|node| kind(node) == Some(N::Name)) {
-            if let Some(parent) = name.parent() {
+            if let Some(parent) = name.ancestors().skip(1).find(|node| {
+                matches!(
+                    kind(node),
+                    Some(N::ImplementsClause | N::ExtendsClause | N::NamedType)
+                )
+            }) {
                 let kinds: &[NewClassLike] = match kind(&parent) {
                     Some(N::ImplementsClause) => &[NewClassLike::Interface],
                     Some(N::ExtendsClause)

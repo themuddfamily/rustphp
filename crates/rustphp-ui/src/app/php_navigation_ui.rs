@@ -296,7 +296,7 @@ fn pest_extension_target(
                 .to_string()
                 .trim_start_matches('\\')
                 != "expect"
-            || method.text().to_string() != "extend"
+            || method.text() != "extend"
             || args.kind().node() != Some(N::ArgList)
         {
             return None;
