@@ -487,7 +487,7 @@ impl IdeApp {
         let mut open = true;
         let mut create = false;
         let mut cancel = false;
-        egui::Window::new("Create Test")
+        egui::Window::new(crate::i18n::tr_static("Create Test"))
             .collapsible(false)
             .resizable(true)
             .default_width(520.0)
@@ -497,7 +497,7 @@ impl IdeApp {
                     .num_columns(2)
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
-                        ui.label("Test framework");
+                        ui.label(crate::i18n::tr_static("Test framework"));
                         ui.horizontal(|ui| {
                             ui.radio_value(
                                 &mut state.test.flavour,
@@ -513,21 +513,21 @@ impl IdeApp {
                             ui.radio_value(&mut state.test.flavour, TestFlavour::Spec, "PHPSpec");
                         });
                         ui.end_row();
-                        ui.label("Test class / file name");
+                        ui.label(crate::i18n::tr_static("Test class / file name"));
                         ui.text_edit_singleline(&mut state.test.class);
                         ui.end_row();
-                        ui.label("Directory");
+                        ui.label(crate::i18n::tr_static("Directory"));
                         ui.text_edit_singleline(&mut state.directory);
                         ui.end_row();
                         if state.test.flavour == TestFlavour::PhpUnit {
-                            ui.label("Namespace");
+                            ui.label(crate::i18n::tr_static("Namespace"));
                             ui.text_edit_singleline(&mut state.test.namespace);
                             ui.end_row();
-                            ui.label("Superclass");
+                            ui.label(crate::i18n::tr_static("Superclass"));
                             ui.text_edit_singleline(&mut state.test.superclass);
                             ui.end_row();
                         }
-                        ui.label("Generate");
+                        ui.label(crate::i18n::tr_static("Generate"));
                         ui.horizontal(|ui| {
                             let (set_up, tear_down) = if state.test.flavour == TestFlavour::Pest {
                                 ("beforeEach", "afterEach")
@@ -540,7 +540,10 @@ impl IdeApp {
                         ui.end_row();
                     });
                 ui.separator();
-                ui.label(format!("Test methods for {}", state.test.subject));
+                ui.label(crate::i18n::tr_fmt(
+                    "Test methods for {subject}",
+                    &[("subject", &state.test.subject)],
+                ));
                 egui::ScrollArea::vertical()
                     .max_height(180.0)
                     .show(ui, |ui| {
@@ -550,8 +553,8 @@ impl IdeApp {
                     });
                 ui.separator();
                 ui.horizontal(|ui| {
-                    create = ui.button("OK").clicked();
-                    cancel = ui.button("Cancel").clicked();
+                    create = ui.button(crate::i18n::tr_static("OK")).clicked();
+                    cancel = ui.button(crate::i18n::tr_static("Cancel")).clicked();
                 });
             });
         if cancel || !open {
@@ -592,7 +595,9 @@ impl IdeApp {
     pub(super) fn page_php_test_frameworks(&mut self, ui: &mut egui::Ui) {
         let dim = self.theme.text_dim;
         let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
-            ui.label("Open a project to configure its PHP test frameworks.");
+            ui.label(crate::i18n::tr_static(
+                "Open a project to configure its PHP test frameworks.",
+            ));
             return;
         };
         if self
@@ -609,35 +614,35 @@ impl IdeApp {
         };
         let before = settings.clone();
         ui.label(
-            egui::RichText::new(format!(
-                "Detected: {}. Stored in .rustphp/php-test-frameworks.json; run configurations can override the configuration file, bootstrap, groups and suite.",
-                detected.map(|f| f.label()).unwrap_or("no PHPUnit or Pest")
+            egui::RichText::new(crate::i18n::tr_fmt(
+                "Detected: {framework}. Stored in .rustphp/php-test-frameworks.json; run configurations can override the configuration file, bootstrap, groups and suite.",
+                &[("framework", &detected.map(|f| f.label()).unwrap_or(crate::i18n::tr_static("no PHPUnit or Pest")))]
             ))
             .color(dim)
             .small(),
         );
         ui.add_space(6.0);
-        ui.strong("PHPUnit library");
+        ui.strong(crate::i18n::tr_static("PHPUnit library"));
         ui.horizontal(|ui| {
             ui.radio_value(
                 &mut settings.phpunit_source,
                 PhpUnitSource::Composer,
-                "Use Composer autoloader (vendor/bin/phpunit)",
+                crate::i18n::tr_static("Use Composer autoloader (vendor/bin/phpunit)"),
             );
             ui.radio_value(
                 &mut settings.phpunit_source,
                 PhpUnitSource::Phar,
-                "Path to phpunit.phar",
+                crate::i18n::tr_static("Path to phpunit.phar"),
             );
             ui.radio_value(
                 &mut settings.phpunit_source,
                 PhpUnitSource::Path,
-                "Executable / include path",
+                crate::i18n::tr_static("Executable / include path"),
             );
         });
         if settings.phpunit_source != PhpUnitSource::Composer {
             ui.horizontal(|ui| {
-                ui.label("Path:");
+                ui.label(crate::i18n::tr_static("Path:"));
                 ui.add(
                     egui::TextEdit::singleline(&mut settings.phpunit_path)
                         .desired_width(380.0)
@@ -649,28 +654,30 @@ impl IdeApp {
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
-                ui.label("Default configuration file");
+                ui.label(crate::i18n::tr_static("Default configuration file"));
                 ui.add(
                     egui::TextEdit::singleline(&mut settings.default_configuration)
                         .desired_width(380.0)
-                        .hint_text("blank: phpunit.xml / phpunit.xml.dist"),
+                        .hint_text(crate::i18n::tr_static(
+                            "blank: phpunit.xml / phpunit.xml.dist",
+                        )),
                 );
                 ui.end_row();
-                ui.label("Default bootstrap file");
+                ui.label(crate::i18n::tr_static("Default bootstrap file"));
                 ui.add(
                     egui::TextEdit::singleline(&mut settings.default_bootstrap)
                         .desired_width(380.0)
                         .hint_text("vendor/autoload.php"),
                 );
                 ui.end_row();
-                ui.label("Pest executable");
+                ui.label(crate::i18n::tr_static("Pest executable"));
                 ui.add(
                     egui::TextEdit::singleline(&mut settings.pest_path)
                         .desired_width(380.0)
-                        .hint_text("blank: vendor/bin/pest"),
+                        .hint_text(crate::i18n::tr_static("blank: vendor/bin/pest")),
                 );
                 ui.end_row();
-                let label = ui.label("Coverage driver");
+                let label = ui.label(crate::i18n::tr_static("Coverage driver"));
                 egui::ComboBox::from_id_salt("php_coverage_driver")
                     .selected_text(settings.coverage_driver.label())
                     .show_ui(ui, |ui| {
@@ -684,10 +691,10 @@ impl IdeApp {
                     })
                     .combo_labelled(&label);
                 ui.end_row();
-                ui.label("Parallel");
+                ui.label(crate::i18n::tr_static("Parallel"));
                 ui.checkbox(
                     &mut settings.parallel,
-                    "Run in parallel (ParaTest / pest --parallel)",
+                    crate::i18n::tr_static("Run in parallel (ParaTest / pest --parallel)"),
                 );
                 ui.end_row();
             });

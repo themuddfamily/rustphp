@@ -682,11 +682,13 @@ impl IdeApp {
     /// Settings › PHP › Quality Tools.
     pub(super) fn page_php_quality_tools(&mut self, ui: &mut egui::Ui) {
         let dim = self.theme.text_dim;
-        ui.heading("Quality Tools");
+        ui.heading(crate::i18n::tr_static("Quality Tools"));
         let Some((root, mut settings)) = self.php_quality_settings() else {
             ui.label(
-                egui::RichText::new("Open a project to configure its PHP quality tools.")
-                    .color(dim),
+                egui::RichText::new(crate::i18n::tr_static(
+                    "Open a project to configure its PHP quality tools.",
+                ))
+                .color(dim),
             );
             return;
         };
@@ -694,22 +696,28 @@ impl IdeApp {
         let interpreters = PhpInterpreterRegistry::load(&root).names();
         ui.label(
             egui::RichText::new(
-                "Tools run on the fly (on save and when the editor is idle) as inspections, in Code › Inspect Code, and as quick-fixes. Stored in .rustphp/php-quality-tools.json.",
+                crate::i18n::tr_static("Tools run on the fly (on save and when the editor is idle) as inspections, in Code › Inspect Code, and as quick-fixes. Stored in .rustphp/php-quality-tools.json."),
             )
             .color(dim)
             .small(),
         );
         ui.horizontal(|ui| {
-            let label = ui.label("External formatter (Reformat Code):");
+            let label = ui.label(crate::i18n::tr_static(
+                "External formatter (Reformat Code):",
+            ));
             egui::ComboBox::from_id_salt("php_external_formatter")
                 .selected_text(
                     settings
                         .external_formatter
                         .map(|t| t.label())
-                        .unwrap_or("None (built-in)"),
+                        .unwrap_or(crate::i18n::tr_static("None (built-in)")),
                 )
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut settings.external_formatter, None, "None (built-in)");
+                    ui.selectable_value(
+                        &mut settings.external_formatter,
+                        None,
+                        crate::i18n::tr_static("None (built-in)"),
+                    );
                     for tool in QualityTool::ALL.into_iter().filter(|t| t.fixes()) {
                         let label = if tool == QualityTool::Phpcs {
                             "PHP_CodeSniffer (phpcbf)"
@@ -734,16 +742,16 @@ impl IdeApp {
             .id_salt(("php_quality_tool", tool.id()))
             .default_open(config.enabled)
             .show(ui, |ui| {
-                ui.checkbox(&mut config.enabled, "Enabled");
-                ui.checkbox(&mut config.on_the_fly, "Run on the fly (on save / idle)");
+                ui.checkbox(&mut config.enabled, crate::i18n::tr_static("Enabled"));
+                ui.checkbox(&mut config.on_the_fly, crate::i18n::tr_static("Run on the fly (on save / idle)"));
                 egui::Grid::new(("php_quality_grid", tool.id()))
                     .num_columns(2)
                     .spacing([12.0, 4.0])
                     .show(ui, |ui| {
-                        let label = ui.label("Interpreter");
+                        let label = ui.label(crate::i18n::tr_static("Interpreter"));
                         egui::ComboBox::from_id_salt(("php_quality_interpreter", tool.id()))
                             .selected_text(if config.interpreter.is_empty() {
-                                "Project Default"
+                                crate::i18n::tr_static("Project Default")
                             } else {
                                 config.interpreter.as_str()
                             })
@@ -751,7 +759,7 @@ impl IdeApp {
                                 ui.selectable_value(
                                     &mut config.interpreter,
                                     String::new(),
-                                    "Project Default",
+                                    crate::i18n::tr_static("Project Default"),
                                 );
                                 for name in &interpreters {
                                     ui.selectable_value(
@@ -765,11 +773,11 @@ impl IdeApp {
                         ui.end_row();
                         let field =
                             |ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str| {
-                                ui.label(label);
+                                ui.label(crate::i18n::tr(label));
                                 ui.add(
                                     egui::TextEdit::singleline(value)
                                         .desired_width(340.0)
-                                        .hint_text(hint),
+                                        .hint_text(crate::i18n::tr(hint)),
                                 );
                                 ui.end_row();
                             };
@@ -777,7 +785,7 @@ impl IdeApp {
                             ui,
                             "Path",
                             &mut config.path,
-                            &format!("blank: vendor/bin/{}", tool.binary()),
+                            &crate::i18n::tr_fmt("blank: vendor/bin/{binary}", &[("binary", &tool.binary())]),
                         );
                         field(
                             ui,
@@ -810,10 +818,10 @@ impl IdeApp {
                                 );
                                 ui.label("");
                                 ui.horizontal(|ui| {
-                                    ui.checkbox(&mut config.show_sniff, "Show sniff names");
+                                    ui.checkbox(&mut config.show_sniff, crate::i18n::tr_static("Show sniff names"));
                                     ui.checkbox(
                                         &mut config.warnings_as_weak,
-                                        "Warnings as weak warnings",
+                                        crate::i18n::tr_static("Warnings as weak warnings"),
                                     );
                                 });
                                 ui.end_row();
@@ -826,7 +834,7 @@ impl IdeApp {
                                     "@PSR12, @PER-CS, @Symfony, @PhpCsFixer",
                                 );
                                 ui.label("");
-                                ui.checkbox(&mut config.allow_risky, "Allow risky rules");
+                                ui.checkbox(&mut config.allow_risky, crate::i18n::tr_static("Allow risky rules"));
                                 ui.end_row();
                             }
                             QualityTool::Phpstan => {
@@ -836,12 +844,12 @@ impl IdeApp {
                             QualityTool::Psalm => {
                                 ui.label("");
                                 ui.horizontal(|ui| {
-                                    ui.checkbox(&mut config.show_info, "Show info");
+                                    ui.checkbox(&mut config.show_info, crate::i18n::tr_static("Show info"));
                                     ui.checkbox(
                                         &mut config.find_unused,
-                                        "Find unused code (batch)",
+                                        crate::i18n::tr_static("Find unused code (batch)"),
                                     );
-                                    ui.label("Threads");
+                                    ui.label(crate::i18n::tr_static("Threads"));
                                     ui.add(egui::DragValue::new(&mut config.threads).range(1..=64));
                                 });
                                 ui.end_row();
@@ -864,12 +872,12 @@ impl IdeApp {
                             }
                             QualityTool::Rector => {
                                 ui.label("");
-                                ui.label("Proposed changes show as annotations with their diff; \"Fix the file with Rector\" applies them.");
+                                ui.label(crate::i18n::tr_static("Proposed changes show as annotations with their diff; \"Fix the file with Rector\" applies them."));
                                 ui.end_row();
                             }
                             QualityTool::Deptrac => {
                                 ui.label("");
-                                ui.label("Layer violations of deptrac.yaml show as annotations (whole-project analysis).");
+                                ui.label(crate::i18n::tr_static("Layer violations of deptrac.yaml show as annotations (whole-project analysis)."));
                                 ui.end_row();
                             }
                         }
@@ -879,12 +887,12 @@ impl IdeApp {
                             &mut config.memory_limit,
                             "e.g. 1G or -1",
                         );
-                        ui.label("Timeout (s)");
+                        ui.label(crate::i18n::tr_static("Timeout (s)"));
                         ui.add(egui::DragValue::new(&mut config.timeout_secs).range(1..=3600));
                         ui.end_row();
                     });
                 if matches!(tool, QualityTool::Phpstan | QualityTool::Psalm)
-                    && ui.button("Generate / update baseline").clicked()
+                    && ui.button(crate::i18n::tr_static("Generate / update baseline")).clicked()
                 {
                     baseline = Some(tool);
                 }

@@ -385,8 +385,10 @@ impl ComposerPanel {
         }
         let Some(root) = self.project.clone() else {
             ui.label(
-                egui::RichText::new("Open a project to manage its Composer packages.")
-                    .color(theme.text_dim),
+                egui::RichText::new(crate::i18n::tr_static(
+                    "Open a project to manage its Composer packages.",
+                ))
+                .color(theme.text_dim),
             );
             return events;
         };
@@ -398,7 +400,10 @@ impl ComposerPanel {
             };
             if !has_manifest {
                 if ui
-                    .add_enabled(exe.is_some(), egui::Button::new("Initialize Composer"))
+                    .add_enabled(
+                        exe.is_some(),
+                        egui::Button::new(crate::i18n::tr_static("Initialize Composer")),
+                    )
                     .on_hover_text("composer init")
                     .clicked()
                 {
@@ -426,15 +431,21 @@ impl ComposerPanel {
                 }
             } else {
                 if ui
-                    .add_enabled(exe.is_some(), egui::Button::new("Install"))
+                    .add_enabled(
+                        exe.is_some(),
+                        egui::Button::new(crate::i18n::tr_static("Install")),
+                    )
                     .on_hover_text("composer install")
                     .clicked()
                 {
                     run(&mut events, ComposerAction::Install);
                 }
                 if ui
-                    .add_enabled(exe.is_some(), egui::Button::new("Update"))
-                    .on_hover_text("composer update (all packages)")
+                    .add_enabled(
+                        exe.is_some(),
+                        egui::Button::new(crate::i18n::tr_static("Update")),
+                    )
+                    .on_hover_text(crate::i18n::tr_static("composer update (all packages)"))
                     .clicked()
                 {
                     run(
@@ -445,14 +456,20 @@ impl ComposerPanel {
                     );
                 }
                 if ui
-                    .add_enabled(exe.is_some(), egui::Button::new("Dump autoload"))
+                    .add_enabled(
+                        exe.is_some(),
+                        egui::Button::new(crate::i18n::tr_static("Dump autoload")),
+                    )
                     .on_hover_text("composer dump-autoload --optimize")
                     .clicked()
                 {
                     run(&mut events, ComposerAction::DumpAutoload { optimize: true });
                 }
                 if ui
-                    .add_enabled(exe.is_some(), egui::Button::new("Validate"))
+                    .add_enabled(
+                        exe.is_some(),
+                        egui::Button::new(crate::i18n::tr_static("Validate")),
+                    )
                     .on_hover_text("composer validate")
                     .clicked()
                 {
@@ -461,20 +478,28 @@ impl ComposerPanel {
                 if ui
                     .add_enabled(
                         self.audit_rx.is_none(),
-                        egui::Button::new("Check vulnerabilities"),
+                        egui::Button::new(crate::i18n::tr_static("Check vulnerabilities")),
                     )
-                    .on_hover_text("Check composer.lock against OSV (Packagist) and composer audit")
+                    .on_hover_text(crate::i18n::tr_static(
+                        "Check composer.lock against OSV (Packagist) and composer audit",
+                    ))
                     .clicked()
                 {
                     self.check_vulnerabilities();
                 }
             }
-            if ui.button("⟳").on_hover_text("Refresh").clicked() {
+            if ui
+                .button("⟳")
+                .on_hover_text(crate::i18n::tr_static("Refresh"))
+                .clicked()
+            {
                 self.refresh();
             }
             if ui
-                .button("⚙ Settings")
-                .on_hover_text("Languages & Frameworks › PHP › Composer")
+                .button(crate::i18n::tr_static("⚙ Settings"))
+                .on_hover_text(crate::i18n::tr_static(
+                    "Languages & Frameworks › PHP › Composer",
+                ))
                 .clicked()
             {
                 events.push(ComposerEvent::OpenSettings);
@@ -512,7 +537,7 @@ impl ComposerPanel {
             if has_manifest {
                 ui.colored_label(theme.error, e);
             } else {
-                ui.label(egui::RichText::new("This project has no composer.json. Initialize Composer to manage its dependencies.").color(theme.text_dim));
+                ui.label(egui::RichText::new(crate::i18n::tr_static("This project has no composer.json. Initialize Composer to manage its dependencies.")).color(theme.text_dim));
             }
         }
         egui::Panel::left("composer_pkg_list")
@@ -529,16 +554,16 @@ impl ComposerPanel {
         self.poll();
         let mut changed = false;
         ui.group(|ui| {
-            ui.label(egui::RichText::new("Settings › PHP › Composer").strong());
+            ui.label(egui::RichText::new(crate::i18n::tr_static("Settings › PHP › Composer")).strong());
             ui.horizontal(|ui| {
-                ui.label("Composer:");
+                ui.label(crate::i18n::tr_static("Composer:"));
                 let current = match &self.settings.executable {
                     ComposerChoice::Auto => "Detect (project composer.phar, then system composer)",
                     ComposerChoice::Phar { .. } => "composer.phar",
                     ComposerChoice::Executable { .. } => "Composer executable",
                     ComposerChoice::Interpreter { .. } => "Through the project PHP interpreter",
                 };
-                egui::ComboBox::from_id_salt("composer_exe_kind").selected_text(current).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("composer_exe_kind").selected_text(crate::i18n::tr_static(current)).show_ui(ui, |ui| {
                     let choices = [
                         (ComposerChoice::Auto, "Detect (project composer.phar, then system composer)"),
                         (ComposerChoice::Phar { path: "composer.phar".into() }, "composer.phar"),
@@ -547,17 +572,17 @@ impl ComposerPanel {
                     ];
                     for (choice, label) in choices {
                         let same = std::mem::discriminant(&choice) == std::mem::discriminant(&self.settings.executable);
-                        if ui.selectable_label(same, label).clicked() && !same {
+                        if ui.selectable_label(same, crate::i18n::tr(label)).clicked() && !same {
                             self.settings.executable = choice;
                             changed = true;
                         }
                     }
-                }).combo_named("Composer executable");
+                }).combo_named(crate::i18n::tr_static("Composer executable"));
             });
             match &mut self.settings.executable {
                 ComposerChoice::Phar { path } | ComposerChoice::Executable { path } => {
                     ui.horizontal(|ui| {
-                        ui.label("Path:");
+                        ui.label(crate::i18n::tr_static("Path:"));
                         let mut text = path.display().to_string();
                         if ui.add(egui::TextEdit::singleline(&mut text).desired_width(360.0)).changed() {
                             *path = PathBuf::from(text);
@@ -567,14 +592,14 @@ impl ComposerPanel {
                 }
                 ComposerChoice::Interpreter { phar } => {
                     ui.horizontal(|ui| {
-                        ui.label("composer.phar (optional):");
+                        ui.label(crate::i18n::tr_static("composer.phar (optional):"));
                         let mut text = phar.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-                        if ui.add(egui::TextEdit::singleline(&mut text).desired_width(300.0).hint_text("empty: the environment's composer")).changed() {
+                        if ui.add(egui::TextEdit::singleline(&mut text).desired_width(300.0).hint_text(crate::i18n::tr_static("empty: the environment's composer"))).changed() {
                             *phar = (!text.trim().is_empty()).then(|| PathBuf::from(text.trim()));
                             changed = true;
                         }
                         if self.launcher.is_none() {
-                            ui.colored_label(theme.warning, "No project PHP interpreter: detection is used");
+                            ui.colored_label(theme.warning, crate::i18n::tr_static("No project PHP interpreter: detection is used"));
                         }
                     });
                 }
@@ -582,7 +607,7 @@ impl ComposerPanel {
             }
             if matches!(self.settings.executable, ComposerChoice::Phar { .. } | ComposerChoice::Auto) {
                 ui.horizontal(|ui| {
-                    ui.label("PHP for composer.phar:");
+                    ui.label(crate::i18n::tr_static("PHP for composer.phar:"));
                     let mut text = self.settings.php.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
                     if ui.add(egui::TextEdit::singleline(&mut text).desired_width(300.0).hint_text("php on PATH")).changed() {
                         self.settings.php = (!text.trim().is_empty()).then(|| PathBuf::from(text.trim()));
@@ -591,12 +616,12 @@ impl ComposerPanel {
                 });
             }
             ui.horizontal(|ui| {
-                if ui.add_enabled(self.download_rx.is_none(), egui::Button::new("Download composer.phar")).on_hover_text("Download the latest stable composer.phar from getcomposer.org into the project (checksum verified)").clicked() {
+                if ui.add_enabled(self.download_rx.is_none(), egui::Button::new(crate::i18n::tr_static("Download composer.phar"))).on_hover_text(crate::i18n::tr_static("Download the latest stable composer.phar from getcomposer.org into the project (checksum verified)")).clicked() {
                     let dir = root.to_path_buf();
                     self.exe_status = Some("Downloading composer.phar…".into());
                     self.download_rx = Some(spawn(move || composer::download_phar(&dir).map_err(|e| format!("{e:#}"))));
                 }
-                if ui.add_enabled(self.exe_check_rx.is_none(), egui::Button::new("Test")).on_hover_text("composer --version").clicked() {
+                if ui.add_enabled(self.exe_check_rx.is_none(), egui::Button::new(crate::i18n::tr_static("Test"))).on_hover_text("composer --version").clicked() {
                     if !self.trusted {
                         self.exe_status = Some(UNTRUSTED.into());
                     } else if let Some(exe) = self.executable() {
@@ -610,9 +635,9 @@ impl ComposerPanel {
                     ui.label(egui::RichText::new(s).small().color(theme.text_dim));
                 }
             });
-            changed |= ui.checkbox(&mut self.settings.synchronize_ide_settings, "Synchronize IDE settings with composer.json").on_hover_text("PSR-4 roots become source/test roots with namespace prefixes; language level from require.php; vendor excluded from project code; frameworks detected").changed();
-            changed |= ui.checkbox(&mut self.settings.add_packages_as_libraries, "Add packages as libraries").changed();
-            changed |= ui.checkbox(&mut self.settings.check_vulnerabilities, "Check composer.lock for vulnerabilities after changes").changed();
+            changed |= ui.checkbox(&mut self.settings.synchronize_ide_settings, crate::i18n::tr_static("Synchronize IDE settings with composer.json")).on_hover_text(crate::i18n::tr_static("PSR-4 roots become source/test roots with namespace prefixes; language level from require.php; vendor excluded from project code; frameworks detected")).changed();
+            changed |= ui.checkbox(&mut self.settings.add_packages_as_libraries, crate::i18n::tr_static("Add packages as libraries")).changed();
+            changed |= ui.checkbox(&mut self.settings.check_vulnerabilities, crate::i18n::tr_static("Check composer.lock for vulnerabilities after changes")).changed();
             if self.settings.synchronize_ide_settings {
                 if let Ok(manifest) = composer::ComposerJson::load(root) {
                     let sync = composer::ide_sync(root, &manifest);
@@ -620,13 +645,11 @@ impl ComposerPanel {
                     let roots: Vec<String> = sync.source_roots.iter().map(|(p, ns)| format!("{} ({ns})", rel(p))).collect();
                     let tests: Vec<String> = sync.test_roots.iter().map(|(p, ns)| format!("{} ({ns})", rel(p))).collect();
                     let dim = |t: String| egui::RichText::new(t).small().color(theme.text_dim);
-                    ui.label(dim(format!("Sources: {}", if roots.is_empty() { "—".into() } else { roots.join(", ") })));
-                    ui.label(dim(format!("Tests: {}", if tests.is_empty() { "—".into() } else { tests.join(", ") })));
-                    ui.label(dim(format!(
-                        "Language level: {} · Excluded: {} · Frameworks: {}",
-                        sync.language_level.as_deref().unwrap_or("—"),
-                        sync.excluded.iter().map(|p| rel(p)).collect::<Vec<_>>().join(", "),
-                        if sync.frameworks.is_empty() { "—".to_string() } else { sync.frameworks.join(", ") }
+                    ui.label(dim(crate::i18n::tr_fmt("Sources: {roots}", &[("roots", &if roots.is_empty() { "—".into() } else { roots.join(", ") })])));
+                    ui.label(dim(crate::i18n::tr_fmt("Tests: {roots}", &[("roots", &if tests.is_empty() { "—".into() } else { tests.join(", ") })])));
+                    ui.label(dim(crate::i18n::tr_fmt(
+                        "Language level: {level} · Excluded: {excluded} · Frameworks: {frameworks}",
+                        &[("level", &sync.language_level.as_deref().unwrap_or("—")), ("excluded", &sync.excluded.iter().map(|p| rel(p)).collect::<Vec<_>>().join(", ")), ("frameworks", &if sync.frameworks.is_empty() { "—".to_string() } else { sync.frameworks.join(", ") })],
                     )));
                 }
             }
@@ -640,15 +663,23 @@ impl ComposerPanel {
         ui.horizontal(|ui| {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Filter, or search Packagist…")
+                    .hint_text(crate::i18n::tr_static("Filter, or search Packagist…"))
                     .desired_width(220.0),
             );
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (ui.button("Search Packagist").clicked() || enter) && self.filter.trim().len() >= 2 {
+            if (ui
+                .button(crate::i18n::tr_static("Search Packagist"))
+                .clicked()
+                || enter)
+                && self.filter.trim().len() >= 2
+            {
                 let q = self.filter.trim().to_string();
                 self.search_packagist(&q);
             }
-            ui.checkbox(&mut self.show_transitive, "Transitive");
+            ui.checkbox(
+                &mut self.show_transitive,
+                crate::i18n::tr_static("Transitive"),
+            );
         });
         let filter = self.filter.trim().to_lowercase();
         let mut select: Option<String> = None;
@@ -657,7 +688,10 @@ impl ComposerPanel {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if self.packages.is_empty() && self.packages_rx.is_some() {
-                    ui.label(egui::RichText::new("Loading packages…").color(theme.text_dim));
+                    ui.label(
+                        egui::RichText::new(crate::i18n::tr_static("Loading packages…"))
+                            .color(theme.text_dim),
+                    );
                 }
                 let rows: Vec<(String, String, &'static str, Option<String>, bool)> = self
                     .packages
@@ -670,7 +704,7 @@ impl ComposerPanel {
                         (
                             p.package.name.clone(),
                             p.package.version.clone(),
-                            p.dependency.label(),
+                            crate::i18n::tr_static(p.dependency.label()),
                             self.outdated.get(&p.package.name).map(|o| o.latest.clone()),
                             p.installed,
                         )
@@ -712,7 +746,7 @@ impl ComposerPanel {
                         text_color,
                     );
                     let shown = if version.is_empty() {
-                        "not installed".to_string()
+                        crate::i18n::tr_static("not installed").to_string()
                     } else if installed {
                         version.clone()
                     } else {
@@ -792,9 +826,9 @@ impl ComposerPanel {
     ) {
         let Some(name) = self.selected.clone() else {
             ui.label(
-                egui::RichText::new(
+                egui::RichText::new(crate::i18n::tr_static(
                     "Select a package to see its details, or search Packagist to add one.",
-                )
+                ))
                 .color(theme.text_dim),
             );
             return;
@@ -809,11 +843,11 @@ impl ComposerPanel {
             ui.label(format!(
                 "{} · {}{}",
                 if p.package.version.is_empty() {
-                    "not installed".to_string()
+                    crate::i18n::tr_static("not installed").to_string()
                 } else {
                     p.package.version.clone()
                 },
-                p.dependency.label(),
+                crate::i18n::tr_static(p.dependency.label()),
                 p.constraint
                     .as_ref()
                     .map(|c| format!(" · composer.json: {c}"))
@@ -826,9 +860,12 @@ impl ComposerPanel {
                 ui.colored_label(
                     theme.warning,
                     if replacement.is_empty() {
-                        "Abandoned".to_string()
+                        crate::i18n::tr_static("Abandoned").to_string()
                     } else {
-                        format!("Abandoned: use {replacement}")
+                        crate::i18n::tr_fmt(
+                            "Abandoned: use {replacement}",
+                            &[("replacement", &replacement)],
+                        )
                     },
                 );
             }
@@ -838,11 +875,17 @@ impl ComposerPanel {
                 ui.label(&d.description);
             }
             ui.label(
-                egui::RichText::new(format!("Latest: {}", d.latest_stable().unwrap_or("—")))
-                    .color(theme.text_dim),
+                egui::RichText::new(crate::i18n::tr_fmt(
+                    "Latest: {version}",
+                    &[("version", &d.latest_stable().unwrap_or("—"))],
+                ))
+                .color(theme.text_dim),
             );
         } else if self.details_rx.is_some() {
-            ui.label(egui::RichText::new("Loading from Packagist…").color(theme.text_dim));
+            ui.label(
+                egui::RichText::new(crate::i18n::tr_static("Loading from Packagist…"))
+                    .color(theme.text_dim),
+            );
         }
         if let Some(e) = &self.details_error {
             ui.label(egui::RichText::new(e).small().color(theme.text_dim));
@@ -865,7 +908,11 @@ impl ComposerPanel {
             .flatten()
             .collect();
             for (label, url) in urls {
-                if ui.link(label).on_hover_text(&url).clicked() {
+                if ui
+                    .link(crate::i18n::tr(label))
+                    .on_hover_text(&url)
+                    .clicked()
+                {
                     events.push(ComposerEvent::OpenUrl(url));
                 }
             }
@@ -879,7 +926,7 @@ impl ComposerPanel {
             Some(p) if p.dependency.is_direct() => {
                 ui.horizontal(|ui| {
                     if ui
-                        .button("Update")
+                        .button(crate::i18n::tr_static("Update"))
                         .on_hover_text(format!("composer update {name}"))
                         .clicked()
                     {
@@ -888,7 +935,10 @@ impl ComposerPanel {
                         }));
                     }
                     if ui
-                        .button(egui::RichText::new("Remove").color(theme.error))
+                        .button(
+                            egui::RichText::new(crate::i18n::tr_static("Remove"))
+                                .color(theme.error),
+                        )
                         .on_hover_text(format!("composer remove {name}"))
                         .clicked()
                     {
@@ -901,9 +951,11 @@ impl ComposerPanel {
             }
             Some(_) => {
                 ui.label(
-                    egui::RichText::new("Transitive dependency (required by other packages)")
-                        .small()
-                        .color(theme.text_dim),
+                    egui::RichText::new(crate::i18n::tr_static(
+                        "Transitive dependency (required by other packages)",
+                    ))
+                    .small()
+                    .color(theme.text_dim),
                 );
             }
             None => {}
@@ -911,7 +963,7 @@ impl ComposerPanel {
         // Require (add, or change the constraint of) the package.
         if !composer::manifest::is_platform_package(&name) {
             ui.horizontal(|ui| {
-                ui.label("Version:");
+                ui.label(crate::i18n::tr_static("Version:"));
                 let versions: Vec<String> = self
                     .details
                     .as_ref()
@@ -927,7 +979,7 @@ impl ComposerPanel {
                         if ui
                             .selectable_label(
                                 self.require_version.is_empty(),
-                                "latest (Composer picks)",
+                                crate::i18n::tr_static("latest (Composer picks)"),
                             )
                             .clicked()
                         {
@@ -952,7 +1004,7 @@ impl ComposerPanel {
                             }
                         }
                     })
-                    .combo_named("Version constraint");
+                    .combo_named(crate::i18n::tr_static("Version constraint"));
                 ui.checkbox(&mut self.require_dev, "--dev");
                 let verb = if row.as_ref().is_some_and(|r| r.dependency.is_direct()) {
                     "Change version"
@@ -986,18 +1038,23 @@ impl ComposerPanel {
             ui.separator();
             ui.colored_label(
                 theme.error,
-                format!(
-                    "{} known vulnerabilit{} in {}",
-                    v.advisories.len(),
-                    if v.advisories.len() == 1 { "y" } else { "ies" },
-                    v.version
+                crate::i18n::tr_fmt(
+                    if v.advisories.len() == 1 {
+                        "{count} known vulnerability in {version}"
+                    } else {
+                        "{count} known vulnerabilities in {version}"
+                    },
+                    &[("count", &v.advisories.len()), ("version", &v.version)],
                 ),
             );
             if let Some(fix) = &v.upgrade_to {
                 let manifest = composer::ComposerJson::load(root).ok();
                 if let Some(action) = v.upgrade_action(manifest.as_ref()) {
                     if ui
-                        .button(format!("Upgrade to {fix}"))
+                        .button(crate::i18n::tr_fmt(
+                            "Upgrade to {version}",
+                            &[("version", &fix)],
+                        ))
                         .on_hover_text(action.label())
                         .clicked()
                     {
@@ -1027,7 +1084,10 @@ impl ComposerPanel {
                                 Some(link) => {
                                     if ui
                                         .link(title)
-                                        .on_hover_text(format!("Affected: {}", a.affected))
+                                        .on_hover_text(crate::i18n::tr_fmt(
+                                            "Affected: {versions}",
+                                            &[("versions", &a.affected)],
+                                        ))
                                         .clicked()
                                     {
                                         events.push(ComposerEvent::OpenUrl(link.clone()));

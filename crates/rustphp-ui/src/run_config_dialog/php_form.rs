@@ -6,12 +6,12 @@ use rustphp_project::configuration_types::ConfigurationSpec;
 use rustphp_project::php_run::PhpDirective;
 
 fn text_row(ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str) -> bool {
-    ui.label(label);
+    ui.label(crate::i18n::tr(label));
     let changed = ui
         .add(
             egui::TextEdit::singleline(text)
                 .desired_width(FIELD_WIDTH)
-                .hint_text(hint),
+                .hint_text(crate::i18n::tr(hint)),
         )
         .changed();
     ui.end_row();
@@ -20,7 +20,9 @@ fn text_row(ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str) -> bo
 
 /// `name=value` per line ⇄ the ordered `-d` directives.
 fn directives_row(ui: &mut egui::Ui, directives: &mut Vec<PhpDirective>) -> bool {
-    ui.label("Directives (-d name=value, one per line)");
+    ui.label(crate::i18n::tr_static(
+        "Directives (-d name=value, one per line)",
+    ));
     let mut text = directives
         .iter()
         .map(|directive| format!("{}={}", directive.name, directive.value))
@@ -61,9 +63,12 @@ pub(super) fn interpreter_choice(spec: &ConfigurationSpec) -> String {
     if !spec.php.interpreter_id.trim().is_empty() {
         spec.php.interpreter_id.clone()
     } else if !spec.executable.as_os_str().is_empty() {
-        format!("Executable: {}", spec.executable.display())
+        crate::i18n::tr_fmt(
+            "Executable: {path}",
+            &[("path", &spec.executable.display())],
+        )
     } else {
-        PROJECT_DEFAULT.into()
+        crate::i18n::tr_static(PROJECT_DEFAULT).into()
     }
 }
 
@@ -71,7 +76,7 @@ const PROJECT_DEFAULT: &str = "Project Default (Settings › PHP)";
 
 fn interpreter_rows(ui: &mut egui::Ui, spec: &mut ConfigurationSpec, names: &[String]) -> bool {
     let mut changed = false;
-    let label = ui.label("Interpreter");
+    let label = ui.label(crate::i18n::tr_static("Interpreter"));
     let missing = !spec.php.interpreter_id.trim().is_empty()
         && !names
             .iter()
@@ -82,7 +87,10 @@ fn interpreter_rows(ui: &mut egui::Ui, spec: &mut ConfigurationSpec, names: &[St
         .show_ui(ui, |ui| {
             let default =
                 spec.php.interpreter_id.is_empty() && spec.executable.as_os_str().is_empty();
-            if ui.selectable_label(default, PROJECT_DEFAULT).clicked() {
+            if ui
+                .selectable_label(default, crate::i18n::tr_static(PROJECT_DEFAULT))
+                .clicked()
+            {
                 spec.php.interpreter_id.clear();
                 spec.executable = PathBuf::new();
                 changed = true;
@@ -102,18 +110,23 @@ fn interpreter_rows(ui: &mut egui::Ui, spec: &mut ConfigurationSpec, names: &[St
     if missing {
         ui.label("");
         ui.label(
-            egui::RichText::new("This interpreter is not configured (Settings › PHP)").small(),
+            egui::RichText::new(crate::i18n::tr_static(
+                "This interpreter is not configured (Settings › PHP)",
+            ))
+            .small(),
         );
         ui.end_row();
     }
     if spec.php.interpreter_id.trim().is_empty() {
         let mut path = spec.executable.display().to_string();
-        ui.label("PHP executable");
+        ui.label(crate::i18n::tr_static("PHP executable"));
         if ui
             .add(
                 egui::TextEdit::singleline(&mut path)
                     .desired_width(FIELD_WIDTH)
-                    .hint_text("blank: the project interpreter, else php on PATH"),
+                    .hint_text(crate::i18n::tr_static(
+                        "blank: the project interpreter, else php on PATH",
+                    )),
             )
             .changed()
         {
@@ -131,15 +144,15 @@ fn xdebug_rows(ui: &mut egui::Ui, spec: &mut ConfigurationSpec) -> bool {
     ui.label("Xdebug");
     ui.horizontal(|ui| {
         changed |= ui
-            .checkbox(&mut spec.php.use_xdebug, "Use Xdebug")
-            .on_hover_text("Adds -dxdebug.mode=debug and the client host/port/IDE key directives (the debugger client arrives in a later release)")
+            .checkbox(&mut spec.php.use_xdebug, crate::i18n::tr_static("Use Xdebug"))
+            .on_hover_text(crate::i18n::tr_static("Adds -dxdebug.mode=debug and the client host/port/IDE key directives (the debugger client arrives in a later release)"))
             .changed();
         if spec.php.use_xdebug {
-            ui.label("Port");
+            ui.label(crate::i18n::tr_static("Port"));
             changed |= ui
                 .add(egui::DragValue::new(&mut spec.php.xdebug_port).range(1..=65535))
                 .changed();
-            ui.label("IDE key");
+            ui.label(crate::i18n::tr_static("IDE key"));
             changed |= ui
                 .add(egui::TextEdit::singleline(&mut spec.php.ide_key).desired_width(100.0))
                 .changed();
@@ -201,17 +214,17 @@ pub(super) fn fields(
                 changed |= xdebug_rows(ui, spec);
             }
             ConfigurationType::PhpConsole => {
-                ui.label("Console");
+                ui.label(crate::i18n::tr_static("Console"));
                 let current = rustphp_project::php_run::CONSOLE_TOOLS
                     .iter()
                     .find(|(id, _, _)| *id == spec.php.console_tool)
                     .map_or("Custom script", |(_, name, _)| *name);
                 egui::ComboBox::from_id_salt("php_console_tool")
-                    .selected_text(current)
+                    .selected_text(crate::i18n::tr_static(current))
                     .show_ui(ui, |ui| {
                         for (id, name, _) in rustphp_project::php_run::CONSOLE_TOOLS {
                             if ui
-                                .selectable_label(spec.php.console_tool == *id, *name)
+                                .selectable_label(spec.php.console_tool == *id, crate::i18n::tr_static(name))
                                 .clicked()
                             {
                                 spec.php.console_tool = (*id).into();
@@ -219,14 +232,14 @@ pub(super) fn fields(
                             }
                         }
                         if ui
-                            .selectable_label(spec.php.console_tool.is_empty(), "Custom script")
+                            .selectable_label(spec.php.console_tool.is_empty(), crate::i18n::tr_static("Custom script"))
                             .clicked()
                         {
                             spec.php.console_tool.clear();
                             changed = true;
                         }
                     })
-                    .combo_named("Console");
+                    .combo_named(crate::i18n::tr_static("Console"));
                 ui.end_row();
                 let default = rustphp_project::php_run::console_default(&spec.php.console_tool);
                 changed |= text_row(
@@ -242,7 +255,7 @@ pub(super) fn fields(
             }
             ConfigurationType::PhpBuiltInServer => {
                 changed |= text_row(ui, "Host", &mut spec.host, "localhost");
-                ui.label("Port");
+                ui.label(crate::i18n::tr_static("Port"));
                 changed |= ui
                     .add(egui::DragValue::new(&mut spec.port).range(1..=65535))
                     .changed();
@@ -261,9 +274,9 @@ pub(super) fn fields(
                 );
                 changed |= interpreter_rows(ui, spec, interpreters);
                 changed |= xdebug_rows(ui, spec);
-                ui.label("On start");
+                ui.label(crate::i18n::tr_static("On start"));
                 changed |= ui
-                    .checkbox(&mut spec.php.open_in_browser, "Open in browser")
+                    .checkbox(&mut spec.php.open_in_browser, crate::i18n::tr_static("Open in browser"))
                     .changed();
                 ui.end_row();
                 if spec.php.open_in_browser {
@@ -309,7 +322,7 @@ pub(super) fn fields(
             }
             ConfigurationType::PhpHttpRequest => {
                 ui.label(
-                    egui::RichText::new("Legacy type: HTTP Client .http files are preferred")
+                    egui::RichText::new(crate::i18n::tr_static("Legacy type: HTTP Client .http files are preferred"))
                         .small(),
                 );
                 ui.end_row();
@@ -317,7 +330,7 @@ pub(super) fn fields(
                 changed |= text_row(ui, "Method", &mut spec.php.method, "GET");
                 changed |= text_row(ui, "URL", &mut spec.target, "/api/items");
                 changed |= text_row(ui, "Query", &mut spec.php.query, "a=1&b=2");
-                ui.label("Request body");
+                ui.label(crate::i18n::tr_static("Request body"));
                 changed |= ui
                     .add(
                         egui::TextEdit::multiline(&mut spec.php.body)
@@ -335,11 +348,11 @@ pub(super) fn fields(
                     &mut spec.php.server_name,
                     "path mappings come from this server",
                 );
-                ui.label("Connections");
+                ui.label(crate::i18n::tr_static("Connections"));
                 changed |= ui
                     .checkbox(
                         &mut spec.php.filter_by_ide_key,
-                        "Filter debug connection by IDE key",
+                        crate::i18n::tr_static("Filter debug connection by IDE key"),
                     )
                     .changed();
                 ui.end_row();
@@ -366,11 +379,24 @@ mod tests {
     #[test]
     fn interpreter_choice_labels() {
         let mut spec = ConfigurationSpec::new(ConfigurationType::PhpScript);
-        assert_eq!(interpreter_choice(&spec), PROJECT_DEFAULT);
+        assert_eq!(
+            interpreter_choice(&spec),
+            crate::i18n::tr_static(PROJECT_DEFAULT)
+        );
         spec.executable = "/usr/bin/php8.4".into();
-        assert_eq!(interpreter_choice(&spec), "Executable: /usr/bin/php8.4");
+        assert_eq!(
+            interpreter_choice(&spec),
+            crate::i18n::tr_fmt(
+                "Executable: {path}",
+                &[("path", &spec.executable.display())]
+            )
+        );
         spec.php.interpreter_id = "PHP 8.4".into();
         assert_eq!(interpreter_choice(&spec), "PHP 8.4");
+        // User-supplied interpreter names are identifiers, even if they match a UI key.
+        spec.php.interpreter_id = "Project Default".into();
+        assert_eq!(interpreter_choice(&spec), "Project Default");
+        assert_eq!(spec.executable, PathBuf::from("/usr/bin/php8.4"));
     }
 
     #[test]

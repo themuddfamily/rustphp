@@ -430,7 +430,7 @@ impl IdeApp {
                         },
                     });
                 }
-                if ui.small_button("Dismiss").clicked() {
+                if ui.small_button(crate::i18n::tr_static("Dismiss")).clicked() {
                     dismiss = true;
                 }
             });
@@ -467,7 +467,7 @@ impl IdeApp {
                 }
                 if ui
                     .small_button("Composer…")
-                    .on_hover_text("Composer tool window")
+                    .on_hover_text(crate::i18n::tr_static("Composer tool window"))
                     .clicked()
                 {
                     open_tool = true;
