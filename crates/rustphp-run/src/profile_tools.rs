@@ -23,6 +23,18 @@ pub fn import_report(path: &Path, python: &Path, root: &Path) -> anyhow::Result<
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
+    if matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("txt" | "log")
+    ) {
+        let mut prefix = Vec::new();
+        std::fs::File::open(path)?
+            .take(64 * 1024)
+            .read_to_end(&mut prefix)?;
+        if String::from_utf8_lossy(&prefix).contains("*** SPX Report ***") {
+            return crate::php::spx::load_snapshot(path);
+        }
+    }
     let xhprof_file = name.ends_with(".xhprof.json") || name.ends_with(".tideways.json");
     let serialized_file = matches!(
         path.extension().and_then(|extension| extension.to_str()),
@@ -396,4 +408,125 @@ fn save_python_report(
     _root: &Path,
 ) -> anyhow::Result<()> {
     anyhow::bail!("Python profile export requires the python feature")
+}
+
+/// Resource-metric comparison. Missing functions in a top-N flat report are
+/// unknown, whereas a missing function in a complete report contributed zero.
+#[derive(Clone, Debug)]
+pub struct MetricDelta {
+    pub function: FunctionStats,
+    pub calls: Option<i128>,
+    pub own: Option<f64>,
+    pub inclusive: Option<f64>,
+}
+
+pub fn compare_metric(
+    report: &ProfileReport,
+    baseline: &ProfileReport,
+    key: &str,
+) -> Option<Vec<MetricDelta>> {
+    let current = report.metrics.iter().find(|m| m.key == key)?;
+    let previous = baseline
+        .metrics
+        .iter()
+        .find(|m| m.key == key && m.unit == current.unit)?;
+    let indices = |profile: &ProfileReport| {
+        profile
+            .functions
+            .iter()
+            .enumerate()
+            .map(|(i, f)| ((f.file.clone(), f.line, f.name.clone()), i))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let after = indices(report);
+    let before = indices(baseline);
+    let mut keys: std::collections::BTreeSet<_> = after.keys().cloned().collect();
+    keys.extend(before.keys().cloned());
+    Some(
+        keys.into_iter()
+            .map(|identity| {
+                let a = after.get(&identity).copied();
+                let b = before.get(&identity).copied();
+                let function = a
+                    .map(|i| &report.functions[i])
+                    .or_else(|| b.map(|i| &baseline.functions[i]))
+                    .unwrap()
+                    .clone();
+                let unknown = a.is_none() && report.flat || b.is_none() && baseline.flat;
+                let value = |values: &[f64], index: Option<usize>| match index {
+                    Some(i) => values.get(i).copied().filter(|n| n.is_finite()),
+                    None => Some(0.0),
+                };
+                let subtract = |after: &[f64], before: &[f64]| {
+                    if unknown {
+                        None
+                    } else {
+                        value(after, a)
+                            .zip(value(before, b))
+                            .map(|(a, b)| a - b)
+                            .filter(|n| n.is_finite())
+                    }
+                };
+                MetricDelta {
+                    function,
+                    calls: (!unknown).then(|| {
+                        a.map_or(0, |i| report.functions[i].ncalls as i128)
+                            - b.map_or(0, |i| baseline.functions[i].ncalls as i128)
+                    }),
+                    own: subtract(&current.own, &previous.own),
+                    inclusive: subtract(&current.inclusive, &previous.inclusive),
+                }
+            })
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod metric_comparison_tests {
+    use super::*;
+    #[test]
+    fn flat_omissions_remain_unknown_and_matching_resources_compare() {
+        let row = |name: &str| FunctionStats {
+            name: name.into(),
+            file: "<SPX symbol>".into(),
+            ncalls: 1,
+            ..Default::default()
+        };
+        let a = ProfileReport {
+            flat: true,
+            functions: vec![row("shared"), row("new")],
+            metrics: vec![crate::profile::ProfileMetric {
+                key: "zm".into(),
+                unit: "bytes".into(),
+                own: vec![8.0, 4.0],
+                inclusive: vec![16.0, 4.0],
+            }],
+            ..Default::default()
+        };
+        let b = ProfileReport {
+            flat: true,
+            functions: vec![row("shared"), row("old")],
+            metrics: vec![crate::profile::ProfileMetric {
+                key: "zm".into(),
+                unit: "bytes".into(),
+                own: vec![3.0, 7.0],
+                inclusive: vec![9.0, 7.0],
+            }],
+            ..Default::default()
+        };
+        let deltas = compare_metric(&a, &b, "zm").unwrap();
+        assert_eq!(
+            deltas
+                .iter()
+                .find(|d| d.function.name == "shared")
+                .unwrap()
+                .own,
+            Some(5.0)
+        );
+        for name in ["new", "old"] {
+            let row = deltas.iter().find(|d| d.function.name == name).unwrap();
+            assert!(row.calls.is_none() && row.own.is_none() && row.inclusive.is_none());
+        }
+        assert!(compare_metric(&a, &b, "ct").is_none());
+    }
 }

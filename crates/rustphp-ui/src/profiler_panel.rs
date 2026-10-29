@@ -6,6 +6,7 @@ use egui::Sense;
 use rustphp_run::{ProfileReport, ProfileRun};
 
 use crate::theme::UiTheme;
+mod metrics;
 mod views;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ProfileView {
@@ -56,6 +57,8 @@ pub struct ProfilerPanel {
     file_rx: Option<std::sync::mpsc::Receiver<FileResult>>,
     graph_zoom: f32,
     graph_root: Option<usize>,
+    metric_key: Option<String>,
+    metric_inclusive: bool,
     descending: bool,
     accessibility_blocked: bool,
     pub run: Option<ProfileRun>,
@@ -84,6 +87,8 @@ impl Default for ProfilerPanel {
             file_rx: None,
             graph_zoom: 1.0,
             graph_root: None,
+            metric_key: None,
+            metric_inclusive: false,
             descending: true,
             accessibility_blocked: false,
             run: None,
@@ -209,6 +214,9 @@ impl ProfilerPanel {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(80));
             } else if let Some(r) = &self.report {
+                if !r.has_timing() {
+                    ui.label(crate::i18n::tr_static("Timing was not recorded"));
+                } else {
                 ui.label(
                     egui::RichText::new(format!(
                         "{} function(s), {} {}, {:.3}s{}",
@@ -216,10 +224,15 @@ impl ProfilerPanel {
                         r.total_calls,
                         if r.sampling{"weighted samples"}else{"calls"},
                         r.total_time,
-                        if r.engine == "xhprof (cpu)" { " CPU time" } else { "" }
+                        match r.effective_time_metric() {
+                            rustphp_run::profile::TimeMetric::Cpu => " CPU time",
+                            rustphp_run::profile::TimeMetric::Idle => " idle time",
+                            _ => "",
+                        }
                     ))
                     .strong(),
                 );
+                }
             } else {
                 ui.label(
                     egui::RichText::new("Run → Profile to collect cProfile statistics.")
@@ -233,18 +246,20 @@ impl ProfilerPanel {
                 ("Total time", SortBy::CumTime),
                 ("Calls", SortBy::Calls),
             ] {
-                if ui.selectable_label(self.sort == s, crate::i18n::tr_static(label)).clicked() {
+                if self.metric_key.is_some() && !matches!(s, SortBy::Name | SortBy::Calls) { continue; }
+                let enabled = self.report.as_ref().is_none_or(|r| r.has_timing()) || matches!(s, SortBy::Name | SortBy::Calls);
+                if ui.add_enabled(enabled, egui::Button::selectable(self.sort == s, crate::i18n::tr_static(label))).clicked() {
                     self.sort = s;
                 }
             }
-            if self.report.as_ref().is_some_and(|report| report.functions.iter().any(|f| f.own_memory_bytes.is_some() || f.total_memory_bytes.is_some())) {
+            if self.metric_key.is_none() && self.report.as_ref().is_some_and(|report| report.functions.iter().any(|f| f.own_memory_bytes.is_some() || f.total_memory_bytes.is_some())) {
                 for (label, sort) in [("Own memory", SortBy::OwnMemory), ("Total memory", SortBy::TotalMemory)] {
                     if ui.selectable_label(self.sort == sort, label).clicked() {
                         self.sort = sort;
                     }
                 }
             }
-            if self
+            if self.metric_key.is_none() && self
                 .report
                 .as_ref()
                 .is_some_and(|report| report.functions.iter().any(|f| f.peak_memory_bytes.is_some()))
@@ -307,6 +322,24 @@ impl ProfilerPanel {
         let Some(r) = self.report.clone() else {
             return events;
         };
+        let metric_comparison = self.baseline.as_ref().is_some_and(|baseline| {
+            r.metrics.iter().any(|a| {
+                baseline
+                    .metrics
+                    .iter()
+                    .any(|b| a.key == b.key && a.unit == b.unit)
+            })
+        });
+        if (!r.has_timing() || !r.has_callgraph())
+            && !(self.view == ProfileView::Comparison && metric_comparison)
+        {
+            self.view = ProfileView::Statistics;
+        }
+        if r.flat {
+            ui.label(crate::i18n::tr_static(
+                "SPX flat reports may include only the highest-ranked functions.",
+            ));
+        }
         ui.horizontal_wrapped(|ui| {
             for (label, view) in [
                 ("Statistics", ProfileView::Statistics),
@@ -315,7 +348,19 @@ impl ProfilerPanel {
                 ("Flame graph (aggregate)", ProfileView::FlameGraph),
                 ("Compare", ProfileView::Comparison),
             ] {
-                ui.selectable_value(&mut self.view, view, crate::i18n::tr_static(label));
+                let enabled = view == ProfileView::Statistics
+                    || r.has_timing() && r.has_callgraph()
+                    || view == ProfileView::Comparison && metric_comparison;
+                let response = ui
+                    .add_enabled_ui(enabled, |ui| {
+                        ui.selectable_value(&mut self.view, view, crate::i18n::tr_static(label));
+                    })
+                    .response;
+                if !enabled {
+                    response.on_disabled_hover_text(crate::i18n::tr_static(
+                        "Unavailable for this report",
+                    ));
+                }
             }
         });
         if !r.threads.is_empty() {
@@ -330,6 +375,9 @@ impl ProfilerPanel {
         }
         if self.view != ProfileView::Statistics {
             self.views_ui(ui, theme, &r, root, &mut events);
+            return events;
+        }
+        if self.metric_stats_ui(ui, &r, root, &mut events) {
             return events;
         }
         let mut order: Vec<usize> = match self.sort {

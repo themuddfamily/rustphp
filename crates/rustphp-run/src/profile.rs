@@ -101,10 +101,35 @@ impl FunctionStats {
     }
 }
 
+/// Basis of recorded function times; absent historical fields mean wall time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeMetric {
+    #[default]
+    Wall,
+    Cpu,
+    Idle,
+    Unavailable,
+}
+
+/// Additional profiler measurements, indexed in the same order as functions.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProfileMetric {
+    pub key: String,
+    /// `s`, `bytes`, `count`, `%`, or `raw` for an unknown producer metric.
+    pub unit: String,
+    pub own: Vec<f64>,
+    pub inclusive: Vec<f64>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ProfileReport {
     pub sampling: bool,
+    pub time_metric: TimeMetric,
+    pub metrics: Vec<ProfileMetric>,
+    /// Flat input omits call relationships and may be a top-N subset.
+    pub flat: bool,
     pub raw_file: Option<PathBuf>,
     pub pstat_file: Option<PathBuf>,
     pub engine: String,
@@ -143,6 +168,20 @@ impl Default for ProfileOptions {
 }
 
 impl ProfileReport {
+    pub fn effective_time_metric(&self) -> TimeMetric {
+        if self.time_metric == TimeMetric::Wall && self.engine == "xhprof (cpu)" {
+            TimeMetric::Cpu
+        } else {
+            self.time_metric
+        }
+    }
+    pub fn has_timing(&self) -> bool {
+        self.effective_time_metric() != TimeMetric::Unavailable
+    }
+    pub fn has_callgraph(&self) -> bool {
+        !self.flat
+    }
+
     /// Function indices sorted by own time, largest first.
     pub fn sorted_by_tottime(&self) -> Vec<usize> {
         let mut idx: Vec<usize> = (0..self.functions.len()).collect();
