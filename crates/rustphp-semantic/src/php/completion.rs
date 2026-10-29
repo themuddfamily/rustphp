@@ -46,6 +46,8 @@ const ITEM_LIMIT: usize = 2_000;
 /// Settings › Editor › General › Auto Import › PHP and the invocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompletionOptions {
+    /// Configured project PHP language level, independent of runtime stubs.
+    pub php_version: (u8, u8),
     /// Ctrl+Space typed explicitly (an auto-popup needs a prefix or a
     /// member/variable trigger).
     pub explicit: bool,
@@ -66,6 +68,7 @@ pub struct CompletionOptions {
 impl Default for CompletionOptions {
     fn default() -> Self {
         Self {
+            php_version: (8, 5),
             explicit: true,
             second_press: false,
             smart: false,
@@ -1079,28 +1082,53 @@ fn param_name_completion(file: &File, ty: Option<&PhpSyntaxNode>, out: &mut PhpC
 
 // ----- overrides -----------------------------------------------------------------------
 
-const MAGIC_METHODS: &[(&str, &str)] = &[
-    ("__construct", "()"),
-    ("__destruct", "()"),
-    ("__call", "(string $name, array $arguments): mixed"),
-    ("__callStatic", "(string $name, array $arguments): mixed"),
-    ("__get", "(string $name): mixed"),
-    ("__set", "(string $name, mixed $value): void"),
-    ("__isset", "(string $name): bool"),
-    ("__unset", "(string $name): void"),
-    ("__sleep", "(): array"),
-    ("__wakeup", "(): void"),
-    ("__serialize", "(): array"),
-    ("__unserialize", "(array $data): void"),
-    ("__toString", "(): string"),
-    ("__invoke", "()"),
-    ("__set_state", "(array $properties): object"),
-    ("__clone", "(): void"),
-    ("__debugInfo", "(): ?array"),
-];
+#[path = "completion_methods.rs"]
+mod methods;
 
 fn override_completion(file: &File, method: &PhpSyntaxNode, out: &mut PhpCompletion) {
     let names = &file.unit.names;
+    // Replace the declaration prefix too: name-only insertion cannot preserve
+    // staticness, visibility or a by-reference return contract.
+    let Some(function) = method
+        .children_with_tokens()
+        .filter_map(|element| element.into_token())
+        .find(|token| token.kind() == T::Function)
+    else {
+        return;
+    };
+    if method.children().any(|node| {
+        kind_of(&node) == Some(N::ParamList)
+            && node
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .any(|token| token.kind() == T::LParen)
+    }) {
+        return; // Existing signatures need an explicit Override/Implement action.
+    }
+    let modifiers = ast::MethodDecl::cast(method.clone()).and_then(|decl| decl.modifiers());
+    let start = modifiers
+        .as_ref()
+        .and_then(|modifiers| {
+            modifiers
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .find(|token| !token.kind().is_trivia())
+                .map(|token| token.text_range().start())
+        })
+        .unwrap_or(function.text_range().start());
+    if method
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .any(|token| {
+            token.text_range().start() >= start
+                && usize::from(token.text_range().start()) < file.offset
+                && matches!(token.kind().token(), Some(T::Comment | T::DocComment))
+        })
+    {
+        return; // Do not discard comments embedded in an incomplete header.
+    }
+    out.prefix_start = start;
     let class = method
         .ancestors()
         .find(|a| {
@@ -1131,24 +1159,49 @@ fn override_completion(file: &File, method: &PhpSyntaxNode, out: &mut PhpComplet
                 .collect()
         })
         .unwrap_or_default();
+    let mut inherited = std::collections::BTreeSet::new();
     if let Some(class) = &class {
         for (i, (h, _)) in file.db.hierarchy(&class.self_type()).iter().enumerate() {
             if i == 0 {
                 continue;
             }
             for m in &h.methods {
-                if m.magic
-                    || m.is_final
-                    || m.visibility == Visibility::Private
-                    || declared.contains(&m.name.to_ascii_lowercase())
-                {
+                if m.magic || m.visibility == Visibility::Private && !m.is_final {
                     continue;
                 }
-                let params: Vec<String> = m.params.iter().map(|p| param_text(p, names)).collect();
-                let mut signature = format!("{}({})", m.name, params.join(", "));
-                if let Some(ret) = &m.declared_return {
+                let lower = m.name.to_ascii_lowercase();
+                if !inherited.insert(lower.clone()) || m.is_final || declared.contains(&lower) {
+                    continue;
+                }
+                let Ok(native) = super::generate::native_method_signature(
+                    file.db,
+                    &h.fqn,
+                    m,
+                    names,
+                    file.options.php_version,
+                ) else {
+                    continue;
+                };
+                let params: Vec<String> = native
+                    .params
+                    .iter()
+                    .map(|parameter| parameter.render())
+                    .collect();
+                let visibility = match m.visibility {
+                    Visibility::Protected => "protected",
+                    Visibility::Private => "private",
+                    Visibility::Public => "public",
+                };
+                let mut signature = format!(
+                    "{visibility} {}function {}{}({})",
+                    if m.is_static { "static " } else { "" },
+                    if m.by_ref { "&" } else { "" },
+                    m.name,
+                    params.join(", ")
+                );
+                if let Some(ret) = &native.return_type {
                     signature.push_str(": ");
-                    signature.push_str(&short_type(ret, names));
+                    signature.push_str(ret);
                 }
                 let verb = if m.is_abstract || h.kind == ClassKind::Interface {
                     "implement"
@@ -1166,17 +1219,39 @@ fn override_completion(file: &File, method: &PhpSyntaxNode, out: &mut PhpComplet
             }
         }
     }
-    for (name, rest) in MAGIC_METHODS {
-        if declared.contains(&name.to_ascii_lowercase()) {
+    for magic in methods::magic_signatures(file.options.php_version) {
+        let name = magic.name;
+        if class
+            .as_ref()
+            .is_some_and(|class| class.kind == ClassKind::Enum)
+            && !matches!(name, "__call" | "__callStatic" | "__invoke")
+        {
+            continue;
+        }
+        if declared.contains(&name.to_ascii_lowercase())
+            || inherited.contains(&name.to_ascii_lowercase())
+            || out
+                .items
+                .iter()
+                .any(|item| item.label.eq_ignore_ascii_case(name))
+        {
             continue;
         }
         let mut it = item(
             name,
             CompletionKind::Method,
-            "magic method".into(),
-            format!("{name}{rest}"),
+            if magic.soft_deprecated {
+                "magic method (soft-deprecated since PHP 8.5)".into()
+            } else {
+                "magic method".into()
+            },
+            format!(
+                "public {}function {name}{}",
+                if magic.is_static { "static " } else { "" },
+                magic.tail
+            ),
         );
-        it.priority = 20;
+        it.priority = if magic.soft_deprecated { 30 } else { 20 };
         out.push(it, None);
     }
 }

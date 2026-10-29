@@ -174,8 +174,13 @@ impl IdeApp {
             self.completion.prefix_start,
             self.completion.caret,
         ));
+        let prefix = if tab.state.language == Language::Php {
+            super::php_native_ui::method_match_prefix(&prefix)
+        } else {
+            &prefix
+        };
         let selected = self.completion.items.get(self.completion.selected).cloned();
-        let sorted = self.order_completion_items(self.completion.items.clone(), &prefix);
+        let sorted = self.order_completion_items(self.completion.items.clone(), prefix);
         let mut pairs: Vec<_> = std::mem::take(&mut self.completion.items)
             .into_iter()
             .zip(std::mem::take(&mut self.completion.imports))

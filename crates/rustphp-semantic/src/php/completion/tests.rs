@@ -897,3 +897,135 @@ fn use_statements_are_inserted_sorted() {
         "<?php\nnamespace A {\n    use B\\D;\n\n    class C {}\n}\n"
     );
 }
+
+#[test]
+fn magic_method_completions_follow_configured_php_versions() {
+    let db = db();
+    for version in [
+        (5, 6),
+        (7, 0),
+        (7, 1),
+        (7, 2),
+        (7, 3),
+        (7, 4),
+        (8, 0),
+        (8, 1),
+        (8, 2),
+        (8, 3),
+        (8, 4),
+        (8, 5),
+    ] {
+        let options = CompletionOptions {
+            php_version: version,
+            ..Default::default()
+        };
+        let (result, text) = run(&db, "<?php class Example { function | }", &options);
+        assert_eq!(&text[usize::from(result.prefix_start)..], "function  }");
+        for name in ["__construct", "__destruct"] {
+            let signature = &find(&result, name).unwrap().1.insert;
+            assert_eq!(signature, &format!("public function {name}()"));
+        }
+        let call = &find(&result, "__callStatic").unwrap().1.insert;
+        assert!(call.starts_with("public static function __callStatic("));
+        assert_eq!(call.contains("string $name"), version >= (7, 0));
+        assert_eq!(call.contains(": mixed"), version >= (8, 0));
+        assert_eq!(find(&result, "__serialize").is_some(), version >= (7, 4));
+        assert_eq!(find(&result, "__unserialize").is_some(), version >= (7, 4));
+        assert_eq!(
+            find(&result, "__clone")
+                .unwrap()
+                .1
+                .insert
+                .contains(": void"),
+            version >= (8, 0)
+        );
+        assert_eq!(
+            find(&result, "__debugInfo")
+                .unwrap()
+                .1
+                .insert
+                .contains(": ?array"),
+            version >= (7, 1)
+        );
+        assert_eq!(
+            find(&result, "__set").unwrap().1.insert.contains(": void"),
+            version >= (7, 1)
+        );
+        let state = &find(&result, "__set_state").unwrap().1.insert;
+        assert!(state.starts_with("public static function"));
+        assert_eq!(state.contains(": object"), version >= (7, 2));
+        for item in &result.items {
+            let applied = format!(
+                "{}{} {{}}{}",
+                &text[..usize::from(result.prefix_start)],
+                item.insert,
+                &text[text.find("function").unwrap() + "function ".len()..]
+            );
+            assert!(
+                rustphp_syntax::php::parse(&applied).errors().is_empty(),
+                "{applied}"
+            );
+        }
+    }
+}
+
+#[test]
+fn overrides_use_native_contracts_not_inferred_or_phpdoc_types() {
+    let source = MemorySource::new();
+    source.insert("/p/Base.php","<?php namespace Original; class Value {} class Base { /** @param Value $value @return string */ protected static function &select($value = null) {return $value;} public function take(self $value): self {return $value;} final public function __get(string $name): mixed {return null;} }");
+    let db = PhpDb::new(Arc::new(source));
+    let (result, text) = run(
+        &db,
+        "<?php namespace Consumer; class Child extends \\Original\\Base { private function | }",
+        &CompletionOptions::default(),
+    );
+    let select = &find(&result, "select").unwrap().1.insert;
+    assert_eq!(select, "protected static function &select($value = null)");
+    assert!(!select.contains("Original\\Value"));
+    let take = &find(&result, "take").unwrap().1.insert;
+    assert!(take.contains("\\Original\\Base $value"), "{take}");
+    assert!(take.ends_with(": \\Original\\Base"), "{take}");
+    assert!(
+        !labels(&result).contains(&"__get".into()),
+        "An inherited final magic method must not reappear as a generic template"
+    );
+    assert_eq!(
+        &text[usize::from(result.prefix_start)..],
+        "private function  }"
+    );
+}
+
+#[test]
+fn method_completion_retains_attributes_and_refuses_comment_or_existing_signature_loss() {
+    let db = db();
+    let (result, text) = run(
+        &db,
+        "<?php class Example { /** Documentation */ #[Marker] private function __ca| }",
+        &CompletionOptions::default(),
+    );
+    let declaration = &find(&result, "__callStatic").unwrap().1.insert;
+    let caret = text.find("__ca").unwrap() + 4;
+    let applied = format!(
+        "{}{}{}",
+        &text[..usize::from(result.prefix_start)],
+        declaration,
+        &text[caret..]
+    );
+    assert!(
+        applied.contains("/** Documentation */ #[Marker] public static function __callStatic"),
+        "{applied}"
+    );
+    for code in [
+        "<?php class Example { function /* keep */ __ca| }",
+        "<?php class Example { function __ca|($existing): int {} }",
+    ] {
+        let (result, _) = run(&db, code, &CompletionOptions::default());
+        assert!(result.items.is_empty(), "{code}: {:?}", result.items);
+    }
+    let (result, _) = run(
+        &db,
+        "<?php enum Example { function | }",
+        &CompletionOptions::default(),
+    );
+    assert_eq!(labels(&result), ["__call", "__callStatic", "__invoke"]);
+}
