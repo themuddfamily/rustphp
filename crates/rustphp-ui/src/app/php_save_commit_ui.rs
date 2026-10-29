@@ -7,9 +7,67 @@ use rustphp_core::{TaskError, TaskHandle, TaskManager};
 use rustphp_run::php::quality::{self, Finding, FindingSeverity, QualityTool};
 use rustphp_run::php::PhpInterpreterRegistry;
 
+/// Suspension point in the isolated save candidate; no editor or disk writes
+/// have happened when this request is returned to the save pipeline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PhpSaveFormatRequest {
+    root: PathBuf,
+    path: PathBuf,
+    source: String,
+    tool: QualityTool,
+    config: quality::ToolConfig,
+}
+
+impl std::fmt::Display for PhpSaveFormatRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("PHP save formatter is pending")
+    }
+}
+impl std::error::Error for PhpSaveFormatRequest {}
+
+pub(super) struct PhpSaveFormatOutput {
+    request: PhpSaveFormatRequest,
+    formatted: String,
+}
+
+struct PhpSaveJob {
+    request: PhpSaveFormatRequest,
+    tab_id: egui::Id,
+    document: rustphp_text::DocumentId,
+    version: u64,
+    session: u64,
+    carets: Vec<crate::editor::Caret>,
+    baseline: Option<rustphp_core::vfs::ContentRevision>,
+    handle: TaskHandle<String>,
+}
+
+impl PhpSaveJob {
+    fn current_index(&self, app: &IdeApp) -> Option<usize> {
+        if app.file_session != self.session
+            || app.project.as_ref().map(|project| &project.root) != Some(&self.request.root)
+            || app
+                .disk_revisions
+                .get(&self.request.path)
+                .copied()
+                .flatten()
+                != self.baseline
+        {
+            return None;
+        }
+        app.tabs.iter().position(|tab| {
+            tab.view.id == self.tab_id
+                && tab.state.path.as_ref() == Some(&self.request.path)
+                && tab.state.doc.identity() == self.document
+                && tab.state.doc.version() == self.version
+                && tab.state.carets == self.carets
+        })
+    }
+}
+
 /// A quality-tool analysis of the files checked for commit.
 pub(crate) struct CommitCheck {
     signature: u64,
+    root: PathBuf,
     handle: TaskHandle<(Vec<Finding>, Vec<String>)>,
 }
 
@@ -19,6 +77,7 @@ pub(crate) struct PhpCommit {
     pub(crate) job: Option<CommitCheck>,
     /// Signature of the checked files that passed (or whose findings were reviewed).
     pub(crate) passed: Option<u64>,
+    save_jobs: Vec<PhpSaveJob>,
 }
 
 /// Fixers offered as PHP actions on save: `(settings id, label)`.
@@ -36,6 +95,7 @@ impl IdeApp {
         &self,
         path: &Path,
         source: &str,
+        output: Option<&PhpSaveFormatOutput>,
     ) -> anyhow::Result<String> {
         let mut candidate = source.to_string();
         if self.settings.save_actions.php_optimize_imports {
@@ -57,19 +117,119 @@ impl IdeApp {
                 anyhow::bail!("Open a project to run {} on save", tool.label());
             };
             let settings = quality::QualityToolsSettings::load(&root);
-            let registry = PhpInterpreterRegistry::load(&root);
-            candidate = quality::format_text(
+            let request = PhpSaveFormatRequest {
+                root,
+                path: path.into(),
+                source: candidate,
                 tool,
-                &settings.tool(tool),
-                &root,
-                path,
-                &candidate,
-                &registry,
-                true,
-            )
-            .map_err(anyhow::Error::msg)?;
+                config: settings.tool(tool),
+            };
+            return match output {
+                Some(output) if output.request == request => Ok(output.formatted.clone()),
+                Some(_) => {
+                    anyhow::bail!("PHP save candidate or formatter settings changed; save again")
+                }
+                None => Err(request.into()),
+            };
+        }
+        if output.is_some() {
+            anyhow::bail!("PHP save formatter changed; save again");
         }
         Ok(candidate)
+    }
+
+    pub(super) fn start_php_save_formatter(&mut self, index: usize, request: PhpSaveFormatRequest) {
+        if let Some(job) = self
+            .php_commit
+            .save_jobs
+            .iter()
+            .find(|job| job.request == request && job.current_index(self) == Some(index))
+        {
+            if !job.handle.is_cancelled() {
+                self.set_status("PHP save formatter is still running");
+                return;
+            }
+        }
+        self.php_commit.save_jobs.retain(|job| {
+            if job.request.path == request.path {
+                job.handle.cancel();
+                false
+            } else {
+                true
+            }
+        });
+        let worker = request.clone();
+        let handle = TaskManager::global()
+            .task("PHP formatter: save")
+            .spawn(move |progress| {
+                progress.check()?;
+                let registry = PhpInterpreterRegistry::load(&worker.root);
+                super::php_quality_ui::format_owned(
+                    worker.tool,
+                    &worker.config,
+                    &worker.root,
+                    &worker.path,
+                    &worker.source,
+                    &registry,
+                    true,
+                    progress,
+                )
+                .map_err(TaskError::Failed)
+            });
+        let tab = &self.tabs[index];
+        self.php_commit.save_jobs.push(PhpSaveJob {
+            baseline: self.disk_revisions.get(&request.path).copied().flatten(),
+            request,
+            tab_id: tab.view.id,
+            document: tab.state.doc.identity(),
+            version: tab.state.doc.version(),
+            session: self.file_session,
+            carets: tab.state.carets.clone(),
+            handle,
+        });
+        self.set_status("Formatting PHP before save; the file has not been written yet");
+    }
+
+    pub(super) fn php_save_formatting_pending(&self) -> bool {
+        !self.php_commit.save_jobs.is_empty()
+    }
+
+    pub(super) fn cancel_php_save_commit(&mut self) {
+        for job in self.php_commit.save_jobs.drain(..) {
+            job.handle.cancel();
+        }
+        if let Some(job) = self.php_commit.job.take() {
+            job.handle.cancel();
+        }
+        self.php_commit.passed = None;
+    }
+
+    fn poll_php_save_formatters(&mut self) {
+        // Take ownership while checking other app state, then retain only live
+        // requests. Completed requests resume the normal checked save pipeline.
+        let mut pending = Vec::new();
+        for mut job in std::mem::take(&mut self.php_commit.save_jobs) {
+            let Some(index) = job.current_index(self) else {
+                job.handle.cancel();
+                self.set_status("PHP save cancelled: editor or project changed; save again");
+                continue;
+            };
+            match job.handle.try_result() {
+                None => pending.push(job),
+                Some(Ok(formatted)) => {
+                    let output = PhpSaveFormatOutput {
+                        request: job.request,
+                        formatted,
+                    };
+                    self.save_tab_with_php_output(index, Some(&output));
+                }
+                Some(Err(TaskError::Cancelled)) => {}
+                Some(Err(TaskError::Failed(error))) => {
+                    self.set_status(format!("PHP save failed: {error}"))
+                }
+            }
+        }
+        self.php_commit.save_jobs.extend(pending);
     }
 
     /// Checked PHP files of the commit (absolute, existing).
@@ -93,6 +253,20 @@ impl IdeApp {
         files
     }
 
+    pub(super) fn php_commit_signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.commit_preparation_signature().hash(&mut hasher);
+        for file in self.checked_php_files() {
+            file.hash(&mut hasher);
+            // The tools analyse disk content, including for an open editor.
+            std::fs::read(&file).ok().hash(&mut hasher);
+        }
+        let settings = quality::QualityToolsSettings::load(&self.project_root());
+        serde_json::to_vec(&settings).ok().hash(&mut hasher);
+        hasher.finish()
+    }
+
     /// Before commit: the PHP quality tools must pass on the checked PHP
     /// files. `true` lets the commit proceed; `false` waits for (or reports)
     /// the analysis.
@@ -104,7 +278,16 @@ impl IdeApp {
         if files.is_empty() {
             return true;
         }
-        let signature = self.commit_preparation_signature();
+        if self.project_safe_mode() {
+            self.cancel_php_save_commit();
+            self.set_status("Trust the project before running PHP commit checks");
+            return false;
+        }
+        if self.php_save_formatting_pending() {
+            self.set_status("Wait for PHP saves before running commit checks");
+            return false;
+        }
+        let signature = self.php_commit_signature();
         if self.php_commit.passed == Some(signature) {
             return true;
         }
@@ -124,9 +307,14 @@ impl IdeApp {
             self.report_git_status("Trust the project before running PHP quality tools".into());
             return;
         }
-        let Some((root, settings)) = self.php_quality_settings() else {
+        if let Some(job) = self.php_commit.job.take() {
+            job.handle.cancel();
+        }
+        self.php_commit.passed = None;
+        let Some(root) = self.project.as_ref().map(|project| project.root.clone()) else {
             return;
         };
+        let settings = quality::QualityToolsSettings::load(&root);
         let tools: Vec<_> = settings
             .enabled()
             .into_iter()
@@ -139,6 +327,7 @@ impl IdeApp {
             );
             return;
         }
+        let owner = root.clone();
         let handle = TaskManager::global()
             .task("PHP quality tools: commit check")
             .spawn(move |progress| {
@@ -148,7 +337,9 @@ impl IdeApp {
                 for (tool, config) in tools {
                     progress.check()?;
                     progress.set_text(tool.label());
-                    match quality::analyze(tool, &config, &root, &files, &registry, true) {
+                    match super::php_quality_ui::analyze_owned(
+                        tool, &config, &root, &files, &registry, true, progress,
+                    ) {
                         Ok(found) => {
                             findings.extend(found.into_iter().filter(|f| files.contains(&f.path)))
                         }
@@ -157,12 +348,35 @@ impl IdeApp {
                 }
                 Ok((findings, errors))
             });
-        self.php_commit.job = Some(CommitCheck { signature, handle });
+        self.php_commit.job = Some(CommitCheck {
+            signature,
+            root: owner,
+            handle,
+        });
         self.report_git_status("Analysing the checked PHP files with the quality tools".into());
     }
 
     /// Per frame: the result of the PHP commit check.
     pub(super) fn poll_php_commit(&mut self) {
+        if self.project_safe_mode() {
+            self.cancel_php_save_commit();
+            return;
+        }
+        self.poll_php_save_formatters();
+        if self.php_commit.job.as_ref().is_some_and(|job| {
+            self.project.as_ref().map(|project| &project.root) != Some(&job.root)
+                || self.php_commit_signature() != job.signature
+                || self.php_save_formatting_pending()
+        }) {
+            if let Some(job) = self.php_commit.job.take() {
+                job.handle.cancel();
+            }
+            self.php_commit.passed = None;
+            self.report_git_status(
+                "PHP commit check cancelled: source or project changed; submit again".into(),
+            );
+            return;
+        }
         let Some(result) = self
             .php_commit
             .job
@@ -306,6 +520,192 @@ mod tests {
 
     const SAMPLE: &str = include_str!("../../../rustphp-run/tests/fixtures/php_quality/Sample.php");
 
+    fn wait_for_saves(app: &mut IdeApp) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while app.php_save_formatting_pending() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "save formatter did not finish"
+            );
+            app.poll_php_commit();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(unix)]
+    fn fake_project(script: &str) -> (tempfile::TempDir, IdeApp, usize, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let tool = root.join("quality.sh");
+        std::fs::write(&tool, script).unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut settings = quality::QualityToolsSettings::default();
+        settings.tool_mut(QualityTool::PhpCsFixer).path = tool.to_string_lossy().into();
+        settings.tool_mut(QualityTool::Phpcs).path = tool.to_string_lossy().into();
+        settings.save(&root).unwrap();
+        let file = root.join("Sample.php");
+        std::fs::write(&file, "<?php\nuse Foo\\Unused;\n$value=1;\n").unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(&root);
+        app.settings.trust_project(&root);
+        app.safe_mode = false;
+        app.settings.save_actions.php_fixer = "php-cs-fixer".into();
+        app.settings.save_actions.php_optimize_imports = true;
+        app.open_file(&file);
+        let index = app.active.unwrap();
+        let end = app.tabs[index].state.doc.len();
+        app.tabs[index].state.apply_text_edits(
+            vec![(TextRange::new(end, end), "// user edit\n".into())],
+            "User edit",
+        );
+        (dir, app, index, file)
+    }
+
+    #[cfg(unix)]
+    fn wait_for_marker(path: &Path) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !path.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "quality process did not start"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn async_php_save_is_atomic_and_preserves_undo_and_commit_order() {
+        let (dir, mut app, index, file) = fake_project(
+            "#!/bin/sh\nprintf started > started\nwhile [ ! -f release ]; do sleep 0.02; done\nfor file do :; done\nprintf '// fixed\\n' >> \"$file\"\n",
+        );
+        let disk = std::fs::read_to_string(&file).unwrap();
+        let edited = app.tabs[index].state.doc.text();
+        let history = app.tabs[index].state.doc.undo_history().len();
+        assert!(!app.save_tab_prepared(index));
+        wait_for_marker(&dir.path().join("started"));
+        assert!(
+            !app.prepare_commit_workspace_submission(),
+            "commit cannot pass pending save"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), disk);
+        assert_eq!(app.tabs[index].state.doc.text(), edited);
+        // Save All / repeated Save must retain the current job.
+        assert!(!app.save_tab_prepared(index));
+        assert_eq!(app.php_commit.save_jobs.len(), 1);
+        std::fs::write(dir.path().join("release"), "").unwrap();
+        wait_for_saves(&mut app);
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(!saved.contains("Unused"));
+        assert!(saved.ends_with("// fixed\n"));
+        assert_eq!(app.tabs[index].state.doc.text(), saved);
+        assert!(!app.tabs[index].state.doc.is_modified());
+        assert_eq!(app.tabs[index].state.doc.undo_history().len(), history + 1);
+        assert!(app.tabs[index].state.undo());
+        assert_eq!(app.tabs[index].state.doc.text(), edited);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trust_revocation_cancels_save_and_commit_owned_children() {
+        let (dir, mut app, index, file) = fake_project(
+            "#!/bin/sh\nprintf started > started\n(sleep 0.6; printf late > late) &\nwait\n",
+        );
+        let disk = std::fs::read_to_string(&file).unwrap();
+        let edited = app.tabs[index].state.doc.text();
+        let mut unrelated = std::process::Command::new("sh")
+            .args(["-c", "sleep 0.8; printf ok > unrelated"])
+            .current_dir(dir.path())
+            .spawn()
+            .unwrap();
+        assert!(!app.save_tab_prepared(index));
+        wait_for_marker(&dir.path().join("started"));
+        app.settings.trusted_projects.clear();
+        app.refresh_project_trust();
+        assert!(!app.php_save_formatting_pending());
+        assert!(unrelated.wait().unwrap().success());
+        assert!(!dir.path().join("late").exists());
+        assert!(dir.path().join("unrelated").exists());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), disk);
+        assert_eq!(app.tabs[index].state.doc.text(), edited);
+        assert!(!app.save_tab_prepared(index));
+        assert!(!app.php_save_formatting_pending());
+
+        // The commit analysis uses the same owned runner and revocation hook.
+        std::fs::remove_file(dir.path().join("started")).unwrap();
+        app.settings.trust_project(dir.path());
+        app.safe_mode = false;
+        let mut settings = quality::QualityToolsSettings::load(dir.path());
+        settings.tool_mut(QualityTool::Phpcs).enabled = true;
+        settings.save(dir.path()).unwrap();
+        app.git_panel.checked = [file].into();
+        let signature = app.php_commit_signature();
+        app.start_php_commit_quality(app.checked_php_files(), signature);
+        wait_for_marker(&dir.path().join("started"));
+        app.settings.trusted_projects.clear();
+        app.refresh_project_trust();
+        assert!(app.php_commit.job.is_none());
+        assert!(app.php_commit.passed.is_none());
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        assert!(!dir.path().join("late").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn async_php_save_rejects_editor_and_disk_changes() {
+        let (dir, mut app, index, file) = fake_project(
+            "#!/bin/sh\nprintf started > started\nwhile [ ! -f release ]; do sleep 0.02; done\nfor file do :; done\nprintf '// fixed\\n' >> \"$file\"\n",
+        );
+        let disk = std::fs::read_to_string(&file).unwrap();
+        assert!(!app.save_tab_prepared(index));
+        wait_for_marker(&dir.path().join("started"));
+        app.tabs[index].state.apply_text_edits(
+            vec![(TextRange::new(0.into(), 0.into()), "// newer\n".into())],
+            "New edit",
+        );
+        let edited = app.tabs[index].state.doc.text();
+        app.poll_php_commit();
+        assert!(!app.php_save_formatting_pending());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), disk);
+        assert_eq!(app.tabs[index].state.doc.text(), edited);
+        // A fresh Save captures the new editor, but still refuses external disk changes.
+        assert!(!app.save_tab_prepared(index));
+        std::fs::write(&file, "<?php // external\n").unwrap();
+        std::fs::write(dir.path().join("release"), "").unwrap();
+        wait_for_saves(&mut app);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "<?php // external\n"
+        );
+        assert_eq!(app.tabs[index].state.doc.text(), edited);
+        assert!(app.tabs[index].state.doc.is_modified());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commit_check_rejects_changed_disk_even_with_unchanged_open_editor() {
+        let (dir, mut app, _index, file) = fake_project(
+            "#!/bin/sh\nprintf started > started\nwhile [ ! -f release ]; do sleep 0.02; done\nprintf '{\"files\":{}}'\n",
+        );
+        let mut settings = quality::QualityToolsSettings::load(dir.path());
+        settings.tool_mut(QualityTool::Phpcs).enabled = true;
+        settings.save(dir.path()).unwrap();
+        app.git_panel.checked = [file.clone()].into();
+        app.git_panel.commit_workspace.php_quality_check = true;
+        assert!(!app.php_commit_quality_ready());
+        wait_for_marker(&dir.path().join("started"));
+        std::fs::write(&file, "<?php // external\n").unwrap();
+        app.poll_php_commit();
+        assert!(app.php_commit.job.is_none());
+        assert!(app.php_commit.passed.is_none());
+        // A cached success must also be invalidated by a later disk edit.
+        app.php_commit.passed = Some(app.php_commit_signature());
+        std::fs::write(&file, "<?php // another external edit\n").unwrap();
+        assert!(!app.php_commit_quality_ready());
+        assert!(app.php_commit.job.is_some());
+        app.cancel_php_save_commit();
+    }
+
     fn project() -> Option<(tempfile::TempDir, PathBuf)> {
         let fixture = std::env::var_os("RUSTPHP_PHP_QUALITY_PROJECT")
             .map(PathBuf::from)
@@ -334,9 +734,6 @@ mod tests {
         let mut app = super::super::php_run_ui::tests::app_with_project(&root);
         app.settings.save_actions.php_optimize_imports = true;
         app.settings.save_actions.php_fixer = "php-cs-fixer".into();
-        let candidate = app.prepare_php_save_candidate(&file, &source).unwrap();
-        assert!(!candidate.contains("use Foo\\Unused;"), "{candidate}");
-        assert!(candidate.contains("class Sample\n{"), "{candidate}");
         // The save writes the prepared candidate.
         app.open_file(&file);
         let index = app.active.unwrap();
@@ -344,7 +741,8 @@ mod tests {
         app.tabs[index]
             .state
             .apply_text_edits(vec![(TextRange::new(end, end), "\n".into())], "edit");
-        assert!(app.save_tab_prepared(index));
+        assert!(!app.save_tab_prepared(index));
+        wait_for_saves(&mut app);
         let saved = std::fs::read_to_string(&file).unwrap();
         assert!(
             saved.contains("class Sample\n{") && !saved.contains("use Foo\\Unused;"),

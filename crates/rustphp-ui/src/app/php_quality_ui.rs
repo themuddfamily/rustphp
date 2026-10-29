@@ -104,7 +104,7 @@ fn owned_quality_output(
     }
 }
 
-fn analyze_owned(
+pub(super) fn analyze_owned(
     tool: QualityTool,
     config: &ToolConfig,
     root: &Path,
@@ -145,7 +145,7 @@ fn analyze_owned(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn format_owned(
+pub(super) fn format_owned(
     tool: QualityTool,
     config: &ToolConfig,
     root: &Path,
@@ -317,6 +317,7 @@ impl IdeApp {
     /// Cancel queued jobs and terminate their running, owned quality-tool
     /// process trees promptly when project trust is revoked.
     pub(super) fn cancel_php_quality(&mut self) {
+        self.cancel_php_save_commit();
         if let Some(job) = self.php_quality.formatter.take() {
             job.handle.cancel();
         }
@@ -445,6 +446,10 @@ impl IdeApp {
             handle,
         });
         true
+    }
+
+    pub(super) fn php_formatter_pending(&self) -> bool {
+        self.php_quality.formatter.is_some() || self.php_save_formatting_pending()
     }
 
     /// Per frame: idle runs for the active clean PHP editor, and finished analyses.

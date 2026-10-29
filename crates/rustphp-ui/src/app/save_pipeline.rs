@@ -196,6 +196,7 @@ impl IdeApp {
         &self,
         index: usize,
         baseline: Option<&Snapshot>,
+        php_output: Option<&super::php_save_commit_ui::PhpSaveFormatOutput>,
     ) -> anyhow::Result<TabSavePlan> {
         let tab = &self.tabs[index];
         let path = tab
@@ -212,6 +213,7 @@ impl IdeApp {
         candidate.set_line_ending(tab.state.doc.line_ending());
         let mut carets = tab.state.carets.clone();
         let mut stages = Vec::new();
+        let mut php_output_used = false;
         let notebook_text = tab
             .notebook
             .as_ref()
@@ -413,7 +415,8 @@ impl IdeApp {
                     || !self.settings.save_actions.php_fixer.trim().is_empty())
             {
                 let source = candidate.text();
-                let output = self.prepare_php_save_candidate(&path, &source)?;
+                let output = self.prepare_php_save_candidate(&path, &source, php_output)?;
+                php_output_used = true;
                 if output != source {
                     let edits = document_markers::refine_formatter_edits(
                         &candidate,
@@ -422,6 +425,9 @@ impl IdeApp {
                     stage(&mut candidate, &mut carets, &mut stages, edits)?;
                 }
             }
+        }
+        if php_output.is_some() && !php_output_used {
+            anyhow::bail!("PHP save actions changed; save again");
         }
         let policy = crate::editor::save_actions::SavePolicy::resolve(
             settings.strip_trailing_spaces_on_save,
@@ -482,6 +488,14 @@ impl IdeApp {
         })
     }
     pub(super) fn save_tab_prepared(&mut self, index: usize) -> bool {
+        self.save_tab_with_php_output(index, None)
+    }
+
+    pub(super) fn save_tab_with_php_output(
+        &mut self,
+        index: usize,
+        php_output: Option<&super::php_save_commit_ui::PhpSaveFormatOutput>,
+    ) -> bool {
         if !self.refresh_file_permissions(index) {
             return false;
         }
@@ -539,10 +553,15 @@ impl IdeApp {
                 return false;
             }
         };
-        let prepared = match self.prepare_tab_save(index, baseline.as_ref()) {
+        let prepared = match self.prepare_tab_save(index, baseline.as_ref(), php_output) {
             Ok(plan) => plan,
             Err(error) => {
-                self.set_status(format!("Cannot save {}: {error}", path.display()));
+                match error.downcast::<super::php_save_commit_ui::PhpSaveFormatRequest>() {
+                    Ok(request) => self.start_php_save_formatter(index, request),
+                    Err(error) => {
+                        self.set_status(format!("Cannot save {}: {error}", path.display()))
+                    }
+                }
                 return false;
             }
         };
