@@ -358,6 +358,58 @@ pub enum MemberKind {
     EnumCase,
 }
 
+/// Structural fields have no physical declaration. Keep a distinct synthetic
+/// owner so callers never confuse them with real stdClass members.
+fn structural_members(ty: &PhpType) -> Vec<MemberRef> {
+    static OWNER: std::sync::OnceLock<Arc<ClassInfo>> = std::sync::OnceLock::new();
+    let fields = ty.object_fields();
+    if fields.is_empty() {
+        return Vec::new();
+    }
+    let owner = OWNER.get_or_init(|| {
+        Arc::new(ClassInfo {
+            fqn: "{object-shape}".into(),
+            name: "object".into(),
+            kind: ClassKind::Class,
+            location: Location {
+                path: PathBuf::new(),
+                range: rustphp_core::TextRange::empty(rustphp_core::TextSize::new(0)),
+            },
+            is_abstract: false,
+            is_final: false,
+            is_readonly: false,
+            parent: None,
+            interfaces: Vec::new(),
+            traits: Vec::new(),
+            trait_precedences: Vec::new(),
+            trait_aliases: Vec::new(),
+            supertype_args: Vec::new(),
+            templates: Vec::new(),
+            methods: Vec::new(),
+            properties: Vec::new(),
+            constants: Vec::new(),
+            mixins: Vec::new(),
+            backing: None,
+            deprecated: false,
+            description: String::new(),
+        })
+    });
+    fields
+        .into_iter()
+        .map(|(name, ty, optional)| MemberRef {
+            kind: MemberKind::Property,
+            name,
+            class: owner.clone(),
+            ty: if optional { PhpType::nullable(ty) } else { ty },
+            is_static: false,
+            visibility: Visibility::Public,
+            location: owner.location.clone(),
+            magic: true,
+            method: None,
+        })
+        .collect()
+}
+
 /// Template bindings of a class in the hierarchy walk.
 type Bindings = Vec<(String, PhpType)>;
 
@@ -979,11 +1031,27 @@ impl PhpDb {
                 });
             }
         }
+        // Structural metadata refines a nominal property with the same name;
+        // methods and nominal-only properties stay available for intersections.
+        for field in structural_members(ty) {
+            out.retain(|member| {
+                !(member.kind == MemberKind::Property && member.name == field.name)
+            });
+            out.push(field);
+        }
         out
     }
 
     /// One member by kind and name (methods case-insensitively).
     pub fn member(&self, ty: &PhpType, kind: MemberKind, name: &str) -> Option<MemberRef> {
+        if kind == MemberKind::Property {
+            if let Some(field) = structural_members(ty)
+                .into_iter()
+                .find(|field| field.name == name)
+            {
+                return Some(field);
+            }
+        }
         if kind == MemberKind::Method {
             return self
                 .resolved_methods(ty)

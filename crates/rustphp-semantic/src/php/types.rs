@@ -31,6 +31,8 @@ pub enum PhpType {
     },
     /// `array{a: int, b?: string}`: keys, types and whether a key is optional.
     Shape(Vec<(String, PhpType, bool)>),
+    /// Structural object properties; distinct from array offsets.
+    ObjectShape(Vec<(String, PhpType, bool)>),
     /// `iterable<K, V>`.
     Iterable {
         key: Box<PhpType>,
@@ -179,6 +181,55 @@ impl PhpType {
         }
     }
 
+    /// Guaranteed structural property names. Union alternatives contribute only
+    /// common fields; unknown alternatives suppress speculative completion.
+    pub fn object_fields(&self) -> Vec<(String, PhpType, bool)> {
+        match self {
+            Self::ObjectShape(fields) => fields.clone(),
+            Self::Union(items) => {
+                let mut alternatives = items.iter().filter(|t| !matches!(t, Self::Null));
+                let Some(first) = alternatives.next() else {
+                    return Vec::new();
+                };
+                let mut fields = first.object_fields();
+                for item in alternatives {
+                    let other = item.object_fields();
+                    fields.retain_mut(|(name, ty, optional)| {
+                        if let Some((_, value, absent)) =
+                            other.iter().find(|(key, _, _)| key == name)
+                        {
+                            *ty = Self::union([ty.clone(), value.clone()]);
+                            *optional |= *absent;
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                }
+                fields
+            }
+            Self::Intersection(items) => {
+                let mut fields: Vec<(String, PhpType, bool)> = Vec::new();
+                for item in items {
+                    for (name, ty, optional) in item.object_fields() {
+                        if let Some((_, previous, absent)) =
+                            fields.iter_mut().find(|(key, _, _)| key == &name)
+                        {
+                            if *previous != ty {
+                                *previous = Self::Intersection(vec![previous.clone(), ty]);
+                            }
+                            *absent &= optional;
+                        } else {
+                            fields.push((name, ty, optional));
+                        }
+                    }
+                }
+                fields
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// The element type when iterating (`foreach`): `(key, value)`.
     pub fn iteration(&self) -> (PhpType, PhpType) {
         match self {
@@ -234,6 +285,12 @@ impl PhpType {
                 key: Box::new(sub(key)),
                 value: Box::new(sub(value)),
             },
+            PhpType::ObjectShape(fields) => PhpType::ObjectShape(
+                fields
+                    .iter()
+                    .map(|(k, t, o)| (k.clone(), sub(t), *o))
+                    .collect(),
+            ),
             PhpType::Shape(fields) => PhpType::Shape(
                 fields
                     .iter()
@@ -256,6 +313,17 @@ impl PhpType {
     pub fn erase_templates(&self) -> PhpType {
         match self {
             PhpType::Template(_) => PhpType::Mixed,
+            PhpType::Shape(fields) | PhpType::ObjectShape(fields) => {
+                let fields = fields
+                    .iter()
+                    .map(|(k, t, o)| (k.clone(), t.erase_templates(), *o))
+                    .collect();
+                if matches!(self, PhpType::ObjectShape(_)) {
+                    PhpType::ObjectShape(fields)
+                } else {
+                    PhpType::Shape(fields)
+                }
+            }
             PhpType::Array { key, value } => {
                 PhpType::array(key.erase_templates(), value.erase_templates())
             }
@@ -268,6 +336,9 @@ impl PhpType {
                 args: args.iter().map(PhpType::erase_templates).collect(),
             },
             PhpType::Union(items) => PhpType::union(items.iter().map(PhpType::erase_templates)),
+            PhpType::Intersection(items) => {
+                PhpType::Intersection(items.iter().map(PhpType::erase_templates).collect())
+            }
             t => t.clone(),
         }
     }
@@ -428,7 +499,7 @@ pub fn check_template_variance(
                     TemplateTypePath::IterableValue,
                 );
             }
-            PhpType::Shape(fields) => {
+            PhpType::Shape(fields) | PhpType::ObjectShape(fields) => {
                 for (name, ty, _) in fields {
                     descend(
                         ty,
@@ -516,8 +587,12 @@ impl fmt::Display for PhpType {
                     write!(f, "array<{key}, {value}>")
                 }
             }
-            PhpType::Shape(fields) => {
-                f.write_str("array{")?;
+            PhpType::Shape(fields) | PhpType::ObjectShape(fields) => {
+                f.write_str(if matches!(self, PhpType::ObjectShape(_)) {
+                    "object{"
+                } else {
+                    "array{"
+                })?;
                 for (i, (k, t, optional)) in fields.iter().enumerate() {
                     if i > 0 {
                         f.write_str(", ")?;
@@ -943,8 +1018,10 @@ impl<'a> DocParser<'_, 'a> {
                 });
             }
             "object" if self.peek() == Some(Tok::Punct('{')) => {
-                self.shape()?;
-                return Some(PhpType::Object);
+                let PhpType::Shape(fields) = self.shape()? else {
+                    return None;
+                };
+                return Some(PhpType::ObjectShape(fields));
             }
             "class-string" | "interface-string" | "enum-string" | "trait-string" => {
                 let args = self.args()?;
