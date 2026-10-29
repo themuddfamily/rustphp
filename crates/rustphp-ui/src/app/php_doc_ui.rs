@@ -214,6 +214,20 @@ impl IdeApp {
         }
     }
 
+    fn php_doc_throws_policy(&self) -> phpdoc_gen::ThrowsPolicy {
+        phpdoc_gen::ThrowsPolicy {
+            depth: self
+                .settings
+                .inspections
+                .php_doc_throws_depth
+                .min(rustphp_settings::MAX_PHPDOC_THROWS_DEPTH)
+                .min(64) as u8,
+            // These editor commands are synchronous; background API consumers
+            // can attach their task's cancellation token to the same policy.
+            cancellation: None,
+        }
+    }
+
     /// Gives the PHP editor `i` the semantic model's PHPDoc tags for its
     /// `/**` stub (called from the PHP tick).
     pub(super) fn php_doc_provider(&mut self, i: usize) {
@@ -229,15 +243,17 @@ impl IdeApp {
             .unwrap_or_else(|| PathBuf::from("untitled.php"));
         let options = self.php_doc_options();
         let unchecked = self.settings.inspections.php_unchecked_exceptions.clone();
+        let throws_policy = self.php_doc_throws_policy();
         self.tabs[i].state.phpdoc_tags = Some(crate::editor::state::PhpDocTagsProvider(Arc::new(
             move |text: &str, offset: usize| {
                 db.set_overlay(path.clone(), text);
-                phpdoc_gen::doc_tags_with_unchecked(
+                phpdoc_gen::doc_tags_with_policy(
                     &db,
                     &path,
                     TextSize::new(offset as u32),
                     options,
                     &unchecked,
+                    &throws_policy,
                 )
             },
         )));
@@ -249,12 +265,13 @@ impl IdeApp {
         let db = self.php_db();
         db.set_overlay(path.clone(), &self.tabs[i].state.doc.text());
         let caret = self.tabs[i].state.primary().head();
-        match phpdoc_gen::generate_or_update_with_unchecked(
+        match phpdoc_gen::generate_or_update_with_policy(
             &db,
             &path,
             caret,
             self.php_doc_options(),
             &self.settings.inspections.php_unchecked_exceptions,
+            &self.php_doc_throws_policy(),
         ) {
             Some((range, doc)) => {
                 let text = self.tabs[i].state.doc.text();
@@ -287,12 +304,13 @@ impl IdeApp {
         let db = self.php_db();
         db.set_overlay(path.clone(), &text);
         let caret = self.tabs[i].state.primary().head();
-        let Some((range, doc)) = phpdoc_gen::generate_or_update_with_unchecked(
+        let Some((range, doc)) = phpdoc_gen::generate_or_update_with_policy(
             &db,
             &path,
             caret,
             self.php_doc_options(),
             &self.settings.inspections.php_unchecked_exceptions,
+            &self.php_doc_throws_policy(),
         ) else {
             return Vec::new();
         };
@@ -335,12 +353,13 @@ impl IdeApp {
                 c.syntax().text_range()
             })
         };
-        let edits = phpdoc_gen::generate_all_with_unchecked(
+        let edits = phpdoc_gen::generate_all_with_policy(
             &db,
             &path,
             range,
             self.php_doc_options(),
             &self.settings.inspections.php_unchecked_exceptions,
+            &self.php_doc_throws_policy(),
         );
         if edits.is_empty() {
             self.set_status("Everything is documented");
