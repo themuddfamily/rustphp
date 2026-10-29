@@ -389,6 +389,65 @@ fn named_arguments_doc_comments_and_array_keys() {
 }
 
 #[test]
+fn documented_string_literals_complete_only_for_the_resolved_parameter() {
+    let source = MemorySource::new();
+    for (path, code) in MODELS {
+        source.insert(*path, code);
+    }
+    source.insert(
+        "/p/src/choices.php",
+        include_str!("../../../tests/fixtures/php-expected-values/completion.php"),
+    );
+    source.insert(
+        "/p/.rustphp.meta.php",
+        include_str!("../../../tests/fixtures/php-expected-values/.rustphp.meta.php"),
+    );
+    let db = PhpDb::new(Arc::new(source));
+    let code = "<?php namespace App;\nfunction f() { \\Fixture\\choose('sm|', 'plain'); }\n";
+    let (c, text) = run(&db, code, &CompletionOptions::default());
+    assert_eq!(labels(&c), vec!["small"]);
+    assert_eq!(find(&c, "small").unwrap().1.insert, "small");
+    assert_eq!(usize::from(c.prefix_start), text.find("'sm'").unwrap() + 1);
+    let c = basic(
+        &db,
+        "<?php namespace App;\nfunction f() { \\Fixture\\choose(other: 'plain', mode: 'l|'); }\n",
+    );
+    assert_eq!(labels(&c), vec!["large"]);
+    let c = basic(&db, "<?php function f() { \\Fixture\\ordinary('al|'); }");
+    assert_eq!(labels(&c), vec!["alpha"]);
+    let c = basic(&db, "<?php function f() { \\Fixture\\ordinary(|); }");
+    assert!(
+        labels(&c).contains(&"'alpha'".into()),
+        "ordinary expression completion remains: {:?}",
+        labels(&c)
+    );
+    let c = basic(
+        &db,
+        "<?php function f() { \\Fixture\\choose(mode: 'small', other: 'sm|'); }",
+    );
+    assert!(
+        c.items.is_empty(),
+        "other parameter has no documented literals: {:?}",
+        labels(&c)
+    );
+    let c = basic(&db, "<?php function f() { \\Fixture\\dynamic('fo|'); }");
+    assert!(
+        c.items.is_empty(),
+        "dynamic metadata must not invent a literal"
+    );
+    let c = basic(&db, "<?php function f() { \\Fixture\\unrelated('gu|'); }");
+    assert!(
+        c.items.is_empty(),
+        "unresolved attribute must not invent a literal"
+    );
+    let c = basic(&db, "<?php function f() { $value = 'sm|'; }");
+    assert!(
+        c.items.is_empty(),
+        "ordinary strings have no documented values"
+    );
+}
+
+#[test]
 fn attribute_shape_keys_and_values_complete_only_for_resolved_literals() {
     let source = MemorySource::new();
     for (path, code) in MODELS {

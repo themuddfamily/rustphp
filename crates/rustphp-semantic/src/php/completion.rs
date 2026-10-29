@@ -275,6 +275,11 @@ fn complete_inner(
                         if array_shape_literal_completion(&file, &token, &word, &mut out) {
                             return out;
                         }
+                        if t.kind == T::ConstantEncapsedString
+                            && expected_literal_completion(&file, &token, t, text, &mut out)
+                        {
+                            return out;
+                        }
                     }
                 }
                 array_key_completion(db, path, text, offset, t, &tokens, &mut out);
@@ -385,6 +390,98 @@ fn expected_argument_completion(file: &File, out: &mut PhpCompletion) {
         it.priority = 5;
         out.push(it, None);
     }
+}
+
+/// Complete only literal strings documented for this resolved parameter;
+/// ordinary strings, nested array strings and dynamic metadata stay untouched.
+fn expected_literal_completion(
+    file: &File,
+    token: &PhpSyntaxToken,
+    string: &rustphp_syntax::php::PhpToken,
+    text: &str,
+    out: &mut PhpCompletion,
+) -> bool {
+    let Some(literal) = token
+        .parent_ancestors()
+        .find(|node| kind_of(node) == Some(N::Literal))
+    else {
+        return false;
+    };
+    if !literal
+        .parent()
+        .is_some_and(|parent| kind_of(&parent) == Some(N::Arg))
+    {
+        return false;
+    }
+    let start = usize::from(string.range.start());
+    let end = usize::from(string.range.end());
+    let Some(quote @ ('\'' | '"')) = text.get(start..).and_then(|slice| slice.chars().next())
+    else {
+        return false;
+    };
+    let Some(typed) = text.get(start + 1..file.offset) else {
+        return false;
+    };
+    if typed
+        .chars()
+        .any(|ch| matches!(ch, '\\' | '$' | '\n' | '\r'))
+    {
+        return false;
+    }
+    let Some(suffix) = text.get(file.offset..end) else {
+        return false;
+    };
+    if !suffix.is_empty() && suffix != quote.to_string() {
+        return false;
+    }
+    let Some((call, index, named)) = call_at(file.root, TextSize::new(file.offset as u32)) else {
+        return false;
+    };
+    let Some(callee) = callee_of(file.db, file.unit, &call) else {
+        return false;
+    };
+    let Some(parameter) = active_param(&callee.params, index, named.as_deref()) else {
+        return false;
+    };
+    let Some(called) = super::meta::called(file.db, file.unit, &call) else {
+        return false;
+    };
+    let mut values = 0;
+    for value in file
+        .db
+        .meta()
+        .expected_arguments(file.db, &called, parameter)
+    {
+        let super::meta::MetaValue::String(value) = value else {
+            continue;
+        };
+        if value.is_empty()
+            || value.len() > 256
+            || value
+                .chars()
+                .any(|ch| ch.is_control() || matches!(ch, '\\' | '$' | '\'' | '"'))
+            || !value.starts_with(typed)
+        {
+            continue;
+        }
+        let mut candidate = item(
+            &value,
+            CompletionKind::Constant,
+            "documented argument value".into(),
+            value.clone(),
+        );
+        candidate.priority = 5;
+        out.push(candidate, None);
+        values += 1;
+        if values >= 64 {
+            break;
+        }
+    }
+    if values == 0 {
+        return false;
+    }
+    out.prefix_start = TextSize::new((start + 1) as u32);
+    true
 }
 
 /// A string or comment token running to the end of the text.
