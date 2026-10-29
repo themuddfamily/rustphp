@@ -826,6 +826,122 @@ fn create_member_in_another_project_file() {
 }
 
 #[test]
+fn create_from_usage_respects_project_ownership_and_unsaved_targets() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("project");
+    let external = scratch.path().join("external");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(&external).unwrap();
+    let main = root.join("src/Main.php");
+    let user = root.join("src/User.php");
+    let outside = external.join("External.php");
+    let code = "<?php\nnamespace App;\nfunction run(User $u, \\External $e) { $u->missing(); $e->missing(); }\n";
+    let source = MemorySource::new();
+    source.insert(&main, code);
+    source.insert(&user, "<?php\nnamespace App;\nclass User {}\n");
+    source.insert(&outside, "<?php\nclass External {}\n");
+    let db = PhpDb::new(Arc::new(source));
+    let unsaved = "<?php\nnamespace App;\nclass User { // unsaved member\n}\n";
+    db.set_overlay(user.clone(), unsaved);
+    let composer =
+        composer::ComposerFacts::parse(&root, r#"{"autoload":{"psr-4":{"App\\":"src/"}}}"#)
+            .unwrap();
+    let options = Options {
+        composer: Some(Arc::new(composer)),
+        ..Default::default()
+    };
+    let at = |first: bool| {
+        let offset = if first {
+            code.find("$u->missing").unwrap() + 5
+        } else {
+            code.find("$e->missing").unwrap() + 5
+        };
+        rustphp_core::TextSize::from(offset as u32)
+    };
+    let proposed = intentions::intentions_at(&db, &main, at(true), &options, &|_| Vec::new());
+    let create = proposed
+        .iter()
+        .find(|intent| intent.title.contains("Create method 'missing'"))
+        .unwrap();
+    let (target, edits) = create.other_file.as_ref().unwrap();
+    assert_eq!(target, &user);
+    assert!(apply(unsaved, edits).contains("// unsaved member"));
+    assert!(apply(unsaved, edits).contains("function missing()"));
+    let external_intentions =
+        intentions::intentions_at(&db, &main, at(false), &options, &|_| Vec::new());
+    assert!(!external_intentions
+        .iter()
+        .any(|intent| intent.other_file.is_some()));
+
+    #[cfg(unix)]
+    {
+        let linked = root.join("src/Linked.php");
+        std::os::unix::fs::symlink(&outside, &linked).unwrap();
+        let source = MemorySource::new();
+        source.insert(
+            &main,
+            "<?php namespace App; function run(Linked $item) { $item->missing(); }",
+        );
+        source.insert(&linked, "<?php namespace App; class Linked {}\n");
+        let linked_db = PhpDb::new(Arc::new(source));
+        let text = linked_db.text(&main).unwrap();
+        let at = text.find("missing").unwrap();
+        let found = intentions::intentions_at(
+            &linked_db,
+            &main,
+            rustphp_core::TextSize::from(at as u32),
+            &options,
+            &|_| Vec::new(),
+        );
+        assert!(!found.iter().any(|intent| intent.other_file.is_some()));
+    }
+}
+
+#[test]
+fn create_class_prefers_configured_in_project_psr4_root() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("project");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let main = root.join("src/Main.php");
+    let code = "<?php namespace Shop; new Missing();";
+    let source = MemorySource::new();
+    source.insert(&main, code);
+    let db = PhpDb::new(Arc::new(source));
+    let composer =
+        composer::ComposerFacts::parse(&root, r#"{"autoload":{"psr-4":{"App\\":"src/"}}}"#)
+            .unwrap();
+    let options = Options {
+        composer: Some(Arc::new(composer)),
+        root_prefixes: vec![("Shop".into(), root.join("src"))],
+        ..Default::default()
+    };
+    let at = rustphp_core::TextSize::from(code.find("Missing").unwrap() as u32);
+    let proposals = intentions::intentions_at(&db, &main, at, &options, &|_| Vec::new());
+    assert!(proposals.iter().any(|intent| {
+        intent
+            .new_file
+            .as_ref()
+            .is_some_and(|(path, _)| path == &root.join("src/Missing.php"))
+    }));
+    db.set_overlay(root.join("src/Missing.php"), "<?php class Unsaved {}\n");
+    let occupied = intentions::intentions_at(&db, &main, at, &options, &|_| Vec::new());
+    assert!(!occupied.iter().any(|intent| intent.new_file.is_some()));
+
+    #[cfg(unix)]
+    {
+        let external = scratch.path().join("external");
+        std::fs::create_dir_all(&external).unwrap();
+        std::os::unix::fs::symlink(&external, root.join("linked")).unwrap();
+        let linked = Options {
+            root_prefixes: vec![("Shop".into(), root.join("linked"))],
+            ..options
+        };
+        let proposals = intentions::intentions_at(&db, &main, at, &linked, &|_| Vec::new());
+        assert!(!proposals.iter().any(|intent| intent.new_file.is_some()));
+    }
+}
+
+#[test]
 fn psr4_checks_use_source_root_prefixes_without_composer() {
     let source = "<?php\nnamespace Shop\\Wrong;\n\nfinal class Cart\n{\n}\n";
     let path = PathBuf::from("/project/lib/Billing/Cart.php");
