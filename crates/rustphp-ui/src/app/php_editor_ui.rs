@@ -52,6 +52,18 @@ pub(super) struct GenerateDialog {
     parent_params: Option<Vec<rustphp_semantic::php::model::ParamInfo>>,
 }
 
+#[derive(PartialEq, Eq)]
+struct PhpDocProviderKey {
+    document: rustphp_text::DocumentId,
+    generation: u64,
+    native: bool,
+    trusted: bool,
+    native_types: bool,
+    throws: bool,
+    depth: u32,
+    unchecked: Vec<String>,
+}
+
 #[derive(Default)]
 pub(super) struct PhpEditorUi {
     /// `(document, version)` the inlay hints were computed for.
@@ -67,7 +79,7 @@ pub(super) struct PhpEditorUi {
     pending_imports: Option<(rustphp_text::DocumentId, Vec<String>)>,
     pub(super) generate: Option<GenerateDialog>,
     /// `(document, index generation)` the PHPDoc provider was made for.
-    doc_provider_for: Option<(rustphp_text::DocumentId, u64, bool)>,
+    doc_provider_for: Option<PhpDocProviderKey>,
     /// Incremental overlays for reader-mode inherited docs.
     reader_generation: Option<u64>,
     reader_overlays: std::collections::HashMap<PathBuf, (rustphp_text::DocumentId, u64)>,
@@ -146,7 +158,17 @@ impl IdeApp {
         let native = self.settings.php_language_server.native_code_insight();
         let identity = self.tabs[i].state.doc.identity();
         let version = self.tabs[i].state.doc.version();
-        let provider_key = Some((identity, self.php_index.generation(), native));
+        let doc_options = &self.settings.editor.preferences.php_doc;
+        let provider_key = Some(PhpDocProviderKey {
+            document: identity,
+            generation: self.php_index.generation(),
+            native,
+            trusted: !self.project_safe_mode(),
+            native_types: doc_options.native_types,
+            throws: doc_options.throws,
+            depth: self.settings.inspections.php_doc_throws_depth,
+            unchecked: self.settings.inspections.php_unchecked_exceptions.clone(),
+        });
         if self.php_editor.doc_provider_for != provider_key {
             self.php_editor.doc_provider_for = provider_key;
             self.php_doc_provider(i);
@@ -681,40 +703,60 @@ impl IdeApp {
                 .collect();
             Some(template_set.render(template, &vars))
         };
-        let edits: Vec<(TextRange, String)> = match dialog.mode {
-            GenerateMode::Constructor => generate::constructor_with(
-                facts,
-                &fields,
-                dialog.parent_params.as_deref(),
-                &options,
-                &render,
-            ),
+        let php_version = self.php_options().level();
+        let db = self.php_db();
+        let result: Result<Vec<(TextRange, String)>, String> = (|| match dialog.mode {
+            GenerateMode::Constructor => {
+                generate::constructor_checked(&db, facts, &fields, &options, php_version, &render)
+            }
             GenerateMode::Getters | GenerateMode::Setters | GenerateMode::GettersSetters => {
                 let getters = dialog.mode != GenerateMode::Setters;
                 let setters = dialog.mode != GenerateMode::Getters;
-                vec![(
+                Ok(vec![(
                     TextRange::empty(facts.end),
-                    generate::accessors_with(facts, &fields, getters, setters, &options, &render),
-                )]
+                    generate::accessors_checked(
+                        facts,
+                        &fields,
+                        getters,
+                        setters,
+                        &options,
+                        php_version,
+                        &render,
+                    )?,
+                )])
             }
-            GenerateMode::ToString => vec![(
+            GenerateMode::ToString => Ok(vec![(
                 TextRange::empty(facts.end),
-                generate::to_string_method(facts, &fields),
-            )],
+                generate::to_string_checked(facts, &fields, php_version),
+            )]),
             GenerateMode::Implement | GenerateMode::Override => {
                 let chosen: Vec<Candidate> = dialog
                     .methods
                     .iter()
-                    .filter(|(_, on)| *on)
-                    .map(|(c, _)| c.clone())
+                    .filter(|(_, selected)| *selected)
+                    .map(|(candidate, _)| candidate.clone())
                     .collect();
                 if chosen.is_empty() {
-                    return;
+                    return Ok(Vec::new());
                 }
-                vec![(
+                Ok(vec![(
                     TextRange::empty(facts.end),
-                    generate::method_stubs_with(facts, &chosen, &options, &render),
-                )]
+                    generate::method_stubs_checked(
+                        &db,
+                        facts,
+                        &chosen,
+                        &options,
+                        php_version,
+                        &render,
+                    )?,
+                )])
+            }
+        })();
+        let edits = match result {
+            Ok(edits) => edits,
+            Err(error) => {
+                self.set_status(error);
+                return;
             }
         };
         if self.tabs[i]
