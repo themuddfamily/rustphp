@@ -8,6 +8,7 @@
 
 pub mod change_signature;
 pub mod extract;
+pub mod file_move;
 pub mod inline;
 pub mod members;
 pub mod movement;

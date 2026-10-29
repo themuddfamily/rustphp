@@ -983,6 +983,47 @@ fn create_class_prefers_configured_in_project_psr4_root() {
 }
 
 #[test]
+fn psr4_filename_mismatch_offers_a_safe_move_alongside_class_rename() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let src = root.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let original = src.join("Old.php");
+    let target = src.join("Box.php");
+    let text = "<?php namespace App; class Box {}\n";
+    std::fs::write(&original, text).unwrap();
+    let source = MemorySource::new();
+    source.insert(&original, text);
+    let db = PhpDb::new(Arc::new(source));
+    let options = Options {
+        root_prefixes: vec![("App".into(), src)],
+        ..Default::default()
+    };
+    let fixes = || {
+        inspect_with(&db, &original, &options)
+            .into_iter()
+            .find(|problem| {
+                problem.diagnostic.code == PSR4_MISMATCH
+                    && problem.diagnostic.message.contains("must be declared")
+            })
+            .unwrap()
+            .fixes
+            .into_iter()
+            .map(|fix| fix.title)
+            .collect::<Vec<_>>()
+    };
+    assert!(fixes()
+        .iter()
+        .any(|title| title.contains("Rename the class")));
+    assert!(fixes().iter().any(|title| title == "Move file to Box.php"));
+    db.set_overlay(target.clone(), "<?php class OpenBuffer {}\n");
+    assert!(!fixes().iter().any(|title| title == "Move file to Box.php"));
+    db.remove_overlay(&target);
+    std::fs::write(&target, "<?php class Existing {}\n").unwrap();
+    assert!(!fixes().iter().any(|title| title == "Move file to Box.php"));
+}
+
+#[test]
 fn psr4_checks_use_source_root_prefixes_without_composer() {
     let source = "<?php\nnamespace Shop\\Wrong;\n\nfinal class Cart\n{\n}\n";
     let path = PathBuf::from("/project/lib/Billing/Cart.php");

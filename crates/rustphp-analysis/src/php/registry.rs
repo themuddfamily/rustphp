@@ -98,6 +98,8 @@ pub const CLOSING_TAG: &str = "PhpClosingTagAtEndOfFileInspection";
 pub const YODA_CONDITION: &str = "PhpYodaConditionInspection";
 pub const MULTIPLE_CLASSES_IN_FILE: &str = "PhpMultipleClassesInFileInspection";
 pub const PSR4_MISMATCH: &str = "PhpPsr4MismatchInspection";
+/// Quick-fix title prefix; the UI revalidates the move before previewing it.
+pub const MOVE_PSR4_FILE_PREFIX: &str = "Move file to ";
 pub const COMPOSER_EXTENSION: &str = "PhpComposerExtensionStubsInspection";
 pub const COMPOSER_DEV_DEPENDENCY: &str = "PhpComposerDevDependencyUsageInspection";
 pub const COMPOSER_UNDECLARED: &str = "PhpComposerUndeclaredDependencyInspection";

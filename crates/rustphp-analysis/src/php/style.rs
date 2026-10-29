@@ -11,6 +11,7 @@ use rustphp_syntax::php::{PhpSyntaxNode, PhpTokenKind as T};
 use super::registry::*;
 use super::smells::trimmed;
 use super::{kind, name_text, Cx, N};
+use crate::inspections::QuickFix;
 
 fn studly(name: &str) -> bool {
     name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
@@ -291,6 +292,40 @@ impl Cx<'_> {
                 &format!("Rename the class to '{stem}'"),
                 vec![(range, stem.to_string())],
             );
+            let target = path.with_file_name(format!("{class_name}.php"));
+            let project = self
+                .options
+                .composer
+                .as_ref()
+                .map(|facts| facts.root.as_path());
+            let vendor = self
+                .options
+                .composer
+                .as_ref()
+                .map(|facts| facts.vendor_dir.as_path());
+            let writable = |path: &std::path::Path| {
+                rustphp_semantic::php::create_guard::writable_target(
+                    path,
+                    project,
+                    &self.options.root_prefixes,
+                    vendor,
+                ) && !path.ancestors().any(|parent| {
+                    std::fs::symlink_metadata(parent)
+                        .is_ok_and(|meta| meta.file_type().is_symlink())
+                })
+            };
+            if (project.is_some() || !self.options.root_prefixes.is_empty())
+                && path.is_file()
+                && !target.exists()
+                && self.db.text(&target).is_none()
+                && writable(&path)
+                && writable(&target)
+            {
+                self.problems.last_mut().unwrap().fixes.push(QuickFix {
+                    title: format!("{MOVE_PSR4_FILE_PREFIX}{class_name}.php"),
+                    edits: Vec::new(),
+                });
+            }
         }
         let relative = path.parent().and_then(|p| p.strip_prefix(&dir).ok());
         let Some(relative) = relative else { return };
