@@ -853,3 +853,220 @@ fn probe() {
         }
     }
 }
+
+fn stable_with(text: &str, style: &PhpStyle) -> String {
+    let once = format_php(text, style).unwrap_or_else(|error| panic!("{error}\n{text}"));
+    assert_eq!(format_php(&once, style).unwrap(), once, "not idempotent");
+    once
+}
+
+#[test]
+fn consecutive_assignment_property_and_constant_alignment_are_independent_and_stable() {
+    let input = include_str!("fixtures/assignment_groups.php");
+    let style = with(&[
+        ("ALIGN_CONSECUTIVE_ASSIGNMENTS", "true"),
+        ("ALIGN_GROUP_FIELD_DECLARATIONS", "true"),
+        ("ALIGN_CLASS_CONSTANTS", "true"),
+        ("ALIGN_KEY_VALUE_PAIRS", "true"),
+    ]);
+    let out = stable_with(input, &style);
+    assert!(out.contains("$a      = 1;\n$longer = 2;"), "{out}");
+    assert!(out.contains("$isolated = 4;\n$other    = 5;"), "{out}");
+    assert!(
+        out.contains("public int $a      = 1;\n    public int $longer = 2;"),
+        "{out}"
+    );
+    assert!(
+        out.contains("public const A      = 1;\n    public const LONGER = 2;"),
+        "{out}"
+    );
+    assert!(
+        out.contains("$one      = 1;\n        $longName = 2;"),
+        "{out}"
+    );
+    let plain = stable_with(input, &psr12());
+    assert!(plain.contains("$a = 1;\n$longer = 2;"), "{plain}");
+    let tabs = with(&[
+        ("ALIGN_CONSECUTIVE_ASSIGNMENTS", "true"),
+        ("USE_TAB_CHARACTER", "true"),
+    ]);
+    let tabs = stable_with("<?php\nfunction f() {\n$a=1;\n$longer=2;\n}\n", &tabs);
+    assert!(tabs.contains("\t$a      = 1;\n\t$longer = 2;"), "{tabs:?}");
+}
+
+#[test]
+fn assignment_alignment_respects_comments_protection_complete_selections_crlf_and_margin() {
+    let style = with(&[("ALIGN_CONSECUTIVE_ASSIGNMENTS", "true")]);
+    let input = "<?php\n$a=1; // boundary\n$longer=2;\n// @formatter:off\n$x=3;\n$longName=4;\n// @formatter:on\n$z=5;\n$longest=6;\n";
+    let out = stable_with(input, &style);
+    assert!(out.contains("$a = 1; // boundary\n$longer = 2;"), "{out}");
+    assert!(out.contains("$x=3;\n$longName=4;"), "{out}");
+    assert!(out.contains("$z       = 5;\n$longest = 6;"), "{out}");
+    let input = "<?php\n$a=1;\n$longer=2;\n";
+    let start = input.find("$a").unwrap() as u32;
+    let first_end = input.find(';').unwrap() as u32 + 1;
+    let partial = format_php_range(
+        input,
+        &style,
+        TextRange::new(start.into(), first_end.into()),
+    )
+    .unwrap();
+    assert!(!partial.contains("$a      ="), "{partial}");
+    let end = input.rfind(';').unwrap() as u32 + 1;
+    let selected =
+        format_php_range(input, &style, TextRange::new(start.into(), end.into())).unwrap();
+    assert!(
+        selected.contains("$a      = 1;\n$longer = 2;"),
+        "{selected}"
+    );
+    let crlf = stable_with(&input.replace('\n', "\r\n"), &style);
+    assert!(crlf.contains("$a      = 1;\r\n$longer = 2;"), "{crlf:?}");
+    let margin = with(&[
+        ("ALIGN_CONSECUTIVE_ASSIGNMENTS", "true"),
+        ("RIGHT_MARGIN", "30"),
+    ]);
+    let tight = stable_with(
+        "<?php\n$a='a long right hand value';\n$longVariable=2;\n",
+        &margin,
+    );
+    assert!(!tight.contains("$a            ="), "{tight}");
+    let arrays = with(&[
+        ("ALIGN_CONSECUTIVE_ASSIGNMENTS", "true"),
+        ("ALIGN_KEY_VALUE_PAIRS", "true"),
+    ]);
+    let out = stable_with("<?php\n$items=[\n'a'=>1,\n'longer'=>2,\n];\n", &arrays);
+    assert!(out.contains("'a'      => 1,\n    'longer' => 2,"), "{out}");
+}
+
+#[test]
+fn phpdoc_name_text_alignment_spacing_and_blank_line_controls() {
+    let style = with(&[
+        ("ALIGN_PHPDOC_PARAM_NAMES", "true"),
+        ("ALIGN_PHPDOC_COMMENTS", "true"),
+        ("PHPDOC_PARAM_SPACES_BETWEEN_TAG_AND_TYPE", "2"),
+        ("PHPDOC_PARAM_SPACES_BETWEEN_TYPE_AND_NAME", "3"),
+        ("PHPDOC_PARAM_SPACES_BETWEEN_NAME_AND_DESCRIPTION", "2"),
+        ("PHPDOC_BLANK_LINES_AROUND_PARAMETERS", "true"),
+        ("PHPDOC_KEEP_BLANK_LINES", "false"),
+    ]);
+    let input = "<?php\n/**\n * Summary.\n *\n *\n * @param int $x First\n * @param string $long Second\n * @return int Result\n */\nfunction f($x, $long) {}\n";
+    let out = stable_with(input, &style);
+    assert!(
+        out.contains("* Summary.\n *\n * @param  int      $x"),
+        "{out}"
+    );
+    assert!(out.contains("* @param  string   $long"), "{out}");
+    let first = out.lines().find(|line| line.contains("First")).unwrap();
+    let second = out.lines().find(|line| line.contains("Second")).unwrap();
+    assert_eq!(first.find("First"), second.find("Second"));
+    assert!(out.contains("Second\n *\n * @return  int"), "{out}");
+    assert!(!out.contains("*\n *\n * @param"), "{out}");
+    let inline = stable_with(
+        "<?php\n/** @param int $x Text */\nfunction f($x) {}\n",
+        &style,
+    );
+    assert!(inline.contains("/** @param  int   $x  Text */"), "{inline}");
+}
+
+#[test]
+fn phpdoc_wraps_prose_and_tag_descriptions_without_splitting_types() {
+    let style = with(&[
+        ("PHPDOC_WRAP_LONG_LINES", "true"),
+        ("RIGHT_MARGIN", "72"),
+        ("ALIGN_PHPDOC_COMMENTS", "true"),
+    ]);
+    let input = include_str!("fixtures/phpdoc_layout.php");
+    let out = stable_with(input, &style);
+    assert!(
+        out.contains("array{key: 'a b', value: string} $payload"),
+        "{out}"
+    );
+    assert!(
+        out.lines()
+            .filter(|line| line.trim_start().starts_with('*'))
+            .all(|line| line.chars().count() <= 72),
+        "{out}"
+    );
+    let docs = |text: &str| {
+        parse(text)
+            .syntax_node()
+            .descendants_with_tokens()
+            .filter_map(|item| item.into_token())
+            .filter(|token| token.kind().token() == Some(T::DocComment))
+            .map(|token| super::phpdoc::identity(token.text()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(docs(input), docs(&out));
+    let long = "<?php\n/** A long single line summary with enough words to require a safe multiline PHPDoc block at this margin. */\nfunction f() {}\n";
+    let out = stable_with(long, &style);
+    assert!(out.contains("/**\n * A long single line"), "{out}");
+}
+
+#[test]
+fn phpdoc_alignment_and_wrapping_preserve_examples_protected_regions_partial_ranges_and_crlf() {
+    let style = with(&[
+        ("PHPDOC_WRAP_LONG_LINES", "true"),
+        ("RIGHT_MARGIN", "48"),
+        ("ALIGN_PHPDOC_PARAM_NAMES", "true"),
+    ]);
+    let input = include_str!("fixtures/phpdoc_layout.php");
+    let start = input.find("@param").unwrap() as u32;
+    let partial = format_php_range(
+        input,
+        &style,
+        TextRange::new(start.into(), (start + 6).into()),
+    )
+    .unwrap();
+    assert_eq!(partial, input);
+    let start = input.find("/**").unwrap() as u32;
+    let end = input.find("*/").unwrap() as u32 + 2;
+    let selected =
+        format_php_range(input, &style, TextRange::new(start.into(), end.into())).unwrap();
+    assert!(
+        selected.contains("/**\n * A summary with several ordinary words"),
+        "{selected}"
+    );
+    let crlf = stable_with(&input.replace('\n', "\r\n"), &style);
+    assert!(!crlf.replace("\r\n", "").contains('\n'));
+    let protected = "<?php\n// @formatter:off\n/**\n * @param   int   $x   keep\n */\n// @formatter:on\n/**\n * ```php\n * $a  =  1;\n * ```\n */\nfunction f($x) {}\n";
+    let out = stable_with(protected, &style);
+    assert!(out.contains("* @param   int   $x   keep"), "{out}");
+    assert!(out.contains("* $a  =  1;"), "{out}");
+    let mixed = "<p><?php /** @param   int   $x */ function f($x) {} ?></p>";
+    let out = stable_with(mixed, &style);
+    assert!(out.contains("/** @param   int   $x */"), "{out}");
+}
+
+#[test]
+fn phpdoc_layout_fingerprint_preserves_literal_type_spaces_and_required_separators() {
+    assert_ne!(
+        super::phpdoc::identity("/** @return 'a  b' */"),
+        super::phpdoc::identity("/** @return 'a b' */")
+    );
+    let style = with(&[
+        ("PHPDOC_PARAM_SPACES_BETWEEN_TAG_AND_TYPE", "0"),
+        ("PHPDOC_PARAM_SPACES_BETWEEN_TYPE_AND_NAME", "0"),
+        ("PHPDOC_PARAM_SPACES_BETWEEN_NAME_AND_DESCRIPTION", "0"),
+        ("PHPDOC_WRAP_LONG_LINES", "true"),
+        ("RIGHT_MARGIN", "48"),
+    ]);
+    let input = "<?php\n/**\n * @param array{key: 'a  b', value: string} $data Keep the literal type intact.\n * @return string Return a value without changing quoted 'two  spaces' text.\n */\nfunction f($data) {}\n";
+    let out = stable_with(input, &style);
+    assert!(
+        out.contains("array{key: 'a  b', value: string} $data"),
+        "{out}"
+    );
+    assert!(out.contains("quoted 'two  spaces' text."), "{out}");
+    assert!(!out.contains("@paramarray"));
+    assert!(!out.contains("$dataKeep"));
+}
+
+#[test]
+fn assignment_alignment_converges_when_ordinary_operator_spaces_are_disabled() {
+    let style = with(&[
+        ("ALIGN_CONSECUTIVE_ASSIGNMENTS", "true"),
+        ("SPACE_AROUND_ASSIGNMENT_OPERATORS", "false"),
+    ]);
+    let out = stable_with("<?php\n$a=1;\n$longer=2;\n", &style);
+    assert!(out.contains("$a      =1;\n$longer =2;"), "{out}");
+}

@@ -17,6 +17,7 @@
 pub mod arrange;
 pub mod imports;
 mod layout;
+mod phpdoc;
 
 #[cfg(test)]
 mod tests;
@@ -109,7 +110,7 @@ pub fn php_format_edits(
         layout.run();
         let more_chop = layout.lists_to_chop();
         let more_fill = layout.lists_to_fill();
-        let more_align = layout.key_value_columns(range);
+        let more_align = layout.alignment_columns(range);
         if more_chop.is_subset(&chop) && more_fill.is_subset(&fill) && more_align == align {
             break;
         }
@@ -171,11 +172,9 @@ pub fn php_format_edits(
         }
         if let Some(replacement) = replacement.map(newline) {
             let whole_doc = !layout.is_doc_comment(i)
-                || !style.flag("PHPDOC_BLANK_LINE_BEFORE_TAGS")
                 || range.is_none_or(|r| r.start() <= token.start() && token.end() <= r.end());
             if text[token] != replacement && wanted(token) && whole_doc {
-                doc_changed |=
-                    layout.is_doc_comment(i) && style.flag("PHPDOC_BLANK_LINE_BEFORE_TAGS");
+                doc_changed |= layout.is_doc_comment(i) && layout.doc_changed;
                 edits.push(PhpEdit {
                     range: token,
                     text: replacement,
@@ -293,13 +292,7 @@ pub fn fingerprint(root: &PhpSyntaxNode) -> Vec<String> {
 }
 
 fn doc_identity(text: &str) -> String {
-    let mut lines: Vec<&str> = text.lines().map(str::trim).collect();
-    if let Some(tag) = lines.iter().position(|line| layout::phpdoc_tag_line(line)) {
-        if tag > 0 && lines[tag - 1] == "*" {
-            lines.remove(tag - 1);
-        }
-    }
-    lines.join("\n")
+    phpdoc::identity(text)
 }
 
 fn fingerprint_with_style(
