@@ -352,6 +352,8 @@ impl IdeApp {
             .task("PHP inspections")
             .hidden()
             .spawn(move |progress| {
+                let mut options = (*options).clone();
+                options.cancellation = Some(progress.token().clone());
                 let problems = match &db {
                     Some(db) => inspect_php(db, &job_path, policy.as_ref(), "", &options),
                     None => Vec::new(),

@@ -165,6 +165,7 @@ pub fn intentions_at(
         units: Default::default(),
         options,
         signatures: Default::default(),
+        throws: Default::default(),
     };
     let Some(token) = token_at(&root, offset) else {
         return Vec::new();
