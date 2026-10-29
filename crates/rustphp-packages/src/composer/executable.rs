@@ -19,6 +19,22 @@ use anyhow::{bail, Context, Result};
 
 use crate::task::{PackageTask, PackageTaskKind};
 
+/// A command plus resources that must outlive its physical process (for
+/// example a private SSH password responder). Resources are never displayed.
+pub struct PreparedPhpCommand {
+    pub command: Command,
+    pub credentials: Option<Box<dyn Send>>,
+}
+
+impl PreparedPhpCommand {
+    pub fn new(command: Command) -> Self {
+        Self {
+            command,
+            credentials: None,
+        }
+    }
+}
+
 /// Builds commands that run inside a PHP interpreter's environment.
 pub trait PhpLauncher: Send + Sync + fmt::Debug {
     /// Display name (`PHP 8.4 (Docker: app)`).
@@ -29,6 +45,17 @@ pub trait PhpLauncher: Send + Sync + fmt::Debug {
     /// A local command that runs `program args` in the environment, in the
     /// directory corresponding to the local project directory `cwd`.
     fn command(&self, program: &str, args: &[String], cwd: &Path) -> Result<Command, String>;
+    /// Owned launch variant. Consumers retain `credentials` until physical
+    /// retirement, including stop/drop, rather than dropping it after spawn.
+    fn prepare_command(
+        &self,
+        program: &str,
+        args: &[String],
+        cwd: &Path,
+    ) -> Result<PreparedPhpCommand, String> {
+        self.command(program, args, cwd)
+            .map(PreparedPhpCommand::new)
+    }
     /// The environment's path for a local path (identity for local
     /// interpreters; mapped for containers and remote hosts).
     fn map_path(&self, local: &Path) -> Result<String, String> {
@@ -179,15 +206,42 @@ impl ComposerExecutable {
         Ok((cmd, line))
     }
 
+    /// Prepare an owned launch for transports that need an authentication
+    /// responder. The caller must retain the resource through process retirement.
+    pub fn prepared_command(
+        &self,
+        project: &Path,
+        args: &[String],
+    ) -> Result<(PreparedPhpCommand, String), String> {
+        let Self::Interpreter { launcher, .. } = self else {
+            return self
+                .command(project, args)
+                .map(|(command, line)| (PreparedPhpCommand::new(command), line));
+        };
+        let (program, full) = self.program_and_args(args, Some(launcher.as_ref()))?;
+        let line = display_line(&program, &full);
+        let mut prepared = launcher.prepare_command(&program, &full, project)?;
+        prepared
+            .command
+            .env("COMPOSER_NO_INTERACTION", "1")
+            .env("NO_COLOR", "1")
+            .envs(rustphp_net::proxy_env_vars())
+            .stdin(Stdio::null());
+        Ok((prepared, line))
+    }
+
     /// Starts `composer <args>` with streamed output (the IDE console).
     pub fn spawn(&self, project: &Path, label: &str, args: &[String]) -> Result<PackageTask> {
-        let (cmd, line) = self.command(project, args).map_err(anyhow::Error::msg)?;
-        PackageTask::spawn_command(
+        let (prepared, line) = self
+            .prepared_command(project, args)
+            .map_err(anyhow::Error::msg)?;
+        PackageTask::spawn_command_owned(
             PackageTaskKind::Command {
                 label: label.to_string(),
             },
-            cmd,
+            prepared.command,
             line,
+            prepared.credentials,
         )
     }
 
@@ -195,12 +249,16 @@ impl ComposerExecutable {
     /// A non-zero exit is not an error (`composer audit` and `outdated
     /// --strict` report findings through it); failing to start is.
     pub fn run(&self, project: &Path, args: &[String]) -> Result<(i32, String, String)> {
-        let (mut cmd, line) = self.command(project, args).map_err(anyhow::Error::msg)?;
-        let out = cmd
+        let (mut prepared, line) = self
+            .prepared_command(project, args)
+            .map_err(anyhow::Error::msg)?;
+        let out = prepared
+            .command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .output()
             .with_context(|| format!("cannot run {line}"))?;
+        drop(prepared.credentials);
         Ok((
             out.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -657,5 +715,125 @@ mod tests {
                 php: None
             })
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod owned_launch_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    #[derive(Debug)]
+    struct OwnedLauncher {
+        root: PathBuf,
+        retired: Arc<AtomicBool>,
+        program: PathBuf,
+    }
+
+    struct Resource {
+        marker: PathBuf,
+        retired: Arc<AtomicBool>,
+    }
+
+    impl Drop for Resource {
+        fn drop(&mut self) {
+            self.retired.store(true, Ordering::SeqCst);
+            let _ = std::fs::write(&self.marker, "retired");
+        }
+    }
+
+    impl PhpLauncher for OwnedLauncher {
+        fn label(&self) -> String {
+            "Owned fixture".into()
+        }
+        fn php(&self) -> String {
+            "php".into()
+        }
+        fn command(&self, _: &str, _: &[String], _: &Path) -> Result<Command, String> {
+            Err("This transport requires an owned launch".into())
+        }
+        fn prepare_command(
+            &self,
+            _: &str,
+            _: &[String],
+            _: &Path,
+        ) -> Result<PreparedPhpCommand, String> {
+            let mut command = Command::new(&self.program);
+            command.args(["-c", "[ ! -f retired ] || exit 11; printf started > started; while [ ! -f release ]; do sleep 0.01; done; [ ! -f retired ] || exit 12; printf 'composer fixture\\n'"])
+                .current_dir(&self.root);
+            Ok(PreparedPhpCommand {
+                command,
+                credentials: Some(Box::new(Resource {
+                    marker: self.root.join("retired"),
+                    retired: self.retired.clone(),
+                })),
+            })
+        }
+    }
+
+    fn fixture(root: &Path, program: &str) -> (ComposerExecutable, Arc<AtomicBool>) {
+        let retired = Arc::new(AtomicBool::new(false));
+        (
+            ComposerExecutable::Interpreter {
+                launcher: Arc::new(OwnedLauncher {
+                    root: root.into(),
+                    retired: retired.clone(),
+                    program: program.into(),
+                }),
+                phar: None,
+            },
+            retired,
+        )
+    }
+
+    #[test]
+    fn composer_run_keeps_transport_resources_until_output_is_reaped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (composer, retired) = fixture(dir.path(), "sh");
+        std::fs::write(dir.path().join("release"), "").unwrap();
+        let (code, stdout, _) = composer.run(dir.path(), &["--version".into()]).unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(stdout, "composer fixture\n");
+        assert!(retired.load(Ordering::SeqCst));
+        assert!(dir.path().join("retired").exists());
+    }
+
+    #[test]
+    fn composer_streamed_launch_retires_on_completion_stop_and_spawn_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let (composer, retired) = fixture(dir.path(), "sh");
+        let mut task = composer
+            .spawn(dir.path(), "fixture", &["install".into()])
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !dir.path().join("started").exists() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!retired.load(Ordering::SeqCst));
+        std::fs::write(dir.path().join("release"), "").unwrap();
+        let mut output = Vec::new();
+        while task.is_running() {
+            assert!(Instant::now() < deadline);
+            output.extend(task.poll());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(task.exit_code(), Some(0));
+        assert!(output.iter().any(|line| line == "composer fixture"));
+        assert!(retired.load(Ordering::SeqCst));
+
+        let cancelled = tempfile::tempdir().unwrap();
+        let (composer, retired) = fixture(cancelled.path(), "sh");
+        let mut task = composer.spawn(cancelled.path(), "fixture", &[]).unwrap();
+        assert!(!retired.load(Ordering::SeqCst));
+        task.stop();
+        assert!(retired.load(Ordering::SeqCst));
+        drop(task);
+
+        let failed = tempfile::tempdir().unwrap();
+        let (composer, retired) = fixture(failed.path(), "/nonexistent/php-composer-fixture");
+        assert!(composer.spawn(failed.path(), "fixture", &[]).is_err());
+        assert!(retired.load(Ordering::SeqCst));
     }
 }

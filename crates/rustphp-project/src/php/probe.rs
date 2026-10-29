@@ -332,21 +332,22 @@ pub const REMOTE_TIMEOUT: Duration = Duration::from_secs(120);
 fn run(interpreter: &PhpInterpreter, project_root: &Path, args: &[&str]) -> Result<String, String> {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     let line = interpreter.command_line(project_root, &args, None)?;
-    if line.password_key.is_some() && std::env::var_os("RUSTPHP_ASKPASS_ADDR").is_none() {
-        return Err("Password authentication needs the IDE's password prompt".into());
-    }
     let timeout = if interpreter.target.is_remote() {
         REMOTE_TIMEOUT
     } else {
         LOCAL_TIMEOUT
     };
     let mut command = line.to_command();
+    let credentials = line.prepare_credentials(&mut command)?;
     command.stdin(std::process::Stdio::null());
     let output = crate::probe::command_output(command, timeout).map_err(|e| match e {
         crate::probe::ProbeError::Spawn(reason) => {
             format!("Cannot start {}: {reason}", line.program.display())
         }
-        crate::probe::ProbeError::Failed => "The interpreter exited with an error".into(),
+        crate::probe::ProbeError::Failed => credentials
+            .as_ref()
+            .and_then(|bridge| bridge.failure_reason())
+            .unwrap_or_else(|| "The interpreter exited with an error".into()),
         crate::probe::ProbeError::TimedOut => "The interpreter did not answer in time".into(),
         crate::probe::ProbeError::OutputLimit => "The interpreter printed too much output".into(),
         crate::probe::ProbeError::InvalidOutput => "The interpreter printed invalid output".into(),

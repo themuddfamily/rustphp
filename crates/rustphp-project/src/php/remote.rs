@@ -678,6 +678,42 @@ pub struct CommandLine {
 }
 
 impl CommandLine {
+    /// Prepare a private saved-password askpass responder. Keep the returned
+    /// guard until this command's process has physically retired.
+    pub fn prepare_credentials(
+        &self,
+        command: &mut std::process::Command,
+    ) -> Result<Option<super::credentials::SshPasswordBridge>, String> {
+        if self.password_key.is_none() {
+            return Ok(None);
+        }
+        let helper = std::env::current_exe()
+            .map_err(|_| "Cannot locate the RustPHP SSH askpass helper".to_string())?;
+        self.prepare_credentials_with_helper(command, &helper)
+    }
+
+    /// Explicit helper path for embedders and protocol fixtures. The executable
+    /// must implement RustPHP's askpass helper dispatch; a test harness does not.
+    pub fn prepare_credentials_with_helper(
+        &self,
+        command: &mut std::process::Command,
+        helper: &Path,
+    ) -> Result<Option<super::credentials::SshPasswordBridge>, String> {
+        let Some(key) = &self.password_key else {
+            return Ok(None);
+        };
+        let destination = self
+            .args
+            .windows(2)
+            .find(|args| args[0] == "--")
+            .map(|args| args[1].clone())
+            .ok_or("SSH password command has no destination")?;
+        let bridge =
+            super::credentials::SshPasswordBridge::start(key.clone(), destination, helper)?;
+        bridge.configure(command);
+        Ok(Some(bridge))
+    }
+
     pub fn to_command(&self) -> std::process::Command {
         let mut command = std::process::Command::new(&self.program);
         command.args(&self.args);
