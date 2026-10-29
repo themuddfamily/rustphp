@@ -1,4 +1,4 @@
-//! A bounded declaration graph for documented PHP exception contracts. Edges
+//! A bounded declaration graph for PHP exception contracts and known explicit throws. Edges
 //! use exact functions, lexical/static calls or non-overridable receivers;
 //! unknown/dynamic calls never contribute invented exception types.
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -487,11 +487,43 @@ impl Graph<'_> {
         Some(id)
     }
 
+    fn explicit_throws(&self, cx: &mut Cx<'_>, body: &PhpSyntaxNode) -> Vec<String> {
+        let mut exceptions = Vec::new();
+        for throw in super::direct_throws(body, self.options) {
+            if self.options.cancelled() {
+                break;
+            }
+            let Some(new) = super::thrown_new(&throw) else {
+                continue;
+            };
+            let Some(class) = new.class().filter(|class| kind(class) == Some(N::Name)) else {
+                continue;
+            };
+            let names = cx.names(&throw);
+            let fqn = names.resolve_class_name(&name_text(&class));
+            let Some(info) = self.db.class(&fqn) else {
+                continue;
+            };
+            if !(info.fqn.eq_ignore_ascii_case("Exception")
+                || info.fqn.eq_ignore_ascii_case("Error")
+                || self.db.is_subclass(&info.fqn, "Throwable")
+                || self.db.is_subclass(&info.fqn, "Exception")
+                || self.db.is_subclass(&info.fqn, "Error"))
+                || self.options.unchecked_exception(self.db, &info.fqn)
+                || is_caught(self.db, &info.fqn, &catch_types(&throw, &names))
+            {
+                continue;
+            }
+            insert_type(&mut exceptions, info.fqn.clone());
+        }
+        exceptions
+    }
+
     fn expand(&mut self) {
         let mut id = 0;
         while id < self.vertices.len() && !self.options.cancelled() {
             let remaining = self.vertices[id].remaining;
-            if self.vertices[id].cached || remaining <= 1 {
+            if self.vertices[id].cached {
                 id += 1;
                 continue;
             }
@@ -519,6 +551,16 @@ impl Graph<'_> {
                     signatures: HashMap::new(),
                     throws: Default::default(),
                 };
+                // A callee's own throw needs only the edge into that callee.
+                // Its documented contract stays seeded even when a body catch
+                // suppresses an explicit throw of the same type.
+                for exception in self.explicit_throws(&mut cx, body.syntax()) {
+                    insert_type(&mut self.vertices[id].throws, exception);
+                }
+                if remaining <= 1 {
+                    id += 1;
+                    continue;
+                }
                 for call in super::direct_calls(body.syntax(), self.options) {
                     if self.edges >= MAX_EDGES || self.options.cancelled() {
                         self.complete = false;
