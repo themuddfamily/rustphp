@@ -30,6 +30,7 @@ struct Callee {
 
 struct Vertex {
     cached: bool,
+    remaining: u8,
     location: Location,
     throws: Vec<String>,
     edges: Vec<(usize, Vec<String>)>,
@@ -43,13 +44,16 @@ struct File {
 }
 
 /// One inspection snapshot only: never reuse exception summaries after edits.
+/// Remaining call edges are part of each identity so a deeper summary cannot
+/// bypass the depth selected for a shallower caller.
 #[derive(Default)]
 pub(in crate::php) struct Cache {
-    summaries: HashMap<Location, Vec<String>>,
+    summaries: HashMap<(Location, u8), Vec<String>>,
     files: HashMap<PathBuf, File>,
     bytes: usize,
     syntax: usize,
     unchecked: Option<Vec<String>>,
+    depth: u8,
 }
 
 struct Graph<'a> {
@@ -61,7 +65,7 @@ struct Graph<'a> {
     invalidated: bool,
     edges: usize,
     vertices: Vec<Vertex>,
-    ids: HashMap<Location, usize>,
+    ids: HashMap<(Location, u8), usize>,
 }
 
 impl Graph<'_> {
@@ -454,8 +458,12 @@ impl Graph<'_> {
         })
     }
 
-    fn add(&mut self, callee: Callee) -> Option<usize> {
-        if let Some(id) = self.ids.get(&callee.location) {
+    fn add(&mut self, callee: Callee, remaining: u8) -> Option<usize> {
+        if remaining == 0 {
+            return None;
+        }
+        let key = (callee.location.clone(), remaining);
+        if let Some(id) = self.ids.get(&key) {
             return Some(*id);
         }
         if self.vertices.len() >= MAX_DECLARATIONS || self.options.cancelled() {
@@ -463,14 +471,15 @@ impl Graph<'_> {
             return None;
         }
         let id = self.vertices.len();
-        self.ids.insert(callee.location.clone(), id);
-        let cached = self.cache.summaries.get(&callee.location).cloned();
+        self.ids.insert(key.clone(), id);
+        let cached = self.cache.summaries.get(&key).cloned();
         let mut throws = cached.clone().unwrap_or_default();
         for exception in callee.throws.into_iter().take(MAX_TYPES) {
             insert_type(&mut throws, exception);
         }
         self.vertices.push(Vertex {
             cached: cached.is_some(),
+            remaining,
             location: callee.location,
             throws,
             edges: Vec::new(),
@@ -481,7 +490,8 @@ impl Graph<'_> {
     fn expand(&mut self) {
         let mut id = 0;
         while id < self.vertices.len() && !self.options.cancelled() {
-            if self.vertices[id].cached {
+            let remaining = self.vertices[id].remaining;
+            if self.vertices[id].cached || remaining <= 1 {
                 id += 1;
                 continue;
             }
@@ -518,7 +528,7 @@ impl Graph<'_> {
                     let Some(callee) = self.resolve(&mut cx, &call) else {
                         continue;
                     };
-                    let Some(target) = self.add(callee) else {
+                    let Some(target) = self.add(callee, remaining - 1) else {
                         continue;
                     };
                     let catches = catch_types(&call, &cx.names(&call));
@@ -592,8 +602,13 @@ pub(super) fn propagated(
     cx: &mut Cx<'_>,
     calls: Vec<PhpSyntaxNode>,
 ) -> Vec<(PhpSyntaxNode, Vec<String>)> {
+    let depth = cx.options.exception_call_depth();
+    if depth == 0 || cx.options.cancelled() {
+        return Vec::new();
+    }
     let mut cache = std::mem::take(&mut cx.throws);
-    if cache.unchecked != cx.options.unchecked_exceptions
+    if cache.depth != depth
+        || cache.unchecked != cx.options.unchecked_exceptions
         || cache.files.iter().any(|(path, file)| {
             cx.db
                 .text(path)
@@ -603,6 +618,7 @@ pub(super) fn propagated(
         cache = Cache::default();
     }
     cache.unchecked = cx.options.unchecked_exceptions.clone();
+    cache.depth = depth;
     let mut graph = Graph {
         db: cx.db,
         origin: cx.path,
@@ -618,7 +634,7 @@ pub(super) fn propagated(
         .into_iter()
         .filter_map(|call| {
             let callee = graph.resolve(cx, &call)?;
-            Some((call, graph.add(callee)?))
+            Some((call, graph.add(callee, depth)?))
         })
         .collect();
     graph.expand();
@@ -640,10 +656,10 @@ pub(super) fn propagated(
     if graph.complete && !graph.options.cancelled() && !graph.invalidated {
         for vertex in &graph.vertices {
             if graph.cache.summaries.len() < 4096 {
-                graph
-                    .cache
-                    .summaries
-                    .insert(vertex.location.clone(), vertex.throws.clone());
+                graph.cache.summaries.insert(
+                    (vertex.location.clone(), vertex.remaining),
+                    vertex.throws.clone(),
+                );
             }
         }
     }

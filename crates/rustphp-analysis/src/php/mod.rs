@@ -60,11 +60,20 @@ pub struct Options {
     /// Absolute unchecked exception bases; None preserves the built-in defaults,
     /// while Some(empty) checks every exception class.
     pub unchecked_exceptions: Option<Vec<String>>,
+    /// Maximum call edges contributing @throws; None uses the persisted default,
+    /// zero retains direct throw checks only. Independent hard graph bounds apply.
+    pub throws_depth: Option<u32>,
     /// One analysis task's cooperative cancellation, never cached with project settings.
     pub cancellation: Option<rustphp_core::CancellationToken>,
 }
 
 impl Options {
+    pub fn exception_call_depth(&self) -> u8 {
+        self.throws_depth
+            .unwrap_or(rustphp_settings::DEFAULT_PHPDOC_THROWS_DEPTH)
+            .min(rustphp_settings::MAX_PHPDOC_THROWS_DEPTH) as u8
+    }
+
     fn cancelled(&self) -> bool {
         self.cancellation
             .as_ref()

@@ -19,6 +19,7 @@ pub struct PhpInspector {
     pub db: PhpDb,
     pub policy: Option<Policy>,
     unchecked_exceptions: Option<Vec<String>>,
+    throws_depth: Option<u32>,
     cache: Option<ResultCache>,
 }
 
@@ -130,6 +131,7 @@ impl PhpInspector {
             db,
             policy,
             unchecked_exceptions: None,
+            throws_depth: None,
             cache,
         }
     }
@@ -144,6 +146,16 @@ impl PhpInspector {
                 .push_str(&serde_json::to_string(&classes).expect("string list serializes"));
         }
         self.unchecked_exceptions = Some(classes);
+        self
+    }
+
+    /// Separate persisted result caches by the effective PHPDoc call-tree depth.
+    pub fn with_throws_depth(mut self, depth: u32) -> Self {
+        let depth = depth.min(rustphp_settings::MAX_PHPDOC_THROWS_DEPTH);
+        if let Some(cache) = &mut self.cache {
+            cache.context.push_str(&format!(":throws-depth:{depth}"));
+        }
+        self.throws_depth = Some(depth);
         self
     }
 
@@ -169,6 +181,12 @@ impl PhpInspector {
                 path,
                 &rustphp_analysis::php::Options {
                     unchecked_exceptions: self.unchecked_exceptions.clone(),
+                    throws_depth: self.throws_depth,
+                    composer: rustphp_analysis::php::composer::ComposerFacts::load(
+                        &self.project.root,
+                    )
+                    .map(std::sync::Arc::new),
+                    root_prefixes: vec![(String::new(), self.project.root.clone())],
                     ..Default::default()
                 },
             );
@@ -283,5 +301,24 @@ mod tests {
             "{repeated:?}"
         );
         assert!(cache.join("inspect-results").read_dir().unwrap().count() >= 2);
+    }
+    #[test]
+    fn phpdoc_depth_separates_cached_results_for_unchanged_php() {
+        let project = tempfile::tempdir().unwrap();
+        let cache = project.path().join(".cache");
+        let path = project.path().join("main.php");
+        let text = r"<?php namespace Depth; class Checked extends \Exception {} /** @throws Checked */ function leaf() { throw new Checked(); } function one() { leaf(); } function two() { one(); }";
+        std::fs::write(&path, text).unwrap();
+        for (depth, expected) in [(0, 0), (1, 1), (2, 2), (0, 0)] {
+            let inspector = PhpInspector::new(project.path(), Some(&cache), None, "same-profile")
+                .with_throws_depth(depth);
+            let found = inspector.diagnostics(&path, text);
+            let count = found
+                .iter()
+                .filter(|diagnostic| diagnostic.code == "PhpUnhandledExceptionInspection")
+                .count();
+            assert_eq!(count, expected, "depth={depth}: {found:?}");
+        }
+        assert!(cache.join("inspect-results").read_dir().unwrap().count() >= 3);
     }
 }

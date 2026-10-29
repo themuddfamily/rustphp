@@ -36,6 +36,7 @@ pub fn is_php(path: &Path) -> bool {
 /// The PHP engine state shared by the request workers.
 pub struct PhpState {
     unchecked_exceptions: RwLock<Option<Vec<String>>>,
+    throws_depth: RwLock<u32>,
     action_options: RwLock<crate::php_actions::Options>,
     action_root: RwLock<Option<PathBuf>>,
     presentation: RwLock<crate::php_presentation::Options>,
@@ -63,6 +64,7 @@ impl PhpState {
     pub fn new(style: PhpStyle, cache_dir: Option<PathBuf>) -> Arc<PhpState> {
         Arc::new(PhpState {
             unchecked_exceptions: RwLock::new(None),
+            throws_depth: RwLock::new(rustphp_settings::DEFAULT_PHPDOC_THROWS_DEPTH),
             action_options: RwLock::new(Default::default()),
             action_root: RwLock::new(None),
             presentation: RwLock::new(crate::php_presentation::Options::default()),
@@ -84,6 +86,7 @@ impl PhpState {
     pub fn empty_project(&self) -> Arc<PhpState> {
         let state = Self::new(self.style.read().clone(), self.cache_dir.clone());
         *state.unchecked_exceptions.write() = self.unchecked_exceptions.read().clone();
+        *state.throws_depth.write() = *self.throws_depth.read();
         *state.action_options.write() = self.action_options.read().clone();
         *state.presentation.write() = self.presentation.read().clone();
         state
@@ -101,9 +104,15 @@ impl PhpState {
 
     pub fn apply_inspection_settings(&self, settings: &rustphp_settings::Settings) {
         let configured = Some(settings.inspections.php_unchecked_exceptions.clone());
+        let configured_depth = settings
+            .inspections
+            .php_doc_throws_depth
+            .min(rustphp_settings::MAX_PHPDOC_THROWS_DEPTH);
         let mut current = self.unchecked_exceptions.write();
-        if *current != configured {
+        let mut depth = self.throws_depth.write();
+        if *current != configured || *depth != configured_depth {
             *current = configured;
+            *depth = configured_depth;
             *self.generation.write() += 1;
             self.diagnostics.lock().clear();
         }
@@ -123,6 +132,7 @@ impl PhpState {
                 .map(|root| (root.prefix.clone(), root.dir.clone()))
                 .collect(),
             unchecked_exceptions: self.unchecked_exceptions.read().clone(),
+            throws_depth: Some(*self.throws_depth.read()),
             ..Default::default()
         }
     }
@@ -901,4 +911,37 @@ fn code_actions(
         &roots,
     ));
     Ok(json!(out))
+}
+
+#[cfg(test)]
+mod phpdoc_depth_tests {
+    use super::*;
+
+    #[test]
+    fn persisted_depth_changes_invalidate_php_diagnostics_and_are_safely_bounded() {
+        let state = PhpState::new(PhpStyle::default(), None);
+        assert_eq!(state.inspection_options().exception_call_depth(), 16);
+        let mut settings = rustphp_settings::Settings::default();
+        settings.inspections.php_doc_throws_depth = 0;
+        state.apply_inspection_settings(&settings);
+        let generation = state.generation();
+        assert_eq!(state.inspection_options().exception_call_depth(), 0);
+        state.apply_inspection_settings(&settings);
+        assert_eq!(state.generation(), generation);
+        settings.inspections.php_doc_throws_depth = 2;
+        state.apply_inspection_settings(&settings);
+        assert!(state.generation() > generation);
+        assert_eq!(state.inspection_options().exception_call_depth(), 2);
+        #[cfg(not(feature = "python"))]
+        assert_eq!(
+            state
+                .empty_project()
+                .inspection_options()
+                .exception_call_depth(),
+            2
+        );
+        settings.inspections.php_doc_throws_depth = u32::MAX;
+        state.apply_inspection_settings(&settings);
+        assert_eq!(state.inspection_options().exception_call_depth(), 64);
+    }
 }
