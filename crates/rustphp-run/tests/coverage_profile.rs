@@ -97,6 +97,7 @@ fn wait_until<F: FnMut() -> bool>(mut done: F, timeout: Duration) -> bool {
 }
 
 #[test]
+#[cfg(feature = "python")]
 fn profiler_runs_script_and_reports_hot_function() {
     let Some(py) = python() else {
         eprintln!("python3 not found; skipping");
@@ -189,6 +190,7 @@ fn profiler_runs_script_and_reports_hot_function() {
 }
 
 #[test]
+#[cfg(feature = "python")]
 fn profiler_rejects_shell_configs() {
     let cfg = RunConfig {
         kind: RunConfigKind::ShellScript {
@@ -546,6 +548,7 @@ fn coverage_honours_the_project_configuration() {
 
 /// "Redirect input from" applies to the profiler and coverage runs too.
 #[test]
+#[cfg(feature = "python")]
 fn measured_runs_read_the_redirected_input() {
     let Some(py) = python() else {
         eprintln!("python3 not found; skipping");
@@ -600,6 +603,7 @@ fn measured_runs_read_the_redirected_input() {
 }
 
 /// Actual optional-provider acceptance, never a protocol replay or silent skip.
+#[cfg(feature = "python")]
 fn configured_yappi(clock: &str, id: u64) {
     assert!(
         required_providers(),
@@ -702,12 +706,14 @@ fn configured_yappi(clock: &str, id: u64) {
 
 #[test]
 #[ignore = "requires explicitly admitted Python with installed yappi; set required provider mode"]
+#[cfg(feature = "python")]
 fn configured_yappi_wall_clock_threads_and_pstat_roundtrip() {
     configured_yappi("wall", 71001);
 }
 
 #[test]
 #[ignore = "requires explicitly admitted Python with installed yappi; set required provider mode"]
+#[cfg(feature = "python")]
 fn configured_yappi_cpu_clock_threads_and_pstat_roundtrip() {
     configured_yappi("cpu", 71002);
 }

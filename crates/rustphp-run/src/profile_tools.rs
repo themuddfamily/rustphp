@@ -1,8 +1,13 @@
 //! Portable pstat operations, comparisons and bounded aggregate call layouts.
-use crate::profile::{load_json_lines, FunctionStats, ProfileReport, RUNNER_SOURCE};
+#[cfg(feature = "python")]
+use crate::profile::{load_json_lines, RUNNER_SOURCE};
+use crate::profile::{FunctionStats, ProfileReport};
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(feature = "python")]
+use std::path::PathBuf;
+#[cfg(feature = "python")]
 fn helper(root: &Path) -> anyhow::Result<PathBuf> {
     let directory = root.join(".rustphp/profiles");
     std::fs::create_dir_all(&directory)?;
@@ -70,6 +75,11 @@ pub fn import_report(path: &Path, python: &Path, root: &Path) -> anyhow::Result<
         );
         return Ok(serde_json::from_value(value)?);
     }
+    import_python_report(path, python, root)
+}
+
+#[cfg(feature = "python")]
+fn import_python_report(path: &Path, python: &Path, root: &Path) -> anyhow::Result<ProfileReport> {
     let output = rustphp_project::interpreter::interpreter_command(python)
         .arg(helper(root)?)
         .arg(
@@ -138,6 +148,16 @@ pub fn save_report(
         }
         return Ok(());
     }
+    save_python_report(report, path, python, root)
+}
+
+#[cfg(feature = "python")]
+fn save_python_report(
+    report: &ProfileReport,
+    path: &Path,
+    python: &Path,
+    root: &Path,
+) -> anyhow::Result<()> {
     let source = root.join(".rustphp/profiles/export.json");
     let script = helper(root)?;
     std::fs::write(&source, serde_json::to_vec(report)?)?;
@@ -354,4 +374,23 @@ pub fn export_svg(report: &ProfileReport, root: Option<usize>, path: &Path) -> a
     svg.push_str("</svg>");
     std::fs::write(path, svg)?;
     Ok(())
+}
+
+#[cfg(not(feature = "python"))]
+fn import_python_report(
+    _path: &Path,
+    _python: &Path,
+    _root: &Path,
+) -> anyhow::Result<ProfileReport> {
+    anyhow::bail!("Python profile import requires the python feature")
+}
+
+#[cfg(not(feature = "python"))]
+fn save_python_report(
+    _report: &ProfileReport,
+    _path: &Path,
+    _python: &Path,
+    _root: &Path,
+) -> anyhow::Result<()> {
+    anyhow::bail!("Python profile export requires the python feature")
 }
