@@ -2857,5 +2857,7 @@
   "Property visibility:": "属性可见性：",
   "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "对于已保存且文件名与其类、接口、trait 或枚举名称匹配的 PHP 文件，重命名预览还会更新符号用法。其他文件仅更改文件名。",
   "Use interface where possible": "尽可能使用接口",
-  "Create reusable indexes for this project's PHP sources, bundled runtime stubs and installed Composer packages. Bundles stay on this computer.": "为此项目的 PHP 源文件、内置运行时存根和已安装的 Composer 包创建可复用索引。索引包保存在此计算机上。"
+  "Create reusable indexes for this project's PHP sources, bundled runtime stubs and installed Composer packages. Bundles stay on this computer.": "为此项目的 PHP 源文件、内置运行时存根和已安装的 Composer 包创建可复用索引。索引包保存在此计算机上。",
+  "Debugger engine:": "调试引擎：",
+  "Auto (detected debugger)": "自动（检测到的调试器）"
 }

@@ -2857,5 +2857,7 @@
   "Property visibility:": "プロパティの可視性:",
   "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "保存済みの PHP ファイル名がクラス、インターフェイス、トレイト、列挙型の名前と一致する場合、名前変更のプレビューでシンボルの使用箇所も更新されます。それ以外はファイル名のみ変更されます。",
   "Use interface where possible": "可能な箇所でインターフェースを使用",
-  "Create reusable indexes for this project's PHP sources, bundled runtime stubs and installed Composer packages. Bundles stay on this computer.": "このプロジェクトの PHP ソース、同梱のランタイムスタブ、インストール済み Composer パッケージ用に再利用可能なインデックスを作成します。バンドルはこのコンピューターに保存されます。"
+  "Create reusable indexes for this project's PHP sources, bundled runtime stubs and installed Composer packages. Bundles stay on this computer.": "このプロジェクトの PHP ソース、同梱のランタイムスタブ、インストール済み Composer パッケージ用に再利用可能なインデックスを作成します。バンドルはこのコンピューターに保存されます。",
+  "Debugger engine:": "デバッガーエンジン:",
+  "Auto (detected debugger)": "自動（検出されたデバッガー）"
 }

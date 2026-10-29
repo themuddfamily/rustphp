@@ -91,7 +91,9 @@
     "app/php_settings_ui.rs": [
       "default distribution",
       "default WSL user",
-      "local directory"
+      "local directory",
+      "Debugger engine:",
+      "Auto (detected debugger)"
     ],
     "app/php_test_ui.rs": [
       "Test class / file name",

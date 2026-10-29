@@ -2871,5 +2871,7 @@
   "Property visibility:": "Sichtbarkeit der Eigenschaft:",
   "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "Bei einer gespeicherten PHP-Datei, deren Name zur Klasse, Schnittstelle, zum Trait oder Enum passt, aktualisiert die Umbenennungsvorschau auch Symbolverwendungen. Andere Dateien werden einfach umbenannt.",
   "Use interface where possible": "Schnittstelle verwenden, wo möglich",
-  "Create reusable indexes for this project's PHP sources, bundled runtime stubs and installed Composer packages. Bundles stay on this computer.": "Wiederverwendbare Indizes für die PHP-Quelldateien dieses Projekts, mitgelieferte Laufzeit-Stubs und installierte Composer-Pakete erstellen. Die Pakete bleiben auf diesem Computer."
+  "Create reusable indexes for this project's PHP sources, bundled runtime stubs and installed Composer packages. Bundles stay on this computer.": "Wiederverwendbare Indizes für die PHP-Quelldateien dieses Projekts, mitgelieferte Laufzeit-Stubs und installierte Composer-Pakete erstellen. Die Pakete bleiben auf diesem Computer.",
+  "Debugger engine:": "Debugger-Engine:",
+  "Auto (detected debugger)": "Automatisch (erkannter Debugger)"
 }
