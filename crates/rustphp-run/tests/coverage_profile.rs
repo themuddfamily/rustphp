@@ -1,19 +1,29 @@
 //! End-to-end tests for the coverage and profiler runners (system `python3`).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(feature = "python")]
+use std::path::PathBuf;
+#[cfg(feature = "python")]
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "python")]
 use rustphp_project::{Interpreter, RunConfig, RunConfigKind};
+#[cfg(feature = "python")]
 use rustphp_run::coverage::{
     coverage_available as probe_coverage_available, html_report, import_report, kept_data_file,
-    load_json, run_with_coverage, run_with_coverage_opts, CoverageOptions, LineCoverage,
+    run_with_coverage, run_with_coverage_opts, CoverageOptions,
 };
-use rustphp_run::profile::{load_json_lines, run_with_profiler, PROFILE_PREFIX};
+use rustphp_run::coverage::{load_json, LineCoverage};
+#[cfg(feature = "python")]
+use rustphp_run::profile::run_with_profiler;
+use rustphp_run::profile::{load_json_lines, PROFILE_PREFIX};
 
+#[cfg(feature = "python")]
 fn required_providers() -> bool {
     std::env::var("RUSTPHP_REQUIRE_PROVIDER_TESTS").as_deref() == Ok("1")
 }
 
+#[cfg(feature = "python")]
 fn python() -> Option<PathBuf> {
     if required_providers() {
         let path = PathBuf::from(
@@ -33,6 +43,7 @@ fn python() -> Option<PathBuf> {
     }
 }
 
+#[cfg(feature = "python")]
 fn coverage_available(python: &Path) -> bool {
     let available = probe_coverage_available(python);
     if required_providers() {
@@ -46,6 +57,7 @@ fn coverage_available(python: &Path) -> bool {
     available
 }
 
+#[cfg(feature = "python")]
 fn interpreter(path: &Path) -> Interpreter {
     Interpreter {
         path: path.to_path_buf(),
@@ -85,6 +97,7 @@ if __name__ == "__main__":
     main()
 "#;
 
+#[cfg(feature = "python")]
 fn wait_until<F: FnMut() -> bool>(mut done: F, timeout: Duration) -> bool {
     let start = Instant::now();
     while start.elapsed() < timeout {
@@ -247,6 +260,7 @@ fn coverage_json_parses_lines_and_states() {
 }
 
 #[test]
+#[cfg(feature = "python")]
 fn coverage_runs_script_when_coverage_is_installed() {
     let Some(py) = python() else {
         eprintln!("python3 not found; skipping");
@@ -332,6 +346,7 @@ fn coverage_runs_script_when_coverage_is_installed() {
 }
 
 /// Runs to the end and returns the report (panics with the output on failure).
+#[cfg(feature = "python")]
 fn finish(mut run: rustphp_run::CoverageRun) -> rustphp_run::CoverageReport {
     let mut output: Vec<(String, bool)> = Vec::new();
     assert!(
@@ -350,6 +365,7 @@ fn finish(mut run: rustphp_run::CoverageRun) -> rustphp_run::CoverageReport {
         .unwrap_or_else(|| panic!("no report: {:?} / {output:?}", run.error()))
 }
 
+#[cfg(feature = "python")]
 fn file_of<'a>(
     report: &'a rustphp_run::CoverageReport,
     script: &Path,
@@ -373,6 +389,7 @@ fn file_of<'a>(
 }
 
 #[test]
+#[cfg(feature = "python")]
 fn coverage_partial_lines_kept_data_import_and_html_report() {
     let Some(py) = python() else {
         eprintln!("python3 not found; skipping");
@@ -467,6 +484,7 @@ fn coverage_partial_lines_kept_data_import_and_html_report() {
 }
 
 #[test]
+#[cfg(feature = "python")]
 fn coverage_honours_the_project_configuration() {
     let Some(py) = python() else {
         eprintln!("python3 not found; skipping");
