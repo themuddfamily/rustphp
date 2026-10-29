@@ -411,6 +411,61 @@ mod tests {
     const CODE: &str = "<?php\nnamespace App;\n\nclass User {\n    /** The display name. */\n    public function name(string $format = 'full'): string { return ''; }\n}\n\nclass Repo {\n    public function find(int $id, bool $lock = false): User {}\n}\n\n$repo = new Repo();\n$user = $repo->find(1);\n$user->\n";
 
     #[test]
+    fn default_php_completion_offers_postfix_on_an_incomplete_expression() {
+        let source = "<?php\nfunction check(): void {\n    $value = 3;\n    $value.if\n}\n";
+        let (mut app, _dir) = php_app(source);
+        app.settings.php_language_server =
+            rustphp_settings::php_language_server::PhpLanguageServer::default();
+        let at = source.find("$value.if").unwrap() + "$value.if".len();
+        caret_at(&mut app, at);
+        app.open_completion(true);
+        assert!(app
+            .completion
+            .items
+            .iter()
+            .any(|item| { item.kind == CompletionKind::Postfix && item.label == "if" }));
+        let top: Vec<_> = app
+            .completion
+            .items
+            .iter()
+            .take(10)
+            .map(|item| item.label.as_str())
+            .collect();
+        assert!(
+            top.contains(&"if"),
+            "postfix template hidden behind unrelated symbols: {top:?}"
+        );
+        assert_eq!(
+            app.completion.items[app.completion.selected].kind,
+            CompletionKind::Postfix,
+            "the popup must start on the contextual postfix suggestion"
+        );
+    }
+
+    #[test]
+    fn postfix_completion_uses_the_typed_key_after_a_php_expression() {
+        let source = "<?php\nfunction check(): void {\n    $value = 3;\n    $value.if\n}\n";
+        let (mut app, _dir) = php_app(source);
+        let at = source.find("$value.if").unwrap() + "$value.if".len();
+        caret_at(&mut app, at);
+        assert!(app.open_php_completion(true, false));
+        let postfix = app
+            .completion
+            .items
+            .iter()
+            .position(|item| item.kind == CompletionKind::Postfix && item.label == "if")
+            .expect("PHP postfix key must be offered ahead of generic symbols");
+        assert_eq!(usize::from(app.completion.prefix_start), at - 2);
+        app.completion.selected = postfix;
+        app.accept_completion(false);
+        assert!(app.tabs[app.active.unwrap()]
+            .state
+            .doc
+            .text()
+            .contains("if ($value)"));
+    }
+
+    #[test]
     fn native_completion_parameter_info_and_documentation_in_a_php_editor() {
         let (mut app, _dir) = php_app(CODE);
         let at = CODE.rfind("$user->").unwrap() + "$user->".len();
