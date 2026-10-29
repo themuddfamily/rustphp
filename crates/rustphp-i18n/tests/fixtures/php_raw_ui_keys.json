@@ -92,7 +92,11 @@
       "Pest executable",
       "blank: vendor/bin/pest",
       "Coverage driver",
-      "Parallel"
+      "Parallel",
+      "PHP interpreter",
+      "Project defaults",
+      "Inherit project defaults",
+      "Reset to project defaults"
     ],
     "app/php_cms_ui.rs": [
       "command",
