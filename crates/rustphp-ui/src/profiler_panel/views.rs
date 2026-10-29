@@ -28,7 +28,10 @@ impl ProfilerPanel {
                     self.show_log = false;
                 }
             }
-            FileResult::Saved(path) => self.log.push((format!("Saved {}", path.display()), false)),
+            FileResult::Saved(path) => self.log.push((
+                crate::i18n::tr_fmt("Saved {path}", &[("path", &path.display())]),
+                false,
+            )),
             FileResult::Failed(error) => {
                 self.log.push((error, true));
                 self.show_log = true;
@@ -40,18 +43,18 @@ impl ProfilerPanel {
         let servers = self.available_php_snapshot_servers(root);
         if servers.len() > 1 {
             ui.horizontal(|ui| {
-                ui.label("PHP snapshot server");
+                ui.label(crate::i18n::tr_static("PHP snapshot server"));
                 egui::ComboBox::from_id_salt("profiler_php_snapshot_server")
                     .selected_text(
                         self.snapshot_server
                             .as_deref()
-                            .unwrap_or("Unmapped (choose server)"),
+                            .unwrap_or(crate::i18n::tr_static("Unmapped (choose server)")),
                     )
                     .show_ui(ui, |ui| {
                         ui.selectable_value(
                             &mut self.snapshot_server,
                             None,
-                            "Leave remote paths unmapped",
+                            crate::i18n::tr_static("Leave remote paths unmapped"),
                         );
                         for name in &servers {
                             ui.selectable_value(
@@ -61,8 +64,10 @@ impl ProfilerPanel {
                             );
                         }
                     })
-                    .combo_named("PHP snapshot server");
-                ui.label("Reopen the snapshot to apply a changed mapping");
+                    .combo_named(crate::i18n::tr_static("PHP snapshot server"));
+                ui.label(crate::i18n::tr_static(
+                    "Reopen the snapshot to apply a changed mapping",
+                ));
             });
         }
         if self.file_path.is_empty() {
@@ -84,7 +89,7 @@ impl ProfilerPanel {
                         self.file_rx.is_none()
                             && (action == 0 || action == 2 || self.report.is_some())
                             && (action != 3 || self.report.as_ref().is_some_and(|r| r.has_timing() && r.has_callgraph())),
-                        egui::Button::new(label),
+                        egui::Button::new(crate::i18n::tr_static(label)),
                     )
                     .clicked()
                 {
@@ -98,7 +103,7 @@ impl ProfilerPanel {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label("Remote Xdebug snapshot");
+            ui.label(crate::i18n::tr_static("Remote Xdebug snapshot"));
             ui.add(
                 egui::TextEdit::singleline(&mut self.remote_path)
                     .hint_text("/tmp/cachegrind.out.*")
@@ -106,7 +111,7 @@ impl ProfilerPanel {
             );
             ui.add(
                 egui::TextEdit::singleline(&mut self.remote_interpreter)
-                    .hint_text("Default PHP interpreter")
+                    .hint_text(crate::i18n::tr_static("Default PHP interpreter"))
                     .desired_width(160.0),
             );
             if ui
@@ -114,7 +119,7 @@ impl ProfilerPanel {
                     !root.as_os_str().is_empty()
                         && self.remote_path.starts_with('/')
                         && self.file_rx.is_none(),
-                    egui::Button::new("Fetch remote PHP snapshot"),
+                    egui::Button::new(crate::i18n::tr_static("Fetch remote PHP snapshot")),
                 )
                 .clicked()
             {
@@ -180,9 +185,9 @@ impl ProfilerPanel {
     ) {
         if self.view == ProfileView::Comparison {
             let Some(baseline) = self.baseline.clone() else {
-                ui.label(
+                ui.label(crate::i18n::tr_static(
                     "Open a baseline with Compare profile to show time and call-count changes.",
-                );
+                ));
                 return;
             };
             if self.metric_comparison_ui(ui, report, &baseline, project_root, events) {
@@ -198,7 +203,7 @@ impl ProfilerPanel {
                 return;
             }
             if report.sampling != baseline.sampling {
-                ui.label("The baseline and current profile use different count units (samples versus calls). Time deltas remain available.");
+                ui.label(crate::i18n::tr_static("The baseline and current profile use different count units (samples versus calls). Time deltas remain available."));
             }
             egui::ScrollArea::both()
                 .id_salt("profile_comparison")
@@ -254,13 +259,19 @@ impl ProfilerPanel {
             return;
         }
         ui.horizontal(|ui| {
-            if ui.button("All roots").clicked() {
+            if ui.button(crate::i18n::tr_static("All roots")).clicked() {
                 self.graph_root = None;
             }
-            if ui.button("Focus selected function").clicked() {
+            if ui
+                .button(crate::i18n::tr_static("Focus selected function"))
+                .clicked()
+            {
                 self.graph_root = self.selected;
             }
-            ui.add(egui::Slider::new(&mut self.graph_zoom, 0.5..=6.0).text("Zoom"));
+            ui.add(
+                egui::Slider::new(&mut self.graph_zoom, 0.5..=6.0)
+                    .text(crate::i18n::tr_static("Zoom")),
+            );
         });
         let root = self.graph_root.or_else(|| {
             if self.project_only {
@@ -294,13 +305,10 @@ impl ProfilerPanel {
                             ui.add_space(node.depth as f32 * 18.0);
                             let response = ui.selectable_label(
                                 self.selected == Some(node.function),
-                                format!(
-                                    "{}{} · {} calls · {:.6}s own / {:.6}s total",
-                                    function.display_name(),
-                                    if node.recursive { " [recursive]" } else { "" },
-                                    function.ncalls,
-                                    function.tottime,
-                                    function.cumtime
+                                crate::i18n::tr_fmt(
+                                    "{function}{recursive} · {calls} calls · {own}s own / {total}s total",
+                                    &[("function", &function.display_name()), ("recursive", &if node.recursive { format!(" [{}]", crate::i18n::tr_static("recursive")) } else { String::new() }),
+                                    ("calls", &function.ncalls), ("own", &format!("{:.6}", function.tottime)), ("total", &format!("{:.6}", function.cumtime))],
                                 ),
                             );
                             if response.clicked() {
@@ -370,21 +378,31 @@ impl ProfilerPanel {
                     if response.double_clicked() {
                         self.graph_root = Some(node.function);
                     }
-                    response.on_hover_text(format!(
-                        "{}\n{} calls; {:.6}s own; {:.6}s total{}",
-                        function.display_name(),
-                        function.ncalls,
-                        function.tottime,
-                        function.cumtime,
-                        if node.recursive {
-                            "\nRecursive edge (expansion stopped)"
-                        } else {
-                            ""
-                        }
+                    response.on_hover_text(crate::i18n::tr_fmt(
+                        "{function}\n{calls} calls; {own}s own; {total}s total{recursive}",
+                        &[
+                            ("function", &function.display_name()),
+                            ("calls", &function.ncalls),
+                            ("own", &format!("{:.6}", function.tottime)),
+                            ("total", &format!("{:.6}", function.cumtime)),
+                            (
+                                "recursive",
+                                &if node.recursive {
+                                    format!(
+                                        "\n{}",
+                                        crate::i18n::tr_static(
+                                            "Recursive edge (expansion stopped)"
+                                        )
+                                    )
+                                } else {
+                                    String::new()
+                                },
+                            ),
+                        ],
                     ));
                     rectangles.push(bounds);
                 }
             });
-        ui.label("Widths show aggregate caller time; repeated functions and recursive edges are bounded. Double-click a node to focus it.");
+        ui.label(crate::i18n::tr_static("Widths show aggregate caller time; repeated functions and recursive edges are bounded. Double-click a node to focus it."));
     }
 }

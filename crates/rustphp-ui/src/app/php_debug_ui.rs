@@ -742,7 +742,10 @@ impl IdeApp {
                     rustphp_debug::php::mapping::uri_to_path(&form.fileuri).unwrap_or_default()
                 ));
                 if let Some(name) = &form.info.server_name {
-                    ui.label(format!("PHP_IDE_CONFIG serverName: {name}"));
+                    ui.label(crate::i18n::tr_fmt(
+                        "PHP_IDE_CONFIG serverName: {name}",
+                        &[("name", name)],
+                    ));
                 }
                 ui.label(format!(
                     "{} {}:{}",

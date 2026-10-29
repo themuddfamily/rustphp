@@ -472,9 +472,9 @@ impl DebugPanel {
         }
         let Some(session) = session else {
             ui.label(
-                egui::RichText::new(
+                egui::RichText::new(crate::i18n::tr_static(
                     "No debug session. Use Debug 🐞 (Shift+F9) with a breakpoint set (Ctrl+F8).",
-                )
+                ))
                 .color(theme.text_dim),
             );
             return events;
@@ -502,7 +502,7 @@ impl DebugPanel {
             if ui
                 .add_enabled(
                     session.is_stopped(),
-                    egui::Button::new("Force Run to Cursor"),
+                    egui::Button::new(crate::i18n::tr_static("Force Run to Cursor")),
                 )
                 .clicked()
             {
@@ -540,8 +540,8 @@ impl DebugPanel {
                     enabled,
                     egui::Button::new(text).min_size(Vec2::new(26.0, 0.0)),
                 )
-                .on_hover_text(tip)
-                .on_disabled_hover_text(tip)
+                .on_hover_text(crate::i18n::tr(tip))
+                .on_disabled_hover_text(crate::i18n::tr(tip))
                 .clicked()
             };
             if icon(
@@ -629,50 +629,69 @@ impl DebugPanel {
             }
             if ui
                 .add(egui::Button::selectable(session.muted, "🔇"))
-                .on_hover_text(if session.muted {
+                .on_hover_text(crate::i18n::tr_static(if session.muted {
                     "Breakpoints are muted: click to unmute"
                 } else {
                     "Mute Breakpoints"
-                })
+                }))
                 .clicked()
             {
                 events.push(DebugEvent::Action(Action::MuteBreakpoints));
             }
             ui.separator();
             if ui
-                .selectable_label(self.tab == DebugTab::Debugger, "Debugger")
+                .selectable_label(
+                    self.tab == DebugTab::Debugger,
+                    crate::i18n::tr_static("Debugger"),
+                )
                 .clicked()
             {
                 self.tab = DebugTab::Debugger;
             }
             if ui
-                .selectable_label(self.tab == DebugTab::Console, "Console")
+                .selectable_label(
+                    self.tab == DebugTab::Console,
+                    crate::i18n::tr_static("Console"),
+                )
                 .clicked()
             {
                 self.tab = DebugTab::Console;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let status = match &session.state {
-                    DebugState::Starting => "Connecting to debugger…".to_string(),
-                    DebugState::Running => "Running".to_string(),
+                    DebugState::Starting => {
+                        crate::i18n::tr_static("Connecting to debugger…").to_string()
+                    }
+                    DebugState::Running => crate::i18n::tr_static("Running").to_string(),
                     DebugState::Stopped {
                         reason,
                         description,
                         ..
                     } => {
                         if let Some((id, desc, _)) = &session.exception_info {
-                            format!("Stopped: {id}: {desc}")
+                            crate::i18n::tr_fmt(
+                                "Stopped: {id}: {description}",
+                                &[("id", id), ("description", desc)],
+                            )
                         } else if description.is_empty() {
-                            format!("Stopped ({reason})")
+                            crate::i18n::tr_fmt("Stopped ({reason})", &[("reason", reason)])
                         } else {
-                            format!("Stopped ({reason}): {description}")
+                            crate::i18n::tr_fmt(
+                                "Stopped ({reason}): {description}",
+                                &[("reason", reason), ("description", description)],
+                            )
                         }
                     }
-                    DebugState::Terminated(code) => format!(
-                        "Finished (exit code {})",
-                        code.map(|c| c.to_string()).unwrap_or_else(|| "?".into())
+                    DebugState::Terminated(code) => crate::i18n::tr_fmt(
+                        "Finished (exit code {code})",
+                        &[(
+                            "code",
+                            &code.map(|c| c.to_string()).unwrap_or_else(|| "?".into()),
+                        )],
                     ),
-                    DebugState::Failed(e) => format!("Failed: {e}"),
+                    DebugState::Failed(e) => {
+                        crate::i18n::tr_fmt("Failed: {error}", &[("error", e)])
+                    }
                 };
                 let color = match &session.state {
                     DebugState::Stopped { .. } => theme.warning,
@@ -697,7 +716,7 @@ impl DebugPanel {
             .min_size(200.0)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Frames").strong());
+                    ui.label(egui::RichText::new(crate::i18n::tr_static("Frames")).strong());
                     let current = session.selected_thread;
                     let name_of = |id: Option<i64>| {
                         session
@@ -715,7 +734,10 @@ impl DebugPanel {
                             .show_ui(ui, |ui| {
                                 for (id, name) in &session.threads {
                                     let label = if Some(*id) == session.stopped_thread() {
-                                        format!("{name} (suspended here)")
+                                        crate::i18n::tr_fmt(
+                                            "{name} (suspended here)",
+                                            &[("name", &name)],
+                                        )
                                     } else {
                                         name.clone()
                                     };
@@ -734,7 +756,10 @@ impl DebugPanel {
                             .color(theme.text_dim),
                         );
                     }
-                    ui.checkbox(&mut self.show_library_frames, "Library frames");
+                    ui.checkbox(
+                        &mut self.show_library_frames,
+                        crate::i18n::tr_static("Library frames"),
+                    );
                 });
                 ui.separator();
                 let mut select: Option<usize> = None;
@@ -772,9 +797,11 @@ impl DebugPanel {
                         if session.frames.is_empty() {
                             ui.label(
                                 egui::RichText::new(if session.is_stopped() {
-                                    "Loading frames…"
+                                    crate::i18n::tr_static("Loading frames…")
                                 } else {
-                                    "Frames are available when the program is suspended"
+                                    crate::i18n::tr_static(
+                                        "Frames are available when the program is suspended",
+                                    )
                                 })
                                 .color(theme.text_dim),
                             );
@@ -797,24 +824,24 @@ impl DebugPanel {
             .id_salt("debug_vars")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.label(egui::RichText::new("Variables").strong());
+                ui.label(egui::RichText::new(crate::i18n::tr_static("Variables")).strong());
                 if session.scopes.is_empty() {
                     let text = if session.is_stopped() {
-                        "Loading…"
+                        crate::i18n::tr_static("Loading…")
                     } else if session.is_active() {
-                        "No variables while the program is running"
+                        crate::i18n::tr_static("No variables while the program is running")
                     } else {
-                        "The program has finished"
+                        crate::i18n::tr_static("The program has finished")
                     };
                     ui.label(egui::RichText::new(text).color(theme.text_dim));
                 }
                 let scopes = session.scopes.clone();
                 for (si, scope) in scopes.iter().enumerate() {
-                    let header = format!(
-                        "{}{}",
-                        scope.name,
-                        if scope.expensive { " (expensive)" } else { "" }
-                    );
+                    let header = if scope.expensive {
+                        format!("{} ({})", scope.name, crate::i18n::tr_static("expensive"))
+                    } else {
+                        scope.name.clone()
+                    };
                     let open_default = scope.name.starts_with("Local");
                     let id = ui.make_persistent_id(("scope", scope.name.as_str()));
                     egui::collapsing_header::CollapsingState::load_with_default_open(
@@ -854,15 +881,18 @@ impl DebugPanel {
         events: &mut Vec<DebugEvent>,
     ) {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Watches").strong());
+            ui.label(egui::RichText::new(crate::i18n::tr_static("Watches")).strong());
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut self.watch_input)
-                    .hint_text("Add watch expression…")
+                    .hint_text(crate::i18n::tr_static("Add watch expression…"))
                     .desired_width(220.0),
             );
             if ((resp.lost_focus() || resp.has_focus())
                 && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                || ui.small_button("+").on_hover_text("New Watch").clicked())
+                || ui
+                    .small_button("+")
+                    .on_hover_text(crate::i18n::tr_static("New Watch"))
+                    .clicked())
                 && !self.watch_input.trim().is_empty()
             {
                 let expr = self.watch_input.trim().to_string();
@@ -968,9 +998,11 @@ impl DebugPanel {
         }
         if !watches.is_empty() {
             ui.label(
-                egui::RichText::new("Double-click or F2 edits a watch; Delete removes it.")
-                    .color(theme.text_dim)
-                    .small(),
+                egui::RichText::new(crate::i18n::tr_static(
+                    "Double-click or F2 edits a watch; Delete removes it.",
+                ))
+                .color(theme.text_dim)
+                .small(),
             );
         }
         if let Some(i) = remove {
@@ -1035,7 +1067,9 @@ impl DebugPanel {
         if vars.is_empty() {
             ui.horizontal(|ui| {
                 ui.add_space(20.0 + depth as f32 * 14.0);
-                ui.label(egui::RichText::new("(empty)").color(theme.text_dim));
+                ui.label(
+                    egui::RichText::new(crate::i18n::tr_static("(empty)")).color(theme.text_dim),
+                );
             });
         }
         vars.retain(|v| {
@@ -1066,7 +1100,9 @@ impl DebugPanel {
             );
         }
         if session.backend.page_more.contains(&reference)
-            && ui.button("Load more variables").clicked()
+            && ui
+                .button(crate::i18n::tr_static("Load more variables"))
+                .clicked()
         {
             let start = session
                 .backend
@@ -1117,7 +1153,9 @@ impl DebugPanel {
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut edit.text)
                         .desired_width(ui.available_width() - 8.0)
-                        .hint_text("Python expression"),
+                        .hint_text(crate::i18n::tr_static(value_expression_hint(
+                            session.is_php(),
+                        ))),
                 );
                 if edit.focus {
                     r.request_focus();
@@ -1399,7 +1437,7 @@ impl DebugPanel {
             if ui
                 .add_enabled(
                     container.is_some() && session.is_stopped(),
-                    egui::Button::new("Set Value…").shortcut_text("F2"),
+                    egui::Button::new(crate::i18n::tr_static("Set Value…")).shortcut_text("F2"),
                 )
                 .clicked()
             {
@@ -1409,27 +1447,36 @@ impl DebugPanel {
                 ui.close();
             }
             ui.separator();
-            if ui.button("Copy Value").clicked() {
+            if ui.button(crate::i18n::tr_static("Copy Value")).clicked() {
                 ui.ctx().copy_text(v.value.clone());
                 ui.close();
             }
             if let Some(class) = class_type_name(&v.type_name) {
-                if ui.button("Jump to Type Source").clicked() {
+                if ui
+                    .button(crate::i18n::tr_static("Jump to Type Source"))
+                    .clicked()
+                {
                     events.push(DebugEvent::JumpToType(class.to_string()));
                     ui.close();
                 }
             }
-            if ui.button("Copy Name").clicked() {
+            if ui.button(crate::i18n::tr_static("Copy Name")).clicked() {
                 ui.ctx().copy_text(v.name.clone());
                 ui.close();
             }
-            if ui.button("Copy as Expression").clicked() {
+            if ui
+                .button(crate::i18n::tr_static("Copy as Expression"))
+                .clicked()
+            {
                 ui.ctx().copy_text(expr.clone());
                 ui.close();
             }
             ui.separator();
             if ui
-                .add_enabled(!expr.contains(' '), egui::Button::new("Add to Watches"))
+                .add_enabled(
+                    !expr.contains(' '),
+                    egui::Button::new(crate::i18n::tr_static("Add to Watches")),
+                )
                 .clicked()
             {
                 session.add_watch(&expr);
@@ -1438,14 +1485,18 @@ impl DebugPanel {
             if ui
                 .add_enabled(
                     !expr.contains(' '),
-                    egui::Button::new("Evaluate Expression…").shortcut_text("Alt+F8"),
+                    egui::Button::new(crate::i18n::tr_static("Evaluate Expression…"))
+                        .shortcut_text("Alt+F8"),
                 )
                 .clicked()
             {
                 events.push(DebugEvent::Evaluate(expr.clone()));
                 ui.close();
             }
-            if ui.button("Add Inline Watch").clicked() {
+            if ui
+                .button(crate::i18n::tr_static("Add Inline Watch"))
+                .clicked()
+            {
                 let location = session
                     .current_frame()
                     .and_then(|frame| frame.path.clone().map(|path| (path, frame.line)));
@@ -1460,12 +1511,15 @@ impl DebugPanel {
                 }
                 ui.close();
             }
-            if ui.button("Evaluate in Console").clicked() {
+            if ui
+                .button(crate::i18n::tr_static("Evaluate in Console"))
+                .clicked()
+            {
                 rustphp_console::debugger::evaluate_in_console(session, &expr);
                 self.tab = DebugTab::Console;
                 ui.close();
             }
-            ui.menu_button("View value", |ui| {
+            ui.menu_button(crate::i18n::tr_static("View value"), |ui| {
                 for (label, kind) in [
                     ("Text", "text"),
                     ("JSON", "json"),
@@ -1484,9 +1538,9 @@ impl DebugPanel {
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Object label");
+                ui.label(crate::i18n::tr_static("Object label"));
                 ui.text_edit_singleline(&mut session.backend.label_input);
-                if ui.button("Mark").clicked() {
+                if ui.button(crate::i18n::tr_static("Mark")).clicked() {
                     let label = session.backend.label_input.clone();
                     if !label.trim().is_empty() {
                         session.mark_object(&expr, &label);
@@ -1507,7 +1561,7 @@ impl DebugPanel {
         let count = session.watches.len();
         tree_context_menu(resp).show(|ui| {
             if ui
-                .add(egui::Button::new("Edit Watch").shortcut_text("F2"))
+                .add(egui::Button::new(crate::i18n::tr_static("Edit Watch")).shortcut_text("F2"))
                 .clicked()
             {
                 self.editing_watch = session
@@ -1517,7 +1571,10 @@ impl DebugPanel {
                 ui.close();
             }
             if ui
-                .add(egui::Button::new("Remove Watch").shortcut_text("Delete"))
+                .add(
+                    egui::Button::new(crate::i18n::tr_static("Remove Watch"))
+                        .shortcut_text("Delete"),
+                )
                 .clicked()
             {
                 session.remove_watch(i);
@@ -1525,25 +1582,31 @@ impl DebugPanel {
                 ui.close();
             }
             if ui
-                .add_enabled(i > 0, egui::Button::new("Move Up"))
+                .add_enabled(i > 0, egui::Button::new(crate::i18n::tr_static("Move Up")))
                 .clicked()
             {
                 session.move_watch(i, true);
                 ui.close();
             }
             if ui
-                .add_enabled(i + 1 < count, egui::Button::new("Move Down"))
+                .add_enabled(
+                    i + 1 < count,
+                    egui::Button::new(crate::i18n::tr_static("Move Down")),
+                )
                 .clicked()
             {
                 session.move_watch(i, false);
                 ui.close();
             }
             ui.separator();
-            if ui.button("Copy Value").clicked() {
+            if ui.button(crate::i18n::tr_static("Copy Value")).clicked() {
                 ui.ctx().copy_text(v.value.clone());
                 ui.close();
             }
-            if ui.button("Evaluate Expression…").clicked() {
+            if ui
+                .button(crate::i18n::tr_static("Evaluate Expression…"))
+                .clicked()
+            {
                 events.push(DebugEvent::Evaluate(v.name.clone()));
                 ui.close();
             }
@@ -1707,7 +1770,7 @@ impl DebugPanel {
             let esc = self.console_focused && completions.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             let ctrl_space = self.console_focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Space) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Space));
             let hint = if stopped { "Evaluate in the current frame: Enter runs, Shift+Enter adds a line, Ctrl+Space completes" } else { input_kind.hint() };
-            let resp = ui.add_enabled(input_kind != ConsoleInput::Closed, egui::TextEdit::multiline(&mut self.repl_input).id(input_id).desired_rows(1).desired_width(f32::INFINITY).font(mono.clone()).lock_focus(true).hint_text(hint));
+            let resp = ui.add_enabled(input_kind != ConsoleInput::Closed, egui::TextEdit::multiline(&mut self.repl_input).id(input_id).desired_rows(1).desired_width(f32::INFINITY).font(mono.clone()).lock_focus(true).hint_text(crate::i18n::tr(hint)));
             self.console_focused = resp.has_focus();
             // The list floats above the input: in the layout it would push the
             // panel taller every frame (the transcript takes the rest of the height).
@@ -1857,9 +1920,11 @@ impl DebugPanel {
                     .fill(theme.panel_bg)
                     .show(ui, |ui| {
                         ui.label(
-                            egui::RichText::new("Smart Step Into: choose the call to enter")
-                                .strong()
-                                .color(theme.text),
+                            egui::RichText::new(crate::i18n::tr_static(
+                                "Smart Step Into: choose the call to enter",
+                            ))
+                            .strong()
+                            .color(theme.text),
                         );
                         ui.separator();
                         for (i, t) in targets.iter().enumerate() {
@@ -1874,9 +1939,11 @@ impl DebugPanel {
                             }
                         }
                         ui.label(
-                            egui::RichText::new("Up/Down select · Enter steps into · Esc cancels")
-                                .color(theme.text_dim)
-                                .small(),
+                            egui::RichText::new(crate::i18n::tr_static(
+                                "Up/Down select · Enter steps into · Esc cancels",
+                            ))
+                            .color(theme.text_dim)
+                            .small(),
                         );
                     });
             });
@@ -2038,8 +2105,14 @@ impl DebugPanel {
                                         result.as_ref().map_or(session.stop_epoch, |r| r.epoch),
                                     );
                                 } else {
-                                    ui.label("Value not loaded for this frame");
-                                    evaluate = ui.button("Quick Evaluate (Ctrl+Alt+F8)").clicked();
+                                    ui.label(crate::i18n::tr_static(
+                                        "Value not loaded for this frame",
+                                    ));
+                                    evaluate = ui
+                                        .button(crate::i18n::tr_static(
+                                            "Quick Evaluate (Ctrl+Alt+F8)",
+                                        ))
+                                        .clicked();
                                 }
                             });
                     });
@@ -2201,5 +2274,22 @@ mod class_type_tests {
         for scalar in ["int", "string", "array", "null", "resource", "", "object"] {
             assert_eq!(super::class_type_name(scalar), None, "{scalar}");
         }
+    }
+}
+
+fn value_expression_hint(php: bool) -> &'static str {
+    if php {
+        "PHP expression"
+    } else {
+        "Python expression"
+    }
+}
+
+#[cfg(test)]
+mod localized_expression_hint_tests {
+    #[test]
+    fn native_php_value_edits_do_not_advertise_python_expressions() {
+        assert_eq!(super::value_expression_hint(true), "PHP expression");
+        assert_eq!(super::value_expression_hint(false), "Python expression");
     }
 }

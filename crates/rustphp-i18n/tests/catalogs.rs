@@ -1226,3 +1226,76 @@ fn formerly_raw_php_labels_are_localized_and_preserve_runtime_tokens() {
         }
     }
 }
+
+#[test]
+fn profiler_and_native_debug_controls_have_complete_localized_captions() {
+    let keys: Vec<String> =
+        serde_json::from_str(include_str!("fixtures/profile_debug_ui_keys.json")).unwrap();
+    for path in [
+        "profiler_panel.rs",
+        "profiler_panel/views.rs",
+        "profiler_panel/metrics.rs",
+        "debug_panel.rs",
+        "app/php_debug_ui.rs",
+    ] {
+        let source =
+            std::fs::read_to_string(support::ui_crate_dir().join("src").join(path)).unwrap();
+        let raw = support::dialog_strings(&tokenize(&source)).untranslated;
+        for key in &keys {
+            assert!(
+                !raw.contains(key),
+                "{path}: raw profiler/debug caption {key:?}"
+            );
+        }
+    }
+    for code in std::iter::once("en").chain(COMPLETE_LOCALES.iter().copied()) {
+        let catalog = catalog_map(code);
+        for key in &keys {
+            let Some(Entry::Text(text)) = catalog.get(key) else {
+                panic!("{code}: missing {key:?}")
+            };
+            assert!(!text.trim().is_empty());
+            for token in [
+                "PHP",
+                "Python",
+                "Xdebug",
+                "XHProf",
+                "SPX",
+                "SVG",
+                "CPU",
+                "PHP_IDE_CONFIG",
+                "serverName",
+                "PHPDoc",
+                "@throws",
+                "F2",
+                "F7",
+                "F8",
+                "F9",
+                "F10",
+                "Ctrl+F8",
+                "Shift+F9",
+                "Ctrl+F2",
+                "Ctrl+F5",
+                "Shift+F7",
+                "Shift+F8",
+                "Alt+F9",
+                "Alt+F10",
+                "Alt+F8",
+                "Ctrl+Shift+F8",
+                "Ctrl+Alt+F8",
+                "Ctrl+Space",
+                "Shift+Enter",
+                "Enter",
+                "Esc",
+                "Delete",
+                "Up/Down",
+            ] {
+                assert_eq!(
+                    key.matches(token).count(),
+                    text.matches(token).count(),
+                    "{code}: {key:?} must preserve {token:?}"
+                );
+            }
+        }
+    }
+}
