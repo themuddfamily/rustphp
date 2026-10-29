@@ -1,0 +1,364 @@
+//! Target-aware Xdebug command planning shared by native launchers and tests.
+//! No probes run while constructing a command. SSH forwarding lives in the
+//! same owned SSH/Vagrant process as PHP, so cancellation retires both.
+use anyhow::{ensure, Context, Result};
+use rustphp_project::php::{
+    remote::{map_to_remote, CommandLine},
+    PhpInterpreter, PhpTarget,
+};
+use std::{collections::BTreeMap, path::Path};
+
+pub fn client_host_for(target: &PhpTarget) -> &'static str {
+    match target {
+        PhpTarget::Docker(_) | PhpTarget::Compose(_) => "host.docker.internal",
+        _ => "127.0.0.1",
+    }
+}
+
+pub fn environment(
+    host: &str,
+    port: u16,
+    key: &str,
+    coverage: bool,
+) -> Result<Vec<(String, String)>> {
+    ensure!(port != 0, "A listening Xdebug port is required");
+    ensure!(
+        !key.is_empty()
+            && key.len() <= 256
+            && key
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-.:".contains(&c)),
+        "Invalid Xdebug IDE key"
+    );
+    ensure!(
+        !host.is_empty()
+            && host.len() <= 256
+            && host
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_.:-".contains(&c)),
+        "Invalid Xdebug client host"
+    );
+    Ok(vec![
+        (
+            "XDEBUG_MODE".into(),
+            if coverage { "debug,coverage" } else { "debug" }.into(),
+        ),
+        (
+            "XDEBUG_CONFIG".into(),
+            format!("client_host={host} client_port={port} idekey={key}"),
+        ),
+        ("XDEBUG_SESSION".into(), key.into()),
+        ("XDEBUG_TRIGGER".into(), key.into()),
+        ("COMPOSER_ALLOW_XDEBUG".into(), "1".into()),
+    ])
+}
+
+fn quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\"'\"'"))
+}
+fn env_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.as_bytes()[0].is_ascii_digit()
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+// Resolve the host at launch time in the actual target network namespace.
+// Microsoft's WSL networking guide specifies localhost for mirrored mode and
+// the IPv4 default gateway for NAT: https://learn.microsoft.com/windows/wsl/networking
+// Compose Exec cannot add a host alias to an existing container: prefer its
+// existing Docker Desktop alias, otherwise use its IPv4 host bridge gateway.
+const HOST_RESOLVER: &str = r#"$mode=$argv[1]??'';if($mode==='container'){$h=gethostbyname('host.docker.internal');if($h!=='host.docker.internal'&&filter_var($h,FILTER_VALIDATE_IP,FILTER_FLAG_IPV4)){echo $h;exit;}}$best=null;$metric=PHP_INT_MAX;$rows=@file_get_contents('/proc/net/route',false,null,0,65536);foreach(explode("\n",$rows===false?'':$rows) as $row){$f=preg_split('/\s+/',trim($row));if(count($f)<8||$f[1]!=='00000000'||!preg_match('/^[a-fA-F0-9]{8}$/D',$f[2])||$f[2]==='00000000'||!(hexdec($f[3])&2)){continue;}$m=(int)$f[6];if($m<$metric){$metric=$m;$best=long2ip(unpack('V',hex2bin($f[2]))[1]);}}if($best!==null&&filter_var($best,FILTER_VALIDATE_IP,FILTER_FLAG_IPV4)){echo $best;exit;}fwrite(STDERR,'Cannot determine the IDE host for Xdebug');exit(2);"#;
+
+/// Prepare a remote PHP command with authoritative debug environment, path
+/// mappings and owned reverse forwarding. The supplied PHP arguments include
+/// the runner and targets; ordinary test options are preserved.
+#[allow(clippy::too_many_arguments)]
+pub fn command(
+    interpreter: &PhpInterpreter,
+    root: &Path,
+    cwd: &Path,
+    args: &[String],
+    base_env: &[(String, String)],
+    requested_env: &[(String, String)],
+    inherit_environment: bool,
+    port: u16,
+    key: &str,
+    coverage: bool,
+) -> Result<CommandLine> {
+    ensure!(
+        interpreter.target.is_remote(),
+        "Remote Xdebug planning requires a remote interpreter"
+    );
+    let mappings = interpreter.mappings(root);
+    ensure!(
+        map_to_remote(&mappings, cwd).is_some(),
+        "The test working directory has no remote interpreter path mapping"
+    );
+    let host = client_host_for(&interpreter.target);
+    let authoritative = environment(host, port, key, coverage)?;
+    let mut env: BTreeMap<String, String> = base_env.iter().chain(requested_env).cloned().collect();
+    env.extend(authoritative);
+    ensure!(
+        env.keys().all(|name| env_name(name)),
+        "Invalid remote test environment variable"
+    );
+    let mut php_args: Vec<String> = args
+        .iter()
+        .filter(|arg| {
+            !arg.starts_with("-dxdebug.client_host=")
+                && !arg.starts_with("-dxdebug.client_port=")
+                && !arg.starts_with("-dxdebug.idekey=")
+                && !arg.starts_with("-dxdebug.mode=")
+                && !arg.starts_with("-dxdebug.start_with_request=")
+        })
+        .map(|arg| {
+            if Path::new(arg).is_absolute() {
+                map_to_remote(&mappings, Path::new(arg)).unwrap_or_else(|| arg.clone())
+            } else {
+                arg.clone()
+            }
+        })
+        .collect();
+    let directives = vec![
+        format!(
+            "-dxdebug.mode={}",
+            if coverage { "debug,coverage" } else { "debug" }
+        ),
+        "-dxdebug.start_with_request=yes".into(),
+        format!("-dxdebug.client_host={host}"),
+        format!("-dxdebug.client_port={port}"),
+        format!("-dxdebug.idekey={key}"),
+    ];
+    php_args.splice(0..0, directives);
+    let mut php = interpreter.php_prefix(false);
+    php.extend(php_args);
+    let dynamic = match interpreter.target {
+        PhpTarget::Wsl(_) => Some("wsl"),
+        PhpTarget::Compose(_) => Some("container"),
+        _ => None,
+    };
+    let argv = if let Some(mode) = dynamic {
+        let resolver = interpreter
+            .php_prefix(false)
+            .into_iter()
+            .chain([
+                "-dxdebug.mode=off".into(),
+                "-r".into(),
+                HOST_RESOLVER.into(),
+                "--".into(),
+                mode.into(),
+            ])
+            .map(|arg| quote(&arg))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let choose = if mode == "wsl" {
+            format!(
+                r#"if command -v wslinfo >/dev/null 2>&1 && [ "$(wslinfo --networking-mode 2>/dev/null)" = mirrored ]; then rustphp_xdebug_host=127.0.0.1; else rustphp_xdebug_host=$(env XDEBUG_MODE=off {resolver}) || exit $?; fi;"#
+            )
+        } else {
+            format!("rustphp_xdebug_host=$(env XDEBUG_MODE=off {resolver}) || exit $?;")
+        };
+        let mut words = vec!["env".to_string()];
+        if !inherit_environment {
+            words.push("-i".into());
+        }
+        for (name, value) in &env {
+            if name == "XDEBUG_CONFIG" {
+                words.push(format!("\"XDEBUG_CONFIG=client_host=$rustphp_xdebug_host client_port={port} idekey={key}\""));
+            } else {
+                words.push(quote(&format!("{name}={value}")));
+            }
+        }
+        words.extend(php.iter().map(|arg| {
+            if arg.starts_with("-dxdebug.client_host=") {
+                "\"-dxdebug.client_host=$rustphp_xdebug_host\"".into()
+            } else {
+                quote(arg)
+            }
+        }));
+        vec![
+            "sh".into(),
+            "-c".into(),
+            format!(
+                r#"set -eu; {choose} test -n "$rustphp_xdebug_host" || exit 2; exec {}"#,
+                words.join(" ")
+            ),
+        ]
+    } else {
+        let mut argv = vec!["env".into()];
+        if !inherit_environment {
+            argv.push("-i".into());
+        }
+        argv.extend(env.iter().map(|(name, value)| format!("{name}={value}")));
+        argv.extend(php);
+        argv
+    };
+    let mut command = interpreter
+        .target
+        .command_line_with_mappings(root, argv, cwd, &mappings)
+        .map_err(anyhow::Error::msg)?;
+    if matches!(
+        interpreter.target,
+        PhpTarget::Ssh(_) | PhpTarget::Vagrant(_)
+    ) {
+        let forwarding = vec![
+            "-o".into(),
+            "ExitOnForwardFailure=yes".into(),
+            "-R".into(),
+            format!("127.0.0.1:{port}:127.0.0.1:{port}"),
+        ];
+        if matches!(interpreter.target, PhpTarget::Ssh(_)) {
+            let separator = command
+                .args
+                .iter()
+                .position(|arg| arg == "--")
+                .context("SSH command has no destination separator")?;
+            command.args.splice(separator..separator, forwarding);
+        } else {
+            // Vagrant forwards arguments after `--` to its owned SSH client:
+            // https://developer.hashicorp.com/vagrant/docs/cli/ssh
+            command.args.extend(forwarding);
+        }
+    }
+    Ok(command)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustphp_project::php::remote::{
+        ComposeMode, ComposeTarget, DockerTarget, PathMapping, SshAuth, SshTarget, VagrantTarget,
+        WslTarget,
+    };
+    fn planned(target: PhpTarget) -> CommandLine {
+        let root = Path::new("/project");
+        let mut interpreter = PhpInterpreter::remote("test", target, "/usr/bin/php8.4");
+        interpreter.path_mappings = vec![PathMapping::new(root, "/srv/app")];
+        command(
+            &interpreter,
+            root,
+            root,
+            &[
+                "-dxdebug.client_host=127.0.0.1".into(),
+                "-dxdebug.mode=off".into(),
+                "/project/vendor/bin/phpunit".into(),
+                "--teamcity".into(),
+                "--filter".into(),
+                "Tests\\CartTest::testAdd".into(),
+            ],
+            &[],
+            &[
+                ("XDEBUG_MODE".into(), "off".into()),
+                ("TOKEN".into(), "value with ' quotes;$HOME".into()),
+            ],
+            false,
+            9007,
+            "RUSTPHP-TEST-42",
+            false,
+        )
+        .unwrap()
+    }
+    #[test]
+    fn docker_plans_host_alias_and_target_environment_without_losing_tests() {
+        let command = planned(PhpTarget::Docker(DockerTarget {
+            image: "php:8.4-cli".into(),
+            ..Default::default()
+        }));
+        assert!(
+            command
+                .args
+                .contains(&"--add-host=host.docker.internal:host-gateway".into())
+                || !cfg!(target_os = "linux")
+        );
+        assert!(command.args.contains(&"XDEBUG_MODE=debug".into()));
+        assert!(!command.args.contains(&"XDEBUG_MODE=off".into()));
+        assert!(command
+            .args
+            .contains(&"-dxdebug.client_host=host.docker.internal".into()));
+        assert!(command.args.contains(&"/srv/app/vendor/bin/phpunit".into()));
+        assert!(command.args.contains(&"Tests\\CartTest::testAdd".into()));
+        assert!(command
+            .args
+            .contains(&"TOKEN=value with ' quotes;$HOME".into()));
+        assert!(command.args.contains(&"-i".into()));
+    }
+    #[test]
+    fn compose_exec_and_run_resolve_alias_or_bridge_in_the_target_namespace() {
+        for mode in [ComposeMode::Exec, ComposeMode::Run] {
+            let command = planned(PhpTarget::Compose(ComposeTarget {
+                service: "php".into(),
+                mode,
+                ..Default::default()
+            }));
+            let source = command.args.last().unwrap();
+            assert!(source.contains("/proc/net/route"));
+            assert!(source.contains("host.docker.internal"));
+            assert!(source.contains("$rustphp_xdebug_host"));
+            assert!(source.contains("XDEBUG_MODE=debug"));
+            assert!(source.contains("/srv/app/vendor/bin/phpunit"));
+            assert!(source.contains("--teamcity"));
+            assert!(!command.args.contains(&"-R".into()));
+        }
+    }
+    #[test]
+    fn ssh_retains_authentication_and_owns_strict_loopback_reverse_forward() {
+        let command = planned(PhpTarget::Ssh(SshTarget {
+            host: "example.test".into(),
+            user: "developer".into(),
+            auth: SshAuth::Password,
+            ..Default::default()
+        }));
+        let separator = command.args.iter().position(|arg| arg == "--").unwrap();
+        assert!(command.args[..separator].contains(&"ExitOnForwardFailure=yes".into()));
+        assert!(command.args[..separator].contains(&"127.0.0.1:9007:127.0.0.1:9007".into()));
+        assert!(command.password_key.is_some());
+        assert_eq!(command.args[separator + 1], "developer@example.test");
+        assert!(command.args.last().unwrap().contains(
+            "XDEBUG_CONFIG=client_host=127.0.0.1 client_port=9007 idekey=RUSTPHP-TEST-42"
+        ));
+    }
+    #[test]
+    fn vagrant_uses_documented_extra_ssh_arguments_for_owned_forwarding() {
+        let command = planned(PhpTarget::Vagrant(VagrantTarget {
+            vagrantfile_dir: "/project".into(),
+            machine: Some("app".into()),
+            ..Default::default()
+        }));
+        let separator = command.args.iter().position(|arg| arg == "--").unwrap();
+        assert!(command.args[separator + 1..].contains(&"-R".into()));
+        assert!(command.args[separator + 1..].contains(&"ExitOnForwardFailure=yes".into()));
+        assert!(command.args[separator + 1..].contains(&"127.0.0.1:9007:127.0.0.1:9007".into()));
+    }
+    #[test]
+    fn wsl_preserves_distribution_user_and_selects_mirrored_or_nat_host() {
+        let command = planned(PhpTarget::Wsl(WslTarget {
+            distribution: "Ubuntu".into(),
+            user: Some("developer".into()),
+        }));
+        assert!(command
+            .args
+            .windows(2)
+            .any(|pair| pair == ["--distribution", "Ubuntu"]));
+        assert!(command
+            .args
+            .windows(2)
+            .any(|pair| pair == ["--user", "developer"]));
+        let source = command.args.last().unwrap();
+        assert!(source.contains("wslinfo --networking-mode"));
+        assert!(source.contains("= mirrored"));
+        assert!(source.contains("/proc/net/route"));
+        assert!(!source.contains(r#"\"$rustphp_xdebug_host\""#));
+        assert!(source.contains(r#"test -n "$rustphp_xdebug_host""#));
+    }
+    #[test]
+    fn local_environment_stays_loopback_and_invalid_inputs_are_errors() {
+        let env = environment("127.0.0.1", 9003, "RUSTPHP", true).unwrap();
+        assert!(env.contains(&("XDEBUG_MODE".into(), "debug,coverage".into())));
+        assert!(env.iter().any(
+            |(name, value)| name == "XDEBUG_CONFIG" && value.contains("client_host=127.0.0.1")
+        ));
+        assert!(environment("127.0.0.1", 0, "RUSTPHP", false).is_err());
+        assert!(environment("host;touch", 9003, "KEY", false).is_err());
+        assert!(environment("127.0.0.1", 9003, "bad key", false).is_err());
+    }
+}

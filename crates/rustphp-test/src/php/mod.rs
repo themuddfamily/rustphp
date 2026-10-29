@@ -7,6 +7,7 @@
 //!   sets `…::testSums["one plus one"]` / `…::testSums[#0]`;
 //! * Pest: `tests/Feature/X.php::it adds`, inside `describe('math')` blocks
 //!   `tests/Feature/X.php::math::it adds`, datasets `…::it adds["(1, 2)"]`.
+mod debug;
 pub mod discover;
 pub mod profile;
 pub mod related;
@@ -78,8 +79,8 @@ pub struct PhpTestOptions {
     pub profile_dir: Option<PathBuf>,
     /// Pest `--parallel` / ParaTest (`vendor/bin/paratest`) for PHPUnit.
     pub parallel: bool,
-    /// Debug seam (the Xdebug client is owned by the debugger): load Xdebug in
-    /// debug mode connecting to `127.0.0.1:debug_port` with this IDE key.
+    /// Debug seam (the Xdebug client is owned by the debugger): localhost for
+    /// local PHP, target-aware host/owned forwarding for remote interpreters.
     pub debug: Option<(u16, String)>,
 }
 
@@ -312,7 +313,7 @@ pub fn command_args(
             format!("-dxdebug.client_port={port}"),
             format!("-dxdebug.idekey={key}"),
         ]);
-        env.push(("XDEBUG_MODE".into(), mode.into()));
+        env.extend(debug::local_environment(options)?);
     }
     if let Some(directory) = &options.profile_dir {
         args.extend(rustphp_run::php::xdebug_profile::profile_options(
@@ -447,6 +448,19 @@ pub(crate) fn start(
         .as_ref()
         .filter(|i| i.target.is_remote())
         .cloned();
+    if php_options.debug.is_some()
+        && remote.as_ref().is_some_and(|interpreter| {
+            matches!(
+                interpreter.target,
+                rustphp_project::php::PhpTarget::Docker(_)
+                    | rustphp_project::php::PhpTarget::Compose(_)
+                    | rustphp_project::php::PhpTarget::Wsl(_)
+            )
+        })
+    {
+        anyhow::ensure!(rustphp_project::php::PhpProjectSettings::load(root).debug.accept_external,
+            "Enable accepting external PHP debug connections before debugging container or WSL tests");
+    }
     let local_php = match &configured {
         Some(interpreter) if !interpreter.target.is_remote() => PathBuf::from(&interpreter.php),
         _ if !interpreter.as_os_str().is_empty() => interpreter.to_path_buf(),
@@ -507,7 +521,7 @@ pub(crate) fn start(
             }
         })
         .unwrap_or_else(|| root.to_path_buf());
-    if php_options.profile_dir.is_some()
+    if (php_options.profile_dir.is_some() || php_options.debug.is_some())
         && remote.is_none()
         && (php_options.parallel
             || extra_args
@@ -528,6 +542,8 @@ pub(crate) fn start(
             let command = if let Some(directory) = &php_options.profile_dir {
                 profile::prepare_remote_output(interpreter, root, directory)?;
                 profile::remote_command(interpreter, root, &cwd, &args, &env, options)?
+            } else if php_options.debug.is_some() {
+                debug::remote_command(interpreter, root, &cwd, &args, &env, options)?
             } else {
                 interpreter
                     .command_line(root, &args, Some(&cwd))
@@ -552,25 +568,34 @@ pub(crate) fn start(
         None => (program, args, cwd, env),
     };
     env.extend(options.env.iter().cloned());
+    if php_options.debug.is_some() {
+        env.extend(debug::local_environment(&php_options)?);
+    }
     // A launch environment must not silently disable the requested profiler.
     if php_options.profile_dir.is_some() {
         env.push(("XDEBUG_MODE".into(), "profile".into()));
     }
 
-    let command_line = if php_options.profile_dir.is_some() && remote.is_some() {
-        // Remote env assignments can contain secrets. Keep those assignments
-        // out of the Test Runner header and retained run history output.
-        format!(
-            "{}: remote Xdebug test profile (environment omitted)",
-            framework.label()
-        )
-    } else {
-        std::iter::once(program.to_string_lossy().into_owned())
-            .chain(args.iter().cloned())
-            .map(|a| quote(&a))
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
+    let command_line =
+        if (php_options.profile_dir.is_some() || php_options.debug.is_some()) && remote.is_some() {
+            // Remote env assignments can contain secrets. Keep those assignments
+            // out of the Test Runner header and retained run history output.
+            format!(
+                "{}: remote Xdebug test {} (environment omitted)",
+                framework.label(),
+                if php_options.debug.is_some() {
+                    "debug"
+                } else {
+                    "profile"
+                }
+            )
+        } else {
+            std::iter::once(program.to_string_lossy().into_owned())
+                .chain(args.iter().cloned())
+                .map(|a| quote(&a))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
     let mut cmd = std::process::Command::new(&program);
     if !options.inherit_environment {
         cmd.env_clear();
@@ -719,7 +744,7 @@ fn report_command(
             format!("-dxdebug.client_port={port}"),
             format!("-dxdebug.idekey={key}"),
         ]);
-        env.push(("XDEBUG_MODE".into(), "debug".into()));
+        env.extend(debug::local_environment(options)?);
     } else if options.coverage == Some(CoverageDriver::Xdebug)
         && framework == Framework::Codeception
     {

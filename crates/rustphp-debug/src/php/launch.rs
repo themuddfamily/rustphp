@@ -95,13 +95,7 @@ pub fn debug_environment(
 
 /// The host a remote interpreter reaches the IDE on.
 pub fn client_host_for(target: &rustphp_project::php::PhpTarget) -> &'static str {
-    use rustphp_project::php::PhpTarget;
-    match target {
-        PhpTarget::Docker(_) | PhpTarget::Compose(_) => "host.docker.internal",
-        // WSL 2 reaches Windows through the default gateway; with mirrored
-        // networking localhost works too.
-        _ => "127.0.0.1",
-    }
+    rustphp_run::php::debug_connection::client_host_for(target)
 }
 
 /// `-dzend_extension=xdebug` when `php` has no Xdebug loaded but the
