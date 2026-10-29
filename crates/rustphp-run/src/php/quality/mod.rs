@@ -7,8 +7,10 @@
 //! project's `vendor/bin/<tool>` or an explicit path. Settings live in
 //! `.rustphp/php-quality-tools.json` (Settings › PHP › Quality Tools).
 pub mod command;
+mod execution;
 pub mod fixes;
 pub mod parse;
+mod remote_format;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,8 +21,10 @@ pub use command::{
     analyze, fix_file, format_text, run_tool, tool_args, tool_command, Purpose, ToolCommand,
     ToolOutput,
 };
+pub use execution::run_tool_cancellable;
 pub use fixes::{baseline_command, baseline_file, suppression_fix, Suppression};
 pub use parse::{parse_output, rector_diffs, RectorDiff};
+pub use remote_format::{format_command as remote_format_command, formatted_output};
 
 /// A PHP quality tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

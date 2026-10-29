@@ -31,6 +31,8 @@ ignore.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+rustphp-secrets.workspace = true
+rustphp-vcs.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

@@ -117,6 +117,38 @@ pub struct BoundLaunch {
     pub config: RunConfig,
     /// Remote → local mapping of console links (configuration + interpreter mappings).
     pub mapper: PathMapper,
+    /// Authentication metadata only; preparation creates the owned responder.
+    pub password_command: Option<rustphp_project::php::CommandLine>,
+}
+
+impl BoundLaunch {
+    pub fn prepare_credentials(
+        &mut self,
+    ) -> Result<Option<rustphp_project::php::credentials::SshPasswordBridge>, String> {
+        self.prepare_credentials_with_helper(None)
+    }
+
+    pub fn prepare_credentials_with_helper(
+        &mut self,
+        helper: Option<&Path>,
+    ) -> Result<Option<rustphp_project::php::credentials::SshPasswordBridge>, String> {
+        let Some(line) = &self.password_command else {
+            return Ok(None);
+        };
+        let mut command = line.to_command();
+        let credentials = match helper {
+            Some(helper) => line.prepare_credentials_with_helper(&mut command, helper),
+            None => line.prepare_credentials(&mut command),
+        }?;
+        for (key, value) in command.get_envs() {
+            if let Some(value) = value {
+                self.config
+                    .env
+                    .insert(key.to_string_lossy().into(), value.to_string_lossy().into());
+            }
+        }
+        Ok(credentials)
+    }
 }
 
 /// IDE-created debug launches carry a per-session key in their directives.
@@ -156,6 +188,20 @@ pub fn bind_launch(
     lookup: &dyn PhpInterpreterLookup,
     project_root: &Path,
 ) -> Result<BoundLaunch, String> {
+    let bound = bind_launch_owned(lowered, lookup, project_root)?;
+    if bound.password_command.is_some() {
+        return Err("SSH password authentication requires the owned PHP Run launcher; this launcher does not retain credentials".into());
+    }
+    Ok(bound)
+}
+
+/// Owned variant for callers that prepare and retain credentials through
+/// RunSession::retain_until_retired. Pure command binding does not read secrets.
+pub fn bind_launch_owned(
+    lowered: RunConfig,
+    lookup: &dyn PhpInterpreterLookup,
+    project_root: &Path,
+) -> Result<BoundLaunch, String> {
     let Some(spec) = lowered
         .type_options
         .clone()
@@ -164,6 +210,7 @@ pub fn bind_launch(
         return Ok(BoundLaunch {
             config: lowered,
             mapper: PathMapper::default(),
+            password_command: None,
         });
     };
     let mut pairs = spec_pairs(&spec);
@@ -171,9 +218,11 @@ pub fn bind_launch(
         return Ok(BoundLaunch {
             mapper: PathMapper::new(pairs.iter().map(|(l, r)| (l.as_str(), r.as_str()))),
             config: lowered,
+            password_command: None,
         });
     };
     let mut config = lowered.clone();
+    let mut password_command = None;
     let debug_key = debug_launch_key(&spec).map(str::to_owned);
     let mut php_args = args.clone();
     if let Some(key) = &debug_key {
@@ -264,6 +313,11 @@ pub fn bind_launch(
                 *address = format!("0.0.0.0:{}", spec.port);
             }
             let cwd = lowered.working_dir_in(project_root);
+            if interpreter.target.is_remote()
+                && interpreter.map_to_remote(project_root, &cwd).is_none()
+            {
+                return Err("The PHP Run working directory has no interpreter path mapping".into());
+            }
             let mut command = interpreter.command_line_with(
                 project_root,
                 &php_args,
@@ -291,6 +345,9 @@ pub fn bind_launch(
                         .splice(index..index, ["-e".into(), "XDEBUG_MODE=debug".into()]);
                 }
             }
+            if command.password_key.is_some() {
+                password_command = Some(command.clone());
+            }
             config.kind = RunConfigKind::Program {
                 program: command.program,
                 args: command.args,
@@ -317,5 +374,91 @@ pub fn bind_launch(
     Ok(BoundLaunch {
         mapper: PathMapper::new(pairs.iter().map(|(l, r)| (l.as_str(), r.as_str()))),
         config,
+        password_command,
     })
+}
+
+#[cfg(all(test, unix))]
+#[path = "ssh_fixture.rs"]
+pub(crate) mod ssh_fixture;
+
+#[cfg(all(test, unix))]
+mod credential_tests {
+    use super::ssh_fixture as fixture;
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn owned_native_run_authenticates_and_retires_bridge_on_stop() {
+        let Some(php) = which::which("php").ok() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (ssh, helper) = fixture::scripts(dir.path());
+        let script = dir.path().join("script.php");
+        std::fs::write(&script, "<?php echo 'native PHP';\n").unwrap();
+        let interpreter = fixture::interpreter(dir.path(), &php);
+        let mut registry = PhpInterpreterRegistry::default();
+        registry.project = Some(interpreter.name.clone());
+        registry.interpreters.interpreters.push(interpreter);
+        let cfg = rustphp_project::configuration_types::php_script_config(&script);
+        let lowered = cfg
+            .type_options
+            .as_ref()
+            .unwrap()
+            .materialize_at(&cfg, dir.path())
+            .unwrap();
+        assert!(bind_launch(lowered.clone(), &registry, dir.path())
+            .unwrap_err()
+            .contains("owned PHP Run"));
+        let mut bound = bind_launch_owned(lowered, &registry, dir.path()).unwrap();
+        let line = bound.password_command.as_mut().unwrap();
+        line.program = ssh.clone();
+        line.env.extend(fixture::env(dir.path()));
+        if let RunConfigKind::Program { program, .. } = &mut bound.config.kind {
+            *program = ssh;
+        }
+        bound.config.env.extend(fixture::env(dir.path()));
+        bound
+            .config
+            .env
+            .insert("RUSTPHP_RUN_FIXTURE_HANG".into(), "1".into());
+        let bridge = bound
+            .prepare_credentials_with_helper(Some(&helper))
+            .unwrap()
+            .unwrap();
+        let address = bound.config.env["RUSTPHP_ASKPASS_ADDR"].clone();
+        assert!(!format!("{:?}", bound.config).contains(fixture::SECRET));
+        let mut session = crate::RunSession::spawn(701, &bound.config, None, dir.path());
+        session.retain_until_retired(Box::new(bridge));
+        fixture::wait_for(&dir.path().join("started"));
+        session.stop();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while session.owns_process() {
+            assert!(Instant::now() < deadline);
+            session.poll();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        fixture::retired(&address);
+        bound.config.env.remove("RUSTPHP_RUN_FIXTURE_HANG");
+        let bridge = bound
+            .prepare_credentials_with_helper(Some(&helper))
+            .unwrap()
+            .unwrap();
+        let address = bound.config.env["RUSTPHP_ASKPASS_ADDR"].clone();
+        let mut session = crate::RunSession::spawn(702, &bound.config, None, dir.path());
+        session.retain_until_retired(Box::new(bridge));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while session.owns_process() {
+            assert!(Instant::now() < deadline);
+            session.poll();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(session.status, crate::SessionStatus::Exited(0));
+        assert!(session
+            .output
+            .iter()
+            .any(|chunk| chunk.text.contains("native PHP")));
+        fixture::retired(&address);
+    }
 }
