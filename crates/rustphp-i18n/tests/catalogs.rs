@@ -899,3 +899,55 @@ fn extraction_tokenizes_rust_syntax() {
         ["Language", "OK", "Rename {name}", "{n} file"]
     );
 }
+
+#[test]
+fn php_settings_literals_have_complete_catalogs_and_keep_protocol_tokens() {
+    let source =
+        std::fs::read_to_string(support::ui_crate_dir().join("src/app/php_settings_ui.rs"))
+            .unwrap();
+    let mut keys = support::tr_calls(&tokenize(&source));
+    // These accompany remote web validation and may land independently of catalogs.
+    keys.extend(
+        [
+            "Validation interpreter",
+            "Select an interpreter",
+            "Web root on the interpreter target",
+            "Use linked deployment web root",
+            "Cancel validation",
+            "Trust the project before validating a web server",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
+    keys.sort();
+    keys.dedup();
+    for code in std::iter::once("en").chain(COMPLETE_LOCALES.iter().copied()) {
+        let catalog = catalog_map(code);
+        for key in &keys {
+            let Some(Entry::Text(text)) = catalog.get(key) else {
+                panic!("{code}: missing PHP settings literal {key:?}");
+            };
+            assert!(!text.trim().is_empty(), "{code}: empty {key:?}");
+            for token in [
+                "$PROJECT_DIR$",
+                "PHP_IDE_CONFIG",
+                "serverName=name",
+                "Class::method",
+                "Xdebug",
+                "DBGp",
+                "rustphp-stubs",
+                "rustphp",
+                "9003",
+                "9000",
+                "Chrome/Firefox",
+                "Safari",
+            ] {
+                assert_eq!(
+                    key.matches(token).count(),
+                    text.matches(token).count(),
+                    "{code}: {key:?} must preserve {token:?}"
+                );
+            }
+        }
+    }
+}
