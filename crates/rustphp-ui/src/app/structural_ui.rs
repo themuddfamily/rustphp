@@ -14,7 +14,6 @@ pub(super) struct StructuralState {
     pub error: Option<String>,
     pub files_searched: usize,
     pub options: PatternOptions,
-    #[cfg(feature = "python")]
     pub filter_name: String,
     pub library_name: String,
     pub inspection: bool,
@@ -31,7 +30,6 @@ impl Default for StructuralState {
             error: None,
             files_searched: 0,
             options: PatternOptions::default(),
-            #[cfg(feature = "python")]
             filter_name: String::new(),
             library_name: String::new(),
             inspection: false,
