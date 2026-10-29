@@ -12,6 +12,16 @@ pub(super) struct Prompt {
     payload: Option<crate::editor::commands::clipboard_payload::ClipboardPayload>,
     plan: string_paste::StringPastePlan,
 }
+
+pub(super) struct HtmlPhpPrompt {
+    document: rustphp_text::DocumentId,
+    version: u64,
+    carets: Vec<Caret>,
+    text: String,
+    converted: String,
+    range: TextRange,
+    payload: Option<crate::editor::commands::clipboard_payload::ClipboardPayload>,
+}
 #[cfg(test)]
 thread_local! {
     static TEST_CLIPBOARD: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
@@ -24,6 +34,30 @@ pub(super) enum Choice {
     Cancel,
 }
 impl IdeApp {
+    pub(super) fn open_html_php_paste(&mut self, index: usize, text: &str) -> bool {
+        if !matches!(self.dialog, Dialog::None) {
+            return false;
+        }
+        let Some(tab) = self.tabs.get(index) else {
+            return false;
+        };
+        let Some((range, converted)) =
+            crate::editor::php_editing::html_php_paste_choice(&tab.state, text)
+        else {
+            return false;
+        };
+        self.dialog = Dialog::HtmlPhpPaste(HtmlPhpPrompt {
+            document: tab.state.doc.identity(),
+            version: tab.state.doc.version(),
+            carets: tab.state.carets.clone(),
+            text: text.to_owned(),
+            converted,
+            range,
+            payload: self.clipboard_payload.clone(),
+        });
+        true
+    }
+
     pub(super) fn open_string_paste(&mut self, index: usize, text: &str) -> bool {
         if !matches!(self.dialog, Dialog::None) {
             return false;
@@ -60,6 +94,9 @@ impl IdeApp {
                 ViewEvent::StringPaste(text) => {
                     self.open_string_paste(index, text);
                 }
+                ViewEvent::HtmlPhpPaste(text) => {
+                    self.open_html_php_paste(index, text);
+                }
                 ViewEvent::Action(Action::Paste) => self.paste_for_rendered_tab(index),
                 _ => {}
             }
@@ -88,7 +125,7 @@ impl IdeApp {
             self.dialog = Dialog::ConfirmPaste(text.to_owned());
             return;
         }
-        if self.open_string_paste(index, text) {
+        if self.open_string_paste(index, text) || self.open_html_php_paste(index, text) {
             return;
         }
         let opts = self.edit_options_for(index);
@@ -217,6 +254,99 @@ impl IdeApp {
     }
 }
 
+impl IdeApp {
+    fn finish_html_php_paste(&mut self, prompt: HtmlPhpPrompt, choice: Choice) {
+        if matches!(choice, Choice::Cancel) {
+            self.focus_editor = true;
+            return;
+        }
+        let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.state.doc.identity() == prompt.document)
+        else {
+            self.set_status("Paste target is no longer open");
+            return;
+        };
+        let state = &self.tabs[index].state;
+        if state.doc.version() != prompt.version
+            || state.carets != prompt.carets
+            || crate::editor::php_editing::html_php_paste_choice(state, &prompt.text)
+                .is_none_or(|(range, text)| range != prompt.range || text != prompt.converted)
+        {
+            self.set_status("Paste target changed; paste again");
+            self.focus_editor = true;
+            return;
+        }
+        match choice {
+            Choice::Normal => {
+                let opts = self.edit_options_for(index);
+                self.tabs[index]
+                    .state
+                    .paste_payload(&prompt.text, prompt.payload.as_ref(), &opts);
+            }
+            Choice::Escaped => {
+                self.tabs[index].state.apply(
+                    vec![rustphp_text::Edit::replace(
+                        prompt.range,
+                        prompt.converted.clone(),
+                    )],
+                    vec![Caret::at(
+                        prompt.range.start() + TextSize::of(&prompt.converted),
+                    )],
+                    rustphp_text::EditGroup::Separate,
+                    Some("Paste"),
+                );
+            }
+            Choice::Raw | Choice::Cancel => unreachable!(),
+        }
+        self.focus_editor = true;
+    }
+
+    pub(super) fn draw_html_php_paste(&mut self, ctx: &egui::Context, prompt: HtmlPhpPrompt) {
+        let mut selected = None;
+        let mut open = true;
+        ctx.input_mut(|input| {
+            if input.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
+                selected = Some(Choice::Cancel);
+            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::L) {
+                selected = Some(Choice::Normal);
+            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::P)
+                || input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+            {
+                selected = Some(Choice::Escaped);
+            }
+        });
+        egui::Window::new("Paste PHP into HTML")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .open(&mut open)
+            .show_modal(ctx, |ui| {
+                ui.label("This code is inside an HTML region after ?>.");
+                ui.label("Insert PHP tags, or keep the clipboard text literal?");
+                ui.horizontal(|ui| {
+                    if ui.button("PHP tags (Enter / P)").clicked() {
+                        selected = Some(Choice::Escaped);
+                    }
+                    if ui.button("Literal (L)").clicked() {
+                        selected = Some(Choice::Normal);
+                    }
+                    if ui.button("Cancel (Esc)").clicked() {
+                        selected = Some(Choice::Cancel);
+                    }
+                });
+            });
+        if !open {
+            selected = Some(Choice::Cancel);
+        }
+        match selected {
+            Some(choice) => self.finish_html_php_paste(prompt, choice),
+            None => self.dialog = Dialog::HtmlPhpPaste(prompt),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,6 +431,74 @@ mod tests {
         stale.finish_string_paste(prompt, Choice::Escaped);
         assert_eq!(stale.tabs[0].state.doc.text(), source);
         assert!(!stale.tabs[0].state.doc.can_undo());
+    }
+
+    #[test]
+    fn inline_html_php_paste_requires_explicit_choice_and_undoes_once() {
+        let source = "<?php $x = 1; ?><div>before after</div><?php echo $x; ?>";
+        let fixture = || {
+            let mut app = IdeApp::new(Settings::default(), None);
+            let mut state = EditorState::from_text(source, Language::Php);
+            state.path = Some("page.php".into());
+            state.set_carets(vec![Caret::at(TextSize::new(
+                source.find("before ").unwrap() as u32 + "before ".len() as u32,
+            ))]);
+            app.push_tab(state);
+            app
+        };
+        let mut app = fixture();
+        app.paste_captured_for_tab(0, "echo $x;");
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+        let Dialog::HtmlPhpPaste(prompt) = std::mem::replace(&mut app.dialog, Dialog::None) else {
+            panic!("PHP code in HTML did not offer a choice")
+        };
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 600.0),
+            )),
+            ..Default::default()
+        });
+        app.draw_html_php_paste(&ctx, prompt);
+        ctx.end_pass().drop_without_applying_deltas();
+        let Dialog::HtmlPhpPaste(prompt) = std::mem::replace(&mut app.dialog, Dialog::None) else {
+            panic!("PHP-in-HTML chooser did not remain open")
+        };
+        app.finish_html_php_paste(prompt, Choice::Escaped);
+        assert_eq!(
+            app.tabs[0].state.doc.text(),
+            "<?php $x = 1; ?><div>before <?php echo $x; ?>after</div><?php echo $x; ?>"
+        );
+        assert!(app.tabs[0].state.undo());
+        assert_eq!(app.tabs[0].state.doc.text(), source);
+        assert!(app.tabs[0].state.redo());
+        assert!(app.tabs[0].state.undo());
+
+        let mut literal = fixture();
+        literal.paste_captured_for_tab(0, "echo $x;");
+        let Dialog::HtmlPhpPaste(prompt) = std::mem::replace(&mut literal.dialog, Dialog::None)
+        else {
+            panic!("literal choice is unavailable")
+        };
+        literal.finish_html_php_paste(prompt, Choice::Normal);
+        assert!(literal.tabs[0]
+            .state
+            .doc
+            .text()
+            .contains("<div>before echo $x;after</div>"));
+        assert!(literal.tabs[0].state.undo());
+        assert_eq!(literal.tabs[0].state.doc.text(), source);
+
+        let mut stale = fixture();
+        stale.paste_captured_for_tab(0, "echo $x;");
+        let Dialog::HtmlPhpPaste(prompt) = std::mem::replace(&mut stale.dialog, Dialog::None)
+        else {
+            panic!("stale choice was not offered")
+        };
+        stale.tabs[0].state.doc.set_read_only(true);
+        stale.finish_html_php_paste(prompt, Choice::Escaped);
+        assert_eq!(stale.tabs[0].state.doc.text(), source);
     }
 
     #[cfg(feature = "python")]

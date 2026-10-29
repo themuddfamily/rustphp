@@ -285,7 +285,10 @@ impl IdeApp {
                         self.clipboard_payload = Some(payload);
                     }
                 }
-                ViewEvent::Action(_) | ViewEvent::LargePaste(_) | ViewEvent::StringPaste(_) => {
+                ViewEvent::Action(_)
+                | ViewEvent::LargePaste(_)
+                | ViewEvent::StringPaste(_)
+                | ViewEvent::HtmlPhpPaste(_) => {
                     self.set_status("This action is unavailable in the injected fragment editor")
                 }
                 _ => {}

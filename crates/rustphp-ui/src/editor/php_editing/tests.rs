@@ -1,19 +1,23 @@
 use super::*;
 
 #[test]
-fn inline_html_paste_wraps_code_and_preserves_one_undo_step() {
+fn inline_html_paste_offers_conversion_but_direct_paste_stays_literal_and_undoable() {
     let mut e = ed("<?php $title = 'T'; ?><div>|</div><?php echo $title; ?>");
     e.path = Some(std::path::PathBuf::from("page.php"));
     let before = e.doc.text();
+    assert_eq!(
+        html_php_paste_choice(&e, "echo $title;").unwrap().1,
+        "<?php echo $title; ?>"
+    );
     e.paste("echo $title;", &opts());
     assert_eq!(
         show(&e),
-        "<?php $title = 'T'; ?><div><?php echo $title; ?>|</div><?php echo $title; ?>"
+        "<?php $title = 'T'; ?><div>echo $title;|</div><?php echo $title; ?>"
     );
     assert!(e.undo());
     assert_eq!(e.doc.text(), before);
     assert!(e.redo());
-    assert!(e.doc.text().contains("<div><?php echo $title; ?></div>"));
+    assert!(e.doc.text().contains("<div>echo $title;</div>"));
 }
 
 #[test]
@@ -56,17 +60,24 @@ fn inline_html_paste_preserves_markup_templates_and_non_code() {
 fn inline_html_paste_handles_tagged_snippets_and_lexical_delimiters() {
     let mut e = ed("<?php $x = 1; ?>|");
     e.path = Some("page.php".into());
+    assert_eq!(
+        html_php_paste_choice(&e, "<?php echo '?>';").unwrap().1,
+        "<?php echo '?>'; ?>"
+    );
     e.paste("<?php echo '?>';", &opts());
-    assert_eq!(e.doc.text(), "<?php $x = 1; ?><?php echo '?>'; ?>");
+    assert_eq!(e.doc.text(), "<?php $x = 1; ?><?php echo '?>';");
     assert!(e.undo());
     assert_eq!(e.doc.text(), "<?php $x = 1; ?>");
     let mut e = ed("<?php $x = 1; ?>|");
     e.path = Some("page.php".into());
-    e.paste("echo '<?php'; // note", &opts());
     assert_eq!(
-        e.doc.text(),
-        "<?php $x = 1; ?><?php echo '<?php'; // note\n ?>"
+        html_php_paste_choice(&e, "echo '<?php'; // note")
+            .unwrap()
+            .1,
+        "<?php echo '<?php'; // note\n ?>"
     );
+    e.paste("echo '<?php'; // note", &opts());
+    assert_eq!(e.doc.text(), "<?php $x = 1; ?>echo '<?php'; // note");
     let mut e = ed("<?php $x = 1; ?>|<p>end</p>");
     e.path = Some("page.php".into());
     e.paste("<?php echo $x; ?>", &opts());
@@ -78,8 +89,11 @@ fn inline_html_paste_whole_line_and_php_context() {
     let mut e = ed("<?php $x = 1; ?>\n|<p>end</p>");
     e.path = Some("page.php".into());
     let before = e.doc.text();
+    assert!(html_php_paste_choice(&e, "echo $x;\n")
+        .is_some_and(|(_, wrapped)| wrapped.contains("<?php echo $x;\n ?>")));
     e.paste("echo $x;\n", &opts());
-    assert!(e.doc.text().contains("<?php echo $x;\n ?>"));
+    assert!(e.doc.text().contains("echo $x;\n"));
+    assert!(!e.doc.text().contains("<?php echo $x;"));
     assert!(e.undo());
     assert_eq!(e.doc.text(), before);
 
