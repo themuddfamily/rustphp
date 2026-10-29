@@ -1374,7 +1374,16 @@ impl<'a> Layout<'a> {
         let block = block_container(opener).is_some() && !self.standalone_block(ctx.opener);
         if block {
             let base = self.owner_indent(ctx.opener);
-            return (base, base + self.indent_unit, None);
+            let namespace = opener
+                .parent()
+                .and_then(|block| block.parent())
+                .is_some_and(|owner| node_kind(&owner) == Some(N::NamespaceDecl));
+            let extra = if namespace && !self.style.flag("NAMESPACE_INDENT") {
+                0
+            } else {
+                self.indent_unit
+            };
+            return (base, base + extra, None);
         }
         let base = self.line_indent[ctx.opener];
         let match_arms = parent_kind(opener) == Some(N::MatchArmList);
@@ -1417,6 +1426,21 @@ impl<'a> Layout<'a> {
                 Some("next_line_shifted") | Some("next_line_shifted2") => base + self.indent_unit,
                 _ => base,
             };
+        }
+        // Only a break directly in this case belongs to the case label's
+        // indentation. A break in a nested loop/conditional keeps that body's
+        // indentation; numeric break levels do not change syntactic ownership.
+        if kb == T::Break && !self.style.flag("INDENT_BREAK_FROM_CASE") {
+            if let Some(case) = tb
+                .parent()
+                .filter(|statement| node_kind(statement) == Some(N::BreakStmt))
+                .and_then(|statement| statement.parent())
+                .filter(|parent| node_kind(parent) == Some(N::CaseClause))
+            {
+                if let Some(first) = self.first_item(&case) {
+                    return self.line_indent[first];
+                }
+            }
         }
         // A comment between two `case` clauses belongs to the body above.
         if self.is_comment(b) && parent_kind(tb) == Some(N::CaseList) {
@@ -1903,3 +1927,7 @@ impl<'a> Layout<'a> {
         None
     }
 }
+
+#[cfg(test)]
+#[path = "structural_indent_tests.rs"]
+mod structural_indent_tests;
