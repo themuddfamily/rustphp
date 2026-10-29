@@ -19,7 +19,7 @@ use super::{
 };
 
 #[path = "rename_callables.rs"]
-mod callables;
+pub(crate) mod callables;
 
 /// Rename options (the Rename dialog's check boxes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
