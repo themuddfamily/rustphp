@@ -2437,7 +2437,6 @@
   "Browser extensions: configure your Xdebug Helper extension with the same IDE key, enable Debug for the target site, and turn it off afterward. Xdebug 3 needs xdebug.mode=debug and xdebug.start_with_request=trigger; the server must connect to the IDE listener.": "ブラウザー拡張機能: Xdebug Helper 拡張機能に同じ IDE キーを設定し、対象サイトのデバッグを有効にして、終了後に無効にしてください。Xdebug 3 には xdebug.mode=debug と xdebug.start_with_request=trigger が必要です。サーバーは IDE の待ち受け先に接続する必要があります。",
   "The helper is generated locally; it never installs files in your web root or contacts a server.": "ヘルパーはローカルで生成されます。Web ルートへのファイルのインストールやサーバーへの接続は行いません。",
   "Supply a toolbar cookie to enable bookmarklets; the web-page URL action above does not require one.": "ブックマークレットを有効にするにはツールバーの Cookie を指定してください。上の Web ページ URL の操作には不要です。",
-  "Pre-scanned declarations of the bundled rustphp-stubs (one bundle per PHP version) and of Composer packages by name@version. A PHP index build takes a file's declarations from a bundle holding the same content instead of scanning it. Bundles are generated locally into the index directory (or shipped in shared-indexes/ next to RustPHP); nothing is uploaded.": "同梱の rustphp-stubs（PHP バージョンごとに 1 バンドル）および name@version で識別される Composer パッケージの事前スキャン済み宣言です。PHP インデックスの構築時には、ファイルをスキャンせず、同じ内容を持つバンドルから宣言を取得します。バンドルはローカルのインデックスディレクトリに生成されます（または RustPHP の隣の shared-indexes/ に同梱されます）。アップロードは行われません。",
   "Generate for every installed package": "インストール済みのすべてのパッケージ用に生成",
   "Delete PHP bundles": "PHP バンドルを削除",
   "Add a private property (optional; uses PHP Field Doc Comment)": "プライベートプロパティを追加（任意。PHP フィールドのドキュメントコメントを使用）",
@@ -2857,5 +2856,6 @@
   "Setter name (empty: automatic):": "セッター名（空欄なら自動）:",
   "Property visibility:": "プロパティの可視性:",
   "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "保存済みの PHP ファイル名がクラス、インターフェイス、トレイト、列挙型の名前と一致する場合、名前変更のプレビューでシンボルの使用箇所も更新されます。それ以外はファイル名のみ変更されます。",
-  "Use interface where possible": "可能な箇所でインターフェースを使用"
+  "Use interface where possible": "可能な箇所でインターフェースを使用",
+  "Create reusable indexes for this project's PHP sources, bundled runtime stubs and installed Composer packages. Bundles stay on this computer.": "このプロジェクトの PHP ソース、同梱のランタイムスタブ、インストール済み Composer パッケージ用に再利用可能なインデックスを作成します。バンドルはこのコンピューターに保存されます。"
 }

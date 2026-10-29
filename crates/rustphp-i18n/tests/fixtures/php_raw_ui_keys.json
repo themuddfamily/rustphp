@@ -25,9 +25,9 @@
       "Supply a toolbar cookie to enable bookmarklets; the web-page URL action above does not require one."
     ],
     "app/php_hierarchy_ui.rs": [
-      "Pre-scanned declarations of the bundled rustphp-stubs (one bundle per PHP version) and of Composer packages by name@version. A PHP index build takes a file's declarations from a bundle holding the same content instead of scanning it. Bundles are generated locally into the index directory (or shipped in shared-indexes/ next to RustPHP); nothing is uploaded.",
       "Generate for every installed package",
-      "Delete PHP bundles"
+      "Delete PHP bundles",
+      "Create reusable indexes for this project's PHP sources, bundled runtime stubs and installed Composer packages. Bundles stay on this computer."
     ],
     "app/php_new_class_ui.rs": [
       "Add a private property (optional; uses PHP Field Doc Comment)",

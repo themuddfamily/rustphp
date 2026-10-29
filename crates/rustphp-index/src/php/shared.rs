@@ -80,6 +80,48 @@ impl PhpSharedIndex {
         dir: &Path,
         scanner: &dyn DeclarationScanner,
     ) -> PhpSharedIndex {
+        Self::export_paths(name, version, php_version, php_files(dir), scanner)
+    }
+
+    /// Export every project PHP source, including classmaps, autoload files
+    /// and projects without Composer. Use the same exclusions as the index.
+    pub fn export_project(
+        name: &str,
+        version: &str,
+        dir: &Path,
+        excluded: &[PathBuf],
+        scanner: &dyn DeclarationScanner,
+    ) -> PhpSharedIndex {
+        let mut paths = Vec::new();
+        super::index::walk(dir, excluded, &mut paths);
+        paths.sort();
+        paths.dedup();
+        let paths = paths
+            .into_iter()
+            .filter_map(|path| {
+                if excluded.iter().any(|excluded| path.starts_with(excluded))
+                    || std::fs::metadata(&path).ok()?.len() > 5 * 1024 * 1024
+                {
+                    return None;
+                }
+                let relative = path
+                    .strip_prefix(dir)
+                    .ok()?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                Some((path, relative))
+            })
+            .collect();
+        Self::export_paths(name, version, None, paths, scanner)
+    }
+
+    fn export_paths(
+        name: &str,
+        version: &str,
+        php_version: Option<&str>,
+        paths: Vec<(PathBuf, String)>,
+        scanner: &dyn DeclarationScanner,
+    ) -> PhpSharedIndex {
         let level = php_version.and_then(|v| {
             let mut parts = v.split('.');
             Some((
@@ -92,7 +134,7 @@ impl PhpSharedIndex {
             language_level: level,
         };
         let stub = super::index::PhpOrigin::Stub(String::new());
-        let entries = php_files(dir)
+        let entries = paths
             .into_iter()
             .filter_map(|(path, relative)| {
                 let bytes = std::fs::read(&path).ok()?;
@@ -345,5 +387,51 @@ mod tests {
         );
         let set = PhpSharedSet::new(vec![php74, php83], Some("8.3"));
         assert_eq!(set.names, ["rustphp-stubs@abc (PHP 8.3)"]);
+    }
+
+    #[test]
+    fn project_export_uses_index_walk_and_keeps_non_psr_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        for (file, code) in [
+            ("src/Model.php", "<?php class Model {}"),
+            ("legacy/classmap.inc", "<?php class Legacy {}"),
+            ("bootstrap.php", "<?php function boot() {}"),
+            ("tests/Test.php", "<?php class Test {}"),
+            ("vendor/hidden/Dependency.php", "<?php class Dependency {}"),
+            ("excluded/Skipped.php", "<?php class Skipped {}"),
+            ("node_modules/Skipped.php", "<?php class NodeSkipped {}"),
+            (".git/Skipped.php", "<?php class GitSkipped {}"),
+        ] {
+            let path = dir.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, code).unwrap();
+        }
+        let excluded = [dir.path().join("vendor"), dir.path().join("excluded")];
+        let bundle = PhpSharedIndex::export_project(
+            "demo/project",
+            "local",
+            dir.path(),
+            &excluded,
+            &TokenScanner,
+        );
+        let paths: Vec<_> = bundle
+            .entries
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "bootstrap.php",
+                "legacy/classmap.inc",
+                "src/Model.php",
+                "tests/Test.php"
+            ]
+        );
+        // A different checkout can reuse declarations by content, independently
+        // of Composer and the original project path.
+        let set = PhpSharedSet::new(vec![bundle], None);
+        let symbols = set.symbols(b"<?php function boot() {}").unwrap();
+        assert!(symbols.iter().any(|symbol| symbol.name == "boot"));
     }
 }

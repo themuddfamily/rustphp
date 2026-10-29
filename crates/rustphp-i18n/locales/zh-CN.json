@@ -2437,7 +2437,6 @@
   "Browser extensions: configure your Xdebug Helper extension with the same IDE key, enable Debug for the target site, and turn it off afterward. Xdebug 3 needs xdebug.mode=debug and xdebug.start_with_request=trigger; the server must connect to the IDE listener.": "浏览器扩展：为 Xdebug Helper 扩展配置相同的 IDE 密钥，为目标站点启用调试，并在之后关闭。Xdebug 3 需要 xdebug.mode=debug 和 xdebug.start_with_request=trigger；服务器必须连接到 IDE 监听端。",
   "The helper is generated locally; it never installs files in your web root or contacts a server.": "辅助页面在本地生成，不会在 Web 根目录中安装文件，也不会联系服务器。",
   "Supply a toolbar cookie to enable bookmarklets; the web-page URL action above does not require one.": "请提供工具栏 Cookie 以启用书签脚本；上方的网页 URL 操作不需要 Cookie。",
-  "Pre-scanned declarations of the bundled rustphp-stubs (one bundle per PHP version) and of Composer packages by name@version. A PHP index build takes a file's declarations from a bundle holding the same content instead of scanning it. Bundles are generated locally into the index directory (or shipped in shared-indexes/ next to RustPHP); nothing is uploaded.": "预扫描的声明，来自内置 rustphp-stubs（每个 PHP 版本一个包）和按 name@version 标识的 Composer 包。构建 PHP 索引时，会从包含相同内容的索引包中获取文件声明，而无需扫描该文件。索引包在本地索引目录中生成（或随 RustPHP 附带于其旁的 shared-indexes/ 中）；不会上传任何内容。",
   "Generate for every installed package": "为每个已安装的包生成",
   "Delete PHP bundles": "删除 PHP 索引包",
   "Add a private property (optional; uses PHP Field Doc Comment)": "添加私有属性（可选；使用 PHP 字段文档注释）",
@@ -2857,5 +2856,6 @@
   "Setter name (empty: automatic):": "Setter 名称（留空则自动）：",
   "Property visibility:": "属性可见性：",
   "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "对于已保存且文件名与其类、接口、trait 或枚举名称匹配的 PHP 文件，重命名预览还会更新符号用法。其他文件仅更改文件名。",
-  "Use interface where possible": "尽可能使用接口"
+  "Use interface where possible": "尽可能使用接口",
+  "Create reusable indexes for this project's PHP sources, bundled runtime stubs and installed Composer packages. Bundles stay on this computer.": "为此项目的 PHP 源文件、内置运行时存根和已安装的 Composer 包创建可复用索引。索引包保存在此计算机上。"
 }

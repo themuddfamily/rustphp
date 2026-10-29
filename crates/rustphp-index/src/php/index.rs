@@ -187,7 +187,7 @@ pub fn is_php_path(path: &Path) -> bool {
 
 /// Lists PHP files below `root`, not descending into `excluded` directories
 /// (a root inside an excluded directory is still walked: it was chosen).
-fn walk(root: &Path, excluded: &[PathBuf], out: &mut Vec<PathBuf>) {
+pub(super) fn walk(root: &Path, excluded: &[PathBuf], out: &mut Vec<PathBuf>) {
     let Ok(meta) = std::fs::metadata(root) else {
         return;
     };

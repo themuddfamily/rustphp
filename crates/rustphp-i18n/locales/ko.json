@@ -2437,7 +2437,6 @@
   "Browser extensions: configure your Xdebug Helper extension with the same IDE key, enable Debug for the target site, and turn it off afterward. Xdebug 3 needs xdebug.mode=debug and xdebug.start_with_request=trigger; the server must connect to the IDE listener.": "브라우저 확장: Xdebug Helper 확장에 동일한 IDE 키를 설정하고 대상 사이트의 디버깅을 활성화한 후 작업이 끝나면 끄세요. Xdebug 3에는 xdebug.mode=debug와 xdebug.start_with_request=trigger가 필요하며, 서버가 IDE 수신 대기 포트에 연결해야 합니다.",
   "The helper is generated locally; it never installs files in your web root or contacts a server.": "도우미는 로컬에서 생성됩니다. 웹 루트에 파일을 설치하거나 서버에 접속하지 않습니다.",
   "Supply a toolbar cookie to enable bookmarklets; the web-page URL action above does not require one.": "북마클릿을 활성화하려면 도구 모음 쿠키를 입력하세요. 위의 웹 페이지 URL 작업에는 쿠키가 필요하지 않습니다.",
-  "Pre-scanned declarations of the bundled rustphp-stubs (one bundle per PHP version) and of Composer packages by name@version. A PHP index build takes a file's declarations from a bundle holding the same content instead of scanning it. Bundles are generated locally into the index directory (or shipped in shared-indexes/ next to RustPHP); nothing is uploaded.": "내장 rustphp-stubs(PHP 버전당 번들 하나)와 name@version으로 식별되는 Composer 패키지의 사전 스캔된 선언입니다. PHP 인덱스 빌드는 파일을 스캔하는 대신 동일한 내용을 담은 번들에서 파일 선언을 가져옵니다. 번들은 로컬 인덱스 디렉터리에 생성되거나 RustPHP 옆의 shared-indexes/에 함께 제공되며, 아무것도 업로드하지 않습니다.",
   "Generate for every installed package": "설치된 모든 패키지에 대해 생성",
   "Delete PHP bundles": "PHP 번들 삭제",
   "Add a private property (optional; uses PHP Field Doc Comment)": "비공개 속성 추가(선택 사항, PHP 필드 문서 주석 사용)",
@@ -2857,5 +2856,6 @@
   "Setter name (empty: automatic):": "세터 이름(비우면 자동):",
   "Property visibility:": "속성 가시성:",
   "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename.": "저장된 PHP 파일 이름이 클래스, 인터페이스, 트레이트 또는 열거형 이름과 일치하면 이름 변경 미리 보기에서 심벌 사용도 갱신됩니다. 그 외에는 파일 이름만 변경됩니다.",
-  "Use interface where possible": "가능한 곳에서 인터페이스 사용"
+  "Use interface where possible": "가능한 곳에서 인터페이스 사용",
+  "Create reusable indexes for this project's PHP sources, bundled runtime stubs and installed Composer packages. Bundles stay on this computer.": "이 프로젝트의 PHP 소스, 포함된 런타임 스텁 및 설치된 Composer 패키지에 재사용할 수 있는 인덱스를 만듭니다. 번들은 이 컴퓨터에 저장됩니다."
 }
