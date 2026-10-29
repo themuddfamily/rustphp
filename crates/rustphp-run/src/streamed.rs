@@ -253,6 +253,7 @@ impl Streamed {
 
     /// Console-compatible chunks (long physical lines keep their existing
     /// 64 KiB splitting behavior, without trailing newlines).
+    #[cfg(any(feature = "python", test))]
     pub(crate) fn poll_lines(&mut self) -> Vec<(String, bool)> {
         self.poll_chunks()
             .into_iter()
@@ -285,6 +286,7 @@ impl Streamed {
         }
         output
     }
+    #[cfg(feature = "python")]
     pub(crate) fn lifecycle_stamp(&self) -> String {
         self.tree.stamp()
     }
