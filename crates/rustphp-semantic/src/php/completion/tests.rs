@@ -539,6 +539,98 @@ fn smart_global_functions_respect_namespace_collisions_and_do_not_duplicate_loca
 }
 
 #[test]
+fn smart_comparison_matches_both_sides_without_incompatible_candidates() {
+    let db = db();
+    let smart = CompletionOptions {
+        smart: true,
+        ..Default::default()
+    };
+    for code in [
+        "<?php namespace App\\Http;\nfunction f(int $left, int $other, string $label, mixed $unknown) { if ($left === |) {} }\n",
+        "<?php namespace App\\Http;\nfunction f(int $left, int $other, string $label, mixed $unknown) { if (| === $left) {} }\n",
+    ] {
+        let (c, _) = run(&db, code, &smart);
+        let names = labels(&c);
+        for present in ["$left", "$other", "strlen()", "0"] {
+            assert!(names.contains(&present.to_string()), "{present}: {names:?}");
+        }
+        for absent in ["$label", "$unknown", "str_contains()", "format_name()", "''"] {
+            assert!(!names.contains(&absent.to_string()), "{absent}: {names:?}");
+        }
+    }
+    let (c, _) = run(
+        &db,
+        "<?php namespace App\\Http;\nfunction f(int $n) { if (42 > |) {} }\n",
+        &smart,
+    );
+    assert!(labels(&c).contains(&"$n".into()), "{:?}", labels(&c));
+    assert!(labels(&c).contains(&"0".into()));
+    assert!(!labels(&c).contains(&"str_contains()".into()));
+    let (c, _) = run(
+        &db,
+        "<?php namespace App;\nfunction same(Status $status): bool { return $status === |; }\n",
+        &smart,
+    );
+    assert!(
+        labels(&c).contains(&"Status::Active".into()),
+        "{:?}",
+        labels(&c)
+    );
+    assert!(labels(&c).contains(&"Status::Banned".into()));
+    assert!(!labels(&c).contains(&"strlen()".into()));
+}
+
+#[test]
+fn smart_comparison_uses_imports_and_ignores_unknown_operands() {
+    let db = db();
+    let smart = CompletionOptions {
+        smart: true,
+        ..Default::default()
+    };
+    let (c, _) = run(
+        &db,
+        "<?php namespace App\\Http;\nuse function App\\Support\\format_name as make_name;\nfunction f(string $label) { if ($label !== |) {} }\n",
+        &smart,
+    );
+    assert!(
+        labels(&c).contains(&"make_name()".into()),
+        "{:?}",
+        labels(&c)
+    );
+    assert!(labels(&c).contains(&"''".into()));
+    assert!(!labels(&c).contains(&"strlen()".into()));
+    let (c, _) = run(
+        &db,
+        "<?php namespace App\\Http;\nfunction f(mixed $unknown) { if ($unknown === |) {} }\n",
+        &smart,
+    );
+    assert!(
+        c.items.is_empty(),
+        "unknown operand has no compatible types: {:?}",
+        labels(&c)
+    );
+    let (c, _) = run(
+        &db,
+        "<?php namespace App\\Http;\nfunction f() { if (mystery() === |) {} }\n",
+        &smart,
+    );
+    assert!(
+        c.items.is_empty(),
+        "unresolved operand has no compatible types: {:?}",
+        labels(&c)
+    );
+    let (c, _) = run(
+        &db,
+        "<?php namespace App\\Http;\nfunction f(int $n) { if ($n + |) {} }\n",
+        &smart,
+    );
+    assert!(
+        !labels(&c).contains(&"0".into()),
+        "arithmetic is not comparison smart completion"
+    );
+}
+
+#[test]
 fn auto_popup_needs_a_trigger() {
     let db = db();
     let quiet = CompletionOptions {
