@@ -178,9 +178,19 @@ pub(super) fn rewrite_group(group: &PhpSyntaxNode, old: &str, new: &str) -> Resu
         .iter()
         .rfind(|t| tkind(t) == T::RBrace)
         .ok_or("Missing group brace")?;
+    let prefix_comments: String = group
+        .descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+        .filter(|t| {
+            t.text_range().end() <= open.text_range().start()
+                && t.kind().is_trivia()
+                && !t.text().trim().is_empty()
+        })
+        .map(|t| format!("{} ", t.text()))
+        .collect();
     edits.push((
         range(0, usize::from(open.text_range().end()) - base),
-        String::new(),
+        prefix_comments,
     ));
     let close_start = usize::from(close.text_range().start()) - base;
     let clause_count = ast.clauses().count();
