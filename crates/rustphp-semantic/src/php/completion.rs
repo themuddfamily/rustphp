@@ -2115,6 +2115,8 @@ fn smart_completion(file: &File, expected: &PhpType, word: &Word, out: &mut PhpC
             }
         }
     }
+    // Global functions with a known return type compatible with this slot.
+    smart_function_completion(file, expected, word, out);
     for t in expected.members() {
         match t {
             PhpType::Named { fqn, .. } => {
@@ -2202,6 +2204,80 @@ fn smart_completion(file: &File, expected: &PhpType, word: &Word, out: &mut PhpC
             }
             _ => {}
         }
+    }
+}
+
+fn smart_function_completion(
+    file: &File,
+    expected: &PhpType,
+    word: &Word,
+    out: &mut PhpCompletion,
+) {
+    if word.dollar || word.qualifier.is_some() {
+        return;
+    }
+    let names = &file.unit.names;
+    let first: String = word.ident.chars().take(1).collect();
+    let prefix = word.ident.to_ascii_lowercase();
+    let mut candidates = 0;
+    for symbol in declarations(file, &first) {
+        if symbol.kind != SymbolKind::Function
+            || !matches_prefix(symbol.name(), &prefix)
+            || symbol.scope == SymbolScope::Library
+                && !file.options.second_press
+                && !symbol.namespace().eq_ignore_ascii_case(&names.namespace)
+                && !names
+                    .functions
+                    .values()
+                    .any(|fqn| fqn.eq_ignore_ascii_case(&symbol.fqn))
+        {
+            continue;
+        }
+        candidates += 1;
+        if candidates > 512 {
+            break;
+        }
+        let Some(function) = file.db.function(&symbol.fqn) else {
+            continue;
+        };
+        if function.return_type.is_nullable() && !expected.is_nullable()
+            || !assignable(file.db, &function.return_type, expected)
+        {
+            continue;
+        }
+        let imported_alias = names
+            .functions
+            .iter()
+            .filter(|(_, fqn)| fqn.eq_ignore_ascii_case(&symbol.fqn))
+            .map(|(alias, _)| alias.as_str())
+            .min();
+        let (mut reference, import) = imported_alias.map_or_else(
+            || function_reference(file, &symbol.fqn, false),
+            |alias| (alias.to_string(), None),
+        );
+        if symbol.namespace().is_empty()
+            && !names.namespace.is_empty()
+            && reference == symbol.name()
+            && file
+                .db
+                .function(&format!("{}\\{}", names.namespace, symbol.name()))
+                .is_some()
+        {
+            reference.insert(0, '\\');
+        }
+        let label = format!("{}()", imported_alias.unwrap_or(symbol.name()));
+        let insert = format!("{reference}()");
+        let mut it = item(
+            &label,
+            CompletionKind::Function,
+            short_type(&function.return_type, names),
+            insert.clone(),
+        );
+        if !function.params.is_empty() {
+            it.caret_offset = Some(insert.len() - 1);
+        }
+        it.priority = scope_priority(symbol.scope).saturating_sub(18);
+        out.push(it, import.map(|fqn| ("use function".into(), fqn)));
     }
 }
 

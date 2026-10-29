@@ -422,7 +422,9 @@ fn smart_completion_by_expected_type() {
         "<?php namespace App;\nfunction s(): bool {\n  return |;\n}\n",
         &smart,
     );
-    assert_eq!(labels(&c), vec!["true", "false"]);
+    assert!(labels(&c).contains(&"true".into()));
+    assert!(labels(&c).contains(&"false".into()));
+    assert!(labels(&c).contains(&"str_contains()".into()));
     let (c, _) = run(
         &db,
         "<?php namespace App\\Models;\nclass Admin extends User {\n public function rename(string $to) {\n  $this->name = |;\n }\n}\n",
@@ -439,6 +441,101 @@ fn smart_completion_by_expected_type() {
         &PhpType::nullable(PhpType::named("App\\Models\\Model"))
     ));
     assert!(!assignable(&db, &PhpType::String, &PhpType::Int));
+}
+
+#[test]
+fn smart_completion_global_functions_require_compatible_known_returns() {
+    let source = MemorySource::new();
+    for (path, code) in MODELS {
+        source.insert(*path, code);
+    }
+    source.insert(
+        "/p/src/Support/typed.php",
+        "<?php namespace Tools;\nfunction build_name(string $name): string {}\nfunction unknown() {}\nfunction broad(): mixed {}\nfunction nullable(): ?string {}\nfunction number(): int {}\n",
+    );
+    let db = PhpDb::new(Arc::new(source));
+    let smart = CompletionOptions {
+        smart: true,
+        ..Default::default()
+    };
+    let (c, _) = run(
+        &db,
+        "<?php namespace App\\Http;\nuse function Tools\\build_name as make_name;\nfunction take(string $name) {}\nfunction f() { take(|); }\n",
+        &smart,
+    );
+    let labels = labels(&c);
+    assert!(labels.contains(&"make_name()".into()), "{labels:?}");
+    for absent in [
+        "build_name()",
+        "unknown()",
+        "broad()",
+        "nullable()",
+        "number()",
+        "strlen()",
+    ] {
+        assert!(
+            !labels.contains(&absent.to_string()),
+            "{absent}: {labels:?}"
+        );
+    }
+    let (index, imported) = find(&c, "make_name()").unwrap();
+    assert_eq!(imported.insert, "make_name()");
+    assert_eq!(imported.detail, "string");
+    assert_eq!(imported.caret_offset, Some("make_name(".len()));
+    assert_eq!(c.imports[index], None);
+
+    let (c, _) = run(
+        &db,
+        "<?php namespace App\\Http;\nfunction f(): string { return |; }\n",
+        &smart,
+    );
+    let (index, proposed) = find(&c, "build_name()").unwrap();
+    assert_eq!(proposed.insert, "build_name()");
+    assert_eq!(
+        c.imports[index],
+        Some(("use function".into(), "Tools\\build_name".into()))
+    );
+    assert!(find(&c, "unknown()").is_none());
+    assert!(find(&c, "broad()").is_none());
+    assert!(find(&c, "nullable()").is_none());
+    assert!(find(&c, "number()").is_none());
+
+    let (c, _) = run(
+        &db,
+        "<?php namespace App\\Http;\nclass Editor { public string $value; public function edit() { $this->value = |; } }\n",
+        &smart,
+    );
+    assert!(find(&c, "build_name()").is_some(), "{:?}", labels(&c));
+}
+
+#[test]
+fn smart_global_functions_respect_namespace_collisions_and_do_not_duplicate_locals() {
+    let db = db();
+    let smart = CompletionOptions {
+        smart: true,
+        ..Default::default()
+    };
+    let (c, _) = run(
+        &db,
+        "<?php namespace App\\Http;\nfunction strlen(): string {}\nfunction take(int $n) {}\nfunction f() { take(|); }\n",
+        &smart,
+    );
+    assert_eq!(find(&c, "strlen()").unwrap().1.insert, "\\strlen()");
+    let code = "<?php namespace App\\Http;\nfunction local_name(): string {}\nfunction f(): string { return |; }\n";
+    let source = MemorySource::new();
+    for (path, text) in MODELS {
+        source.insert(*path, text);
+    }
+    source.insert(PATH, &code.replace('|', ""));
+    let db = PhpDb::new(Arc::new(source));
+    let (c, _) = run(&db, code, &smart);
+    assert_eq!(
+        labels(&c)
+            .iter()
+            .filter(|label| *label == "local_name()")
+            .count(),
+        1
+    );
 }
 
 #[test]
