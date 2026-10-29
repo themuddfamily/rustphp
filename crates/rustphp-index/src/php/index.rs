@@ -476,7 +476,7 @@ impl PhpIndex {
         self.files
             .iter()
             .filter(|file| file.origin == PhpOrigin::Project)
-            .flat_map(|file| {
+            .flat_map(move |file| {
                 file.doc_types
                     .iter()
                     .filter(move |reference| reference.fqn.eq_ignore_ascii_case(fqn))

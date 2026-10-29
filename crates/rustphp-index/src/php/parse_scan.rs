@@ -162,7 +162,7 @@ fn doc_type_refs(token: &PhpSyntaxToken, scope: &Scope) -> Vec<PhpDocTypeRef> {
             let short = name.rsplit('\\').next().unwrap_or(name);
             if name.contains('-')
                 || short.is_empty()
-                || templates.iter().any(|template| *template == name)
+                || templates.contains(&name)
                 || (ty.as_bytes().get(i) == Some(&b':') && ty.as_bytes().get(i + 1) != Some(&b':'))
                 || matches!(
                     short.to_ascii_lowercase().as_str(),
