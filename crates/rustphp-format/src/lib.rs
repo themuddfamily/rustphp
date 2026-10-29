@@ -710,37 +710,22 @@ fn check_equivalent(before: &SyntaxNode, out: &str) -> Result<(), FormatError> {
     Ok(())
 }
 
-#[cfg(not(feature = "python"))]
-fn normalized_comment_without_black(comment: &str) -> String {
-    let comment = comment.trim_end();
-    let body = comment.strip_prefix('#').unwrap_or(comment);
-    match body.chars().next() {
-        None | Some(' ' | '!' | ':' | '#' | '\'') => comment.to_string(),
-        Some(_) => format!("# {body}"),
-    }
-}
-
-/// Preserve the ordered ledger of complete normalized source comments. Black
+/// Preserve the ordered ledger of complete normalized Python comments. Black
 /// can coalesce adjacent ordinary comments using exactly two spaces, so lexer
 /// token counts alone are not a measure of lost payloads. Each original fragment
 /// must still be consumed once, whole and in order; directives cannot coalesce.
 /// Strings containing `#` are never included in the ledger.
+/// Returns false without the `python` feature because comment preservation
+/// cannot be established without the Python lexer. Native PHP formatting uses
+/// its own token-and-comment fingerprint in [`php::fingerprint`].
+#[cfg(feature = "python")]
 pub fn comments_preserved(source: &str, formatted: &str) -> bool {
     fn payloads(source: &str) -> Vec<String> {
         let (tokens, _) = rustphp_syntax::tokenize(source);
         tokens
             .iter()
             .filter(|token| token.kind == COMMENT)
-            .map(|token| {
-                #[cfg(feature = "python")]
-                {
-                    black::normalized_comment(&source[token.range])
-                }
-                #[cfg(not(feature = "python"))]
-                {
-                    normalized_comment_without_black(&source[token.range])
-                }
-            })
+            .map(|token| black::normalized_comment(&source[token.range]))
             .collect()
     }
     fn directive(comment: &str) -> bool {
@@ -804,6 +789,14 @@ pub fn comments_preserved(source: &str, formatted: &str) -> bool {
         }
     }
     consumed == before.len()
+}
+
+/// Python comment preservation is unavailable without the `python` feature.
+/// False means the safety check cannot establish preservation, including for
+/// unchanged input. Native PHP formatting uses [`php::fingerprint`].
+#[cfg(not(feature = "python"))]
+pub fn comments_preserved(_source: &str, _formatted: &str) -> bool {
+    false
 }
 
 /// Semantic fingerprint (see the `equiv` module): equal fingerprints mean the two
