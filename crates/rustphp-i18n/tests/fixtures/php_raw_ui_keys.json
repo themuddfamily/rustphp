@@ -77,7 +77,15 @@
       "Replace equivalent statement fragments",
       "Helper kind:",
       "Automatic",
-      "Instance"
+      "Instance",
+      "Convert Closure to Method",
+      "Convert Closure to Method…",
+      "Encapsulate Field",
+      "Encapsulate Field…",
+      "Method name:",
+      "Getter name (empty: automatic):",
+      "Setter name (empty: automatic):",
+      "Property visibility:"
     ],
     "app/php_settings_ui.rs": [
       "default distribution",
@@ -189,6 +197,23 @@
       "Legacy type: HTTP Client .http files are preferred",
       "Request body",
       "Connections"
+    ],
+    "app/php_move_ui.rs": [
+      "Move Namespace",
+      "Move Function or Constant",
+      "Move Static Member",
+      "Move Instance Method",
+      "To class:",
+      "Target parameter or field:",
+      "Select a PHP declaration to move",
+      "Enum cases cannot be moved to another class",
+      "Select a static member or an instance method to move",
+      "Choose a destination PHP file",
+      "Destination PHP file:",
+      "Use a fully qualified class name.",
+      "Use a parameter name or $this->field.",
+      "Keep a forwarding method",
+      "Namespace usages and matching PSR-4 directories will be moved."
     ]
   },
   "additional_keys": [
@@ -341,6 +366,7 @@
     "By reference",
     "Variadic",
     "Add parameter",
-    "The signature changed while this dialog was open. Reopen Change Signature."
+    "The signature changed while this dialog was open. Reopen Change Signature.",
+    "For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename."
   ]
 }

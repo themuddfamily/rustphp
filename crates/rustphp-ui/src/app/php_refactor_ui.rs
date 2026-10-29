@@ -13,7 +13,10 @@ use rustphp_refactor::php::{
     PhpRefactoring, PhpWorkspace, Psr4Root,
 };
 use rustphp_semantic::php::{MemorySource, PhpDb};
+use std::collections::BTreeMap;
 
+#[path = "php_move_ui.rs"]
+mod move_ui;
 #[path = "php_signature_ui.rs"]
 mod signature_table;
 
@@ -85,13 +88,15 @@ pub(super) enum PhpRefactorKind {
     ExtractConstant,
     ExtractField(FieldInit),
     ExtractMethod,
-    Move,
+    Move(move_ui::Kind),
     ChangeSignature,
     PullUp,
     PushDown,
     /// Safe Delete with usages: confirm deleting anyway.
     SafeDelete,
     MakeStatic,
+    ClosureToMethod,
+    EncapsulateField,
     CopyClass,
     IntroduceParameter,
     ExtractType(php_refactor::other::ExtractKind),
@@ -344,20 +349,19 @@ impl IdeApp {
                 return true;
             }
             Action::MoveRefactoring => {
-                let current = model
-                    .db
-                    .file_model(&path)
-                    .and_then(|m| {
-                        m.classes.first().map(|c| {
-                            c.fqn
-                                .rsplit_once('\\')
-                                .map_or(String::new(), |(ns, _)| ns.to_string())
-                        })
-                    })
-                    .unwrap_or_default();
+                let (kind, name, destination) = match move_ui::defaults(&model.ws(), &path, offset)
+                {
+                    Ok(values) => values,
+                    Err(error) => {
+                        self.set_status(error);
+                        return true;
+                    }
+                };
                 PhpRefactorState {
-                    kind: PhpRefactorKind::Move,
-                    name: current,
+                    kind: PhpRefactorKind::Move(kind),
+                    name,
+                    params: destination,
+                    flag: kind == move_ui::Kind::Instance,
                     ..base
                 }
             }
@@ -547,6 +551,64 @@ impl IdeApp {
         }
     }
 
+    fn php_show_plan_with_inputs(
+        &mut self,
+        r: PhpRefactoring,
+        preview: bool,
+        inputs: BTreeMap<PathBuf, Option<String>>,
+    ) {
+        if inputs.is_empty() {
+            self.php_show_plan(r, preview);
+            return;
+        }
+        if !r.warnings.is_empty() {
+            self.set_status(r.warnings.join("; "));
+        }
+        if preview {
+            self.preview_file_ops_with_inputs(r.ops, &r.title, &inputs);
+        } else {
+            let errors = self.apply_file_ops_atomically_with_inputs(r.ops, &r.title, &inputs);
+            if errors.is_empty() && r.warnings.is_empty() {
+                self.set_status(r.title);
+            }
+        }
+    }
+
+    fn php_plan_checked(
+        &mut self,
+        st: &PhpRefactorState,
+    ) -> Result<(PhpRefactoring, BTreeMap<PathBuf, Option<String>>), String> {
+        if !matches!(st.kind, PhpRefactorKind::Move(move_ui::Kind::Global)) {
+            return self.php_plan(st).map(|plan| (plan, BTreeMap::new()));
+        }
+        let model = self.php_project_model().ok_or("No project")?;
+        let destination = move_ui::destination(
+            st,
+            self.project.as_ref().map(|project| project.root.as_path()),
+        )?;
+        // Composer is part of the move transaction. Plan against its unsaved
+        // editor text so the captured input guard checks the same document.
+        for tab in &self.tabs {
+            if let Some(path) = tab.state.path.as_ref().filter(|path| {
+                path.file_name().is_some_and(|name| name == "composer.json")
+                    && self
+                        .project
+                        .as_ref()
+                        .is_none_or(|project| path.starts_with(&project.root))
+            }) {
+                model.db.set_overlay(path.clone(), &tab.state.doc.text());
+            }
+        }
+        let checked = php_refactor::movement::move_global_symbol_checked(
+            &model.ws(),
+            &st.path,
+            st.offset,
+            &st.name,
+            &destination,
+        )?;
+        Ok((checked.plan, checked.inputs))
+    }
+
     fn php_plan(&mut self, st: &PhpRefactorState) -> Result<PhpRefactoring, String> {
         let model = self.php_project_model().ok_or("No project")?;
         let ws = model.ws();
@@ -606,9 +668,12 @@ impl IdeApp {
                     options,
                 )
             }
-            PhpRefactorKind::Move => {
-                php_refactor::movement::move_class(&ws, &st.path, st.offset, &st.name)
-            }
+            PhpRefactorKind::Move(kind) => move_ui::plan(
+                *kind,
+                &ws,
+                st,
+                self.project.as_ref().map(|project| project.root.as_path()),
+            ),
             PhpRefactorKind::ChangeSignature => {
                 let current =
                     php_refactor::change_signature::signature_at(&ws, &st.path, st.offset)
@@ -648,6 +713,23 @@ impl IdeApp {
             PhpRefactorKind::MakeStatic => {
                 php_refactor::other::make_static(&ws, &st.path, st.offset, &st.name)
             }
+            PhpRefactorKind::ClosureToMethod => {
+                php_refactor::other::closure_to_method(&ws, &st.path, st.offset, &st.name)
+            }
+            PhpRefactorKind::EncapsulateField => php_refactor::other::encapsulate_field(
+                &ws,
+                &st.path,
+                st.offset,
+                &php_refactor::other::EncapsulateFieldOptions {
+                    getter_name: st.name.clone(),
+                    setter_name: st.params.clone(),
+                    visibility: match st.return_type.as_str() {
+                        "public" => rustphp_semantic::php::model::Visibility::Public,
+                        "protected" => rustphp_semantic::php::model::Visibility::Protected,
+                        _ => rustphp_semantic::php::model::Visibility::Private,
+                    },
+                },
+            ),
             PhpRefactorKind::CopyClass => {
                 let ns = st.params.trim();
                 php_refactor::other::copy_class(
@@ -711,12 +793,16 @@ impl IdeApp {
             PhpRefactorKind::ExtractConstant => crate::i18n::tr_static("Extract Constant").into(),
             PhpRefactorKind::ExtractField(_) => crate::i18n::tr_static("Extract Field").into(),
             PhpRefactorKind::ExtractMethod => crate::i18n::tr_static("Extract Method").into(),
-            PhpRefactorKind::Move => crate::i18n::tr_static("Move Class").into(),
+            PhpRefactorKind::Move(kind) => crate::i18n::tr_static(kind.title()).into(),
             PhpRefactorKind::ChangeSignature => crate::i18n::tr_static("Change Signature").into(),
             PhpRefactorKind::PullUp => crate::i18n::tr_static("Pull Members Up").into(),
             PhpRefactorKind::PushDown => crate::i18n::tr_static("Push Members Down").into(),
             PhpRefactorKind::SafeDelete => crate::i18n::tr_static("Safe Delete").into(),
             PhpRefactorKind::MakeStatic => crate::i18n::tr_static("Make Static").into(),
+            PhpRefactorKind::ClosureToMethod => {
+                crate::i18n::tr_static("Convert Closure to Method").into()
+            }
+            PhpRefactorKind::EncapsulateField => crate::i18n::tr_static("Encapsulate Field").into(),
             PhpRefactorKind::CopyClass => crate::i18n::tr_static("Copy Class").into(),
             PhpRefactorKind::IntroduceParameter => {
                 crate::i18n::tr_static("Introduce Parameter").into()
@@ -735,7 +821,9 @@ impl IdeApp {
                 ui.set_min_width(420.0);
                 let label = match &st.kind {
                     PhpRefactorKind::Rename(t) => crate::i18n::tr_fmt("Rename {kind} '{name}' and its usages to:", &[("kind", &crate::i18n::tr(t.what)), ("name", &t.old_name)]),
-                    PhpRefactorKind::Move => crate::i18n::tr_static("To namespace:").into(),
+                    PhpRefactorKind::Move(kind) => crate::i18n::tr_static(kind.prompt()).into(),
+                    PhpRefactorKind::ClosureToMethod => crate::i18n::tr_static("Method name:").into(),
+                    PhpRefactorKind::EncapsulateField => crate::i18n::tr_static("Getter name (empty: automatic):").into(),
                     PhpRefactorKind::ChangeSignature => crate::i18n::tr_static("Name:").into(),
                     PhpRefactorKind::PullUp => crate::i18n::tr_static("To class / interface / trait:").into(),
                     PhpRefactorKind::PushDown => crate::i18n::tr_static("Push the member into every direct subclass.").into(),
@@ -782,6 +870,7 @@ impl IdeApp {
                             _ => {}
                         }
                     }
+                    PhpRefactorKind::Move(kind) => move_ui::controls(ui, *kind, &mut st.params, &mut st.flag),
                     PhpRefactorKind::ExtractVariable | PhpRefactorKind::ExtractConstant => {
                         ui.checkbox(&mut st.replace_all, crate::i18n::tr_static("Replace all occurrences"));
                     }
@@ -822,6 +911,20 @@ impl IdeApp {
                     PhpRefactorKind::PushDown => {
                         ui.checkbox(&mut st.flag, crate::i18n::tr_static("Keep an abstract declaration"));
                     }
+                    PhpRefactorKind::EncapsulateField => {
+                        ui.label(crate::i18n::tr_static("Setter name (empty: automatic):"));
+                        ui.text_edit_singleline(&mut st.params);
+                        ui.horizontal(|ui| {
+                            ui.label(crate::i18n::tr_static("Property visibility:"));
+                            egui::ComboBox::from_id_salt("php_encapsulation_visibility")
+                                .selected_text(if st.return_type.is_empty() { "private" } else { &st.return_type })
+                                .show_ui(ui, |ui| {
+                                    for value in ["private", "protected", "public"] {
+                                        ui.selectable_value(&mut st.return_type, value.to_string(), value);
+                                    }
+                                });
+                        });
+                    }
                     PhpRefactorKind::CopyClass => {
                         ui.horizontal(|ui| {
                             ui.label(crate::i18n::tr_static("To namespace (empty: same):"));
@@ -843,8 +946,10 @@ impl IdeApp {
                     }
                     PhpRefactorKind::Chooser => {
                         use php_refactor::other::ExtractKind;
-                        let choices: [(&str, PhpRefactorKind); 7] = [
+                        let choices: [(&str, PhpRefactorKind); 9] = [
                             ("Make Static…", PhpRefactorKind::MakeStatic),
+                            ("Convert Closure to Method…", PhpRefactorKind::ClosureToMethod),
+                            ("Encapsulate Field…", PhpRefactorKind::EncapsulateField),
                             ("Copy Class…", PhpRefactorKind::CopyClass),
                             ("Introduce Parameter…", PhpRefactorKind::IntroduceParameter),
                             ("Extract Interface…", PhpRefactorKind::ExtractType(ExtractKind::Interface)),
@@ -853,9 +958,10 @@ impl IdeApp {
                             ("Safe Delete…", PhpRefactorKind::SafeDelete),
                         ];
                         for (label, kind) in choices {
-                            if ui.button(label).clicked() {
+                            if ui.button(crate::i18n::tr_static(label)).clicked() {
                                 st.name = match &kind {
                                     PhpRefactorKind::MakeStatic => "self".into(),
+                                    PhpRefactorKind::ClosureToMethod => "extractedMethod".into(),
                                     PhpRefactorKind::ExtractType(ExtractKind::Interface) => "ExtractedInterface".into(),
                                     PhpRefactorKind::ExtractType(ExtractKind::Trait) => "ExtractedTrait".into(),
                                     PhpRefactorKind::ExtractType(_) => "AbstractBase".into(),
@@ -895,11 +1001,11 @@ impl IdeApp {
                 });
             });
         if let Some(preview) = run {
-            match self.php_plan(&st) {
-                Ok(plan) => {
+            match self.php_plan_checked(&st) {
+                Ok((plan, inputs)) => {
                     // Warnings are confirmed in the preview.
                     let preview = preview || !plan.warnings.is_empty();
-                    self.php_show_plan(plan, preview);
+                    self.php_show_plan_with_inputs(plan, preview, inputs);
                     self.focus_editor = true;
                     return;
                 }
