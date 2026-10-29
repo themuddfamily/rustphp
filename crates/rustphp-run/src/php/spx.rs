@@ -3,7 +3,7 @@
 //! https://github.com/NoiseByNorthwest/php-spx/blob/master/src/spx_reporter_full.c
 //! `flush_buffer`, `finalize`, and `metadata_save`; wt is microseconds, zm bytes.
 //! SPX records symbols only: source file/line and per-function peaks are unavailable.
-use crate::profile::{CallerRef, FunctionStats, ProfileReport};
+use crate::profile::{CallerRef, FunctionStats, ProfileMetric, ProfileReport, TimeMetric};
 use anyhow::{ensure, Context, Result};
 use std::{collections::BTreeMap, io::Read, path::Path};
 
@@ -14,8 +14,11 @@ const MAX_FUNCTIONS: usize = 20_000;
 
 pub fn is_snapshot_name(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-        n.starts_with("spx-full-")
-            && (n.ends_with(".json") || n.ends_with(".txt.gz") || n.ends_with(".txt"))
+        (n.starts_with("spx-full-")
+            && (n.ends_with(".json") || n.ends_with(".txt.gz") || n.ends_with(".txt")))
+            || n.ends_with(".spx")
+            || n.ends_with(".spx.txt")
+            || n.starts_with("spx-flat-")
     })
 }
 
@@ -31,6 +34,16 @@ fn bounded(reader: impl Read, limit: u64) -> Result<Vec<u8>> {
 
 /// Open either member of a standard SPX pair; never use metadata's key as a path.
 pub fn load_snapshot(path: &Path) -> Result<ProfileReport> {
+    if !path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("spx-full-"))
+    {
+        let bytes = bounded(std::fs::File::open(path)?, MAX_REPORT)?;
+        let mut report = parse_flat(std::str::from_utf8(&bytes)?)?;
+        report.raw_file = Some(path.into());
+        return Ok(report);
+    }
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -71,6 +84,17 @@ struct Frame {
     children: f64,
     child_memory: f64,
     recursive: bool,
+    values: Vec<f64>,
+    child_values: Vec<f64>,
+}
+
+fn signed_bytes(value: f64) -> Result<i64> {
+    let rounded = value.round();
+    ensure!(
+        rounded.is_finite() && rounded >= i64::MIN as f64 && rounded < -(i64::MIN as f64),
+        "SPX memory delta out of range"
+    );
+    Ok(rounded as i64)
 }
 
 pub fn parse(meta: &serde_json::Value, text: &str) -> Result<ProfileReport> {
@@ -89,10 +113,14 @@ pub fn parse(meta: &serde_json::Value, text: &str) -> Result<ProfileReport> {
             "Duplicate SPX metric"
         );
     }
-    let clock = metrics
-        .iter()
-        .position(|v| v == "wt")
-        .context("SPX report requires wall-time (wt) metric")?;
+    let clock = ["wt", "ct", "it"]
+        .into_iter()
+        .find_map(|key| metrics.iter().position(|v| v == key));
+    let basis = clock.map_or(TimeMetric::Unavailable, |i| match metrics[i].as_str() {
+        Some("wt") => TimeMetric::Wall,
+        Some("ct") => TimeMetric::Cpu,
+        _ => TimeMetric::Idle,
+    });
     let memory = metrics.iter().position(|v| v == "zm");
     let body = text
         .strip_prefix("[events]\n")
@@ -118,6 +146,15 @@ pub fn parse(meta: &serde_json::Value, text: &str) -> Result<ProfileReport> {
         });
     }
     ensure!(!functions.is_empty(), "Empty SPX function table");
+    let mut extra: Vec<ProfileMetric> = metrics
+        .iter()
+        .map(|key| ProfileMetric {
+            key: key.as_str().unwrap().into(),
+            unit: metric_unit(key.as_str().unwrap()).into(),
+            own: vec![0.0; functions.len()],
+            inclusive: vec![0.0; functions.len()],
+        })
+        .collect();
     let mut stack: Vec<Frame> = Vec::new();
     let mut active = vec![0usize; functions.len()];
     let mut edges: BTreeMap<(usize, usize), (u64, f64, f64)> = BTreeMap::new();
@@ -130,7 +167,7 @@ pub fn parse(meta: &serde_json::Value, text: &str) -> Result<ProfileReport> {
         ensure!(fields.len() == metrics.len() + 2, "Invalid SPX event width");
         let id: usize = fields[0].parse()?;
         ensure!(id < functions.len(), "Unknown SPX function index");
-        let values: Vec<f64> = fields[2..]
+        let mut values: Vec<f64> = fields[2..]
             .iter()
             .map(|v| v.parse())
             .collect::<std::result::Result<_, _>>()?;
@@ -138,8 +175,13 @@ pub fn parse(meta: &serde_json::Value, text: &str) -> Result<ProfileReport> {
             values.iter().all(|v| v.is_finite() && v.abs() <= 1e15),
             "SPX metric out of range"
         );
-        let time = values[clock] / 1_000_000.0;
-        ensure!(time >= previous_time, "SPX wall-time moved backwards");
+        for (i, value) in values.iter_mut().enumerate() {
+            if extra[i].unit == "s" {
+                *value /= 1_000_000.0;
+            }
+        }
+        let time = clock.map_or(0.0, |i| values[i]);
+        ensure!(time >= previous_time, "SPX time metric moved backwards");
         previous_time = time;
         let mem = memory.map_or(0.0, |m| values[m]);
         match fields[1] {
@@ -152,6 +194,8 @@ pub fn parse(meta: &serde_json::Value, text: &str) -> Result<ProfileReport> {
                     children: 0.0,
                     child_memory: 0.0,
                     recursive: active[id] > 0,
+                    child_values: vec![0.0; values.len()],
+                    values,
                 });
                 active[id] += 1;
             }
@@ -172,17 +216,32 @@ pub fn parse(meta: &serde_json::Value, text: &str) -> Result<ProfileReport> {
                 if memory.is_some() {
                     let own_memory = f.own_memory_bytes.as_mut().unwrap();
                     *own_memory = own_memory
-                        .checked_add((delta - frame.child_memory).round() as i64)
+                        .checked_add(signed_bytes(delta - frame.child_memory)?)
                         .context("SPX memory total overflow")?;
                     if !frame.recursive {
                         let total_memory = f.total_memory_bytes.as_mut().unwrap();
                         *total_memory = total_memory
-                            .checked_add(delta.round() as i64)
+                            .checked_add(signed_bytes(delta)?)
                             .context("SPX memory total overflow")?;
                     }
                 }
+                for (i, metric) in extra.iter_mut().enumerate() {
+                    let delta = values[i] - frame.values[i];
+                    metric.own[id] += delta - frame.child_values[i];
+                    if !frame.recursive {
+                        metric.inclusive[id] += delta;
+                    }
+                    ensure!(
+                        metric.own[id].is_finite() && metric.inclusive[id].is_finite(),
+                        "SPX metric total overflow"
+                    );
+                }
                 total_calls += 1;
                 if let Some(parent) = stack.last_mut() {
+                    for (i, child) in parent.child_values.iter_mut().enumerate() {
+                        *child += values[i] - frame.values[i];
+                    }
+
                     parent.children += inclusive;
                     parent.child_memory += delta;
                     let edge = edges.entry((parent.id, id)).or_default();
@@ -220,13 +279,37 @@ pub fn parse(meta: &serde_json::Value, text: &str) -> Result<ProfileReport> {
     }
     Ok(ProfileReport {
         engine: "spx".into(),
+        time_metric: basis,
+        metrics: extra,
         total_time: functions.iter().map(|f| f.tottime).sum(),
-        elapsed: root_time,
+        elapsed: meta["wall_time_ms"]
+            .as_f64()
+            .filter(|n| n.is_finite() && *n >= 0.0 && *n <= 1e12)
+            .map(|ms| ms / 1000.0)
+            .unwrap_or(if basis == TimeMetric::Wall {
+                root_time
+            } else {
+                0.0
+            }),
         total_calls,
         functions,
         ..Default::default()
     })
 }
+
+fn metric_unit(key: &str) -> &'static str {
+    match key {
+        "wt" | "ct" | "it" => "s",
+        "zm" | "zmab" | "zmfb" | "mor" | "io" | "ior" | "iow" => "bytes",
+        "zmac" | "zmfc" | "zgr" | "zgb" | "zgc" | "zif" | "zil" | "zuc" | "zuf" | "zuo" | "zo"
+        | "ze" => "count",
+        _ => "raw",
+    }
+}
+
+#[path = "spx_flat.rs"]
+mod flat;
+pub use flat::parse_flat;
 
 #[cfg(test)]
 mod tests {
@@ -270,8 +353,35 @@ mod tests {
         ] {
             assert!(parse(&metadata(), &trace).is_err());
         }
-        assert!(parse(&serde_json::json!({"enabled_metrics":["ct","zm"]}), TRACE).is_err());
+        assert_eq!(
+            parse(&serde_json::json!({"enabled_metrics":["ct","zm"]}), TRACE)
+                .unwrap()
+                .time_metric,
+            TimeMetric::Cpu
+        );
     }
+    #[test]
+    fn preserves_non_timing_metrics_and_marks_missing_function_time() {
+        let trace = "[events]\n0 1 8 0\n0 0 4 3\n[functions]\nrelease\n";
+        let report = parse(
+            &serde_json::json!({"enabled_metrics":["zm","zmac"], "wall_time_ms":250}),
+            trace,
+        )
+        .unwrap();
+        assert!(!report.has_timing());
+        assert!(report.has_callgraph());
+        assert_eq!(report.elapsed, 0.25);
+        assert_eq!(report.metrics[0].own, [-4.0]);
+        assert_eq!(report.metrics[1].inclusive, [3.0]);
+        assert_eq!(report.functions[0].own_memory_bytes, Some(-4));
+        let restored: ProfileReport =
+            serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
+        assert_eq!(restored, report);
+        let legacy: ProfileReport =
+            serde_json::from_str(r#"{"engine":"spx","functions":[]}"#).unwrap();
+        assert!(legacy.has_timing() && legacy.has_callgraph());
+    }
+
     #[test]
     fn imports_paired_gzip_without_trusting_metadata_key() {
         use std::io::Write;

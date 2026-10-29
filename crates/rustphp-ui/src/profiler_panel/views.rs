@@ -71,7 +71,7 @@ impl ProfilerPanel {
         let mut operation = None;
         ui.horizontal_wrapped(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.file_path).hint_text(
-                ".pstat / .json / .xhprof.json / spx-full-*.json / cachegrind.out.* / .svg path",
+                ".pstat / .json / .xhprof.json / .spx / spx-full-*.json / cachegrind.out.* / .svg path",
             ));
             for (label, action) in [
                 ("Open profile file", 0),
@@ -82,7 +82,8 @@ impl ProfilerPanel {
                 if ui
                     .add_enabled(
                         self.file_rx.is_none()
-                            && (action == 0 || action == 2 || self.report.is_some()),
+                            && (action == 0 || action == 2 || self.report.is_some())
+                            && (action != 3 || self.report.as_ref().is_some_and(|r| r.has_timing() && r.has_callgraph())),
                         egui::Button::new(label),
                     )
                     .clicked()
@@ -178,12 +179,24 @@ impl ProfilerPanel {
         events: &mut Vec<ProfilerEvent>,
     ) {
         if self.view == ProfileView::Comparison {
-            let Some(baseline) = &self.baseline else {
+            let Some(baseline) = self.baseline.clone() else {
                 ui.label(
                     "Open a baseline with Compare profile to show time and call-count changes.",
                 );
                 return;
             };
+            if self.metric_comparison_ui(ui, report, &baseline, project_root, events) {
+                return;
+            }
+            if baseline.flat
+                || report.flat
+                || !report.has_timing()
+                || !baseline.has_timing()
+                || report.effective_time_metric() != baseline.effective_time_metric()
+            {
+                ui.label(crate::i18n::tr_static("Unavailable for this report"));
+                return;
+            }
             if report.sampling != baseline.sampling {
                 ui.label("The baseline and current profile use different count units (samples versus calls). Time deltas remain available.");
             }
@@ -197,7 +210,7 @@ impl ProfilerPanel {
                                 ui.label(crate::i18n::tr_static(title));
                             }
                             ui.end_row();
-                            for delta in rustphp_run::profile_tools::compare(report, baseline) {
+                            for delta in rustphp_run::profile_tools::compare(report, &baseline) {
                                 if self.project_only
                                     && !Path::new(&delta.function.file).starts_with(project_root)
                                 {

@@ -225,6 +225,11 @@ pub fn parse(value: &Value) -> Result<ProfileReport> {
         bail!("XHProf total time exceeds the supported range");
     }
     Ok(ProfileReport {
+        time_metric: if wall {
+            crate::profile::TimeMetric::Wall
+        } else {
+            crate::profile::TimeMetric::Cpu
+        },
         engine: if wall { "xhprof" } else { "xhprof (cpu)" }.into(),
         functions,
         total_time,
