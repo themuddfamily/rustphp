@@ -10,7 +10,7 @@ fn implementation(parent: &str, level: (u8, u8)) -> Option<String> {
     files.insert(path, source);
     let db = PhpDb::new(Arc::new(files));
     let options = Options {
-        language_level: Some(level),
+        level: Some(level),
         ..Default::default()
     };
     let proposal = intentions_at(
