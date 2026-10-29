@@ -17,6 +17,8 @@ use super::{is_identifier, EditSet, PhpRefactoring, PhpWorkspace};
 
 #[path = "change_signature_args.rs"]
 mod arguments;
+#[path = "change_signature_evaluation.rs"]
+mod evaluation;
 
 /// One parameter of the new signature.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -336,7 +338,9 @@ pub fn change_signature(
         }
     }
     // Call sites.
-    for (site_path, call) in call_sites(ws, &current.symbol) {
+    let mut sites = call_sites(ws, &current.symbol);
+    sites.sort_by_key(|(path, call)| (path.clone(), call.text_range().len()));
+    for (site_path, call) in sites {
         let Some(text) = ws.text(&site_path) else {
             continue;
         };
@@ -350,7 +354,24 @@ pub fn change_signature(
         {
             continue;
         }
-        let values = match arguments::read(&list, &text) {
+        let effective_list = evaluation::render_existing(&edits, &site_path, &text, &list)?;
+        let fake = format!("<?php __rustphp_call{effective_list};");
+        let parsed = rustphp_syntax::php::parse(&fake);
+        let Some(effective_args) = parsed
+            .syntax_node()
+            .descendants()
+            .find(|node| kind(node) == Some(N::ArgList))
+        else {
+            return Err("Cannot compose nested argument edits".into());
+        };
+        if !evaluation::pack_evaluation_proven(&effective_args) {
+            warnings.push(format!(
+                "{}: An unpacked unary expression may throw; the call was not updated",
+                site_path.display()
+            ));
+            continue;
+        }
+        let values = match arguments::read(&effective_args, &fake) {
             Ok(values) => values,
             Err(reason) => {
                 warnings.push(format!(
@@ -360,118 +381,181 @@ pub fn change_signature(
                 continue;
             }
         };
-        let mut positional: Vec<String> = Vec::new();
-        let mut named: HashMap<String, String> = HashMap::new();
-        for (name, value) in &values {
-            if let Some(name) = name {
-                if named.insert(name.clone(), value.clone()).is_some() {
-                    return Err("A call contains duplicate named arguments".into());
-                }
-            } else if named.is_empty() {
-                positional.push(value.clone());
-            } else {
-                return Err("A call has positional arguments after named arguments".into());
-            }
-        }
-        // Variadic tail of the old signature.
-        let old_variadic = current
-            .params
-            .last()
-            .filter(|p| p.variadic)
-            .map(|_| current.params.len() - 1);
-        let mut out: Vec<String> = Vec::new();
-        let mut pending_defaults = 0;
-        let mut use_named = false;
-        for p in params {
-            let value = match p.old_index {
-                Some(i) => {
-                    let old_name = &current.params[i].name;
-                    if Some(i) == old_variadic {
-                        let rest: Vec<String> = positional.iter().skip(i).cloned().collect();
-                        if rest.is_empty() {
-                            None
-                        } else {
-                            Some(rest.join(", "))
-                        }
-                    } else if let Some(v) = named.get(old_name) {
-                        use_named = true;
-                        Some(format!("{}: {v}", p.name))
-                    } else {
-                        positional.get(i).cloned().map(|v| {
-                            if use_named {
-                                format!("{}: {v}", p.name)
-                            } else {
-                                v
-                            }
-                        })
-                    }
-                }
-                None => (!p.call_value.is_empty()).then(|| {
-                    if use_named {
-                        format!("{}: {}", p.name, p.call_value)
-                    } else {
-                        p.call_value.clone()
-                    }
-                }),
-            };
-            match value {
-                Some(v) => {
-                    if pending_defaults > 0 && !use_named {
-                        // A skipped optional parameter before this one: pass its default.
-                        let start = out.len();
-                        let skipped: Vec<&ParamSpec> =
-                            params.iter().skip(start).take(pending_defaults).collect();
-                        for s in skipped {
-                            out.push(if s.default.is_empty() {
-                                "null".into()
-                            } else {
-                                s.default.clone()
-                            });
-                        }
-                        pending_defaults = 0;
-                    }
-                    out.push(v);
-                }
-                None => pending_defaults += 1,
-            }
-        }
-        if let Some(old_variadic) = old_variadic {
-            if params
-                .iter()
-                .any(|p| p.old_index == Some(old_variadic) && p.variadic)
-            {
-                for (key, value) in &values {
-                    let Some(key) = key else {
-                        continue;
-                    };
-                    if current.params.iter().any(|p| p.name == *key) {
-                        continue;
-                    }
-                    if params.iter().any(|p| p.name == *key) {
-                        return Err(format!(
-                            "Named variadic argument '{key}' would bind to a different parameter"
-                        ));
-                    }
-                    out.push(format!("{key}: {value}"));
-                }
-            }
-        }
-        let rendered = out.join(", ");
+        let direct = render_arguments(&current, params, &values)?;
         let open = child_token(&list, T::LParen);
         let close = child_token(&list, T::RParen);
         if let (Some(open), Some(close)) = (open, close) {
             let range =
                 rustphp_core::TextRange::new(open.text_range().end(), close.text_range().start());
-            if text[range].trim() != rendered {
-                edits.add(&site_path, range, rendered);
+            let reference_change = params.iter().any(|param| {
+                param
+                    .old_index
+                    .and_then(|index| current.params.get(index))
+                    .is_some_and(|old| old.by_ref != param.by_ref)
+            });
+            if effective_list[1..effective_list.len() - 1].trim() == direct && !reference_change {
+                continue;
             }
+            let staged = evaluation::prepare(
+                ws, &site_path, &text, &call, &list, &current, params, &values, &edits,
+            );
+            let (rewrite_range, rendered) = match staged {
+                Ok(Some(prepared)) => {
+                    let rendered = render_arguments(&current, &prepared.params, &prepared.values)?;
+                    match prepared.finish(&rendered, &call, &list) {
+                        Ok(result) => result,
+                        Err(reason) => {
+                            warnings.push(format!(
+                                "{}: {reason}; the call was not updated",
+                                site_path.display()
+                            ));
+                            continue;
+                        }
+                    }
+                }
+                Ok(None) => (range, direct),
+                Err(reason) => {
+                    warnings.push(format!(
+                        "{}: {reason}; the call was not updated",
+                        site_path.display()
+                    ));
+                    continue;
+                }
+            };
+            evaluation::add_composed(&mut edits, &site_path, rewrite_range, rendered);
         }
     }
-    Ok(PhpRefactoring {
+
+    let result = PhpRefactoring {
         title: format!("Change signature of {}()", current.name),
         ops: edits.into_ops()?,
         warnings,
-    })
+    };
+    for operation in &result.ops {
+        if let super::FileOp::Edit(path, edits) = operation {
+            let Some(original) = ws.text(path) else {
+                continue;
+            };
+            let mut changed = original.to_string();
+            for (range, replacement) in edits.iter().rev() {
+                changed.replace_range(
+                    usize::from(range.start())..usize::from(range.end()),
+                    replacement,
+                );
+            }
+            if !rustphp_syntax::php::parse(&changed).ok() {
+                return Err(format!(
+                    "Change Signature would produce invalid PHP in {}",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn render_arguments(
+    current: &Signature,
+    params: &[ParamSpec],
+    values: &[(Option<String>, String)],
+) -> Result<String, String> {
+    let mut positional: Vec<String> = Vec::new();
+    let mut named: HashMap<String, String> = HashMap::new();
+    for (name, value) in values {
+        if let Some(name) = name {
+            if named.insert(name.clone(), value.clone()).is_some() {
+                return Err("A call contains duplicate named arguments".into());
+            }
+        } else if named.is_empty() {
+            positional.push(value.clone());
+        } else {
+            return Err("A call has positional arguments after named arguments".into());
+        }
+    }
+    // Variadic tail of the old signature.
+    let old_variadic = current
+        .params
+        .last()
+        .filter(|p| p.variadic)
+        .map(|_| current.params.len() - 1);
+    let mut out: Vec<String> = Vec::new();
+    let mut pending_defaults = 0;
+    let mut use_named = false;
+    for p in params {
+        let value = match p.old_index {
+            Some(i) => {
+                let old_name = &current.params[i].name;
+                if Some(i) == old_variadic {
+                    let rest: Vec<String> = positional.iter().skip(i).cloned().collect();
+                    if rest.is_empty() {
+                        None
+                    } else {
+                        Some(rest.join(", "))
+                    }
+                } else if let Some(v) = named.get(old_name) {
+                    use_named = true;
+                    Some(format!("{}: {v}", p.name))
+                } else {
+                    positional.get(i).cloned().map(|v| {
+                        if use_named {
+                            format!("{}: {v}", p.name)
+                        } else {
+                            v
+                        }
+                    })
+                }
+            }
+            None => (!p.call_value.is_empty()).then(|| {
+                if use_named {
+                    format!("{}: {}", p.name, p.call_value)
+                } else {
+                    p.call_value.clone()
+                }
+            }),
+        };
+        match value {
+            Some(v) => {
+                if pending_defaults > 0 && !use_named {
+                    // A skipped optional parameter before this one: pass its default.
+                    let start = out.len();
+                    let skipped: Vec<&ParamSpec> =
+                        params.iter().skip(start).take(pending_defaults).collect();
+                    for s in skipped {
+                        out.push(if s.default.is_empty() {
+                            "null".into()
+                        } else {
+                            s.default.clone()
+                        });
+                    }
+                    pending_defaults = 0;
+                }
+                out.push(v);
+            }
+            None => pending_defaults += 1,
+        }
+    }
+    if let Some(old_variadic) = old_variadic {
+        if params
+            .iter()
+            .any(|p| p.old_index == Some(old_variadic) && p.variadic)
+        {
+            for (key, value) in values {
+                let Some(key) = key else {
+                    continue;
+                };
+                if current.params.iter().any(|p| p.name == *key) {
+                    continue;
+                }
+                if params.iter().any(|p| p.name == *key) {
+                    return Err(format!(
+                        "Named variadic argument '{key}' would bind to a different parameter"
+                    ));
+                }
+                out.push(format!("{key}: {value}"));
+            }
+        }
+    }
+    Ok(out.join(", "))
 }
 
 /// The `@param` lines of a declaration's PHPDoc rewritten for the new
@@ -553,3 +637,7 @@ fn rewrite_doc_params(
 #[cfg(test)]
 #[path = "change_signature_args_tests.rs"]
 mod argument_tests;
+
+#[cfg(test)]
+#[path = "change_signature_evaluation_tests.rs"]
+mod evaluation_tests;
