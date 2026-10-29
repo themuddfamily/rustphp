@@ -8,6 +8,64 @@ use rustphp_project::configuration_types::{ConfigurationSpec, ConfigurationType}
 use rustphp_project::php::{PhpProjectSettings, PhpServerDebugger};
 use rustphp_run::php::{BuiltinServer, ServerPoll};
 
+fn web_page_spec_for_server(
+    spec: &ConfigurationSpec,
+    settings: &PhpProjectSettings,
+    deployments: &rustphp_deploy::DeploymentConfig,
+    root: Option<&Path>,
+) -> Result<ConfigurationSpec, String> {
+    let name = spec.php.server_name.trim();
+    let mut resolved = spec.clone();
+    if name.is_empty() {
+        return Ok(resolved);
+    }
+    if let Some(server) = deployments.server(name) {
+        let base = server
+            .web_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
+            .ok_or_else(|| format!("Deployment server '{name}' has no HTTP web URL"))?;
+        resolved.php.server_url = base.into();
+        if let Some(root) = root {
+            let (path, suffix) = spec
+                .target
+                .find(['?', '#'])
+                .map_or((spec.target.as_str(), ""), |at| spec.target.split_at(at));
+            let local = if Path::new(path).starts_with(root) {
+                PathBuf::from(path)
+            } else {
+                let relative = path
+                    .strip_prefix("$PROJECT_DIR$/")
+                    .unwrap_or_else(|| path.trim_start_matches('/'));
+                root.join(relative)
+            };
+            if local.is_file()
+                && local.strip_prefix(root).ok().is_some_and(|relative| {
+                    !relative
+                        .components()
+                        .any(|component| component == std::path::Component::ParentDir)
+                })
+            {
+                let mapped = rustphp_deploy::web_url(server, root, &local).ok_or_else(|| {
+                    format!("Deployment server '{name}' does not map the start file")
+                })?;
+                resolved.target = format!("{mapped}{suffix}");
+            }
+        }
+        return Ok(resolved);
+    }
+    let server = settings
+        .servers
+        .iter()
+        .find(|server| server.name == name)
+        .ok_or_else(|| format!("PHP server '{name}' is not configured"))?;
+    resolved.php.server_url = server
+        .browser_base_url(spec.php.server_url.trim().starts_with("https://"))
+        .ok_or_else(|| format!("PHP server '{name}' has an invalid host"))?;
+    Ok(resolved)
+}
+
 fn web_debugger(spec: &ConfigurationSpec, settings: &PhpProjectSettings) -> PhpServerDebugger {
     let named = spec.php.server_name.trim();
     if !named.is_empty() {
@@ -186,10 +244,27 @@ impl IdeApp {
                 true
             }
             ConfigurationType::PhpWebPage => {
+                let root = self.project.as_ref().map(|project| project.root.clone());
+                self.settings_ui.php.ensure_loaded(root.as_deref());
+                let deployments = root
+                    .as_deref()
+                    .map(rustphp_deploy::DeploymentConfig::load_or_default)
+                    .unwrap_or_default();
+                let selected = match web_page_spec_for_server(
+                    spec,
+                    &self.settings_ui.php.project,
+                    &deployments,
+                    root.as_deref(),
+                ) {
+                    Ok(selected) => selected,
+                    Err(error) => {
+                        self.set_status(error);
+                        return true;
+                    }
+                };
+                let spec = &selected;
                 // Bind before opening: a fast local server can connect as soon as
                 // the browser sends its triggered request.
-                let root = self.project.as_ref().map(|project| project.root.as_path());
-                self.settings_ui.php.ensure_loaded(root);
                 let zend = debug
                     && web_debugger(spec, &self.settings_ui.php.project)
                         == PhpServerDebugger::ZendDebugger;
@@ -389,6 +464,112 @@ pub(super) mod tests {
         assert!(zend_web_debug_url(&spec, 10137)
             .unwrap_err()
             .contains("remote"));
+    }
+
+    #[test]
+    fn named_php_server_drives_web_page_url_and_debugger_without_stale_fallback() {
+        let mut settings = PhpProjectSettings::default();
+        settings.servers.push(rustphp_project::php::PhpServer {
+            name: "shop".into(),
+            host: "staging.example.test".into(),
+            port: 443,
+            debugger: PhpServerDebugger::ZendDebugger,
+            ..Default::default()
+        });
+        let mut spec = ConfigurationSpec::new(ConfigurationType::PhpWebPage);
+        spec.php.server_name = "shop".into();
+        spec.php.server_url = "http://localhost:8000".into();
+        spec.php.browser = "private-profile".into();
+        spec.target = "/orders/?page=2#cart".into();
+        let selected = web_page_spec_for_server(
+            &spec,
+            &settings,
+            &rustphp_deploy::DeploymentConfig::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(selected.php.browser, "private-profile");
+        assert_eq!(
+            web_debugger(&selected, &settings),
+            PhpServerDebugger::ZendDebugger
+        );
+        assert_eq!(
+            rustphp_run::php::web_page_url(&selected, false).unwrap(),
+            "https://staging.example.test:443/orders/?page=2#cart"
+        );
+        settings.servers.push(rustphp_project::php::PhpServer {
+            name: "local-xdebug".into(),
+            host: "127.0.0.1".into(),
+            port: 8137,
+            ..Default::default()
+        });
+        spec.php.server_name = "local-xdebug".into();
+        spec.php.ide_key = "RUSTPHP-LOCAL-1".into();
+        let local = web_page_spec_for_server(
+            &spec,
+            &settings,
+            &rustphp_deploy::DeploymentConfig::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(web_debugger(&local, &settings), PhpServerDebugger::Xdebug);
+        assert_eq!(
+            rustphp_run::php::web_page_url(&local, true).unwrap(),
+            "http://127.0.0.1:8137/orders/?page=2&XDEBUG_SESSION_START=RUSTPHP-LOCAL-1#cart"
+        );
+        spec.php.server_name = "removed".into();
+        assert!(web_page_spec_for_server(
+            &spec,
+            &settings,
+            &rustphp_deploy::DeploymentConfig::default(),
+            None,
+        )
+        .unwrap_err()
+        .contains("not configured"));
+    }
+
+    #[test]
+    fn named_deployment_server_maps_project_file_and_preserves_debug_query() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("public/shop.php");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "<?php echo 'ok';").unwrap();
+        let mut server = rustphp_deploy::Server::local("site", root.path().join("deployed"));
+        server.web_url = Some("https://deploy.example.test/site".into());
+        server.mappings.push(rustphp_deploy::Mapping {
+            local: "public".into(),
+            remote: "site".into(),
+            web_path: "assets".into(),
+        });
+        let mut deployments = rustphp_deploy::DeploymentConfig::default();
+        deployments.upsert_server(server);
+        let mut spec = ConfigurationSpec::new(ConfigurationType::PhpWebPage);
+        spec.php.server_name = "site".into();
+        spec.php.ide_key = "RUSTPHP-WEB-1".into();
+        spec.target = "public/shop.php?lang=en#top".into();
+        let selected = web_page_spec_for_server(
+            &spec,
+            &PhpProjectSettings::default(),
+            &deployments,
+            Some(root.path()),
+        )
+        .unwrap();
+        assert_eq!(
+            rustphp_run::php::web_page_url(&selected, true).unwrap(),
+            "https://deploy.example.test/site/assets/shop.php?lang=en&XDEBUG_SESSION_START=RUSTPHP-WEB-1#top"
+        );
+        spec.target = "/missing.php?lang=en".into();
+        let fallback = web_page_spec_for_server(
+            &spec,
+            &PhpProjectSettings::default(),
+            &deployments,
+            Some(root.path()),
+        )
+        .unwrap();
+        assert_eq!(
+            rustphp_run::php::web_page_url(&fallback, false).unwrap(),
+            "https://deploy.example.test/site/missing.php?lang=en"
+        );
     }
 
     #[test]

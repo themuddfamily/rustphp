@@ -139,6 +139,37 @@ pub struct PhpServer {
 }
 
 impl PhpServer {
+    /// Browser base URL for a named PHP server. The server record has no URL
+    /// scheme; port 443 implies HTTPS, otherwise preserve an explicit HTTPS
+    /// preference from the Web Page configuration.
+    pub fn browser_base_url(&self, prefer_https: bool) -> Option<String> {
+        let host = self.host.trim();
+        if host.is_empty()
+            || host
+                .chars()
+                .any(|ch| ch.is_whitespace() || matches!(ch, '/' | '?' | '#' | '@' | '\\'))
+        {
+            return None;
+        }
+        let https = self.port == 443 || prefer_https;
+        let scheme = if https { "https" } else { "http" };
+        let port = if self.port == 0 {
+            if https {
+                443
+            } else {
+                80
+            }
+        } else {
+            self.port
+        };
+        let host = if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]")
+        } else {
+            host.to_string()
+        };
+        Some(format!("{scheme}://{host}:{port}/"))
+    }
+
     /// The path mappings with `$PROJECT_DIR$` expanded.
     pub fn path_mappings(&self, project_root: &Path) -> Vec<super::remote::PathMapping> {
         if !self.use_path_mappings {
@@ -835,6 +866,19 @@ mod debug_settings_tests {
         assert!(!back.servers[0].matches(Some("other"), Some("localhost"), Some(8080)));
         assert!(back.servers[0].matches(None, Some("LOCALHOST"), Some(8080)));
         assert!(!back.servers[0].matches(None, Some("localhost"), Some(80)));
+        assert_eq!(
+            back.servers[0].browser_base_url(false).as_deref(),
+            Some("http://localhost:8080/")
+        );
+        let mut secure = back.servers[0].clone();
+        secure.host = "staging.example.test".into();
+        secure.port = 443;
+        assert_eq!(
+            secure.browser_base_url(false).as_deref(),
+            Some("https://staging.example.test:443/")
+        );
+        secure.host = "bad.example/path".into();
+        assert_eq!(secure.browser_base_url(true), None);
         // Defaults are not written.
         assert!(!PhpProjectSettings::default()
             .to_xml()
