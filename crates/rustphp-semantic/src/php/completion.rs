@@ -836,6 +836,18 @@ fn member_completion(file: &File, receiver: &PhpSyntaxNode, out: &mut PhpComplet
                 out.push(method_item(&m, &unit.names, priority), None);
             }
             MemberKind::Property => {
+                // Structural fields may have PHP string keys that cannot be
+                // inserted as an ordinary ->identifier expression.
+                if m.class.fqn == "{object-shape}"
+                    && !m.name.chars().enumerate().all(|(i, c)| {
+                        c == '_'
+                            || c.is_alphabetic()
+                            || !c.is_ascii()
+                            || i > 0 && c.is_ascii_digit()
+                    })
+                {
+                    continue;
+                }
                 let mut it = item(
                     &m.name,
                     CompletionKind::Property,
@@ -2569,7 +2581,29 @@ pub fn assignable(db: &PhpDb, value: &PhpType, expected: &PhpType) -> bool {
     if let P::Intersection(items) = expected {
         return items.iter().all(|e| assignable(db, value, e));
     }
+    if let P::ObjectShape(required) = expected {
+        let structural = value.object_fields();
+        return required.iter().all(|(name, ty, optional)| {
+            if !optional
+                && structural
+                    .iter()
+                    .any(|(key, _, absent)| key == name && *absent)
+            {
+                return false;
+            }
+            match db.member(value, MemberKind::Property, name) {
+                Some(field) => assignable(db, &field.ty, ty),
+                None => *optional,
+            }
+        });
+    }
+    if let P::Intersection(items) = value {
+        if items.iter().any(|item| matches!(item, P::ObjectShape(_))) {
+            return items.iter().any(|item| assignable(db, item, expected));
+        }
+    }
     match (value, expected) {
+        (P::ObjectShape(_), P::Object) => true,
         (P::Named { fqn: v, .. }, P::Named { fqn: e, .. }) => {
             v.eq_ignore_ascii_case(e) || db.is_subclass(v, e)
         }

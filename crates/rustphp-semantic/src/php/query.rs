@@ -51,7 +51,9 @@ impl Resolved {
             Resolved::Class { class, .. } => class.as_ref().map(|c| c.location.clone()),
             Resolved::Function { function, .. } => function.as_ref().map(|f| f.location.clone()),
             Resolved::Constant { constant, .. } => constant.as_ref().map(|c| c.location.clone()),
-            Resolved::Member(m) => Some(m.location.clone()),
+            Resolved::Member(m) => {
+                (!m.location.path.as_os_str().is_empty()).then(|| m.location.clone())
+            }
             Resolved::Variable { .. } => None,
         }
     }

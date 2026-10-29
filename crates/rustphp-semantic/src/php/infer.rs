@@ -233,9 +233,9 @@ impl<'a> Analyzer<'a> {
                 (Some(d), _) => d,
                 _ => PhpType::Mixed,
             };
-            ty = super::meta::refine_array_shape(
+            ty = super::meta::refine_shapes(
                 ty,
-                super::meta::array_shape_on_node(p.syntax(), &names),
+                super::meta::shape_metadata_on_node(p.syntax(), &names),
             );
             if p.default()
                 .is_some_and(|d| super::model::literal_type(&d) == PhpType::Null)
@@ -759,7 +759,15 @@ impl<'a> Analyzer<'a> {
                     "is_float" | "is_double" => |t| matches!(t, PhpType::Float),
                     "is_bool" => |t| matches!(t, PhpType::Bool | PhpType::True | PhpType::False),
                     "is_array" => |t| matches!(t, PhpType::Array { .. } | PhpType::Shape(_)),
-                    "is_object" => |t| matches!(t, PhpType::Named { .. } | PhpType::Object),
+                    "is_object" => |t| {
+                        matches!(
+                            t,
+                            PhpType::Named { .. }
+                                | PhpType::Object
+                                | PhpType::ObjectShape(_)
+                                | PhpType::Intersection(_)
+                        )
+                    },
                     "is_numeric" => |t| matches!(t, PhpType::Int | PhpType::Float),
                     "is_callable" => |t| matches!(t, PhpType::Callable),
                     "is_iterable" => {
@@ -974,9 +982,9 @@ impl<'a> Analyzer<'a> {
                         self.db
                             .member(&obj_ty.without_null(), MemberKind::Property, name)
                             .map_or(PhpType::Mixed, |m| {
-                                super::meta::refine_array_shape(
+                                super::meta::refine_shapes(
                                     m.ty.erase_templates(),
-                                    super::meta::array_shape_at(self.db, &m.location, None),
+                                    super::meta::shape_metadata_at(self.db, &m.location, None),
                                 )
                             })
                     }
@@ -1005,9 +1013,9 @@ impl<'a> Analyzer<'a> {
                 self.db
                     .member(&class_ty, MemberKind::Property, &name)
                     .map_or(PhpType::Mixed, |m| {
-                        super::meta::refine_array_shape(
+                        super::meta::refine_shapes(
                             m.ty.erase_templates(),
-                            super::meta::array_shape_at(self.db, &m.location, None),
+                            super::meta::shape_metadata_at(self.db, &m.location, None),
                         )
                     })
             }
@@ -1593,9 +1601,9 @@ impl<'a> Analyzer<'a> {
             .return_type
             .substitute(None, &bindings)
             .erase_templates();
-        let ty = super::meta::refine_array_shape(
+        let ty = super::meta::refine_shapes(
             ty,
-            super::meta::array_shape_at(self.db, &func.location, None),
+            super::meta::shape_metadata_at(self.db, &func.location, None),
         );
         if ty.is_known() || func.declared_return.is_some() {
             return ty;
@@ -1647,10 +1655,10 @@ impl<'a> Analyzer<'a> {
             member.ty.substitute(None, &bindings)
         };
         let ty = ty.erase_templates();
-        let ty = super::meta::refine_array_shape(
+        let ty = super::meta::refine_shapes(
             ty,
             (!method.magic)
-                .then(|| super::meta::array_shape_at(self.db, &method.location, None))
+                .then(|| super::meta::shape_metadata_at(self.db, &method.location, None))
                 .flatten(),
         );
         if ty.is_known() || method.declared_return.is_some() || method.magic {

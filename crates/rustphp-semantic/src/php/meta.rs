@@ -611,6 +611,23 @@ pub fn array_shape_at(
     location: &super::model::Location,
     parameter: Option<usize>,
 ) -> Option<PhpType> {
+    shape_attribute_at(db, location, parameter, false)
+}
+
+pub fn object_shape_at(
+    db: &PhpDb,
+    location: &super::model::Location,
+    parameter: Option<usize>,
+) -> Option<PhpType> {
+    shape_attribute_at(db, location, parameter, true)
+}
+
+fn shape_attribute_at(
+    db: &PhpDb,
+    location: &super::model::Location,
+    parameter: Option<usize>,
+    object: bool,
+) -> Option<PhpType> {
     use rustphp_syntax::php::PhpNodeKind as N;
     let parse = db.parse(&location.path)?;
     let root = parse.syntax_node();
@@ -632,7 +649,7 @@ pub fn array_shape_at(
             .clone(),
         None => declaration,
     };
-    array_shape_on_node(&target, &names)
+    shape_attribute_on_node(&target, &names, object)
 }
 
 /// Read an attribute on a declaration/parameter already in the current unit.
@@ -640,6 +657,21 @@ pub fn array_shape_at(
 pub fn array_shape_on_node(
     target: &rustphp_syntax::php::PhpSyntaxNode,
     names: &NameContext,
+) -> Option<PhpType> {
+    shape_attribute_on_node(target, names, false)
+}
+
+pub fn object_shape_on_node(
+    target: &rustphp_syntax::php::PhpSyntaxNode,
+    names: &NameContext,
+) -> Option<PhpType> {
+    shape_attribute_on_node(target, names, true)
+}
+
+fn shape_attribute_on_node(
+    target: &rustphp_syntax::php::PhpSyntaxNode,
+    names: &NameContext,
+    object: bool,
 ) -> Option<PhpType> {
     for attribute in ast::children::<ast::AttributeGroup>(target)
         .flat_map(|group| group.attributes().collect::<Vec<_>>())
@@ -649,7 +681,11 @@ pub fn array_shape_on_node(
         };
         if !names
             .resolve_class_name(&super::names::compact_text(name.syntax()))
-            .eq_ignore_ascii_case("rustphp\\rustphp\\ArrayShape")
+            .eq_ignore_ascii_case(if object {
+                "rustphp\\rustphp\\ObjectShape"
+            } else {
+                "rustphp\\rustphp\\ArrayShape"
+            })
         {
             continue;
         }
@@ -714,7 +750,11 @@ pub fn array_shape_on_node(
             fields.push((key, ty, optional));
         }
         if valid && !fields.is_empty() {
-            return Some(PhpType::Shape(fields));
+            return Some(if object {
+                PhpType::ObjectShape(fields)
+            } else {
+                PhpType::Shape(fields)
+            });
         }
     }
     None
@@ -722,15 +762,35 @@ pub fn array_shape_on_node(
 
 fn shape_string(raw: &str) -> Option<String> {
     let raw = raw.trim();
-    let inner = raw
-        .strip_prefix('\'')
-        .and_then(|s| s.strip_suffix('\''))
-        .or_else(|| raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')))?;
-    // Quote/backslash escapes depend on PHP string syntax; don't guess.
-    if inner.contains('\\') && inner.contains("\\\\") {
+    let quote = raw.chars().next()?;
+    if !matches!(quote, '\'' | '"') || !raw.ends_with(quote) || raw.len() < 2 {
         return None;
     }
-    Some(inner.into())
+    let mut chars = raw[1..raw.len() - 1].chars();
+    let mut out = String::new();
+    while let Some(character) = chars.next() {
+        if character == quote || quote == '"' && character == '$' {
+            return None; // interpolation or a nonliteral concatenated expression
+        }
+        if character != '\\' {
+            out.push(character);
+            continue;
+        }
+        let next = chars.next()?;
+        match next {
+            '\\' => out.push('\\'),
+            '\'' if quote == '\'' => out.push('\''),
+            '"' | '$' if quote == '"' => out.push(next),
+            'n' | 'r' | 't' | 'v' | 'e' | 'f' | 'x' | 'u' | '0'..='7' if quote == '"' => {
+                return None
+            }
+            _ => {
+                out.push('\\');
+                out.push(next);
+            }
+        }
+    }
+    Some(out)
 }
 
 /// An existing PHPDoc shape wins. Native `array`/`mixed` and untyped
@@ -744,6 +804,39 @@ pub fn refine_array_shape(existing: PhpType, attribute: Option<PhpType>) -> PhpT
         PhpType::Array { value, .. } if **value == PhpType::Mixed => shape,
         _ => existing,
     }
+}
+
+/// Refine only compatible native contracts; explicit structural PHPDoc wins.
+pub fn refine_shapes(existing: PhpType, attribute: Option<PhpType>) -> PhpType {
+    let Some(shape @ PhpType::ObjectShape(_)) = attribute else {
+        return refine_array_shape(existing, attribute);
+    };
+    match existing {
+        PhpType::Mixed | PhpType::Object => shape,
+        PhpType::ObjectShape(_) => existing,
+        PhpType::Named { .. } => PhpType::Intersection(vec![existing, shape]),
+        PhpType::Union(items) => PhpType::union(
+            items
+                .into_iter()
+                .map(|ty| refine_shapes(ty, Some(shape.clone()))),
+        ),
+        _ => existing,
+    }
+}
+
+pub fn shape_metadata_at(
+    db: &PhpDb,
+    location: &super::model::Location,
+    parameter: Option<usize>,
+) -> Option<PhpType> {
+    object_shape_at(db, location, parameter).or_else(|| array_shape_at(db, location, parameter))
+}
+
+pub fn shape_metadata_on_node(
+    target: &rustphp_syntax::php::PhpSyntaxNode,
+    names: &NameContext,
+) -> Option<PhpType> {
+    object_shape_on_node(target, names).or_else(|| array_shape_on_node(target, names))
 }
 
 /// Whether `path` is a metadata file (`.rustphp.meta.php`, or inside a
@@ -1050,3 +1143,7 @@ namespace rustphp_META {
         assert_eq!(fast.priority, 5);
     }
 }
+
+#[cfg(test)]
+#[path = "object_shape_tests.rs"]
+mod object_shape_tests;
