@@ -131,6 +131,13 @@ impl Cx<'_> {
                         .is_some_and(|op| matches!(op.text(), "++" | "--"))
                 }
                 Some(N::UnsetStmt) => return true,
+                Some(N::ReturnStmt) => {
+                    return parent
+                        .ancestors()
+                        .skip(1)
+                        .find_map(ast::FunctionLike::cast)
+                        .is_some_and(|function| function.by_ref());
+                }
                 Some(N::ArrayItem) => {
                     return ast::ArrayItem::cast(parent).is_some_and(|item| {
                         item.by_ref()
@@ -182,6 +189,13 @@ impl Cx<'_> {
                             .params
                             .iter()
                             .position(|param| param.name == name.name())
+                            .or_else(|| {
+                                signature
+                                    .params
+                                    .last()
+                                    .filter(|param| param.variadic)
+                                    .map(|_| signature.params.len() - 1)
+                            })
                     } else {
                         let preceding: Vec<_> = args
                             .args()

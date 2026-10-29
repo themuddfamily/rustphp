@@ -1540,6 +1540,7 @@ class Shared {
     public static int $counter = 0;
     public static function own() { self::$counter++; }
 }
+function &referenceEscape() { return Shared::$counter; }
 function mutateStatic() {
     Shared::$counter += 1;
     unset(Shared::$counter);
@@ -1555,7 +1556,7 @@ function reference(&$value) {}
         .iter()
         .filter(|problem| problem.diagnostic.code == IMMUTABLE_PROPERTY_WRITE)
         .collect();
-    assert_eq!(writes.len(), 4, "{}", render(code, &problems));
+    assert_eq!(writes.len(), 5, "{}", render(code, &problems));
     for problem in writes {
         let range = problem.diagnostic.range;
         assert_eq!(
