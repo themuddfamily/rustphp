@@ -17,6 +17,8 @@ use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpSyntaxToken, PhpTo
 
 #[path = "alignment.rs"]
 mod alignment;
+#[path = "attribute_match.rs"]
+mod attribute_match;
 
 /// One non-whitespace token with the whitespace before it.
 struct Item {
@@ -54,6 +56,8 @@ pub(crate) struct Layout<'a> {
     pub(crate) fill: HashSet<usize>,
     /// Target columns for array arrows and consecutive assignment operators.
     pub(crate) align: HashMap<usize, usize>,
+    /// Visual indentation for wrapped attributes and match arms.
+    pub(crate) special_wrap: HashMap<usize, usize>,
     /// The closing bracket of each opening bracket.
     partner: Vec<Option<usize>>,
     /// Output column each item starts at.
@@ -348,6 +352,7 @@ impl<'a> Layout<'a> {
             append_comma: vec![false; n],
             branch_changed: false,
             doc_changed: false,
+            special_wrap: HashMap::new(),
         }
     }
 
@@ -696,6 +701,7 @@ impl<'a> Layout<'a> {
         } else {
             self.newlines(a, b, original_newlines)
                 .max(usize::from(self.fill.contains(&b)))
+                .max(usize::from(self.special_wrap.contains_key(&b)))
         };
         if newlines == 0 {
             self.line_indent[b] = self.line_indent[a];
@@ -721,7 +727,10 @@ impl<'a> Layout<'a> {
                 .map(|c| if c == '\t' { self.tab_size } else { 1 })
                 .sum()
         } else {
-            self.indent(b)
+            self.special_wrap
+                .get(&b)
+                .copied()
+                .unwrap_or_else(|| self.indent(b))
         };
         self.line_indent[b] = indent;
         // Block / doc comments keep their inner lines aligned.
