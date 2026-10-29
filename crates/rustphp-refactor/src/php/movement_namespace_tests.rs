@@ -75,7 +75,7 @@ fn expands_group_import_aliases_and_keeps_other_members() {
 #[test]
 fn isolates_class_and_preserves_defaults_docs_imports_and_source_bindings() {
     let (_, out) = plan(&[
-        ("/move/Old/mixed.php", "<?php\ndeclare(strict_types=1);\nnamespace Old;\nuse Vendor\\Thing as T;\nclass Other {}\nconst VALUE = 7;\nfunction helper() {}\n/** @return Other */\nclass Chosen extends Other { public T $t; public $v = VALUE; public function f() { helper(); return new Chosen(); } }\nnew Chosen();\n"),
+        ("/move/Old/mixed.php", "<?php\ndeclare(strict_types=1);\nnamespace Old;\nuse Vendor\\Thing as T;\nclass Other {}\nconst VALUE = 7;\nfunction helper() {}\n/** @return Other */\nclass Chosen extends Other { public T $t; public $v = VALUE; public function f() { helper(); return new Chosen(); } }\nclass User extends Chosen {}\n"),
         ("/move/Vendor/Thing.php", "<?php namespace Vendor; class Thing {}"),
     ], "/move/Old/mixed.php", "Chosen extends", "NewNs").unwrap();
     let source = &out[Path::new("/move/Old/mixed.php")];
@@ -83,7 +83,7 @@ fn isolates_class_and_preserves_defaults_docs_imports_and_source_bindings() {
     assert!(source.contains("class Other"));
     assert!(source.contains("function helper"));
     assert!(!source.contains("class Chosen"));
-    assert!(source.contains("new \\NewNs\\Chosen()"), "{source}");
+    assert!(source.contains("extends \\NewNs\\Chosen"), "{source}");
     let moved = &out[Path::new("/move/NewNs/Chosen.php")];
     assert!(moved.contains("declare(strict_types=1)"));
     assert!(moved.contains("namespace NewNs;"));
@@ -220,4 +220,44 @@ fn qualified_phpdoc_reference_does_not_keep_old_namespace_prefix() {
     .unwrap();
     assert!(out[Path::new("/move/doc.php")].contains("@var \\NewNs\\C"));
     assert!(!out[Path::new("/move/doc.php")].contains("Old\\\\"));
+}
+
+#[test]
+fn extraction_refuses_source_bootstrap_calls_assignments_and_html() {
+    for source in [
+        "<?php namespace Old; bootstrap(); class C {}",
+        "<?php namespace Old; $initialized = initialize(); class C {}",
+        "<?php namespace Old; class C {} ?>autoload output<?php ",
+        "<?php namespace Old { class C {} } namespace Bootstrap { initialize(); }",
+        "<?php namespace Old; require_once 'bootstrap.php'; class C {}",
+    ] {
+        let error = plan(
+            &[("/move/Old/mixed.php", source)],
+            "/move/Old/mixed.php",
+            "class C",
+            "NewNs",
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("original file") && error.contains("autoloaded"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn extraction_keeps_pure_declaration_files_supported() {
+    let (result, out) = plan(&[("/move/Old/mixed.php", "<?php namespace Old; const FLAG = 1; function helper() { initialize_later(); } class Other { public $value = FLAG; } class C {}")], "/move/Old/mixed.php", "class C", "NewNs").unwrap();
+    assert!(!result
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("bootstrap")));
+    let source = &out[Path::new("/move/Old/mixed.php")];
+    assert!(
+        source.contains("const FLAG")
+            && source.contains("function helper")
+            && source.contains("class Other")
+    );
+    assert!(!source.contains("class C"));
+    assert!(out[Path::new("/move/NewNs/C.php")].contains("class C"));
 }
