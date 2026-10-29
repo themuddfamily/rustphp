@@ -5,17 +5,19 @@
 //! on the old namespace) and the moved file imports the classes of its old
 //! namespace it used without qualification.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use rustphp_core::{TextRange, TextSize};
 use rustphp_semantic::php::names::NameContext;
-use rustphp_semantic::php::{resolve_at, Resolved};
 use rustphp_syntax::php::query::significant_token_at;
 use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T};
 
 use super::occurrences::{occurrences, symbol_at, OccurrenceKind, Search, Symbol};
-use super::syntax::{file_namespace, kind, range, tkind, trimmed_range};
+use super::syntax::{file_namespace, kind, range, trimmed_range};
+#[path = "movement_namespace.rs"]
+mod namespace;
+pub use namespace::move_namespace;
+
 use super::{is_namespace_name, EditSet, FileOp, PhpRefactoring, PhpWorkspace};
 
 /// The edit adding `use <fqn>;` to a file (after the last top-level import
@@ -98,27 +100,74 @@ pub fn move_class(
     };
     let mut warnings = Vec::new();
     if ws.db.class(&new_fqn).is_some() {
-        warnings.push(format!("Class {new_fqn} already exists"));
+        return Err(format!("Class {new_fqn} already exists"));
     }
-    let file_model = ws
+    let text = ws.text(&file).ok_or("Cannot read the class file")?;
+    let root = ws
         .db
-        .file_model(&file)
-        .ok_or("Cannot read the class file")?;
-    if file_model.classes.len() > 1 || !file_model.functions.is_empty() {
-        warnings.push("The file declares other symbols; they move with it".into());
+        .parse(&file)
+        .ok_or("Cannot parse the class file")?
+        .syntax_node();
+    let declaration = root
+        .descendants()
+        .find(|n| {
+            matches!(
+                kind(n),
+                Some(N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl)
+            ) && n.text_range().contains_range(class.location.range)
+        })
+        .ok_or("Cannot locate the class declaration")?;
+    if declaration.ancestors().skip(1).any(|n| {
+        matches!(
+            kind(&n),
+            Some(N::FunctionDecl | N::MethodDecl | N::IfStmt | N::Closure)
+        )
+    }) {
+        return Err("Conditional or nested class declarations cannot be moved safely".into());
+    }
+    let isolated = namespace::requires_extraction(&root, &declaration);
+    let selected = namespace::declaration_range(&text, &declaration);
+    let target = ws.psr4_path(&new_fqn);
+    if let Some(target) = &target {
+        if *target != file
+            && (target.exists() || ws.files.contains(target) || ws.db.text(target).is_some())
+        {
+            return Err(format!("{} already exists", target.display()));
+        }
+    }
+    if isolated && target.as_ref().is_none_or(|p| *p == file) {
+        return Err("Moving one declaration requires an unused PSR-4 destination".into());
     }
     let mut edits = EditSet::default();
     let found = occurrences(
         ws,
         &symbol,
         Search {
-            docs: false,
+            docs: true,
             strings: true,
         },
     );
-    let mut needs_import: BTreeSet<std::path::PathBuf> = BTreeSet::new();
+
     for occurrence in &found {
         if occurrence.kind == OccurrenceKind::Declaration {
+            continue;
+        }
+        if occurrence.kind == OccurrenceKind::Doc {
+            let source = ws
+                .text(&occurrence.path)
+                .ok_or("Cannot read PHPDoc source")?;
+            let mut start = usize::from(occurrence.range.start());
+            while start > 0
+                && (source.as_bytes()[start - 1].is_ascii_alphanumeric()
+                    || matches!(source.as_bytes()[start - 1], b'_' | b'\\'))
+            {
+                start -= 1;
+            }
+            edits.add(
+                &occurrence.path,
+                range(start, usize::from(occurrence.range.end())),
+                format!("\\{new_fqn}"),
+            );
             continue;
         }
         let Some(parse) = ws.db.parse(&occurrence.path) else {
@@ -133,14 +182,12 @@ pub fn move_class(
         match occurrence.kind {
             OccurrenceKind::Import => {
                 // `use Old\Ns\C;` (or a group-use member: rewrite as its own import).
-                let in_group = token
+                if let Some(group) = token
                     .parent_ancestors()
-                    .any(|a| kind(&a) == Some(N::GroupUse));
-                if in_group {
-                    warnings.push(format!(
-                        "{}: a group import of {short} must be updated by hand",
-                        occurrence.path.display()
-                    ));
+                    .find(|a| kind(a) == Some(N::GroupUse))
+                {
+                    let replacement = namespace::rewrite_group(&group, fqn, &new_fqn)?;
+                    edits.add(&occurrence.path, group.text_range(), replacement);
                 } else {
                     let lead = if written.starts_with('\\') { "\\" } else { "" };
                     edits.add(&occurrence.path, token_range, format!("{lead}{new_fqn}"));
@@ -163,7 +210,8 @@ pub fn move_class(
             }
             _ => {
                 let ctx = NameContext::at(&root, token_range.start());
-                let file_is_moved = occurrence.path == file;
+                let file_is_moved = occurrence.path == file
+                    && (!isolated || selected.contains_range(occurrence.range));
                 if written.starts_with('\\') || written.contains('\\') {
                     edits.add(&occurrence.path, token_range, format!("\\{new_fqn}"));
                 } else if ctx.classes.contains_key(&written.to_ascii_lowercase()) {
@@ -173,122 +221,40 @@ pub fn move_class(
                 } else if ctx.namespace.eq_ignore_ascii_case(&target_ns) {
                     // The new namespace is this file's.
                 } else {
-                    needs_import.insert(occurrence.path.clone());
+                    edits.add(&occurrence.path, token_range, format!("\\{new_fqn}"));
                 }
             }
         }
     }
-    for path in &needs_import {
-        let Some(text) = ws.text(path) else { continue };
-        let Some(parse) = ws.db.parse(path) else {
-            continue;
-        };
-        let (r, t) = add_import(&text, &parse.syntax_node(), &new_fqn);
-        edits.add(path, r, t);
+    if !isolated {
+        namespace::change_namespace(&text, &root, &target_ns, &file, &mut edits)?;
     }
-    // The moved file: namespace declaration and implicit old-namespace references.
-    let text = ws.text(&file).ok_or("Cannot read the class file")?;
-    let root = ws
-        .db
-        .parse(&file)
-        .ok_or("Cannot parse the class file")?
-        .syntax_node();
-    match file_namespace(&root) {
-        Some(ns) => {
-            let name = ns.children().find(|c| kind(c) == Some(N::Name));
-            match (name, target_ns.is_empty()) {
-                (Some(name), false) => edits.add(&file, trimmed_range(&name), target_ns.clone()),
-                (Some(_), true) => {
-                    if ns.children().any(|c| kind(&c) == Some(N::Block)) {
-                        return Err("Moving out of a braced namespace to the global namespace is not supported".into());
-                    }
-                    edits.add(&file, super::syntax::statement_deletion(&text, &ns), "");
-                }
-                (None, _) => return Err("Braced global namespaces are not supported".into()),
-            }
-        }
-        None if !target_ns.is_empty() => {
-            let open = text.find("<?php").map_or(0, |i| i + 5);
-            let after = text[open..].find('\n').map_or(text.len(), |i| open + i + 1);
-            edits.add(
-                &file,
-                range(after, after),
-                format!("\nnamespace {target_ns};\n"),
-            );
-        }
-        None => {}
-    }
-    // Classes of the old namespace used without qualification need imports.
-    let mut imports = BTreeSet::new();
-    if !old_ns.is_empty() {
-        for token in root
-            .descendants_with_tokens()
-            .filter_map(|e| e.into_token())
-        {
-            if tkind(&token) != T::String || token.parent().and_then(|p| kind(&p)) != Some(N::Name)
-            {
-                continue;
-            }
-            let name_node = token.parent().unwrap();
-            let parent_kind = name_node.parent().and_then(|p| kind(&p));
-            if matches!(
-                parent_kind,
-                Some(N::NamespaceDecl | N::UseClause | N::GroupUse | N::FuncCall | N::ConstFetch)
-            ) {
-                continue;
-            }
-            let lower = token.text().to_ascii_lowercase();
-            if matches!(lower.as_str(), "self" | "static" | "parent") {
-                continue;
-            }
-            let ctx = NameContext::at(&root, token.text_range().start());
-            if ctx.classes.contains_key(&lower) {
-                continue;
-            }
-            if let Some(Resolved::Class {
-                fqn: resolved,
-                class,
-            }) = resolve_at(ws.db, &file, token.text_range().start())
-            {
-                if namespace_of(&resolved).eq_ignore_ascii_case(&old_ns)
-                    && !resolved.eq_ignore_ascii_case(fqn)
-                    && class.is_some()
-                {
-                    imports.insert(resolved);
-                }
-            }
-        }
-    }
-    if !imports.is_empty() {
-        let lines: String = imports.iter().map(|i| format!("\nuse {i};")).collect();
-        let anchor = file_namespace(&root)
-            .map(|ns| usize::from(trimmed_range(&ns).end()))
-            .or_else(|| text.find("<?php").map(|i| i + 5));
-        let last_use = root
-            .descendants()
-            .filter(|c| kind(c) == Some(N::UseDecl))
-            .last();
-        let at = last_use
-            .as_ref()
-            .map_or(anchor.unwrap_or(0), |u| usize::from(trimmed_range(u).end()));
-        let prefix = if last_use.is_none() { "\n" } else { "" };
-        edits.add(&file, range(at, at), format!("{prefix}{lines}"));
+    if namespace::preserve_bindings(
+        ws,
+        &file,
+        &root,
+        if isolated {
+            selected
+        } else {
+            root.text_range()
+        },
+        fqn,
+        &mut edits,
+    ) {
+        warnings.push("Unresolved function or constant calls may depend on runtime namespace fallback; review these bindings in the preview".into());
     }
     let mut ops = edits.into_ops()?;
-    match ws.psr4_path(&new_fqn) {
-        Some(target) if target != file => {
-            if target.exists() {
-                warnings.push(format!(
-                    "{} exists; the file was not moved",
-                    target.display()
-                ));
-            } else {
-                ops.push(FileOp::Move(file.clone(), target));
-            }
+    if isolated {
+        let destination = target.expect("checked destination");
+        ops = namespace::extract_class(ws, &file, &root, selected, &target_ns, destination, ops)?;
+    } else {
+        match target {
+            Some(target) if target != file => ops.push(FileOp::Move(file.clone(), target)),
+            Some(_) => {}
+            None => warnings.push(
+                "No PSR-4 root covers the target namespace; the file stays where it is".into(),
+            ),
         }
-        Some(_) => {}
-        None => warnings
-            .push("No PSR-4 root covers the target namespace; the file stays where it is".into()),
     }
     Ok(PhpRefactoring {
         title: format!(
@@ -303,3 +269,7 @@ pub fn move_class(
         warnings,
     })
 }
+
+#[cfg(test)]
+#[path = "movement_namespace_tests.rs"]
+mod namespace_tests;
