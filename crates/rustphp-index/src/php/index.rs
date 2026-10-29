@@ -152,7 +152,7 @@ pub struct PhpIndex {
     by_fqn: FxHashMap<String, Vec<(u32, u32)>>,
 }
 
-const FORMAT: &str = "rustphp-php-index-6";
+const FORMAT: &str = "rustphp-php-index-7";
 
 fn key(symbol: &PhpSymbol) -> String {
     match symbol.kind {
