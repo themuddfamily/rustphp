@@ -80,6 +80,7 @@ impl PhpState {
     }
 
     /// A fresh database when the active project changes; old workers stay isolated.
+    #[cfg(not(feature = "python"))]
     pub fn empty_project(&self) -> Arc<PhpState> {
         let state = Self::new(self.style.read().clone(), self.cache_dir.clone());
         *state.unchecked_exceptions.write() = self.unchecked_exceptions.read().clone();
