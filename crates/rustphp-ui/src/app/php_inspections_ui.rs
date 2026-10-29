@@ -123,6 +123,8 @@ pub(super) struct PhpInspections {
     /// The (file, document version, index generation) shown in the editor:
     /// a newer index re-inspects an unchanged document.
     shown: Option<(PathBuf, u64, Option<u64>)>,
+    structural_key: Vec<u8>,
+    structural_stamp: Option<(std::time::SystemTime, u64)>,
     /// Language level and Composer facts for one index generation.
     options: Option<(u64, Arc<rustphp_analysis::php::Options>)>,
     /// Intentions that create a file, by title (from the last Alt+Enter).
@@ -160,6 +162,15 @@ pub(super) fn inspect_php(
         })
         .unwrap_or_default();
     problems.extend(rustphp_analysis::php::inspect_with(db, path, options));
+    let rules =
+        rustphp_search::structural::load_library(&super::structural_ui::structural_library_path())
+            .unwrap_or_default();
+    problems.extend(rustphp_analysis::php_structural::inspect(
+        db,
+        path,
+        &rules,
+        options.cancellation.as_ref(),
+    ));
     match policy {
         Some(policy) => {
             // Opt-in inspections run only when the profile mentions them.
@@ -292,6 +303,25 @@ impl IdeApp {
         now: f64,
         dictionary: Option<Arc<rustphp_spell::Dictionary>>,
     ) {
+        let library_path = super::structural_ui::structural_library_path();
+        let stamp = std::fs::metadata(&library_path).ok().and_then(|metadata| {
+            metadata
+                .modified()
+                .ok()
+                .map(|modified| (modified, metadata.len()))
+        });
+        if stamp != self.php_inspections.structural_stamp {
+            self.php_inspections.structural_stamp = stamp;
+            let rules = rustphp_search::structural::load_library(&library_path).unwrap_or_default();
+            let structural_key = rustphp_search::structural::library_key(&rules);
+            if structural_key != self.php_inspections.structural_key {
+                self.php_inspections.structural_key = structural_key;
+                self.php_inspections.shown = None;
+                if let Some((_, _, _, _, handle)) = self.php_inspections.job.take() {
+                    handle.cancel();
+                }
+            }
+        }
         let native = self.settings.php_language_server.native_inspections;
         let Some(tab) = self.tabs.get(i) else { return };
         let Some(path) = tab.state.path.clone() else {

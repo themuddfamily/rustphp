@@ -12,7 +12,11 @@ pub(super) fn run(
     out: &mut Vec<Problem>,
 ) -> Result<(), Cancelled> {
     let suppressions = super::Suppressions::new(file);
-    for rule in rules.iter().filter(|r| r.inspection).take(128) {
+    for rule in rules
+        .iter()
+        .filter(|r| r.inspection && r.options.language.as_deref() != Some("php"))
+        .take(128)
+    {
         token.check()?;
         let Ok(pattern) = structural::compile(&rule.pattern, &rule.options) else {
             continue;

@@ -5,6 +5,7 @@ pub mod inspections;
 #[cfg(feature = "python")]
 pub mod intentions;
 pub mod php;
+pub mod php_structural;
 
 #[cfg(all(test, feature = "python"))]
 mod import_tests;

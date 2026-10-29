@@ -15,6 +15,7 @@ use rustphp_syntax::php::{
     parse, PhpNodeKind as N, PhpSyntaxElement, PhpSyntaxNode, PhpTokenKind as T,
 };
 use rustphp_syntax::rowan::NodeOrToken;
+use std::cell::Cell;
 
 const MARK: &str = "__ssr_";
 const VARIADIC: &str = "___v";
@@ -107,6 +108,9 @@ fn rewrite(pattern: &str) -> Result<String, String> {
 
 /// Compiles `pattern` (an expression, a statement or several statements).
 pub fn compile(pattern: &str) -> Result<Pattern, String> {
+    if pattern.len() > 65_536 {
+        return Err("Structural pattern exceeds 64 KiB".into());
+    }
     let code = rewrite(pattern.trim())?;
     let trimmed = code.trim_end();
     let needs_semicolon = !trimmed.ends_with(';') && !trimmed.ends_with('}');
@@ -153,6 +157,18 @@ pub fn compile(pattern: &str) -> Result<Pattern, String> {
 impl Pattern {
     pub fn source(&self) -> &str {
         &self.source
+    }
+    pub fn placeholder_names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        for element in self.root.descendants_with_tokens() {
+            if let Some((name, _)) = placeholder(&element) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        names.sort();
+        names
     }
 }
 
@@ -209,19 +225,58 @@ fn range_of(e: &PhpSyntaxElement) -> TextRange {
 }
 
 fn normalized(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    let code = format!("<?php {text}");
+    let (tokens, _) = rustphp_syntax::php::tokenize(&code);
+    tokens
+        .iter()
+        .filter(|token| !token.kind.is_trivia())
+        .map(|token| token.text(&code))
+        .collect::<Vec<_>>()
+        .join("\0")
+}
+
+/// One proposed binding, evaluated during backtracking rather than after the
+/// first unconstrained match. Empty variadic captures have count zero.
+pub struct Capture<'a> {
+    pub name: &'a str,
+    pub range: Option<TextRange>,
+    pub text: &'a str,
+    pub count: usize,
+    pub elements: &'a [PhpSyntaxElement],
 }
 
 struct Matcher<'a> {
     source: &'a str,
     bindings: Vec<(String, String)>,
+    filter: &'a dyn Fn(&Capture<'_>) -> bool,
+    budget: &'a Cell<usize>,
+    depth: usize,
 }
 
 impl Matcher<'_> {
-    fn bind(&mut self, name: &str, range: Option<TextRange>) -> bool {
-        let text = range.map_or(String::new(), |r| normalized(&self.source[r]));
+    fn bind(
+        &mut self,
+        name: &str,
+        range: Option<TextRange>,
+        elements: &[PhpSyntaxElement],
+    ) -> bool {
+        if self.budget.get() == 0 {
+            return false;
+        }
+        self.budget.set(self.budget.get() - 1);
+        let raw = range.map_or("", |r| &self.source[r]);
+        if !(self.filter)(&Capture {
+            name,
+            range,
+            text: raw,
+            count: elements.len(),
+            elements,
+        }) {
+            return false;
+        }
+        let text = raw.to_string();
         if let Some((_, old)) = self.bindings.iter().find(|(n, _)| n == name) {
-            return *old == text;
+            return normalized(old) == normalized(&text);
         }
         self.bindings.push((name.to_string(), text));
         true
@@ -229,7 +284,7 @@ impl Matcher<'_> {
 
     fn element(&mut self, p: &PhpSyntaxElement, t: &PhpSyntaxElement) -> bool {
         if let Some((name, _)) = placeholder(p) {
-            return self.bind(&name, Some(range_of(t)));
+            return self.bind(&name, Some(range_of(t)), std::slice::from_ref(t));
         }
         match (p, t) {
             (NodeOrToken::Token(a), NodeOrToken::Token(b)) => {
@@ -246,6 +301,19 @@ impl Matcher<'_> {
     }
 
     fn sequence(&mut self, ps: &[PhpSyntaxElement], ts: &[PhpSyntaxElement]) -> bool {
+        if self.depth >= 256 {
+            return false;
+        }
+        self.depth += 1;
+        let result = self.sequence_inner(ps, ts);
+        self.depth -= 1;
+        result
+    }
+    fn sequence_inner(&mut self, ps: &[PhpSyntaxElement], ts: &[PhpSyntaxElement]) -> bool {
+        if self.budget.get() == 0 {
+            return false;
+        }
+        self.budget.set(self.budget.get() - 1);
         let Some((first, rest)) = ps.split_first() else {
             return ts.is_empty();
         };
@@ -254,7 +322,7 @@ impl Matcher<'_> {
             for k in 0..=ts.len() {
                 let saved = self.bindings.len();
                 let range = (k > 0).then(|| range_of(&ts[0]).cover(range_of(&ts[k - 1])));
-                if self.bind(&name, range) && self.sequence(rest, &ts[k..]) {
+                if self.bind(&name, range, &ts[..k]) && self.sequence(rest, &ts[k..]) {
                     return true;
                 }
                 self.bindings.truncate(saved);
@@ -275,20 +343,40 @@ impl Matcher<'_> {
 
 /// Matches of `pattern` in `text`.
 pub fn search(pattern: &Pattern, text: &str) -> Vec<Match> {
+    search_filtered(pattern, text, &|_| true)
+}
+
+pub fn search_filtered(
+    pattern: &Pattern,
+    text: &str,
+    filter: &dyn Fn(&Capture<'_>) -> bool,
+) -> Vec<Match> {
+    let budget = Cell::new(500_000usize);
     let root = parse(text).syntax_node();
     let mut out: Vec<Match> = Vec::new();
     let p = NodeOrToken::Node(pattern.root.clone());
     let placeholder_root = placeholder(&p).is_some();
     for node in root.descendants() {
+        if budget.get() == 0 || out.len() >= 2000 {
+            break;
+        }
         if !placeholder_root && node.kind() != pattern.root.kind() {
             continue;
         }
-        if placeholder_root && !Expr::can_cast(node.kind()) {
-            continue;
+        if placeholder_root {
+            let statement = kind(&pattern.root) == Some(N::ExprStmt);
+            if statement && !Stmt::can_cast(node.kind())
+                || !statement && !Expr::can_cast(node.kind())
+            {
+                continue;
+            }
         }
         let mut m = Matcher {
             source: text,
             bindings: Vec::new(),
+            filter,
+            budget: &budget,
+            depth: 0,
         };
         let t = NodeOrToken::Node(node.clone());
         if m.element(&p, &t) {

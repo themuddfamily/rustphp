@@ -73,6 +73,8 @@ impl Default for Constraint {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PatternOptions {
+    /// Explicit template language; absent preserves legacy Python libraries.
+    pub language: Option<String>,
     pub constraints: HashMap<String, Constraint>,
 }
 

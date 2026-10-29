@@ -56,7 +56,7 @@ impl IdeApp {
             .map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    pub(super) fn structural_search_now(&self, st: &mut StructuralState) {
+    pub(super) fn structural_search_now(&mut self, st: &mut StructuralState) {
         self.structural_search(st);
     }
 
@@ -71,13 +71,9 @@ impl IdeApp {
                 .is_some_and(|p| crate::php_index::is_php_project(&p.root))
     }
 
-    fn php_structural_search(&self, st: &mut StructuralState) {
-        use rustphp_semantic::php::structural as php;
-        if !st.options.constraints.is_empty() {
-            st.error = Some("PHP structural placeholder filters are not supported".into());
-            return;
-        }
-        let pattern = match php::compile(&st.pattern) {
+    fn php_structural_search(&mut self, st: &mut StructuralState) {
+        use rustphp_search::php_structural as php;
+        let pattern = match php::compile(&st.pattern, &st.options) {
             Ok(p) => p,
             Err(e) => {
                 st.error = Some(e);
@@ -94,11 +90,19 @@ impl IdeApp {
             })
             .collect();
         st.files_searched = files.len();
+        let db = self.php_index_db();
         for path in files {
             let Ok(text) = self.file_text(&path) else {
                 continue;
             };
-            for m in php::search(&pattern, &text) {
+            let matches = match &db {
+                Some(db) => {
+                    db.set_overlay(path.clone(), &text);
+                    php::search_with_db(&pattern, &text, db, &path)
+                }
+                None => php::search(&pattern, &text),
+            };
+            for m in matches {
                 let start = usize::from(m.range.start()).min(text.len());
                 let line = text[..start].matches('\n').count();
                 let line_text = text.lines().nth(line).unwrap_or("").trim().to_string();
@@ -111,17 +115,14 @@ impl IdeApp {
     }
 
     fn php_structural_replace_all(&mut self, st: &mut StructuralState) -> usize {
-        use rustphp_semantic::php::structural as php;
-        if !st.options.constraints.is_empty() {
-            st.error = Some("PHP structural placeholder filters are not supported".into());
-            return 0;
-        }
-        let Ok(pattern) = php::compile(&st.pattern) else {
+        use rustphp_search::php_structural as php;
+        let Ok(pattern) = php::compile(&st.pattern, &st.options) else {
             return 0;
         };
         let files: std::collections::BTreeSet<PathBuf> =
             st.results.iter().map(|(p, _, _, _)| p.clone()).collect();
         let mut n = 0;
+        let db = self.php_index_db();
         for path in files {
             if let Some(i) = self
                 .tabs
@@ -132,7 +133,14 @@ impl IdeApp {
                     st.error = Some(format!("{} is read-only", path.display()));
                     continue;
                 }
-                let edits = php::replace(&pattern, &st.replacement, &self.tabs[i].state.doc.text());
+                let text = self.tabs[i].state.doc.text();
+                let edits = match &db {
+                    Some(db) => {
+                        db.set_overlay(path.clone(), &text);
+                        php::replace_with_db(&pattern, &st.replacement, &text, db, &path)
+                    }
+                    None => php::replace(&pattern, &st.replacement, &text),
+                };
                 if edits.is_empty() {
                     continue;
                 }
@@ -143,7 +151,13 @@ impl IdeApp {
                     .apply_text_edits(edits, "Structural replace");
             } else {
                 let result = super::refactor_ui::transform_closed_file(&path, false, |text| {
-                    let edits = php::replace(&pattern, &st.replacement, text);
+                    let edits = match &db {
+                        Some(db) => {
+                            db.set_overlay(path.clone(), text);
+                            php::replace_with_db(&pattern, &st.replacement, text, db, &path)
+                        }
+                        None => php::replace(&pattern, &st.replacement, text),
+                    };
                     let count = edits.len();
                     Ok((structural::apply_edits(text, &edits), count))
                 });
@@ -156,7 +170,7 @@ impl IdeApp {
         n
     }
 
-    fn structural_search(&self, st: &mut StructuralState) {
+    fn structural_search(&mut self, st: &mut StructuralState) {
         st.results.clear();
         st.error = None;
         st.selected = 0;
@@ -347,7 +361,7 @@ impl IdeApp {
                     }
                 }).combo_labelled(&template_label);
                 egui::ComboBox::from_id_salt("ssr_saved_templates").selected_text("Saved templates…").show_ui(ui, |ui| {
-                    for template in &library {
+                    for template in library.iter().filter(|template| (template.options.language.as_deref() == Some("php")) == php_mode) {
                         if ui.selectable_label(false, &template.name).clicked() {
                             st.pattern = template.pattern.clone();
                             st.replacement = template.replacement.clone();
@@ -368,40 +382,36 @@ impl IdeApp {
                 ui.add(egui::TextEdit::multiline(&mut st.replacement).font(egui::TextStyle::Monospace).desired_rows(3).desired_width(f32::INFINITY));
             }
             ui.collapsing("Placeholder filters", |ui| {
-                if php_mode {
-                    ui.label("PHP structural placeholder filters are not supported yet.");
-                } else {
-                    #[cfg(feature = "python")]
-                    if let Ok(pattern) = structural::compile(&st.pattern, &PatternOptions::default()) {
-                    let names = pattern.placeholder_names();
-                    if !names.contains(&st.filter_name) { st.filter_name = names.first().cloned().unwrap_or_default(); }
-                    egui::ComboBox::from_id_salt("ssr_filter_name").selected_text(&st.filter_name).show_ui(ui, |ui| {
-                        for name in names { ui.selectable_value(&mut st.filter_name, name.clone(), name); }
-                    }).combo_named(crate::i18n::tr_static("Placeholder"));
-                    if ui.button("Clear all filters").clicked() { st.options = PatternOptions::default(); }
-                    if !st.filter_name.is_empty() {
-                        let constraint = st.options.constraints.entry(st.filter_name.clone()).or_default();
-                        optional_filter(ui, "Text regex", &mut constraint.regex);
-                        ui.horizontal(|ui| {
-                            ui.label("Count:");
-                            ui.add(egui::DragValue::new(&mut constraint.min).range(0..=4096));
-                            ui.label("to");
-                            ui.add(egui::DragValue::new(&mut constraint.max).range(0..=usize::MAX));
-                        });
-                        optional_filter(ui, "Inferred type regex", &mut constraint.type_regex);
-                        optional_filter(ui, "Script", &mut constraint.script);
-                        ui.small("Script: text.contains(\"name\") && count >= 1; ==, !=, starts_with, ends_with, &&, ||. No Python execution.");
-                        ui.small("Type filters use inferred expression types; unknown types do not match.");
-                    }
-                    }
-                    #[cfg(not(feature = "python"))]
-                    ui.label("Open a PHP project for native structural search.");
+                let names = filter_names(&st.pattern, php_mode);
+                if !names.contains(&st.filter_name) { st.filter_name = names.first().cloned().unwrap_or_default(); }
+                egui::ComboBox::from_id_salt("ssr_filter_name").selected_text(&st.filter_name).show_ui(ui, |ui| {
+                    for name in names { ui.selectable_value(&mut st.filter_name, name.clone(), name); }
+                }).combo_named(crate::i18n::tr_static("Placeholder"));
+                if ui.button("Clear all filters").clicked() { st.options = PatternOptions::default(); }
+                if !st.filter_name.is_empty() {
+                    let constraint = st.options.constraints.entry(st.filter_name.clone()).or_default();
+                    optional_filter(ui, "Text regex", &mut constraint.regex);
+                    ui.horizontal(|ui| {
+                        ui.label("Count:");
+                        ui.add(egui::DragValue::new(&mut constraint.min).range(0..=4096));
+                        ui.label("to");
+                        ui.add(egui::DragValue::new(&mut constraint.max).range(0..=usize::MAX));
+                    });
+                    egui::ComboBox::from_id_salt("ssr_kind").selected_text(format!("{:?}", constraint.kind)).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut constraint.kind, None, crate::i18n::tr_static("Any node"));
+                        for kind in [structural::NodeKindFilter::Expression, structural::NodeKindFilter::Statement, structural::NodeKindFilter::Identifier, structural::NodeKindFilter::Literal, structural::NodeKindFilter::Call, structural::NodeKindFilter::String] {
+                            ui.selectable_value(&mut constraint.kind, Some(kind), format!("{kind:?}"));
+                        }
+                    }).combo_named(crate::i18n::tr_static("Node kind"));
+                    optional_filter(ui, "Inferred type regex", &mut constraint.type_regex);
+                    optional_filter(ui, "Script", &mut constraint.script);
+                    ui.small("Script: text.contains(\"name\") && count >= 1; ==, !=, starts_with, ends_with, &&, ||. No Python execution.");
+                    ui.small("Type filters use inferred expression types; unknown types do not match.");
                 }
             });
             ui.horizontal(|ui| {
                 ui.label("Saved name:"); ui.text_edit_singleline(&mut st.library_name);
-                ui.add_enabled(!php_mode, egui::Checkbox::new(&mut st.inspection, "Use as Structural search inspection"))
-                    .on_disabled_hover_text("PHP structural inspections are not available yet");
+                ui.checkbox(&mut st.inspection, "Use as Structural search inspection");
                 save_template = ui.add_enabled(library_ok, egui::Button::new("Save template")).clicked();
                 delete_template = ui.add_enabled(library.iter().any(|t| t.name == st.library_name), egui::Button::new("Delete template")).clicked();
             });
@@ -443,13 +453,14 @@ impl IdeApp {
         if save_template || delete_template {
             library.retain(|t| t.name != st.library_name);
             if save_template {
+                st.options.language = Some(if php_mode { "php" } else { "python" }.into());
                 library.push(structural::Template {
                     name: st.library_name.clone(),
                     pattern: st.pattern.clone(),
                     replacement: st.replacement.clone(),
                     replace: st.replace_mode,
                     options: st.options.clone(),
-                    inspection: st.inspection && !php_mode,
+                    inspection: st.inspection,
                 });
             }
             if let Err(error) = structural::save_library(&library_path, &library) {
@@ -489,6 +500,24 @@ impl IdeApp {
         } else {
             self.focus_editor = true;
         }
+    }
+}
+
+fn filter_names(pattern: &str, php: bool) -> Vec<String> {
+    if php {
+        return rustphp_search::php_structural::compile(pattern, &PatternOptions::default())
+            .map(|pattern| pattern.placeholder_names())
+            .unwrap_or_default();
+    }
+    #[cfg(feature = "python")]
+    {
+        structural::compile(pattern, &PatternOptions::default())
+            .map(|pattern| pattern.placeholder_names())
+            .unwrap_or_default()
+    }
+    #[cfg(not(feature = "python"))]
+    {
+        Vec::new()
     }
 }
 
@@ -538,7 +567,6 @@ pub(super) fn structural_library_path() -> PathBuf {
     Settings::config_dir().join("structural-templates.json")
 }
 
-#[cfg(feature = "python")]
 fn optional_filter(ui: &mut egui::Ui, label: &str, value: &mut Option<String>) {
     ui.horizontal(|ui| {
         ui.label(label);

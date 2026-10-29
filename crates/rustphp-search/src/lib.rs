@@ -7,6 +7,8 @@
 //! UI thread.
 
 pub mod code_vision;
+pub mod php_structural;
+mod structural_script;
 pub mod file_search;
 mod index;
 pub use file_search::ContextFilter;
