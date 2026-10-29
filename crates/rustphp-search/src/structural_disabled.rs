@@ -47,6 +47,8 @@ impl Default for Constraint {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PatternOptions {
+    /// Explicit template language; absent preserves legacy Python libraries.
+    pub language: Option<String>,
     pub constraints: HashMap<String, Constraint>,
 }
 
@@ -87,6 +89,9 @@ fn validate_library(templates: &[Template]) -> Result<(), String> {
     }
     let mut names = HashSet::new();
     for template in templates {
+        if template.options.language.as_deref() == Some("php") {
+            crate::php_structural::compile(&template.pattern, &template.options)?;
+        }
         if template.name.trim().is_empty()
             || template.name.len() > 256
             || !names.insert(&template.name)
@@ -168,6 +173,7 @@ pub fn library_key(templates: &[Template]) -> Vec<u8> {
                 template.inspection,
                 template.replace,
                 constraints,
+                &template.options.language,
             )
         })
         .collect();
