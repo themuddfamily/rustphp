@@ -1,0 +1,589 @@
+//! Source-mapped, analysis-only PHP projection of Blade. Host bytes and the
+//! Blade CST are never changed. Generated delimiters have no source location.
+use super::{tokenize, BladeKind};
+use rustphp_core::{CancellationToken, TextRange, TextSize};
+
+#[derive(Clone, Debug)]
+pub struct Segment {
+    pub host: TextRange,
+    pub php: TextRange,
+}
+#[derive(Clone, Debug)]
+pub struct Projection {
+    pub text: String,
+    pub segments: Vec<Segment>,
+}
+fn range(start: usize, end: usize) -> TextRange {
+    TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32))
+}
+impl Projection {
+    fn generated(&mut self, text: &str) {
+        self.text.push_str(text);
+    }
+    fn copy(&mut self, source: &str, start: usize, end: usize) {
+        if start > end {
+            return;
+        }
+        let at = self.text.len();
+        self.text.push_str(&source[start..end]);
+        self.segments.push(Segment {
+            host: range(start, end),
+            php: range(at, self.text.len()),
+        });
+    }
+    pub fn host_to_php(&self, offset: TextSize) -> Option<TextSize> {
+        self.segments
+            .iter()
+            .find(|s| s.host.contains_inclusive(offset))
+            .map(|s| s.php.start() + (offset - s.host.start()))
+    }
+    pub fn php_to_host(&self, offset: TextSize) -> Option<TextSize> {
+        self.segments
+            .iter()
+            .find(|s| s.php.contains_inclusive(offset))
+            .map(|s| s.host.start() + (offset - s.php.start()))
+    }
+    /// Only contiguous copied bytes may be edited or reported. Crossing a
+    /// generated delimiter/another fragment is always rejected.
+    pub fn host_range(&self, php: TextRange) -> Option<TextRange> {
+        self.segments
+            .iter()
+            .find(|s| s.php.contains_range(php))
+            .map(|s| {
+                TextRange::new(
+                    s.host.start() + (php.start() - s.php.start()),
+                    s.host.start() + (php.end() - s.php.start()),
+                )
+            })
+    }
+    pub fn php_range(&self, host: TextRange) -> Option<TextRange> {
+        self.segments
+            .iter()
+            .find(|s| s.host.contains_range(host))
+            .map(|s| {
+                TextRange::new(
+                    s.php.start() + (host.start() - s.host.start()),
+                    s.php.start() + (host.end() - s.host.start()),
+                )
+            })
+    }
+}
+fn annotated_variable(comment: &str) -> Option<&str> {
+    crate::php::phpdoc::scopes(comment)
+        .into_iter()
+        .find(|scope| scope.kind == crate::php::phpdoc::ScopeKind::Variable)
+        .map(|scope| &comment[scope.range])
+}
+fn arguments(text: &str) -> Vec<&str> {
+    use crate::php::PhpTokenKind as K;
+    let code = format!("<?php {text}");
+    let (tokens, _) = crate::php::tokenize(&code);
+    let mut start = 0;
+    let mut depth = 0usize;
+    let mut out = Vec::new();
+    for token in tokens {
+        match token.kind {
+            K::LParen | K::LBracket | K::LBrace => depth += 1,
+            K::RParen | K::RBracket | K::RBrace => depth = depth.saturating_sub(1),
+            K::Comma if depth == 0 => {
+                let at = usize::from(token.range.start()).saturating_sub(6);
+                out.push(text[start..at].trim());
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(text[start..].trim());
+    out
+}
+fn literal(text: &str) -> Option<String> {
+    let quote = text.as_bytes().first().copied()?;
+    if !matches!(quote, b'\'' | b'"') || text.len() < 2 || text.as_bytes().last() != Some(&quote) {
+        return None;
+    }
+    let mut out = String::new();
+    let mut chars = text[1..text.len() - 1].chars();
+    while let Some(c) = chars.next() {
+        if c == '$' && quote == b'"' || c as u32 == u32::from(quote) {
+            return None;
+        }
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let next = chars.next()?;
+        if next == '\\' || next as u32 == u32::from(quote) {
+            out.push(next);
+        } else if quote == b'"'
+            && matches!(
+                next,
+                'n' | 'r' | 't' | 'v' | 'e' | 'f' | 'x' | 'u' | '0'..='7'
+            )
+        {
+            return None;
+        } else {
+            out.push('\\');
+            out.push(next);
+        }
+    }
+    Some(out)
+}
+fn identifier(text: &str) -> bool {
+    !text.is_empty()
+        && text.chars().enumerate().all(|(i, c)| {
+            c == '_' || c.is_alphabetic() || !c.is_ascii() || i > 0 && c.is_ascii_digit()
+        })
+}
+fn import_statement(inner: &str) -> Option<String> {
+    let args = arguments(inner);
+    if args.len() > 2 {
+        return None;
+    }
+    let imported = literal(args[0]).unwrap_or_else(|| args[0].into());
+    if imported.is_empty()
+        || !imported.chars().all(|c| {
+            c.is_alphanumeric()
+                || !c.is_ascii()
+                || matches!(c, '_' | '\\' | '{' | '}' | ',' | ' ' | '\t')
+        })
+    {
+        return None;
+    }
+    let alias = if args.len() == 2 {
+        let alias = literal(args[1])?;
+        if !identifier(&alias) {
+            return None;
+        }
+        format!(" as {alias}")
+    } else {
+        String::new()
+    };
+    let statement = format!("use {imported}{alias};\n");
+    let parsed = crate::php::parse(&format!("<?php {statement}"));
+    if !parsed.errors().is_empty()
+        || parsed
+            .syntax_node()
+            .children()
+            .any(|node| node.kind().node() != Some(crate::php::PhpNodeKind::UseDecl))
+    {
+        return None;
+    }
+    Some(statement)
+}
+fn injected_service(inner: &str) -> Option<String> {
+    let args = arguments(inner);
+    if args.len() != 2 {
+        return None;
+    }
+    let variable = literal(args[0])?;
+    if !identifier(&variable) {
+        return None;
+    }
+    let class = if let Some(class) = literal(args[1]) {
+        format!("\\{}", class.trim_start_matches('\\'))
+    } else {
+        args[1].trim().strip_suffix("::class")?.trim().to_string()
+    };
+    if class.is_empty()
+        || !class
+            .chars()
+            .all(|c| c.is_alphanumeric() || !c.is_ascii() || matches!(c, '_' | '\\'))
+    {
+        return None;
+    }
+    Some(format!("/** @var {class} ${variable} */ ${variable};\n"))
+}
+
+struct Block {
+    end: &'static str,
+    forelse: bool,
+    empty: bool,
+}
+
+/// One projected document retains PHP variables and control flow across all
+/// fragments. Unknown runtime Blade predicates are opaque branches, not true
+/// constants. Partial/malformed blocks recover with unmapped closing syntax.
+pub fn project(source: &str, cancellation: Option<&CancellationToken>) -> Option<Projection> {
+    if source.len() > 2 * 1024 * 1024 || cancellation.is_some_and(CancellationToken::is_cancelled) {
+        return None;
+    }
+    let tokens = tokenize(source);
+    let mut out = Projection {
+        text: "<?php\n".into(),
+        segments: Vec::new(),
+    };
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        if cancellation.is_some_and(CancellationToken::is_cancelled) {
+            return None;
+        }
+        let token = &tokens[i];
+        match token.kind {
+            BladeKind::EchoOpen
+                if !tokens
+                    .get(i + 1)
+                    .is_some_and(|next| next.kind == BladeKind::Php) =>
+            {
+                out.generated("echo ");
+                out.copy(source, token.range.end, token.range.end);
+                out.generated(";\n");
+            }
+            BladeKind::Comment if source[token.range.clone()].ends_with("--}}") => {
+                let inner = &source[token.range.start + 4..token.range.end.saturating_sub(4)];
+                if (inner.contains("@var")
+                    || inner.contains("@phpstan-var")
+                    || inner.contains("@psalm-var"))
+                    && !inner.contains("*/")
+                {
+                    out.generated("/**");
+                    out.copy(
+                        source,
+                        token.range.start + 4,
+                        token.range.end.saturating_sub(4),
+                    );
+                    out.generated("*/\n");
+                    if let Some(variable) = annotated_variable(inner) {
+                        out.generated(variable);
+                        out.generated(";\n");
+                    }
+                }
+            }
+            BladeKind::Php => {
+                let mut start = token.range.start;
+                let mut end = token.range.end;
+                let text = &source[token.range.clone()];
+                let echo = tokens
+                    .get(i.wrapping_sub(1))
+                    .is_some_and(|previous| previous.kind == BladeKind::EchoOpen)
+                    || text.starts_with("<?=");
+                if text.starts_with("<?php") {
+                    start += 5;
+                } else if text.starts_with("<?=") {
+                    start += 3;
+                }
+                if text.ends_with("?>") {
+                    end -= 2;
+                }
+                if echo {
+                    out.generated("echo ");
+                }
+                out.copy(source, start, end);
+                if !echo {
+                    let (php_tokens, _) =
+                        crate::php::tokenize(&format!("<?php {}", &source[start..end]));
+                    if let Some(doc) = php_tokens
+                        .iter()
+                        .rev()
+                        .find(|token| token.kind != crate::php::PhpTokenKind::Whitespace)
+                        .filter(|token| token.kind == crate::php::PhpTokenKind::DocComment)
+                    {
+                        let code = format!("<?php {}", &source[start..end]);
+                        if let Some(variable) = annotated_variable(doc.text(&code)) {
+                            out.generated("\n");
+                            out.generated(variable);
+                        }
+                    }
+                }
+                out.generated("\n;\n");
+            }
+            BladeKind::Directive => {
+                let name = &source[token.range.start + 1..token.range.end];
+                let next = if tokens.get(i + 1).is_some_and(|t| {
+                    t.kind == BladeKind::Text && source[t.range.clone()].trim().is_empty()
+                }) {
+                    i + 2
+                } else {
+                    i + 1
+                };
+                let args = tokens
+                    .get(next)
+                    .filter(|t| t.kind == BladeKind::DirectiveArgs);
+                let inner = args.map(|t| {
+                    let start = t.range.start + 1;
+                    let end = if source.as_bytes().get(t.range.end.wrapping_sub(1)) == Some(&b')') {
+                        t.range.end - 1
+                    } else {
+                        t.range.end
+                    };
+                    (start, end)
+                });
+                let mut consumed = false;
+                if name == "php"
+                    && inner.is_none()
+                    && !tokens
+                        .get(i + 1)
+                        .is_some_and(|next| next.kind == BladeKind::Php)
+                {
+                    out.copy(source, token.range.end, token.range.end);
+                    out.generated("\n;\n");
+                }
+                match name {
+                    "use" if inner.is_some() => {
+                        let (start, end) = inner.unwrap();
+                        if let Some(statement) = import_statement(&source[start..end]) {
+                            out.generated(&statement);
+                        }
+                        consumed = true; // @use's import grammar is not a PHP expression.
+                    }
+                    "inject" if inner.is_some() => {
+                        let (start, end) = inner.unwrap();
+                        out.generated("[");
+                        out.copy(source, start, end);
+                        out.generated("];\n");
+                        if let Some(statement) = injected_service(&source[start..end]) {
+                            out.generated(&statement);
+                        }
+                        consumed = true;
+                    }
+                    "if" | "unless" | "isset" | "empty" if inner.is_some() => {
+                        out.generated(match name {
+                            "unless" => "if (!(",
+                            "isset" => "if (isset(",
+                            "empty" => "if (empty(",
+                            _ => "if ((",
+                        });
+                        let (start, end) = inner.unwrap();
+                        out.copy(source, start, end);
+                        out.generated(")) {\n");
+                        consumed = true;
+                        blocks.push(Block {
+                            end: match name {
+                                "unless" => "endunless",
+                                "isset" => "endisset",
+                                "empty" => "endempty",
+                                _ => "endif",
+                            },
+                            forelse: false,
+                            empty: false,
+                        });
+                    }
+                    "elseif"
+                        if blocks.last().is_some_and(|b| {
+                            !matches!(
+                                b.end,
+                                "endfor" | "endforeach" | "endwhile" | "endswitch" | "endforelse"
+                            )
+                        }) =>
+                    {
+                        out.generated("} elseif (");
+                        if let Some((start, end)) = inner {
+                            out.copy(source, start, end);
+                            consumed = true;
+                        }
+                        out.generated(") {\n");
+                    }
+                    "elseauth" | "elseguest" | "elsecan" | "elsecannot" | "elsecanany"
+                    | "elseenv" | "elseproduction"
+                        if !blocks.is_empty() =>
+                    {
+                        out.generated("} elseif (\\defined('__rustphp_blade_condition')) {\n");
+                        if let Some((start, end)) = inner {
+                            out.generated("[");
+                            out.copy(source, start, end);
+                            out.generated("];\n");
+                            consumed = true;
+                        }
+                    }
+                    "else"
+                        if blocks.last().is_some_and(|b| {
+                            !matches!(
+                                b.end,
+                                "endfor" | "endforeach" | "endwhile" | "endswitch" | "endforelse"
+                            )
+                        }) =>
+                    {
+                        out.generated("} else {\n")
+                    }
+                    "for" | "foreach" | "while" | "switch" | "forelse" if inner.is_some() => {
+                        if name == "forelse" {
+                            out.generated("if (\\defined('__rustphp_blade_nonempty')) { foreach (");
+                        } else {
+                            out.generated(name);
+                            out.generated(" (");
+                        }
+                        let (start, end) = inner.unwrap();
+                        out.copy(source, start, end);
+                        out.generated(") {\n");
+                        consumed = true;
+                        blocks.push(Block {
+                            end: match name {
+                                "for" => "endfor",
+                                "foreach" => "endforeach",
+                                "while" => "endwhile",
+                                "switch" => "endswitch",
+                                _ => "endforelse",
+                            },
+                            forelse: name == "forelse",
+                            empty: false,
+                        });
+                    }
+                    "empty" if blocks.last().is_some_and(|b| b.forelse && !b.empty) => {
+                        out.generated("} } else {\n");
+                        blocks.last_mut().unwrap().empty = true;
+                    }
+                    "case" => {
+                        out.generated("case ");
+                        if let Some((start, end)) = inner {
+                            out.copy(source, start, end);
+                            consumed = true;
+                        }
+                        out.generated(":\n");
+                    }
+                    "default" => out.generated("default:\n"),
+                    "break" | "continue" => {
+                        if let Some((start, end)) = inner {
+                            out.generated("if (");
+                            out.copy(source, start, end);
+                            out.generated(") ");
+                            consumed = true;
+                        }
+                        out.generated(name);
+                        out.generated(";\n");
+                    }
+                    "php" if inner.is_some() => {
+                        let (start, end) = inner.unwrap();
+                        out.copy(source, start, end);
+                        out.generated("\n;\n");
+                        consumed = true;
+                    }
+                    // These blocks conditionally render; their arguments are
+                    // expressions, but no invented PHP callee owns those args.
+                    "auth" | "guest" | "can" | "cannot" | "canany" | "env" | "production"
+                    | "hasSection" | "sectionMissing" | "hasstack" | "error" | "session"
+                    | "context" | "once" | "pushOnce" | "prependOnce" | "pushIf" => {
+                        if let Some((start, end)) = inner {
+                            out.generated("[");
+                            out.copy(source, start, end);
+                            out.generated("];\n");
+                            consumed = true;
+                        }
+                        out.generated("if (\\defined('__rustphp_blade_condition')) {\n");
+                        blocks.push(Block {
+                            end: match name {
+                                "auth" => "endauth",
+                                "guest" => "endguest",
+                                "can" => "endcan",
+                                "cannot" => "endcannot",
+                                "canany" => "endcanany",
+                                "env" => "endenv",
+                                "production" => "endproduction",
+                                "hasSection" | "sectionMissing" | "hasstack" => "endif",
+                                "once" => "endonce",
+                                "pushOnce" => "endPushOnce",
+                                "prependOnce" => "endPrependOnce",
+                                "pushIf" => "endPushIf",
+                                "error" => "enderror",
+                                "session" => "endsession",
+                                _ => "endcontext",
+                            },
+                            forelse: false,
+                            empty: false,
+                        });
+                    }
+                    _ => {
+                        if let Some(index) = blocks.iter().rposition(|block| block.end == name) {
+                            for block in blocks.drain(index..).rev() {
+                                out.generated(if block.forelse && !block.empty {
+                                    "} }\n"
+                                } else {
+                                    "}\n"
+                                });
+                            }
+                        }
+                    }
+                }
+                if let Some((start, end)) = inner {
+                    if !consumed {
+                        out.generated("[");
+                        out.copy(source, start, end);
+                        out.generated("];\n");
+                    }
+                    i = next;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    for block in blocks.into_iter().rev() {
+        out.generated(if block.forelse && !block.empty {
+            "} }\n"
+        } else {
+            "}\n"
+        });
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fragments_keep_control_flow_and_exact_utf8_crlf_mapping() {
+        let host="@php\r\n$users = lookup();\r\n@endphp\r\n@foreach($users as $user)\r\n@if($user !== null) {{ $user->name }} @endif\r\n@endforeach";
+        let projected = project(host, None).unwrap();
+        assert!(projected.text.contains("foreach ($users as $user)"));
+        assert!(projected.text.contains("if (($user !== null))"));
+        for segment in &projected.segments {
+            assert_eq!(&host[segment.host], &projected.text[segment.php]);
+        }
+        let at = TextSize::new(host.find("$user->name").unwrap() as u32);
+        assert_eq!(
+            projected.php_to_host(projected.host_to_php(at).unwrap()),
+            Some(at)
+        );
+        assert!(projected
+            .host_range(range(0, projected.text.len()))
+            .is_none());
+    }
+    #[test]
+    fn markup_escaped_and_verbatim_are_not_php() {
+        let host="<p>text</p>{{-- $secret --}} @{{ $escaped }} @verbatim {{ $raw }} @endverbatim {{ $real }}";
+        let projected = project(host, None).unwrap();
+        for ignored in ["secret", "escaped", "raw"] {
+            assert!(!projected.text.contains(ignored));
+        }
+        assert!(projected.text.contains("$real"));
+    }
+    #[test]
+    fn empty_and_partial_fragments_are_editable_without_mapping_markup() {
+        for host in ["{{}}", "{{", "@php@endphp", "@php"] {
+            let projected = project(host, None).unwrap();
+            assert!(projected
+                .segments
+                .iter()
+                .any(|segment| segment.host.is_empty()));
+        }
+        for host in ["{{--", "{{-- @var", "@verbatim {{ $raw }}"] {
+            let _ = project(host, None);
+        }
+    }
+    #[test]
+    fn static_import_contracts_and_services_do_not_copy_import_wrappers() {
+        let host="@use('App\\Models\\{User, Flight}') @use(function App\\Helpers\\format_money, 'money') @inject('metrics', 'App\\Metrics') {{ money($metrics) }}";
+        let projected = project(host, None).unwrap();
+        assert!(projected.text.contains("use App\\Models\\{User, Flight};"));
+        assert!(projected
+            .text
+            .contains("use function App\\Helpers\\format_money as money;"));
+        assert!(projected.text.contains("@var \\App\\Metrics $metrics"));
+        assert!(projected
+            .host_to_php(TextSize::new(host.find("App\\Models").unwrap() as u32))
+            .is_none());
+        for segment in &projected.segments {
+            assert_eq!(&host[segment.host], &projected.text[segment.php]);
+        }
+    }
+    #[test]
+    fn forelse_and_partial_blocks_recover_without_mapped_wrappers() {
+        for host in [
+            "@forelse($rows as $row){{ $row }}@empty none @endforelse",
+            "@if($x){{ $x->",
+            "@unless($x) a @else b @endunless",
+        ] {
+            let projected = project(host, None).unwrap();
+            assert!(projected.host_range(range(0, 5)).is_none());
+        }
+    }
+}

@@ -117,6 +117,8 @@ pub(super) struct CrossFileIntention {
 
 #[derive(Default)]
 pub(super) struct PhpInspections {
+    scope_root: Option<PathBuf>,
+    blade_dependencies: u64,
     /// The semantic database for one PHP index generation.
     db: Option<(u64, Arc<PhpDb>)>,
     job: Option<Job>,
@@ -276,7 +278,7 @@ impl IdeApp {
         self.php_inspections.options = None;
         self.php_inspections.shown = None;
         for tab in &mut self.tabs {
-            if tab.state.language == Language::Php {
+            if matches!(tab.state.language, Language::Php | Language::Blade) {
                 tab.state.semantic_version = None;
             }
         }
@@ -335,12 +337,45 @@ impl IdeApp {
                 }
             }
         }
-        let native = self.settings.php_language_server.native_inspections;
+        let scope_root = self.project.as_ref().map(|project| project.root.clone());
+        if self.php_inspections.scope_root != scope_root {
+            if let Some((_, _, _, _, handle)) = self.php_inspections.job.take() {
+                handle.cancel();
+            }
+            self.php_inspections.shown = None;
+            self.php_inspections.db = None;
+            self.php_inspections.options = None;
+            self.php_inspections.scope_root = scope_root;
+        }
         let Some(tab) = self.tabs.get(i) else { return };
+        let blade = tab.state.language == Language::Blade;
+        let native = self.settings.php_language_server.native_inspections || blade;
+        if blade {
+            use std::hash::{Hash, Hasher};
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            for tab in &self.tabs {
+                if tab.state.language == Language::Php {
+                    tab.state.path.hash(&mut hash);
+                    tab.state.doc.version().hash(&mut hash);
+                    tab.state.doc.identity().hash(&mut hash);
+                }
+            }
+            let dependencies = hash.finish();
+            if self.php_inspections.blade_dependencies != dependencies {
+                self.php_inspections.blade_dependencies = dependencies;
+                self.php_inspections.shown = None;
+                if let Some((_, _, _, _, handle)) = self.php_inspections.job.take() {
+                    handle.cancel();
+                }
+            }
+        }
+        let tab = &self.tabs[i];
         let Some(path) = tab.state.path.clone() else {
             return;
         };
-        if tab.state.is_large_file() || tab.state.language != Language::Php {
+        if tab.state.is_large_file()
+            || !matches!(tab.state.language, Language::Php | Language::Blade)
+        {
             return;
         }
         let version = tab.state.doc.version();
@@ -366,7 +401,9 @@ impl IdeApp {
                             .map(|p| (p.diagnostic.range, p.fixes.clone())),
                     );
                     diagnostics.extend(problems.into_iter().map(|p| p.diagnostic));
-                    diagnostics.extend(self.php_sql_diagnostics(i));
+                    if !blade {
+                        diagnostics.extend(self.php_sql_diagnostics(i));
+                    }
                     self.tabs[i].state.set_prose_diagnostics(diagnostics, fixes);
                     self.php_inspections.shown = Some(shown);
                 }
@@ -384,10 +421,32 @@ impl IdeApp {
         }
         let text = self.tabs[i].state.doc.text();
         // Without an index yet: parser errors and spelling only.
-        let db = if native { self.php_index_db() } else { None };
-        if let Some(db) = &db {
-            db.set_overlay(path.clone(), &text);
+        let db = if blade {
+            Some(self.php_db())
+        } else if native {
+            self.php_index_db()
+        } else {
+            None
+        };
+        if !blade {
+            if let Some(db) = &db {
+                db.set_overlay(path.clone(), &text);
+            }
         }
+        let overlays: Vec<_> = if blade {
+            self.tabs
+                .iter()
+                .filter(|tab| tab.state.language == Language::Php && !tab.state.is_large_file())
+                .filter_map(|tab| Some((tab.state.path.clone()?, tab.state.doc.text())))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let extensions = if blade {
+            self.php_framework_extensions()
+        } else {
+            Vec::new()
+        };
         let policy = self.php_policy();
         let options = self.php_options();
         let job_path = path.clone();
@@ -397,17 +456,63 @@ impl IdeApp {
             .spawn(move |progress| {
                 let mut options = (*options).clone();
                 options.cancellation = Some(progress.token().clone());
-                let problems = match &db {
-                    Some(db) => inspect_php(db, &job_path, policy.as_ref(), "", &options),
-                    None => Vec::new(),
+                let session = if blade {
+                    db.as_ref().and_then(|db| {
+                        rustphp_semantic::php::blade::Session::new(
+                            db.source().clone(),
+                            &job_path,
+                            &text,
+                            &overlays,
+                            extensions,
+                            options.cancellation.as_ref(),
+                        )
+                    })
+                } else {
+                    None
+                };
+                let problems = if blade {
+                    session
+                        .as_ref()
+                        .map(|session| {
+                            super::php_native_ui::blade::mapped_problems(
+                                session,
+                                inspect_php(
+                                    &session.db,
+                                    &session.path,
+                                    policy.as_ref(),
+                                    "",
+                                    &options,
+                                ),
+                            )
+                        })
+                        .unwrap_or_default()
+                } else {
+                    match &db {
+                        Some(db) => inspect_php(db, &job_path, policy.as_ref(), "", &options),
+                        None => Vec::new(),
+                    }
                 };
                 let typos = dictionary
                     .map(|dictionary| {
-                        rustphp_spell::check_php(
-                            &text,
+                        let source = session
+                            .as_ref()
+                            .map_or(text.as_str(), |session| session.projection.text.as_str());
+                        let typos = rustphp_spell::check_php(
+                            source,
                             &dictionary,
                             rustphp_spell::CheckOptions::default(),
-                        )
+                        );
+                        if let Some(session) = &session {
+                            typos
+                                .into_iter()
+                                .filter_map(|mut typo| {
+                                    typo.range = session.projection.host_range(typo.range)?;
+                                    Some(typo)
+                                })
+                                .collect()
+                        } else {
+                            typos
+                        }
                     })
                     .unwrap_or_default();
                 progress.check()?;

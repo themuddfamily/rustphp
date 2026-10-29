@@ -29,6 +29,9 @@ pub(super) fn method_match_prefix(prefix: &str) -> &str {
     &prefix[start..]
 }
 
+#[path = "blade_php_ui.rs"]
+pub(super) mod blade;
+
 impl IndexHandle for crate::php_index::PhpIndexBuild {
     fn php_index(&self) -> &rustphp_index::php::PhpIndex {
         &self.index
@@ -173,6 +176,19 @@ impl IdeApp {
     /// Ctrl+Space / Ctrl+Shift+Space / the auto-popup in a PHP editor.
     /// True when the native engine owns the request (also with no items).
     pub(super) fn open_php_completion(&mut self, explicit: bool, smart: bool) -> bool {
+        // Blade's directive/view-name provider owns its specific strings and
+        // markup contexts before generic PHP-expression completion.
+        if !smart
+            && self
+                .active
+                .is_some_and(|i| self.tabs[i].state.language == Language::Blade)
+            && self.open_template_php_completion(explicit)
+        {
+            return true;
+        }
+        if self.blade_php_completion(explicit, smart) {
+            return true;
+        }
         let Some(i) = self.php_native_tab() else {
             return false;
         };
@@ -345,6 +361,9 @@ impl IdeApp {
 
     /// Parameter Info (Ctrl+P, or after typing `(`/`,`) in a PHP editor.
     pub(super) fn php_parameter_info(&mut self, explicit: bool) -> bool {
+        if self.blade_php_parameter_info(explicit) {
+            return true;
+        }
         let Some(i) = self.php_native_tab() else {
             return false;
         };
@@ -391,7 +410,9 @@ impl IdeApp {
         typed: &str,
         caret_rect: Option<Rect>,
     ) {
-        if self.active != Some(i) || self.php_native_tab() != Some(i) {
+        if self.active != Some(i)
+            || (self.php_native_tab() != Some(i) && self.tabs[i].state.language != Language::Blade)
+        {
             return;
         }
         let tab = &self.tabs[i];
@@ -416,6 +437,13 @@ impl IdeApp {
 
     /// Quick Documentation (Ctrl+Q) in a PHP editor.
     pub(super) fn php_native_documentation(&mut self) -> bool {
+        if let Some(i) = self
+            .active
+            .filter(|i| self.tabs[*i].state.language == Language::Blade)
+        {
+            let caret = self.tabs[i].state.primary().head();
+            return self.blade_php_documentation(i, caret);
+        }
         let Some(i) = self.php_native_tab() else {
             return false;
         };

@@ -393,7 +393,7 @@ impl IdeApp {
             self.documentation.shown_hover = None;
             return;
         };
-        let php = self.tabs[i].state.language == Language::Php;
+        let php = matches!(self.tabs[i].state.language, Language::Php | Language::Blade);
         let start = if php {
             self.php_hover_target(i, offset)
         } else {

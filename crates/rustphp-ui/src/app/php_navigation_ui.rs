@@ -12,7 +12,7 @@ use rustphp_syntax::php::{PhpNodeKind as N, PhpTokenKind as T};
 
 /// The declaration a string literal names: a class, `Class::method`, or a
 /// method of a callable array's object.
-fn string_target(
+pub(super) fn string_target(
     db: &PhpDb,
     path: &Path,
     root: &rustphp_syntax::php::PhpSyntaxNode,
@@ -361,7 +361,7 @@ fn pest_expectation_target(
 
 /// The first definition of `$name` in the function around `node` (a
 /// parameter, `use` import or the first assignment).
-fn variable_definition(
+pub(super) fn variable_definition(
     node: &rustphp_syntax::php::PhpSyntaxNode,
     name: &str,
 ) -> Option<rustphp_core::TextRange> {
@@ -419,6 +419,9 @@ impl IdeApp {
 
     /// Native Go to Declaration in PHP editors; `false` when not handled.
     pub(super) fn php_native_declaration(&mut self, offset: TextSize) -> bool {
+        if self.blade_php_declaration(offset, false) {
+            return true;
+        }
         let Some(i) = self.php_native_nav_tab() else {
             return false;
         };
@@ -481,6 +484,13 @@ impl IdeApp {
 
     /// Native Go to Type Declaration in PHP editors.
     pub(super) fn php_native_type_declaration(&mut self) -> bool {
+        if let Some(i) = self
+            .active
+            .filter(|i| self.tabs[*i].state.language == Language::Blade)
+        {
+            let caret = self.tabs[i].state.primary().head();
+            return self.blade_php_declaration(caret, true);
+        }
         let Some(i) = self.php_native_nav_tab() else {
             return false;
         };

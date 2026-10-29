@@ -467,6 +467,23 @@ impl IdeApp {
     /// Hover documentation in a PHP editor: the identifier at `offset` and
     /// its documentation from the native engine.
     pub(super) fn php_hover_target(&self, i: usize, offset: TextSize) -> Option<TextSize> {
+        if self.tabs[i].state.language == Language::Blade {
+            let text = self.tabs[i].state.doc.text();
+            let projection = rustphp_syntax::blade::php::project(&text, None)?;
+            let at = projection.host_to_php(offset)?;
+            let (tokens, _) = rustphp_syntax::php::tokenize(&projection.text);
+            let token = tokens.iter().find(|token| token.range.contains(at))?;
+            use rustphp_syntax::php::PhpTokenKind as K;
+            if !matches!(
+                token.kind,
+                K::String | K::Variable | K::NameQualified | K::NameFullyQualified
+            ) {
+                return None;
+            }
+            return projection
+                .host_range(token.range)
+                .map(|range| range.start());
+        }
         if !self.php_tab(i) || !self.settings.php_language_server.native_code_insight() {
             return None;
         }
@@ -486,6 +503,10 @@ impl IdeApp {
     }
 
     pub(super) fn php_hover_documentation(&mut self, i: usize, offset: TextSize) {
+        if self.tabs[i].state.language == Language::Blade {
+            self.blade_php_documentation(i, offset);
+            return;
+        }
         let path = self.tabs[i]
             .state
             .path
