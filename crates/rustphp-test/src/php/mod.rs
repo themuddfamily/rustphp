@@ -8,6 +8,7 @@
 //! * Pest: `tests/Feature/X.php::it adds`, inside `describe('math')` blocks
 //!   `tests/Feature/X.php::math::it adds`, datasets `…::it adds["(1, 2)"]`.
 pub mod discover;
+pub mod profile;
 pub mod related;
 pub mod report;
 pub mod settings;
@@ -73,6 +74,8 @@ pub struct PhpTestOptions {
     /// Run with coverage through this driver, writing Clover XML to `coverage_file`.
     pub coverage: Option<CoverageDriver>,
     pub coverage_file: Option<PathBuf>,
+    /// IDE-owned Xdebug profile output directory (local PHPUnit/Pest only).
+    pub profile_dir: Option<PathBuf>,
     /// Pest `--parallel` / ParaTest (`vendor/bin/paratest`) for PHPUnit.
     pub parallel: bool,
     /// Debug seam (the Xdebug client is owned by the debugger): load Xdebug in
@@ -281,6 +284,7 @@ pub fn command_args(
     options: &PhpTestOptions,
     xdebug_loaded: bool,
 ) -> anyhow::Result<PhpCommand> {
+    profile::validate(framework, options, extra_args)?;
     let mut program = php.to_path_buf();
     let mut args: Vec<String> = Vec::new();
     let mut env: Vec<(String, String)> = Vec::new();
@@ -309,6 +313,13 @@ pub fn command_args(
             format!("-dxdebug.idekey={key}"),
         ]);
         env.push(("XDEBUG_MODE".into(), mode.into()));
+    }
+    if let Some(directory) = &options.profile_dir {
+        args.extend(rustphp_run::php::xdebug_profile::profile_options(
+            directory,
+            !xdebug_loaded,
+        ));
+        env.push(("XDEBUG_MODE".into(), "profile".into()));
     }
     match (options.coverage, options.debug.is_some()) {
         (Some(CoverageDriver::Xdebug), false) => {
@@ -446,7 +457,13 @@ pub(crate) fn start(
         .filter(|i| !i.target.is_remote())
         .map(|i| i.php_prefix(false).into_iter().skip(1).collect())
         .unwrap_or_default();
-    let xdebug_loaded = (php_options.coverage == Some(CoverageDriver::Xdebug)
+    if php_options.profile_dir.is_some() {
+        profile::validate(framework, &php_options, extra_args)?;
+        anyhow::ensure!(remote.is_none(), "PHP test profiling currently supports local interpreters; remote snapshot collection is not available");
+        std::fs::create_dir_all(php_options.profile_dir.as_ref().unwrap())?;
+    }
+    let xdebug_loaded = (php_options.profile_dir.is_some()
+        || php_options.coverage == Some(CoverageDriver::Xdebug)
         || php_options.debug.is_some())
         && remote.is_none()
         && has_module(&local_php, &interpreter_options, "xdebug");
@@ -515,6 +532,11 @@ pub(crate) fn start(
         None => (program, args, cwd, env),
     };
     env.extend(options.env.iter().cloned());
+    // A launch environment must not silently disable the requested profiler.
+    if php_options.profile_dir.is_some() {
+        env.push(("XDEBUG_MODE".into(), "profile".into()));
+    }
+
     let command_line = std::iter::once(program.to_string_lossy().into_owned())
         .chain(args.iter().cloned())
         .map(|a| quote(&a))

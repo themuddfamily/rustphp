@@ -22,9 +22,20 @@ static NEXT_PHP_COVERAGE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::A
 pub(crate) struct PhpTests {
     /// Clover file of a running "Run with Coverage" and its suite name.
     coverage: Option<(PathBuf, String)>,
+    profile: Option<TestProfile>,
     create: Option<CreateTest>,
     /// Settings › PHP › Test Frameworks being edited, per project root.
     settings: Option<(PathBuf, PhpTestFrameworks)>,
+}
+
+struct TestProfile {
+    root: PathBuf,
+    directory: PathBuf,
+    name: String,
+    epoch: u64,
+    previous_report: Option<rustphp_run::profile::ProfileReport>,
+    receiver:
+        Option<std::sync::mpsc::Receiver<Result<rustphp_run::profile::ProfileReport, String>>>,
 }
 
 struct CreateTest {
@@ -50,6 +61,8 @@ impl IdeApp {
             let _ = std::fs::create_dir_all(parent);
         }
         let _ = std::fs::remove_file(&file);
+        self.php_tests.profile = None;
+        php.profile_dir = None;
         php.coverage = Some(driver);
         php.coverage_file = Some(file.clone());
         php.debug = None;
@@ -70,7 +83,10 @@ impl IdeApp {
         else {
             return false;
         };
-        if !matches!(mode, RunMode::Run | RunMode::Debug | RunMode::Coverage) {
+        if !matches!(
+            mode,
+            RunMode::Run | RunMode::Debug | RunMode::Coverage | RunMode::Profile
+        ) {
             self.set_status(format!("{} is not available for PHP tests", mode.label()));
             return true;
         }
@@ -107,6 +123,12 @@ impl IdeApp {
         if mode == RunMode::Debug {
             php.debug = Some(self.php_test_debug_started(&cfg.name));
         }
+        if mode == RunMode::Profile {
+            if let Err(error) = self.configure_php_test_profile(&cfg.name, &root, &mut php) {
+                self.set_status(error);
+                return true;
+            }
+        }
         let launch = self.launch_cfg(cfg);
         let (env, errors) = launch.load_env(&root);
         if let Some(error) = errors.into_iter().next() {
@@ -137,7 +159,10 @@ impl IdeApp {
                 .start_with(framework, &interpreter, &root, targets, args, options)
         {
             self.php_tests.coverage = None;
+            self.php_tests.profile = None;
             self.set_status(error);
+        } else if let Some(profile) = &mut self.php_tests.profile {
+            profile.epoch = self.test_panel.next_id;
         }
         true
     }
@@ -145,12 +170,8 @@ impl IdeApp {
     /// The Tests tool window's Coverage action reuses the PHP runner and
     /// imports its Clover report; it must not launch Python's coverage.py.
     pub(super) fn measure_php_tests(&mut self, last: LastRun, targets: Vec<String>, profile: bool) {
-        if profile {
-            self.set_status("Profile a PHP Script configuration; PHP test profiling from the Tests tool window is not available");
-            return;
-        }
         if self.project_safe_mode() {
-            self.set_status("Trust the project before running tests with coverage");
+            self.set_status("Trust the project before measuring tests");
             return;
         }
         if !self.save_all() {
@@ -159,11 +180,22 @@ impl IdeApp {
         let mut options = last.options.clone();
         let driver = PhpTestFrameworks::load(&last.root).coverage_driver;
         let name = format!("{} tests", last.framework.label());
-        self.configure_php_test_coverage(
-            &name,
-            options.php.get_or_insert_with(PhpTestOptions::default),
-            driver,
-        );
+        if profile {
+            if let Err(error) = self.configure_php_test_profile(
+                &name,
+                &last.root,
+                options.php.get_or_insert_with(PhpTestOptions::default),
+            ) {
+                self.set_status(error);
+                return;
+            }
+        } else {
+            self.configure_php_test_coverage(
+                &name,
+                options.php.get_or_insert_with(PhpTestOptions::default),
+                driver,
+            );
+        }
         self.bottom = Some(BottomTool::Tests);
         if let Err(error) = self.test_panel.start_with(
             last.framework,
@@ -176,7 +208,87 @@ impl IdeApp {
             if let Some((file, _)) = self.php_tests.coverage.take() {
                 let _ = std::fs::remove_file(file);
             }
+            self.php_tests.profile = None;
             self.set_status(error);
+        } else if let Some(profile) = &mut self.php_tests.profile {
+            profile.epoch = self.test_panel.next_id;
+        }
+    }
+
+    fn configure_php_test_profile(
+        &mut self,
+        name: &str,
+        root: &Path,
+        php: &mut PhpTestOptions,
+    ) -> Result<(), String> {
+        if self.profiler_panel.is_running() {
+            return Err("Wait for the active profiler before profiling tests".into());
+        }
+        let directory = Settings::system_dir().join("php-test-profiles");
+        std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+        let temporary = tempfile::Builder::new()
+            .prefix("session-")
+            .tempdir_in(directory)
+            .map_err(|e| e.to_string())?;
+        let directory = temporary.keep();
+        php.coverage = None;
+        php.coverage_file = None;
+        php.debug = None;
+        php.profile_dir = Some(directory.clone());
+        self.php_tests.coverage = None;
+        self.php_tests.profile = Some(TestProfile {
+            root: root.into(),
+            directory,
+            name: name.into(),
+            epoch: self.test_panel.next_id,
+            previous_report: self.profiler_panel.report.clone(),
+            receiver: None,
+        });
+        Ok(())
+    }
+
+    fn poll_php_test_profile(&mut self) {
+        let Some(mut profile) = self.php_tests.profile.take() else {
+            return;
+        };
+        if self.project_root() != profile.root
+            || self.test_panel.next_id != profile.epoch
+            || self.project_safe_mode()
+        {
+            return;
+        }
+        if self.test_panel.is_running() {
+            self.php_tests.profile = Some(profile);
+            return;
+        }
+        if profile.receiver.is_none() {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let directory = profile.directory.clone();
+            std::thread::spawn(move || {
+                let result =
+                    rustphp_test::php::profile::load_report(&directory).map_err(|e| e.to_string());
+                let _ = sender.send(result);
+            });
+            profile.receiver = Some(receiver);
+        }
+        let result = profile.receiver.as_ref().unwrap().try_recv();
+        match result {
+            Ok(Ok(report)) => {
+                if self.profiler_panel.is_running()
+                    || self.profiler_panel.report != profile.previous_report
+                {
+                    self.set_status("Test profiling completed; a newer Profiler view is active. Open the saved test snapshot to inspect it");
+                    return;
+                }
+                self.profiler_panel
+                    .show_report(report, format!("Xdebug test profile: {}", profile.name));
+                self.bottom = Some(BottomTool::Profiler);
+            }
+            Ok(Err(error)) => self.set_status(format!("Cannot profile PHP tests: {error}")),
+            Err(std::sync::mpsc::TryRecvError::Empty) => self.php_tests.profile = Some(profile),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.set_status("Test profile import ended unexpectedly")
+            }
         }
     }
 
@@ -202,6 +314,8 @@ impl IdeApp {
         let mut options = last.options.clone();
         let mut php = options.php.clone().unwrap_or_default();
         php.coverage = None;
+        php.profile_dir = None;
+        self.php_tests.profile = None;
         php.debug = Some(self.php_test_debug_started(&id));
         options.php = Some(php);
         if let Err(error) = self.test_panel.start_with(
@@ -218,6 +332,7 @@ impl IdeApp {
 
     /// Per frame: import the Clover report once a "Run with Coverage" test run ends.
     pub(super) fn poll_php_test_coverage(&mut self) {
+        self.poll_php_test_profile();
         if self.test_panel.is_running() {
             return;
         }
