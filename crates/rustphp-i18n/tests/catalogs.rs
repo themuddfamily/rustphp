@@ -951,3 +951,171 @@ fn php_settings_literals_have_complete_catalogs_and_keep_protocol_tokens() {
         }
     }
 }
+
+#[test]
+fn php_pages_and_dynamic_style_options_have_complete_catalogs() {
+    let ui = support::ui_crate_dir();
+    let read = |path: &std::path::Path| std::fs::read_to_string(path).unwrap();
+    let mut keys = Vec::new();
+    for entry in std::fs::read_dir(ui.join("src/app")).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy();
+        if (name.starts_with("php") && name.ends_with(".rs"))
+            || matches!(name.as_ref(), "laravel_ui.rs" | "composer_ui.rs")
+        {
+            keys.extend(support::tr_calls(&tokenize(&read(&path))));
+        }
+    }
+    for path in ["src/composer_panel.rs", "src/run_config_dialog/php_form.rs"] {
+        keys.extend(support::tr_calls(&tokenize(&read(&ui.join(path)))));
+    }
+    let settings = tokenize(&read(&ui.join("src/app/php_settings_ui.rs")));
+    keys.extend(support::fn_strings(&settings, "PhpSection", "summary"));
+    keys.extend(support::fn_strings(&settings, "AddKind", "label"));
+    // Interpreter field/inspection row labels are passed through translating closures.
+    keys.extend(settings.iter().filter_map(|token| match token {
+        Tok::Str(label)
+            if label.ends_with(':')
+                && label.len() < 90
+                && label.chars().next().is_some_and(char::is_uppercase) =>
+        {
+            Some(label.clone())
+        }
+        _ => None,
+    }));
+    let style = tokenize(&read(
+        &support::crate_dir().join("../rustphp-settings/src/php_style.rs"),
+    ));
+    keys.extend(support::fn_strings(&style, "Tab", "label"));
+    // options! rows: XML key, section, tab, translated group, translated label.
+    let mut options = 0;
+    for row in style.windows(9) {
+        if let [Tok::Str(xml), Tok::Punct(','), Tok::Ident(_), Tok::Punct(','), Tok::Ident(_), Tok::Punct(','), Tok::Str(group), Tok::Punct(','), Tok::Str(label)] =
+            row
+        {
+            if xml
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit())
+            {
+                options += 1;
+                keys.extend(
+                    [group, label]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .cloned(),
+                );
+            }
+        }
+    }
+    assert!(
+        options >= 140,
+        "PHP style option extraction must remain active"
+    );
+    let arrangement = tokenize(&read(&ui.join("src/app/php_code_style_ui.rs")));
+    for row in arrangement.windows(3) {
+        if let [Tok::Punct('='), Tok::Punct('>'), Tok::Str(label)] = row {
+            keys.push(label.clone());
+        }
+    }
+    let project_types = tokenize(&read(
+        &support::crate_dir().join("../rustphp-project/src/php/project_types.rs"),
+    ));
+    keys.extend(support::fn_strings(
+        &project_types,
+        "PhpProjectType",
+        "description",
+    ));
+    let ini = tokenize(&read(
+        &support::crate_dir().join("../rustphp-project/src/php_config/ini.rs"),
+    ));
+    let mut templates = 0;
+    for row in ini.windows(5) {
+        if let [Tok::Punct('('), Tok::Str(title), Tok::Punct(','), Tok::Ident(function), Tok::Punct('(')] =
+            row
+        {
+            if function == "section" {
+                templates += 1;
+                keys.push(title.clone());
+            }
+        }
+    }
+    assert!(
+        templates >= 6,
+        "Xdebug template title extraction must remain active"
+    );
+    let debug = tokenize(&read(
+        &support::crate_dir().join("../rustphp-debug/src/php/launch.rs"),
+    ));
+    keys.extend(support::const_strings(&debug, "INSTALL_XDEBUG_HINT"));
+    keys.extend([
+        "Docker volume", "Start debugger", "Stop debugger", "Debug this page",
+        "PHP unchecked exceptions",
+        "Fully qualified exception base classes; subclasses also need no @throws. Empty means all exceptions are checked.",
+        "Restore default unchecked exceptions",
+        "Wait for the active profiler before profiling tests",
+        "Test profiling completed; a newer Profiler view is active. Open the saved test snapshot to inspect it",
+        "Xdebug PHP test profile: {path}", "Cannot profile PHP tests: {error}",
+        "Test profile import ended unexpectedly",
+    ].into_iter().map(str::to_owned));
+    keys.sort();
+    keys.dedup();
+    for code in std::iter::once("en").chain(COMPLETE_LOCALES.iter().copied()) {
+        let catalog = catalog_map(code);
+        for key in &keys {
+            assert!(
+                is_translated(catalog.get(key)),
+                "{code}: missing PHP vocabulary {key:?}"
+            );
+            let Some(Entry::Text(text)) = catalog.get(key) else {
+                continue;
+            };
+            for token in [
+                "{path}",
+                "{error}",
+                "@formatter:off",
+                "@formatter:on",
+                "@throws",
+                "@return void",
+                "Docker Compose",
+                "Composer",
+                "Artisan",
+                "Doctrine ORM",
+                "Laravel",
+                "Sail",
+                "DDEV",
+                "Lando",
+                "Dev Container",
+                "PHPUnit",
+                "Pest",
+                "Codeception",
+                "Behat",
+                "Blade",
+                "Twig",
+                "Smarty",
+                "Phing",
+                "PHPDoc",
+                "composer.json",
+                "_ide_helper.php",
+                ".rustphp.meta.php",
+                "/var/www/html",
+                "PHP_CodeSniffer",
+                "PHP CS Fixer",
+                "PHPStan",
+                "Psalm",
+                "PHP Mess Detector",
+                "Laravel Pint",
+                "Xdebug",
+                "apt install php-xdebug",
+                "pecl install xdebug",
+                "docker-php-ext-enable xdebug",
+                "snake_case",
+            ] {
+                assert_eq!(
+                    key.matches(token).count(),
+                    text.matches(token).count(),
+                    "{code}: PHP vocabulary {key:?} must preserve {token:?}"
+                );
+            }
+        }
+    }
+}
