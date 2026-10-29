@@ -35,6 +35,7 @@ pub fn is_php(path: &Path) -> bool {
 
 /// The PHP engine state shared by the request workers.
 pub struct PhpState {
+    unchecked_exceptions: RwLock<Option<Vec<String>>>,
     action_options: RwLock<crate::php_actions::Options>,
     action_root: RwLock<Option<PathBuf>>,
     presentation: RwLock<crate::php_presentation::Options>,
@@ -61,6 +62,7 @@ const DIAGNOSTIC_CACHE: usize = 512;
 impl PhpState {
     pub fn new(style: PhpStyle, cache_dir: Option<PathBuf>) -> Arc<PhpState> {
         Arc::new(PhpState {
+            unchecked_exceptions: RwLock::new(None),
             action_options: RwLock::new(Default::default()),
             action_root: RwLock::new(None),
             presentation: RwLock::new(crate::php_presentation::Options::default()),
@@ -80,6 +82,7 @@ impl PhpState {
     /// A fresh database when the active project changes; old workers stay isolated.
     pub fn empty_project(&self) -> Arc<PhpState> {
         let state = Self::new(self.style.read().clone(), self.cache_dir.clone());
+        *state.unchecked_exceptions.write() = self.unchecked_exceptions.read().clone();
         *state.action_options.write() = self.action_options.read().clone();
         *state.presentation.write() = self.presentation.read().clone();
         state
@@ -90,8 +93,26 @@ impl PhpState {
         client: &lsp_types::ClientCapabilities,
         settings: &rustphp_settings::Settings,
     ) {
+        self.apply_inspection_settings(settings);
         *self.action_options.write() = crate::php_actions::Options::new(client, settings);
         *self.presentation.write() = crate::php_presentation::Options::new(client, settings);
+    }
+
+    pub fn apply_inspection_settings(&self, settings: &rustphp_settings::Settings) {
+        let configured = Some(settings.inspections.php_unchecked_exceptions.clone());
+        let mut current = self.unchecked_exceptions.write();
+        if *current != configured {
+            *current = configured;
+            *self.generation.write() += 1;
+            self.diagnostics.lock().clear();
+        }
+    }
+
+    fn inspection_options(&self) -> rustphp_analysis::php::Options {
+        rustphp_analysis::php::Options {
+            unchecked_exceptions: self.unchecked_exceptions.read().clone(),
+            ..Default::default()
+        }
     }
 
     pub fn set_action_root(&self, root: Option<&Path>) {
@@ -239,7 +260,7 @@ pub fn diagnostics(
         })
         .collect();
     if out.is_empty() {
-        for p in rustphp_analysis::php::inspect(&db, path) {
+        for p in rustphp_analysis::php::inspect_with(&db, path, &state.inspection_options()) {
             let code = p.diagnostic.code.to_string();
             if rustphp_analysis::php::registry::enabled_by_default(&code) {
                 out.push((
@@ -781,7 +802,7 @@ fn code_actions(
         edit.map(|edit| json!({"title": title, "kind": kind, "edit": edit}))
     };
     if allowed("quickfix") {
-        for problem in rustphp_analysis::php::inspect(db, path) {
+        for problem in rustphp_analysis::php::inspect_with(db, path, &state.inspection_options()) {
             let d = &problem.diagnostic;
             if !rustphp_analysis::php::registry::enabled_by_default(d.code.as_str())
                 || !(d.range.intersect(range).is_some()

@@ -169,3 +169,70 @@ fn ambiguous_global_fallback_and_vendor_and_unresolved_calls_are_skipped() {
     source.insert(caller.clone(), dynamic);
     assert!(unhandled(&db, &caller, &options).is_empty());
 }
+
+#[test]
+fn unchecked_configuration_covers_hierarchy_direct_and_propagated_throws_and_fixes() {
+    let text = include_str!("../../tests/fixtures/phpdoc-unchecked/policy.php");
+    let source = Arc::new(MemorySource::new());
+    source.insert("/runtime/Exceptions.php", "<?php interface Throwable {} class Exception implements Throwable {} class Error implements Throwable {} class RuntimeException extends Exception {}");
+    let path = PathBuf::from("/project/src/policy.php");
+    source.insert(path.clone(), text);
+    let db = PhpDb::new(source);
+    let mut options = Options {
+        composer: ComposerFacts::parse(Path::new("/project"), "{}").map(Arc::new),
+        ..Default::default()
+    };
+    let defaults = unhandled(&db, &path, &options);
+    assert_eq!(defaults.len(), 3, "{defaults:?}");
+    assert!(defaults
+        .iter()
+        .any(|p| p.diagnostic.message.contains("Child")));
+    options.unchecked_exceptions = Some(vec![
+        "Error".into(),
+        "LogicException".into(),
+        "RuntimeException".into(),
+        "\\aPP\\uNCHECKED".into(),
+    ]);
+    let configured = unhandled(&db, &path, &options);
+    assert_eq!(configured.len(), 1, "{configured:?}");
+    assert!(configured[0].diagnostic.message.contains("Checked"));
+    let fixed = rustphp_refactor::php::apply_edits(text, &configured[0].fixes[0].edits);
+    assert!(fixed.contains("@throws Checked"), "{fixed}");
+    assert!(!fixed.contains("@throws Unchecked"));
+    assert!(rustphp_syntax::php::parse(&fixed).errors().is_empty());
+    options.unchecked_exceptions = Some(Vec::new());
+    let checked = unhandled(&db, &path, &options);
+    assert_eq!(checked.len(), 5, "{checked:?}");
+    assert!(checked
+        .iter()
+        .any(|p| p.diagnostic.message.contains("RuntimeException")));
+    let error_call = text.find("errorLeaf();").unwrap();
+    assert!(
+        checked
+            .iter()
+            .any(|p| usize::from(p.diagnostic.range.start()) == error_call
+                && p.diagnostic.message.contains("Error")),
+        "{checked:?}"
+    );
+    let caught_start = text.find("function caught()").unwrap();
+    let caught_end = text.find("function checked()").unwrap();
+    assert!(checked.iter().all(|p| {
+        let at = usize::from(p.diagnostic.range.start());
+        at < caught_start || at >= caught_end
+    }));
+}
+
+#[test]
+fn configured_unchecked_hierarchy_filters_documented_cross_file_calls() {
+    let (source, db, caller, mut options) = project();
+    source.insert("/project/src/unchecked.php", "<?php namespace App; class Unchecked extends \\Exception {} class Child extends Unchecked {} /** @throws Child */ function customLeaf(): void {} ");
+    source.insert(
+        caller.clone(),
+        "<?php namespace App; function customCaller(): void { customLeaf(); }",
+    );
+    assert_eq!(unhandled(&db, &caller, &options).len(), 1);
+    options.unchecked_exceptions = Some(vec!["\\App\\Unchecked".into()]);
+    assert!(unhandled(&db, &caller, &options).is_empty());
+    options.unchecked_exceptions = Some(Vec::new());
+    assert_eq!(unhandled(&db, &caller, &options).len(), 1);
+}

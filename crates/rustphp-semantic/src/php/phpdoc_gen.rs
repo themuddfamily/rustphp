@@ -151,6 +151,7 @@ fn tags_for(
     root: &PhpSyntaxNode,
     decl: &PhpSyntaxNode,
     options: DocOptions,
+    unchecked: &[String],
 ) -> Vec<String> {
     let names = NameContext::at(root, decl.text_range().start());
     match kind(decl) {
@@ -264,6 +265,13 @@ fn tags_for(
                     }
                     let caught = caught_around(&n, decl, &names);
                     for c in classes {
+                        if super::exceptions::is_unchecked(
+                            db,
+                            &c,
+                            unchecked.iter().map(String::as_str),
+                        ) {
+                            continue;
+                        }
                         let is_caught = caught.iter().any(|k| {
                             k.eq_ignore_ascii_case(&c)
                                 || k.eq_ignore_ascii_case("Throwable")
@@ -370,11 +378,23 @@ pub fn doc_tags(
     offset: TextSize,
     options: DocOptions,
 ) -> Option<Vec<String>> {
+    doc_tags_with_unchecked(db, path, offset, options, &[])
+}
+
+/// Uses the configured unchecked exception hierarchy. The legacy API above
+/// continues to include unchecked throws for backwards compatibility.
+pub fn doc_tags_with_unchecked(
+    db: &PhpDb,
+    path: &Path,
+    offset: TextSize,
+    options: DocOptions,
+    unchecked: &[String],
+) -> Option<Vec<String>> {
     let parse = db.parse(path)?;
     let root = parse.syntax_node();
     let text = root.text().to_string();
     let decl = declaration_at(&root, &text, offset)?;
-    Some(tags_for(db, path, &root, &decl, options))
+    Some(tags_for(db, path, &root, &decl, options, unchecked))
 }
 
 /// Generate PHPDoc (or Update PHPDoc Comment) for the declaration at
@@ -385,11 +405,23 @@ pub fn generate_or_update(
     offset: TextSize,
     options: DocOptions,
 ) -> Option<(TextRange, String)> {
+    generate_or_update_with_unchecked(db, path, offset, options, &[])
+}
+
+/// Uses the configured unchecked exception hierarchy. The legacy API above
+/// continues to include unchecked throws for backwards compatibility.
+pub fn generate_or_update_with_unchecked(
+    db: &PhpDb,
+    path: &Path,
+    offset: TextSize,
+    options: DocOptions,
+    unchecked: &[String],
+) -> Option<(TextRange, String)> {
     let parse = db.parse(path)?;
     let root = parse.syntax_node();
     let text = root.text().to_string();
     let decl = declaration_at(&root, &text, offset)?;
-    let tags = tags_for(db, path, &root, &decl, options);
+    let tags = tags_for(db, path, &root, &decl, options, unchecked);
     let start = usize::from(decl.text_range().start());
     let ls = line_start(&text, start);
     let indent: String = text[ls..]
@@ -519,6 +551,18 @@ pub fn generate_all(
     range: Option<TextRange>,
     options: DocOptions,
 ) -> Vec<(TextRange, String)> {
+    generate_all_with_unchecked(db, path, range, options, &[])
+}
+
+/// Uses the configured unchecked exception hierarchy. The legacy API above
+/// continues to include unchecked throws for backwards compatibility.
+pub fn generate_all_with_unchecked(
+    db: &PhpDb,
+    path: &Path,
+    range: Option<TextRange>,
+    options: DocOptions,
+    unchecked: &[String],
+) -> Vec<(TextRange, String)> {
     let Some(parse) = db.parse(path) else {
         return Vec::new();
     };
@@ -540,7 +584,7 @@ pub fn generate_all(
         {
             continue;
         }
-        let tags = tags_for(db, path, &root, &decl, options);
+        let tags = tags_for(db, path, &root, &decl, options, unchecked);
         let start = usize::from(decl.text_range().start());
         let ls = line_start(&text, start);
         if !text[ls..start].trim().is_empty() {
@@ -673,5 +717,90 @@ mod tests {
             generate_or_update(&db, path, TextSize::new(7), DocOptions::default()).unwrap();
         assert_eq!(usize::from(r.start()), 6);
         assert_eq!(doc, "/**\n * @param mixed $a\n * @return int\n */\n");
+    }
+}
+
+#[cfg(test)]
+mod unchecked_policy_tests {
+    use super::*;
+    use crate::php::MemorySource;
+    use std::sync::Arc;
+
+    #[test]
+    fn configured_generation_filters_direct_and_documented_call_throws_without_changing_legacy_api()
+    {
+        let source = Arc::new(MemorySource::new());
+        source.insert(
+            "/runtime/Exceptions.php",
+            "<?php class Exception {} class RuntimeException extends Exception {}",
+        );
+        let text = "<?php\nnamespace App;\nclass Unchecked extends \\Exception {}\nclass Child extends Unchecked {}\nclass Checked extends \\Exception {}\n/** @throws Child */\nfunction leaf() {}\nfunction generate() { leaf(); throw new Checked(); throw new \\RuntimeException(); }\nfunction caught() { try { leaf(); } catch (Unchecked $e) {} }\n";
+        let path = Path::new("/project/main.php");
+        source.insert(path, text);
+        let db = PhpDb::new(source);
+        let at = TextSize::from((text.find("function generate").unwrap() + 10) as u32);
+        let legacy = doc_tags(&db, path, at, DocOptions::default()).unwrap();
+        assert!(legacy.iter().any(|t| t == "@throws Child"), "{legacy:?}");
+        assert!(
+            legacy.iter().any(|t| t.contains("RuntimeException")),
+            "{legacy:?}"
+        );
+        let configured = vec!["\\aPP\\uNCHECKED".into(), "RuntimeException".into()];
+        let tags =
+            doc_tags_with_unchecked(&db, path, at, DocOptions::default(), &configured).unwrap();
+        assert_eq!(
+            tags.iter()
+                .filter(|t| t.starts_with("@throws "))
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec!["@throws Checked"]
+        );
+        let (_, generated) =
+            generate_or_update_with_unchecked(&db, path, at, DocOptions::default(), &configured)
+                .unwrap();
+        assert!(
+            generated.contains("@throws Checked")
+                && !generated.contains("@throws Child")
+                && !generated.contains("RuntimeException"),
+            "{generated}"
+        );
+        let empty = doc_tags_with_unchecked(&db, path, at, DocOptions::default(), &[]).unwrap();
+        assert_eq!(
+            legacy, empty,
+            "an empty policy explicitly keeps every exception checked"
+        );
+        let caught = TextSize::from((text.find("function caught").unwrap() + 10) as u32);
+        let tags = doc_tags_with_unchecked(&db, path, caught, DocOptions::default(), &[]).unwrap();
+        assert!(!tags.iter().any(|t| t.starts_with("@throws ")), "{tags:?}");
+    }
+
+    #[test]
+    fn ui_default_policy_matches_inspection_defaults_but_legacy_generation_keeps_unchecked_tags() {
+        let source = Arc::new(MemorySource::new());
+        source.insert(
+            "/runtime/Exceptions.php",
+            "<?php class Exception {} class RuntimeException extends Exception {}",
+        );
+        let path = Path::new("/project/main.php");
+        source.insert(
+            path,
+            "<?php\nfunction run() { throw new \\RuntimeException(); }\n",
+        );
+        let db = PhpDb::new(source);
+        let at = TextSize::from(16);
+        assert!(doc_tags(&db, path, at, DocOptions::default())
+            .unwrap()
+            .iter()
+            .any(|t| t.contains("RuntimeException")));
+        let defaults = super::super::exceptions::DEFAULT_UNCHECKED
+            .iter()
+            .map(|c| c.to_string())
+            .collect::<Vec<_>>();
+        assert!(
+            !doc_tags_with_unchecked(&db, path, at, DocOptions::default(), &defaults)
+                .unwrap()
+                .iter()
+                .any(|t| t.starts_with("@throws "))
+        );
     }
 }

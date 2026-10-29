@@ -11,6 +11,7 @@ pub mod db;
 pub mod docs;
 pub mod doctrine;
 pub mod editing;
+pub mod exceptions;
 pub mod frontend;
 pub mod generate;
 pub mod hints;
