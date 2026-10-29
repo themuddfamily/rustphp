@@ -316,7 +316,9 @@ fn unwire_hex(text: &str) -> Result<Vec<u8>, String> {
     text.as_bytes()
         .chunks_exact(2)
         .map(|pair| {
-            Some(digit(pair[0])? * 16 + digit(pair[1])?)
+            digit(pair[0])
+                .zip(digit(pair[1]))
+                .map(|(high, low)| high * 16 + low)
                 .ok_or_else(|| "Invalid PHP preview response encoding".to_string())
         })
         .collect()
