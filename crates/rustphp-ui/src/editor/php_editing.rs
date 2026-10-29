@@ -388,6 +388,34 @@ pub fn in_html(text: &str, offset: usize) -> bool {
     }
 }
 
+/// Capture the exact destination of a single-caret HTML-region paste without
+/// changing the editor. The app asks before converting executable-looking PHP.
+pub fn html_php_paste_choice(state: &EditorState, pasted: &str) -> Option<(TextRange, String)> {
+    if state.language != Language::Php
+        || state.doc.is_read_only()
+        || state.is_large_file()
+        || state.carets.len() != 1
+        || state.column_mode
+        || state.block.is_some()
+        || state.virtual_caret(0).head != state.doc.offset_to_position(state.primary().head())
+        || state.virtual_caret(0).anchor != state.doc.offset_to_position(state.primary().sel.anchor)
+    {
+        return None;
+    }
+    let range = if pasted.ends_with('\n') && !state.has_selection() {
+        TextRange::empty(
+            state
+                .doc
+                .line_range(state.doc.line_of(state.primary().head()))
+                .start(),
+        )
+    } else {
+        state.primary().range()
+    };
+    let wrapped = inline_html_paste(&state.doc.text(), state.path.as_deref(), range, pasted)?;
+    Some((range, wrapped))
+}
+
 /// Wrap executable PHP pasted into inline HTML after a PHP closing tag.
 /// This deliberately does not guess from arbitrary prose or convert templates.
 /// Lexing is bounded and runs against the original document, before insertion.

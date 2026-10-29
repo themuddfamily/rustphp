@@ -880,6 +880,7 @@ enum Dialog {
     /// Very large clipboard paste awaiting confirmation.
     ConfirmPaste(String),
     StringPaste(string_paste_prompt::Prompt),
+    HtmlPhpPaste(string_paste_prompt::HtmlPhpPrompt),
     OpenTask(Box<tasks_ui::OpenTaskState>),
     /// File › Manage IDE Settings: 0 = export, 1 = import, 2 = restore defaults.
     ManageSettings {
@@ -8608,7 +8609,10 @@ impl IdeApp {
             self.search_everywhere_gesture.reset();
             return;
         }
-        if matches!(self.dialog, Dialog::StringPaste(_)) {
+        if matches!(
+            self.dialog,
+            Dialog::StringPaste(_) | Dialog::HtmlPhpPaste(_)
+        ) {
             self.run_panel.launcher.reset_ctrl_gesture();
             return;
         }
@@ -10026,6 +10030,9 @@ impl IdeApp {
                 ViewEvent::LargePaste(text) => self.dialog = Dialog::ConfirmPaste(text),
                 ViewEvent::StringPaste(text) => {
                     self.open_string_paste(i, &text);
+                }
+                ViewEvent::HtmlPhpPaste(text) => {
+                    self.open_html_php_paste(i, &text);
                 }
                 ViewEvent::Performed(a) => {
                     self.emacs_editing.interrupt();
@@ -11667,6 +11674,7 @@ impl IdeApp {
             Dialog::WebLanguages => self.web_languages_dialog(ctx),
             Dialog::None => {}
             Dialog::StringPaste(prompt) => self.draw_string_paste(ctx, prompt),
+            Dialog::HtmlPhpPaste(prompt) => self.draw_html_php_paste(ctx, prompt),
             Dialog::GoToLine(mut text) => {
                 let mut open = true;
                 let mut go = false;

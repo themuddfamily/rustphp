@@ -409,6 +409,8 @@ pub enum ViewEvent {
     /// A paste larger than [`LARGE_PASTE_BYTES`] waits for confirmation.
     LargePaste(String),
     StringPaste(String),
+    /// PHP code in inline HTML needs an explicit literal-or-PHP choice.
+    HtmlPhpPaste(String),
     /// An editor action ran inside the view (for the Features Trainer).
     Performed(Action),
     /// A link in rendered documentation was clicked (http, https or mailto).
@@ -2641,6 +2643,10 @@ pub fn show(
                         }) || (state.language == super::Language::Php && t.contains('$'));
                         if needs_choice && super::string_paste::prepare(state, &t).is_some() {
                             events.push(ViewEvent::StringPaste(t));
+                            break;
+                        }
+                        if super::php_editing::html_php_paste_choice(state, &t).is_some() {
+                            events.push(ViewEvent::HtmlPhpPaste(t));
                             break;
                         }
                         state.paste_payload(&t, view.clipboard_payload.as_ref(), cfg.opts);

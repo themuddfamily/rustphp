@@ -328,6 +328,33 @@ fn php_dollar_paste_requests_a_choice_without_editing_the_document() {
 }
 
 #[test]
+fn php_code_pasted_into_inline_html_requests_a_choice_before_editing() {
+    let source = "<?php $name = 'Ada'; ?><p>HERE</p><?php echo $name; ?>";
+    let mut state = EditorState::from_text(source, Language::Php);
+    state.path = Some("page.php".into());
+    state.set_carets(vec![Caret::at(TextSize::new(
+        source.find("HERE").unwrap() as u32
+    ))]);
+    let ctx = context();
+    let mut view = EditorView::new(egui::Id::new("php-html-paste-choice"));
+    let settings = EditorSettings::default();
+    frame(&ctx, &mut state, &mut view, &settings, 0.0, vec![]);
+    let events = frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        &settings,
+        0.1,
+        vec![egui::Event::Paste("echo $name;".into())],
+    );
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, ViewEvent::HtmlPhpPaste(text) if text == "echo $name;")));
+    assert_eq!(state.doc.text(), source);
+    assert!(!state.doc.can_undo());
+}
+
+#[test]
 fn php_view_multicaret_paste_is_one_undo_and_respects_readonly() {
     let source = "<?php\n$a = old;\n$b = old;\n";
     let mut state = EditorState::from_text(source, Language::Php);
