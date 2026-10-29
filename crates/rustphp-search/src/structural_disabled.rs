@@ -89,6 +89,14 @@ fn validate_library(templates: &[Template]) -> Result<(), String> {
     }
     let mut names = HashSet::new();
     for template in templates {
+        if template
+            .options
+            .language
+            .as_deref()
+            .is_some_and(|language| !matches!(language, "php" | "python"))
+        {
+            return Err("Unknown structural template language".into());
+        }
         if template.options.language.as_deref() == Some("php") {
             crate::php_structural::compile(&template.pattern, &template.options)?;
         }
@@ -106,6 +114,9 @@ fn validate_library(templates: &[Template]) -> Result<(), String> {
         }
         if template.options.constraints.len() > 64 {
             return Err("At most 64 placeholder filters are supported".into());
+        }
+        if template.options.language.as_deref() == Some("php") {
+            continue;
         }
         let placeholders = placeholder_names(&template.pattern);
         for (name, constraint) in &template.options.constraints {

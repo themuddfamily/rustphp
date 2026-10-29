@@ -166,7 +166,10 @@ pub(super) fn inspect_php(
         rustphp_search::structural::load_library(&super::structural_ui::structural_library_path())
             .unwrap_or_default();
     problems.extend(rustphp_analysis::php_structural::inspect(
-        db, path, &rules, None,
+        db,
+        path,
+        &rules,
+        options.cancellation.as_ref(),
     ));
     match policy {
         Some(policy) => {

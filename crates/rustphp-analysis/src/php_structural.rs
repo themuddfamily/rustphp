@@ -34,7 +34,9 @@ pub fn inspect(
         let Ok(pattern) = php_structural::compile(&rule.pattern, &rule.options) else {
             continue;
         };
-        for matched in php_structural::search_with_db(&pattern, &text, db, path) {
+        for matched in
+            php_structural::search_with_db_cancellable(&pattern, &text, db, path, cancellation)
+        {
             if cancellation.is_some_and(CancellationToken::is_cancelled) {
                 return Vec::new();
             }

@@ -41,6 +41,14 @@ fn validate_library(templates: &[Template]) -> Result<(), String> {
     }
     let mut names = std::collections::HashSet::new();
     for template in templates {
+        if template
+            .options
+            .language
+            .as_deref()
+            .is_some_and(|language| !matches!(language, "php" | "python"))
+        {
+            return Err("Unknown structural template language".into());
+        }
         if template.name.trim().is_empty()
             || template.name.len() > 256
             || !names.insert(&template.name)

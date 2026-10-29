@@ -250,6 +250,7 @@ struct Matcher<'a> {
     bindings: Vec<(String, String)>,
     filter: &'a dyn Fn(&Capture<'_>) -> bool,
     budget: &'a Cell<usize>,
+    depth: usize,
 }
 
 impl Matcher<'_> {
@@ -259,6 +260,10 @@ impl Matcher<'_> {
         range: Option<TextRange>,
         elements: &[PhpSyntaxElement],
     ) -> bool {
+        if self.budget.get() == 0 {
+            return false;
+        }
+        self.budget.set(self.budget.get() - 1);
         let raw = range.map_or("", |r| &self.source[r]);
         if !(self.filter)(&Capture {
             name,
@@ -296,6 +301,15 @@ impl Matcher<'_> {
     }
 
     fn sequence(&mut self, ps: &[PhpSyntaxElement], ts: &[PhpSyntaxElement]) -> bool {
+        if self.depth >= 256 {
+            return false;
+        }
+        self.depth += 1;
+        let result = self.sequence_inner(ps, ts);
+        self.depth -= 1;
+        result
+    }
+    fn sequence_inner(&mut self, ps: &[PhpSyntaxElement], ts: &[PhpSyntaxElement]) -> bool {
         if self.budget.get() == 0 {
             return false;
         }
@@ -362,6 +376,7 @@ pub fn search_filtered(
             bindings: Vec::new(),
             filter,
             budget: &budget,
+            depth: 0,
         };
         let t = NodeOrToken::Node(node.clone());
         if m.element(&p, &t) {

@@ -155,9 +155,22 @@ pub fn search(pattern: &Pattern, text: &str) -> Vec<Match> {
 
 /// The semantic database must contain the same text (including open-buffer overlays).
 pub fn search_with_db(pattern: &Pattern, text: &str, db: &PhpDb, path: &Path) -> Vec<Match> {
+    search_with_db_cancellable(pattern, text, db, path, None)
+}
+
+pub fn search_with_db_cancellable(
+    pattern: &Pattern,
+    text: &str,
+    db: &PhpDb,
+    path: &Path,
+    cancellation: Option<&rustphp_core::CancellationToken>,
+) -> Vec<Match> {
     let root = rustphp_syntax::php::parse(text).syntax_node();
     let type_cache = std::cell::RefCell::new(HashMap::<TextRange, Option<String>>::new());
-    php::search_filtered(&pattern.inner, text, &|capture| {
+    let matches = php::search_filtered(&pattern.inner, text, &|capture| {
+        if cancellation.is_some_and(rustphp_core::CancellationToken::is_cancelled) {
+            return false;
+        }
         let Some(filter) = pattern.filters.get(capture.name) else {
             return true;
         };
@@ -209,7 +222,12 @@ pub fn search_with_db(pattern: &Pattern, text: &str, db: &PhpDb, path: &Path) ->
             }
         }
         true
-    })
+    });
+    if cancellation.is_some_and(rustphp_core::CancellationToken::is_cancelled) {
+        Vec::new()
+    } else {
+        matches
+    }
 }
 
 pub fn replace_with_db(
