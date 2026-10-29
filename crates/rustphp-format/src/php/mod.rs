@@ -323,7 +323,7 @@ fn conversion_edit(before: &str, after: &str) -> Vec<PhpEdit> {
     }]
 }
 
-fn apply(text: &str, edits: &[PhpEdit]) -> String {
+pub fn apply(text: &str, edits: &[PhpEdit]) -> String {
     let mut out = String::with_capacity(text.len() + 64);
     let mut last = 0;
     for edit in edits {
