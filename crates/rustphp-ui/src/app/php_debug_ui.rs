@@ -48,6 +48,62 @@ pub(super) fn deployment_mappings(
     })
 }
 
+/// Only the project's explicitly selected remote interpreter may identify an
+/// incoming connection. Never infer a target from the global interpreter list.
+fn selected_interpreter_mappings(
+    project_root: &Path,
+    remote_file: &str,
+    settings: &PhpProjectSettings,
+    interpreters: &rustphp_project::php::PhpInterpreters,
+) -> Option<(String, Vec<PathMapping>)> {
+    let selected = settings.interpreter.as_deref()?;
+    let mut matches = interpreters
+        .interpreters
+        .iter()
+        .filter(|i| i.name == selected);
+    let interpreter = matches.next()?;
+    if matches.next().is_some() || !interpreter.target.is_remote() {
+        return None;
+    }
+    let mappings = interpreter.mappings(project_root);
+    let local = interpreter.map_to_local(project_root, remote_file)?;
+    if !local.starts_with(project_root) || !local.is_file() {
+        return None;
+    }
+    Some((interpreter.name.clone(), mappings))
+}
+
+fn incoming_fallback_mappings(
+    project_root: &Path,
+    remote_file: &str,
+    settings: &PhpProjectSettings,
+) -> Option<(String, Vec<PathMapping>)> {
+    deployment_mappings(project_root, remote_file).or_else(|| {
+        selected_interpreter_mappings(
+            project_root,
+            remote_file,
+            settings,
+            &rustphp_project::php::PhpInterpreters::load(Some(project_root)),
+        )
+    })
+}
+
+fn incoming_server_mappings(
+    project_root: &Path,
+    remote_file: &str,
+    settings: &PhpProjectSettings,
+    server: &PhpServer,
+) -> Vec<PathMapping> {
+    let explicit = server.path_mappings(project_root);
+    if explicit.is_empty() {
+        incoming_fallback_mappings(project_root, remote_file, settings)
+            .map(|(_, mappings)| mappings)
+            .unwrap_or_default()
+    } else {
+        explicit
+    }
+}
+
 /// A debug launch waiting for its engine to connect.
 struct PhpLaunch {
     key: String,
@@ -276,7 +332,7 @@ impl IdeApp {
                 let server = settings.servers[i].clone();
                 let mappings = root
                     .as_deref()
-                    .map(|r| server.path_mappings(r))
+                    .map(|r| incoming_server_mappings(r, &script, &settings, &server))
                     .unwrap_or_default();
                 let mapper = PathMapper::new(mappings.clone());
                 let local = mapper.to_local(&fileuri);
@@ -310,13 +366,14 @@ impl IdeApp {
                 self.start_php_session(connection, Vec::new(), first, name, config);
             }
             Route::Ask
-                if root
-                    .as_ref()
-                    .is_some_and(|r| deployment_mappings(r, &script).is_some()) =>
+                if root.as_ref().is_some_and(|r| {
+                    incoming_fallback_mappings(r, &script, &settings).is_some()
+                }) =>
             {
-                // A deployment server maps the file into the project.
+                // A deployment server or the selected interpreter maps the file into the project.
                 let root = root.clone().unwrap_or_default();
-                let (server, mappings) = deployment_mappings(&root, &script).unwrap_or_default();
+                let (server, mappings) =
+                    incoming_fallback_mappings(&root, &script, &settings).unwrap_or_default();
                 let mapper = PathMapper::new(mappings.clone());
                 let inside = mapper
                     .to_local(&fileuri)
@@ -423,7 +480,7 @@ impl IdeApp {
                     .to_local(&uri)
                     .is_some_and(|p| p.is_file())
             })
-            .or_else(|| deployment_mappings(&root, &script).map(|(_, m)| m))
+            .or_else(|| incoming_fallback_mappings(&root, &script, &settings).map(|(_, m)| m))
             .unwrap_or_default();
         backend.set_mapper(PathMapper::new(mappings));
         let name = Path::new(&script)
@@ -1077,3 +1134,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir.0);
     }
 }
+
+#[cfg(test)]
+#[path = "php_debug_mapping_tests.rs"]
+mod mapping_tests;
