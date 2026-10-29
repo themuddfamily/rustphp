@@ -180,6 +180,7 @@ pub(super) struct PhpSettingsPage {
     pub(super) project: PhpProjectSettings,
     selected: Option<usize>,
     states: BTreeMap<String, InterpreterState>,
+    probe_identities: BTreeMap<String, PhpInterpreter>,
     probing: Option<(String, crossbeam_channel::Receiver<InterpreterState>)>,
     phpinfo: Option<(String, Result<Vec<PhpInfoSection>, String>)>,
     phpinfo_rx: Option<(String, crossbeam_channel::Receiver<Result<String, String>>)>,
@@ -227,6 +228,7 @@ impl PhpSettingsPage {
     pub(super) fn probe_for(&self, root: &Path, interpreter: &PhpInterpreter) -> Option<&PhpInfo> {
         if self.loaded.as_ref()?.as_deref() != Some(root)
             || self.interpreters.find(&interpreter.name)? != interpreter
+            || self.probe_identities.get(&interpreter.name)? != interpreter
         {
             return None;
         }
@@ -245,6 +247,10 @@ impl PhpSettingsPage {
                 .interpreters
                 .push(PhpInterpreter::local(name, "/unused/php"));
         }
+        self.probe_identities.insert(
+            name.to_string(),
+            self.interpreters.find(name).unwrap().clone(),
+        );
         self.states
             .insert(name.to_string(), InterpreterState::Valid(Box::new(info)));
     }
@@ -551,6 +557,8 @@ impl IdeApp {
                     ));
                 if reload.clicked() {
                     let interpreter = page.interpreters.interpreters[index].clone();
+                    page.probe_identities
+                        .insert(name.clone(), interpreter.clone());
                     page.probing = Some((
                         name.clone(),
                         probe_in_background(interpreter, probe_root.clone()),
@@ -1841,6 +1849,8 @@ mod tests {
             ..Default::default()
         };
         page.interpreters.interpreters.push(interpreter.clone());
+        page.probe_identities
+            .insert(interpreter.name.clone(), interpreter.clone());
         page.states.insert(
             interpreter.name.clone(),
             InterpreterState::Valid(Box::new(PhpInfo::default())),
@@ -1849,6 +1859,8 @@ mod tests {
         assert!(page.probe_for(Path::new("/other"), &interpreter).is_none());
         let mut changed = interpreter;
         changed.php = "/php/new".into();
+        assert!(page.probe_for(root, &changed).is_none());
+        page.interpreters.interpreters[0] = changed.clone();
         assert!(page.probe_for(root, &changed).is_none());
         changed.php = "/php/old".into();
         changed.target = PhpTarget::Wsl(WslTarget::default());

@@ -522,6 +522,11 @@ impl IdeApp {
                 self.run_panel.sessions.retain(|s| s.id != old);
             }
         }
+        self.php_debug_process_started(
+            &cfg,
+            id,
+            !matches!(session.status, rustphp_run::SessionStatus::Failed(_)),
+        );
         self.run_panel.add_session(session);
         self.run_panel.record_launch(id, cfg);
         self.bottom = Some(BottomTool::Run);

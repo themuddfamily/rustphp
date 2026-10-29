@@ -142,6 +142,7 @@ pub(super) struct PhpDebugState {
     /// PHP debug sessions: `(session id, has paused)`.
     sessions: Vec<(u64, bool)>,
     next_key: u64,
+    auto_listener: bool,
 }
 
 impl PhpDebugState {
@@ -159,6 +160,7 @@ impl IdeApp {
 
     /// Toolbar toggle "Start / Stop Listening for PHP Debug Connections".
     pub(super) fn toggle_php_listening(&mut self) {
+        self.php_debug.auto_listener = false;
         if self.php_debug.is_listening() {
             self.php_debug.listener = None;
             self.php_debug_listening = None;
@@ -239,12 +241,14 @@ impl IdeApp {
             .collect();
         let mut missing = Vec::new();
         let tests_running = self.test_panel.is_running();
+        let queued_debug = self.php_debug_queued_workflow_keys();
         self.php_debug.launches.retain(|launch| {
             if launch.test_run {
                 return tests_running;
             }
             let Some(run_session) = launch.run_session else {
-                return true;
+                return !launch.config.env.contains_key("RUSTPHP_DEBUG_KEY")
+                    || queued_debug.contains(&launch.key);
             };
             let alive = running.contains(&run_session);
             if !alive && launch.connections == 0 {
@@ -252,6 +256,7 @@ impl IdeApp {
             }
             alive
         });
+        self.retire_unused_php_debug_listener();
         for name in missing {
             self.set_status(format!("{name}: {}", tr_static(INSTALL_XDEBUG_HINT)));
         }
@@ -550,6 +555,7 @@ impl IdeApp {
                 session.config = config;
                 session.exceptions = setup.exceptions;
                 session.muted = setup.muted;
+                self.php_debug.auto_listener = false;
                 self.php_debug.sessions.push((session.id, false));
                 self.retain_debug_session();
                 self.debug = Some(session);
@@ -614,9 +620,11 @@ impl IdeApp {
             _ => None,
         });
         let debugger_kind = self.php_debugger_kind(selected);
+        let listener_was_running = self.php_debug.is_listening();
         let Some(port) = self.php_debug_port(debugger_kind) else {
             return true;
         };
+        self.php_debug.auto_listener |= !listener_was_running;
         if selected.is_some_and(|interpreter| {
             interpreter.target.is_remote()
                 && matches!(
@@ -628,6 +636,7 @@ impl IdeApp {
         }) && !self.php_settings_snapshot().debug.accept_external
         {
             self.set_status("Enable accepting external PHP debug connections before debugging container or WSL scripts");
+            self.retire_unused_php_debug_listener();
             return true;
         }
         let (_php, client_host, mut mappings) = match &runtime {
@@ -715,12 +724,12 @@ impl IdeApp {
                     .insert("PHP_INI_SCAN_DIR".into(), format!(":{}", dir.display()));
             }
         }
-        let run_session = self.next_session_id;
         self.php_debug.launches.push(PhpLaunch {
-            key,
+            key: key.clone(),
             name: cfg.name.clone(),
             config: {
                 let mut original = cfg.clone();
+                original.env.insert("RUSTPHP_DEBUG_KEY".into(), key.clone());
                 original.env.insert(
                     "RUSTPHP_DEBUG_KIND".into(),
                     serde_json::to_string(&debugger_kind).unwrap(),
@@ -728,11 +737,14 @@ impl IdeApp {
                 original
             },
             mappings,
-            run_session: Some(run_session),
+            run_session: None,
             test_run: false,
             connections: 0,
         });
         self.launch_after_workflow(debug_cfg, crate::run_context::RunMode::Run, None);
+        // Synchronous refusal/binding/save failure has no process owner. Only
+        // an explicitly queued replacement may keep a registration without one.
+        self.finish_php_debug_registration(&key);
         true
     }
 
@@ -1248,3 +1260,92 @@ mod mapping_tests;
 
 #[path = "php_debug_launch.rs"]
 mod debug_launch;
+
+impl IdeApp {
+    fn finish_php_debug_registration(&mut self, key: &str) {
+        if !self.php_debug_workflow_queued(key) {
+            self.php_debug
+                .launches
+                .retain(|launch| launch.key != key || launch.run_session.is_some());
+            self.retire_unused_php_debug_listener();
+        }
+    }
+    pub(super) fn php_debug_process_started(&mut self, cfg: &RunConfig, id: u64, succeeded: bool) {
+        let Some(key) = cfg.env.get("RUSTPHP_DEBUG_KEY") else {
+            return;
+        };
+        if succeeded {
+            if let Some(launch) = self
+                .php_debug
+                .launches
+                .iter_mut()
+                .find(|launch| &launch.key == key)
+            {
+                launch.run_session = Some(id);
+            }
+        } else {
+            self.php_debug.launches.retain(|launch| &launch.key != key);
+        }
+        self.retire_unused_php_debug_listener();
+    }
+    pub(super) fn retire_unused_php_debug_listener(&mut self) {
+        if self.php_debug.auto_listener
+            && self.php_debug.launches.is_empty()
+            && self.php_debug.sessions.is_empty()
+        {
+            self.php_debug.auto_listener = false;
+            self.php_debug.listener = None;
+            self.php_debug.zend = None;
+            self.php_debug_listening = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod registration_lifecycle_tests {
+    use super::*;
+    fn registered() -> (IdeApp, RunConfig) {
+        let mut app = IdeApp::new(Settings::default(), None);
+        let mut cfg = RunConfig::default();
+        cfg.env
+            .insert("RUSTPHP_DEBUG_KEY".into(), "RUSTPHP-owned".into());
+        app.php_debug.auto_listener = true;
+        app.php_debug_listening = Some(9003);
+        app.php_debug.launches.push(PhpLaunch {
+            key: "RUSTPHP-owned".into(),
+            name: "owned".into(),
+            config: cfg.clone(),
+            mappings: Vec::new(),
+            run_session: None,
+            test_run: false,
+            connections: 0,
+        });
+        (app, cfg)
+    }
+    #[test]
+    fn save_or_binding_refusal_retires_unowned_registration_and_auto_listener() {
+        let (mut app, _) = registered();
+        app.finish_php_debug_registration("RUSTPHP-owned");
+        assert!(app.php_debug.launches.is_empty());
+        assert!(!app.php_debug.auto_listener);
+        assert!(app.php_debug_listening.is_none());
+    }
+    #[test]
+    fn actual_spawn_notification_supplies_identity_and_failed_spawn_retires_it() {
+        let (mut app, cfg) = registered();
+        app.next_session_id = 7;
+        app.php_debug_process_started(&cfg, 4321, true);
+        app.finish_php_debug_registration("RUSTPHP-owned");
+        assert_eq!(app.php_debug.launches[0].run_session, Some(4321));
+        app.php_debug_process_started(&cfg, 4321, false);
+        assert!(app.php_debug.launches.is_empty());
+        assert!(app.php_debug_listening.is_none());
+    }
+    #[test]
+    fn failed_owned_launch_does_not_stop_manually_owned_listener() {
+        let (mut app, cfg) = registered();
+        app.php_debug.auto_listener = false;
+        app.php_debug_process_started(&cfg, 9, false);
+        assert_eq!(app.php_debug_listening, Some(9003));
+    }
+}
