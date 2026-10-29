@@ -61,6 +61,20 @@ fn pseudo_type(name: &str) -> bool {
         )
 }
 
+/// An explicitly constructed exception, allowing parentheses but no dynamic
+/// expressions, conditionals or calls whose exception type is not certain.
+fn thrown_new(throw: &PhpSyntaxNode) -> Option<ast::NewExpr> {
+    let mut expr = throw.children().find_map(Expr::cast)?;
+    for _ in 0..8 {
+        match expr {
+            Expr::NewExpr(new) => return Some(new),
+            Expr::ParenExpr(paren) => expr = paren.syntax().children().find_map(Expr::cast)?,
+            _ => return None,
+        }
+    }
+    None
+}
+
 impl Cx<'_> {
     pub(super) fn doc_checks(&mut self, node: &PhpSyntaxNode) {
         match kind(node) {
@@ -349,7 +363,7 @@ impl Cx<'_> {
         }
         let mut missing: Vec<(String, TextRange)> = Vec::new();
         for throw in own_descendants(body.syntax()).filter(|n| kind(n) == Some(N::ThrowExpr)) {
-            let Some(Expr::NewExpr(new)) = throw.children().find_map(Expr::cast) else {
+            let Some(new) = thrown_new(&throw) else {
                 continue;
             };
             let Some(class) = new.class().filter(|c| kind(c) == Some(N::Name)) else {
