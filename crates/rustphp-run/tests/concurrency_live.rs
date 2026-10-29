@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Explicit real collector acceptance; no replayed/seeded events or timing thresholds.
 use rustphp_project::RunConfig;
 use rustphp_run::concurrency::{run_with_concurrency, CaptureOptions, ConcurrencyRun, Phase};
