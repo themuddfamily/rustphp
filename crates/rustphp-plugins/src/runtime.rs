@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, io::Read, path::Path};
 use wasmi::{Config, Engine, Linker, Module, Store, StoreLimitsBuilder};
 
+mod php_queries;
+pub use php_queries::*;
+
 pub const MAX_MODULE: usize = 8 * 1024 * 1024;
 pub const MAX_MESSAGE: usize = 1024 * 1024;
 pub const FUEL: u64 = 2_000_000;
@@ -189,6 +192,10 @@ pub struct Request {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PhpContext {
+    /// Optional additive ABI v1 extension: read-only semantic continuations.
+    pub query_api_version: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub query_results: Vec<PhpQueryResult>,
     pub namespace: String,
     /// The class (FQN) and function/method containing the offset.
     pub class: Option<String>,
@@ -221,6 +228,8 @@ pub struct PhpDeclaration {
 #[serde(default, deny_unknown_fields)]
 pub struct Response {
     pub api_version: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub php_queries: Vec<PhpQuery>,
     pub actions: Vec<Action>,
     pub tool_windows: Vec<Window>,
     pub diagnostics: Vec<Diagnostic>,
@@ -438,9 +447,28 @@ pub fn validate_response(
         (!response.file_types.is_empty(), Capability::FileTypes),
         (!response.themes.is_empty(), Capability::Themes),
         (!response.keymaps.is_empty(), Capability::Keymaps),
+        (!response.php_queries.is_empty(), Capability::PhpSemantic),
     ] {
         if present && !manifest.capabilities.contains(&capability) {
             return Err(format!("Plugin did not request {capability:?}"));
+        }
+    }
+    php_queries::validate_queries(&response.php_queries)?;
+    if !response.php_queries.is_empty() {
+        if request.php.is_none() {
+            return Err("PHP queries require a captured PHP document".into());
+        }
+        if !response.actions.is_empty()
+            || !response.tool_windows.is_empty()
+            || !response.diagnostics.is_empty()
+            || !response.completions.is_empty()
+            || !response.edits.is_empty()
+            || !response.file_types.is_empty()
+            || !response.themes.is_empty()
+            || !response.keymaps.is_empty()
+            || !response.status.is_empty()
+        {
+            return Err("PHP query rounds must contain queries only; return contributions in the final response".into());
         }
     }
     if response.actions.len() > 128

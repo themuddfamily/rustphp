@@ -3,6 +3,9 @@
 //! plugin manifests, and the PHP syntax/semantic context handed to WASM
 //! plugins that declare the `php_semantic` capability.
 
+#[path = "php_plugin_queries.rs"]
+mod queries;
+
 use super::*;
 use rustphp_plugins::runtime::{PhpContext, PhpDeclaration};
 use rustphp_plugins::PhpCompletionDecl;
@@ -175,6 +178,7 @@ pub(super) fn php_context(
     let names = rustphp_semantic::php::names::NameContext::at(&root, offset);
     let mut context = PhpContext {
         namespace: names.namespace.clone(),
+        query_api_version: rustphp_plugins::runtime::PHP_QUERY_API_VERSION,
         ..Default::default()
     };
     if let Some(token) = rustphp_syntax::php::query::significant_token_at(&root, offset) {

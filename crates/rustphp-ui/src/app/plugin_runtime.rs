@@ -372,6 +372,11 @@ impl IdeApp {
                         } else {
                             None
                         };
+                        let php_queries = if php.is_some() {
+                            self.php_plugin_query_snapshot()
+                        } else {
+                            None
+                        };
                         let request = Request {
                             api_version: 1,
                             event: invocation.event.clone(),
@@ -386,8 +391,12 @@ impl IdeApp {
                             .task(format!("Plugin {}", plugin.name()))
                             .spawn(move |progress| {
                                 progress.check()?;
-                                runtime::invoke(&dir, &manifest, &expected, request, &policy)
-                                    .map_err(rustphp_core::TaskError::Failed)
+                                let query_host = php_queries.map(|snapshot| snapshot.into_host(progress.token().clone()));
+                                runtime::invoke_with_php_queries(
+                                    &dir, &manifest, &expected, request, &policy,
+                                    |queries| query_host.as_ref().ok_or_else(|| "PHP query document exceeds 128 KiB or is unavailable".to_string())?.query_batch(queries),
+                                    || progress.check().map_err(|_| "Plugin invocation cancelled".to_string()),
+                                ).map_err(rustphp_core::TaskError::Failed)
                             });
                         self.plugin_runtime.pending = Some(Pending {
                             task,
