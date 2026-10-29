@@ -57,6 +57,8 @@ pub enum SessionStatus {
 }
 
 /// A running (or finished) process with its captured output.
+type RetirementResources = Arc<Mutex<Vec<Box<dyn Send>>>>;
+
 pub struct RunSession {
     pub id: u64,
     pub name: String,
@@ -79,6 +81,7 @@ pub struct RunSession {
     pending_exit: Option<SessionStatus>,
     docker_owner: Option<docker_lifecycle::Owner>,
     local_retired: Arc<AtomicBool>,
+    retirement_resources: RetirementResources,
     docker_local: Arc<docker_lifecycle::Local>,
     launched: bool,
     pub finished_at: Option<Instant>,
@@ -334,6 +337,7 @@ impl RunSession {
             pending_exit: None,
             docker_owner: None,
             local_retired: Arc::new(AtomicBool::new(true)),
+            retirement_resources: Arc::new(Mutex::new(Vec::new())),
             docker_local: Arc::new(docker_lifecycle::Local::default()),
             launched: false,
             finished_at: Some(Instant::now()),
@@ -475,6 +479,7 @@ impl RunSession {
             pending_exit: None,
             docker_owner: None,
             local_retired: Arc::new(AtomicBool::new(false)),
+            retirement_resources: Arc::new(Mutex::new(Vec::new())),
             docker_local: Arc::new(docker_lifecycle::Local::default()),
             launched: false,
             finished_at: None,
@@ -552,15 +557,19 @@ impl RunSession {
                     );
                 }
                 let local_retired = session.local_retired.clone();
+                let retirement_resources = session.retirement_resources.clone();
                 let docker_local = session.docker_local.clone();
                 std::thread::spawn(move || {
-                    struct Retired(Arc<AtomicBool>);
+                    struct Retired(Arc<AtomicBool>, RetirementResources);
                     impl Drop for Retired {
                         fn drop(&mut self) {
+                            let mut resources =
+                                self.1.lock().unwrap_or_else(|error| error.into_inner());
+                            resources.clear();
                             self.0.store(true, Ordering::Release);
                         }
                     }
-                    let _retired = Retired(local_retired);
+                    let _retired = Retired(local_retired, retirement_resources);
                     let status = loop {
                         let result = child
                             .lock()
@@ -610,6 +619,22 @@ impl RunSession {
             }
         }
         session
+    }
+
+    /// Retain command-scoped services, such as an SSH credential bridge, until
+    /// the owned child tree physically retires. Dropping a console requests
+    /// cancellation but leaves these services owned by its retained waiter.
+    pub fn retain_until_retired(&self, resource: Box<dyn Send>) {
+        if self.tree.is_none() && self.pty.is_none() {
+            return;
+        }
+        let mut resources = self
+            .retirement_resources
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if !self.local_retired.load(Ordering::Acquire) {
+            resources.push(resource);
+        }
     }
 
     pub fn output_activity(&self) -> (u64, u64) {
@@ -793,6 +818,7 @@ impl RunSession {
             pending_exit: None,
             docker_owner: None,
             local_retired: Arc::new(AtomicBool::new(false)),
+            retirement_resources: Arc::new(Mutex::new(Vec::new())),
             docker_local: Arc::new(docker_lifecycle::Local::default()),
             launched: false,
             finished_at: None,
@@ -881,15 +907,19 @@ impl RunSession {
                 session.readers.clone(),
             );
             let local_retired = session.local_retired.clone();
+            let retirement_resources = session.retirement_resources.clone();
             let docker_local = session.docker_local.clone();
             std::thread::spawn(move || {
-                struct Retired(Arc<AtomicBool>);
+                struct Retired(Arc<AtomicBool>, RetirementResources);
                 impl Drop for Retired {
                     fn drop(&mut self) {
+                        let mut resources =
+                            self.1.lock().unwrap_or_else(|error| error.into_inner());
+                        resources.clear();
                         self.0.store(true, Ordering::Release);
                     }
                 }
-                let _retired = Retired(local_retired);
+                let _retired = Retired(local_retired, retirement_resources);
                 loop {
                     let result = worker
                         .lock()
@@ -1996,5 +2026,63 @@ mod tests {
         }
         assert!(session.console.text().contains("received:hello"));
         assert!(!session.is_running());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod retained_resource_tests {
+    use super::*;
+
+    struct Signal(std::sync::mpsc::Sender<()>);
+    impl Drop for Signal {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
+    #[test]
+    fn retained_resource_survives_session_drop_until_owned_process_retires() {
+        let session = RunSession::spawn_command(
+            9901,
+            "credential lifetime",
+            Path::new("/bin/sh"),
+            &["-c".into(), "read value".into()],
+            Path::new("/"),
+            &BTreeMap::new(),
+        );
+        assert!(session.owns_process());
+        let retired = session.local_retired.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        session.retain_until_retired(Box::new(Signal(send)));
+        assert!(receive.try_recv().is_err());
+        drop(session);
+        receive
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        // The signal may wake this thread just before the waiter's release
+        // store; its resource owner is the waiter, not the dropped console.
+        let deadline = Instant::now() + std::time::Duration::from_secs(1);
+        while !retired.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(retired.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn failed_launch_does_not_retain_command_services() {
+        let session = RunSession::spawn_command(
+            9902,
+            "missing program",
+            Path::new("/nonexistent/rustphp-program"),
+            &[],
+            Path::new("/"),
+            &BTreeMap::new(),
+        );
+        assert!(matches!(session.status, SessionStatus::Failed(_)));
+        let (send, receive) = std::sync::mpsc::channel();
+        session.retain_until_retired(Box::new(Signal(send)));
+        receive
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap();
     }
 }
