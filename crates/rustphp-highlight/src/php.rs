@@ -447,55 +447,27 @@ impl Highlighter<'_> {
         self.push(at(start + pos, start + bytes.len()), tag);
     }
 
-    /// `/** … */`: `@tags`, and the type and `$variable` after them.
+    /// PHPDoc scopes are presentation-only slices of the original lexer token.
     fn doc_comment(&mut self, range: TextRange) {
-        let start = usize::from(range.start());
+        let start = range.start();
         let text = &self.src[range];
-        let bytes = text.as_bytes();
-        let mut pos = 0;
-        let mut i = 0;
-        while i < bytes.len() {
-            let tag_start = bytes[i] == b'@'
-                && (i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b'*' | b'{' | b'\n'))
-                && bytes.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic());
-            if !tag_start {
-                i += 1;
-                continue;
-            }
-            let mut end = i + 1;
-            while end < bytes.len()
-                && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'-' | b'_' | b'\\'))
-            {
-                end += 1;
-            }
-            self.push(at(start + pos, start + i), T::PhpDocComment);
-            self.push(at(start + i, start + end), T::PhpDocTag);
-            let tag_name = &text[i + 1..end];
-            pos = end;
-            i = end;
-            if !takes_type(tag_name) {
-                continue;
-            }
-            // Up to a type and a `$variable` (`@param int $x`, `@var $x`).
-            for _ in 0..2 {
-                let mut j = i;
-                while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
-                    j += 1;
-                }
-                let word_end = doc_word_end(bytes, j);
-                if word_end == j || j == i {
-                    break;
-                }
-                self.push(at(start + pos, start + j), T::PhpDocComment);
-                self.push(at(start + j, start + word_end), T::PhpDocIdentifier);
-                pos = word_end;
-                i = word_end;
-                if bytes[j] == b'$' {
-                    break;
-                }
-            }
+        let mut at = TextSize::new(0);
+        for scope in php::phpdoc::scopes(text) {
+            self.push(
+                TextRange::new(start + at, start + scope.range.start()),
+                T::PhpDocComment,
+            );
+            let tag = match scope.kind {
+                php::phpdoc::ScopeKind::Tag => T::PhpDocTag,
+                _ => T::PhpDocIdentifier,
+            };
+            self.push(
+                TextRange::new(start + scope.range.start(), start + scope.range.end()),
+                tag,
+            );
+            at = scope.range.end();
         }
-        self.push(at(start + pos, start + bytes.len()), T::PhpDocComment);
+        self.push(TextRange::new(start + at, range.end()), T::PhpDocComment);
     }
 }
 
@@ -564,60 +536,6 @@ fn escape_len(b: &[u8], escapes: Escapes) -> (usize, bool) {
 }
 
 /// PHPDoc tags followed by a type (and for some, a variable).
-fn takes_type(tag: &str) -> bool {
-    let tag = tag
-        .strip_prefix("psalm-")
-        .or_else(|| tag.strip_prefix("phpstan-"))
-        .unwrap_or(tag);
-    matches!(
-        tag,
-        "param"
-            | "var"
-            | "return"
-            | "throws"
-            | "property"
-            | "property-read"
-            | "property-write"
-            | "method"
-            | "mixin"
-            | "extends"
-            | "implements"
-            | "use"
-            | "template"
-            | "template-covariant"
-            | "template-contravariant"
-            | "template-extends"
-            | "template-implements"
-            | "template-use"
-            | "see"
-            | "global"
-            | "type"
-    )
-}
-
-/// End of a PHPDoc type expression or `$variable` starting at `i`.
-fn doc_word_end(b: &[u8], i: usize) -> usize {
-    let mut j = i;
-    let mut depth = 0i32;
-    while j < b.len() {
-        match b[j] {
-            b'<' | b'(' | b'{' | b'[' => depth += 1,
-            b'>' | b')' | b'}' | b']' => {
-                if depth == 0 {
-                    break;
-                }
-                depth -= 1;
-            }
-            b'*' if b.get(j + 1) == Some(&b'/') => break,
-            b' ' | b'\t' if depth > 0 => {}
-            c if c.is_ascii_whitespace() => break,
-            _ => {}
-        }
-        j += 1;
-    }
-    j
-}
-
 fn starts_upper(text: &str) -> bool {
     text.bytes().next().is_some_and(|c| c.is_ascii_uppercase())
 }

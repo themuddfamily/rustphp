@@ -7,6 +7,7 @@
 pub mod ast;
 pub mod lexer;
 pub mod parser;
+pub mod phpdoc;
 pub mod query;
 pub mod reparse;
 pub mod syntax_kind;
