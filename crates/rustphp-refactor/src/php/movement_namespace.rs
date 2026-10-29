@@ -1,12 +1,14 @@
 //! Namespace and source-file ownership helpers for Move Class.
-use super::super::syntax::{sig_tokens, tkind};
+use super::super::syntax::{file_namespace, sig_tokens, tkind};
 use super::super::{
     apply_edits,
     rename::{rename_symbol, RenameOptions},
 };
 use super::*;
+use rustphp_core::TextRange;
 use rustphp_semantic::php::{resolve_at, Resolved};
 use rustphp_syntax::php::ast::{GroupUse, PhpAstNode};
+use rustphp_syntax::php::PhpSyntaxNode;
 use std::path::PathBuf;
 
 /// Moves the namespace containing the caret, including its descendants and
