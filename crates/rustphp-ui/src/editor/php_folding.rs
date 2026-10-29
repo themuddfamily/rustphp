@@ -131,6 +131,83 @@ fn brackets(
     }
 }
 
+/// Preserve the summary and first annotation while allowing the longer
+/// description and annotation block to be collapsed independently.
+fn doc_sections(
+    text: &str,
+    token: PhpToken,
+    line_of: &dyn Fn(TextSize) -> usize,
+    out: &mut Vec<FoldRegion>,
+) {
+    let comment = token.text(text);
+    let scopes = php::phpdoc::scopes(comment);
+    let first_tag = scopes.iter().find(|scope| {
+        scope.kind == php::phpdoc::ScopeKind::Tag
+            && comment[..usize::from(scope.range.start())]
+                .rsplit('\n')
+                .next()
+                .is_some_and(|prefix| prefix.trim_matches([' ', '\t', '*', '/']).is_empty())
+    });
+    let tag_at = first_tag.map(|scope| usize::from(scope.range.start()));
+    let mut lines = Vec::new();
+    let mut at = 0;
+    for line in comment.split_inclusive('\n') {
+        let end = at + line.trim_end_matches(['\r', '\n']).len();
+        let content = line
+            .trim()
+            .trim_start_matches("/**")
+            .trim_start_matches('*')
+            .trim();
+        if !content.is_empty() && content != "/" {
+            lines.push((at, end));
+        }
+        at += line.len();
+    }
+    let tag_line = tag_at.map(|at| comment[..at].rfind('\n').map_or(0, |line| line + 1));
+    let descriptions: Vec<_> = lines
+        .iter()
+        .filter(|(start, _)| tag_line.is_none_or(|line| *start < line))
+        .collect();
+    if let (Some(first), Some(last)) = (descriptions.first(), descriptions.last()) {
+        let first_line = line_of(token.range.start() + ts(first.0));
+        let last_line = line_of(token.range.start() + ts(last.1));
+        if last_line > first_line {
+            out.push(FoldRegion {
+                range: TextRange::new(
+                    token.range.start() + ts(first.1),
+                    token.range.start() + ts(last.1),
+                ),
+                first_line,
+                last_line,
+                placeholder: " ...".into(),
+                kind: FoldKind::Docstring,
+            });
+        }
+    }
+    if let Some(tag_at) = tag_at {
+        let tag_lines: Vec<_> = lines
+            .iter()
+            .filter(|(start, end)| *end >= tag_at && *start < comment.len().saturating_sub(2))
+            .collect();
+        if let (Some(first), Some(last)) = (tag_lines.first(), tag_lines.last()) {
+            let first_line = line_of(token.range.start() + ts(first.0));
+            let last_line = line_of(token.range.start() + ts(last.1));
+            if last_line > first_line {
+                out.push(FoldRegion {
+                    range: TextRange::new(
+                        token.range.start() + ts(first.1),
+                        token.range.start() + ts(last.1),
+                    ),
+                    first_line,
+                    last_line,
+                    placeholder: " ...".into(),
+                    kind: FoldKind::Docstring,
+                });
+            }
+        }
+    }
+}
+
 fn comments_and_strings(
     text: &str,
     tokens: &[PhpToken],
@@ -144,6 +221,9 @@ fn comments_and_strings(
                 let (first, last) = (line_of(t.range.start()), line_of(t.range.end()));
                 if last > first {
                     let doc = t.kind == K::DocComment;
+                    if doc {
+                        doc_sections(text, *t, line_of, out);
+                    }
                     out.push(FoldRegion {
                         // Keep `/**` visible; the placeholder stands for the rest.
                         range: TextRange::new(
@@ -357,6 +437,33 @@ mod tests {
             .into_iter()
             .map(|r| (r.first_line, r.last_line, r.placeholder, r.kind))
             .collect()
+    }
+
+    #[test]
+    fn phpdoc_summary_description_and_annotation_group_fold_independently() {
+        let src="<?php\n/**\n * Summary user@example.com.\n * Additional description.\n * More details with {@link User}.\n *\n * @param array{\n *   user: User,\n *   id: int\n * } $row\n * @return Result\n */\nfunction build($row) {}";
+        let got = folds(src);
+        for (first, last) in [(1, 11), (2, 4), (6, 10)] {
+            assert!(
+                got.iter().any(|region| region.0 == first
+                    && region.1 == last
+                    && region.3 == FoldKind::Docstring),
+                "{got:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ordinary_comment_and_fenced_fake_tags_do_not_gain_annotation_groups() {
+        let src="<?php\n/*\n * Summary\n * Details\n * @param Fake $x\n */\n/**\n * Summary\n * ```php\n * @param Fake $x\n * ```\n * Details\n */";
+        let got = folds(src);
+        assert!(
+            !got.iter().any(|region| region.0 == 4 || region.0 == 9),
+            "{got:?}"
+        );
+        assert!(got
+            .iter()
+            .any(|region| region.0 == 1 && region.3 == FoldKind::Block));
     }
 
     #[test]
