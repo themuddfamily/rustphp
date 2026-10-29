@@ -184,6 +184,9 @@ pub struct FileModel {
     pub classes: Vec<Arc<ClassInfo>>,
     pub functions: Vec<Arc<FunctionInfo>>,
     pub constants: Vec<ConstInfo>,
+    /// Source-declared function/method template bounds and defaults. Kept by
+    /// location so public callable signature structs remain compatible.
+    pub callable_templates: std::collections::HashMap<Location, Vec<phpdoc::TemplateDeclaration>>,
 }
 
 /// Converts a declared type node.
@@ -400,6 +403,37 @@ pub fn build(path: &Path, root: &PhpSyntaxNode) -> FileModel {
                 }
             }
             _ => {}
+        }
+    }
+    for declaration in root
+        .descendants()
+        .filter(|n| matches!(n.kind().node(), Some(N::FunctionDecl | N::MethodDecl)))
+    {
+        let mut names = NameContext::at(root, declaration.text_range().start());
+        if let Some(class) = declaration
+            .ancestors()
+            .skip(1)
+            .filter(|_| declaration.kind().node() == Some(N::MethodDecl))
+            .find(|n| {
+                matches!(
+                    n.kind().node(),
+                    Some(N::ClassDecl | N::TraitDecl | N::InterfaceDecl | N::EnumDecl)
+                )
+            })
+        {
+            names = with_templates(&names, &class);
+        }
+        names = with_templates(&names, &declaration);
+        if let Some(doc) = doc_of(&declaration, &names) {
+            if !doc.template_declarations.is_empty() {
+                let name = declaration
+                    .children()
+                    .find(|n| n.kind().node() == Some(N::Identifier));
+                model.callable_templates.insert(
+                    location(path, name.as_ref(), &declaration),
+                    doc.template_declarations,
+                );
+            }
         }
     }
     model

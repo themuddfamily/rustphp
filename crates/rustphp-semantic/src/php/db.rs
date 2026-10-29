@@ -745,6 +745,65 @@ impl PhpDb {
             .find_map(|m| m.constants.iter().find(|c| c.fqn == fqn).cloned())
     }
 
+    /// Source constraints for a function or method call. Class/trait generic
+    /// bindings are applied before method-local defaults; local names shadow
+    /// equally named class templates. Aliases retain the source location key.
+    pub fn call_template_declarations(
+        &self,
+        location: &Location,
+        receiver: Option<&PhpType>,
+    ) -> Vec<super::phpdoc::TemplateDeclaration> {
+        let Some(model) = self.file_model(&location.path) else {
+            return Vec::new();
+        };
+        let Some(declarations) = model.callable_templates.get(location) else {
+            return Vec::new();
+        };
+        let owner = model.classes.iter().find(|class| {
+            class
+                .methods
+                .iter()
+                .any(|method| method.location == *location)
+        });
+        let bindings = receiver
+            .and_then(|ty| {
+                owner.and_then(|owner| {
+                    self.hierarchy(ty)
+                        .into_iter()
+                        .find(|(class, _)| class.fqn.eq_ignore_ascii_case(&owner.fqn))
+                        .map(|(_, bindings)| bindings)
+                })
+            })
+            .unwrap_or_default();
+        let bindings: Vec<_> = bindings
+            .into_iter()
+            .filter(|(name, _)| !declarations.iter().any(|d| d.name == *name))
+            .collect();
+        let parent = owner
+            .and_then(|class| class.parent.as_deref())
+            .map(PhpType::named);
+        declarations
+            .iter()
+            .map(|declaration| super::phpdoc::TemplateDeclaration {
+                name: declaration.name.clone(),
+                bound: declaration
+                    .bound
+                    .as_ref()
+                    .map(|t| template_context(t, receiver, parent.as_ref(), &bindings)),
+                default: declaration
+                    .default
+                    .as_ref()
+                    .map(|t| template_context(t, receiver, parent.as_ref(), &bindings)),
+            })
+            .collect()
+    }
+
+    /// Strict, bounded proof for a fallback default's upper bound. Unknown
+    /// relations refuse a concrete fallback; actual argument bindings bypass it.
+    pub fn template_default_compatible(&self, value: &PhpType, bound: &PhpType) -> bool {
+        template_bound(self, value, bound, 0)
+    }
+
     /// The first of `candidates` that names an existing function.
     pub fn first_function(&self, candidates: &[String]) -> Option<Arc<FunctionInfo>> {
         candidates.iter().find_map(|c| self.function(c))
@@ -848,7 +907,7 @@ impl PhpDb {
                 kind: MemberKind::Method,
                 name: m.name.clone(),
                 class: class.clone(),
-                ty: resolve(&m.return_type),
+                ty: resolve_method(m, &resolve).return_type,
                 is_static: m.is_static,
                 visibility: m.visibility,
                 location: m.location.clone(),
@@ -1106,10 +1165,25 @@ impl PhpDb {
 /// `m` with its parameter and return types resolved for the receiver.
 fn resolve_method(m: &MethodInfo, resolve: &impl Fn(&PhpType) -> PhpType) -> MethodInfo {
     let mut m = m.clone();
+    // Protect method-local templates from class bindings of the same name.
+    let hidden: Vec<_> = m
+        .templates
+        .iter()
+        .map(|name| (name.clone(), PhpType::Template(format!("\0method:{name}"))))
+        .collect();
+    let restored: Vec<_> = m
+        .templates
+        .iter()
+        .map(|name| (format!("\0method:{name}"), PhpType::Template(name.clone())))
+        .collect();
+    let scoped = |ty: &PhpType| {
+        let masked = ty.substitute(Some(&PhpType::SelfType), &hidden);
+        resolve(&masked).substitute(Some(&PhpType::SelfType), &restored)
+    };
     for p in &mut m.params {
-        p.ty = resolve(&p.ty);
+        p.ty = scoped(&p.ty);
     }
-    m.return_type = resolve(&m.return_type);
+    m.return_type = scoped(&m.return_type);
     m
 }
 
@@ -1485,5 +1559,105 @@ class OverrideExample {
             ("/p/B.php", "<?php class B extends A {}"),
         ]);
         assert_eq!(db.hierarchy(&PhpType::named("A")).len(), 2);
+    }
+}
+
+// Defaults carry the lexical parent but the same receiver semantics used by
+// normal member lookup for self/static. Traverse containers without erasing
+// method templates that will be bound later at the call site.
+fn template_context(
+    ty: &PhpType,
+    receiver: Option<&PhpType>,
+    parent: Option<&PhpType>,
+    bindings: &[(String, PhpType)],
+) -> PhpType {
+    let sub = |t: &PhpType| template_context(t, receiver, parent, bindings);
+    match ty {
+        PhpType::SelfType | PhpType::Static => receiver.cloned().unwrap_or(PhpType::Mixed),
+        PhpType::Parent => parent.cloned().unwrap_or(PhpType::Mixed),
+        PhpType::Array { key, value } => PhpType::array(sub(key), sub(value)),
+        PhpType::Iterable { key, value } => PhpType::Iterable {
+            key: Box::new(sub(key)),
+            value: Box::new(sub(value)),
+        },
+        PhpType::Named { fqn, args } => PhpType::Named {
+            fqn: fqn.clone(),
+            args: args.iter().map(sub).collect(),
+        },
+        PhpType::Shape(fields) | PhpType::ObjectShape(fields) => {
+            let fields = fields
+                .iter()
+                .map(|(name, ty, optional)| (name.clone(), sub(ty), *optional))
+                .collect();
+            if matches!(ty, PhpType::Shape(_)) {
+                PhpType::Shape(fields)
+            } else {
+                PhpType::ObjectShape(fields)
+            }
+        }
+        PhpType::ClassString(Some(inner)) => PhpType::ClassString(Some(Box::new(sub(inner)))),
+        PhpType::Union(types) => PhpType::union(types.iter().map(sub)),
+        PhpType::Intersection(types) => PhpType::Intersection(types.iter().map(sub).collect()),
+        PhpType::Template(name) => bindings
+            .iter()
+            .find(|(n, _)| n == name)
+            .map_or_else(|| ty.clone(), |(_, t)| t.clone()),
+        _ => ty.clone(),
+    }
+}
+fn template_bound(db: &PhpDb, value: &PhpType, bound: &PhpType, depth: u8) -> bool {
+    use PhpType as P;
+    if depth >= 64 {
+        return false;
+    }
+    if matches!(bound, P::Mixed) || value == bound {
+        return true;
+    }
+    if !value.is_known() {
+        return false;
+    }
+    let accepts = |v: &P, b: &P| template_bound(db, v, b, depth + 1);
+    match (value, bound) {
+        (P::Union(items), _) => items.iter().all(|v| accepts(v, bound)),
+        (_, P::Union(items)) => items.iter().any(|b| accepts(value, b)),
+        (_, P::Intersection(items)) => items.iter().all(|b| accepts(value, b)),
+        (P::Intersection(items), _) => items.iter().any(|v| accepts(v, bound)),
+        (P::Named { .. }, P::Named { fqn, args }) => db
+            .hierarchy(value)
+            .iter()
+            .find(|(class, _)| class.fqn.eq_ignore_ascii_case(fqn))
+            .is_some_and(|(class, bindings)| {
+                args.is_empty()
+                    || args.len() <= class.templates.len()
+                        && args
+                            .iter()
+                            .zip(&class.templates)
+                            .all(|(expected, (name, _))| {
+                                bindings
+                                    .iter()
+                                    .find(|(n, _)| n == name)
+                                    .is_some_and(|(_, actual)| actual == expected)
+                            })
+            }),
+        (P::Named { .. } | P::ObjectShape(_), P::Object) => true,
+        (P::Named { fqn, .. }, P::Callable) => {
+            fqn.eq_ignore_ascii_case("Closure")
+                || db.member(value, MemberKind::Method, "__invoke").is_some()
+        }
+        (P::True | P::False, P::Bool) | (P::Int, P::Float) | (P::ClassString(_), P::String) => true,
+        (P::ClassString(Some(v)), P::ClassString(Some(b))) => accepts(v, b),
+        (P::ClassString(_), P::ClassString(None)) => true,
+        (
+            P::Array { key, value },
+            P::Array { key: bk, value: bv } | P::Iterable { key: bk, value: bv },
+        )
+        | (P::Iterable { key, value }, P::Iterable { key: bk, value: bv }) => {
+            accepts(key, bk) && accepts(value, bv)
+        }
+        (P::Shape(_), P::Array { key: bk, value: bv } | P::Iterable { key: bk, value: bv }) => {
+            let (key, item) = value.iteration();
+            accepts(&key, bk) && accepts(&item, bv)
+        }
+        _ => false,
     }
 }
