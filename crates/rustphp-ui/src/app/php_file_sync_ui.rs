@@ -1,5 +1,6 @@
 //! Route eligible explorer PHP file renames through the shared checked preview.
 use super::*;
+use std::collections::BTreeMap;
 
 impl IdeApp {
     /// True means handled (preview or explicit refusal), false is a plain rename.

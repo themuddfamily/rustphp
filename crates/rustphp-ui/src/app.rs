@@ -12195,7 +12195,7 @@ impl IdeApp {
                             )],
                         ));
                         if path.extension().is_some_and(|extension| extension == "php") && path.is_file() {
-                            ui.label(crate::i18n::tr_static("A saved single-class PHP file with a matching name previews class and usage synchronization. Mismatched or multi-declaration files use a plain file rename."));
+                            ui.label(crate::i18n::tr_static("For a saved PHP file whose name matches its class, interface, trait or enum, rename previews also update symbol usages. Other files use a plain file rename."));
                         }
                         let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(320.0));
                         r.request_focus();
