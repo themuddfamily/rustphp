@@ -5,6 +5,20 @@ use rustphp_semantic::php::model::Visibility;
 use rustphp_semantic::php::{names::NameContext, resolve_at, MemberKind, PhpType, Resolved};
 use std::collections::BTreeMap;
 
+/// TextRange is not ordered; endpoint keys give deterministic order and deduplication.
+#[derive(Default)]
+struct Changes(BTreeMap<(TextSize, TextSize), String>);
+impl Changes {
+    fn insert(&mut self, range: TextRange, replacement: String) {
+        self.0.insert((range.start(), range.end()), replacement);
+    }
+    fn into_iter(self) -> impl Iterator<Item = (TextRange, String)> {
+        self.0
+            .into_iter()
+            .map(|((start, end), replacement)| (TextRange::new(start, end), replacement))
+    }
+}
+
 fn fq(name: &str) -> String {
     format!("\\{}", name.trim_start_matches('\\'))
 }
@@ -84,7 +98,7 @@ pub(super) fn relocate(
     {
         return Err("Split grouped property/constant declarations before relocating them".into());
     }
-    let mut changes = BTreeMap::<TextRange, String>::new();
+    let mut changes = Changes::default();
     let same_namespace = source_names.namespace == target_names.namespace
         && source_names.classes == target_names.classes
         && source_names.functions == target_names.functions

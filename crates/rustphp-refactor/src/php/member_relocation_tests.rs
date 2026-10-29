@@ -161,3 +161,19 @@ fn changed_self_lookup_magic_context_and_target_collisions_are_handled() {
     ]);
     assert!(pull_up(&f.ws(), &f.files[1], f.offset(1, "run"), "Base", false).is_err());
 }
+
+#[test]
+fn rewrite_ranges_are_ordered_and_exact_duplicate_ranges_replace_deterministically() {
+    let mut changes = Changes::default();
+    let range = |start, end| TextRange::new(TextSize::new(start), TextSize::new(end));
+    changes.insert(range(10, 15), "later".into());
+    changes.insert(range(2, 5), "old".into());
+    changes.insert(range(2, 5), "replacement".into());
+    assert_eq!(
+        changes.into_iter().collect::<Vec<_>>(),
+        vec![
+            (range(2, 5), "replacement".into()),
+            (range(10, 15), "later".into())
+        ]
+    );
+}
