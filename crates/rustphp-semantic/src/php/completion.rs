@@ -2217,6 +2217,18 @@ fn smart_function_completion(
         return;
     }
     let names = &file.unit.names;
+    let current_function = significant_token_at(file.root, TextSize::new(file.offset as u32))
+        .and_then(|token| {
+            token
+                .parent_ancestors()
+                .find(|node| kind_of(node) == Some(N::FunctionDecl))
+        })
+        .and_then(|declaration| {
+            declaration
+                .children()
+                .find(|child| kind_of(child) == Some(N::Identifier))
+        })
+        .map(|name| name.text_range());
     let first: String = word.ident.chars().take(1).collect();
     let prefix = word.ident.to_ascii_lowercase();
     let mut candidates = 0;
@@ -2240,6 +2252,11 @@ fn smart_function_completion(
         let Some(function) = file.db.function(&symbol.fqn) else {
             continue;
         };
+        if function.location.path.as_path() == file.path
+            && current_function == Some(function.location.range)
+        {
+            continue;
+        }
         if function.return_type.is_nullable() && !expected.is_nullable()
             || !assignable(file.db, &function.return_type, expected)
         {

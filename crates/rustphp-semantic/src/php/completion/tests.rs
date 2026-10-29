@@ -505,7 +505,7 @@ fn smart_completion_global_functions_require_compatible_known_returns() {
         "<?php namespace App\\Http;\nclass Editor { public string $value; public function edit() { $this->value = |; } }\n",
         &smart,
     );
-    assert!(find(&c, "build_name()").is_some(), "{:?}", labels(&c));
+    assert!(find(&c, "build_name()").is_some(), "{:?}", self::labels(&c));
 }
 
 #[test]
