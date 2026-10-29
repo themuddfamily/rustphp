@@ -22,19 +22,28 @@ if ($uri === '/_rustphp/revision') {
     echo $revision;
     return true;
 }
-$file = $_SERVER['DOCUMENT_ROOT'] . rawurldecode($uri);
-if (is_dir($file)) { $file = rtrim($file, '/') . '/index.php'; }
+$decoded = rawurldecode($uri);
+if (strpos($decoded, "\0") !== false) { http_response_code(404); return true; }
+$docroot = realpath($_SERVER['DOCUMENT_ROOT']);
+$file = realpath($docroot . $decoded);
+if ($file === false || ($file !== $docroot && strpos($file, $docroot . DIRECTORY_SEPARATOR) !== 0)) { http_response_code(404); return true; }
+if (is_dir($file)) { $file = realpath(rtrim($file, '/') . '/index.php'); if ($file === false || strpos($file, $docroot . DIRECTORY_SEPARATOR) !== 0) { http_response_code(404); return true; } }
 if (!is_file($file) || !preg_match('/\.(php|phtml)$/i', $file)) { return false; }
 if (getenv('RUSTPHP_PREVIEW_RELOAD') === '1') {
     ob_start(function ($html) use ($revision) {
+        if (in_array(http_response_code(), [204, 304], true)) { return $html; }
+        $hasLength = false;
         foreach (headers_list() as $header) {
-            if (stripos($header, 'content-type:') === 0 && stripos($header, 'text/html') === false) {
-                return $html;
-            }
+            if (stripos($header, 'content-type:') === 0 && stripos($header, 'text/html') === false) { return $html; }
+            if (stripos($header, 'content-encoding:') === 0 && strtolower(trim(substr($header, 17))) !== 'identity') { return $html; }
+            if (stripos($header, 'content-disposition:') === 0 && stripos($header, 'attachment') !== false) { return $html; }
+            if (stripos($header, 'content-length:') === 0) { $hasLength = true; }
         }
         $script = '<script>(()=>{let r=' . json_encode($revision) . ';setInterval(async()=>{try{const s=await fetch("/_rustphp/revision",{cache:"no-store"});const n=(await s.text()).trim();if(n!==r){r=n;location.reload()}}catch(_){}},500)})();</script>';
         $at = strripos($html, '</body>');
-        return $at === false ? $html . $script : substr_replace($html, $script, $at, 0);
+        $result = $at === false ? $html . $script : substr_replace($html, $script, $at, 0);
+        if ($hasLength) { header('Content-Length: ' . strlen($result)); }
+        return $result;
     });
 }
 $_SERVER['SCRIPT_FILENAME'] = $file;
@@ -102,7 +111,7 @@ pub(crate) fn publish_port(
 }
 
 /// Publish a one-shot container's PHP port to host loopback. Compose `exec`
-/// cannot add a port to an already running service, so it is not a preview target.
+/// cannot add a port to an already running service and uses the stdio relay below.
 fn remote_command(
     interpreter: &PhpInterpreter,
     root: &Path,
@@ -141,15 +150,472 @@ fn remote_command(
     Ok(line)
 }
 
+// The guardian is a separate target-side owner. Killing the stdio supervisor
+// closes its private stdin pipe; this process then retires the exact PHP child.
+// A lease also bounds cleanup when the supervisor hangs instead of exiting.
+const REMOTE_GUARD: &str = r#"
+$c = json_decode($argv[1], true, 32, JSON_THROW_ON_ERROR);
+$state = $c['state']; $server = null; $closed = false;
+$cleanup = function () use (&$server, &$closed, $state) {
+    if ($closed) { return; } $closed = true;
+    if (is_resource($server)) {
+        @proc_terminate($server);
+        $until = microtime(true) + 0.5;
+        do { $s = proc_get_status($server); if (!$s['running']) { break; } usleep(10000); } while (microtime(true) < $until);
+        if ($s['running']) { @proc_terminate($server, 9); }
+        @proc_close($server);
+    }
+    foreach (['router.php', 'revision', 'server.log'] as $name) { @unlink($state . '/' . $name); }
+    @rmdir($state);
+};
+register_shutdown_function($cleanup);
+try {
+    // Keep the cleanup owner outside SSH/Compose supervisor process-group
+    // teardown. Without this capability it is unsafe to start a target child.
+    if (!function_exists('posix_setsid') || @posix_setsid() === -1) { throw new RuntimeException('Target POSIX session ownership is unavailable'); }
+    $socket = @stream_socket_server('tcp://127.0.0.1:0', $errno, $error);
+    if (!$socket) { throw new RuntimeException('Cannot reserve target loopback port'); }
+    $address = stream_socket_get_name($socket, false); fclose($socket);
+    $port = (int) substr(strrchr($address, ':'), 1);
+    $command = array_merge($c['php'], ['-S', '127.0.0.1:' . $port, '-t', $c['root'], $state . '/router.php']);
+    $environment = getenv();
+    $environment['RUSTPHP_PREVIEW_STATE'] = $state;
+    $environment['RUSTPHP_PREVIEW_RELOAD'] = $c['reload'] ? '1' : '0';
+    $server = @proc_open($command, [0 => ['file', '/dev/null', 'r'], 1 => ['file', $state . '/server.log', 'a'], 2 => ['file', $state . '/server.log', 'a']], $pipes, $c['root'], $environment);
+    if (!is_resource($server)) { throw new RuntimeException('Cannot start target PHP server'); }
+    $until = microtime(true) + 5;
+    do {
+        $ready = @stream_socket_client('tcp://127.0.0.1:' . $port, $errno, $error, 0.1);
+        if ($ready) { fclose($ready); break; }
+        if (!proc_get_status($server)['running']) { throw new RuntimeException('Target PHP server exited'); }
+        usleep(20000);
+    } while (microtime(true) < $until);
+    if (!$ready) { throw new RuntimeException('Target PHP server did not listen'); }
+    echo json_encode(['ready' => $port, 'pid' => proc_get_status($server)['pid']]) . "\n"; flush();
+    $lease = microtime(true);
+    while (proc_get_status($server)['running']) {
+        $read = [STDIN]; $write = $except = [];
+        $available = @stream_select($read, $write, $except, 0, 200000);
+        if ($available === false) { break; }
+        if ($available) { $tick = fgets(STDIN, 32); if ($tick === false || trim($tick) === 'stop') { break; } $lease = microtime(true); }
+        if (microtime(true) - $lease > 15) { break; }
+    }
+} catch (Throwable $error) { echo json_encode(['error' => 'Target preview guardian failed']) . "\n"; flush(); }
+finally { $cleanup(); }
+"#;
+
+const REMOTE_SUPERVISOR: &str = r#"
+$c = json_decode($argv[1], true, 32, JSON_THROW_ON_ERROR);
+$root = realpath($c['root']);
+if ($root === false || !is_dir($root)) { echo "{\"error\":\"Mapped target preview root does not exist\"}\n"; exit(1); }
+$state = rtrim(sys_get_temp_dir(), '/') . '/rustphp-preview-' . bin2hex(random_bytes(16));
+if (!mkdir($state, 0700)) { echo "{\"error\":\"Cannot create target preview state\"}\n"; exit(1); }
+$guard = null; $pipes = []; $closed = false;
+$cleanup = function () use (&$guard, &$pipes, &$closed, $state) {
+    if ($closed) { return; } $closed = true;
+    // EOF, including supervisor SIGKILL, is the guardian's ownership signal.
+    if (isset($pipes[0]) && is_resource($pipes[0])) { @fwrite($pipes[0], "stop\n"); @fclose($pipes[0]); }
+    if (isset($pipes[1]) && is_resource($pipes[1])) { @fclose($pipes[1]); }
+    if (is_resource($guard)) { @proc_close($guard); }
+    foreach (['router.php', 'revision', 'server.log'] as $name) { @unlink($state . '/' . $name); } @rmdir($state);
+};
+register_shutdown_function($cleanup);
+try {
+    if (file_put_contents($state . '/router.php', $c['router']) === false || file_put_contents($state . '/revision', '1') === false) { throw new RuntimeException(); }
+    $c['root'] = $root; $c['state'] = $state;
+    $command = array_merge($c['php'], ['-r', $c['guard'], '--', json_encode($c, JSON_THROW_ON_ERROR)]);
+    $guard = @proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['file', $state . '/server.log', 'a']], $pipes, $root);
+    if (!is_resource($guard)) { throw new RuntimeException(); }
+    $read = [$pipes[1]]; $write = $except = [];
+    if (@stream_select($read, $write, $except, 8) !== 1) { throw new RuntimeException(); }
+    $ready = json_decode((string) fgets($pipes[1], 4096), true);
+    if (!isset($ready['ready'])) { throw new RuntimeException(); }
+    $port = (int) $ready['ready']; echo json_encode(['ready' => true, 'state' => $state, 'port' => $port, 'server_pid' => $ready['pid']]) . "\n"; flush();
+    while (true) {
+        $read = [STDIN]; $write = $except = [];
+        // The host relay sends heartbeats while idle. Lost transports retire
+        // even when EOF is delayed by the SSH/Vagrant transport stack.
+        if (@stream_select($read, $write, $except, 10) !== 1) { break; }
+        $line = fgets(STDIN, 33558530);
+        if ($line === false || strlen($line) > 33558528 || substr($line, -1) !== "\n") { break; }
+        $request = json_decode($line, true, 8, JSON_THROW_ON_ERROR);
+        if (($request['kind'] ?? '') === 'stop') { break; }
+        if (!proc_get_status($guard)['running']) { break; }
+        fwrite($pipes[0], "tick\n"); fflush($pipes[0]);
+        file_put_contents($state . '/revision', (string) max(1, (int) ($request['revision'] ?? 1)));
+        if (($request['kind'] ?? '') === 'heartbeat') { echo "{\"ok\":true}\n"; flush(); continue; }
+        $wire = @hex2bin($request['data'] ?? '');
+        unset($line, $request);
+        if ($wire === false || strlen($wire) > 16777216) { break; }
+        $http = @stream_socket_client('tcp://127.0.0.1:' . $port, $errno, $error, 2);
+        if (!$http) { throw new RuntimeException(); }
+        stream_set_timeout($http, 10);
+        while ($wire !== '') { $n = fwrite($http, $wire); if ($n === false || $n === 0) { throw new RuntimeException(); } $wire = substr($wire, $n); }
+        $response = ''; $deadline = microtime(true) + 10;
+        while (!feof($http)) {
+            $remaining = $deadline - microtime(true); if ($remaining <= 0) { throw new RuntimeException(); }
+            stream_set_timeout($http, max(1, (int) ceil($remaining)));
+            $chunk = fread($http, 65536);
+            if ($chunk === false || stream_get_meta_data($http)['timed_out']) { throw new RuntimeException(); }
+            $response .= $chunk;
+            if (strlen($response) > 16777216) { throw new RuntimeException(); }
+        }
+        fclose($http);
+        echo json_encode(['data' => bin2hex($response)], JSON_THROW_ON_ERROR) . "\n"; flush();
+        unset($response, $wire);
+    }
+} catch (Throwable $error) { $cleanup(); echo "{\"error\":\"Target PHP preview transport failed\"}\n"; flush(); }
+finally { $cleanup(); }
+"#;
+
+const MAX_WIRE_BYTES: usize = 16 * 1024 * 1024;
+
+fn relayed_command(
+    interpreter: &PhpInterpreter,
+    root: &Path,
+    reload: bool,
+) -> Result<CommandLine, String> {
+    let remote_root = interpreter
+        .map_to_remote(root, root)
+        .ok_or("Map the PHP preview root into the selected target before serving it")?;
+    if !remote_root.starts_with('/') {
+        return Err("PHP preview requires a mapped Unix target root".into());
+    }
+    let config = serde_json::json!({"root": remote_root, "reload": reload, "php": interpreter.php_prefix(false), "router": ROUTER, "guard": REMOTE_GUARD});
+    interpreter.command_line_with(
+        root,
+        &[
+            "-r".into(),
+            REMOTE_SUPERVISOR.into(),
+            "--".into(),
+            config.to_string(),
+        ],
+        Some(root),
+        false,
+    )
+}
+
+fn wire_hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(DIGITS[(byte >> 4) as usize] as char);
+        out.push(DIGITS[(byte & 15) as usize] as char);
+    }
+    out
+}
+fn unwire_hex(text: &str) -> Result<Vec<u8>, String> {
+    if text.len() > MAX_WIRE_BYTES * 2 || text.len() % 2 != 0 {
+        return Err("Invalid PHP preview response size".into());
+    }
+    let digit = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    };
+    text.as_bytes()
+        .chunks_exact(2)
+        .map(|pair| {
+            Some(digit(pair[0])? * 16 + digit(pair[1])?)
+                .ok_or_else(|| "Invalid PHP preview response encoding".to_string())
+        })
+        .collect()
+}
+
+/// Read one bounded HTTP request. One request per connection lets the relay
+/// preserve target response bytes/headers without an HTTP parser or rewriting
+/// Content-Length/chunked responses. WebSocket upgrades and chunked uploads are
+/// explicitly rejected instead of being truncated or ambiguously forwarded.
+fn read_http_request(socket: &mut std::net::TcpStream) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    socket
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    let header_end = loop {
+        let mut byte = [0];
+        socket
+            .read_exact(&mut byte)
+            .map_err(|_| "Incomplete preview HTTP request".to_string())?;
+        bytes.push(byte[0]);
+        if bytes.ends_with(b"\r\n\r\n") {
+            break bytes.len();
+        }
+        if bytes.len() >= 65536 {
+            return Err("Preview HTTP headers are too large".into());
+        }
+    };
+    let headers =
+        std::str::from_utf8(&bytes).map_err(|_| "Invalid preview HTTP headers".to_string())?;
+    let mut lines = headers.split("\r\n");
+    let first = lines.next().ok_or("Missing preview request line")?;
+    let parts = first.split(' ').collect::<Vec<_>>();
+    if parts.len() != 3
+        || !parts[1].starts_with('/')
+        || parts[1].starts_with("//")
+        || !matches!(parts[2], "HTTP/1.0" | "HTTP/1.1")
+    {
+        return Err("Invalid preview HTTP request target".into());
+    }
+    let mut length = None;
+    let mut output = format!("{first}\r\n").into_bytes();
+    for line in lines.filter(|line| !line.is_empty()) {
+        let (name, value) = line.split_once(':').ok_or("Invalid preview HTTP header")?;
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+            || value.bytes().any(|b| b < 32 && b != b'\t')
+            || value.contains(char::from(127))
+        {
+            return Err("Invalid preview HTTP header".into());
+        }
+        if name.eq_ignore_ascii_case("transfer-encoding")
+            || name.eq_ignore_ascii_case("upgrade")
+            || name.eq_ignore_ascii_case("expect")
+        {
+            return Err("Preview does not support upgraded, chunked or Expect requests".into());
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            if length.is_some() {
+                return Err("Duplicate preview Content-Length".into());
+            }
+            length = Some(
+                value
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| "Invalid preview Content-Length")?,
+            );
+        }
+        if !name.eq_ignore_ascii_case("connection")
+            && !name.eq_ignore_ascii_case("proxy-connection")
+        {
+            output.extend_from_slice(line.as_bytes());
+            output.extend_from_slice(b"\r\n");
+        }
+    }
+    let length = length.unwrap_or(0);
+    if length > MAX_WIRE_BYTES - header_end {
+        return Err("Preview HTTP request is too large".into());
+    }
+    output.extend_from_slice(b"Connection: close\r\n\r\n");
+    if length > MAX_WIRE_BYTES - output.len() {
+        return Err("Preview HTTP request is too large".into());
+    }
+    let start = output.len();
+    output.resize(start + length, 0);
+    socket
+        .read_exact(&mut output[start..])
+        .map_err(|_| "Incomplete preview HTTP body".to_string())?;
+    Ok(output)
+}
+
+struct RemoteRelay {
+    child: Child,
+    tree: crate::process_tree::ProcessTree,
+    credentials: Option<rustphp_project::php::credentials::SshPasswordBridge>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    revision: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    reader: Option<std::thread::JoinHandle<()>>,
+    #[cfg(test)]
+    target: serde_json::Value,
+}
+
+impl RemoteRelay {
+    fn start(line: CommandLine, listener: std::net::TcpListener) -> Result<Self, String> {
+        use std::io::{BufRead, Read, Write};
+        use std::sync::{
+            atomic::{AtomicBool, AtomicU64, Ordering},
+            Arc,
+        };
+        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let mut command = line.to_command();
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let credentials = line.prepare_credentials(&mut command)?;
+        crate::process_tree::ProcessTree::prepare(&mut command);
+        let mut child = command
+            .spawn()
+            .map_err(|_| "Cannot start selected PHP preview transport".to_string())?;
+        let tree = match crate::process_tree::ProcessTree::new(&mut child) {
+            Ok(tree) => tree,
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Cannot own PHP preview transport".into());
+            }
+        };
+        let stdout = child.stdout.take().expect("piped preview stdout");
+        let mut input = child.stdin.take().expect("piped preview stdin");
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let reader = std::thread::spawn(move || {
+            let mut reader = std::io::BufReader::new(stdout);
+            loop {
+                let mut bytes = Vec::new();
+                let read = (&mut reader)
+                    .take((MAX_WIRE_BYTES * 2 + 4096) as u64)
+                    .read_until(b'\n', &mut bytes);
+                if !matches!(read, Ok(n) if n > 0) || !bytes.ends_with(b"\n") {
+                    break;
+                }
+                let value = serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .map_err(|_| "Invalid PHP preview transport reply".to_string());
+                if tx.send(value).is_err() {
+                    break;
+                }
+            }
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let active = Arc::new(AtomicBool::new(true));
+        let revision = Arc::new(AtomicU64::new(1));
+        let startup = rx.recv_timeout(Duration::from_secs(20));
+        let _ready = match startup {
+            Ok(Ok(ready)) if ready["ready"] == true => ready,
+            _ => {
+                let _ = input.write_all(b"{\"kind\":\"stop\"}\n");
+                drop(input);
+                tree.force(&mut child);
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err("The selected target PHP preview did not start; check its mapped root and target PHP 7.4+ JSON/proc_open/POSIX support".into());
+            }
+        };
+        let thread_stop = stop.clone();
+        let thread_active = active.clone();
+        let thread_revision = revision.clone();
+        let worker = std::thread::spawn(move || {
+            let transact = |input: &mut std::process::ChildStdin,
+                            request: serde_json::Value|
+             -> Result<serde_json::Value, String> {
+                serde_json::to_writer(&mut *input, &request)
+                    .map_err(|_| "PHP preview transport write failed")?;
+                input
+                    .write_all(b"\n")
+                    .and_then(|_| input.flush())
+                    .map_err(|_| "PHP preview transport write failed")?;
+                rx.recv_timeout(Duration::from_secs(12))
+                    .map_err(|_| "PHP preview transport timed out".to_string())?
+            };
+            let mut heartbeat = std::time::Instant::now();
+            while !thread_stop.load(Ordering::Acquire) {
+                if heartbeat.elapsed() > Duration::from_secs(2) {
+                    if !matches!(transact(&mut input, serde_json::json!({"kind":"heartbeat","revision":thread_revision.load(Ordering::Acquire)})), Ok(reply) if reply["ok"] == true)
+                    {
+                        break;
+                    }
+                    heartbeat = std::time::Instant::now();
+                }
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        let _ = socket.set_write_timeout(Some(Duration::from_secs(2)));
+                        let request = match read_http_request(&mut socket) {
+                            Ok(request) => request,
+                            Err(_) => {
+                                let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                                continue;
+                            }
+                        };
+                        let response = (|| {
+                            let reply = transact(
+                                &mut input,
+                                serde_json::json!({"kind":"request", "revision":thread_revision.load(Ordering::Acquire), "data":wire_hex(&request)}),
+                            )?;
+                            unwire_hex(
+                                reply["data"]
+                                    .as_str()
+                                    .ok_or("PHP preview target response failed")?,
+                            )
+                        })();
+                        match response {
+                            Ok(response) => {
+                                let _ = socket.set_write_timeout(Some(Duration::from_secs(2)));
+                                let _ = socket.write_all(&response);
+                            }
+                            Err(_) => {
+                                let _ = socket.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 29\r\n\r\nPHP preview transport failed\n");
+                                break;
+                            }
+                        }
+                        heartbeat = std::time::Instant::now();
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(_) => break,
+                }
+            }
+            let _ = input.write_all(b"{\"kind\":\"stop\"}\n");
+            let _ = input.flush();
+            thread_active.store(false, Ordering::Release);
+        });
+        Ok(Self {
+            child,
+            tree,
+            credentials,
+            stop,
+            revision,
+            active,
+            worker: Some(worker),
+            reader: Some(reader),
+            #[cfg(test)]
+            target: _ready,
+        })
+    }
+    fn running(&mut self) -> bool {
+        self.active.load(std::sync::atomic::Ordering::Acquire)
+            && matches!(self.tree.poll(&mut self.child), Ok(None))
+    }
+    fn stop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < until {
+            if matches!(self.tree.poll(&mut self.child), Ok(Some(_))) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.tree.force(&mut self.child);
+        let _ = self.child.wait();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+        self.credentials.take();
+    }
+}
+impl Drop for RemoteRelay {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 /// An owned PHP preview process serving a project through host loopback.
 pub struct PreviewServer {
     pub root: PathBuf,
     pub port: u16,
     state: PathBuf,
     revision: u64,
-    child: Child,
+    child: Option<Child>,
+    tree: Option<crate::process_tree::ProcessTree>,
+    runtime_key: String,
+    reload: bool,
+    local_state: bool,
+    relay: Option<RemoteRelay>,
     /// Exact one-shot container to stop before tearing down its Docker CLI.
     container: Option<(PathBuf, String)>,
+}
+
+fn local_runtime_key(php: &Path, options: &[String]) -> String {
+    serde_json::json!({"php": php, "options": options}).to_string()
+}
+fn remote_runtime_key(interpreter: &PhpInterpreter) -> String {
+    serde_json::to_string(interpreter).expect("PHP interpreter serializes")
 }
 
 impl PreviewServer {
@@ -174,16 +640,49 @@ impl PreviewServer {
                 .current_dir(root);
             Ok((command, None))
         })
+        .map(|mut server| {
+            server.runtime_key = local_runtime_key(php, options);
+            server
+        })
     }
 
-    /// Run a Docker or Compose Run interpreter in an owned container, with a
-    /// host-loopback-only published port and a read-only router/state mount.
+    /// Preview with the selected remote interpreter. One-shot containers publish
+    /// only host loopback; persistent targets use an owned stdio relay and a
+    /// private target-side guardian, without exposing a new remote network port.
+    /// Source files must already exist at the configured mapped target root.
     pub fn start_remote(
         interpreter: &PhpInterpreter,
         root: &Path,
         state: &Path,
         reload: bool,
     ) -> Result<Self, String> {
+        if !interpreter.target.is_remote() {
+            return Err("Select a remote PHP interpreter for remote preview".into());
+        }
+        if !match &interpreter.target {
+            PhpTarget::Docker(_) => true,
+            PhpTarget::Compose(compose) => compose.mode == ComposeMode::Run,
+            _ => false,
+        } {
+            let root = root.canonicalize().map_err(|e| e.to_string())?;
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+            let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+            let line = relayed_command(interpreter, &root, reload)?;
+            let relay = RemoteRelay::start(line, listener)?;
+            return Ok(Self {
+                root,
+                port,
+                state: state.to_path_buf(),
+                revision: 1,
+                child: None,
+                tree: None,
+                runtime_key: remote_runtime_key(interpreter),
+                reload,
+                local_state: false,
+                relay: Some(relay),
+                container: None,
+            });
+        }
         Self::start_with(root, state, reload, |port, root, state| {
             let line = remote_command(interpreter, root, state, port, reload)?;
             let mut command = Command::new(&line.program);
@@ -200,6 +699,23 @@ impl PreviewServer {
                 )),
             ))
         })
+        .map(|mut server| {
+            server.runtime_key = remote_runtime_key(interpreter);
+            server
+        })
+    }
+
+    pub fn uses_runtime(&self, runtime: &super::PhpRuntime, reload: bool) -> bool {
+        let key = match runtime {
+            super::PhpRuntime::Interpreter(interpreter) if interpreter.target.is_remote() => {
+                remote_runtime_key(interpreter)
+            }
+            runtime => match super::local_php(runtime) {
+                Some((php, options)) => local_runtime_key(&php, &options),
+                None => return false,
+            },
+        };
+        self.runtime_key == key && self.reload == reload
     }
 
     fn start_with(
@@ -221,6 +737,7 @@ impl PreviewServer {
             let _ = std::fs::remove_dir_all(state);
             return Err(error.to_string());
         }
+        crate::process_tree::ProcessTree::prepare(&mut command);
         let child = command
             .env("RUSTPHP_PREVIEW_STATE", state)
             .env("RUSTPHP_PREVIEW_RELOAD", if reload { "1" } else { "0" })
@@ -228,11 +745,20 @@ impl PreviewServer {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
-        let child = match child {
+        let mut child = match child {
             Ok(child) => child,
             Err(error) => {
                 let _ = std::fs::remove_dir_all(state);
                 return Err(format!("Cannot start the PHP preview: {error}"));
+            }
+        };
+        let tree = match crate::process_tree::ProcessTree::new(&mut child) {
+            Ok(tree) => tree,
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_dir_all(state);
+                return Err("Cannot own the PHP preview process".into());
             }
         };
         let mut server = Self {
@@ -240,7 +766,12 @@ impl PreviewServer {
             port,
             state: state.to_path_buf(),
             revision: 1,
-            child,
+            child: Some(child),
+            tree: Some(tree),
+            runtime_key: String::new(),
+            reload,
+            local_state: true,
+            relay: None,
             container,
         };
         if !super::wait_until_listening("127.0.0.1", port, Duration::from_secs(10)) {
@@ -251,7 +782,14 @@ impl PreviewServer {
     }
 
     pub fn running(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+        if let Some(relay) = &mut self.relay {
+            return relay.running();
+        }
+        self.child.as_mut().is_some_and(|child| {
+            self.tree
+                .as_ref()
+                .is_some_and(|tree| matches!(tree.poll(child), Ok(None)))
+        })
     }
 
     /// The URL of `path` (a file under the root).
@@ -276,7 +814,13 @@ impl PreviewServer {
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         if path.starts_with(&self.root) {
             self.revision += 1;
-            let _ = std::fs::write(self.state.join("revision"), self.revision.to_string());
+            if let Some(relay) = &self.relay {
+                relay
+                    .revision
+                    .store(self.revision, std::sync::atomic::Ordering::Release);
+            } else {
+                let _ = std::fs::write(self.state.join("revision"), self.revision.to_string());
+            }
         }
     }
 
@@ -286,22 +830,48 @@ impl PreviewServer {
 
     pub fn stop(&mut self) {
         if let Some((docker, name)) = self.container.take() {
-            let _ = Command::new(docker)
+            let mut command = Command::new(docker);
+            command
                 .args(["stop", "--time", "1", name.as_str()])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+                .stderr(Stdio::null());
+            crate::process_tree::ProcessTree::prepare(&mut command);
+            if let Ok(mut child) = command.spawn() {
+                if let Ok(tree) = crate::process_tree::ProcessTree::new(&mut child) {
+                    let until = std::time::Instant::now() + Duration::from_secs(2);
+                    while std::time::Instant::now() < until
+                        && matches!(tree.poll(&mut child), Ok(None))
+                    {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    tree.force(&mut child);
+                } else {
+                    let _ = child.kill();
+                }
+                let _ = child.wait();
+            }
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(mut relay) = self.relay.take() {
+            relay.stop();
+        }
+        if let Some(mut child) = self.child.take() {
+            if let Some(tree) = self.tree.take() {
+                tree.force(&mut child);
+            } else {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+        }
     }
 }
 
 impl Drop for PreviewServer {
     fn drop(&mut self) {
         self.stop();
-        let _ = std::fs::remove_dir_all(&self.state);
+        if self.local_state {
+            let _ = std::fs::remove_dir_all(&self.state);
+        }
     }
 }
 
@@ -384,7 +954,7 @@ mod tests {
     }
 
     #[test]
-    fn compose_run_publishes_preview_but_exec_cannot() {
+    fn compose_run_publishes_preview_and_exec_uses_stdio_relay() {
         let root = Path::new("/project/php");
         let state = Path::new("/state/preview");
         let mut interpreter = PhpInterpreter::remote(
@@ -419,5 +989,302 @@ mod tests {
         assert!(remote_command(&interpreter, root, state, 43123, false)
             .unwrap_err()
             .contains("Exec cannot publish a port"));
+        let relay = relayed_command(&interpreter, root, false).unwrap();
+        assert!(relay.args.iter().any(|arg| arg == "exec"));
+        assert!(!relay.args.iter().any(|arg| arg == "--publish"));
+    }
+
+    #[test]
+    fn all_persistent_remote_targets_use_selected_interpreter_stdio_and_private_loopback_guardian()
+    {
+        use rustphp_project::php::{SshAuth, SshTarget, VagrantTarget, WslTarget};
+        let root = Path::new("/project/app");
+        for target in [
+            PhpTarget::Compose(ComposeTarget {
+                service: "web".into(),
+                mode: ComposeMode::Exec,
+                ..Default::default()
+            }),
+            PhpTarget::Ssh(SshTarget {
+                host: "preview.invalid".into(),
+                user: "dev".into(),
+                auth: SshAuth::Password,
+                ..Default::default()
+            }),
+            PhpTarget::Wsl(WslTarget {
+                distribution: "SelectedDistro".into(),
+                ..Default::default()
+            }),
+            PhpTarget::Vagrant(VagrantTarget {
+                vagrantfile_dir: root.into(),
+                machine: Some("selected".into()),
+                ..Default::default()
+            }),
+        ] {
+            let mut interpreter =
+                PhpInterpreter::remote("selected", target.clone(), "/usr/bin/php");
+            interpreter
+                .path_mappings
+                .push(PathMapping::new(root, "/srv/selected app"));
+            let line = relayed_command(&interpreter, root, true).unwrap();
+            assert!(!line
+                .args
+                .iter()
+                .any(|a| a == "--publish" || a == "--publish-all" || a == "-L"));
+            match target {
+                PhpTarget::Compose(_) => {
+                    assert_eq!(line.program, Path::new("docker"));
+                    assert!(line.args.iter().any(|a| a == "exec"));
+                    assert!(line.args.iter().any(|a| a == "/usr/bin/php"));
+                }
+                PhpTarget::Ssh(_) => {
+                    assert_eq!(line.program, Path::new("ssh"));
+                    assert!(line.password_key.is_some());
+                    assert!(line.args.iter().any(|a| a == "dev@preview.invalid"));
+                }
+                PhpTarget::Wsl(_) => {
+                    assert_eq!(line.program, Path::new("wsl.exe"));
+                    assert!(line.args.iter().any(|a| a == "SelectedDistro"));
+                }
+                PhpTarget::Vagrant(_) => {
+                    assert_eq!(line.program, Path::new("vagrant"));
+                    assert!(line.args.iter().any(|a| a == "selected"));
+                }
+                _ => unreachable!(),
+            }
+            assert!(line.args.iter().any(|a| a.contains("/srv/selected app")));
+            assert!(line.args.iter().any(|a| a.contains("127.0.0.1")));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fake_transport_preserves_binary_http_and_revision_then_retires_owned_child() {
+        use std::io::{Read, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("transport");
+        let response = b"HTTP/1.1 201 Created\r\nContent-Type: application/octet-stream\r\nX-Preview: preserved\r\nContent-Length: 4\r\nConnection: close\r\n\r\n\0\xffAB";
+        let line = CommandLine {
+            program: "/bin/sh".into(),
+            args: vec![concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/php-preview/fake-transport.sh"
+            )
+            .into()],
+            cwd: Some(dir.path().into()),
+            env: vec![
+                ("PREVIEW_LOG".into(), log.to_string_lossy().into_owned()),
+                ("PREVIEW_HTTP_HEX".into(), wire_hex(response)),
+            ],
+            password_key: None,
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut relay = RemoteRelay::start(line, listener).unwrap();
+        relay
+            .revision
+            .store(7, std::sync::atomic::Ordering::Release);
+        let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        socket
+            .write_all(b"GET /binary.php HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut actual = Vec::new();
+        socket.read_to_end(&mut actual).unwrap();
+        assert_eq!(actual, response);
+        let mut malformed = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        malformed.write_all(b"POST /binary.php HTTP/1.1\r\nHost: localhost\r\nContent-Length: 18446744073709551615\r\n\r\n").unwrap();
+        let mut rejected = String::new();
+        malformed.read_to_string(&mut rejected).unwrap();
+        assert!(rejected.starts_with("HTTP/1.1 400"), "{rejected}");
+        assert_eq!(fixture_http(port, "/binary.php"), response);
+        assert!(std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("\"revision\":7"));
+        let pid: i32 = std::fs::read_to_string(log.with_extension("pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        relay.stop();
+        assert!(log.with_extension("stopped").is_file());
+        assert!(!relay.running());
+        assert_ne!(
+            unsafe { libc::kill(pid, 0) },
+            0,
+            "owned fake child survived shutdown"
+        );
+    }
+
+    fn local_supervisor_line(
+        php: &Path,
+        root: &Path,
+        temporary: &Path,
+        child_php: &Path,
+    ) -> CommandLine {
+        let prefix = vec![
+            child_php.to_string_lossy().into_owned(),
+            "-d".into(),
+            format!("sys_temp_dir={}", temporary.display()),
+        ];
+        let config = serde_json::json!({"root":root,"reload":true,"php":prefix,"router":ROUTER,"guard":REMOTE_GUARD});
+        CommandLine {
+            program: php.into(),
+            args: vec![
+                "-d".into(),
+                format!("sys_temp_dir={}", temporary.display()),
+                "-r".into(),
+                REMOTE_SUPERVISOR.into(),
+                "--".into(),
+                config.to_string(),
+            ],
+            cwd: Some(root.into()),
+            env: vec![],
+            password_key: None,
+        }
+    }
+
+    fn local_bootstrap_fixture() -> Option<(PathBuf, tempfile::TempDir, PathBuf, PathBuf)> {
+        let php = match which::which("php") {
+            Ok(php) => php,
+            Err(_) => {
+                eprintln!("local PHP is unavailable; target bootstrap fixture skipped");
+                return None;
+            }
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let temporary = dir.path().join("state");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&temporary).unwrap();
+        std::fs::write(
+            root.join("index.php"),
+            "<html><body><?= 6 * 7 ?></body></html>",
+        )
+        .unwrap();
+        std::fs::write(root.join("binary.php"), "<?php header('Content-Type: application/octet-stream'); header('X-Test: kept'); echo hex2bin('00ff4142');").unwrap();
+        std::fs::write(root.join("length.php"), "<?php $html = '<html><body>length</body></html>'; header('Content-Length: ' . strlen($html)); echo $html;").unwrap();
+        Some((php, dir, root, temporary))
+    }
+
+    fn fixture_http(port: u16, path: &str) -> Vec<u8> {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).unwrap();
+        response
+    }
+
+    #[test]
+    fn target_bootstrap_injects_html_preserves_binary_revisions_and_removes_state_on_stop() {
+        let Some((php, _dir, root, temporary)) = local_bootstrap_fixture() else {
+            return;
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host_port = listener.local_addr().unwrap().port();
+        let mut relay = RemoteRelay::start(
+            local_supervisor_line(&php, &root, &temporary, &php),
+            listener,
+        )
+        .unwrap();
+        let state = PathBuf::from(relay.target["state"].as_str().unwrap());
+        let target_port = relay.target["port"].as_u64().unwrap() as u16;
+        let response = String::from_utf8(fixture_http(host_port, "/index.php")).unwrap();
+        assert!(response.contains("<body>42<script>"), "{response}");
+        let length_response = String::from_utf8(fixture_http(host_port, "/length.php")).unwrap();
+        let (headers, body) = length_response.split_once("\r\n\r\n").unwrap();
+        let length = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("Content-Length: "))
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        assert_eq!(
+            length,
+            body.len(),
+            "injected HTML must update its declared length"
+        );
+        assert!(body.contains("<script>"));
+        let binary = fixture_http(host_port, "/binary.php");
+        assert!(binary
+            .windows(b"X-Test: kept".len())
+            .any(|w| w == b"X-Test: kept"));
+        assert!(binary.ends_with(b"\0\xffAB"), "{binary:?}");
+        relay
+            .revision
+            .store(9, std::sync::atomic::Ordering::Release);
+        assert!(fixture_http(host_port, "/_rustphp/revision").ends_with(b"9"));
+        // A PHP file outside the root must never be included by encoded traversal.
+        std::fs::write(
+            root.parent().unwrap().join("secret.php"),
+            "<?php echo 'outside-secret';",
+        )
+        .unwrap();
+        let traversal = fixture_http(host_port, "/%2e%2e/secret.php");
+        assert!(!String::from_utf8_lossy(&traversal).contains("outside-secret"));
+        relay.stop();
+        assert!(
+            !state.exists(),
+            "target private state survived stop: {}",
+            state.display()
+        );
+        assert!(std::net::TcpStream::connect(("127.0.0.1", target_port)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn guardian_retires_server_after_abrupt_supervisor_death() {
+        let Some((php, _dir, root, temporary)) = local_bootstrap_fixture() else {
+            return;
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut relay = RemoteRelay::start(
+            local_supervisor_line(&php, &root, &temporary, &php),
+            listener,
+        )
+        .unwrap();
+        let state = PathBuf::from(relay.target["state"].as_str().unwrap());
+        let target_port = relay.target["port"].as_u64().unwrap() as u16;
+        // Kill only the supervisor, leaving the independent guardian alive.
+        relay.child.kill().unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(4);
+        while state.exists() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !state.exists(),
+            "guardian failed to clean after transport/supervisor loss"
+        );
+        assert!(std::net::TcpStream::connect(("127.0.0.1", target_port)).is_err());
+        relay.stop();
+    }
+
+    #[test]
+    fn failed_target_startup_cleans_private_state_and_never_leaves_listener() {
+        let Some((php, _dir, root, temporary)) = local_bootstrap_fixture() else {
+            return;
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let result = RemoteRelay::start(
+            local_supervisor_line(&php, &root, &temporary, Path::new("/missing-preview-php")),
+            listener,
+        );
+        assert!(result.is_err());
+        assert!(
+            std::fs::read_dir(&temporary).unwrap().next().is_none(),
+            "failed startup leaked target state"
+        );
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
     }
 }
