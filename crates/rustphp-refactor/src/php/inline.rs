@@ -348,7 +348,7 @@ pub fn inline_method(
         .find(|c| kind(c) == Some(N::Block))
         .ok_or("Abstract methods cannot be inlined")?;
     let stmts: Vec<PhpSyntaxNode> = block.children().collect();
-    let expression_body = matches!(stmts.as_slice(), [only] if kind(only) == Some(N::ReturnStmt) && only.children().any(super::syntax::is_expr));
+    let expression_body = matches!(stmts.as_slice(), [only] if kind(only) == Some(N::ReturnStmt) && only.children().any(|node| super::syntax::is_expr(&node)));
     let declaring_class = match &symbol {
         Symbol::Member { declaring, .. } => Some(declaring.clone()),
         _ => None,
