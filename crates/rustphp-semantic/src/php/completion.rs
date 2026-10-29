@@ -1944,8 +1944,8 @@ fn array_key_completion(
 // ----- smart completion ----------------------------------------------------------------------
 
 /// The type expected at the caret: the parameter of the enclosing call
-/// argument, the enclosing function's return type after `return`, or the
-/// declared type of the property being assigned.
+/// argument, a function return or typed-property assignment, or the known
+/// type on the other side of a comparison.
 fn expected_type(file: &File, token: &PhpSyntaxToken) -> Option<PhpType> {
     let offset = TextSize::new(file.offset as u32);
     let expr = token.parent()?;
@@ -1986,6 +1986,52 @@ fn expected_type(file: &File, token: &PhpSyntaxToken) -> Option<PhpType> {
                 (t, _) => t,
             };
             (ty.is_known() && ty != PhpType::Void).then_some(ty)
+        }
+        N::BinaryExpr => {
+            let comparison = parent
+                .children_with_tokens()
+                .filter_map(|part| part.into_token())
+                .any(|part| {
+                    matches!(
+                        part.kind().token(),
+                        Some(
+                            T::IsEqual
+                                | T::IsNotEqual
+                                | T::IsIdentical
+                                | T::IsNotIdentical
+                                | T::Lt
+                                | T::Gt
+                                | T::IsSmallerOrEqual
+                                | T::IsGreaterOrEqual
+                                | T::Spaceship
+                        )
+                    )
+                });
+            if !comparison {
+                return None;
+            }
+            let mut operands = parent.children();
+            let lhs = operands.next()?;
+            let rhs = operands.next()?;
+            let inside = |operand: &PhpSyntaxNode| {
+                operand.text_range().start() <= node.text_range().start()
+                    && node.text_range().end() <= operand.text_range().end()
+            };
+            let opposite = if inside(&rhs) {
+                lhs
+            } else if inside(&lhs) {
+                rhs
+            } else {
+                return None;
+            };
+            Some(
+                file.unit
+                    .types
+                    .type_of(&opposite)
+                    .filter(|ty| ty.is_known() && !matches!(ty, PhpType::Void | PhpType::Never))
+                    .cloned()
+                    .unwrap_or(PhpType::Mixed),
+            )
         }
         N::AssignExpr => {
             let target = parent.first_child()?;
@@ -2196,6 +2242,9 @@ fn smart_completion(file: &File, expected: &PhpType, word: &Word, out: &mut PhpC
             PhpType::True => keyword_items(&["true"], out, 15),
             PhpType::False => keyword_items(&["false"], out, 15),
             PhpType::Null => keyword_items(&["null"], out, 15),
+            PhpType::Int => keyword_items(&["0"], out, 15),
+            PhpType::Float => keyword_items(&["0.0"], out, 15),
+            PhpType::String => keyword_items(&["''"], out, 15),
             PhpType::Array { .. } | PhpType::Shape(_) | PhpType::Iterable { .. } => {
                 let mut it = item("[]", CompletionKind::Keyword, "array".into(), "[]".into());
                 it.caret_offset = Some(1);
