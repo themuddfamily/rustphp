@@ -14,6 +14,7 @@
 
 pub mod composer;
 mod doc;
+mod immutable;
 pub mod injections;
 pub mod intentions;
 mod level;
@@ -375,7 +376,8 @@ impl<'a> Cx<'a> {
                     }
                 }
                 Some(N::StaticPropertyFetch) => {
-                    self.class_reference(node.first_child().as_ref(), false)
+                    self.class_reference(node.first_child().as_ref(), false);
+                    self.immutable_write(node);
                 }
                 Some(N::InstanceofExpr) => {
                     let rhs = node.children().nth(1);
@@ -396,7 +398,10 @@ impl<'a> Cx<'a> {
                 Some(N::FuncCall) => self.func_call(node),
                 Some(N::ConstFetch) => self.const_fetch(node),
                 Some(N::MethodCall) => self.method_call(node),
-                Some(N::PropertyFetch) => self.property_fetch(node),
+                Some(N::PropertyFetch) => {
+                    self.property_fetch(node);
+                    self.immutable_write(node);
+                }
                 Some(N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl) => {
                     self.class_decl(node)
                 }
@@ -411,7 +416,6 @@ impl<'a> Cx<'a> {
                 Some(N::Variable) => self.this_in_static(node),
                 Some(N::MatchExpr) => self.match_expr(node),
                 Some(N::ExprStmt) => self.expr_stmt(node),
-                Some(N::AssignExpr) => self.immutable_assignment(node),
                 _ => {}
             }
             if matches!(
