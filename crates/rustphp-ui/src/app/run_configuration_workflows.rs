@@ -14,6 +14,7 @@ pub(super) struct State {
 pub(super) enum ReplacementLaunch {
     Configuration(Box<RunConfig>, RunMode),
     Command(String, crate::run_anything::CommandSpec),
+    Composer(PathBuf, rustphp_packages::composer::ComposerAction),
 }
 struct Replacement {
     root: PathBuf,
@@ -95,7 +96,7 @@ impl IdeApp {
                         .iter()
                         .find(|stored| stored.name == cfg.name)
                         .cloned(),
-                    ReplacementLaunch::Command(_, _) => None,
+                    ReplacementLaunch::Command(_, _) | ReplacementLaunch::Composer(_, _) => None,
                 },
                 launch,
             });
@@ -614,7 +615,8 @@ impl IdeApp {
                                     .find(|stored| stored.name == cfg.name);
                                 current == pending.configuration_identity.as_ref()
                             }
-                            ReplacementLaunch::Command(_, _) => true,
+                            ReplacementLaunch::Command(_, _)
+                            | ReplacementLaunch::Composer(_, _) => true,
                         }
                 });
             if !valid {
@@ -640,6 +642,9 @@ impl IdeApp {
                 }
                 ReplacementLaunch::Command(name, spec) => {
                     self.spawn_command_session_replacing(&name, spec, Some(pending.old))
+                }
+                ReplacementLaunch::Composer(root, action) => {
+                    self.composer_run_at_replacing(root, action, Some(pending.old))
                 }
             }
         }

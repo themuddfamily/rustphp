@@ -1223,7 +1223,7 @@ impl IdeApp {
             self.set_status(SAFE_MODE);
             return;
         }
-        if self.rerun_external_tool(id) {
+        if self.rerun_external_tool(id) || self.rerun_composer_session(id) {
             return;
         }
         // An External Tool's session repeats its command line (tools_ui.rs).
