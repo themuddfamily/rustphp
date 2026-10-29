@@ -673,6 +673,7 @@ pub(super) fn catch_types(node: &PhpSyntaxNode, names: &NameContext) -> Vec<Stri
                     catches.extend(
                         clause
                             .types()
+                            .into_iter()
                             .map(|ty| names.resolve_class_name(&name_text(ty.syntax()))),
                     );
                 }
