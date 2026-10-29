@@ -968,3 +968,58 @@ mod tests {
         assert!(app.run_workflows.pending.is_empty());
     }
 }
+
+impl IdeApp {
+    pub(super) fn php_debug_queued_workflow_keys(&self) -> Vec<String> {
+        self.run_workflows
+            .pending
+            .iter()
+            .filter(|job| !job.task.is_cancelled())
+            .filter_map(|job| job.cfg.env.get("RUSTPHP_DEBUG_KEY").cloned())
+            .chain(
+                self.run_workflows
+                    .replacements
+                    .iter()
+                    .filter_map(|job| match &job.launch {
+                        ReplacementLaunch::Configuration(cfg, _) => {
+                            cfg.env.get("RUSTPHP_DEBUG_KEY").cloned()
+                        }
+                        _ => None,
+                    }),
+            )
+            .collect()
+    }
+    pub(super) fn php_debug_workflow_queued(&self, key: &str) -> bool {
+        self.php_debug_queued_workflow_keys()
+            .iter()
+            .any(|queued| queued == key)
+    }
+}
+
+#[cfg(test)]
+mod php_debug_queue_tests {
+    use super::*;
+    #[test]
+    fn queued_replacement_keeps_only_its_exact_debug_key_until_cancellation() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        let mut app = IdeApp::new(settings, Some(root.path().into()));
+        let mut cfg = RunConfig::default();
+        cfg.env
+            .insert("RUSTPHP_DEBUG_KEY".into(), "RUSTPHP-queued".into());
+        app.run_workflows.replacements.push(Replacement {
+            root: root.path().into(),
+            #[cfg(feature = "python")]
+            analysis: app.project.as_ref().unwrap().analysis.clone(),
+            file_session: app.file_session,
+            old: 42,
+            launch: ReplacementLaunch::Configuration(Box::new(cfg), RunMode::Run),
+            configuration_identity: None,
+        });
+        assert!(app.php_debug_workflow_queued("RUSTPHP-queued"));
+        assert!(!app.php_debug_workflow_queued("RUSTPHP-other"));
+        app.cancel_run_workflows();
+        assert!(!app.php_debug_workflow_queued("RUSTPHP-queued"));
+    }
+}

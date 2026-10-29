@@ -3,7 +3,7 @@ use super::*;
 use rustphp_project::php::{model::DebuggerKind, PhpInterpreter};
 
 impl IdeApp {
-    pub(super) fn php_debugger_kind(
+    pub(in crate::app) fn php_debugger_kind(
         &mut self,
         interpreter: Option<&PhpInterpreter>,
     ) -> DebuggerKind {
@@ -14,7 +14,7 @@ impl IdeApp {
             interpreter.and_then(|interpreter| self.settings_ui.php.probe_for(&root, interpreter)),
         )
     }
-    pub(super) fn php_debug_port(&mut self, kind: DebuggerKind) -> Option<u16> {
+    pub(in crate::app) fn php_debug_port(&mut self, kind: DebuggerKind) -> Option<u16> {
         if kind == DebuggerKind::ZendDebugger {
             if self.php_debug.zend.is_none() {
                 let settings = self.php_settings_snapshot().debug;
@@ -48,11 +48,56 @@ impl IdeApp {
         let root = self.project_root();
         let settings = ComposerSettings::load(&root);
         let registry = self.php_registry();
-        let explicit = cfg
+        // This legacy field is an executable path, never an interpreter name.
+        let explicit = if let Some(path) = cfg
             .interpreter
             .as_deref()
-            .and_then(|name| registry.interpreters.find(name))
-            .cloned();
+            .filter(|path| !path.as_os_str().is_empty())
+        {
+            let resolved = if path.is_absolute() || path.components().count() > 1 {
+                let path = if path.is_absolute() {
+                    path.to_path_buf()
+                } else {
+                    root.join(path)
+                };
+                if !path.is_file() {
+                    return Err(format!(
+                        "Explicit Composer PHP executable does not exist: {}",
+                        path.display()
+                    ));
+                }
+                path
+            } else {
+                which::which(path).map_err(|_| {
+                    format!(
+                        "Explicit Composer PHP executable was not found: {}",
+                        path.display()
+                    )
+                })?
+            };
+            let matches: Vec<_> = registry
+                .interpreters
+                .interpreters
+                .iter()
+                .filter(|interpreter| {
+                    !interpreter.target.is_remote()
+                        && which::which(&interpreter.php)
+                            .ok()
+                            .and_then(|path| path.canonicalize().ok())
+                            == resolved.canonicalize().ok()
+                })
+                .collect();
+            if matches.len() > 1 {
+                return Err("Explicit Composer PHP executable matches multiple configured interpreters; choose one project interpreter".into());
+            }
+            Some(if matches.len() == 1 {
+                matches[0].clone()
+            } else {
+                PhpInterpreter::local("Explicit Composer PHP", resolved)
+            })
+        } else {
+            None
+        };
         let choice = match &cfg.kind {
             RunConfigKind::ComposerScript {
                 composer: Some(path),
@@ -138,7 +183,7 @@ impl IdeApp {
             }
         }
     }
-    pub(super) fn bind_composer_debug_launch(
+    pub(in crate::app) fn bind_composer_debug_launch(
         &self,
         mut cfg: RunConfig,
     ) -> Result<
@@ -180,7 +225,7 @@ impl IdeApp {
         let RunConfigKind::ComposerScript { script, .. } = &cfg.kind else {
             return Err("Not a Composer script".into());
         };
-        let mut args = if let Some(program) = program {
+        let args = if let Some(program) = program {
             let path = if program.is_absolute() {
                 program
             } else {
