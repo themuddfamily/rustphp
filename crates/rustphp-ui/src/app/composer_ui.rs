@@ -1268,11 +1268,7 @@ mod prepared_composer_tests {
             app.run_panel.poll();
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(!app
-            .run_panel
-            .launcher
-            .commands
-            .contains_key("composer install"));
+        assert!(app.run_panel.launcher.commands.is_empty());
         app.composer_panel.settings.executable =
             composer::ComposerChoice::Executable { path: second };
         app.rerun_session(old);
