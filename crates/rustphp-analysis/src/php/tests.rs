@@ -1424,6 +1424,9 @@ class FrozenDto {
         unset($this->items[0]);
         $alias =& $this->id;
         $array = [&$this->id];
+        foreach ($this->items as &$value) {}
+        foreach ([1] as $this->id) {}
+        $readKey = [$this->id => &$value];
         mutate($this->id);
         mutate(value: $this->id);
         read($this->id);

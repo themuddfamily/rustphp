@@ -132,7 +132,28 @@ impl Cx<'_> {
                 }
                 Some(N::UnsetStmt) => return true,
                 Some(N::ArrayItem) => {
-                    return ast::ArrayItem::cast(parent).is_some_and(|item| item.by_ref())
+                    return ast::ArrayItem::cast(parent).is_some_and(|item| {
+                        item.by_ref()
+                            && item.value().is_some_and(|value| value.syntax() == &storage)
+                    })
+                }
+                Some(N::ForeachStmt) => {
+                    let Some(loop_) = ast::ForeachStmt::cast(parent.clone()) else {
+                        return false;
+                    };
+                    let expressions: Vec<_> = loop_.exprs().collect();
+                    // Key/value targets are assignments on every iteration.
+                    if expressions
+                        .iter()
+                        .skip(1)
+                        .any(|value| value.syntax() == &storage)
+                    {
+                        return true;
+                    }
+                    return expressions
+                        .first()
+                        .is_some_and(|value| value.syntax() == &storage)
+                        && ast::significant_tokens(&parent).any(|token| token.text() == "&");
                 }
                 Some(N::Arg) => {
                     let Some(arg) = ast::Arg::cast(parent.clone()) else {
