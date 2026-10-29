@@ -109,6 +109,14 @@ impl IdeApp {
     /// Imports the data sources the PHP project declares into the Database
     /// tool window (the first opens in its properties; the rest are listed).
     pub(super) fn import_php_data_sources(&mut self) {
+        self.php_data_source_choices = None;
+        if self
+            .choice
+            .as_ref()
+            .is_some_and(|choice| choice.kind == ChoiceKind::PhpDataSources)
+        {
+            self.choice = None;
+        }
         let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
             return;
         };
