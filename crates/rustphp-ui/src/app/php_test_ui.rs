@@ -8,9 +8,31 @@ use crate::a11y::{AccessibleCombo, DialogWindow};
 use crate::test_panel::LastRun;
 use rustphp_project::configuration_types::ConfigurationType;
 use rustphp_test::php::related::{self as php_related, NewTest, TestFlavour};
-use rustphp_test::php::settings::{PhpTestFrameworks, PhpUnitSource};
+use rustphp_test::php::settings::{
+    self as framework_settings, PhpTestFrameworkDefaults, PhpTestFrameworks, PhpUnitSource,
+};
 use rustphp_test::php::{CoverageDriver, PhpTestOptions};
 use rustphp_test::{Framework, TestRunOptions};
+
+/// Resolve the same interpreter identity used by the backend before reading
+/// a framework profile. The returned name pins configured launches and reruns.
+fn effective_test_frameworks(
+    root: &Path,
+    explicit: &str,
+    framework: Framework,
+) -> Result<(Option<String>, PhpTestFrameworkDefaults), String> {
+    let registry = rustphp_run::php::PhpInterpreterRegistry::load(root);
+    let selected = framework_settings::effective_interpreter(&registry, explicit)?;
+    let name = selected.map(|interpreter| interpreter.name);
+    let defaults = if matches!(framework, Framework::PhpUnit | Framework::Pest) {
+        PhpTestFrameworks::load(root)
+            .effective(name.as_deref())
+            .clone()
+    } else {
+        PhpTestFrameworkDefaults::default()
+    };
+    Ok((name, defaults))
+}
 
 /// Default Xdebug client port and IDE key of the test Debug seam.
 const DEBUG_PORT: u16 = 9003;
@@ -26,6 +48,7 @@ pub(crate) struct PhpTests {
     create: Option<CreateTest>,
     /// Settings › PHP › Test Frameworks being edited, per project root.
     settings: Option<(PathBuf, PhpTestFrameworks)>,
+    settings_interpreter: String,
 }
 
 struct TestProfile {
@@ -111,7 +134,14 @@ impl IdeApp {
             ConfigurationType::Infection => Framework::Infection,
             _ => Framework::PhpUnit,
         };
-        let frameworks = PhpTestFrameworks::load(&root);
+        let (selected, frameworks) =
+            match effective_test_frameworks(&root, &spec.php.interpreter_id, framework) {
+                Ok(settings) => settings,
+                Err(error) => {
+                    self.set_status(error);
+                    return true;
+                }
+            };
         let mut php = frameworks.options(
             framework == Framework::Pest,
             &spec.php.test_configuration,
@@ -119,7 +149,8 @@ impl IdeApp {
             &spec.php.test_groups,
             &spec.php.test_suite,
         );
-        php.interpreter = spec.php.interpreter_id.clone();
+        php.interpreter = selected.unwrap_or_default();
+        php.framework_defaults_applied = true;
         php.directives = spec
             .php
             .directives
@@ -187,7 +218,32 @@ impl IdeApp {
             return;
         }
         let mut options = last.options.clone();
-        let driver = PhpTestFrameworks::load(&last.root).coverage_driver;
+        let php = options.php.get_or_insert_with(PhpTestOptions::default);
+        let selected = if matches!(last.framework, Framework::PhpUnit | Framework::Pest) {
+            framework_settings::resolve_options(&last.root, last.framework == Framework::Pest, php)
+        } else {
+            let registry = rustphp_run::php::PhpInterpreterRegistry::load(&last.root);
+            framework_settings::effective_interpreter(&registry, &php.interpreter)
+        };
+        let selected = match selected {
+            Ok(selected) => selected,
+            Err(error) => {
+                self.set_status(error);
+                return;
+            }
+        };
+        let default_driver = if matches!(last.framework, Framework::PhpUnit | Framework::Pest) {
+            PhpTestFrameworks::load(&last.root)
+                .effective(
+                    selected
+                        .as_ref()
+                        .map(|interpreter| interpreter.name.as_str()),
+                )
+                .coverage_driver
+        } else {
+            CoverageDriver::default()
+        };
+        let driver = php.coverage.unwrap_or(default_driver);
         let name = format!("{} tests", last.framework.label());
         if profile {
             if let Err(error) = self.configure_php_test_profile(
@@ -607,8 +663,10 @@ impl IdeApp {
             .is_none_or(|(owner, _)| owner != &root)
         {
             self.php_tests.settings = Some((root.clone(), PhpTestFrameworks::load(&root)));
+            self.php_tests.settings_interpreter.clear();
         }
         let detected = rustphp_test::php::detect_php_framework(&root);
+        let mut interpreter_names = rustphp_run::php::PhpInterpreterRegistry::load(&root).names();
         let Some((_, settings)) = &mut self.php_tests.settings else {
             return;
         };
@@ -622,82 +680,140 @@ impl IdeApp {
             .small(),
         );
         ui.add_space(6.0);
-        ui.strong(crate::i18n::tr_static("PHPUnit library"));
-        ui.horizontal(|ui| {
-            ui.radio_value(
-                &mut settings.phpunit_source,
-                PhpUnitSource::Composer,
-                crate::i18n::tr_static("Use Composer autoloader (vendor/bin/phpunit)"),
-            );
-            ui.radio_value(
-                &mut settings.phpunit_source,
-                PhpUnitSource::Phar,
-                crate::i18n::tr_static("Path to phpunit.phar"),
-            );
-            ui.radio_value(
-                &mut settings.phpunit_source,
-                PhpUnitSource::Path,
-                crate::i18n::tr_static("Executable / include path"),
-            );
-        });
-        if settings.phpunit_source != PhpUnitSource::Composer {
-            ui.horizontal(|ui| {
-                ui.label(crate::i18n::tr_static("Path:"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut settings.phpunit_path)
-                        .desired_width(380.0)
-                        .hint_text("tools/phpunit.phar"),
+        interpreter_names.extend(settings.interpreters.keys().cloned());
+        interpreter_names.sort();
+        interpreter_names.dedup();
+        let selected = &mut self.php_tests.settings_interpreter;
+        let label = ui.label(crate::i18n::tr_static("PHP interpreter"));
+        egui::ComboBox::from_id_salt("php_test_framework_interpreter")
+            .selected_text(if selected.is_empty() {
+                crate::i18n::tr_static("Project defaults")
+            } else {
+                selected.as_str()
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(
+                    selected,
+                    String::new(),
+                    crate::i18n::tr_static("Project defaults"),
                 );
-            });
+                for name in interpreter_names {
+                    ui.selectable_value(selected, name.clone(), name);
+                }
+            })
+            .combo_labelled(&label);
+        if !selected.is_empty() {
+            let mut inherit = !settings.interpreters.contains_key(selected.as_str());
+            if ui
+                .checkbox(
+                    &mut inherit,
+                    crate::i18n::tr_static("Inherit project defaults"),
+                )
+                .changed()
+            {
+                if inherit {
+                    settings.inherit(selected);
+                } else {
+                    settings.customize(selected);
+                }
+            }
+            if ui
+                .button(crate::i18n::tr_static("Reset to project defaults"))
+                .clicked()
+            {
+                settings.inherit(selected);
+            }
         }
-        egui::Grid::new("php_test_framework_defaults")
-            .num_columns(2)
-            .spacing([12.0, 6.0])
-            .show(ui, |ui| {
-                ui.label(crate::i18n::tr_static("Default configuration file"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut settings.default_configuration)
-                        .desired_width(380.0)
-                        .hint_text(crate::i18n::tr_static(
-                            "blank: phpunit.xml / phpunit.xml.dist",
-                        )),
+        let editable = selected.is_empty() || settings.interpreters.contains_key(selected.as_str());
+        let mut profile = settings
+            .effective((!selected.is_empty()).then_some(selected.as_str()))
+            .clone();
+        ui.add_enabled_ui(editable, |ui| {
+            let settings = &mut profile;
+            ui.strong(crate::i18n::tr_static("PHPUnit library"));
+            ui.horizontal(|ui| {
+                ui.radio_value(
+                    &mut settings.phpunit_source,
+                    PhpUnitSource::Composer,
+                    crate::i18n::tr_static("Use Composer autoloader (vendor/bin/phpunit)"),
                 );
-                ui.end_row();
-                ui.label(crate::i18n::tr_static("Default bootstrap file"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut settings.default_bootstrap)
-                        .desired_width(380.0)
-                        .hint_text("vendor/autoload.php"),
+                ui.radio_value(
+                    &mut settings.phpunit_source,
+                    PhpUnitSource::Phar,
+                    crate::i18n::tr_static("Path to phpunit.phar"),
                 );
-                ui.end_row();
-                ui.label(crate::i18n::tr_static("Pest executable"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut settings.pest_path)
-                        .desired_width(380.0)
-                        .hint_text(crate::i18n::tr_static("blank: vendor/bin/pest")),
+                ui.radio_value(
+                    &mut settings.phpunit_source,
+                    PhpUnitSource::Path,
+                    crate::i18n::tr_static("Executable / include path"),
                 );
-                ui.end_row();
-                let label = ui.label(crate::i18n::tr_static("Coverage driver"));
-                egui::ComboBox::from_id_salt("php_coverage_driver")
-                    .selected_text(settings.coverage_driver.label())
-                    .show_ui(ui, |ui| {
-                        for driver in CoverageDriver::ALL {
-                            ui.selectable_value(
-                                &mut settings.coverage_driver,
-                                driver,
-                                driver.label(),
-                            );
-                        }
-                    })
-                    .combo_labelled(&label);
-                ui.end_row();
-                ui.label(crate::i18n::tr_static("Parallel"));
-                ui.checkbox(
-                    &mut settings.parallel,
-                    crate::i18n::tr_static("Run in parallel (ParaTest / pest --parallel)"),
-                );
-                ui.end_row();
             });
+            if settings.phpunit_source != PhpUnitSource::Composer {
+                ui.horizontal(|ui| {
+                    ui.label(crate::i18n::tr_static("Path:"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut settings.phpunit_path)
+                            .desired_width(380.0)
+                            .hint_text("tools/phpunit.phar"),
+                    );
+                });
+            }
+            egui::Grid::new("php_test_framework_defaults")
+                .num_columns(2)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label(crate::i18n::tr_static("Default configuration file"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut settings.default_configuration)
+                            .desired_width(380.0)
+                            .hint_text(crate::i18n::tr_static(
+                                "blank: phpunit.xml / phpunit.xml.dist",
+                            )),
+                    );
+                    ui.end_row();
+                    ui.label(crate::i18n::tr_static("Default bootstrap file"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut settings.default_bootstrap)
+                            .desired_width(380.0)
+                            .hint_text("vendor/autoload.php"),
+                    );
+                    ui.end_row();
+                    ui.label(crate::i18n::tr_static("Pest executable"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut settings.pest_path)
+                            .desired_width(380.0)
+                            .hint_text(crate::i18n::tr_static("blank: vendor/bin/pest")),
+                    );
+                    ui.end_row();
+                    let label = ui.label(crate::i18n::tr_static("Coverage driver"));
+                    egui::ComboBox::from_id_salt("php_coverage_driver")
+                        .selected_text(settings.coverage_driver.label())
+                        .show_ui(ui, |ui| {
+                            for driver in CoverageDriver::ALL {
+                                ui.selectable_value(
+                                    &mut settings.coverage_driver,
+                                    driver,
+                                    driver.label(),
+                                );
+                            }
+                        })
+                        .combo_labelled(&label);
+                    ui.end_row();
+                    ui.label(crate::i18n::tr_static("Parallel"));
+                    ui.checkbox(
+                        &mut settings.parallel,
+                        crate::i18n::tr_static("Run in parallel (ParaTest / pest --parallel)"),
+                    );
+                    ui.end_row();
+                });
+        });
+        if editable {
+            if selected.is_empty() {
+                settings.defaults = profile;
+            } else {
+                settings.interpreters.insert(selected.clone(), profile);
+            }
+        }
         if *settings != before {
             if let Err(error) = settings.save(&root) {
                 self.set_status(format!("Cannot save the test framework settings: {error}"));
@@ -1033,5 +1149,89 @@ mod tests {
             .iter()
             .any(|tab| tab.state.path.as_deref() == Some(subject.as_path())));
         let _ = std::fs::remove_dir_all(&root);
+    }
+    fn framework_fixture(root: &Path) {
+        use rustphp_project::php::{PhpInterpreter, PhpInterpreterList, PhpProjectSettings};
+        PhpInterpreterList {
+            interpreters: vec![
+                PhpInterpreter::local("Fixture PHP A", "/fixture/php-a"),
+                PhpInterpreter::local("Fixture PHP B", "/fixture/php-b"),
+            ],
+        }
+        .save(&rustphp_project::php::project_store_path(root))
+        .unwrap();
+        let mut project = PhpProjectSettings::default();
+        project.interpreter = Some("Fixture PHP A".into());
+        project.save(root).unwrap();
+        let mut settings = PhpTestFrameworks::default();
+        settings.defaults.phpunit_source = PhpUnitSource::Phar;
+        settings.defaults.phpunit_path = "project.phar".into();
+        settings.defaults.default_bootstrap = "project.php".into();
+        settings.customize("Fixture PHP A");
+        settings
+            .interpreters
+            .get_mut("Fixture PHP A")
+            .unwrap()
+            .phpunit_path = "a.phar".into();
+        settings.customize("Fixture PHP B");
+        settings
+            .interpreters
+            .get_mut("Fixture PHP B")
+            .unwrap()
+            .phpunit_path = "b.phar".into();
+        settings.save(root).unwrap();
+    }
+
+    #[test]
+    fn framework_ui_resolves_project_and_explicit_interpreters_before_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        framework_fixture(root);
+        let (name, profile) = effective_test_frameworks(root, "", Framework::PhpUnit).unwrap();
+        assert_eq!(name.as_deref(), Some("Fixture PHP A"));
+        assert_eq!(profile.phpunit_path, "a.phar");
+        let (_, profile) =
+            effective_test_frameworks(root, "Fixture PHP B", Framework::Pest).unwrap();
+        assert_eq!(profile.phpunit_path, "b.phar");
+        assert!(
+            effective_test_frameworks(root, "missing interpreter", Framework::PhpUnit).is_err()
+        );
+        for framework in [
+            Framework::Codeception,
+            Framework::Behat,
+            Framework::PhpSpec,
+            Framework::Infection,
+        ] {
+            let (_, profile) = effective_test_frameworks(root, "Fixture PHP B", framework).unwrap();
+            let options = profile.options(false, "custom.xml", "custom.php", "fast", "Unit");
+            assert!(options.runner.is_none());
+            assert_eq!(options.configuration, Some("custom.xml".into()));
+            assert_eq!(options.bootstrap, Some("custom.php".into()));
+        }
+    }
+
+    #[test]
+    fn framework_settings_page_preserves_inherited_and_independent_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        framework_fixture(root);
+        let mut settings = PhpTestFrameworks::load(root);
+        settings.inherit("Fixture PHP A");
+        settings.save(root).unwrap();
+        let before = std::fs::read(framework_settings::settings_path(root)).unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(root);
+        let ctx = egui::Context::default();
+        for selected in ["Fixture PHP A", "Fixture PHP B", ""] {
+            app.php_tests.settings = Some((root.to_path_buf(), settings.clone()));
+            app.php_tests.settings_interpreter = selected.into();
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.page_php_test_frameworks(ui));
+            });
+            assert_eq!(app.php_tests.settings.as_ref().unwrap().1, settings);
+        }
+        assert_eq!(
+            std::fs::read(framework_settings::settings_path(root)).unwrap(),
+            before
+        );
     }
 }
