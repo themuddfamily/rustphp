@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Explicit installed producers through TestRun; no supplied protocol records.
 use rustphp_test::{Framework, Outcome, Summary, TestEvent, TestResult, TestRun, TestRunOptions};
 use std::{

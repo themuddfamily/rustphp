@@ -27,8 +27,10 @@
 
 mod behave;
 mod discover;
+#[cfg(feature = "python")]
 pub mod integration;
 pub mod php;
+#[cfg(feature = "python")]
 pub use integration::{is_test_file_in, tox_environment_plans, PytestConfiguration};
 #[cfg(feature = "python")]
 pub mod related;
@@ -61,6 +63,37 @@ mod debug_events;
 #[cfg(all(test, not(feature = "python")))]
 mod php_only_discovery_tests {
     use super::{php, TestKind};
+
+    #[test]
+    fn disabled_python_launchers_do_not_probe_or_provision() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("pytest.ini"), "[pytest]\n").unwrap();
+        assert!(!super::project_uses_pytest(root.path()));
+        assert_eq!(super::configured_framework(root.path(), "pytest"), None);
+        let scripts = root.path().join("scripts");
+        let error = super::provision_reporter(&scripts).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        assert!(!scripts.exists());
+        for framework in [
+            super::Framework::Pytest,
+            super::Framework::Behave,
+            super::Framework::Trial,
+        ] {
+            let error = match super::TestRun::start(
+                1,
+                framework,
+                root.path(),
+                root.path(),
+                &[],
+                &[],
+                &[],
+            ) {
+                Ok(_) => panic!("disabled Python framework started"),
+                Err(error) => error,
+            };
+            assert!(error.to_string().contains("requires the python feature"));
+        }
+    }
 
     #[test]
     fn phpunit_and_pest_keep_shared_test_kinds_without_python_ast() {

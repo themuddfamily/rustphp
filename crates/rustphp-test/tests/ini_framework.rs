@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! Actual public framework selection evidence, without interpreter probing.
 use rustphp_test::project_uses_pytest;
 
