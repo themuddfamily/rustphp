@@ -24,6 +24,4 @@ serde_json.workspace = true
 rayon = "1"
 
 [dev-dependencies]
-# Python fixtures resolve builtins through the bundled typeshed stubs.
-rustphp-semantic = { workspace = true, features = ["python"] }
 tempfile.workspace = true
