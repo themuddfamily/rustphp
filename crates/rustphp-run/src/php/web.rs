@@ -313,6 +313,8 @@ pub struct BuiltinServer {
     /// Browser profile id (blank: the default browser).
     pub browser: String,
     pub deadline: Instant,
+    pub readiness: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pub resolved_debug_host: Option<super::configured_server::DebugHost>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -330,11 +332,36 @@ impl BuiltinServer {
             port: spec.port,
             url: web_page_url(spec, debug).unwrap_or_else(|_| server_url(&spec.host, spec.port)),
             browser: spec.php.browser.clone(),
-            deadline: Instant::now() + Duration::from_secs(15),
+            deadline: Instant::now() + Duration::from_secs(30),
+            readiness: None,
+            resolved_debug_host: None,
         })
     }
 
+    pub fn browser_url(&self) -> String {
+        if let Some(host) = self
+            .resolved_debug_host
+            .as_ref()
+            .and_then(|host| host.lock().ok().and_then(|host| host.clone()))
+        {
+            self.url
+                .replace("debug_host=127.0.0.1", &format!("debug_host={host}"))
+        } else {
+            self.url.clone()
+        }
+    }
     pub fn poll(&self) -> ServerPoll {
+        if self
+            .readiness
+            .as_ref()
+            .is_some_and(|ready| !ready.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return if Instant::now() >= self.deadline {
+                ServerPoll::TimedOut
+            } else {
+                ServerPoll::Waiting
+            };
+        }
         if is_listening(&self.host, self.port, Duration::from_millis(15)) {
             ServerPoll::Ready
         } else if Instant::now() >= self.deadline {

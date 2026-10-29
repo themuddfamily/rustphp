@@ -119,6 +119,8 @@ pub struct BoundLaunch {
     pub mapper: PathMapper,
     /// Authentication metadata only; preparation creates the owned responder.
     pub password_command: Option<rustphp_project::php::CommandLine>,
+    /// An owned relay service, never an executable local fallback.
+    pub managed_server: Option<super::configured_server::Plan>,
 }
 
 impl BoundLaunch {
@@ -132,6 +134,9 @@ impl BoundLaunch {
         &mut self,
         helper: Option<&Path>,
     ) -> Result<Option<rustphp_project::php::credentials::SshPasswordBridge>, String> {
+        if self.managed_server.is_some() {
+            return Err("This target requires the owned managed PHP server launcher".into());
+        }
         let Some(line) = &self.password_command else {
             return Ok(None);
         };
@@ -191,6 +196,9 @@ pub fn bind_launch(
     project_root: &Path,
 ) -> Result<BoundLaunch, String> {
     let bound = bind_launch_owned(lowered, lookup, project_root)?;
+    if bound.managed_server.is_some() {
+        return Err("This target requires the owned managed PHP server launcher".into());
+    }
     if bound.password_command.is_some() {
         return Err("SSH password authentication requires the owned PHP Run launcher; this launcher does not retain credentials".into());
     }
@@ -213,6 +221,7 @@ pub fn bind_launch_owned(
             config: lowered,
             mapper: PathMapper::default(),
             password_command: None,
+            managed_server: None,
         });
     };
     let mut pairs = spec_pairs(&spec);
@@ -221,6 +230,7 @@ pub fn bind_launch_owned(
             mapper: PathMapper::new(pairs.iter().map(|(l, r)| (l.as_str(), r.as_str()))),
             config: lowered,
             password_command: None,
+            managed_server: None,
         });
     };
     let mut config = lowered.clone();
@@ -316,6 +326,15 @@ pub fn bind_launch_owned(
             let remote_server =
                 spec.kind == ConfigurationType::PhpBuiltInServer && interpreter.target.is_remote();
             if remote_server {
+                if let Some(plan) = super::configured_server::plan(&lowered, lookup, project_root)?
+                {
+                    return Ok(BoundLaunch {
+                        config: lowered.clone(),
+                        mapper: plan.mapper.clone(),
+                        password_command: None,
+                        managed_server: Some(plan),
+                    });
+                }
                 match &interpreter.target {
                     rustphp_project::php::PhpTarget::Docker(_)
                     | rustphp_project::php::PhpTarget::Compose(
@@ -467,6 +486,7 @@ pub fn bind_launch_owned(
         mapper: PathMapper::new(pairs.iter().map(|(l, r)| (l.as_str(), r.as_str()))),
         config,
         password_command,
+        managed_server: None,
     })
 }
 

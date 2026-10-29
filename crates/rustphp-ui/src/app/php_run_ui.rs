@@ -374,6 +374,9 @@ impl IdeApp {
                 }
                 true
             }
+            ConfigurationType::PhpBuiltInServer if mode == crate::run_context::RunMode::Run => {
+                self.launch_configured_remote_php_server(cfg)
+            }
             ConfigurationType::PhpScript | ConfigurationType::PhpBuiltInServer if debug => {
                 self.launch_php_debug(cfg)
             }
@@ -430,7 +433,7 @@ impl IdeApp {
                     let profile = Some(server.browser.trim())
                         .filter(|browser| !browser.is_empty())
                         .map(str::to_string);
-                    self.open_web_url(&server.url, profile, false);
+                    self.open_web_url(&server.browser_url(), profile, false);
                 }
                 ServerPoll::TimedOut => self.set_status(format!(
                     "The PHP built-in server did not start listening on {}",
@@ -814,5 +817,116 @@ pub(super) mod tests {
             std::time::Duration::from_millis(100)
         ));
         assert!(format!("{:?}", app.status).contains("Map the PHP preview root"));
+    }
+}
+
+impl IdeApp {
+    fn launch_configured_remote_php_server(&mut self, cfg: &RunConfig) -> bool {
+        let root = self.project_root();
+        let plan = match rustphp_run::php::configured_server::plan(cfg, &self.php_registry(), &root)
+        {
+            Ok(Some(plan)) => plan,
+            Ok(None) => return false,
+            Err(error) => {
+                self.set_status(error);
+                return true;
+            }
+        };
+        if self.project_safe_mode() {
+            self.set_status("Trust the project before starting a remote PHP server");
+            return true;
+        }
+        if !self.save_all() {
+            return true;
+        }
+        let id = self.next_session_id;
+        self.next_session_id += 1;
+        let mapper = plan.mapper.clone();
+        let (mut session, readiness, debug_host) =
+            rustphp_run::php::configured_server::spawn(id, cfg, plan);
+        session.config = Some(cfg.clone());
+        self.php_debug_process_started(
+            cfg,
+            id,
+            !matches!(session.status, rustphp_run::SessionStatus::Failed(_)),
+        );
+        self.run_panel.link_mappers.insert(id, mapper);
+        self.run_panel.add_session(session);
+        self.run_panel.record_launch(id, cfg.clone());
+        self.bottom = Some(BottomTool::Run);
+        if let Some(spec) = cfg
+            .type_options
+            .as_ref()
+            .filter(|spec| spec.php.open_in_browser)
+        {
+            let mut spec = spec.clone();
+            spec.host = "127.0.0.1".into();
+            let debug = cfg.env.contains_key("RUSTPHP_DEBUG_KEY");
+            if let Some(key) = cfg.env.get("RUSTPHP_DEBUG_KEY") {
+                spec.php.ide_key = key.clone();
+            }
+            if let Some(mut browser) = BuiltinServer::from_spec(id, &spec, debug) {
+                if cfg
+                    .env
+                    .get("RUSTPHP_DEBUG_KIND")
+                    .is_some_and(|kind| kind == "\"ZendDebugger\"")
+                {
+                    let port = cfg
+                        .env
+                        .get("RUSTPHP_DEBUG_PORT")
+                        .and_then(|port| port.parse().ok())
+                        .unwrap_or(10137);
+                    if let Ok(url) =
+                        rustphp_run::php::web::zend_web_page_url(&spec, "127.0.0.1", port)
+                    {
+                        browser.url = url;
+                    }
+                }
+                browser.readiness = Some(readiness);
+                browser.resolved_debug_host = Some(debug_host);
+                self.php_servers.push(browser);
+            }
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod configured_remote_server_ui_tests {
+    use super::*;
+    #[test]
+    fn untrusted_configured_server_never_creates_a_run_owner_or_browser_watch() {
+        use rustphp_project::php::{
+            PathMapping, PhpInterpreter, PhpInterpreters, PhpProjectSettings, PhpTarget, SshTarget,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let mut interpreter = PhpInterpreter::remote(
+            "ssh",
+            PhpTarget::Ssh(SshTarget {
+                host: "fixture.invalid".into(),
+                ..Default::default()
+            }),
+            "php",
+        );
+        interpreter.scope = rustphp_project::php::model::InterpreterScope::Project;
+        interpreter.path_mappings = vec![PathMapping::new(root.path(), "/srv/app")];
+        let mut list = PhpInterpreters::default();
+        list.interpreters.push(interpreter);
+        list.save_to(&root.path().join("isolated-shared.json"), Some(root.path()))
+            .unwrap();
+        let mut settings = PhpProjectSettings::default();
+        settings.interpreter = Some("ssh".into());
+        settings.save(root.path()).unwrap();
+        let mut app = super::tests::app_with_project(root.path());
+        app.safe_mode = true;
+        let mut cfg = RunConfig::default();
+        let mut spec = ConfigurationSpec::new(ConfigurationType::PhpBuiltInServer);
+        spec.host = "127.0.0.1".into();
+        spec.port = 8091;
+        spec.php.open_in_browser = true;
+        cfg.type_options = Some(spec);
+        assert!(app.launch_configured_remote_php_server(&cfg));
+        assert!(app.run_panel.sessions.is_empty());
+        assert!(app.php_servers.is_empty());
     }
 }

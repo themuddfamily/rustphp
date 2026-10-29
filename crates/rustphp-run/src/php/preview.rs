@@ -153,18 +153,21 @@ fn remote_command(
 // The guardian is a separate target-side owner. Killing the stdio supervisor
 // closes its private stdin pipe; this process then retires the exact PHP child.
 // A lease also bounds cleanup when the supervisor hangs instead of exiting.
-const REMOTE_GUARD: &str = r#"
+pub(super) const REMOTE_GUARD: &str = r#"
 $c = json_decode($argv[1], true, 32, JSON_THROW_ON_ERROR);
-$state = $c['state']; $server = null; $closed = false;
-$cleanup = function () use (&$server, &$closed, $state) {
+$state = $c['state']; $server = null; $closed = false; $pipes = []; $announced = false;
+$drain = function () use (&$pipes, $state) { foreach ([1,2] as $index) { if (isset($pipes[$index]) && is_resource($pipes[$index])) { $text = stream_get_contents($pipes[$index], 65536); if ($text !== false && $text !== '') { clearstatcache(true, $state . '/server.log'); if (@filesize($state . '/server.log') > 4194304) { file_put_contents($state . '/server.log', "[Older PHP server output truncated]\n"); } file_put_contents($state . '/server.log', $text, FILE_APPEND); } } } };
+$cleanup = function () use (&$server, &$closed, &$pipes, &$announced, $state, $drain) {
     if ($closed) { return; } $closed = true;
     if (is_resource($server)) {
         @proc_terminate($server);
         $until = microtime(true) + 0.5;
         do { $s = proc_get_status($server); if (!$s['running']) { break; } usleep(10000); } while (microtime(true) < $until);
         if ($s['running']) { @proc_terminate($server, 9); }
+        $drain(); foreach ($pipes as $pipe) { if (is_resource($pipe)) { @fclose($pipe); } }
         @proc_close($server);
     }
+    if ($announced) { clearstatcache(true, $state . '/server.log'); $offset = max(0, (int) @filesize($state . '/server.log') - 65536); $log = @file_get_contents($state . '/server.log', false, null, $offset, 65536); echo json_encode(['ended' => true, 'logs_offset' => $offset, 'logs' => bin2hex($log === false ? '' : $log)]) . "\n"; flush(); }
     foreach (['router.php', 'revision', 'server.log'] as $name) { @unlink($state . '/' . $name); }
     @rmdir($state);
 };
@@ -177,34 +180,45 @@ try {
     if (!$socket) { throw new RuntimeException('Cannot reserve target loopback port'); }
     $address = stream_socket_get_name($socket, false); fclose($socket);
     $port = (int) substr(strrchr($address, ':'), 1);
-    $command = array_merge($c['php'], ['-S', '127.0.0.1:' . $port, '-t', $c['root'], $state . '/router.php']);
-    $environment = getenv();
+    $command = isset($c['server_args']) ? array_merge($c['server_php'], ['-S', '127.0.0.1:' . $port], $c['server_args']) : array_merge($c['php'], ['-S', '127.0.0.1:' . $port, '-t', $c['root'], $state . '/router.php']);
+    $environment = array_merge(getenv(), $c['environment'] ?? []);
+    foreach (['XDEBUG_MODE','XDEBUG_CONFIG','XDEBUG_SESSION','XDEBUG_TRIGGER','QUERY_STRING'] as $key) { if (isset($environment['RUSTPHP_SERVER_' . $key])) { $environment[$key] = $environment['RUSTPHP_SERVER_' . $key]; unset($environment['RUSTPHP_SERVER_' . $key]); } }
+    if (isset($c['server_args'])) {
+        $debugHost = null;
+        if (isset($environment['XDEBUG_CONFIG']) && preg_match('/(?:^| )(?:client_host|remote_host)=([^ ]+)/D', $environment['XDEBUG_CONFIG'], $match)) { $debugHost = $match[1]; }
+        if (isset($environment['QUERY_STRING'])) { parse_str($environment['QUERY_STRING'], $query); if (isset($query['debug_host'])) { $debugHost = $query['debug_host']; } }
+        if (is_string($debugHost)) { foreach ($command as &$arg) { if (preg_match('/^-d(?:xdebug\.client_host|xdebug\.remote_host|zend_debugger\.allow_hosts)=/', $arg)) { $arg = substr($arg, 0, strpos($arg, '=') + 1) . $debugHost; } } unset($arg); }
+    }
+    if (!empty($c['debug'])) { unset($environment['XDEBUG_SESSION'], $environment['XDEBUG_TRIGGER'], $environment['QUERY_STRING']); if (isset($environment['XDEBUG_CONFIG'])) { $environment['XDEBUG_CONFIG'] = str_replace('remote_autostart=1', 'remote_autostart=0', $environment['XDEBUG_CONFIG']); } }
     $environment['RUSTPHP_PREVIEW_STATE'] = $state;
     $environment['RUSTPHP_PREVIEW_RELOAD'] = $c['reload'] ? '1' : '0';
-    $server = @proc_open($command, [0 => ['file', '/dev/null', 'r'], 1 => ['file', $state . '/server.log', 'a'], 2 => ['file', $state . '/server.log', 'a']], $pipes, $c['root'], $environment);
+    $server = @proc_open($command, [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $c['cwd'] ?? $c['root'], $environment);
     if (!is_resource($server)) { throw new RuntimeException('Cannot start target PHP server'); }
+    stream_set_blocking($pipes[1], false); stream_set_blocking($pipes[2], false);
     $until = microtime(true) + 5;
     do {
+        $drain();
         $ready = @stream_socket_client('tcp://127.0.0.1:' . $port, $errno, $error, 0.1);
         if ($ready) { fclose($ready); break; }
         if (!proc_get_status($server)['running']) { throw new RuntimeException('Target PHP server exited'); }
         usleep(20000);
     } while (microtime(true) < $until);
     if (!$ready) { throw new RuntimeException('Target PHP server did not listen'); }
-    echo json_encode(['ready' => $port, 'pid' => proc_get_status($server)['pid']]) . "\n"; flush();
+    $announced = true; echo json_encode(['ready' => $port, 'pid' => proc_get_status($server)['pid'], 'debug_host' => $debugHost ?? null]) . "\n"; flush();
     $lease = microtime(true);
     while (proc_get_status($server)['running']) {
+        $drain();
         $read = [STDIN]; $write = $except = [];
         $available = @stream_select($read, $write, $except, 0, 200000);
         if ($available === false) { break; }
         if ($available) { $tick = fgets(STDIN, 32); if ($tick === false || trim($tick) === 'stop') { break; } $lease = microtime(true); }
         if (microtime(true) - $lease > 15) { break; }
     }
-} catch (Throwable $error) { echo json_encode(['error' => 'Target preview guardian failed']) . "\n"; flush(); }
+} catch (Throwable $error) { $drain(); $log = @file_get_contents($state . '/server.log', false, null, 0, 65536); echo json_encode(['error' => 'Target preview guardian failed', 'logs' => bin2hex($log === false ? '' : $log)]) . "\n"; flush(); }
 finally { $cleanup(); }
 "#;
 
-const REMOTE_SUPERVISOR: &str = r#"
+pub(super) const REMOTE_SUPERVISOR: &str = r#"
 $c = json_decode($argv[1], true, 32, JSON_THROW_ON_ERROR);
 $root = realpath($c['root']);
 if ($root === false || !is_dir($root)) { echo "{\"error\":\"Mapped target preview root does not exist\"}\n"; exit(1); }
@@ -221,7 +235,7 @@ $cleanup = function () use (&$guard, &$pipes, &$closed, $state) {
 };
 register_shutdown_function($cleanup);
 try {
-    if (file_put_contents($state . '/router.php', $c['router']) === false || file_put_contents($state . '/revision', '1') === false) { throw new RuntimeException(); }
+    if ((isset($c['router']) && file_put_contents($state . '/router.php', $c['router']) === false) || file_put_contents($state . '/revision', '1') === false) { throw new RuntimeException(); }
     $c['root'] = $root; $c['state'] = $state;
     $command = array_merge($c['php'], ['-r', $c['guard'], '--', json_encode($c, JSON_THROW_ON_ERROR)]);
     $guard = @proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['file', $state . '/server.log', 'a']], $pipes, $root);
@@ -229,8 +243,11 @@ try {
     $read = [$pipes[1]]; $write = $except = [];
     if (@stream_select($read, $write, $except, 8) !== 1) { throw new RuntimeException(); }
     $ready = json_decode((string) fgets($pipes[1], 4096), true);
-    if (!isset($ready['ready'])) { throw new RuntimeException(); }
-    $port = (int) $ready['ready']; echo json_encode(['ready' => true, 'state' => $state, 'port' => $port, 'server_pid' => $ready['pid']]) . "\n"; flush();
+    if (!isset($ready['ready'])) { if (isset($ready['logs'])) { echo json_encode($ready) . "\n"; flush(); } throw new RuntimeException(); }
+    stream_set_blocking($pipes[1], false); $guardTail = '';
+    $logOffset = 0;
+    $logs = function () use ($state, &$logOffset) { $f = @fopen($state . '/server.log', 'rb'); if (!$f) { return ''; } if (fstat($f)['size'] < $logOffset) { $logOffset = 0; } fseek($f, $logOffset); $text = (string) fread($f, 65536); $logOffset = ftell($f); fclose($f); return bin2hex($text); };
+    $port = (int) $ready['ready']; echo json_encode(['ready' => true, 'state' => $state, 'port' => $port, 'server_pid' => $ready['pid'], 'debug_host' => $ready['debug_host'] ?? null, 'request_timeout' => $c['request_timeout'] ?? 10]) . "\n"; flush();
     while (true) {
         $read = [STDIN]; $write = $except = [];
         // The host relay sends heartbeats while idle. Lost transports retire
@@ -240,10 +257,13 @@ try {
         if ($line === false || strlen($line) > 33558528 || substr($line, -1) !== "\n") { break; }
         $request = json_decode($line, true, 8, JSON_THROW_ON_ERROR);
         if (($request['kind'] ?? '') === 'stop') { break; }
-        if (!proc_get_status($guard)['running']) { break; }
+        $guardTail .= (string) stream_get_contents($pipes[1], 131200);
+        if (strlen($guardTail) > 131200) { throw new RuntimeException(); }
+        if (strpos($guardTail, "\n") !== false) { $ended = json_decode(strstr($guardTail, "\n", true), true); $skip = max(0, $logOffset - (int) ($ended['logs_offset'] ?? 0)); echo json_encode(['error' => 'Target PHP server exited', 'logs' => substr($ended['logs'] ?? '', $skip * 2)]) . "\n"; flush(); break; }
+        if (!proc_get_status($guard)['running'] && $guardTail === '') { break; }
         fwrite($pipes[0], "tick\n"); fflush($pipes[0]);
         file_put_contents($state . '/revision', (string) max(1, (int) ($request['revision'] ?? 1)));
-        if (($request['kind'] ?? '') === 'heartbeat') { echo "{\"ok\":true}\n"; flush(); continue; }
+        if (($request['kind'] ?? '') === 'heartbeat') { echo json_encode(['ok' => true, 'logs' => $logs()]) . "\n"; flush(); continue; }
         $wire = @hex2bin($request['data'] ?? '');
         unset($line, $request);
         if ($wire === false || strlen($wire) > 16777216) { break; }
@@ -251,20 +271,25 @@ try {
         if (!$http) { throw new RuntimeException(); }
         stream_set_timeout($http, 10);
         while ($wire !== '') { $n = fwrite($http, $wire); if ($n === false || $n === 0) { throw new RuntimeException(); } $wire = substr($wire, $n); }
-        $response = ''; $deadline = microtime(true) + 10;
+        $response = ''; $deadline = microtime(true) + max(1, min(3600, (int) ($c['request_timeout'] ?? 10)));
+        stream_set_blocking($http, false); $lastTick = 0;
         while (!feof($http)) {
-            $remaining = $deadline - microtime(true); if ($remaining <= 0) { throw new RuntimeException(); }
-            stream_set_timeout($http, max(1, (int) ceil($remaining)));
+            if (microtime(true) >= $deadline) { throw new RuntimeException('HTTP response timed out'); }
+            if (microtime(true) - $lastTick > 1) { fwrite($pipes[0], "tick\n"); fflush($pipes[0]); $lastTick = microtime(true); }
+            $read = [$http, STDIN]; $write = $except = [];
+            if (@stream_select($read, $write, $except, 0, 200000) === false) { throw new RuntimeException(); }
+            if (in_array(STDIN, $read, true)) { throw new RuntimeException('Request cancelled'); }
+            if (!in_array($http, $read, true)) { continue; }
             $chunk = fread($http, 65536);
-            if ($chunk === false || stream_get_meta_data($http)['timed_out']) { throw new RuntimeException(); }
+            if ($chunk === false) { throw new RuntimeException(); }
             $response .= $chunk;
             if (strlen($response) > 16777216) { throw new RuntimeException(); }
         }
         fclose($http);
-        echo json_encode(['data' => bin2hex($response)], JSON_THROW_ON_ERROR) . "\n"; flush();
+        echo json_encode(['data' => bin2hex($response), 'logs' => $logs()], JSON_THROW_ON_ERROR) . "\n"; flush();
         unset($response, $wire);
     }
-} catch (Throwable $error) { $cleanup(); echo "{\"error\":\"Target PHP preview transport failed\"}\n"; flush(); }
+} catch (Throwable $error) { $logs = @file_get_contents($state . '/server.log', false, null, 0, 65536); echo json_encode(['error' => 'Target PHP transport failed', 'logs' => bin2hex($logs === false ? '' : $logs)]) . "\n"; flush(); $cleanup(); }
 finally { $cleanup(); }
 "#;
 
@@ -412,21 +437,31 @@ fn read_http_request(socket: &mut std::net::TcpStream) -> Result<Vec<u8>, String
     Ok(output)
 }
 
-struct RemoteRelay {
+pub(super) struct RemoteRelay {
     child: Child,
     tree: crate::process_tree::ProcessTree,
     credentials: Option<rustphp_project::php::credentials::SshPasswordBridge>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     revision: std::sync::Arc<std::sync::atomic::AtomicU64>,
     active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(super) debug_host: Option<String>,
     worker: Option<std::thread::JoinHandle<()>>,
     reader: Option<std::thread::JoinHandle<()>>,
+    stderr_reader: Option<std::thread::JoinHandle<()>>,
     #[cfg(test)]
     target: serde_json::Value,
 }
 
 impl RemoteRelay {
     fn start(line: CommandLine, listener: std::net::TcpListener) -> Result<Self, String> {
+        Self::start_owned(line, listener, None, None)
+    }
+    pub(super) fn start_owned(
+        line: CommandLine,
+        listener: std::net::TcpListener,
+        cancellation: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        output: Option<crossbeam_channel::Sender<crate::OutputChunk>>,
+    ) -> Result<Self, String> {
         use std::io::{BufRead, Read, Write};
         use std::sync::{
             atomic::{AtomicBool, AtomicU64, Ordering},
@@ -437,7 +472,11 @@ impl RemoteRelay {
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(if output.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            });
         let credentials = line.prepare_credentials(&mut command)?;
         crate::process_tree::ProcessTree::prepare(&mut command);
         let mut child = command
@@ -451,6 +490,31 @@ impl RemoteRelay {
                 return Err("Cannot own PHP preview transport".into());
             }
         };
+        let stderr_reader = child.stderr.take().map(|mut stderr| {
+            let output = output.clone();
+            std::thread::spawn(move || {
+                let mut buffer = [0u8; 8192];
+                let mut retained = 0usize;
+                loop {
+                    match stderr.read(&mut buffer) {
+                        Ok(0) | Err(_) => break,
+                        Ok(count) => {
+                            if retained < 4 * 1024 * 1024 {
+                                let count = count.min(4 * 1024 * 1024 - retained);
+                                retained += count;
+                                if let Some(output) = &output {
+                                    let _ = output.send(crate::OutputChunk {
+                                        kind: crate::OutputKind::Stderr,
+                                        text: String::from_utf8_lossy(&buffer[..count])
+                                            .into_owned(),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+        });
         let stdout = child.stdout.take().expect("piped preview stdout");
         let mut input = child.stdin.take().expect("piped preview stdin");
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -474,18 +538,63 @@ impl RemoteRelay {
         let stop = Arc::new(AtomicBool::new(false));
         let active = Arc::new(AtomicBool::new(true));
         let revision = Arc::new(AtomicU64::new(1));
-        let startup = rx.recv_timeout(Duration::from_secs(20));
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let startup = loop {
+            if cancellation
+                .as_ref()
+                .is_some_and(|cancel| cancel.load(std::sync::atomic::Ordering::Acquire))
+            {
+                break Err(std::sync::mpsc::RecvTimeoutError::Disconnected);
+            }
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    if std::time::Instant::now() < deadline =>
+                {
+                    continue
+                }
+                result => break result,
+            }
+        };
         let _ready = match startup {
             Ok(Ok(ready)) if ready["ready"] == true => ready,
-            _ => {
+            failure => {
+                if let (Some(output), Ok(Ok(reply))) = (&output, &failure) {
+                    if let Some(logs) = reply["logs"].as_str() {
+                        if let Ok(bytes) = unwire_hex(logs) {
+                            let _ = output.send(crate::OutputChunk {
+                                kind: crate::OutputKind::Stderr,
+                                text: String::from_utf8_lossy(&bytes).into_owned(),
+                            });
+                        }
+                    }
+                }
                 let _ = input.write_all(b"{\"kind\":\"stop\"}\n");
                 drop(input);
                 tree.force(&mut child);
                 let _ = child.wait();
                 let _ = reader.join();
+                if let Some(reader) = stderr_reader {
+                    let _ = reader.join();
+                }
                 return Err("The selected target PHP preview did not start; check its mapped root and target PHP 7.4+ JSON/proc_open/POSIX support".into());
             }
         };
+        let request_timeout = Duration::from_secs(
+            _ready["request_timeout"]
+                .as_u64()
+                .unwrap_or(10)
+                .clamp(1, 3600)
+                + 2,
+        );
+        let debug_host = _ready["debug_host"]
+            .as_str()
+            .filter(|host| {
+                host.len() <= 256
+                    && host
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"_.:-".contains(&byte))
+            })
+            .map(str::to_string);
         let thread_stop = stop.clone();
         let thread_active = active.clone();
         let thread_revision = revision.clone();
@@ -499,8 +608,32 @@ impl RemoteRelay {
                     .write_all(b"\n")
                     .and_then(|_| input.flush())
                     .map_err(|_| "PHP preview transport write failed")?;
-                rx.recv_timeout(Duration::from_secs(12))
-                    .map_err(|_| "PHP preview transport timed out".to_string())?
+                let deadline = std::time::Instant::now() + request_timeout;
+                let reply = loop {
+                    if thread_stop.load(Ordering::Acquire) {
+                        return Err("PHP relay cancelled".into());
+                    }
+                    match rx.recv_timeout(Duration::from_millis(100)) {
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                            if std::time::Instant::now() < deadline =>
+                        {
+                            continue
+                        }
+                        result => {
+                            break result
+                                .map_err(|_| "PHP preview transport timed out".to_string())??
+                        }
+                    }
+                };
+                if let (Some(output), Some(logs)) = (&output, reply["logs"].as_str()) {
+                    if let Ok(bytes) = unwire_hex(logs) {
+                        let _ = output.send(crate::OutputChunk {
+                            kind: crate::OutputKind::Stderr,
+                            text: String::from_utf8_lossy(&bytes).into_owned(),
+                        });
+                    }
+                }
+                Ok(reply)
             };
             let mut heartbeat = std::time::Instant::now();
             while !thread_stop.load(Ordering::Acquire) {
@@ -561,17 +694,19 @@ impl RemoteRelay {
             stop,
             revision,
             active,
+            debug_host,
             worker: Some(worker),
             reader: Some(reader),
+            stderr_reader,
             #[cfg(test)]
             target: _ready,
         })
     }
-    fn running(&mut self) -> bool {
+    pub(super) fn running(&mut self) -> bool {
         self.active.load(std::sync::atomic::Ordering::Acquire)
             && matches!(self.tree.poll(&mut self.child), Ok(None))
     }
-    fn stop(&mut self) {
+    pub(super) fn stop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Release);
         let until = std::time::Instant::now() + Duration::from_secs(2);
         while std::time::Instant::now() < until {
@@ -586,6 +721,9 @@ impl RemoteRelay {
             let _ = worker.join();
         }
         if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+        if let Some(reader) = self.stderr_reader.take() {
             let _ = reader.join();
         }
         self.credentials.take();

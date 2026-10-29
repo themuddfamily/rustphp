@@ -355,6 +355,60 @@ impl RunSession {
         session
     }
 
+    /// An actual background service owner, with ordinary Run stop/retirement semantics.
+    /// The service must retire its processes/resources before returning.
+    pub(crate) fn spawn_managed_service(
+        id: u64,
+        name: &str,
+        description: &str,
+        run: impl FnOnce(Arc<AtomicBool>, Sender<OutputChunk>) -> Result<i32, String> + Send + 'static,
+    ) -> Self {
+        let mut session = Self::failed_preparation(id, name, String::new());
+        session.output.clear();
+        session.console = ConsoleBuffer::default();
+        session.output_bytes = 0;
+        session.status = SessionStatus::Running;
+        session.finished_at = None;
+        session.command_line = description.into();
+        session.launched = true;
+        session.local_retired.store(false, Ordering::Release);
+        let (output, rx) = unbounded();
+        let (status, status_rx) = unbounded();
+        session.rx = rx;
+        session.status_rx = status_rx;
+        let cancel = session.capture_cancel.clone();
+        let retired = session.local_retired.clone();
+        let resources = session.retirement_resources.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("php-configured-server".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run(cancel.clone(), output)
+                }))
+                .unwrap_or_else(|_| Err("Managed service owner panicked".into()));
+                let result = if cancel.load(Ordering::Acquire) {
+                    SessionStatus::Killed
+                } else {
+                    match result {
+                        Ok(code) => SessionStatus::Exited(code),
+                        Err(error) => SessionStatus::Failed(error),
+                    }
+                };
+                resources
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clear();
+                retired.store(true, Ordering::Release);
+                let _ = status.send(result);
+            })
+        {
+            session.local_retired.store(true, Ordering::Release);
+            session.status = SessionStatus::Failed(error.to_string());
+            session.finished_at = Some(Instant::now());
+        }
+        session
+    }
+
     /// Spawns an explicit command line as a run session.
     pub fn spawn_command(
         id: u64,
@@ -2084,5 +2138,54 @@ mod retained_resource_tests {
         receive
             .recv_timeout(std::time::Duration::from_secs(1))
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod managed_service_tests {
+    use super::*;
+    #[test]
+    fn stop_keeps_ownership_until_background_cleanup_retires() {
+        let (started, ready) = std::sync::mpsc::channel();
+        let (release, gate) = std::sync::mpsc::channel();
+        let retired = Arc::new(AtomicBool::new(false));
+        let cleanup = retired.clone();
+        let mut session = RunSession::spawn_managed_service(
+            1,
+            "owned service",
+            "fixture",
+            move |cancel, output| {
+                started.send(()).unwrap();
+                let _ = output.send(OutputChunk {
+                    kind: OutputKind::Stderr,
+                    text: "PHP server log\n".into(),
+                });
+                while !cancel.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
+                gate.recv().unwrap();
+                cleanup.store(true, Ordering::Release);
+                Ok(0)
+            },
+        );
+        ready
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        session.stop();
+        assert!(session.owns_process());
+        assert!(!retired.load(Ordering::Acquire));
+        release.send(()).unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        while session.is_running() && Instant::now() < deadline {
+            session.poll();
+            std::thread::yield_now();
+        }
+        assert!(retired.load(Ordering::Acquire));
+        assert_eq!(session.status, SessionStatus::Killed);
+        assert!(!session.owns_process());
+        assert!(session
+            .output
+            .iter()
+            .any(|chunk| chunk.text.contains("PHP server log")));
     }
 }

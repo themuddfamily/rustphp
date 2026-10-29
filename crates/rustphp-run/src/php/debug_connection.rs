@@ -161,6 +161,68 @@ pub fn command_with_kind(
     kind: DebuggerKind,
     php_directives: bool,
 ) -> Result<CommandLine> {
+    command_impl(
+        interpreter,
+        root,
+        cwd,
+        args,
+        base_env,
+        requested_env,
+        inherit_environment,
+        port,
+        key,
+        coverage,
+        kind,
+        php_directives,
+        false,
+    )
+}
+
+/// Debug routing for a guardian supervisor. Debug settings are carried under
+/// private environment names and restored only for the owned PHP server child.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn supervisor_command(
+    interpreter: &PhpInterpreter,
+    root: &Path,
+    cwd: &Path,
+    args: &[String],
+    env: &[(String, String)],
+    port: u16,
+    key: &str,
+    kind: DebuggerKind,
+) -> Result<CommandLine> {
+    command_impl(
+        interpreter,
+        root,
+        cwd,
+        args,
+        env,
+        &[],
+        true,
+        port,
+        key,
+        false,
+        kind,
+        false,
+        true,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+fn command_impl(
+    interpreter: &PhpInterpreter,
+    root: &Path,
+    cwd: &Path,
+    args: &[String],
+    base_env: &[(String, String)],
+    requested_env: &[(String, String)],
+    inherit_environment: bool,
+    port: u16,
+    key: &str,
+    coverage: bool,
+    kind: DebuggerKind,
+    php_directives: bool,
+    supervisor: bool,
+) -> Result<CommandLine> {
     ensure!(
         interpreter.target.is_remote(),
         "Remote Xdebug planning requires a remote interpreter"
@@ -174,6 +236,20 @@ pub fn command_with_kind(
     let authoritative = environment_with_kind(kind, host, port, key, coverage)?;
     let mut env: BTreeMap<String, String> = base_env.iter().chain(requested_env).cloned().collect();
     env.extend(authoritative);
+    if supervisor {
+        for key in [
+            "XDEBUG_MODE",
+            "XDEBUG_CONFIG",
+            "XDEBUG_SESSION",
+            "XDEBUG_TRIGGER",
+            "QUERY_STRING",
+        ] {
+            if let Some(value) = env.remove(key) {
+                env.insert(format!("RUSTPHP_SERVER_{key}"), value);
+            }
+        }
+        env.insert("XDEBUG_MODE".into(), "off".into());
+    }
     ensure!(
         env.keys().all(|name| env_name(name)),
         "Invalid remote test environment variable"
@@ -184,11 +260,11 @@ pub fn command_with_kind(
     let mut cleaned = Vec::new();
     let mut input = args.iter().peekable();
     while let Some(arg) = input.next() {
-        if arg == "-d" && input.peek().is_some_and(|value| is_debug(value)) {
+        if !supervisor && arg == "-d" && input.peek().is_some_and(|value| is_debug(value)) {
             input.next();
             continue;
         }
-        if arg.strip_prefix("-d").is_some_and(is_debug) {
+        if !supervisor && arg.strip_prefix("-d").is_some_and(is_debug) {
             continue;
         }
         cleaned.push(arg.clone());
@@ -239,15 +315,17 @@ pub fn command_with_kind(
             words.push("-i".into());
         }
         for (name, value) in &env {
-            if name == "XDEBUG_CONFIG" {
+            if name == "XDEBUG_CONFIG" || name == "RUSTPHP_SERVER_XDEBUG_CONFIG" {
                 let value = if kind == DebuggerKind::Xdebug2 {
                     format!("remote_enable=1 remote_autostart=1 remote_connect_back=0 remote_host=$rustphp_xdebug_host remote_port={port} idekey={key}")
                 } else {
                     format!("client_host=$rustphp_xdebug_host client_port={port} idekey={key}")
                 };
-                words.push(format!("\"XDEBUG_CONFIG={value}\""));
-            } else if name == "QUERY_STRING" && kind == DebuggerKind::ZendDebugger {
-                words.push(format!("\"QUERY_STRING=start_debug=1&debug_host=$rustphp_xdebug_host&debug_port={port}&debug_stop=1\""));
+                words.push(format!("\"{name}={value}\""));
+            } else if (name == "QUERY_STRING" || name == "RUSTPHP_SERVER_QUERY_STRING")
+                && kind == DebuggerKind::ZendDebugger
+            {
+                words.push(format!("\"{name}=start_debug=1&debug_host=$rustphp_xdebug_host&debug_port={port}&debug_stop=1\""));
             } else {
                 words.push(quote(&format!("{name}={value}")));
             }
