@@ -1064,16 +1064,53 @@ mod tests {
     }
 
     #[test]
+    fn docker_composer_phar_runs_inside_the_mapped_project() {
+        if std::env::var_os("RUSTPHP_DOCKER_COMPOSER_ACCEPTANCE").is_none() {
+            return;
+        }
+        use rustphp_project::php::{DockerTarget, PhpInterpreter, PhpTarget};
+
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let phar = root.join("composer.phar");
+        std::fs::write(&phar, "<?php echo getcwd(), '|', implode('|', $argv);").unwrap();
+        let executable = composer::ComposerExecutable::Interpreter {
+            launcher: Arc::new(InterpreterLauncher {
+                interpreter: PhpInterpreter::remote(
+                    "Docker PHP",
+                    PhpTarget::Docker(DockerTarget {
+                        image: "php:8.3-cli".into(),
+                        run_options: "--cpuset-cpus=0-9".into(),
+                        ..Default::default()
+                    }),
+                    "php",
+                ),
+                root: root.clone(),
+            }),
+            phar: Some(phar),
+        };
+        let (code, stdout, stderr) = executable.run(&root, &["validate".into()]).unwrap();
+        assert_eq!(code, 0, "{stderr}");
+        assert!(
+            stdout.starts_with("/opt/project|/opt/project/composer.phar|"),
+            "{stdout}"
+        );
+        assert!(stdout.contains("|validate"), "{stdout}");
+    }
+
+    #[test]
     fn interpreter_launcher_runs_programs_through_php() {
         let launcher = InterpreterLauncher {
             interpreter: rustphp_project::php::PhpInterpreter::local("PHP", "/usr/bin/php"),
             root: PathBuf::from("/p"),
         };
-        let cmd = launcher.command(
-            "/usr/bin/php",
-            &["composer.phar".into(), "install".into()],
-            Path::new("/p"),
-        );
+        let cmd = launcher
+            .command(
+                "/usr/bin/php",
+                &["composer.phar".into(), "install".into()],
+                Path::new("/p"),
+            )
+            .unwrap();
         let args: Vec<String> = cmd
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -1082,7 +1119,9 @@ mod tests {
             args.ends_with(&["composer.phar".to_string(), "install".to_string()]),
             "{args:?}"
         );
-        let cmd = launcher.command("composer", &["install".into()], Path::new("/p"));
+        let cmd = launcher
+            .command("composer", &["install".into()], Path::new("/p"))
+            .unwrap();
         let args: Vec<String> = cmd
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -1094,7 +1133,7 @@ mod tests {
             .unwrap();
         assert!(code.contains("proc_open(['composer', 'install']"), "{code}");
         assert_eq!(
-            launcher.map_path(Path::new("/p/composer.phar")),
+            launcher.map_path(Path::new("/p/composer.phar")).unwrap(),
             "/p/composer.phar"
         );
     }

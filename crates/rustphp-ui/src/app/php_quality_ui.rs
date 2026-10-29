@@ -144,6 +144,7 @@ fn analyze_owned(
     Ok(findings)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn format_owned(
     tool: QualityTool,
     config: &ToolConfig,
@@ -401,7 +402,7 @@ impl IdeApp {
                         std::slice::from_ref(&file),
                         &registry,
                         trusted,
-                        &progress,
+                        progress,
                     ) {
                         Ok(findings) => {
                             let findings: Vec<Finding> =
@@ -409,7 +410,7 @@ impl IdeApp {
                             if tool.fixes() && !findings.is_empty() {
                                 if let Ok(fixed) = format_owned(
                                     tool, &config, &root, &file, &text, &registry, trusted,
-                                    &progress,
+                                    progress,
                                 ) {
                                     if fixed != text {
                                         analysis.fixed.push((tool, fixed));

@@ -652,22 +652,32 @@ impl IdeApp {
     }
 
     /// `php artisan` through the project interpreter (local or remote).
-    fn artisan_command(&mut self, root: &Path, args: &[String]) -> std::process::Command {
+    fn artisan_command(
+        &mut self,
+        root: &Path,
+        args: &[String],
+    ) -> Result<std::process::Command, String> {
         let settings = LaravelSettings::load(root);
         let artisan = settings.artisan_path(root);
         let mut argv = vec![artisan.display().to_string()];
         argv.extend(args.iter().cloned());
         match self.composer_launcher(root) {
             Some(launcher) => {
-                let mapped: Vec<String> = std::iter::once(launcher.map_path(&artisan))
+                let mapped: Vec<String> = std::iter::once(launcher.map_path(&artisan)?)
                     .chain(args.iter().cloned())
                     .collect();
                 launcher.command(&launcher.php(), &mapped, root)
             }
+            None if rustphp_project::php::PhpProjectSettings::load(root)
+                .interpreter
+                .is_some() =>
+            {
+                Err("Configured PHP interpreter is unavailable for Artisan".into())
+            }
             None => {
                 let mut command = std::process::Command::new("php");
                 command.args(&argv).current_dir(root);
-                command
+                Ok(command)
             }
         }
     }
@@ -680,7 +690,14 @@ impl IdeApp {
                 Some("The project is not trusted: Artisan is not run in safe mode".into());
             return;
         }
-        let mut command = self.artisan_command(root, &["list".into(), "--format=json".into()]);
+        let mut command = match self.artisan_command(root, &["list".into(), "--format=json".into()])
+        {
+            Ok(command) => command,
+            Err(error) => {
+                self.laravel_ui.artisan.error = Some(error);
+                return;
+            }
+        };
         let (tx, rx) = crossbeam_channel::bounded(1);
         let root = root.to_path_buf();
         std::thread::spawn(move || {
@@ -717,7 +734,13 @@ impl IdeApp {
         let mut settings = LaravelSettings::load(&root);
         settings.remember(line);
         let _ = settings.save(&root);
-        let command = self.artisan_command(&root, &words);
+        let command = match self.artisan_command(&root, &words) {
+            Ok(command) => command,
+            Err(error) => {
+                self.set_status(error);
+                return;
+            }
+        };
         let spec = crate::run_anything::CommandSpec {
             program: PathBuf::from(command.get_program()),
             args: command

@@ -108,13 +108,12 @@ impl ComposerSettings {
                 php: self.php.clone(),
             }),
             ComposerChoice::Executable { path } => Some(ComposerExecutable::Binary(absolute(path))),
-            ComposerChoice::Interpreter { phar } => match launcher {
-                Some(launcher) => Some(ComposerExecutable::Interpreter {
+            ComposerChoice::Interpreter { phar } => {
+                launcher.map(|launcher| ComposerExecutable::Interpreter {
                     launcher,
                     phar: phar.as_deref().map(absolute),
-                }),
-                None => None,
-            },
+                })
+            }
         }
     }
 }
