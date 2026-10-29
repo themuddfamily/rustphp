@@ -37,12 +37,7 @@ fn literal_positional_and_named_packs_follow_their_original_parameters() {
 
 #[test]
 fn unproven_spread_values_are_reported_and_keep_the_original_call() {
-    for pack in [
-        "$args",
-        "[side_effect(), 2]",
-        "[/* retained */1, 2]",
-        "[10 => 1, 20 => 2]",
-    ] {
+    for pack in ["$args", "[side_effect(), 2]", "[/* retained */1, 2]"] {
         let source = format!("<?php function pair($a, $b) {{}} pair(...{pack});");
         let (out, warnings) = planned(&source).unwrap();
         assert!(
@@ -91,4 +86,28 @@ fn malformed_origin_and_variadic_positions_are_rejected_before_indexing() {
     ] {
         assert!(change_signature(&ws, path, offset, "pair", &specs, "").is_err());
     }
+}
+
+#[test]
+fn literal_dictionary_overwrites_and_nested_spreads_keep_insertion_order() {
+    for (pack, expected) in [
+        ("[10 => 1, 20 => 2]", "pair(2, 1)"),
+        ("[1 => 1, '1' => 3, 20 => 2]", "pair(2, 3)"),
+        ("[...[1], ...[2]]", "pair(2, 1)"),
+        (
+            "['a' => 1, ...['b' => 2], 'a' => 3]",
+            "pair(right: 2, left: 3)",
+        ),
+        ("[-3 => 1, 2]", "pair(2, 1)"),
+    ] {
+        let source = format!("<?php function pair($a, $b) {{}} pair(...{pack});");
+        let (out, warnings) = planned(&source).unwrap();
+        assert!(warnings.is_empty(), "{out}: {warnings:?}");
+        assert!(out.contains(expected), "{out}");
+    }
+    let source = "<?php function pair($a, $b) {} pair(...[-3 => 1, 2, -2 => 3]);";
+    let (_, warnings) = planned(source).unwrap();
+    assert!(warnings
+        .iter()
+        .any(|warning| warning.contains("language level")));
 }
