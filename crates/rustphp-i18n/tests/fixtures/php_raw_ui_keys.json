@@ -189,6 +189,23 @@
       "Legacy type: HTTP Client .http files are preferred",
       "Request body",
       "Connections"
+    ],
+    "app/php_move_ui.rs": [
+      "Move Namespace",
+      "Move Function or Constant",
+      "Move Static Member",
+      "Move Instance Method",
+      "To class:",
+      "Target parameter or field:",
+      "Select a PHP declaration to move",
+      "Enum cases cannot be moved to another class",
+      "Select a static member or an instance method to move",
+      "Choose a destination PHP file",
+      "Destination PHP file:",
+      "Use a fully qualified class name.",
+      "Use a parameter name or $this->field.",
+      "Keep a forwarding method",
+      "Namespace usages and matching PSR-4 directories will be moved."
     ]
   },
   "additional_keys": [

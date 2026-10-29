@@ -2846,5 +2846,20 @@
   "Replace equivalent statement fragments": "Replace equivalent statement fragments",
   "Helper kind:": "Helper kind:",
   "Automatic": "Automatic",
-  "Instance": "Instance"
+  "Instance": "Instance",
+  "Move Namespace": "Move Namespace",
+  "Move Function or Constant": "Move Function or Constant",
+  "Move Static Member": "Move Static Member",
+  "Move Instance Method": "Move Instance Method",
+  "To class:": "To class:",
+  "Target parameter or field:": "Target parameter or field:",
+  "Select a PHP declaration to move": "Select a PHP declaration to move",
+  "Enum cases cannot be moved to another class": "Enum cases cannot be moved to another class",
+  "Select a static member or an instance method to move": "Select a static member or an instance method to move",
+  "Choose a destination PHP file": "Choose a destination PHP file",
+  "Destination PHP file:": "Destination PHP file:",
+  "Use a fully qualified class name.": "Use a fully qualified class name.",
+  "Use a parameter name or $this->field.": "Use a parameter name or $this->field.",
+  "Keep a forwarding method": "Keep a forwarding method",
+  "Namespace usages and matching PSR-4 directories will be moved.": "Namespace usages and matching PSR-4 directories will be moved."
 }

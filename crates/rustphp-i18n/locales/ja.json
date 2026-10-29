@@ -2832,5 +2832,20 @@
   "Replace equivalent statement fragments": "同等のステートメント断片を置換",
   "Helper kind:": "ヘルパーの種類:",
   "Automatic": "自動",
-  "Instance": "インスタンス"
+  "Instance": "インスタンス",
+  "Move Namespace": "名前空間を移動",
+  "Move Function or Constant": "関数または定数を移動",
+  "Move Static Member": "静的メンバーを移動",
+  "Move Instance Method": "インスタンスメソッドを移動",
+  "To class:": "移動先のクラス:",
+  "Target parameter or field:": "移動先のパラメーターまたはフィールド:",
+  "Select a PHP declaration to move": "移動する PHP 宣言を選択してください",
+  "Enum cases cannot be moved to another class": "列挙型のケースは別のクラスに移動できません",
+  "Select a static member or an instance method to move": "移動する静的メンバーまたはインスタンスメソッドを選択してください",
+  "Choose a destination PHP file": "移動先の PHP ファイルを選択してください",
+  "Destination PHP file:": "移動先の PHP ファイル:",
+  "Use a fully qualified class name.": "完全修飾クラス名を使用してください。",
+  "Use a parameter name or $this->field.": "パラメーター名または $this->field を使用してください。",
+  "Keep a forwarding method": "転送メソッドを保持",
+  "Namespace usages and matching PSR-4 directories will be moved.": "名前空間の使用箇所と対応する PSR-4 ディレクトリが移動されます。"
 }
