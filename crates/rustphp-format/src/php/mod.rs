@@ -102,6 +102,7 @@ pub fn php_format_edits(
     let mut fill = std::collections::HashSet::new();
     let mut align = std::collections::HashMap::new();
     let mut chains = std::collections::HashMap::new();
+    let mut special_wrap = std::collections::HashMap::new();
     let mut layout = layout::Layout::new(&root, text, style, range);
     for _ in 0..4 {
         layout = layout::Layout::new(&root, text, style, range);
@@ -109,15 +110,18 @@ pub fn php_format_edits(
         layout.fill = fill.clone();
         layout.align = align.clone();
         layout.chains = chains.clone();
+        layout.special_wrap = special_wrap.clone();
         layout.run();
         let more_chop = layout.lists_to_chop();
         let more_fill = layout.lists_to_fill();
         let more_align = layout.alignment_columns(range);
         let more_chains = layout.chain_layout();
+        let more_special = layout.attribute_match_layout();
         if more_chop.is_subset(&chop)
             && more_fill.is_subset(&fill)
             && more_align == align
             && more_chains == chains
+            && more_special == special_wrap
         {
             break;
         }
@@ -125,6 +129,7 @@ pub fn php_format_edits(
         fill.extend(more_fill);
         align = more_align;
         chains = more_chains;
+        special_wrap = more_special;
     }
     let newline = |s: String| if crlf { s.replace('\n', "\r\n") } else { s };
     let mut edits = Vec::new();

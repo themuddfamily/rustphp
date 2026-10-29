@@ -17,6 +17,8 @@ use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpSyntaxToken, PhpTo
 
 #[path = "alignment.rs"]
 mod alignment;
+#[path = "attribute_match.rs"]
+mod attribute_match;
 #[path = "chains.rs"]
 mod chains;
 
@@ -58,6 +60,8 @@ pub(crate) struct Layout<'a> {
     pub(crate) align: HashMap<usize, usize>,
     /// Chain gaps forced onto a line at the given visual column.
     pub(crate) chains: HashMap<usize, usize>,
+    /// Visual indentation for wrapped attributes and match arms.
+    pub(crate) special_wrap: HashMap<usize, usize>,
     /// The closing bracket of each opening bracket.
     partner: Vec<Option<usize>>,
     /// Output column each item starts at.
@@ -353,6 +357,7 @@ impl<'a> Layout<'a> {
             branch_changed: false,
             doc_changed: false,
             chains: HashMap::new(),
+            special_wrap: HashMap::new(),
         }
     }
 
@@ -702,6 +707,7 @@ impl<'a> Layout<'a> {
             self.newlines(a, b, original_newlines)
                 .max(usize::from(self.fill.contains(&b)))
                 .max(usize::from(self.chains.contains_key(&b)))
+                .max(usize::from(self.special_wrap.contains_key(&b)))
         };
         if newlines == 0 {
             self.line_indent[b] = self.line_indent[a];
@@ -727,8 +733,9 @@ impl<'a> Layout<'a> {
                 .map(|c| if c == '\t' { self.tab_size } else { 1 })
                 .sum()
         } else {
-            self.chains
+            self.special_wrap
                 .get(&b)
+                .or_else(|| self.chains.get(&b))
                 .copied()
                 .unwrap_or_else(|| self.indent(b))
         };
