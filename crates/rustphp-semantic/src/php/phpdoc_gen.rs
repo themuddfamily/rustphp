@@ -21,6 +21,9 @@ use super::query::unit_at;
 use super::signature::{callee_of, short_type};
 use super::types::PhpType;
 
+#[path = "phpdoc_sync.rs"]
+mod sync;
+
 /// Settings › Editor › Code Style › PHP › PHPDoc generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DocOptions {
@@ -168,14 +171,13 @@ fn tags_for(
                 .find(|c| kind(c) == Some(N::Identifier))
                 .map_or(decl.text_range().start(), |i| i.text_range().start());
             let unit = unit_at(db, path, root, at);
-            for p in decl.descendants().filter(|n| kind(n) == Some(N::Param)) {
-                if p.ancestors()
-                    .skip(1)
-                    .take_while(|a| a != decl)
-                    .any(|a| matches!(kind(&a), Some(N::Closure | N::ArrowFunction)))
-                {
-                    continue;
-                }
+            for p in decl
+                .children()
+                .find(|n| kind(n) == Some(N::ParamList))
+                .into_iter()
+                .flat_map(|list| list.children())
+                .filter(|n| kind(n) == Some(N::Param))
+            {
                 let Some(var) = p
                     .children_with_tokens()
                     .filter_map(NodeOrToken::into_token)
@@ -434,7 +436,8 @@ pub fn generate_or_update_with_unchecked(
             render(&indent, summary_for(&decl).as_deref(), &tags),
         )),
         Some(doc) => {
-            let updated = update(doc.text(), &tags, &indent);
+            let updated =
+                sync::update_signature(db, &root, &decl, doc.text(), &tags, &indent, options);
             let r = doc.text_range();
             (updated != doc.text()).then_some((r, updated))
         }
