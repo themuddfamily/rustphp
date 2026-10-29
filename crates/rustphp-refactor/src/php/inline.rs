@@ -17,6 +17,9 @@ use super::syntax::{
 };
 use super::{EditSet, PhpRefactoring, PhpWorkspace};
 
+#[path = "inline_returns.rs"]
+mod inline_returns;
+
 /// Whether a substituted expression must be parenthesized at `usage`.
 fn wrap(value_node: &PhpSyntaxNode, value: &str, usage: &PhpSyntaxNode) -> String {
     if super::syntax::needs_parens_at(value_node, usage) {
@@ -270,13 +273,14 @@ pub fn inline_constant(
 enum Body {
     /// `return <expr>;`
     Expression(PhpSyntaxNode),
-    /// Statements without `return` (only for calls used as statements).
-    Statements(Vec<PhpSyntaxNode>),
+    /// Complete bodies with scoped locals and structured/native exits.
+    Scoped,
 }
 
 /// Inline Method / Function: replaces calls with the body. Bodies made of a
-/// single `return expr;` inline anywhere; bodies without `return` inline at
-/// calls used as statements. `this_call_only` keeps the declaration.
+/// single `return expr;` inline anywhere; full bodies expand standalone calls,
+/// assignments and direct returns with isolated locals and preserved exits.
+/// `this_call_only` keeps the declaration.
 pub fn inline_method(
     ws: &PhpWorkspace,
     path: &Path,
@@ -349,7 +353,10 @@ pub fn inline_method(
         })
         .unwrap_or_default();
     if decl
-        .descendants()
+        .children()
+        .find(|node| kind(node) == Some(N::ParamList))
+        .into_iter()
+        .flat_map(|node| node.children().collect::<Vec<_>>())
         .filter(|d| kind(d) == Some(N::Param))
         .any(|p| {
             sig_tokens(&p).any(|t| {
@@ -369,38 +376,15 @@ pub fn inline_method(
         .find(|c| kind(c) == Some(N::Block))
         .ok_or("Abstract methods cannot be inlined")?;
     let stmts: Vec<PhpSyntaxNode> = block.children().collect();
-    let returns = block
-        .descendants()
-        .filter(|d| {
-            kind(d) == Some(N::ReturnStmt)
-                && !d
-                    .ancestors()
-                    .take_while(|a| *a != block)
-                    .any(|a| is_scope(&a) || kind(&a) == Some(N::ArrowFunction))
-        })
-        .count();
     let body = match stmts.as_slice() {
         [only] if kind(only) == Some(N::ReturnStmt) => {
-            Body::Expression(only.children().find(super::syntax::is_expr).ok_or("'return;' without a value")?)
-        }
-        _ if returns == 0 => Body::Statements(stmts.clone()),
-        _ => return Err("Only functions whose body is one 'return' expression, or has no 'return', can be inlined".into()),
-    };
-    // Parameters written in a statement body would change the caller's variables.
-    if let Body::Statements(stmts) = &body {
-        for s in stmts {
-            for t in s.descendants_with_tokens().filter_map(|e| e.into_token()) {
-                if tkind(&t) == T::Variable && params.iter().any(|(p, _)| t.text()[1..] == *p) {
-                    let var = t.parent().unwrap();
-                    if var.parent().is_some_and(|p| {
-                        kind(&p) == Some(N::AssignExpr) && p.first_child().as_ref() == Some(&var)
-                    }) {
-                        return Err("A parameter is assigned in the body".into());
-                    }
-                }
+            match only.children().find(super::syntax::is_expr) {
+                Some(expression) => Body::Expression(expression),
+                None => Body::Scoped,
             }
         }
-    }
+        _ => Body::Scoped,
+    };
     let declaring_class = match &symbol {
         Symbol::Member { declaring, .. } => Some(declaring.clone()),
         _ => None,
@@ -415,6 +399,17 @@ pub fn inline_method(
     let mut edits = EditSet::default();
     let mut warnings = Vec::new();
     let mut inlined_all = true;
+    let mut generated_names = std::collections::HashSet::new();
+    let mut expanded = 0usize;
+    if found.iter().any(|occurrence| {
+        occurrence.kind != OccurrenceKind::Declaration
+            && !sites.iter().any(|(file, call)| {
+                file == &occurrence.path && call.text_range().contains_range(occurrence.range)
+            })
+    }) {
+        warnings.push("Non-call references keep the original declaration".into());
+        inlined_all = false;
+    }
     for (site_path, call) in &sites {
         let Some(site_text) = ws.text(site_path) else {
             continue;
@@ -445,6 +440,7 @@ pub fn inline_method(
         }
         match &body {
             Body::Expression(expr) => {
+                expanded += 1;
                 let mut replaced = substitute(&decl_text, expr, &subst);
                 if let Some(class) = &declaring_class {
                     if !in_class(call, class) {
@@ -460,42 +456,38 @@ pub fn inline_method(
                     wrap(&node_for_wrap, &replaced, call),
                 );
             }
-            Body::Statements(stmts) => {
-                let Some(statement) = call.parent().filter(|p| kind(p) == Some(N::ExprStmt)) else {
-                    warnings.push(format!(
-                        "A call in {} is used as a value and was not inlined",
-                        site_path.display()
-                    ));
-                    inlined_all = false;
-                    continue;
-                };
-                let indent = indent_at(&site_text, usize::from(trimmed_range(&statement).start()));
-                let lines: Vec<String> = stmts
-                    .iter()
-                    .map(|s| {
-                        let mut t = substitute(&decl_text, s, &subst);
-                        if let Some(class) = &declaring_class {
-                            if !in_class(call, class) {
-                                t = t
-                                    .replace("self::", &format!("\\{class}::"))
-                                    .replace("static::", &format!("\\{class}::"));
-                            }
-                        }
-                        t
-                    })
-                    .collect();
-                let joined = lines
-                    .iter()
-                    .map(|l| {
-                        super::extract::reindent(l, "", &indent)
-                            .trim_start()
-                            .to_string()
-                    })
-                    .collect::<Vec<_>>()
-                    .join(&format!("\n{indent}"));
-                edits.add(site_path, trimmed_range(&statement), joined);
+            Body::Scoped => {
+                match inline_returns::expand(
+                    &decl_text,
+                    &decl_root,
+                    &decl,
+                    &block,
+                    &site_text,
+                    call,
+                    declaring_class.as_deref(),
+                    &mut generated_names,
+                ) {
+                    Ok((range, text)) => {
+                        edits.add(site_path, range, text);
+                        expanded += 1;
+                    }
+                    Err(error) if this_call_only => return Err(error),
+                    Err(error) => {
+                        warnings.push(format!(
+                            "A call in {} was not inlined: {error}",
+                            site_path.display()
+                        ));
+                        inlined_all = false;
+                    }
+                }
             }
         }
+    }
+    if expanded == 0 {
+        return Err(warnings
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "No supported calls were found to inline".into()));
     }
     if !this_call_only && inlined_all {
         edits.add(&decl_path, statement_deletion(&decl_text, &decl), "");
@@ -597,3 +589,7 @@ fn substitute(text: &str, node: &PhpSyntaxNode, subst: &HashMap<String, String>)
     out.push_str(&text[last..usize::from(range.end())]);
     out
 }
+
+#[cfg(test)]
+#[path = "inline_returns_tests.rs"]
+mod inline_returns_tests;
