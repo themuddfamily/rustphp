@@ -13,6 +13,7 @@ pub mod interpreter;
 pub mod preview;
 pub mod quality;
 pub mod symfony;
+pub mod spx;
 pub mod web;
 pub mod xdebug_profile;
 pub mod xhprof;

@@ -16,6 +16,9 @@ fn helper(root: &Path) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 pub fn import_report(path: &Path, python: &Path, root: &Path) -> anyhow::Result<ProfileReport> {
+    if crate::php::spx::is_snapshot_name(path) {
+        return crate::php::spx::load_snapshot(path);
+    }
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
