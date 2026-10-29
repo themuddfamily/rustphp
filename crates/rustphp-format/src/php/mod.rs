@@ -100,6 +100,7 @@ pub fn php_format_edits(
     // re-run until chopped, fill-wrapped and aligned lists are stable.
     let mut chop = std::collections::HashSet::new();
     let mut fill = std::collections::HashSet::new();
+    let mut list_join = std::collections::HashSet::new();
     let mut align = std::collections::HashMap::new();
     let mut chains = std::collections::HashMap::new();
     let mut special_wrap = std::collections::HashMap::new();
@@ -108,17 +109,19 @@ pub fn php_format_edits(
         layout = layout::Layout::new(&root, text, style, range);
         layout.chop = chop.clone();
         layout.fill = fill.clone();
+        layout.list_join = list_join.clone();
         layout.align = align.clone();
         layout.chains = chains.clone();
         layout.special_wrap = special_wrap.clone();
         layout.run();
         let more_chop = layout.lists_to_chop();
-        let more_fill = layout.lists_to_fill();
+        let (more_fill, more_join) = layout.lists_to_fill();
         let more_align = layout.alignment_columns(range);
         let more_chains = layout.chain_layout();
         let more_special = layout.attribute_match_layout();
         if more_chop.is_subset(&chop)
             && more_fill.is_subset(&fill)
+            && more_join.is_subset(&list_join)
             && more_align == align
             && more_chains == chains
             && more_special == special_wrap
@@ -127,6 +130,7 @@ pub fn php_format_edits(
         }
         chop.extend(more_chop);
         fill.extend(more_fill);
+        list_join.extend(more_join);
         align = more_align;
         chains = more_chains;
         special_wrap = more_special;
