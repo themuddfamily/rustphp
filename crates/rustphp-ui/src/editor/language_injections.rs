@@ -435,64 +435,72 @@ pub(crate) fn highlights(source: &str, injection: &Injection) -> Vec<Span> {
             })
             .collect();
     }
-    let Some(raw) =
-        source.get(usize::from(injection.content.start())..usize::from(injection.content.end()))
-    else {
-        return vec![];
-    };
-    if raw.len() > MAX_FRAGMENT {
-        return vec![];
+    #[cfg(not(feature = "python"))]
+    {
+        Vec::new()
     }
-    let Some(literal) =
-        source.get(usize::from(injection.literal.start())..usize::from(injection.literal.end()))
-    else {
-        return vec![];
-    };
-    let is_raw = literal
-        .bytes()
-        .take_while(u8::is_ascii_alphabetic)
-        .any(|byte| matches!(byte, b'r' | b'R'));
-    if !valid_decoding(raw, is_raw) {
-        return vec![];
-    }
-    let (decoded, map) = decoded_map(raw, is_raw);
-    let spans = if injection.language == Language::Regex {
-        rustphp_regex::tokenize(&decoded, injection.verbose)
+    #[cfg(feature = "python")]
+    {
+        let Some(raw) = source
+            .get(usize::from(injection.content.start())..usize::from(injection.content.end()))
+        else {
+            return vec![];
+        };
+        if raw.len() > MAX_FRAGMENT {
+            return vec![];
+        }
+        let Some(literal) = source
+            .get(usize::from(injection.literal.start())..usize::from(injection.literal.end()))
+        else {
+            return vec![];
+        };
+        let is_raw = literal
+            .bytes()
+            .take_while(u8::is_ascii_alphabetic)
+            .any(|byte| matches!(byte, b'r' | b'R'));
+        if !valid_decoding(raw, is_raw) {
+            return vec![];
+        }
+        let (decoded, map) = decoded_map(raw, is_raw);
+        let spans = if injection.language == Language::Regex {
+            rustphp_regex::tokenize(&decoded, injection.verbose)
+                .into_iter()
+                .map(|t| Span {
+                    range: t.range,
+                    tag: match t.kind {
+                        rustphp_regex::RegexTokenKind::Escape => HighlightTag::Decorator,
+                        rustphp_regex::RegexTokenKind::Quantifier => HighlightTag::Number,
+                        rustphp_regex::RegexTokenKind::Error => HighlightTag::Error,
+                        _ => HighlightTag::Builtin,
+                    },
+                })
+                .collect()
+        } else {
+            rustphp_highlight::highlight_for(injection.language.name(), &decoded)
+        };
+        spans
             .into_iter()
-            .map(|t| Span {
-                range: t.range,
-                tag: match t.kind {
-                    rustphp_regex::RegexTokenKind::Escape => HighlightTag::Decorator,
-                    rustphp_regex::RegexTokenKind::Quantifier => HighlightTag::Number,
-                    rustphp_regex::RegexTokenKind::Error => HighlightTag::Error,
-                    _ => HighlightTag::Builtin,
-                },
+            .take(8192)
+            .filter_map(|span| {
+                let start = usize::from(span.range.start());
+                let end = usize::from(span.range.end());
+                if start >= end || end > map.len() {
+                    return None;
+                }
+                Some(Span {
+                    range: TextRange::new(
+                        injection.content.start() + TextSize::new(map[start].0 as u32),
+                        injection.content.start() + TextSize::new(map[end - 1].1 as u32),
+                    ),
+                    tag: span.tag,
+                })
             })
             .collect()
-    } else {
-        rustphp_highlight::highlight_for(injection.language.name(), &decoded)
-    };
-    spans
-        .into_iter()
-        .take(8192)
-        .filter_map(|span| {
-            let start = usize::from(span.range.start());
-            let end = usize::from(span.range.end());
-            if start >= end || end > map.len() {
-                return None;
-            }
-            Some(Span {
-                range: TextRange::new(
-                    injection.content.start() + TextSize::new(map[start].0 as u32),
-                    injection.content.start() + TextSize::new(map[end - 1].1 as u32),
-                ),
-                tag: span.tag,
-            })
-        })
-        .collect()
+    }
 }
 /// Rust UTF8 strings cannot represent Python surrogate escapes. Refuse invalid
 /// or unsupported decoding instead of replacing the host value on edited apply.
+#[cfg(feature = "python")]
 pub(super) fn valid_decoding(raw: &str, is_raw: bool) -> bool {
     if is_raw {
         return raw
@@ -536,6 +544,7 @@ pub(super) fn valid_decoding(raw: &str, is_raw: bool) -> bool {
 }
 
 /// Each decoded UTF8 byte maps to the complete host spelling that produced it.
+#[cfg(feature = "python")]
 pub(super) fn decoded_map(raw: &str, is_raw: bool) -> (String, Vec<(usize, usize)>) {
     let mut decoded = String::new();
     let mut map = Vec::new();
@@ -690,26 +699,34 @@ impl Fragment {
             let start = usize::from(self.injection.content.start());
             return Some(source[..start].bytes().filter(|b| *b == b'\n').count() + line0);
         }
-        let raw = source.get(
-            usize::from(self.injection.content.start())..usize::from(self.injection.content.end()),
-        )?;
-        let prefix = self
-            .original
-            .bytes()
-            .take_while(u8::is_ascii_alphabetic)
-            .count();
-        let is_raw = self.original[..prefix]
-            .bytes()
-            .any(|b| matches!(b, b'r' | b'R'));
-        let (decoded, map) = decoded_map(raw, is_raw);
-        let offset = if line0 == 0 {
-            0
-        } else {
-            decoded.match_indices('\n').nth(line0 - 1)?.0 + 1
-        };
-        let host = usize::from(self.injection.content.start())
-            + map.get(offset).map(|range| range.0).unwrap_or(raw.len());
-        Some(source[..host].bytes().filter(|byte| *byte == b'\n').count())
+        #[cfg(not(feature = "python"))]
+        {
+            None
+        }
+        #[cfg(feature = "python")]
+        {
+            let raw = source.get(
+                usize::from(self.injection.content.start())
+                    ..usize::from(self.injection.content.end()),
+            )?;
+            let prefix = self
+                .original
+                .bytes()
+                .take_while(u8::is_ascii_alphabetic)
+                .count();
+            let is_raw = self.original[..prefix]
+                .bytes()
+                .any(|b| matches!(b, b'r' | b'R'));
+            let (decoded, map) = decoded_map(raw, is_raw);
+            let offset = if line0 == 0 {
+                0
+            } else {
+                decoded.match_indices('\n').nth(line0 - 1)?.0 + 1
+            };
+            let host = usize::from(self.injection.content.start())
+                + map.get(offset).map(|range| range.0).unwrap_or(raw.len());
+            Some(source[..host].bytes().filter(|byte| *byte == b'\n').count())
+        }
     }
     /// Apply one host edit. Stale identity/version and read-only refusal never modify source.
     pub fn apply(&self, state: &mut EditorState) -> Result<bool, String> {
@@ -763,8 +780,15 @@ impl Fragment {
                     )?;
             return Ok(Some((self.injection.content, encoded)));
         }
-        let encoded = encode(&self.original, &self.text)?;
-        Ok(Some((self.injection.literal, encoded)))
+        #[cfg(not(feature = "python"))]
+        {
+            Err("Python string injection requires the python feature".into())
+        }
+        #[cfg(feature = "python")]
+        {
+            let encoded = encode(&self.original, &self.text)?;
+            Ok(Some((self.injection.literal, encoded)))
+        }
     }
     pub fn reference(&self) -> Result<std::path::PathBuf, String> {
         if self.injection.language != Language::FileReference
@@ -776,6 +800,7 @@ impl Fragment {
         Ok(std::path::PathBuf::from(&self.text))
     }
 }
+#[cfg(feature = "python")]
 fn encode(original: &str, text: &str) -> Result<String, String> {
     let prefix = original.bytes().take_while(u8::is_ascii_alphabetic).count();
     let body = original.get(prefix..).ok_or("Invalid host literal")?;
@@ -1057,6 +1082,7 @@ mod tests {
         assert_eq!(editor.current_injection().unwrap().language, Language::Sql);
         let mut fragment = Fragment::open(&editor, injections[0].clone()).unwrap();
         assert_eq!(fragment.text, "SELECT π FROM users");
+        assert_eq!(fragment.host_line(&editor, 0), Some(1));
         fragment.text = "SELECT 'π' FROM users".into();
         assert!(fragment.apply(&mut editor).unwrap());
         let changed = editor.doc.text();
@@ -1066,5 +1092,20 @@ mod tests {
         assert_eq!(editor.doc.text(), source);
         assert!(editor.redo());
         assert_eq!(editor.doc.text(), changed);
+    }
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn disabled_python_literal_routes_refuse_without_affecting_php_injections() {
+        let source = "<?php $pdo->query('SELECT 1');";
+        let editor = EditorState::from_text(source, super::super::Language::Php);
+        let mut injection = discover_php(source, &editor.preferences, None).remove(0);
+        assert!(Fragment::open(&editor, injection.clone()).is_ok());
+        injection.php = None;
+        assert!(highlights(source, &injection).is_empty());
+        let error = match Fragment::open(&editor, injection) {
+            Ok(_) => panic!("disabled Python injection opened"),
+            Err(error) => error,
+        };
+        assert!(error.contains("requires the python feature"));
     }
 }
