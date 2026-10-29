@@ -177,24 +177,9 @@ pub fn closure_to_method(
                 )
             })
             .ok_or("Cannot prove arrow capture initialization")?;
-        let definitely_bound: BTreeSet<String> = enclosing
-            .children()
-            .filter(|node| matches!(kind(node), Some(N::ParamList | N::ClosureUseList)))
-            .flat_map(|node| {
-                sig_tokens(&node)
-                    .filter(|token| tkind(token) == T::Variable)
-                    .map(|token| token.text().to_string())
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        if captures.iter().any(|name| !definitely_bound.contains(name))
-            || sig_tokens(&enclosing).any(|token| {
-                ["unset", "eval", "extract"]
-                    .iter()
-                    .any(|name| token.text().eq_ignore_ascii_case(name))
-            })
-        {
-            return Err("Implicit arrow captures must be definitely initialized enclosing parameters/use bindings; forwarding an undefined capture would change diagnostics".into());
+        let definitely_bound = definite_bindings(&closure, &enclosing)?;
+        if captures.iter().any(|name| !definitely_bound.contains(name)) {
+            return Err("Implicit arrow captures must be definitely initialized before creation; forwarding an undefined capture would change diagnostics".into());
         }
     }
 
@@ -276,6 +261,123 @@ pub fn closure_to_method(
     insert_member(&mut edits, path, &text, &class, &member)?;
     Ok(PhpRefactoring { title: format!("Convert closure to method {method_name}"), ops: edits.into_ops()?, warnings: vec!["The forwarding Closure retains its signature and captures; arbitrary later Closure::bind/call rebinding and reflection of implementation details are not supported".into()] })
 }
+/// A deliberately bounded dominance proof. Only completed straight-line simple
+/// assignments and bindings on the ancestor path count; branch/loop exits and
+/// assignments in the containing expression never establish a binding.
+fn definite_bindings(
+    closure: &rustphp_syntax::php::PhpSyntaxNode,
+    enclosing: &rustphp_syntax::php::PhpSyntaxNode,
+) -> Result<BTreeSet<String>, String> {
+    let mut budget = 0usize;
+    for token in sig_tokens(enclosing) {
+        budget += 1;
+        if budget > 20_000 {
+            return Err("Arrow capture binding proof exceeds 20000 tokens".into());
+        }
+        if matches!(
+            tkind(&token),
+            T::Include | T::IncludeOnce | T::Require | T::RequireOnce
+        ) || token.text() == "$"
+            || token.text() == "${"
+            || ["unset", "eval", "extract", "goto"]
+                .iter()
+                .any(|name| token.text().eq_ignore_ascii_case(name))
+        {
+            return Err("Dynamic variables, unset/eval/extract or goto make arrow capture bindings ambiguous".into());
+        }
+    }
+    let mut bound: BTreeSet<String> = enclosing
+        .children()
+        .filter(|node| matches!(kind(node), Some(N::ParamList | N::ClosureUseList)))
+        .flat_map(|node| {
+            sig_tokens(&node)
+                .filter(|token| tkind(token) == T::Variable)
+                .map(|token| token.text().to_string())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut current = closure.clone();
+    while current != *enclosing {
+        let parent = current.parent().ok_or("Arrow capture scope was detached")?;
+        match kind(&parent) {
+            Some(N::Block | N::AltBlock) => {
+                for sibling in parent.children().take_while(|node| *node != current) {
+                    if kind(&sibling) != Some(N::ExprStmt) {
+                        continue;
+                    }
+                    let Some(assignment) = sibling
+                        .children()
+                        .next()
+                        .filter(|node| kind(node) == Some(N::AssignExpr))
+                    else {
+                        continue;
+                    };
+                    // A simple '=' initializes its target only once its entire
+                    // statement completed. Compound/destructuring targets do not.
+                    if assignment
+                        .children_with_tokens()
+                        .filter_map(|item| item.into_token())
+                        .any(|token| tkind(&token) == T::Eq)
+                    {
+                        if let Some(target) = assignment
+                            .children()
+                            .next()
+                            .filter(|node| kind(node) == Some(N::Variable))
+                        {
+                            if let Some(variable) =
+                                sig_tokens(&target).find(|token| tkind(token) == T::Variable)
+                            {
+                                bound.insert(variable.text().to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            Some(N::ForeachStmt) => {
+                // Bindings exist only in the loop body, never while evaluating
+                // its iterable or target expressions, nor after an empty loop.
+                let body = parent.children().last();
+                if body.as_ref() == Some(&current) {
+                    let as_at = parent
+                        .children_with_tokens()
+                        .filter_map(|item| item.into_token())
+                        .find(|token| tkind(token) == T::As)
+                        .map(|token| token.text_range().end());
+                    for target in parent.children().filter(|node| {
+                        kind(node) == Some(N::Variable)
+                            && as_at.is_some_and(|at| node.text_range().start() >= at)
+                    }) {
+                        if let Some(variable) =
+                            sig_tokens(&target).find(|token| tkind(token) == T::Variable)
+                        {
+                            bound.insert(variable.text().to_string());
+                        }
+                    }
+                }
+            }
+            Some(N::CatchClause) => {
+                if parent
+                    .children()
+                    .find(|node| kind(node) == Some(N::Block))
+                    .as_ref()
+                    == Some(&current)
+                {
+                    if let Some(variable) = parent
+                        .children_with_tokens()
+                        .filter_map(|item| item.into_token())
+                        .find(|token| tkind(token) == T::Variable)
+                    {
+                        bound.insert(variable.text().to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+        current = parent;
+    }
+    Ok(bound)
+}
+
 fn check_hierarchy(ws: &PhpWorkspace, fqn: &str, method_name: &str) -> Result<(), String> {
     let mut pending = vec![fqn.to_string()];
     let mut seen = BTreeSet::new();
