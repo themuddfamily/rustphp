@@ -2,6 +2,7 @@
 //! formatter. This byte-independent helper does not need the Python CST.
 
 /// Decodes a Python string literal (prefix + quotes + escapes) into its value.
+#[cfg(feature = "python")]
 pub fn decode_string_literal(raw: &str) -> String {
     let prefix: String = raw
         .chars()
@@ -75,6 +76,7 @@ pub fn decode_string_literal(raw: &str) -> String {
     out
 }
 
+#[cfg(feature = "python")]
 fn push_hex(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, n: usize, out: &mut String) {
     let mut v = 0u32;
     let mut taken = 0;
@@ -91,14 +93,43 @@ fn push_hex(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, n: usize, out:
     out.push(char::from_u32(v).unwrap_or('\u{FFFD}'));
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::decode_string_literal;
 
     #[test]
-    fn php_only_builds_keep_the_python_literal_decoder_without_ast() {
+    fn python_feature_decodes_literal_escapes_without_ast() {
         assert_eq!(decode_string_literal(r#""a\n\x41é\101""#), "a\nAéA");
         assert_eq!(decode_string_literal("r'\\n'"), "\\n");
         assert_eq!(decode_string_literal("'''x'''"), "x");
+    }
+}
+
+/// Fallible compatibility adapter for callers shared with PHP-only builds.
+/// Decoding Python escapes requires the explicit `python` feature.
+pub fn try_decode_string_literal(raw: &str) -> Result<String, &'static str> {
+    #[cfg(feature = "python")]
+    {
+        Ok(decode_string_literal(raw))
+    }
+    #[cfg(not(feature = "python"))]
+    {
+        let _ = raw;
+        Err("Python literal decoding requires the python feature")
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod disabled_tests {
+    #[test]
+    fn python_literal_decoding_refuses_while_native_php_strings_roundtrip() {
+        assert_eq!(
+            super::try_decode_string_literal(r#""a\n\u0041""#),
+            Err("Python literal decoding requires the python feature")
+        );
+        let source = r#"<?php $value = "a\n\u{41}"; $raw = '\n';"#;
+        let parsed = crate::php::parse(source);
+        assert!(parsed.errors().is_empty());
+        assert_eq!(parsed.syntax_node().text().to_string(), source);
     }
 }

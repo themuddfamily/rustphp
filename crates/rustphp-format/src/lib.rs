@@ -34,9 +34,11 @@ use rustphp_core::TextRange;
 use rustphp_core::TextSize;
 #[cfg(feature = "python")]
 use rustphp_syntax::lexer::Token;
+#[cfg(feature = "python")]
 use rustphp_syntax::literal_text::decode_string_literal;
 #[cfg(feature = "python")]
 use rustphp_syntax::rowan::NodeOrToken;
+#[cfg(feature = "python")]
 use rustphp_syntax::SyntaxKind::{self, *};
 #[cfg(feature = "python")]
 use rustphp_syntax::SyntaxNode;
@@ -1640,6 +1642,7 @@ fn normalize_string(text: &str, style: QuoteStyle) -> String {
 }
 
 /// Lowercase radix prefixes / exponent / imaginary suffix, uppercase hex digits.
+#[cfg(feature = "python")]
 fn normalize_number(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
     if let Some(rest) = lower.strip_prefix("0x") {
@@ -2563,6 +2566,7 @@ fn split_elements(body: &[Tok]) -> Vec<&[Tok]> {
 
 /// Code tokens with normalized texts (strings decoded, numbers normalized),
 /// used to verify that formatting preserves the program.
+#[cfg(feature = "python")]
 pub fn significant_tokens(src: &str) -> Vec<(SyntaxKind, String)> {
     let (tokens, _) = rustphp_syntax::tokenize(src);
     let all: Vec<(SyntaxKind, String)> = tokens

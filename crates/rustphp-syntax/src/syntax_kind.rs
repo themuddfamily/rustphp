@@ -288,6 +288,7 @@ impl SyntaxKind {
     }
 
     /// Maps an identifier to its hard keyword kind, if any.
+    #[cfg(feature = "python")]
     pub fn from_keyword(ident: &str) -> Option<SyntaxKind> {
         Some(match ident {
             "False" => FALSE_KW,
@@ -330,6 +331,7 @@ impl SyntaxKind {
     }
 
     /// Maps an identifier to a soft keyword kind, if any.
+    #[cfg(feature = "python")]
     pub fn from_soft_keyword(ident: &str) -> Option<SyntaxKind> {
         Some(match ident {
             "match" => MATCH_KW,
@@ -341,6 +343,7 @@ impl SyntaxKind {
     }
 
     /// Source text of punctuation and keyword tokens.
+    #[cfg(feature = "python")]
     pub fn text(self) -> Option<&'static str> {
         Some(match self {
             L_PAREN => "(",
@@ -432,6 +435,24 @@ impl SyntaxKind {
             UNDERSCORE_KW => "_",
             _ => return None,
         })
+    }
+
+    /// Python keyword conversion is unavailable without the `python` feature.
+    #[cfg(not(feature = "python"))]
+    pub fn from_keyword(_ident: &str) -> Option<SyntaxKind> {
+        None
+    }
+
+    /// Python soft-keyword conversion is unavailable without the `python` feature.
+    #[cfg(not(feature = "python"))]
+    pub fn from_soft_keyword(_ident: &str) -> Option<SyntaxKind> {
+        None
+    }
+
+    /// Python token spellings are unavailable without the `python` feature.
+    #[cfg(not(feature = "python"))]
+    pub fn text(self) -> Option<&'static str> {
+        None
     }
 
     pub fn is_augmented_assign_op(self) -> bool {
@@ -530,3 +551,60 @@ pub type SyntaxToken = rowan::SyntaxToken<PythonLanguage>;
 pub type SyntaxElement = rowan::SyntaxElement<PythonLanguage>;
 pub type SyntaxNodeChildren = rowan::SyntaxNodeChildren<PythonLanguage>;
 pub type SyntaxElementChildren = rowan::SyntaxElementChildren<PythonLanguage>;
+
+#[cfg(test)]
+mod feature_boundary_tests {
+    use super::*;
+    use rowan::Language;
+
+    #[test]
+    fn compatibility_kind_tags_still_roundtrip_through_rowan() {
+        for raw in 0..SyntaxKind::__LAST as u16 {
+            let kind = SyntaxKind::from_raw(raw);
+            let rowan = PythonLanguage::kind_to_raw(kind);
+            assert_eq!(rowan.0, raw);
+            assert_eq!(PythonLanguage::kind_from_raw(rowan), kind);
+        }
+        assert!(SyntaxKind::MATCH_KW.is_soft_keyword());
+        assert!(SyntaxKind::NAME_EXPR.is_expression());
+        assert!(SyntaxKind::COMMENT.is_trivia());
+    }
+
+    #[cfg(feature = "python")]
+    #[test]
+    fn python_feature_restores_keyword_and_spelling_tables() {
+        assert_eq!(
+            SyntaxKind::from_keyword("async"),
+            Some(SyntaxKind::ASYNC_KW)
+        );
+        assert_eq!(SyntaxKind::from_keyword("match"), None);
+        assert_eq!(
+            SyntaxKind::from_soft_keyword("match"),
+            Some(SyntaxKind::MATCH_KW)
+        );
+        assert_eq!(SyntaxKind::SLASH_SLASH_EQ.text(), Some("//="));
+        assert_eq!(SyntaxKind::ASYNC_KW.text(), Some("async"));
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_build_excludes_python_conversions_and_keeps_native_tokens() {
+        for word in [
+            "async", "False", "def", "return", "match", "case", "type", "_",
+        ] {
+            assert_eq!(SyntaxKind::from_keyword(word), None);
+            assert_eq!(SyntaxKind::from_soft_keyword(word), None);
+        }
+        for raw in 0..SyntaxKind::__LAST as u16 {
+            assert_eq!(SyntaxKind::from_raw(raw).text(), None);
+        }
+        let source = "<?php function f(): int { return 1; }";
+        let parse = crate::php::parse(source);
+        assert!(parse.errors().is_empty());
+        assert_eq!(parse.syntax_node().text().to_string(), source);
+        assert!(crate::php::tokenize(source)
+            .0
+            .iter()
+            .any(|token| token.kind == crate::php::PhpTokenKind::Return));
+    }
+}
