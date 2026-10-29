@@ -15,7 +15,7 @@ use super::super::syntax::{kind, sig_tokens, tkind};
 use super::super::{is_identifier, PhpWorkspace};
 
 #[derive(Default)]
-pub(super) struct References {
+pub(crate) struct References {
     pub edits: Vec<Occurrence>,
     literals: BTreeMap<PathBuf, Vec<TextRange>>,
     classes: BTreeMap<String, usize>,
@@ -34,7 +34,7 @@ impl References {
     }
 }
 
-pub(super) fn collect(ws: &PhpWorkspace, symbol: &Symbol) -> References {
+pub(crate) fn collect(ws: &PhpWorkspace, symbol: &Symbol) -> References {
     let mut result = References::default();
     if !matches!(
         symbol,
