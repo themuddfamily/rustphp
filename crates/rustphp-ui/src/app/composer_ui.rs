@@ -31,6 +31,11 @@ pub(super) struct ComposerUi {
     /// `composer.json` modification time last synchronized into the IDE
     /// settings (PSR-4 roots).
     synced: Option<(PathBuf, Option<std::time::SystemTime>)>,
+    schema_documents:
+        std::collections::HashMap<egui::Id, (rustphp_text::DocumentId, u64, PathBuf, bool)>,
+    schema_revision: u64,
+    schema_checked: Option<std::time::Instant>,
+    schema_completion: Option<(egui::Id, rustphp_text::DocumentId, u64)>,
     /// A Packagist lookup feeding the completion cache: tab, version.
     completion_fetch: Option<(crossbeam_channel::Receiver<()>, egui::Id, u64)>,
 }
@@ -640,12 +645,26 @@ impl IdeApp {
             .as_deref()
             .and_then(Path::parent)
             .map(Path::to_path_buf);
+        let trusted = !self.project_safe_mode()
+            && project.as_deref().is_some_and(|root| {
+                self.project
+                    .as_ref()
+                    .is_some_and(|project| root.starts_with(&project.root))
+            });
+        if let Some(project) = project.as_deref() {
+            editing::remote_schema::request_document(&text, project, trusted);
+        }
+        self.composer_ui.schema_completion = Some((
+            tab.view.id,
+            tab.state.doc.identity(),
+            tab.state.doc.version(),
+        ));
         let client = composer::Packagist::default();
         let items = editing::complete_with_local_schema(
             &text,
             caret,
             project.as_deref(),
-            !self.project_safe_mode(),
+            trusted,
             &editing::CachedPackages(&client),
         );
         // Ask Packagist in the background for what the cache lacks.
@@ -732,9 +751,83 @@ impl IdeApp {
         true
     }
 
+    /// Schema jobs publish URL-bound cache entries, never editor edits. Reopen
+    /// completion only for the exact document identity/version that requested it.
+    fn poll_composer_schemas(&mut self, ctx: &egui::Context) {
+        let trusted = !self.project_safe_mode();
+        let project_root = self.project.as_ref().map(|project| project.root.as_path());
+        let refresh = self
+            .composer_ui
+            .schema_checked
+            .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30));
+        if refresh {
+            self.composer_ui.schema_checked = Some(std::time::Instant::now());
+        }
+        let mut present = std::collections::HashSet::new();
+        for tab in &self.tabs {
+            if !is_composer_json(tab.state.path.as_deref())
+                || usize::from(tab.state.doc.len()) > 1024 * 1024
+            {
+                continue;
+            }
+            let Some(root) = tab.state.path.as_deref().and_then(Path::parent) else {
+                continue;
+            };
+            let id = tab.view.id;
+            present.insert(id);
+            let allowed = trusted && project_root.is_some_and(|project| root.starts_with(project));
+            let current = (
+                tab.state.doc.identity(),
+                tab.state.doc.version(),
+                root.to_path_buf(),
+                allowed,
+            );
+            if refresh || self.composer_ui.schema_documents.get(&id) != Some(&current) {
+                editing::remote_schema::request_document(&tab.state.doc.text(), root, allowed);
+                self.composer_ui.schema_documents.insert(id, current);
+            }
+            if !allowed {
+                editing::remote_schema::invalidate_project(root);
+            }
+        }
+        self.composer_ui
+            .schema_documents
+            .retain(|id, (_, _, root, _)| {
+                if present.contains(id) {
+                    true
+                } else {
+                    editing::remote_schema::invalidate_project(root);
+                    false
+                }
+            });
+        let revision = editing::remote_schema::revision();
+        if revision != self.composer_ui.schema_revision {
+            self.composer_ui.schema_revision = revision;
+            let current =
+                self.composer_ui
+                    .schema_completion
+                    .is_some_and(|(id, document, version)| {
+                        self.active.is_some_and(|index| {
+                            self.tabs[index].view.id == id
+                                && self.tabs[index].state.doc.identity() == document
+                                && self.tabs[index].state.doc.version() == version
+                        })
+                    });
+            if current {
+                self.open_composer_completion(true);
+            }
+        }
+        if editing::remote_schema::pending() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        } else if !self.composer_ui.schema_documents.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_secs(30));
+        }
+    }
+
     /// Reopens the `composer.json` completion when a Packagist lookup it
     /// started has filled the cache (and the document did not change).
     pub(super) fn poll_composer_completion(&mut self, ctx: &egui::Context) {
+        self.poll_composer_schemas(ctx);
         let Some((rx, id, version)) = &self.composer_ui.completion_fetch else {
             return;
         };
@@ -763,6 +856,9 @@ pub(crate) fn composer_json_diagnostics(
     project: Option<&Path>,
     trusted: bool,
 ) -> Vec<rustphp_core::Diagnostic> {
+    if let Some(project) = project {
+        editing::remote_schema::request_document(source, project, trusted);
+    }
     let lock_state: Vec<rustphp_core::Diagnostic> = project
         .map(|root| rustphp_analysis::php::composer::inspect_composer_json(root, source))
         .unwrap_or_default()
@@ -1293,5 +1389,36 @@ mod prepared_composer_tests {
             .unwrap()
             .text();
         assert!(output.contains("SECOND"), "{output}");
+    }
+    #[test]
+    fn remote_schema_refresh_never_reopens_completion_for_replaced_document() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("composer.json");
+        std::fs::write(&path, "{}").unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(root.path());
+        app.open_file(&path);
+        let index = app.active.unwrap();
+        let state = &app.tabs[index].state;
+        app.composer_ui.schema_completion = Some((
+            app.tabs[index].view.id,
+            state.doc.identity(),
+            state.doc.version(),
+        ));
+        app.composer_ui.schema_revision = 0;
+        // A different document can start at the same version in the same view.
+        app.tabs[index].state.doc = rustphp_text::Document::new(r#"{"nam"}"#);
+        app.tabs[index]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(5))]);
+        app.completion.items.clear();
+        app.poll_composer_schemas(&egui::Context::default());
+        assert!(app.completion.items.is_empty());
+        app.safe_mode = true;
+        app.poll_composer_schemas(&egui::Context::default());
+        assert!(app
+            .composer_ui
+            .schema_documents
+            .values()
+            .all(|(_, _, _, trusted)| !trusted));
     }
 }

@@ -22,6 +22,7 @@ struct Key {
     language: Language,
     path: Option<PathBuf>,
     framework: u64,
+    composer_schema: u64,
     ini_interpreter: Option<Arc<IniInterpreter>>,
 }
 #[derive(Debug, Default)]
@@ -62,6 +63,17 @@ pub(super) fn supports(language: Language) -> bool {
             | Language::Latte
     )
 }
+fn composer_schema_revision(path: Option<&Path>) -> u64 {
+    if path
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "composer.json")
+    {
+        rustphp_packages::composer::editing::remote_schema::revision()
+    } else {
+        0
+    }
+}
+
 fn ini_file(language: Language, path: Option<&Path>) -> bool {
     language == Language::Ini && path.is_some_and(rustphp_project::php_config::ini::is_php_ini)
 }
@@ -77,6 +89,7 @@ impl Cache {
     ) -> bool {
         self.value.as_ref().is_some_and(|(key, diagnostics)| {
             key.framework == inputs_key(inputs)
+                && key.composer_schema == composer_schema_revision(path)
                 && key.ini_interpreter.as_deref()
                     == ini_interpreter
                         .filter(|_| ini_file(language, path))
@@ -105,6 +118,7 @@ impl Cache {
             language,
             path: path.map(Path::to_path_buf),
             framework: inputs_key(inputs),
+            composer_schema: composer_schema_revision(path),
             ini_interpreter: ini_interpreter
                 .filter(|_| ini_file(language, path))
                 .cloned(),
@@ -172,7 +186,13 @@ impl Cache {
                 diagnostics.extend(crate::app::composer_json_diagnostics(
                     &source,
                     path.and_then(Path::parent),
-                    inputs.trusted,
+                    inputs.trusted
+                        && path.is_some_and(|path| {
+                            inputs
+                                .root
+                                .as_deref()
+                                .is_some_and(|root| path.starts_with(root))
+                        }),
                 ));
             }
             if language == Language::Json
