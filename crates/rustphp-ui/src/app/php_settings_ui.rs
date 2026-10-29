@@ -158,6 +158,19 @@ impl AddForm {
     }
 }
 
+struct PhpWebValidation {
+    root: PathBuf,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: crossbeam_channel::Receiver<Result<Vec<rustphp_debug::php::zeroconf::Finding>, String>>,
+}
+
+impl Drop for PhpWebValidation {
+    fn drop(&mut self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// Page state that is not stored in `Settings`.
 #[derive(Default)]
 pub(super) struct PhpSettingsPage {
@@ -178,13 +191,11 @@ pub(super) struct PhpSettingsPage {
     new_stub_dir: String,
     tab: PhpTab,
     message: Option<String>,
-    /// Web Server Debug Validation: local web root, URL of the script, the
-    /// running check and its findings.
+    /// Explicitly chosen target; validation never guesses a remote interpreter.
+    validation_target: String,
     validation_root: String,
     validation_url: String,
-    validation: Option<
-        crossbeam_channel::Receiver<Result<Vec<rustphp_debug::php::zeroconf::Finding>, String>>,
-    >,
+    validation: Option<PhpWebValidation>,
     findings: Vec<rustphp_debug::php::zeroconf::Finding>,
 }
 
@@ -1305,9 +1316,54 @@ impl IdeApp {
 }
 
 impl IdeApp {
+    pub(super) fn cancel_php_web_validation(&mut self) {
+        if let Some(job) = &self.settings_ui.php.validation {
+            job.cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.settings_ui.php.findings.clear();
+    }
+
+    /// Called every ordinary frame, including when Settings is closed. A stale
+    /// worker may finish cleanup but can never publish into another project.
+    pub(super) fn poll_php_web_validation(&mut self) {
+        let Some(job) = &self.settings_ui.php.validation else {
+            return;
+        };
+        let stale = self
+            .project
+            .as_ref()
+            .is_none_or(|project| project.root != job.root)
+            || self.project_safe_mode();
+        if stale {
+            self.cancel_php_web_validation();
+        }
+        let page = &mut self.settings_ui.php;
+        let Some(job) = &page.validation else {
+            return;
+        };
+        match job.rx.try_recv() {
+            Ok(result) => {
+                if !stale && !job.cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    page.findings = match result {
+                        Ok(findings) => findings,
+                        Err(message) => {
+                            vec![rustphp_debug::php::zeroconf::Finding { ok: false, message }]
+                        }
+                    };
+                }
+                page.validation = None;
+            }
+            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                page.validation = None;
+            }
+            Err(crossbeam_channel::TryRecvError::Empty) => {}
+        }
+    }
+
     /// Settings › PHP › Debug.
     fn page_php_debug(&mut self, ui: &mut egui::Ui) {
         let root = self.php_page_root();
+        let trusted = !self.project_safe_mode();
         let dim = self.theme.text_dim;
         let page = &mut self.settings_ui.php;
         page.ensure_loaded(root.as_deref());
@@ -1397,52 +1453,66 @@ impl IdeApp {
                 }
                 ui.separator();
                 ui.label(egui::RichText::new(tr_static("Web Server Debug Validation")).strong());
+                egui::ComboBox::from_id_salt("php_validation_target")
+                    .selected_text(if page.validation_target.is_empty() {
+                        tr_static("Select an interpreter").to_string()
+                    } else { page.validation_target.clone() })
+                    .show_ui(ui, |ui| {
+                        ui.label(tr_static("Validation interpreter"));
+                        for interpreter in &page.interpreters.interpreters {
+                            ui.selectable_value(&mut page.validation_target, interpreter.name.clone(), &interpreter.name);
+                        }
+                    });
+                let interpreter = page.interpreters.find(&page.validation_target).cloned();
+                if let Some(PhpInterpreter { target: PhpTarget::Ssh(ssh), .. }) = &interpreter {
+                    if let Some(server) = ssh.deployment_server.as_deref().and_then(|name| {
+                        rustphp_deploy::config::DeploymentConfig::load_or_default(&root).server(name).cloned()
+                    }) {
+                        if ui.small_button(tr_static("Use linked deployment web root")).clicked() {
+                            page.validation_root = server.root_path;
+                            page.validation_url = server.web_url.unwrap_or_default();
+                        }
+                    }
+                }
                 egui::Grid::new("php-validation").num_columns(2).show(ui, |ui| {
-                    ui.label(tr_static("Local web root (script is created there)"));
+                    ui.label(tr_static("Web root on the interpreter target"));
                     ui.text_edit_singleline(&mut page.validation_root);
                     ui.end_row();
                     ui.label(tr_static("URL of the web root"));
                     ui.text_edit_singleline(&mut page.validation_url);
                     ui.end_row();
                 });
-                if let Some(rx) = &page.validation {
-                    match rx.try_recv() {
-                        Ok(Ok(findings)) => {
-                            page.findings = findings;
-                            page.validation = None;
-                        }
-                        Ok(Err(error)) => {
-                            page.findings = vec![rustphp_debug::php::zeroconf::Finding {
-                                ok: false,
-                                message: error,
-                            }];
-                            page.validation = None;
-                        }
-                        Err(_) => {
-                            ui.spinner();
-                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-                        }
+                if let Some(job) = &page.validation {
+                    ui.spinner();
+                    if ui.small_button(tr_static("Cancel validation")).clicked() {
+                        job.cancel.store(true, std::sync::atomic::Ordering::Release);
                     }
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                 }
-                let ready = page.validation.is_none()
+                if !trusted {
+                    ui.label(tr_static("Trust the project before validating a web server"));
+                }
+                let ready = trusted && page.validation.is_none() && interpreter.is_some()
                     && !page.validation_root.trim().is_empty()
                     && !page.validation_url.trim().is_empty();
                 if ui.add_enabled(ready, egui::Button::new(tr_static("Validate"))).clicked() {
-                    let dir = PathBuf::from(page.validation_root.trim());
-                    let url = format!(
-                        "{}/{}",
-                        page.validation_url.trim().trim_end_matches('/'),
-                        rustphp_debug::php::zeroconf::VALIDATION_FILE
-                    );
-                    let port = d.xdebug_ports.first().copied().unwrap_or(9003);
-                    let (tx, rx) = crossbeam_channel::bounded(1);
-                    std::thread::spawn(move || {
-                        let _ = tx.send(
-                            rustphp_debug::php::zeroconf::validate_server(&dir, &url, port, key)
-                                .map_err(|e| e.to_string()),
-                        );
-                    });
-                    page.validation = Some(rx);
+                    if let Some(interpreter) = interpreter {
+                        let web_root = page.validation_root.trim().to_string();
+                        let url = page.validation_url.trim().to_string();
+                        let port = d.xdebug_ports.first().copied().unwrap_or(9003);
+                        let (tx, rx) = crossbeam_channel::bounded(1);
+                        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                        let worker_cancel = cancel.clone();
+                        let worker_root = root.clone();
+                        std::thread::spawn(move || {
+                            let result = rustphp_debug::php::zeroconf::remote::validate_remote(
+                                &interpreter, &worker_root, &web_root, &url, port, key, &worker_cancel,
+                            ).map_err(|error| error.to_string());
+                            let _ = tx.send(result);
+                        });
+                        page.findings.clear();
+                        page.validation = Some(PhpWebValidation { root: root.clone(), cancel, rx });
+                    }
                 }
                 for finding in &page.findings {
                     ui.label(format!(
@@ -1860,5 +1930,44 @@ mod tests {
             ..docker
         };
         assert!(invalid.build(root).is_err());
+    }
+    #[test]
+    fn web_validation_drop_and_project_change_cancel_without_publishing_findings() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(first.path());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        app.settings_ui.php.validation = Some(PhpWebValidation {
+            root: second.path().to_path_buf(),
+            cancel: cancel.clone(),
+            rx,
+        });
+        tx.send(Ok(vec![rustphp_debug::php::zeroconf::Finding {
+            ok: true,
+            message: "stale".into(),
+        }]))
+        .unwrap();
+        app.poll_php_web_validation();
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(app.settings_ui.php.validation.is_none());
+        assert!(app.settings_ui.php.findings.is_empty());
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        app.settings_ui.php.validation = Some(PhpWebValidation {
+            root: first.path().to_path_buf(),
+            cancel: cancel.clone(),
+            rx,
+        });
+        app.safe_mode = true;
+        app.poll_php_web_validation();
+        assert!(cancel.load(Ordering::Acquire));
+        drop(tx);
+        app.poll_php_web_validation();
+        assert!(app.settings_ui.php.validation.is_none());
     }
 }

@@ -14107,6 +14107,7 @@ impl eframe::App for IdeApp {
         self.frame_count += 1;
         self.poll_php_servers(&ctx);
         self.poll_php_quality();
+        self.poll_php_web_validation();
         self.poll_php_commit();
         self.poll_symfony();
         self.symfony_console_ui(&ctx);
