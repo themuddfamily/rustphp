@@ -613,10 +613,14 @@ fn inline_constant_and_method() {
     .unwrap();
     let out = f.apply(&r);
     let a = &out[Path::new("/p/src/A.php")];
-    assert!(a.contains("return count($items) * self::RATE + 1;"), "{a}");
+    assert!(a.contains("count($items)"), "{a}");
+    assert_eq!(a.matches("count($items)").count(), 1, "{a}");
+    assert!(a.contains("return $n * self::RATE;"), "{a}");
+    assert!(a.contains("\\Closure::bind("), "{a}");
     assert!(!a.contains("function cost"), "{a}");
     assert!(
-        out[Path::new("/p/src/B.php")].contains("echo 4 * \\App\\A::RATE;"),
+        out[Path::new("/p/src/B.php")].contains("return $n * self::RATE;")
+            && out[Path::new("/p/src/B.php")].contains("\\Closure::bind("),
         "{}",
         out[Path::new("/p/src/B.php")]
     );
