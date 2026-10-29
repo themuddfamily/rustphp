@@ -101,22 +101,30 @@ pub fn php_format_edits(
     let mut chop = std::collections::HashSet::new();
     let mut fill = std::collections::HashSet::new();
     let mut align = std::collections::HashMap::new();
+    let mut chains = std::collections::HashMap::new();
     let mut layout = layout::Layout::new(&root, text, style, range);
     for _ in 0..4 {
         layout = layout::Layout::new(&root, text, style, range);
         layout.chop = chop.clone();
         layout.fill = fill.clone();
         layout.align = align.clone();
+        layout.chains = chains.clone();
         layout.run();
         let more_chop = layout.lists_to_chop();
         let more_fill = layout.lists_to_fill();
         let more_align = layout.alignment_columns(range);
-        if more_chop.is_subset(&chop) && more_fill.is_subset(&fill) && more_align == align {
+        let more_chains = layout.chain_layout();
+        if more_chop.is_subset(&chop)
+            && more_fill.is_subset(&fill)
+            && more_align == align
+            && more_chains == chains
+        {
             break;
         }
         chop.extend(more_chop);
         fill.extend(more_fill);
         align = more_align;
+        chains = more_chains;
     }
     let newline = |s: String| if crlf { s.replace('\n', "\r\n") } else { s };
     let mut edits = Vec::new();
