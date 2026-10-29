@@ -466,7 +466,7 @@ impl IdeApp {
                 (Some((path, unsaved)), Some(root)) => {
                     let plan = self
                         .php_project_model()
-                        .ok_or("No PHP project model")
+                        .ok_or_else(|| "No PHP project model".to_string())
                         .and_then(|model| {
                             rustphp_refactor::php::file_move::move_class_file(
                                 &model.ws(),

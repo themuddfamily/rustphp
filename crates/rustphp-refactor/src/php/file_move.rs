@@ -9,6 +9,58 @@ fn symlinked(path: &Path) -> bool {
     })
 }
 
+pub fn move_class_file(
+    ws: &PhpWorkspace<'_>,
+    project_root: &Path,
+    path: &Path,
+    class_name: &str,
+    unsaved: bool,
+) -> Result<PhpRefactoring, String> {
+    if unsaved {
+        return Err("Save the modified PHP file before moving it".into());
+    }
+    if !ws.files.iter().any(|file| file == path) || !path.is_file() {
+        return Err("Only saved project PHP files can be moved".into());
+    }
+    let model = ws
+        .db
+        .file_model(path)
+        .ok_or("Cannot inspect the PHP file")?;
+    if model.classes.len() != 1 || !model.functions.is_empty() {
+        return Err("The file must declare exactly one class-like and no functions".into());
+    }
+    let class = &model.classes[0];
+    if class.name != class_name || !super::is_identifier(class_name) {
+        return Err("The class name changed; inspect the file again".into());
+    }
+    let target = path.with_file_name(format!("{class_name}.php"));
+    if target == path || target.exists() || ws.db.text(&target).is_some() {
+        return Err("The destination already exists or the file already has that name".into());
+    }
+    let roots = ws
+        .roots
+        .iter()
+        .map(|root| (root.prefix.clone(), root.dir.clone()))
+        .collect::<Vec<_>>();
+    if !rustphp_semantic::php::create_guard::writable_target(path, Some(project_root), &roots, None)
+        || !rustphp_semantic::php::create_guard::writable_target(
+            &target,
+            Some(project_root),
+            &roots,
+            None,
+        )
+        || symlinked(path)
+        || symlinked(&target)
+    {
+        return Err("Cannot move a PHP file through an external or symlinked path".into());
+    }
+    Ok(PhpRefactoring {
+        title: format!("Move PHP file to {class_name}.php"),
+        ops: vec![FileOp::Move(path.to_path_buf(), target)],
+        warnings: Vec::new(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,56 +131,4 @@ mod tests {
         assert!(move_class_file(&ws, &root, &alias, "Box", false).is_err());
         assert!(external.exists());
     }
-}
-
-pub fn move_class_file(
-    ws: &PhpWorkspace<'_>,
-    project_root: &Path,
-    path: &Path,
-    class_name: &str,
-    unsaved: bool,
-) -> Result<PhpRefactoring, String> {
-    if unsaved {
-        return Err("Save the modified PHP file before moving it".into());
-    }
-    if !ws.files.iter().any(|file| file == path) || !path.is_file() {
-        return Err("Only saved project PHP files can be moved".into());
-    }
-    let model = ws
-        .db
-        .file_model(path)
-        .ok_or("Cannot inspect the PHP file")?;
-    if model.classes.len() != 1 || !model.functions.is_empty() {
-        return Err("The file must declare exactly one class-like and no functions".into());
-    }
-    let class = &model.classes[0];
-    if class.name != class_name || !super::is_identifier(class_name) {
-        return Err("The class name changed; inspect the file again".into());
-    }
-    let target = path.with_file_name(format!("{class_name}.php"));
-    if target == path || target.exists() || ws.db.text(&target).is_some() {
-        return Err("The destination already exists or the file already has that name".into());
-    }
-    let roots = ws
-        .roots
-        .iter()
-        .map(|root| (root.prefix.clone(), root.dir.clone()))
-        .collect::<Vec<_>>();
-    if !rustphp_semantic::php::create_guard::writable_target(path, Some(project_root), &roots, None)
-        || !rustphp_semantic::php::create_guard::writable_target(
-            &target,
-            Some(project_root),
-            &roots,
-            None,
-        )
-        || symlinked(path)
-        || symlinked(&target)
-    {
-        return Err("Cannot move a PHP file through an external or symlinked path".into());
-    }
-    Ok(PhpRefactoring {
-        title: format!("Move PHP file to {class_name}.php"),
-        ops: vec![FileOp::Move(path.to_path_buf(), target)],
-        warnings: Vec::new(),
-    })
 }

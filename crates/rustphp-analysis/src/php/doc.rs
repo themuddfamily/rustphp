@@ -135,7 +135,7 @@ impl Cx<'_> {
             let (Some(object), Some(name)) = (call.object(), call.name()) else {
                 return Vec::new();
             };
-            if object.syntax().text().to_string() != "$this" {
+            if object.syntax().text() != "$this" {
                 return Vec::new();
             }
             let Some(class) = self.enclosing_class(node) else {
