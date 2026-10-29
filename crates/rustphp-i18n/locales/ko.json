@@ -2814,5 +2814,6 @@
   "{function}{recursive} · {calls} calls · {own}s own / {total}s total": "{function}{recursive} · 호출 {calls}회 · 자체 {own}s / 합계 {total}s",
   "{function}\n{calls} calls; {own}s own; {total}s total{recursive}": "{function}\n호출 {calls}회; 자체 {own}s; 합계 {total}s{recursive}",
   "{name} (suspended here)": "{name}(여기서 일시 중지됨)",
-  "expensive": "비용이 높음"
+  "expensive": "비용이 높음",
+  "Output": "출력"
 }

@@ -274,7 +274,7 @@ impl ProfilerPanel {
                     .hint_text(crate::i18n::tr_static("Filter"))
                     .desired_width(140.0),
             );
-            ui.toggle_value(&mut self.show_log, "Output");
+            ui.toggle_value(&mut self.show_log, crate::i18n::tr_static("Output"));
             ui.checkbox(&mut self.descending,crate::i18n::tr_static("Descending"));
         });
         let source = self

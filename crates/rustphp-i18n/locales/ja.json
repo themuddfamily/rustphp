@@ -2814,5 +2814,6 @@
   "{function}{recursive} · {calls} calls · {own}s own / {total}s total": "{function}{recursive} · {calls}回の呼び出し · 自身 {own}s / 合計 {total}s",
   "{function}\n{calls} calls; {own}s own; {total}s total{recursive}": "{function}\n{calls}回の呼び出し; 自身 {own}s; 合計 {total}s{recursive}",
   "{name} (suspended here)": "{name}（ここで一時停止）",
-  "expensive": "高コスト"
+  "expensive": "高コスト",
+  "Output": "出力"
 }

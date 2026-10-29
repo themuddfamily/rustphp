@@ -2828,5 +2828,6 @@
   "{function}{recursive} · {calls} calls · {own}s own / {total}s total": "{function}{recursive} · {calls} calls · {own}s own / {total}s total",
   "{function}\n{calls} calls; {own}s own; {total}s total{recursive}": "{function}\n{calls} calls; {own}s own; {total}s total{recursive}",
   "{name} (suspended here)": "{name} (suspended here)",
-  "expensive": "expensive"
+  "expensive": "expensive",
+  "Output": "Output"
 }

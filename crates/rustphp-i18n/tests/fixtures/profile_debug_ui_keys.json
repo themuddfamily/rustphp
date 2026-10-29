@@ -109,5 +109,6 @@
   "{function}{recursive} · {calls} calls · {own}s own / {total}s total",
   "{function}\n{calls} calls; {own}s own; {total}s total{recursive}",
   "{name} (suspended here)",
-  "expensive"
+  "expensive",
+  "Output"
 ]

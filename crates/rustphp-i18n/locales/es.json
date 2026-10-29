@@ -2842,5 +2842,6 @@
   "{function}{recursive} · {calls} calls · {own}s own / {total}s total": "{function}{recursive} · {calls} llamadas · {own}s propios / {total}s totales",
   "{function}\n{calls} calls; {own}s own; {total}s total{recursive}": "{function}\n{calls} llamadas; {own}s propios; {total}s totales{recursive}",
   "{name} (suspended here)": "{name} (suspendido aquí)",
-  "expensive": "costoso"
+  "expensive": "costoso",
+  "Output": "Salida"
 }

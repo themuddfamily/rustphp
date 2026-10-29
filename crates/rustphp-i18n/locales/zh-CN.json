@@ -2814,5 +2814,6 @@
   "{function}{recursive} · {calls} calls · {own}s own / {total}s total": "{function}{recursive} · {calls} 次调用 · 自身 {own}s / 总计 {total}s",
   "{function}\n{calls} calls; {own}s own; {total}s total{recursive}": "{function}\n{calls} 次调用；自身 {own}s；总计 {total}s{recursive}",
   "{name} (suspended here)": "{name}（在此暂停）",
-  "expensive": "开销较高"
+  "expensive": "开销较高",
+  "Output": "输出"
 }
