@@ -279,8 +279,8 @@ fn docker_and_compose_run_servers_publish_only_host_loopback_and_preserve_paths(
         "php",
     );
     let bound = bind_launch(lowered(&cfg), &registry(vec![docker], Some("Docker")), root).unwrap();
-    let (program, args) = program(&bound.config);
-    assert_eq!(program, PathBuf::from("docker"));
+    let (docker_program, args) = program(&bound.config);
+    assert_eq!(docker_program, PathBuf::from("docker"));
     let boundary = args.iter().position(|arg| arg == "--entrypoint=").unwrap();
     assert!(args[..boundary]
         .windows(2)

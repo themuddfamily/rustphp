@@ -431,3 +431,73 @@ fn docker_preview_publishes_and_cleans_up_a_real_container() {
         .unwrap();
     assert!(!container.status.success(), "{name} must be removed");
 }
+
+#[test]
+fn docker_php_server_publishes_loopback_and_stops_its_owned_container() {
+    if std::env::var_os("RUSTPHP_DOCKER_SERVER_ACCEPTANCE").is_none() {
+        return;
+    }
+    use rustphp_project::php::{DockerTarget, PhpInterpreter, PhpTarget};
+
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    std::fs::create_dir(root.join("public")).unwrap();
+    std::fs::write(
+        root.join("public/index.php"),
+        "<?php echo 'Docker PHP server';",
+    )
+    .unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut cfg = new_config(ConfigurationType::PhpBuiltInServer, root, &[]);
+    let spec = cfg.type_options.as_mut().unwrap();
+    spec.host = "127.0.0.1".into();
+    spec.port = port;
+    spec.php.document_root = "public".into();
+    let lowered = cfg
+        .type_options
+        .as_ref()
+        .unwrap()
+        .materialize_at(&cfg, root)
+        .unwrap();
+    let interpreter = PhpInterpreter::remote(
+        "Docker PHP server",
+        PhpTarget::Docker(DockerTarget {
+            image: "php:8.3-cli".into(),
+            run_options: "--cpuset-cpus=0-9".into(),
+            ..Default::default()
+        }),
+        "php",
+    );
+    let mut registry = php::PhpInterpreterRegistry::default();
+    registry.interpreters.interpreters.push(interpreter);
+    registry.project = Some("Docker PHP server".into());
+    let bound = php::bind_launch(lowered, &registry, root).unwrap();
+    let mut session = RunSession::spawn(31, &bound.config, None, root);
+    let ready = php::wait_until_listening("127.0.0.1", port, Duration::from_secs(20));
+    assert!(
+        ready,
+        "Docker PHP server did not publish: {}",
+        session.text()
+    );
+    let start = Instant::now();
+    let page = loop {
+        let response = http_get(port, "/index.php");
+        if response.contains("Docker PHP server") || start.elapsed() > Duration::from_secs(10) {
+            break response;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(page.contains("Docker PHP server"), "{page}");
+    session.stop();
+    wait_exit(&mut session);
+    assert!(!session.is_running());
+    assert!(!php::is_listening(
+        "127.0.0.1",
+        port,
+        Duration::from_millis(200)
+    ));
+}
