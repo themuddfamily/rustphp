@@ -493,6 +493,29 @@ pub fn accessors_checked(
     php_version: (u8, u8),
     render: super::TemplateRenderer,
 ) -> Result<String, String> {
+    let mut emitted = std::collections::HashSet::new();
+    for field in facts.fields.iter().filter(|f| fields.contains(&f.name)) {
+        let base = super::ucfirst(super::strip_prefix(&field.name, &options.prefixes));
+        let bool_like = field
+            .ty
+            .as_deref()
+            .is_some_and(|t| matches!(t.trim_start_matches('?'), "bool" | "true" | "false"));
+        let getter = if bool_like && !base.starts_with("Is") {
+            format!("is{base}")
+        } else {
+            format!("get{base}")
+        };
+        let setter = format!("set{base}");
+        for name in [(getters, getter), (setters && !field.readonly, setter)] {
+            let lower = name.1.to_ascii_lowercase();
+            if name.0 && !facts.methods.contains(&lower) && !emitted.insert(lower) {
+                return Err(format!(
+                    "Selected fields generate the same accessor {}",
+                    name.1
+                ));
+            }
+        }
+    }
     for field in facts.fields.iter().filter(|f| fields.contains(&f.name)) {
         if let Some(ty) = &field.ty {
             check_type(ty, php_version, false)?;
@@ -856,6 +879,37 @@ mod snapshot_tests {
                 "{changed}"
             );
         }
+    }
+    #[test]
+    fn prefixed_field_accessor_collisions_fail_before_generation() {
+        let text = "<?php class Child { private $m_name; private $name; }";
+        let facts = class_at(text, rustphp_core::TextSize::new(13), "    ").unwrap();
+        let options = GenerateOptions {
+            prefixes: vec!["m_".into()],
+            ..Default::default()
+        };
+        for (getters, setters) in [(true, false), (false, true), (true, true)] {
+            assert!(accessors_checked(
+                &facts,
+                &["m_name".into(), "name".into()],
+                getters,
+                setters,
+                &options,
+                (8, 4),
+                &|_, _| None
+            )
+            .is_err());
+        }
+        assert!(accessors_checked(
+            &facts,
+            &["m_name".into()],
+            true,
+            true,
+            &options,
+            (8, 4),
+            &|_, _| None
+        )
+        .is_ok());
     }
     #[test]
     fn legacy_custom_template_with_a_dangling_return_colon_is_refused() {
