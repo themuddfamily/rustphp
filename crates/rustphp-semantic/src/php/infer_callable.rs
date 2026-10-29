@@ -1,0 +1,334 @@
+//! Callable values carry contracts; closure body analysis stays execution-free.
+use super::*;
+use crate::php::{
+    model::ParamInfo,
+    types::{CallableParameter, CallableSignature},
+};
+
+impl Analyzer<'_> {
+    pub(super) fn closure_type(
+        &mut self,
+        node: &PhpSyntaxNode,
+        env: &mut Env,
+        expected: Option<&CallableSignature>,
+    ) -> PhpType {
+        let Some(function) = FunctionLike::cast(node.clone()) else {
+            return PhpType::Mixed;
+        };
+        let is_static = match &function {
+            FunctionLike::Closure(c) => c.is_static(),
+            FunctionLike::ArrowFunction(a) => a.is_static(),
+            _ => return PhpType::Mixed,
+        };
+        let mut inner = match &function {
+            FunctionLike::ArrowFunction(_) => env.clone(),
+            FunctionLike::Closure(c) => {
+                let mut inner = Env::default();
+                for capture in c.uses() {
+                    if let Some(variable) =
+                        ast::significant_tokens(capture.syntax()).find(|t| t.kind() == T::Variable)
+                    {
+                        let name = variable.text().trim_start_matches('$').to_string();
+                        let by_ref = ast::significant_tokens(capture.syntax()).any(|t| {
+                            matches!(
+                                t.kind().token(),
+                                Some(
+                                    T::AmpersandFollowedByVarOrVararg
+                                        | T::AmpersandNotFollowedByVarOrVararg
+                                )
+                            )
+                        });
+                        // A reference may change between definition and invocation.
+                        let ty = if by_ref {
+                            env.insert(name.clone(), PhpType::Mixed);
+                            PhpType::Mixed
+                        } else {
+                            env.get(&name).cloned().unwrap_or(PhpType::Mixed)
+                        };
+                        self.record_type(
+                            (variable.text_range(), capture.syntax().kind().raw()),
+                            ty.clone(),
+                        );
+                        inner.insert(name, ty);
+                    }
+                }
+                inner
+            }
+            _ => Env::default(),
+        };
+        if is_static {
+            inner.remove("this");
+        } else if let Some(this) = env.get("this") {
+            inner.insert("this".into(), this.clone());
+        }
+        let saved_returns = std::mem::take(&mut self.out.returns);
+        let saved_aliases = self.symbol_aliases;
+        let saved_edges = self.abrupt.len();
+        let inferred = self.function_with_context(&function, inner, expected);
+        let names = self.function_names(node);
+        let doc = doc_comment(node).map(|d| phpdoc::parse(d.text(), &names));
+        let return_type = function
+            .return_type()
+            .map(|t| self.resolve_relative(&declared_type(&t, &names)))
+            .or_else(|| doc.as_ref().and_then(|d| d.return_type.clone()))
+            .unwrap_or(inferred);
+        let params = function
+            .params()
+            .map(|p| {
+                let mut ty = p
+                    .variable()
+                    .and_then(|v| {
+                        v.parent().and_then(|parent| {
+                            self.out
+                                .exprs
+                                .get(&(v.text_range(), parent.kind().raw()))
+                                .cloned()
+                        })
+                    })
+                    .unwrap_or(PhpType::Mixed);
+                if p.is_variadic() {
+                    if let PhpType::Array { value, .. } = ty {
+                        ty = *value;
+                    }
+                }
+                CallableParameter {
+                    name: p.name(),
+                    ty,
+                    optional: p.default().is_some() || p.is_variadic(),
+                    variadic: p.is_variadic(),
+                    by_ref: p.by_ref(),
+                }
+            })
+            .collect();
+        self.abrupt.truncate(saved_edges);
+        self.symbol_aliases = saved_aliases;
+        self.out.returns = saved_returns;
+        PhpType::CallableSignature(Box::new(CallableSignature {
+            params,
+            return_type: Box::new(return_type),
+            is_closure: true,
+            by_ref: crate::php::signature::returns_by_reference(node),
+            templates: doc.map(|d| d.template_declarations).unwrap_or_default(),
+        }))
+    }
+    pub(super) fn first_class_callable(&mut self, node: &PhpSyntaxNode, env: &mut Env) -> PhpType {
+        if let Some(receiver) = node.first_child() {
+            match kind(node) {
+                Some(N::MethodCall) => {
+                    self.expr(&receiver, env);
+                }
+                Some(N::StaticCall) => {
+                    self.class_part(&receiver, env);
+                }
+                Some(N::NullsafeMethodCall) => return PhpType::Mixed, // illegal PHP first-class nullsafe syntax
+                Some(N::FuncCall) if kind(&receiver) != Some(N::Name) => {
+                    let value = self.expr(&receiver, env);
+                    if let PhpType::CallableSignature(mut signature) = value {
+                        signature.is_closure = true;
+                        return PhpType::CallableSignature(signature);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let unit = super::super::query::Unit {
+            types: self.out.clone(),
+            class: self.class.clone(),
+            names: self.names.clone(),
+        };
+        let Some(callee) = super::super::signature::callee_of(self.db, &unit, node) else {
+            return PhpType::named("Closure");
+        };
+        let receiver = node.first_child().and_then(|receiver| {
+            if kind(node) == Some(N::StaticCall) {
+                super::super::signature::static_receiver(&unit, &receiver)
+            } else {
+                self.out.type_of(&receiver).cloned()
+            }
+        });
+        let mut signature =
+            super::super::signature::callable_contract(self.db, &callee, receiver.as_ref(), true);
+        if signature.return_type.is_mixed() && signature.templates.is_empty() {
+            if let Some(location) = &callee.location {
+                let owner = self.db.file_model(&location.path).and_then(|model| {
+                    model
+                        .classes
+                        .iter()
+                        .find(|class| {
+                            class
+                                .methods
+                                .iter()
+                                .any(|method| method.location == *location)
+                        })
+                        .cloned()
+                });
+                let fixed = kind(node) == Some(N::FuncCall)
+                    && node
+                        .first_child()
+                        .is_some_and(|n| kind(&n) == Some(N::Name))
+                    || owner.as_ref().is_some_and(|class| {
+                        class.is_final
+                            || class.methods.iter().any(|method| {
+                                method.location == *location
+                                    && (method.is_final
+                                        || method.visibility
+                                            == crate::php::model::Visibility::Private)
+                            })
+                    });
+                if fixed {
+                    signature.return_type =
+                        Box::new(self.inferred_function_return(location, owner));
+                }
+            }
+        }
+        PhpType::CallableSignature(Box::new(signature))
+    }
+    pub(super) fn invalidate_callable_references(
+        &self,
+        ty: &PhpType,
+        call: &PhpSyntaxNode,
+        env: &mut Env,
+    ) {
+        let Some(list) = call.children().find_map(ast::ArgList::cast) else {
+            return;
+        };
+        for alternative in ty.members() {
+            let Some(signature) = alternative.callable_signature() else {
+                continue;
+            };
+            for (index, argument) in list.args().enumerate() {
+                let parameter = if let Some(name) = argument.name() {
+                    signature
+                        .params
+                        .iter()
+                        .find(|p| p.name.as_deref() == Some(name.name().as_str()))
+                } else {
+                    signature
+                        .params
+                        .get(index)
+                        .or_else(|| signature.params.last().filter(|p| p.variadic))
+                };
+                if parameter.is_some_and(|p| p.by_ref) {
+                    if let Some(value) = argument.value() {
+                        if let Some(name) = var_name(value.syntax()) {
+                            env.insert(name, PhpType::Mixed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pub(super) fn invoke_callable(
+        &self,
+        ty: &PhpType,
+        call: &PhpSyntaxNode,
+        args: &[PhpType],
+    ) -> PhpType {
+        match ty {
+            PhpType::CallableSignature(signature) => {
+                let params = super::super::signature::callable_parameters(signature);
+                let mut templates = signature
+                    .templates
+                    .iter()
+                    .map(|d| d.name.clone())
+                    .collect::<Vec<_>>();
+                collect_templates(&signature.return_type, &mut templates);
+                for parameter in &signature.params {
+                    collect_templates(&parameter.ty, &mut templates);
+                }
+                let inferred = template_calls::call_bindings(&templates, &params, call, args);
+                let bindings = phpdoc::complete_template_bindings(
+                    &signature.templates,
+                    &inferred,
+                    |value, bound| self.db.template_default_compatible(value, bound),
+                );
+                signature
+                    .return_type
+                    .substitute(None, &bindings)
+                    .erase_templates()
+            }
+            PhpType::Union(alternatives) => PhpType::union(
+                alternatives
+                    .iter()
+                    .map(|t| self.invoke_callable(t, call, args)),
+            ),
+            _ => PhpType::Mixed,
+        }
+    }
+    pub(super) fn refine_callback_args(
+        &mut self,
+        call: &PhpSyntaxNode,
+        env: &mut Env,
+        params: &[ParamInfo],
+        templates: &[String],
+        args: &mut [PhpType],
+    ) {
+        let inferred = template_calls::call_bindings(templates, params, call, args)
+            .into_iter()
+            .filter(|(_, t)| t.is_known())
+            .collect::<Vec<_>>();
+        let Some(list) = call.children().find_map(ast::ArgList::cast) else {
+            return;
+        };
+        for (index, argument) in list.args().enumerate() {
+            let parameter = if let Some(name) = argument.name() {
+                params.iter().find(|p| p.name == name.name())
+            } else {
+                params.get(index)
+            };
+            let Some(parameter) = parameter else { continue };
+            let wanted = parameter.ty.substitute(Some(&PhpType::SelfType), &inferred);
+            let Some(expected) = wanted.callable_signature() else {
+                continue;
+            };
+            let Some(value) = argument.value() else {
+                continue;
+            };
+            let mut node = value.syntax().clone();
+            while kind(&node) == Some(N::ParenExpr) {
+                let Some(child) = node.first_child() else {
+                    break;
+                };
+                node = child;
+            }
+            if matches!(kind(&node), Some(N::Closure | N::ArrowFunction)) {
+                let ty = self.closure_type(&node, env, Some(expected));
+                self.record_type((node.text_range(), node.kind().raw()), ty.clone());
+                if let Some(argument) = args.get_mut(index) {
+                    *argument = ty;
+                }
+            }
+        }
+    }
+}
+fn collect_templates(ty: &PhpType, out: &mut Vec<String>) {
+    match ty {
+        PhpType::Template(name) => {
+            if !out.contains(name) {
+                out.push(name.clone());
+            }
+        }
+        PhpType::CallableSignature(signature) => {
+            for p in &signature.params {
+                collect_templates(&p.ty, out);
+            }
+            collect_templates(&signature.return_type, out);
+        }
+        PhpType::Array { key, value } | PhpType::Iterable { key, value } => {
+            collect_templates(key, out);
+            collect_templates(value, out);
+        }
+        PhpType::Named { args, .. } | PhpType::Union(args) | PhpType::Intersection(args) => {
+            for t in args {
+                collect_templates(t, out);
+            }
+        }
+        PhpType::Shape(fields) | PhpType::ObjectShape(fields) => {
+            for (_, t, _) in fields {
+                collect_templates(t, out);
+            }
+        }
+        PhpType::ClassString(Some(t)) => collect_templates(t, out),
+        _ => {}
+    }
+}

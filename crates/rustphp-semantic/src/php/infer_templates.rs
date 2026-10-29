@@ -46,7 +46,11 @@ pub(super) fn call_bindings(
         };
         let inferred = bind_templates(templates, std::iter::once(ty), std::slice::from_ref(value));
         for (name, ty) in inferred {
-            if !out.iter().any(|(n, _)| n == &name) {
+            if let Some((_, existing)) = out.iter_mut().find(|(n, _)| n == &name) {
+                if existing.is_mixed() && ty.is_known() {
+                    *existing = ty;
+                }
+            } else {
                 out.push((name, ty));
             }
         }
@@ -72,6 +76,10 @@ pub(super) fn call_bindings(
 fn contains(ty: &PhpType, name: &str) -> bool {
     match ty {
         PhpType::Template(n) => n == name,
+        PhpType::CallableSignature(signature) => {
+            signature.params.iter().any(|p| contains(&p.ty, name))
+                || contains(&signature.return_type, name)
+        }
         PhpType::Array { key, value } | PhpType::Iterable { key, value } => {
             contains(key, name) || contains(value, name)
         }

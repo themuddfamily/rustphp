@@ -6,7 +6,7 @@
 use super::types::{parse_doc_type, PhpType, TypeNames};
 
 /// A PHPDoc template declaration; a default is distinct from its upper bound.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TemplateDeclaration {
     pub name: String,
     pub bound: Option<PhpType>,

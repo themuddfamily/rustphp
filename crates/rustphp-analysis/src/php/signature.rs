@@ -351,6 +351,21 @@ impl Cx<'_> {
             )
         };
         match (value, target) {
+            (P::CallableSignature(value), P::CallableSignature(target)) => {
+                rustphp_semantic::php::types::callable_compatible(value, target, |v, t| {
+                    self.assignable(v, t, true)
+                })
+            }
+            (P::CallableSignature(_), P::Callable) => Some(true),
+            (P::CallableSignature(signature), P::Named { fqn, .. }) => {
+                Some(signature.is_closure && fqn.eq_ignore_ascii_case("Closure"))
+            }
+            (P::CallableSignature(signature), P::Object) => Some(signature.is_closure),
+            (
+                P::Callable | P::Named { .. } | P::String | P::Array { .. } | P::Shape(_),
+                P::CallableSignature(_),
+            ) => None,
+            (_, P::CallableSignature(_)) => Some(false),
             (_, P::Mixed) => Some(true),
             (P::Mixed | P::Never, _) => None,
             (P::Void, _) => None,
@@ -499,6 +514,7 @@ pub(super) fn show(ty: &PhpType) -> String {
         P::Array { .. } | P::Shape(_) => "array".into(),
         P::Iterable { .. } => "iterable".into(),
         P::Callable => "callable".into(),
+        P::CallableSignature(_) => ty.to_string(),
         P::Object => "object".into(),
         P::Resource => "resource".into(),
         P::Named { fqn, .. } => fqn.rsplit('\\').next().unwrap_or(fqn).to_string(),

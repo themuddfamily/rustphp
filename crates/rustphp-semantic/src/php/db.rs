@@ -830,6 +830,8 @@ impl PhpDb {
         for member in ty.members() {
             if let PhpType::Named { fqn, args } = member {
                 self.walk(fqn, args, &mut out, &mut mixins, 0);
+            } else if member.callable_signature().is_some_and(|s| s.is_closure) {
+                self.walk("Closure", &[], &mut out, &mut mixins, 0);
             }
         }
         let mut seen_mixins = 0;
@@ -1193,8 +1195,13 @@ fn receiver_type(ty: &PhpType) -> Option<PhpType> {
     let classes: Vec<PhpType> = ty
         .members()
         .into_iter()
-        .filter(|t| matches!(t, PhpType::Named { .. }))
-        .cloned()
+        .filter_map(|t| match t {
+            PhpType::Named { .. } => Some(t.clone()),
+            PhpType::CallableSignature(signature) if signature.is_closure => {
+                Some(PhpType::named("Closure"))
+            }
+            _ => None,
+        })
         .collect();
     (!classes.is_empty()).then(|| PhpType::union(classes))
 }
@@ -1598,6 +1605,9 @@ fn template_context(
         PhpType::ClassString(Some(inner)) => PhpType::ClassString(Some(Box::new(sub(inner)))),
         PhpType::Union(types) => PhpType::union(types.iter().map(sub)),
         PhpType::Intersection(types) => PhpType::Intersection(types.iter().map(sub).collect()),
+        PhpType::CallableSignature(signature) => {
+            PhpType::CallableSignature(Box::new(signature.map_types(sub)))
+        }
         PhpType::Template(name) => bindings
             .iter()
             .find(|(n, _)| n == name)
@@ -1639,6 +1649,15 @@ fn template_bound(db: &PhpDb, value: &PhpType, bound: &PhpType, depth: u8) -> bo
                                     .is_some_and(|(_, actual)| actual == expected)
                             })
             }),
+        (P::CallableSignature(value), P::CallableSignature(bound)) => {
+            super::types::callable_compatible(value, bound, |v, b| Some(accepts(v, b)))
+                == Some(true)
+        }
+        (P::CallableSignature(_), P::Callable) => true,
+        (P::CallableSignature(signature), P::Named { fqn, .. }) => {
+            signature.is_closure && fqn.eq_ignore_ascii_case("Closure")
+        }
+        (P::CallableSignature(signature), P::Object) => signature.is_closure,
         (P::Named { .. } | P::ObjectShape(_), P::Object) => true,
         (P::Named { fqn, .. }, P::Callable) => {
             fqn.eq_ignore_ascii_case("Closure")

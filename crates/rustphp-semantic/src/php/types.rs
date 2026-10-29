@@ -9,6 +9,39 @@
 
 use std::fmt;
 
+/// One parameter of a PHPDoc or inferred callable signature.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CallableParameter {
+    pub name: Option<String>,
+    pub ty: PhpType,
+    pub optional: bool,
+    pub variadic: bool,
+    pub by_ref: bool,
+}
+/// Structured callable contracts preserve parameter variance and invocation results.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CallableSignature {
+    pub params: Vec<CallableParameter>,
+    pub return_type: Box<PhpType>,
+    pub is_closure: bool,
+    pub by_ref: bool,
+    pub templates: Vec<super::phpdoc::TemplateDeclaration>,
+}
+impl CallableSignature {
+    pub fn map_types(&self, map: impl Fn(&PhpType) -> PhpType) -> Self {
+        let mut signature = self.clone();
+        for parameter in &mut signature.params {
+            parameter.ty = map(&parameter.ty);
+        }
+        signature.return_type = Box::new(map(&self.return_type));
+        for template in &mut signature.templates {
+            template.bound = template.bound.as_ref().map(&map);
+            template.default = template.default.as_ref().map(&map);
+        }
+        signature
+    }
+}
+
 /// A PHP type.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PhpType {
@@ -39,6 +72,7 @@ pub enum PhpType {
         value: Box<PhpType>,
     },
     Callable,
+    CallableSignature(Box<CallableSignature>),
     Object,
     Resource,
     /// A class, interface, trait or enum type with generic arguments
@@ -62,6 +96,14 @@ pub enum PhpType {
 }
 
 impl PhpType {
+    pub fn callable_signature(&self) -> Option<&CallableSignature> {
+        if let Self::CallableSignature(signature) = self {
+            Some(signature)
+        } else {
+            None
+        }
+    }
+
     pub fn named(fqn: impl Into<String>) -> PhpType {
         PhpType::Named {
             fqn: fqn.into().trim_start_matches('\\').to_string(),
@@ -172,6 +214,7 @@ impl PhpType {
     fn collect_classes<'a>(&'a self, out: &mut Vec<&'a str>) {
         match self {
             PhpType::Named { fqn, .. } => out.push(fqn),
+            PhpType::CallableSignature(signature) if signature.is_closure => out.push("Closure"),
             PhpType::Union(items) | PhpType::Intersection(items) => {
                 for t in items {
                     t.collect_classes(out);
@@ -276,6 +319,16 @@ impl PhpType {
         let sub = |t: &PhpType| t.substitute(class, bindings);
         match self {
             PhpType::Static | PhpType::SelfType => class.cloned().unwrap_or(PhpType::Object),
+            PhpType::CallableSignature(signature) => {
+                let outer: Vec<_> = bindings
+                    .iter()
+                    .filter(|(name, _)| !signature.templates.iter().any(|t| t.name == *name))
+                    .cloned()
+                    .collect();
+                PhpType::CallableSignature(Box::new(
+                    signature.map_types(|t| t.substitute(class, &outer)),
+                ))
+            }
             PhpType::Template(name) => bindings
                 .iter()
                 .find(|(n, _)| n == name)
@@ -311,12 +364,23 @@ impl PhpType {
     /// Template names that remain unbound become `mixed` (for display and
     /// member lookup of results).
     pub fn erase_templates(&self) -> PhpType {
+        self.erase_templates_except(&[])
+    }
+    fn erase_templates_except(&self, bound: &[String]) -> PhpType {
         match self {
+            PhpType::Template(name) if bound.contains(name) => self.clone(),
             PhpType::Template(_) => PhpType::Mixed,
+            PhpType::CallableSignature(signature) => {
+                let mut local = bound.to_vec();
+                local.extend(signature.templates.iter().map(|t| t.name.clone()));
+                PhpType::CallableSignature(Box::new(
+                    signature.map_types(|t| t.erase_templates_except(&local)),
+                ))
+            }
             PhpType::Shape(fields) | PhpType::ObjectShape(fields) => {
                 let fields = fields
                     .iter()
-                    .map(|(k, t, o)| (k.clone(), t.erase_templates(), *o))
+                    .map(|(k, t, o)| (k.clone(), t.erase_templates_except(bound), *o))
                     .collect();
                 if matches!(self, PhpType::ObjectShape(_)) {
                     PhpType::ObjectShape(fields)
@@ -324,20 +388,32 @@ impl PhpType {
                     PhpType::Shape(fields)
                 }
             }
-            PhpType::Array { key, value } => {
-                PhpType::array(key.erase_templates(), value.erase_templates())
-            }
+            PhpType::Array { key, value } => PhpType::array(
+                key.erase_templates_except(bound),
+                value.erase_templates_except(bound),
+            ),
             PhpType::Iterable { key, value } => PhpType::Iterable {
-                key: Box::new(key.erase_templates()),
-                value: Box::new(value.erase_templates()),
+                key: Box::new(key.erase_templates_except(bound)),
+                value: Box::new(value.erase_templates_except(bound)),
             },
             PhpType::Named { fqn, args } => PhpType::Named {
                 fqn: fqn.clone(),
-                args: args.iter().map(PhpType::erase_templates).collect(),
+                args: args
+                    .iter()
+                    .map(|t| t.erase_templates_except(bound))
+                    .collect(),
             },
-            PhpType::Union(items) => PhpType::union(items.iter().map(PhpType::erase_templates)),
-            PhpType::Intersection(items) => {
-                PhpType::Intersection(items.iter().map(PhpType::erase_templates).collect())
+            PhpType::Union(items) => {
+                PhpType::union(items.iter().map(|t| t.erase_templates_except(bound)))
+            }
+            PhpType::Intersection(items) => PhpType::Intersection(
+                items
+                    .iter()
+                    .map(|t| t.erase_templates_except(bound))
+                    .collect(),
+            ),
+            PhpType::ClassString(Some(inner)) => {
+                PhpType::ClassString(Some(Box::new(inner.erase_templates_except(bound))))
             }
             t => t.clone(),
         }
@@ -401,6 +477,8 @@ pub enum TemplateTypePath {
     IterableValue,
     ShapeField(String),
     ClassString,
+    CallableParameter(usize),
+    CallableReturn,
     UnionMember(usize),
     IntersectionMember(usize),
 }
@@ -467,6 +545,24 @@ pub fn check_template_variance(
             path.pop();
         };
         match ty {
+            PhpType::CallableSignature(signature) => {
+                for (index, parameter) in signature.params.iter().enumerate() {
+                    descend(
+                        &parameter.ty,
+                        if parameter.by_ref {
+                            TemplateVariance::Invariant
+                        } else {
+                            TemplateVariance::Contravariant
+                        },
+                        TemplateTypePath::CallableParameter(index),
+                    );
+                }
+                descend(
+                    &signature.return_type,
+                    TemplateVariance::Covariant,
+                    TemplateTypePath::CallableReturn,
+                );
+            }
             PhpType::Named { fqn, args } => {
                 for (index, arg) in args.iter().enumerate() {
                     descend(
@@ -563,7 +659,11 @@ impl fmt::Display for PhpType {
                 if i > 0 {
                     f.write_str(sep)?;
                 }
-                write!(f, "{t}")?;
+                if matches!(t, PhpType::CallableSignature(_)) && matches!(sep, "|" | "&") {
+                    write!(f, "({t})")?;
+                } else {
+                    write!(f, "{t}")?;
+                }
             }
             Ok(())
         };
@@ -609,6 +709,32 @@ impl fmt::Display for PhpType {
                 }
             }
             PhpType::Callable => f.write_str("callable"),
+            PhpType::CallableSignature(signature) => {
+                f.write_str(if signature.is_closure {
+                    "\\Closure("
+                } else {
+                    "callable("
+                })?;
+                for (index, parameter) in signature.params.iter().enumerate() {
+                    if index > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(
+                        f,
+                        "{}{}{}",
+                        parameter.ty,
+                        if parameter.by_ref { " &" } else { "" },
+                        if parameter.variadic { " ..." } else { "" }
+                    )?;
+                    if let Some(name) = &parameter.name {
+                        write!(f, " ${name}")?;
+                    }
+                    if parameter.optional && !parameter.variadic {
+                        f.write_str("=")?;
+                    }
+                }
+                write!(f, "): {}", signature.return_type)
+            }
             PhpType::Object => f.write_str("object"),
             PhpType::Resource => f.write_str("resource"),
             PhpType::Named { fqn, args } => {
@@ -885,11 +1011,22 @@ impl<'a> DocParser<'_, 'a> {
 
     fn intersection(&mut self) -> Option<PhpType> {
         let first = self.postfix()?;
-        if self.peek() != Some(Tok::Punct('&')) {
+        if self.peek() != Some(Tok::Punct('&'))
+            || matches!(
+                self.tokens.get(self.pos + 1),
+                Some(Tok::Var(_) | Tok::Ellipsis | Tok::Punct(',' | ')' | '='))
+            )
+        {
             return Some(first);
         }
         let mut items = vec![first];
-        while self.eat('&') {
+        while self.peek() == Some(Tok::Punct('&'))
+            && !matches!(
+                self.tokens.get(self.pos + 1),
+                Some(Tok::Var(_) | Tok::Ellipsis | Tok::Punct(',' | ')' | '='))
+            )
+        {
+            self.pos += 1;
             items.push(self.postfix()?);
         }
         Some(PhpType::Intersection(items))
@@ -1030,12 +1167,7 @@ impl<'a> DocParser<'_, 'a> {
             "callable" | "closure" | "\\closure" | "pure-callable" | "pure-closure"
                 if self.peek() == Some(Tok::Punct('(')) =>
             {
-                self.skip_signature()?;
-                return Some(if lower.contains("closure") {
-                    PhpType::named("Closure")
-                } else {
-                    PhpType::Callable
-                });
+                return self.callable(lower.contains("closure"));
             }
             "int" if self.peek() == Some(Tok::Punct('<')) => {
                 self.args_lenient();
@@ -1066,8 +1198,7 @@ impl<'a> DocParser<'_, 'a> {
         let fqn = self.names.resolve_class(name);
         let args = self.args()?;
         let args = if fqn.eq_ignore_ascii_case("Closure") && self.peek() == Some(Tok::Punct('(')) {
-            self.skip_signature()?;
-            Vec::new()
+            return self.callable(true);
         } else {
             args
         };
@@ -1095,27 +1226,73 @@ impl<'a> DocParser<'_, 'a> {
         }
     }
 
-    /// `(int, string=): bool` of a callable type.
-    fn skip_signature(&mut self) -> Option<()> {
-        self.eat('(');
-        let mut depth = 1;
-        while let Some(t) = self.peek() {
-            self.pos += 1;
-            match t {
-                Tok::Punct('(') => depth += 1,
-                Tok::Punct(')') => {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
+    fn callable(&mut self, is_closure: bool) -> Option<PhpType> {
+        if !self.eat('(') {
+            return None;
+        }
+        let mut params = Vec::new();
+        if !self.eat(')') {
+            loop {
+                if params.len() >= 256 {
+                    return None;
                 }
-                _ => {}
+                let leading_variadic = if self.peek() == Some(Tok::Ellipsis) {
+                    self.pos += 1;
+                    true
+                } else {
+                    false
+                };
+                let leading_ref = self.eat('&');
+                let ty = if matches!(self.peek(), Some(Tok::Var(_))) {
+                    PhpType::Mixed
+                } else {
+                    self.union()?
+                };
+                let by_ref = leading_ref || self.eat('&');
+                let variadic = leading_variadic
+                    || if self.peek() == Some(Tok::Ellipsis) {
+                        self.pos += 1;
+                        true
+                    } else {
+                        false
+                    };
+                let name = if let Some(Tok::Var(name)) = self.peek() {
+                    self.pos += 1;
+                    Some(name.trim_start_matches('$').to_string())
+                } else {
+                    None
+                };
+                let optional = self.eat('=') || variadic;
+                params.push(CallableParameter {
+                    name,
+                    ty,
+                    optional,
+                    variadic,
+                    by_ref,
+                });
+                if self.eat(')') {
+                    break;
+                }
+                if !self.eat(',') {
+                    return None;
+                }
+                if params.last().is_some_and(|p| p.variadic) {
+                    return None;
+                }
             }
         }
-        if self.eat(':') {
-            self.atom()?;
-        }
-        Some(())
+        let return_type = if self.eat(':') {
+            self.union()?
+        } else {
+            PhpType::Mixed
+        };
+        Some(PhpType::CallableSignature(Box::new(CallableSignature {
+            params,
+            return_type: Box::new(return_type),
+            is_closure,
+            by_ref: false,
+            templates: Vec::new(),
+        })))
     }
 
     /// `{key: T, key?: U, 0: V, ...}`.
@@ -1209,8 +1386,8 @@ mod tests {
         assert_eq!(t("class-string<T>"), "class-string<T>");
         assert_eq!(t("int<0, max>|positive-int"), "int");
         assert_eq!(t("non-empty-string"), "string");
-        assert_eq!(t("callable(int): string"), "callable");
-        assert_eq!(t("Closure(T): void"), "\\Closure");
+        assert_eq!(t("callable(int): string"), "callable(int): string");
+        assert_eq!(t("Closure(T): void"), "\\Closure(T): void");
         assert_eq!(t("static|$this"), "static");
         assert_eq!(t("true|false"), "bool");
         assert_eq!(t("'a'|'b'"), "string");
@@ -1370,5 +1547,100 @@ mod tests {
         assert_eq!(st, PhpType::named("C"));
         let g = PhpType::Template("T".into()).substitute(None, &[("T".into(), PhpType::Int)]);
         assert_eq!(g, PhpType::Int);
+    }
+}
+
+/// Whether every invocation allowed by `expected` is accepted by `value`.
+/// Parameter types are contravariant, results covariant, and reference
+/// parameters invariant. Unknown nested types retain an unknown result.
+pub fn callable_compatible(
+    value: &CallableSignature,
+    expected: &CallableSignature,
+    assignable: impl Fn(&PhpType, &PhpType) -> Option<bool>,
+) -> Option<bool> {
+    if expected.is_closure && !value.is_closure || expected.by_ref && !value.by_ref {
+        return Some(false);
+    }
+    let required = |signature: &CallableSignature| {
+        signature
+            .params
+            .iter()
+            .filter(|p| !p.optional && !p.variadic)
+            .count()
+    };
+    let value_variadic = value.params.last().is_some_and(|p| p.variadic);
+    let expected_variadic = expected.params.last().is_some_and(|p| p.variadic);
+    if required(value) > required(expected)
+        || expected_variadic && !value_variadic
+        || !value_variadic && value.params.len() < expected.params.len()
+    {
+        return Some(false);
+    }
+    let mut known = true;
+    for (index, wanted) in expected.params.iter().enumerate().take(256) {
+        let Some(actual) = value
+            .params
+            .get(index)
+            .or_else(|| value.params.last().filter(|p| p.variadic))
+        else {
+            return Some(false);
+        };
+        if actual.by_ref != wanted.by_ref || wanted.optional && !actual.optional && !actual.variadic
+        {
+            return Some(false);
+        }
+        if let Some(name) = &wanted.name {
+            match &actual.name {
+                Some(actual_name) if actual_name != name && !actual.variadic => return Some(false),
+                None if !actual.variadic => known = false,
+                _ => {}
+            }
+        }
+        let check = |input: &PhpType, target: &PhpType| {
+            if target.is_mixed() || input == target {
+                Some(true)
+            } else if input.is_mixed() {
+                Some(false)
+            } else {
+                assignable(input, target)
+            }
+        };
+        for relation in [
+            check(&wanted.ty, &actual.ty),
+            if actual.by_ref {
+                check(&actual.ty, &wanted.ty)
+            } else {
+                Some(true)
+            },
+        ] {
+            match relation {
+                Some(false) => return Some(false),
+                None => known = false,
+                _ => {}
+            }
+        }
+    }
+    if !matches!(*expected.return_type, PhpType::Void | PhpType::Mixed)
+        && !matches!(*value.return_type, PhpType::Never)
+    {
+        let result = if value.return_type == expected.return_type {
+            Some(true)
+        } else if value.return_type.is_mixed() {
+            None
+        } else {
+            assignable(&value.return_type, &expected.return_type)
+        };
+        match result {
+            Some(false) => return Some(false),
+            None => known = false,
+            _ => {}
+        }
+    }
+    if expected.params.len() > 256 {
+        None
+    } else if known {
+        Some(true)
+    } else {
+        None
     }
 }
