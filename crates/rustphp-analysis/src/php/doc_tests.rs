@@ -523,3 +523,113 @@ fn depth_budget_is_consistent_across_files_and_seeded_cycles() {
     options.unchecked_exceptions = Some(vec!["Domain\\Checked".into(), "RuntimeException".into()]);
     assert!(unhandled(&db, &caller, &options).is_empty());
 }
+
+const RAW_CALLEES: &str = include_str!("../../tests/fixtures/phpdoc-direct-callee/raw.php");
+const RAW_BRIDGE: &str = include_str!("../../tests/fixtures/phpdoc-direct-callee/bridge.php");
+
+fn raw_project(caller_text: &str) -> (Arc<MemorySource>, PhpDb, PathBuf, Options) {
+    let (source, db, caller, options) = graph_project();
+    source.insert("/project/src/raw.php", RAW_CALLEES);
+    source.insert("/project/lib/raw_bridge.php", RAW_BRIDGE);
+    source.insert(caller.clone(), caller_text);
+    (source, db, caller, options)
+}
+
+#[test]
+fn undocumented_callee_throws_seed_at_depth_one_and_nested_calls_cost_another_edge() {
+    let text =
+        "<?php function immediate() { \\Raw\\raw(); } function nested() { \\Bridge\\middle(); }";
+    let (_source, db, caller, mut options) = raw_project(text);
+    options.throws_depth = Some(0);
+    assert!(unhandled(&db, &caller, &options).is_empty());
+    options.throws_depth = Some(1);
+    let direct = unhandled(&db, &caller, &options);
+    assert_eq!(direct.len(), 1, "{direct:?}");
+    assert_eq!(
+        usize::from(direct[0].diagnostic.range.start()),
+        text.find("\\Raw\\raw()").unwrap()
+    );
+    options.throws_depth = Some(2);
+    let nested = unhandled(&db, &caller, &options);
+    assert_eq!(nested.len(), 2, "{nested:?}");
+    assert!(nested
+        .iter()
+        .all(|problem| problem.diagnostic.message.contains("Checked")));
+    let fixed = rustphp_refactor::php::apply_edits(text, &nested[1].fixes[0].edits);
+    assert!(fixed.contains("@throws \\Raw\\Checked"));
+    assert!(rustphp_syntax::php::parse(&fixed).errors().is_empty());
+}
+
+#[test]
+fn body_catches_suppress_raw_seeds_but_not_documented_contracts_or_error_subtypes() {
+    let text = "<?php function caughtRaw() { \\Raw\\caught(); } function caughtEdge() { \\Bridge\\caughtMiddle(); } function declaredContract() { \\Raw\\contractCaught(); } function unchecked() { \\Raw\\unchecked(); } function error() { \\Bridge\\errorNotCaughtByException(); }";
+    let (_source, db, caller, mut options) = raw_project(text);
+    let defaults = unhandled(&db, &caller, &options);
+    assert_eq!(defaults.len(), 1, "{defaults:?}");
+    assert_eq!(
+        usize::from(defaults[0].diagnostic.range.start()),
+        text.find("\\Raw\\contractCaught()").unwrap()
+    );
+    options.unchecked_exceptions = Some(Vec::new());
+    let checked = unhandled(&db, &caller, &options);
+    assert_eq!(checked.len(), 3, "{checked:?}");
+    assert!(checked
+        .iter()
+        .any(|problem| problem.diagnostic.message.contains("RuntimeException")));
+    assert!(checked
+        .iter()
+        .any(|problem| problem.diagnostic.message.contains("Error")));
+    options.unchecked_exceptions = Some(vec![
+        "Raw\\Checked".into(),
+        "Error".into(),
+        "RuntimeException".into(),
+    ]);
+    assert!(unhandled(&db, &caller, &options).is_empty());
+}
+
+#[test]
+fn raw_throw_seeds_flow_through_cycles_inherited_and_static_known_dispatch() {
+    let text = "<?php function fromA() { \\Raw\\cycleA(); } function fromB() { \\Raw\\cycleB(); } function inherited(\\Raw\\Worker $worker) { $worker->inherited(); } function fixedStatic() { \\Raw\\Worker::load(); }";
+    let (_source, db, caller, mut options) = raw_project(text);
+    options.throws_depth = Some(1);
+    assert_eq!(unhandled(&db, &caller, &options).len(), 3);
+    options.throws_depth = Some(2);
+    let problems = unhandled(&db, &caller, &options);
+    assert_eq!(problems.len(), 4, "{problems:?}");
+    assert!(problems
+        .iter()
+        .all(|problem| problem.diagnostic.message.contains("Checked")));
+}
+
+#[test]
+fn nested_closures_unknown_dynamic_and_non_throwable_expressions_do_not_seed_callees() {
+    let text = "<?php function caller() { \\Raw\\closures(); \\Raw\\unknown(); \\Raw\\dynamic('Missing'); \\Raw\\variable(new \\Raw\\Checked()); \\Raw\\invalid(); }";
+    let (_source, db, caller, options) = raw_project(text);
+    assert!(unhandled(&db, &caller, &options).is_empty());
+    // Merely constructing closure/arrow values does not throw in their owner.
+    let text = "<?php class Checked extends \\Exception {} function owner() { $a = function () { throw new Checked(); }; $b = fn () => throw new Checked(); }";
+    db.set_overlay(caller.clone(), text);
+    assert!(unhandled(&db, &caller, &options).is_empty());
+}
+
+#[test]
+fn undocumented_seed_overlays_and_project_ownership_remain_snapshot_scoped() {
+    let text = "<?php function caller() { \\Raw\\raw(); }";
+    let (source, db, caller, mut options) = raw_project(text);
+    assert_eq!(unhandled(&db, &caller, &options).len(), 1);
+    db.set_overlay(
+        "/project/src/raw.php",
+        RAW_CALLEES.replace("throw (new Checked());", ""),
+    );
+    assert!(unhandled(&db, &caller, &options).is_empty());
+    db.remove_overlay(Path::new("/project/src/raw.php"));
+    assert_eq!(unhandled(&db, &caller, &options).len(), 1);
+    options.composer = None;
+    assert!(unhandled(&db, &caller, &options).is_empty());
+    source.insert(
+        caller.clone(),
+        "<?php function direct() { throw new \\Raw\\Checked(); }",
+    );
+    options.throws_depth = Some(0);
+    assert_eq!(unhandled(&db, &caller, &options).len(), 1);
+}

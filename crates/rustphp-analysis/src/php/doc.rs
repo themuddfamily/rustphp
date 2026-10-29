@@ -18,7 +18,7 @@ use rustphp_syntax::php::{PhpSyntaxNode, PhpSyntaxToken};
 
 use super::registry::*;
 use super::smells::line_indent;
-use super::{kind, name_text, own_descendants, Cx, N};
+use super::{kind, name_text, Cx, N};
 
 #[cfg(test)]
 #[path = "doc_tests.rs"]
@@ -83,13 +83,31 @@ fn thrown_new(throw: &PhpSyntaxNode) -> Option<ast::NewExpr> {
 /// At most 4,096 syntax nodes and 64 calls per function. Nested
 /// functions and closures own their own exceptions, not the enclosing method's.
 fn direct_calls(body: &PhpSyntaxNode, options: &super::Options) -> Vec<PhpSyntaxNode> {
+    direct_nodes(body, options, 64, |node| {
+        matches!(
+            node,
+            N::FuncCall | N::MethodCall | N::StaticCall | N::NewExpr
+        )
+    })
+}
+
+fn direct_throws(body: &PhpSyntaxNode, options: &super::Options) -> Vec<PhpSyntaxNode> {
+    direct_nodes(body, options, 4096, |node| node == N::ThrowExpr)
+}
+
+fn direct_nodes(
+    body: &PhpSyntaxNode,
+    options: &super::Options,
+    limit: usize,
+    include: impl Fn(N) -> bool,
+) -> Vec<PhpSyntaxNode> {
     let mut calls = Vec::new();
     let mut stack: Vec<_> = body.children().collect();
     stack.reverse();
     let mut visited = 0;
     while let Some(node) = stack.pop() {
         visited += 1;
-        if visited > 4_096 || calls.len() >= 64 || options.cancelled() {
+        if visited > 4_096 || calls.len() >= limit || options.cancelled() {
             break;
         }
         if matches!(
@@ -108,10 +126,7 @@ fn direct_calls(body: &PhpSyntaxNode, options: &super::Options) -> Vec<PhpSyntax
         ) {
             continue;
         }
-        if matches!(
-            kind(&node),
-            Some(N::FuncCall | N::MethodCall | N::StaticCall | N::NewExpr)
-        ) {
+        if kind(&node).is_some_and(&include) {
             calls.push(node.clone());
         }
         let mut children: Vec<_> = node.children().collect();
@@ -420,10 +435,7 @@ impl Cx<'_> {
             return;
         }
         let mut missing: Vec<(String, TextRange)> = Vec::new();
-        for throw in own_descendants(body.syntax())
-            .filter(|n| kind(n) == Some(N::ThrowExpr))
-            .take(4096)
-        {
+        for throw in direct_throws(body.syntax(), self.options) {
             if self.options.cancelled() {
                 return;
             }
