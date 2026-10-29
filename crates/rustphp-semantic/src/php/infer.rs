@@ -33,6 +33,10 @@ use super::names::{NameContext, NameRole};
 use super::phpdoc;
 use super::types::PhpType;
 
+#[path = "infer_flow.rs"]
+mod flow;
+use flow::{Edge, Outcome};
+
 #[path = "infer_symbols.rs"]
 mod symbols;
 pub use symbols::SymbolEffects;
@@ -70,6 +74,10 @@ pub struct Analyzer<'a> {
     /// Infer the return types of untyped functions/methods called (bounded).
     pub infer_calls: u32,
     symbol_aliases: bool,
+    abrupt: Vec<Edge>,
+    flow_steps: usize,
+    unwind_depth: usize,
+    flow_scopes: FxHashMap<TextRange, usize>,
 }
 
 const SUPERGLOBALS: &[&str] = &[
@@ -149,6 +157,10 @@ impl<'a> Analyzer<'a> {
             depth: 0,
             infer_calls: 2,
             symbol_aliases: false,
+            abrupt: Vec::new(),
+            flow_steps: 0,
+            unwind_depth: 0,
+            flow_scopes: FxHashMap::default(),
         }
     }
 
@@ -170,7 +182,11 @@ impl<'a> Analyzer<'a> {
                     // The parameters are in scope from the body's start.
                     let start = body.syntax().text_range().start() + TextSize::new(1);
                     self.out.scopes.push((TextRange::empty(start), env.clone()));
-                    self.statements(body.syntax(), Some(env));
+                    let before = self.out.returns.len();
+                    let normal = self.statements(body.syntax(), Some(env));
+                    if normal.is_some() && self.out.returns.len() == before {
+                        self.out.returns.push(PhpType::Void);
+                    }
                 }
             }
         }
@@ -178,19 +194,26 @@ impl<'a> Analyzer<'a> {
     }
 
     /// Walks the statements of a list node (a file, a block).
-    pub fn statements(&mut self, list: &PhpSyntaxNode, mut env: Option<Env>) -> Option<Env> {
-        for s in list.children() {
-            if !ast::Stmt::can_cast(s.kind()) && kind(&s) != Some(N::AltBlock) {
-                continue;
+    pub fn statements(&mut self, list: &PhpSyntaxNode, env: Option<Env>) -> Option<Env> {
+        let saved = std::mem::take(&mut self.abrupt);
+        let result = self.flow_statements(list, env, None);
+        let edges = std::mem::replace(&mut self.abrupt, saved);
+        let unresolved = edges.iter().any(|edge| {
+            matches!(
+                edge.outcome,
+                Outcome::Goto(_) | Outcome::Break(_) | Outcome::Continue(_)
+            )
+        });
+        for edge in edges {
+            if let Outcome::Return(ty) = edge.outcome {
+                self.out.returns.push(ty);
             }
-            let Some(e) = env.take() else {
-                // Unreachable code: still record types, with an empty env.
-                let _ = self.stmt(&s, Env::default());
-                continue;
-            };
-            env = self.stmt(&s, e);
         }
-        env
+        if unresolved {
+            self.widen_region(list.text_range());
+            self.out.returns.push(PhpType::Mixed);
+        }
+        result
     }
 
     fn bind_params(&mut self, func: &FunctionLike, env: &mut Env) {
@@ -226,9 +249,7 @@ impl<'a> Analyzer<'a> {
             let ty = self.resolve_relative(&ty);
             if let Some(v) = p.variable() {
                 if let Some(parent) = v.parent() {
-                    self.out
-                        .exprs
-                        .insert((v.text_range(), parent.kind().raw()), ty.clone());
+                    self.record_type((v.text_range(), parent.kind().raw()), ty.clone());
                 }
             }
             env.insert(name, ty);
@@ -273,7 +294,7 @@ impl<'a> Analyzer<'a> {
 
     fn body(&mut self, node: &PhpSyntaxNode, env: Env) -> Option<Env> {
         match kind(node) {
-            Some(N::Block | N::AltBlock) => self.statements(node, Some(env)),
+            Some(N::Block | N::AltBlock) => self.flow_statements(node, Some(env), None),
             _ => self.stmt(node, env),
         }
     }
@@ -287,9 +308,23 @@ impl<'a> Analyzer<'a> {
 
     fn stmt(&mut self, node: &PhpSyntaxNode, env: Env) -> Option<Env> {
         self.depth += 1;
+        self.flow_steps += 1;
+        if self.flow_steps > flow::MAX_STEPS {
+            self.depth -= 1;
+            self.widen_region(node.text_range());
+            self.abrupt.push(Edge {
+                outcome: Outcome::Return(PhpType::Mixed),
+                env: env.clone(),
+            });
+            return None;
+        }
         if self.depth > 400 {
             self.depth -= 1;
-            return Some(env);
+            self.abrupt.push(Edge {
+                outcome: Outcome::Return(PhpType::Mixed),
+                env,
+            });
+            return None;
         }
         let range = node.text_range();
         let result = self.stmt_inner(node, env);
@@ -305,7 +340,13 @@ impl<'a> Analyzer<'a> {
             env
         });
         if let Some(env) = &result {
-            self.out.scopes.push((range, env.clone()));
+            if let Some(index) = self.flow_scopes.get(&range).copied() {
+                let prior = &mut self.out.scopes[index].1;
+                *prior = flow::join(prior.clone(), env.clone());
+            } else {
+                self.flow_scopes.insert(range, self.out.scopes.len());
+                self.out.scopes.push((range, env.clone()));
+            }
         }
         self.depth -= 1;
         result
@@ -356,11 +397,21 @@ impl<'a> Analyzer<'a> {
                     return Some(Env::default());
                 }
                 let t = self.expr(&e, &mut env);
-                (t != PhpType::Never).then_some(env)
+                if t == PhpType::Never {
+                    self.abrupt.push(Edge {
+                        outcome: self.expression_outcome(Some(&e)),
+                        env,
+                    });
+                    None
+                } else {
+                    Some(env)
+                }
             }
             N::EchoStmt => {
                 for e in exprs(node) {
-                    self.expr(&e, &mut env);
+                    if !self.eval_flow(&e, &mut env) {
+                        return None;
+                    }
                 }
                 Some(env)
             }
@@ -369,196 +420,51 @@ impl<'a> Analyzer<'a> {
                     Some(e) => self.expr(&e, &mut env),
                     None => PhpType::Void,
                 };
-                self.out.returns.push(t);
+                let outcome = if t == PhpType::Never {
+                    self.expression_outcome(exprs(node).first())
+                } else {
+                    Outcome::Return(t)
+                };
+                self.abrupt.push(Edge { outcome, env });
                 None
             }
-            N::Block | N::AltBlock => self.statements(node, Some(env)),
+            N::Block | N::AltBlock => self.flow_statements(node, Some(env), None),
             N::IfStmt => self.if_stmt(node, env),
-            N::WhileStmt => {
-                let cond = exprs(node).into_iter().next();
-                let body = Self::body_child(node);
-                let mut head = env;
-                for _ in 0..2 {
-                    let entry = match &cond {
-                        Some(c) => {
-                            self.expr(c, &mut head);
-                            self.narrow(c, head.clone()).0
-                        }
-                        None => head.clone(),
-                    };
-                    let after = body.as_ref().and_then(|b| self.body(b, entry));
-                    head = merge([Some(head), after]).unwrap_or_default();
-                }
-                Some(match &cond {
-                    Some(c) if !is_true_literal(c) => self.narrow(c, head).1,
-                    Some(_) => return None,
-                    None => head,
-                })
+            N::WhileStmt | N::DoWhileStmt | N::ForStmt | N::ForeachStmt => {
+                self.loop_flow(node, env)
             }
-            N::DoWhileStmt => {
-                let body = node.children().find(|c| ast::Stmt::can_cast(c.kind()));
-                let cond = exprs(node).into_iter().last();
-                let mut head = env;
-                for _ in 0..2 {
-                    let after = body.as_ref().and_then(|b| self.body(b, head.clone()));
-                    let mut after = after.unwrap_or_else(|| head.clone());
-                    if let Some(c) = &cond {
-                        self.expr(c, &mut after);
-                    }
-                    head = merge([Some(head), Some(after)]).unwrap_or_default();
-                }
-                Some(match &cond {
-                    Some(c) => self.narrow(c, head).1,
-                    None => head,
-                })
-            }
-            N::ForStmt => {
-                let lists: Vec<PhpSyntaxNode> = node
-                    .children()
-                    .filter(|c| kind(c) == Some(N::ForExprList))
-                    .collect();
-                if let Some(init) = lists.first() {
-                    for e in exprs(init) {
-                        self.expr(&e, &mut env);
-                    }
-                }
-                let body = Self::body_child(node);
-                let mut head = env;
-                for _ in 0..2 {
-                    let mut entry = head.clone();
-                    if let Some(cond) = lists.get(1) {
-                        for e in exprs(cond) {
-                            self.expr(&e, &mut entry);
-                            entry = self.narrow(&e, entry).0;
-                        }
-                    }
-                    let mut after = body.as_ref().and_then(|b| self.body(b, entry.clone()));
-                    if let (Some(step), Some(a)) = (lists.get(2), after.as_mut()) {
-                        for e in exprs(step) {
-                            self.expr(&e, a);
-                        }
-                    }
-                    head = merge([Some(head), after]).unwrap_or_default();
-                }
-                Some(head)
-            }
-            N::ForeachStmt => {
-                let parts = exprs(node);
-                let subject = parts.first()?;
-                let subject_ty = self.expr(subject, &mut env);
-                let (key_ty, value_ty) = self.iteration(&subject_ty);
-                let has_key = tok(node, T::DoubleArrow);
-                let body = Self::body_child(node);
-                let mut head = env.clone();
-                for _ in 0..2 {
-                    let mut entry = head.clone();
-                    if has_key {
-                        if let Some(k) = parts.get(1) {
-                            self.assign_to(k, key_ty.clone(), &mut entry);
-                        }
-                        if let Some(v) = parts.get(2) {
-                            self.assign_to(v, value_ty.clone(), &mut entry);
-                        }
-                    } else if let Some(v) = parts.get(1) {
-                        self.assign_to(v, value_ty.clone(), &mut entry);
-                    }
-                    // `/** @var T $v */ foreach (…)` applies inside the loop.
-                    self.apply_doc_vars(node, &mut entry);
-                    let after = body
-                        .as_ref()
-                        .and_then(|b| self.body(b, entry.clone()))
-                        .or(Some(entry));
-                    head = merge([Some(head), after]).unwrap_or_default();
-                }
-                Some(head)
-            }
-            N::SwitchStmt => {
-                let parts = exprs(node);
-                if let Some(subject) = parts.first() {
-                    self.expr(subject, &mut env);
-                }
-                let mut outs = Vec::new();
-                let mut fallthrough: Option<Env> = None;
-                let mut has_default = false;
-                if let Some(list) = node.children().find(|c| kind(c) == Some(N::CaseList)) {
-                    for case in list.children().filter(|c| kind(c) == Some(N::CaseClause)) {
-                        has_default |= tok(&case, T::Default);
-                        let mut entry =
-                            merge([Some(env.clone()), fallthrough.take()]).unwrap_or_default();
-                        let mut seen_value = !tok(&case, T::Case);
-                        let mut cur = Some(entry.clone());
-                        for s in case.children() {
-                            if !seen_value && ast::Expr::can_cast(s.kind()) {
-                                self.expr(&s, &mut entry);
-                                cur = Some(entry.clone());
-                                seen_value = true;
-                                continue;
-                            }
-                            if !ast::Stmt::can_cast(s.kind()) {
-                                continue;
-                            }
-                            if kind(&s) == Some(N::BreakStmt) {
-                                outs.push(cur.take());
-                                break;
-                            }
-                            cur = match cur {
-                                Some(e) => self.stmt(&s, e),
-                                None => {
-                                    let _ = self.stmt(&s, Env::default());
-                                    None
-                                }
-                            };
-                        }
-                        fallthrough = cur;
-                    }
-                }
-                outs.push(fallthrough);
-                if !has_default {
-                    outs.push(Some(env));
-                }
-                merge(outs)
-            }
-            N::TryStmt => {
-                let body = node.children().find(|c| kind(c) == Some(N::Block));
-                let after_try = body
-                    .as_ref()
-                    .and_then(|b| self.statements(b, Some(env.clone())));
-                let mut outs = vec![after_try.clone()];
-                let base = merge([Some(env.clone()), after_try]).unwrap_or_default();
-                for catch in node.children().filter(|c| kind(c) == Some(N::CatchClause)) {
-                    let mut entry = base.clone();
-                    let types: Vec<PhpType> = ast::CatchClause::cast(catch.clone())
-                        .map(|c| c.types())
-                        .unwrap_or_default()
-                        .iter()
-                        .map(|n| PhpType::named(self.names.resolve_class_name(&n.text_name())))
-                        .collect();
-                    if let Some(var) =
-                        ast::significant_tokens(&catch).find(|t| t.kind() == T::Variable)
-                    {
-                        let ty = PhpType::union(types);
-                        self.out
-                            .exprs
-                            .insert((var.text_range(), catch.kind().raw()), ty.clone());
-                        entry.insert(var.text().trim_start_matches('$').to_string(), ty);
-                    }
-                    let b = catch.children().find(|c| kind(c) == Some(N::Block));
-                    outs.push(b.as_ref().and_then(|b| self.statements(b, Some(entry))));
-                }
-                let merged = merge(outs);
-                if let Some(fin) = node.children().find(|c| kind(c) == Some(N::FinallyClause)) {
-                    if let Some(b) = fin.children().find(|c| kind(c) == Some(N::Block)) {
-                        let entry = merged.clone().unwrap_or_else(|| base.clone());
-                        let after = self.statements(&b, Some(entry));
-                        return merged.and(after);
-                    }
-                }
-                merged
-            }
+            N::SwitchStmt => self.switch_flow(node, env),
+            N::TryStmt => self.try_flow(node, env),
             N::BreakStmt | N::ContinueStmt => {
-                for e in exprs(node) {
-                    self.expr(&e, &mut env);
-                }
+                let level = exprs(node).first().map_or(1, |node| {
+                    node.text()
+                        .to_string()
+                        .trim()
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .unwrap_or(u32::MAX)
+                });
+                self.abrupt.push(Edge {
+                    outcome: if kind(node) == Some(N::BreakStmt) {
+                        Outcome::Break(level)
+                    } else {
+                        Outcome::Continue(level)
+                    },
+                    env,
+                });
+                None
+            }
+            N::GotoStmt => {
+                let label = node
+                    .children()
+                    .find_map(ast::Identifier::cast)
+                    .map(|n| n.name())
+                    .unwrap_or_default();
+                self.abrupt.push(Edge {
+                    outcome: Outcome::Goto(label),
+                    env,
+                });
                 None
             }
             N::GlobalStmt => {
@@ -607,10 +513,16 @@ impl<'a> Analyzer<'a> {
                 _ => Some(env),
             },
             N::NamespaceDecl => match node.children().find(|c| kind(c) == Some(N::Block)) {
-                Some(b) => self.statements(&b, Some(env)),
+                Some(b) => self.flow_statements(&b, Some(env), None),
                 None => Some(env),
             },
-            N::HaltCompilerStmt => None,
+            N::HaltCompilerStmt => {
+                self.abrupt.push(Edge {
+                    outcome: Outcome::Exit,
+                    env,
+                });
+                None
+            }
             // Nested declarations are analysed on their own.
             _ => Some(env),
         }
@@ -618,7 +530,9 @@ impl<'a> Analyzer<'a> {
 
     fn if_stmt(&mut self, node: &PhpSyntaxNode, mut env: Env) -> Option<Env> {
         let cond = exprs(node).into_iter().next()?;
-        self.expr(&cond, &mut env);
+        if !self.eval_flow(&cond, &mut env) {
+            return None;
+        }
         let (t_env, f_env) = self.narrow(&cond, env);
         let then = node
             .children()
@@ -631,7 +545,9 @@ impl<'a> Analyzer<'a> {
             let Some(c) = exprs(&clause).into_iter().next() else {
                 continue;
             };
-            self.expr(&c, &mut cur);
+            if !self.eval_flow(&c, &mut cur) {
+                return merge(outs);
+            }
             let (t, f) = self.narrow(&c, cur);
             let b = Self::body_child(&clause);
             outs.push(b.as_ref().map_or(Some(t.clone()), |b| self.body(b, t)));
@@ -936,9 +852,13 @@ impl<'a> Analyzer<'a> {
             self.expr_inner(node, env)
         };
         self.depth -= 1;
-        self.out
-            .exprs
-            .insert((node.text_range(), node.kind().raw()), ty.clone());
+        if self.unwind_depth > 0 && flow::may_throw(node) {
+            self.abrupt.push(Edge {
+                outcome: Outcome::Throw(PhpType::Mixed),
+                env: env.clone(),
+            });
+        }
+        self.record_type((node.text_range(), node.kind().raw()), ty.clone());
         ty
     }
 
@@ -1476,7 +1396,7 @@ impl<'a> Analyzer<'a> {
         match kind(target) {
             Some(N::Variable) => {
                 if let Some(name) = var_name(target) {
-                    self.out.exprs.insert(range_kind, ty.clone());
+                    self.record_type(range_kind, ty.clone());
                     env.insert(name, ty);
                 }
             }
@@ -1523,9 +1443,7 @@ impl<'a> Analyzer<'a> {
                             PhpType::Mixed | PhpType::Null => PhpType::array(elem_key, ty),
                             other => other,
                         };
-                        self.out
-                            .exprs
-                            .insert((base.text_range(), base.kind().raw()), new.clone());
+                        self.record_type((base.text_range(), base.kind().raw()), new.clone());
                         env.insert(key, new);
                     } else {
                         self.expr(base, env);
@@ -1576,9 +1494,7 @@ impl<'a> Analyzer<'a> {
                     {
                         let name = v.text().trim_start_matches('$').to_string();
                         let ty = env.get(&name).cloned().unwrap_or(PhpType::Mixed);
-                        self.out
-                            .exprs
-                            .insert((v.text_range(), u.syntax().kind().raw()), ty.clone());
+                        self.record_type((v.text_range(), u.syntax().kind().raw()), ty.clone());
                         inner.insert(name, ty);
                     }
                 }
@@ -1592,7 +1508,9 @@ impl<'a> Analyzer<'a> {
         // A separate walk for the closure's own returns.
         let saved = std::mem::take(&mut self.out.returns);
         let saved_aliases = self.symbol_aliases;
+        let saved_edges = self.abrupt.len();
         self.function(&func, inner);
+        self.abrupt.truncate(saved_edges);
         self.symbol_aliases = saved_aliases;
         self.out.returns = saved;
     }
@@ -1772,11 +1690,7 @@ impl<'a> Analyzer<'a> {
         let names = NameContext::at(&root, func.syntax().text_range().start());
         let mut inner = Analyzer::new(self.db, names, class);
         inner.infer_calls = self.infer_calls - 1;
-        let t = inner.function(&func, Env::default());
-        match t {
-            PhpType::Never => PhpType::Void,
-            t => t,
-        }
+        inner.function(&func, Env::default())
     }
 
     /// The class named by the class part of `X::…` (names, `self`,
