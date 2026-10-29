@@ -19,6 +19,9 @@
 //! The recorded types answer "type of the expression at offset"
 //! ([`super::query`]).
 
+#[path = "infer_templates.rs"]
+mod template_calls;
+
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
@@ -219,6 +222,20 @@ impl<'a> Analyzer<'a> {
     fn bind_params(&mut self, func: &FunctionLike, env: &mut Env) {
         let names = self.function_names(func.syntax());
         let doc = doc_comment(func.syntax()).map(|d| phpdoc::parse(d.text(), &names));
+        let bounds: Vec<_> = doc
+            .as_ref()
+            .map(|d| {
+                d.template_declarations
+                    .iter()
+                    .map(|declaration| phpdoc::TemplateDeclaration {
+                        name: declaration.name.clone(),
+                        bound: declaration.bound.clone(),
+                        default: None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let body_bindings = phpdoc::complete_template_bindings(&bounds, &[], |_, _| true);
         for p in func.params() {
             let Some(name) = p.name() else { continue };
             let declared = p.ty().map(|t| declared_type(&t, &names));
@@ -233,6 +250,7 @@ impl<'a> Analyzer<'a> {
                 (Some(d), _) => d,
                 _ => PhpType::Mixed,
             };
+            ty = ty.substitute(Some(&PhpType::SelfType), &body_bindings);
             ty = super::meta::refine_shapes(
                 ty,
                 super::meta::shape_metadata_on_node(p.syntax(), &names),
@@ -1070,7 +1088,7 @@ impl<'a> Analyzer<'a> {
                             .or_else(|| self.meta_override(node, called, &arg_types))
                         {
                             Some(t) => t,
-                            None => self.call_member(&receiver, name.trim(), &arg_types),
+                            None => self.call_member(&receiver, name.trim(), &arg_types, node),
                         }
                     }
                     None => {
@@ -1113,7 +1131,7 @@ impl<'a> Analyzer<'a> {
                             .or_else(|| self.meta_override(node, called, &arg_types))
                         {
                             Some(t) => t,
-                            None => self.call_member(&class_ty, name.trim(), &arg_types),
+                            None => self.call_member(&class_ty, name.trim(), &arg_types, node),
                         }
                     }
                     None => PhpType::Mixed,
@@ -1553,7 +1571,7 @@ impl<'a> Analyzer<'a> {
         if kind(&callee) != Some(N::Name) {
             let t = self.expr(&callee, env);
             return match &t {
-                PhpType::Named { .. } => self.call_member(&t, "__invoke", &arg_types),
+                PhpType::Named { .. } => self.call_member(&t, "__invoke", &arg_types, node),
                 _ => PhpType::Mixed,
             };
         }
@@ -1592,10 +1610,12 @@ impl<'a> Analyzer<'a> {
         ) {
             return ty;
         }
-        let bindings = bind_templates(
-            &func.templates,
-            func.params.iter().map(|p| &p.ty),
-            &arg_types,
+        let inferred =
+            template_calls::call_bindings(&func.templates, &func.params, node, &arg_types);
+        let bindings = phpdoc::complete_template_bindings(
+            &self.db.call_template_declarations(&func.location, None),
+            &inferred,
+            |default, bound| self.db.template_default_compatible(default, bound),
         );
         let ty = func
             .return_type
@@ -1639,7 +1659,13 @@ impl<'a> Analyzer<'a> {
     }
 
     /// The return type of method `name` on `receiver` for `args`.
-    fn call_member(&mut self, receiver: &PhpType, name: &str, args: &[PhpType]) -> PhpType {
+    fn call_member(
+        &mut self,
+        receiver: &PhpType,
+        name: &str,
+        args: &[PhpType],
+        call: &PhpSyntaxNode,
+    ) -> PhpType {
         let Some(member) = self.db.member(receiver, MemberKind::Method, name) else {
             // `__call` / `__callStatic` answer unknown methods.
             return PhpType::Mixed;
@@ -1650,8 +1676,15 @@ impl<'a> Analyzer<'a> {
         let ty = if method.templates.is_empty() {
             member.ty.clone()
         } else {
-            let bindings =
-                bind_templates(&method.templates, method.params.iter().map(|p| &p.ty), args);
+            let inferred =
+                template_calls::call_bindings(&method.templates, &method.params, call, args);
+            let bindings = phpdoc::complete_template_bindings(
+                &self
+                    .db
+                    .call_template_declarations(&method.location, Some(receiver)),
+                &inferred,
+                |default, bound| self.db.template_default_compatible(default, bound),
+            );
             member.ty.substitute(None, &bindings)
         };
         let ty = ty.erase_templates();
@@ -1906,6 +1939,11 @@ pub fn bind_templates<'t>(
                 bind(pk, ak, out);
                 bind(pv, av, out);
             }
+            (PhpType::Array { key: pk, value: pv }, PhpType::Shape(_)) => {
+                let (key, value) = arg.iteration();
+                bind(pk, &key, out);
+                bind(pv, &value, out);
+            }
             (PhpType::Named { args: pa, .. }, PhpType::Named { args: aa, .. }) => {
                 for (p, a) in pa.iter().zip(aa) {
                     bind(p, a, out);
@@ -1914,7 +1952,10 @@ pub fn bind_templates<'t>(
             (PhpType::Union(items), arg) => {
                 for p in items {
                     if matches!(p, PhpType::Template(_) | PhpType::ClassString(_)) {
-                        bind(p, &arg.without_null(), out);
+                        let actual = arg.without_null();
+                        if actual != PhpType::Never {
+                            bind(p, &actual, out);
+                        }
                     }
                 }
             }
@@ -1998,3 +2039,7 @@ mod iterable_generics_tests {
         assert_eq!(inferred("$unrelatedUser;"), "mixed");
     }
 }
+
+#[cfg(test)]
+#[path = "call_template_tests.rs"]
+mod call_template_tests;

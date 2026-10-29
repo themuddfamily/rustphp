@@ -5,6 +5,14 @@
 
 use super::types::{parse_doc_type, PhpType, TypeNames};
 
+/// A PHPDoc template declaration; a default is distinct from its upper bound.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TemplateDeclaration {
+    pub name: String,
+    pub bound: Option<PhpType>,
+    pub default: Option<PhpType>,
+}
+
 /// A parsed PHPDoc block.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DocBlock {
@@ -21,6 +29,9 @@ pub struct DocBlock {
     /// The optional type is the effective fallback: the default, or the bound
     /// when no default was declared.
     pub templates: Vec<(String, Option<PhpType>)>,
+    /// Lossless constraints for call-site fallback. Legacy `templates` retains
+    /// its default-or-bound effective representation for existing consumers.
+    pub template_declarations: Vec<TemplateDeclaration>,
     /// `@extends Parent<A, B>` / `@implements I<A>` / `@use Trait<A>`.
     pub extends: Vec<PhpType>,
     pub implements: Vec<PhpType>,
@@ -103,6 +114,38 @@ pub fn bind_template_arguments(
             .or_else(|| fallback.as_ref().map(|ty| ty.substitute(None, &bindings)))
             .unwrap_or(PhpType::Mixed);
         bindings.push((name.clone(), ty));
+    }
+    bindings
+}
+
+/// Complete inferred call bindings in declaration order. Actual argument
+/// bindings always win. Forward/cyclic references and invalid defaults do not
+/// manufacture a concrete result. `accepts` checks a default against its bound.
+pub fn complete_template_bindings(
+    declarations: &[TemplateDeclaration],
+    inferred: &[(String, PhpType)],
+    accepts: impl Fn(&PhpType, &PhpType) -> bool,
+) -> Vec<(String, PhpType)> {
+    let mut bindings = inferred.to_vec();
+    for declaration in declarations.iter().take(64) {
+        if bindings.iter().any(|(name, _)| name == &declaration.name) {
+            continue;
+        }
+        let replace = |ty: &PhpType| ty.substitute(Some(&PhpType::SelfType), &bindings);
+        let bound = declaration.bound.as_ref().map(replace);
+        let default = declaration.default.as_ref().map(replace);
+        let mut fallback = default
+            .clone()
+            .or_else(|| bound.clone())
+            .unwrap_or(PhpType::Mixed);
+        if fallback.erase_templates() != fallback
+            || default
+                .as_ref()
+                .is_some_and(|default| bound.as_ref().is_some_and(|bound| !accepts(default, bound)))
+        {
+            fallback = PhpType::Mixed;
+        }
+        bindings.push((declaration.name.clone(), fallback));
     }
     bindings
 }
@@ -210,21 +253,47 @@ pub fn parse(doc: &str, names: &dyn TypeNames) -> DocBlock {
                         continue;
                     }
                     let mut rest = body[name.len()..].trim_start();
-                    let mut fallback = None;
+                    let mut bound_type = None;
+                    let mut default_type = None;
+                    let mut has_default = false;
                     if let Some(("of" | "as", after)) = rest.split_once(char::is_whitespace) {
                         let after = after.trim_start();
                         if let Some((bound, used)) = parse_doc_type(after, names) {
-                            fallback = Some(bound);
+                            bound_type = Some(bound);
                             rest = &after[used..];
                         }
                     }
                     if let Some(default) = rest.trim_start().strip_prefix('=') {
-                        fallback = parse_doc_type(default.trim_start(), names)
-                            .map(|(ty, _)| ty)
-                            .or(fallback);
+                        has_default = true;
+                        default_type =
+                            parse_doc_type(default.trim_start(), names).map(|(ty, _)| ty);
                     }
-                    block.templates.retain(|(n, _)| n != name);
-                    block.templates.push((name.to_string(), fallback));
+                    let fallback = default_type.clone().or_else(|| bound_type.clone());
+                    let declaration = TemplateDeclaration {
+                        name: name.to_string(),
+                        bound: bound_type,
+                        default: if has_default {
+                            Some(default_type.unwrap_or(PhpType::Mixed))
+                        } else {
+                            None
+                        },
+                    };
+                    // A prefixed replacement keeps the original declaration slot;
+                    // dependent defaults must not be reordered behind their users.
+                    if let Some(existing) = block
+                        .template_declarations
+                        .iter_mut()
+                        .find(|d| d.name == name)
+                    {
+                        *existing = declaration;
+                    } else {
+                        block.template_declarations.push(declaration);
+                    }
+                    if let Some(existing) = block.templates.iter_mut().find(|(n, _)| n == name) {
+                        existing.1 = fallback;
+                    } else {
+                        block.templates.push((name.to_string(), fallback));
+                    }
                 }
             }
             "extends" | "template-extends" => {
