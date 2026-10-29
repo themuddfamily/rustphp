@@ -5,7 +5,9 @@ use crate::output_encoding::{Decoder, Encoding};
 use crate::process_tree::ProcessTree;
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(feature = "python")]
+use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,8 +15,11 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
 
+#[cfg(feature = "python")]
 use crate::process::RunSession;
+#[cfg(feature = "python")]
 use rustphp_project::config::{RunConfig, RunConfigKind};
+#[cfg(feature = "python")]
 use rustphp_project::interpreter::Interpreter;
 
 /// How a child process ended.
@@ -36,6 +41,7 @@ impl Exit {
 /// The pieces of a Python command line produced by [`RunSession::command_for`],
 /// split so that `-m coverage run …`, the profiler runner or `-m debugpy …` can be
 /// inserted between the interpreter options and the target.
+#[cfg(feature = "python")]
 pub struct PythonCommand {
     pub python: PathBuf,
     pub interpreter_options: Vec<String>,
@@ -48,6 +54,7 @@ pub struct PythonCommand {
     pub inherit_environment: bool,
 }
 
+#[cfg(feature = "python")]
 impl PythonCommand {
     /// Splits the configuration's command; errors for non-Python configurations.
     pub fn for_config(

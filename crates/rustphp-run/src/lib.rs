@@ -41,6 +41,7 @@ pub use rustphp_project::interpreter::{
     discover_interpreters, discover_interpreters_with, Interpreter,
 };
 pub use rustphp_project::interpreter_remote::{path_mapping_script, DockerResources};
+#[cfg(feature = "python")]
 pub use streamed::PythonCommand;
 
 pub mod language_server;
