@@ -43,8 +43,15 @@ pub fn run(connection: Connection, options: ServerOptions) -> anyhow::Result<()>
     capabilities.type_definition_provider = None;
     capabilities.implementation_provider = None;
     capabilities.selection_range_provider = None;
-    capabilities.semantic_tokens_provider = None;
-    capabilities.inlay_hint_provider = None;
+    capabilities.folding_range_provider = None;
+    if let Some(lsp_types::CodeActionProviderCapability::Options(options)) =
+        &mut capabilities.code_action_provider
+    {
+        options.code_action_kinds = Some(vec![
+            lsp_types::CodeActionKind::QUICKFIX,
+            lsp_types::CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
+        ]);
+    }
     capabilities.call_hierarchy_provider = None;
     if let Some(completion) = &mut capabilities.completion_provider {
         completion.resolve_provider = Some(false);
@@ -73,6 +80,7 @@ pub fn run(connection: Connection, options: ServerOptions) -> anyhow::Result<()>
         .map(|dir| dir.join("php-index"))
         .or_else(rustphp_analysis::php::project::default_cache_dir);
     let state = php::PhpState::new(settings.code_style.php.clone(), cache);
+    state.configure_client(&init.capabilities, &settings);
     let (index_tx, index_rx) = crossbeam_channel::unbounded();
     if let Some(root) = &root {
         load_index(&state, root, &settings, &index_tx);

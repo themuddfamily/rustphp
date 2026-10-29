@@ -94,7 +94,6 @@ impl LineIndex {
     }
 
     /// Byte range of line `line` without its line break.
-    #[cfg(any(feature = "python", test))]
     pub fn line_range(&self, line: usize) -> Option<TextRange> {
         self.index.line_range(line).map(|range| {
             TextRange::new(

@@ -35,6 +35,7 @@ pub fn is_php(path: &Path) -> bool {
 
 /// The PHP engine state shared by the request workers.
 pub struct PhpState {
+    presentation: RwLock<crate::php_presentation::Options>,
     load_lock: Mutex<()>,
     overlays: Mutex<std::collections::HashSet<PathBuf>>,
     project: RwLock<Option<Arc<ProjectIndex>>>,
@@ -58,6 +59,7 @@ const DIAGNOSTIC_CACHE: usize = 512;
 impl PhpState {
     pub fn new(style: PhpStyle, cache_dir: Option<PathBuf>) -> Arc<PhpState> {
         Arc::new(PhpState {
+            presentation: RwLock::new(crate::php_presentation::Options::default()),
             load_lock: Mutex::new(()),
             overlays: Mutex::new(Default::default()),
             project: RwLock::new(None),
@@ -73,7 +75,17 @@ impl PhpState {
 
     /// A fresh database when the active project changes; old workers stay isolated.
     pub fn empty_project(&self) -> Arc<PhpState> {
-        Self::new(self.style.read().clone(), self.cache_dir.clone())
+        let state = Self::new(self.style.read().clone(), self.cache_dir.clone());
+        *state.presentation.write() = self.presentation.read().clone();
+        state
+    }
+
+    pub fn configure_client(
+        &self,
+        client: &lsp_types::ClientCapabilities,
+        settings: &rustphp_settings::Settings,
+    ) {
+        *self.presentation.write() = crate::php_presentation::Options::new(client, settings);
     }
 
     /// Whether the folder looks like a PHP project.
@@ -487,10 +499,47 @@ pub fn handle(
             ))
         }
         "textDocument/documentSymbol" => Ok(document_symbols(&db, &path, &index, enc)),
+        "textDocument/semanticTokens/full" | "textDocument/semanticTokens/range" => {
+            let range = if method.ends_with("/range") {
+                let range: lsp_types::Range =
+                    serde_json::from_value(params.get("range").cloned().unwrap_or(Value::Null))
+                        .map_err(|e| LspError::invalid_params(e.to_string()))?;
+                Some(index.text_range(range, enc))
+            } else {
+                None
+            };
+            Ok(crate::php_presentation::tokens(
+                &index,
+                enc,
+                range,
+                &state.presentation.read(),
+            ))
+        }
+        "textDocument/inlayHint" => {
+            let range: lsp_types::Range =
+                serde_json::from_value(params.get("range").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| LspError::invalid_params(e.to_string()))?;
+            let range = index.text_range(range, enc);
+            let options = state.presentation.read().clone();
+            if !options.hints {
+                return Ok(json!([]));
+            }
+            let hints = rustphp_semantic::php::hints::inlay_hints(
+                &db,
+                &path,
+                rustphp_semantic::php::hints::HintOptions {
+                    parameters: options.parameters,
+                    types: options.types,
+                },
+            );
+            Ok(json!(hints.into_iter().filter(|h| range.contains_inclusive(h.offset)).map(|h| {
+                let parameter = h.kind == rustphp_semantic::features::InlayKind::Parameter;
+                json!({"position": index.position(h.offset, enc), "label": h.label, "kind": if parameter { 2 } else { 1 }, "paddingRight": parameter})
+            }).collect::<Vec<_>>()))
+        }
         "textDocument/codeAction" => code_actions(state, &db, &path, &index, enc, params),
         // Python-only features have no PHP counterpart yet: empty answers.
         "textDocument/foldingRange"
-        | "textDocument/inlayHint"
         | "textDocument/selectionRange"
         | "textDocument/prepareCallHierarchy" => Ok(json!([])),
         _ => Ok(Value::Null),

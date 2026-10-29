@@ -17,6 +17,7 @@ struct PhpClient {
     next: i32,
     notes: Vec<Notification>,
     dir: tempfile::TempDir,
+    capabilities: Value,
 }
 
 impl PhpClient {
@@ -25,6 +26,15 @@ impl PhpClient {
     }
 
     fn start_with_workspace(files: &[(&str, &str)], workspace: bool) -> PhpClient {
+        Self::start_configured(files, workspace, None, None)
+    }
+
+    fn start_configured(
+        files: &[(&str, &str)],
+        workspace: bool,
+        settings: Option<rustphp_settings::Settings>,
+        capabilities: Option<Value>,
+    ) -> PhpClient {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         for (rel, text) in files {
@@ -33,7 +43,7 @@ impl PhpClient {
             std::fs::write(p, text).unwrap();
         }
         let (server_conn, conn) = Connection::memory();
-        let mut settings = rustphp_settings::Settings::default();
+        let mut settings = settings.unwrap_or_default();
         settings.code_style.php = rustphp_settings::php_style::PhpStyle::preset("PSR-12").unwrap();
         let options = ServerOptions {
             settings: Some(settings),
@@ -46,13 +56,14 @@ impl PhpClient {
             next: 0,
             notes: Vec::new(),
             dir,
+            capabilities: Value::Null,
         };
         let root_uri = client.uri("");
         let init = client.request(
             "initialize",
             json!({
                 "processId": null,
-                "capabilities": {"textDocument": {"completion": {"completionItem": {"snippetSupport": false}}}},
+                "capabilities": capabilities.unwrap_or_else(|| json!({"textDocument": {"completion": {"completionItem": {"snippetSupport": false}}}})),
                 "workspaceFolders": if workspace { json!([{"uri": root_uri, "name": "project"}]) } else { Value::Null },
                 "initializationOptions": {"interpreter": "none"},
             }),
@@ -64,13 +75,13 @@ impl PhpClient {
                 .iter()
                 .any(|c| c == "$")
         );
-        #[cfg(not(feature = "python"))]
-        assert!(
-            init["capabilities"]
-                .get("semanticTokensProvider")
-                .is_none_or(Value::is_null),
-            "PHP-only server must not advertise Python semantic tokens: {init}"
+        assert_eq!(init["capabilities"]["semanticTokensProvider"]["full"], true);
+        assert_eq!(
+            init["capabilities"]["semanticTokensProvider"]["range"],
+            true
         );
+        assert_ne!(init["capabilities"]["inlayHintProvider"], Value::Null);
+        client.capabilities = init["capabilities"].clone();
         client.notify("initialized", json!({}));
         client
     }
@@ -562,4 +573,144 @@ fn php_single_file_root_discovery_attaches_filesystem_watcher() {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+fn decoded_php_tokens(tokens: &Value) -> Vec<(u32, u32, u32, u32, u32)> {
+    let mut line = 0;
+    let mut start = 0;
+    tokens["data"]
+        .as_array()
+        .unwrap()
+        .chunks_exact(5)
+        .map(|token| {
+            let delta = token[0].as_u64().unwrap() as u32;
+            line += delta;
+            start = if delta == 0 {
+                start + token[1].as_u64().unwrap() as u32
+            } else {
+                token[1].as_u64().unwrap() as u32
+            };
+            (
+                line,
+                start,
+                token[2].as_u64().unwrap() as u32,
+                token[3].as_u64().unwrap() as u32,
+                token[4].as_u64().unwrap() as u32,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn php_semantic_tokens_encode_utf16_ranges_and_split_multiline_comments() {
+    let text =
+        "<?php\r\n/** Doc\r\n * comment */\r\nclass Demo {}\r\n$emoji = '😀'; $result = 42;\r\n";
+    let mut client = PhpClient::start(&[("main.php", text)]);
+    let uri = client.open("main.php");
+    let response = client.request(
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    let tokens = decoded_php_tokens(&response);
+    let legend = client.capabilities["semanticTokensProvider"]["legend"]["tokenTypes"]
+        .as_array()
+        .unwrap();
+    let comment = legend.iter().position(|t| t == "comment").unwrap() as u32;
+    let class = legend.iter().position(|t| t == "class").unwrap() as u32;
+    assert!(
+        tokens
+            .iter()
+            .any(|t| t.0 == 3 && t.1 == 6 && t.2 == 4 && t.3 == class),
+        "{tokens:?}"
+    );
+    assert!(tokens.iter().any(|t| t.0 == 1 && t.3 == comment));
+    assert!(tokens.iter().any(|t| t.0 == 2 && t.3 == comment));
+    for token in &tokens {
+        let length = text
+            .lines()
+            .nth(token.0 as usize)
+            .unwrap()
+            .encode_utf16()
+            .count() as u32;
+        assert!(
+            token.2 > 0 && token.1 + token.2 <= length,
+            "multiline token: {token:?}"
+        );
+    }
+    for pair in tokens.windows(2) {
+        assert!(
+            pair[0].0 < pair[1].0 || pair[0].1 + pair[0].2 <= pair[1].1,
+            "overlapping tokens: {pair:?}"
+        );
+    }
+    let line = text.lines().nth(4).unwrap();
+    let start = line[..line.find("$result").unwrap()].encode_utf16().count();
+    let response = client.request("textDocument/semanticTokens/range", json!({"textDocument": {"uri": uri}, "range": {"start": {"line": 4, "character": start}, "end": {"line": 4, "character": start + 7}}}));
+    let ranged = decoded_php_tokens(&response);
+    assert_eq!(ranged.len(), 1, "{ranged:?}");
+    assert_eq!(
+        (ranged[0].0, ranged[0].1, ranged[0].2),
+        (4, start as u32, 7)
+    );
+}
+
+#[test]
+fn php_inlay_hints_use_native_signatures_utf16_positions_and_requested_range() {
+    let text = "<?php\nfunction greet(string $name): string { return $name; }\n$emoji = '😀'; $result = greet('Ada');\n";
+    let mut client = PhpClient::start(&[("main.php", text)]);
+    let uri = client.open("main.php");
+    let line = text.lines().nth(2).unwrap();
+    let argument = line[..line.find("'Ada'").unwrap()].encode_utf16().count();
+    let hints = client.request("textDocument/inlayHint", json!({"textDocument": {"uri": uri}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 3, "character": 0}}}));
+    assert!(
+        hints
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["label"] == "name:"
+                && h["kind"] == 2
+                && h["position"] == json!({"line": 2, "character": argument})),
+        "{hints}"
+    );
+    assert!(
+        hints
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["label"] == ": string" && h["kind"] == 1),
+        "{hints}"
+    );
+    let ranged = client.request("textDocument/inlayHint", json!({"textDocument": {"uri": uri}, "range": {"start": {"line": 2, "character": argument}, "end": {"line": 2, "character": argument + 1}}}));
+    assert_eq!(ranged.as_array().unwrap().len(), 1, "{ranged}");
+    assert_eq!(ranged[0]["label"], "name:");
+}
+
+#[test]
+fn php_presentation_respects_client_tokens_and_disabled_hints() {
+    let mut settings = rustphp_settings::Settings::default();
+    settings.editor.show_inlay_hints = false;
+    let client_caps = json!({"textDocument": {"semanticTokens": {"requests": {"full": true, "range": true}, "tokenTypes": ["keyword", "function"], "tokenModifiers": [], "formats": ["relative"]}}});
+    let mut client = PhpClient::start_configured(
+        &[(
+            "main.php",
+            "<?php\nfunction greet(string $name): string { return $name; }\ngreet('Ada');\n",
+        )],
+        true,
+        Some(settings),
+        Some(client_caps),
+    );
+    let uri = client.open("main.php");
+    let response = client.request(
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    let tokens = decoded_php_tokens(&response);
+    assert!(!tokens.is_empty());
+    assert!(tokens.iter().any(|t| t.3 == 2), "{tokens:?}");
+    assert!(
+        tokens.iter().all(|t| (t.3 == 8 || t.3 == 2) && t.4 == 0),
+        "{tokens:?}"
+    );
+    let hints = client.request("textDocument/inlayHint", json!({"textDocument": {"uri": uri}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 4, "character": 0}}}));
+    assert_eq!(hints, json!([]));
 }

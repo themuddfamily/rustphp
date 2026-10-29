@@ -284,6 +284,9 @@ impl Server {
             next_request_id: 0,
             php: crate::php::PhpState::new(php_style, php_cache),
         };
+        server
+            .php
+            .configure_client(&init.capabilities, &server.config.settings);
         (server, task_rx)
     }
 
