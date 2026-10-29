@@ -6,6 +6,7 @@
 
 pub mod cms;
 pub mod completion;
+pub mod create_guard;
 pub mod db;
 pub mod docs;
 pub mod doctrine;

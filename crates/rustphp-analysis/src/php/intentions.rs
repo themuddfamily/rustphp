@@ -710,7 +710,20 @@ impl Cx<'_> {
 
     // ----- create from usage ----------------------------------------------------------------
 
+    fn writable_create_path(&self, path: &Path) -> bool {
+        let facts = self.options.composer.as_deref();
+        rustphp_semantic::php::create_guard::writable_target(
+            path,
+            facts.map(|facts| facts.root.as_path()),
+            &self.options.root_prefixes,
+            facts.map(|facts| facts.vendor_dir.as_path()),
+        )
+    }
+
     fn create_intentions(&mut self, start: &PhpSyntaxNode, out: &mut Vec<PhpIntention>) {
+        if !self.writable_create_path(self.path) {
+            return;
+        }
         let Some(node) = start.ancestors().find(|a| {
             matches!(
                 kind(a),
@@ -937,21 +950,16 @@ impl Cx<'_> {
         let [class] = classes.as_slice() else {
             return None;
         };
-        if class.location.path == self.path {
+        let path = &class.location.path;
+        if !self.writable_create_path(path) {
+            return None;
+        }
+        if path == self.path {
             return Some(ClassSite {
                 path: self.path.to_path_buf(),
                 node: super::signature::declaration_at(&self.root, class.location.range)?,
                 text: self.text.to_string(),
             });
-        }
-        let path = &class.location.path;
-        if path.components().any(|c| {
-            matches!(
-                c.as_os_str().to_str(),
-                Some("vendor" | "stubs" | "rustphp-stubs")
-            )
-        }) {
-            return None;
         }
         let parse = self.db.parse(path)?;
         let root = parse.syntax_node();
@@ -1055,15 +1063,30 @@ impl Cx<'_> {
 
     fn create_class_file(&self, fqn: &str) -> Option<PhpIntention> {
         let facts = self.options.composer.as_ref()?;
-        let (prefix, dir) = facts
-            .psr4
+        let (prefix, dir) = self
+            .options
+            .root_prefixes
             .iter()
-            .filter(|(p, _, _)| {
-                let p = p.trim_matches('\\');
-                p.is_empty() || fqn.starts_with(&format!("{p}\\"))
+            .map(|(prefix, dir)| (prefix.as_str(), dir, true))
+            .chain(
+                facts
+                    .psr4
+                    .iter()
+                    .filter(|(_, dir, _)| {
+                        !self
+                            .options
+                            .root_prefixes
+                            .iter()
+                            .any(|(_, configured)| configured == dir)
+                    })
+                    .map(|(prefix, dir, _)| (prefix.as_str(), dir, false)),
+            )
+            .filter(|(prefix, _, _)| {
+                let prefix = prefix.trim_matches('\\');
+                prefix.is_empty() || fqn.starts_with(&format!("{prefix}\\"))
             })
-            .max_by_key(|(p, _, _)| p.len())
-            .map(|(p, d, _)| (p.trim_matches('\\').to_string(), d.clone()))?;
+            .max_by_key(|(prefix, _, configured)| (prefix.trim_matches('\\').len(), *configured))
+            .map(|(prefix, dir, _)| (prefix.trim_matches('\\').to_string(), dir.clone()))?;
         let rest = if prefix.is_empty() {
             fqn
         } else {
@@ -1076,6 +1099,9 @@ impl Cx<'_> {
         }
         let short = parts.last()?;
         path.push(format!("{short}.php"));
+        if !self.writable_create_path(&path) || path.exists() || self.db.text(&path).is_some() {
+            return None;
+        }
         let namespace = fqn.rsplit_once('\\').map(|(ns, _)| ns.to_string());
         let content = match namespace {
             Some(ns) => format!("<?php\n\nnamespace {ns};\n\nclass {short}\n{{\n}}\n"),
