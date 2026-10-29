@@ -127,7 +127,7 @@ fn external_source_path(path: &std::path::Path) -> bool {
 }
 
 /// A declaration with known dispatch, either local or a uniquely indexed
-/// project function whose documented throws are available across one file edge.
+/// project function or non-overridable method with documented throws.
 struct LocalCallee {
     name_range: TextRange,
     throws: Vec<String>,
@@ -135,6 +135,22 @@ struct LocalCallee {
 }
 
 impl Cx<'_> {
+    fn indexed_project_path(&self, path: &std::path::Path) -> bool {
+        let project_owned = self.options.composer.as_ref().is_some_and(|facts| {
+            self.path.starts_with(&facts.root) && path.starts_with(&facts.root)
+        }) || self
+            .options
+            .root_prefixes
+            .iter()
+            .any(|(_, root)| self.path.starts_with(root) && path.starts_with(root));
+        project_owned
+            && self.path.is_absolute()
+            && path.is_absolute()
+            && path.extension().and_then(|extension| extension.to_str()) == Some("php")
+            && !external_source_path(self.path)
+            && !external_source_path(path)
+    }
+
     /// Dynamic receivers, inherited methods and overridable methods cannot
     /// identify which declaration will run, so they do not enter the call tree.
     fn local_callee(&mut self, node: &PhpSyntaxNode) -> Option<LocalCallee> {
@@ -155,19 +171,7 @@ impl Cx<'_> {
             // project root is stable. Library/stub paths, duplicate declarations
             // and namespace/global ambiguity are skipped.
             let path = function.location.path.as_path();
-            let project_owned = self.options.composer.as_ref().is_some_and(|facts| {
-                self.path.starts_with(&facts.root) && path.starts_with(&facts.root)
-            }) || self
-                .options
-                .root_prefixes
-                .iter()
-                .any(|(_, root)| self.path.starts_with(root) && path.starts_with(root));
-            if !project_owned
-                || !self.path.is_absolute()
-                || !path.is_absolute()
-                || path.extension().and_then(|extension| extension.to_str()) != Some("php")
-                || external_source_path(self.path)
-                || external_source_path(path)
+            if !self.indexed_project_path(path)
                 || candidates
                     .iter()
                     .take(8)
@@ -206,7 +210,49 @@ impl Cx<'_> {
                 return None;
             };
             if object.syntax().text() != "$this" {
-                return None;
+                // A precise, non-null named receiver is required: no unions,
+                // interfaces, late-static receivers or inferred mixed types.
+                let super::PhpType::Named { fqn, .. } = self.type_of(object.syntax())? else {
+                    return None;
+                };
+                let indexed = self.db.source().class_files(&fqn);
+                if indexed.len() != 1
+                    || indexed[0].as_path() == self.path
+                    || !self.indexed_project_path(&indexed[0])
+                {
+                    return None;
+                }
+                let model = self.db.file_model(&indexed[0])?;
+                let mut classes = model
+                    .classes
+                    .iter()
+                    .filter(|class| class.fqn.eq_ignore_ascii_case(&fqn));
+                let class = classes.next()?;
+                if classes.next().is_some() {
+                    return None;
+                }
+                let method_name = name.name();
+                let method = class.method(&method_name)?;
+                if method.magic
+                    || method.is_abstract
+                    || method.is_static
+                    || method.visibility != super::Visibility::Public
+                    || (!class.is_final && !method.is_final)
+                    || method.location.path.as_path() != indexed[0].as_path()
+                    || class
+                        .methods
+                        .iter()
+                        .filter(|candidate| candidate.name.eq_ignore_ascii_case(&method_name))
+                        .count()
+                        != 1
+                {
+                    return None;
+                }
+                return Some(LocalCallee {
+                    name_range: method.location.range,
+                    throws: method.throws.clone(),
+                    same_file: false,
+                });
             }
             let class = self.enclosing_class(node)?;
             let method = class.method(&name.name())?;
@@ -229,7 +275,7 @@ impl Cx<'_> {
     }
 
     /// Follow at most four call edges, with only one final indexed cross-file
-    /// function edge. A shared 256-declaration budget and path-local visited
+    /// function or non-overridable method edge. A shared 256-declaration budget and path-local visited
     /// set stop cycles; nested catches stop each propagated exception.
     fn propagated_throws(
         &mut self,
