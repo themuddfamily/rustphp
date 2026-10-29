@@ -1282,6 +1282,132 @@ fn declarations(file: &File, first: &str) -> Vec<SymbolEntry> {
     out
 }
 
+const ATTRIBUTE_CLASS: u64 = 1;
+const ATTRIBUTE_FUNCTION: u64 = 2;
+const ATTRIBUTE_METHOD: u64 = 4;
+const ATTRIBUTE_PROPERTY: u64 = 8;
+const ATTRIBUTE_CONSTANT: u64 = 16;
+const ATTRIBUTE_PARAMETER: u64 = 32;
+const ATTRIBUTE_ALL: u64 = 63;
+
+fn attribute_site(file: &File) -> Option<u64> {
+    let token = significant_token_at(file.root, TextSize::new((file.offset + 1) as u32))?;
+    let group = token
+        .parent_ancestors()
+        .find(|node| kind_of(node) == Some(N::AttributeGroup))?;
+    let target = group.parent()?;
+    match kind_of(&target)? {
+        N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl => Some(ATTRIBUTE_CLASS),
+        N::FunctionDecl => Some(ATTRIBUTE_FUNCTION),
+        N::MethodDecl => Some(ATTRIBUTE_METHOD),
+        N::PropertyDecl => Some(ATTRIBUTE_PROPERTY),
+        N::ConstDecl | N::ClassConstDecl | N::EnumCase => Some(ATTRIBUTE_CONSTANT),
+        N::Param => Some(ATTRIBUTE_PARAMETER),
+        _ => None,
+    }
+}
+
+/// Only literal target masks and builtin `Attribute::TARGET_*` constants are
+/// deterministic; unknown expressions leave the target unrestricted.
+fn attribute_target_flags(text: &str, names: &NameContext) -> Option<u64> {
+    let text = text.trim();
+    if let Ok(mask) = text.parse::<u64>() {
+        return (mask <= 127).then_some(mask);
+    }
+    let mut mask = 0;
+    let parts: Vec<_> = text.split('|').collect();
+    if parts.len() > 8 {
+        return None;
+    }
+    for part in parts {
+        let (owner, constant) = part.trim().split_once("::")?;
+        if !names
+            .resolve_class_name(owner.trim())
+            .eq_ignore_ascii_case("Attribute")
+        {
+            return None;
+        }
+        mask |= match constant.trim() {
+            "TARGET_CLASS" => ATTRIBUTE_CLASS,
+            "TARGET_FUNCTION" => ATTRIBUTE_FUNCTION,
+            "TARGET_METHOD" => ATTRIBUTE_METHOD,
+            "TARGET_PROPERTY" => ATTRIBUTE_PROPERTY,
+            "TARGET_CLASS_CONSTANT" => ATTRIBUTE_CONSTANT,
+            "TARGET_PARAMETER" => ATTRIBUTE_PARAMETER,
+            "TARGET_ALL" => ATTRIBUTE_ALL,
+            "IS_REPEATABLE" => 64,
+            _ => return None,
+        };
+    }
+    Some(mask)
+}
+
+/// A known class is an attribute only if its declaration bears the builtin
+/// `#[Attribute]` marker (possibly imported under an alias).
+fn attribute_class(file: &File, fqn: &str, site: Option<u64>) -> bool {
+    let Some(class) = file
+        .db
+        .class(fqn)
+        .filter(|class| class.kind == ClassKind::Class)
+    else {
+        return false;
+    };
+    let Some(parse) = file.db.parse(&class.location.path) else {
+        return false;
+    };
+    let root = parse.syntax_node();
+    let Some(decl) = root
+        .covering_element(class.location.range)
+        .ancestors()
+        .find_map(ast::ClassLike::cast)
+    else {
+        return false;
+    };
+    let names = NameContext::at(&root, decl.syntax().text_range().start());
+    for marker in decl.attributes().flat_map(|group| group.attributes()) {
+        let Some(name) = marker.name() else {
+            continue;
+        };
+        if !names
+            .resolve_class_name(&super::names::compact_text(name.syntax()))
+            .eq_ignore_ascii_case("Attribute")
+        {
+            continue;
+        }
+        let flags = marker.args().and_then(|args| {
+            args.args()
+                .find(|arg| {
+                    arg.name()
+                        .is_none_or(|name| name.name().eq_ignore_ascii_case("flags"))
+                })
+                .and_then(|arg| arg.value())
+                .and_then(|value| {
+                    attribute_target_flags(&super::names::compact_text(value.syntax()), &names)
+                })
+        });
+        // No arguments means PHP's default TARGET_ALL. An unrecognized mask
+        // cannot safely exclude the class from this target.
+        return site.is_none_or(|target| flags.unwrap_or(ATTRIBUTE_ALL) & target != 0);
+    }
+    false
+}
+
+fn attribute_aliases(file: &File, word: &Word, out: &mut PhpCompletion) {
+    let site = attribute_site(file);
+    let typed = word.ident.to_ascii_lowercase();
+    for (alias, fqn) in &file.unit.names.classes {
+        if !matches_prefix(alias, &typed)
+            || excluded(fqn, file.options)
+            || !attribute_class(file, fqn, site)
+        {
+            continue;
+        }
+        let mut candidate = item(alias, CompletionKind::Class, fqn.clone(), alias.clone());
+        candidate.priority = 5;
+        out.push(candidate, None);
+    }
+}
+
 fn wants(role: Names, kind: SymbolKind) -> bool {
     use SymbolKind as S;
     match role {
@@ -1405,6 +1531,9 @@ fn names_completion(
         qualified_completion(file, role, word, out);
         return;
     }
+    if role == Names::Attribute {
+        attribute_aliases(file, word, out);
+    }
     let first: String = word.ident.chars().take(1).collect();
     let decls = declarations(file, &first);
     let lower = word.ident.to_lowercase();
@@ -1418,7 +1547,8 @@ fn names_completion(
                 .chain(names.constants.values())
                 .any(|v| v.eq_ignore_ascii_case(&e.fqn))
     };
-    let wide = file.options.second_press
+    let wide = role == Names::Attribute
+        || file.options.second_press
         || (!word.ident.is_empty()
             && !decls.iter().any(|e| {
                 wants(role, e.kind)
@@ -1430,12 +1560,30 @@ fn names_completion(
         out.more_on_second_press = true;
     }
     let lookup_ctor = decls.iter().filter(|e| wants(role, e.kind)).count() <= 40;
+    let site = (role == Names::Attribute)
+        .then(|| attribute_site(file))
+        .flatten();
+    let mut attribute_candidates = 0;
     for e in &decls {
         if !wants(role, e.kind) || (!wide && !first_tier(e)) {
             continue;
         }
         if !word.ident.is_empty() && !matches_prefix(e.name(), &lower) {
             continue;
+        }
+        if role == Names::Attribute {
+            attribute_candidates += 1;
+            if attribute_candidates > 512 {
+                break;
+            }
+            if e.kind != SymbolKind::Class || !attribute_class(file, &e.fqn, site) {
+                continue;
+            }
+            if names.classes.iter().any(|(alias, fqn)| {
+                alias != &e.name().to_ascii_lowercase() && fqn.eq_ignore_ascii_case(&e.fqn)
+            }) {
+                continue;
+            }
         }
         let deprecated = if e.deprecated { " (deprecated)" } else { "" };
         match e.kind {
@@ -1568,8 +1716,17 @@ fn qualified_completion(file: &File, role: Names, word: &Word, out: &mut PhpComp
         }
     };
     let lower_ns = namespace.to_ascii_lowercase();
+    let site = (role == Names::Attribute)
+        .then(|| attribute_site(file))
+        .flatten();
     let mut subspaces: Vec<String> = Vec::new();
-    for e in file.db.source().symbols("", usize::MAX) {
+    let mut attribute_candidates = 0;
+    let entries = if role == Names::Attribute {
+        declarations(file, "")
+    } else {
+        file.db.source().symbols("", usize::MAX)
+    };
+    for e in entries {
         if excluded(&e.fqn, file.options) {
             continue;
         }
@@ -1584,6 +1741,18 @@ fn qualified_completion(file: &File, role: Names, word: &Word, out: &mut PhpComp
         };
         if !inside {
             continue;
+        }
+        if role == Names::Attribute {
+            if e.kind != SymbolKind::Class {
+                continue;
+            }
+            attribute_candidates += 1;
+            if attribute_candidates > 512 {
+                break;
+            }
+            if !attribute_class(file, &e.fqn, site) {
+                continue;
+            }
         }
         let rest = if lower_ns.is_empty() {
             &e.fqn[..]
