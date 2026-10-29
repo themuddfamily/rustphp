@@ -11,6 +11,24 @@ use super::*;
 use rustphp_semantic::php::completion::{self, CompletionOptions};
 use rustphp_semantic::php::db::{IndexHandle, IndexSource, MemorySource, PhpDb};
 
+/// Match lookup labels against the method name while the replacement range
+/// also covers its declaration header (visibility/static/reference contract).
+pub(super) fn method_match_prefix(prefix: &str) -> &str {
+    if !prefix
+        .split(|c| !rustphp_core::is_ident_continue(c))
+        .any(|word| word == "function")
+    {
+        return prefix;
+    }
+    let start = prefix
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| rustphp_core::is_ident_continue(*c))
+        .last()
+        .map_or(prefix.len(), |(at, _)| at);
+    &prefix[start..]
+}
+
 impl IndexHandle for crate::php_index::PhpIndexBuild {
     fn php_index(&self) -> &rustphp_index::php::PhpIndex {
         &self.index
@@ -131,7 +149,17 @@ impl IdeApp {
         smart: bool,
     ) -> CompletionOptions {
         let auto = &self.settings.editor.preferences.php_auto_import;
+        let level = self
+            .project
+            .as_ref()
+            .map(|project| {
+                rustphp_project::php::project_settings::PhpProjectSettings::load(&project.root)
+                    .effective_level(&project.root)
+            })
+            .unwrap_or_default();
+        let (major, minor) = level.version();
         CompletionOptions {
+            php_version: (major as u8, minor as u8),
             explicit,
             second_press: second,
             smart,
@@ -176,7 +204,9 @@ impl IdeApp {
         let mut items = result.items;
         let mut imports = result.imports;
         // Plugin completion contributors for this context.
-        let typed = text[usize::from(result.prefix_start).min(offset)..offset].to_lowercase();
+        let typed =
+            method_match_prefix(&text[usize::from(result.prefix_start).min(offset)..offset])
+                .to_lowercase();
         for item in self.plugin_php_completions(&result.context, &result.receiver) {
             if typed.is_empty() || item.label.to_lowercase().contains(&typed) {
                 items.push(item);
@@ -431,6 +461,61 @@ mod tests {
         app.tabs[i]
             .state
             .set_carets(vec![crate::editor::Caret::at(TextSize::new(offset as u32))]);
+    }
+
+    #[test]
+    fn method_lookup_matches_name_but_replaces_complete_declaration_header() {
+        for explicit in [false, true] {
+            let code = "<?php class Example { private function __ca }";
+            let (mut app, _dir) = php_app(code);
+            app.settings.completion.case_sensitive = true;
+            let offset = code.find("__ca").unwrap() + "__ca".len();
+            caret_at(&mut app, offset);
+            assert!(app.open_php_completion(explicit, false));
+            assert!(app.completion.visible);
+            let index = app
+                .completion
+                .items
+                .iter()
+                .position(|item| item.label == "__callStatic")
+                .unwrap();
+            assert_eq!(
+                usize::from(app.completion.prefix_start),
+                code.find("private").unwrap()
+            );
+            app.completion.selected = index;
+            app.accept_completion(false);
+            let text = app.tabs[app.active.unwrap()].state.doc.text();
+            assert!(
+                text.contains(
+                    "public static function __callStatic(string $name, array $arguments): mixed"
+                ),
+                "{text}"
+            );
+            assert!(!text.contains("private function"), "{text}");
+        }
+        assert_eq!(method_match_prefix("protected static function &sel"), "sel");
+        assert_eq!(method_match_prefix("function "), "");
+        assert_eq!(method_match_prefix("ordinary"), "ordinary");
+    }
+
+    #[test]
+    fn native_completion_options_use_project_language_level() {
+        let (app, dir) = php_app("<?php class Example { function }");
+        let mut project = rustphp_project::php::project_settings::PhpProjectSettings::default();
+        project.language_level = rustphp_project::php::PhpLanguageLevel::Php56;
+        project.synchronize_with_composer = false;
+        project.save(dir.path()).unwrap();
+        assert_eq!(
+            app.php_completion_options(true, false, false).php_version,
+            (5, 6)
+        );
+        project.language_level = rustphp_project::php::PhpLanguageLevel::Php85;
+        project.save(dir.path()).unwrap();
+        assert_eq!(
+            app.php_completion_options(true, false, false).php_version,
+            (8, 5)
+        );
     }
 
     const CODE: &str = "<?php\nnamespace App;\n\nclass User {\n    /** The display name. */\n    public function name(string $format = 'full'): string { return ''; }\n}\n\nclass Repo {\n    public function find(int $id, bool $lock = false): User {}\n}\n\n$repo = new Repo();\n$user = $repo->find(1);\n$user->\n";
