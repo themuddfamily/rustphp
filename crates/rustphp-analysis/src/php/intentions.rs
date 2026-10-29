@@ -40,6 +40,8 @@ use super::{Cx, N, Options, kind, name_text, own_descendants};
 mod conversions;
 #[path = "intentions_match_switch.rs"]
 mod match_switch;
+#[path = "intentions_strings.rs"]
+mod string_forms;
 
 /// A class declaration and the text of its file.
 struct ClassSite {
@@ -2170,92 +2172,7 @@ impl Cx<'_> {
         token: &PhpSyntaxToken,
         out: &mut Vec<PhpIntention>,
     ) {
-        let indent = line_indent(self.text, token.text_range().start());
-        let doc = |marker: &str, body: &str| -> String {
-            let lines: Vec<String> = body
-                .split('\n')
-                .map(|l| {
-                    if l.is_empty() {
-                        String::new()
-                    } else {
-                        format!("{indent}    {l}")
-                    }
-                })
-                .collect();
-            format!("{marker}\n{}\n{indent}    TEXT", lines.join("\n"))
-        };
-        if let Some(interp) = start
-            .ancestors()
-            .find(|a| kind(a) == Some(N::InterpolatedString))
-        {
-            // Parts: literal text and embedded expressions.
-            let mut parts: Vec<String> = Vec::new();
-            let mut literal = String::new();
-            let flush = |literal: &mut String, parts: &mut Vec<String>| {
-                if !literal.is_empty() {
-                    if literal.contains('\\') {
-                        parts.push(format!("\"{literal}\""));
-                    } else {
-                        parts.push(format!("'{}'", literal.replace('\'', "\\'")));
-                    }
-                    literal.clear();
-                }
-            };
-            for element in interp.children_with_tokens() {
-                match element {
-                    rustphp_syntax::rowan::NodeOrToken::Token(t) => match t.kind().token() {
-                        Some(T::EncapsedAndWhitespace) => literal.push_str(t.text()),
-                        Some(T::DoubleQuote | T::CurlyOpen | T::RBrace) => {}
-                        _ => {}
-                    },
-                    rustphp_syntax::rowan::NodeOrToken::Node(n) => {
-                        flush(&mut literal, &mut parts);
-                        let text = trimmed(&n).1;
-                        let text = text
-                            .trim_start_matches('{')
-                            .trim_end_matches('}')
-                            .to_string();
-                        parts.push(text);
-                    }
-                }
-            }
-            flush(&mut literal, &mut parts);
-            if parts.len() > 1 {
-                out.push(edit(
-                    "Convert interpolation to concatenation",
-                    vec![(interp.text_range(), parts.join(" . "))],
-                ));
-            }
-            let inner = &self.text[interp.text_range()];
-            if inner.len() >= 2 && !inner.contains('\n') {
-                let body = inner[1..inner.len() - 1].replace("\\\"", "\"");
-                out.push(edit(
-                    "Convert to heredoc",
-                    vec![(interp.text_range(), doc("<<<TEXT", &body))],
-                ));
-            }
-            return;
-        }
-        if token.kind().token() == Some(T::ConstantEncapsedString) && token.text().len() >= 2 {
-            let text = token.text();
-            let inner = &text[1..text.len() - 1];
-            if inner.contains('\n') {
-                return;
-            }
-            if text.starts_with('\'') {
-                let body = inner.replace("\\'", "'").replace("\\\\", "\\");
-                out.push(edit(
-                    "Convert to nowdoc",
-                    vec![(token.text_range(), doc("<<<'TEXT'", &body))],
-                ));
-            } else {
-                let body = inner.replace("\\\"", "\"");
-                out.push(edit(
-                    "Convert to heredoc",
-                    vec![(token.text_range(), doc("<<<TEXT", &body))],
-                ));
-            }
-        }
+        string_forms::collect(self, start, token, out);
     }
 
     fn array_syntax(&self, node: &PhpSyntaxNode, out: &mut Vec<PhpIntention>) {
