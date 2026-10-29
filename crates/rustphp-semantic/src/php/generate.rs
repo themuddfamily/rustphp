@@ -13,6 +13,12 @@ use super::model::{ClassKind, MethodInfo, Visibility};
 use super::names::NameContext;
 use super::signature::{param_text, short_type};
 use super::types::PhpType;
+#[path = "generate_signature.rs"]
+mod native;
+pub use native::{
+    accessors_checked, constructor_checked, method_stubs_checked, native_method_signature,
+    to_string_checked, NativeMethodSignature, NativeParameter,
+};
 
 fn kind(node: &PhpSyntaxNode) -> Option<N> {
     node.kind().node()
@@ -387,6 +393,17 @@ pub fn constructor_with(
     options: &GenerateOptions,
     render: TemplateRenderer,
 ) -> Vec<(TextRange, String)> {
+    constructor_impl(facts, fields, parent_params, None, options, render)
+}
+
+fn constructor_impl(
+    facts: &ClassFacts,
+    fields: &[String],
+    parent_params: Option<&[super::model::ParamInfo]>,
+    native_parent: Option<&[NativeParameter]>,
+    options: &GenerateOptions,
+    render: TemplateRenderer,
+) -> Vec<(TextRange, String)> {
     let u = &facts.unit;
     let chosen: Vec<&Field> = facts
         .fields
@@ -394,13 +411,63 @@ pub fn constructor_with(
         .filter(|f| fields.contains(&f.name) && !f.is_static)
         .collect();
     let mut params: Vec<String> = Vec::new();
+    let mut optional_params = Vec::new();
+    let mut variadic_params = Vec::new();
+    let promoted_names: Vec<String> = chosen
+        .iter()
+        .filter(|f| options.promoted && f.single && !f.has_default)
+        .map(|f| f.name.clone())
+        .collect();
+    let mut field_parameters = Vec::new();
+    for f in &chosen {
+        let promoted = options.promoted && f.single && !f.has_default;
+        let mut name = if promoted {
+            f.name.clone()
+        } else {
+            lcfirst(strip_prefix(&f.name, &options.prefixes))
+        };
+        if name.is_empty() {
+            name = f.name.clone();
+        }
+        let base = name.clone();
+        let mut suffix = 2;
+        while !promoted && (promoted_names.contains(&name) || field_parameters.contains(&name)) {
+            name = format!("{base}{suffix}");
+            suffix += 1;
+        }
+        field_parameters.push(name);
+    }
+    let mut used = field_parameters.clone();
+    used.extend(chosen.iter().map(|f| f.name.clone()));
     let mut doc: Vec<String> = Vec::new();
     let mut body: Vec<String> = Vec::new();
     let mut edits = Vec::new();
     if let (true, Some(parent)) = (options.parent_call, parent_params) {
         let mut args = Vec::new();
-        for p in parent {
-            params.push(param_text(p, &facts.names));
+        for (index, original) in parent.iter().enumerate() {
+            let mut p = original.clone();
+            let base = p.name.clone();
+            let mut suffix = 2;
+            while used.contains(&p.name) {
+                p.name = format!("{base}{suffix}");
+                suffix += 1;
+            }
+            used.push(p.name.clone());
+            let rendered = native_parent
+                .and_then(|ps| ps.get(index))
+                .map(|n| {
+                    let mut n = n.clone();
+                    n.name = p.name.clone();
+                    n.render()
+                })
+                .unwrap_or_else(|| param_text(&p, &facts.names));
+            if p.variadic {
+                variadic_params.push(rendered);
+            } else if p.has_default {
+                optional_params.push(rendered);
+            } else {
+                params.push(rendered);
+            }
             args.push(format!(
                 "{}${}",
                 if p.variadic { "..." } else { "" },
@@ -416,8 +483,8 @@ pub fn constructor_with(
         }
         body.push(format!("parent::__construct({});", args.join(", ")));
     }
-    for f in &chosen {
-        let pname = lcfirst(strip_prefix(&f.name, &options.prefixes));
+    for (index, f) in chosen.iter().enumerate() {
+        let pname = &field_parameters[index];
         let ty = f.ty.clone().map(|t| format!("{t} ")).unwrap_or_default();
         if options.promoted && f.single && !f.has_default {
             let readonly = if f.readonly { "readonly " } else { "" };
@@ -436,6 +503,8 @@ pub fn constructor_with(
             ));
         }
     }
+    params.extend(optional_params);
+    params.extend(variadic_params);
     let mut code = String::new();
     if options.phpdoc && !doc.is_empty() {
         let vars = [
@@ -531,12 +600,25 @@ pub fn accessors_with(
     options: &GenerateOptions,
     render: TemplateRenderer,
 ) -> String {
+    accessors_impl(facts, fields, getters, setters, options, (8, 4), render)
+}
+
+fn accessors_impl(
+    facts: &ClassFacts,
+    fields: &[String],
+    getters: bool,
+    setters: bool,
+    options: &GenerateOptions,
+    version: (u8, u8),
+    render: TemplateRenderer,
+) -> String {
     let u = &facts.unit;
     let mut out = String::new();
     for f in facts.fields.iter().filter(|f| fields.contains(&f.name)) {
         let base = ucfirst(strip_prefix(&f.name, &options.prefixes));
         let pname = lcfirst(&base);
         let ty = f.ty.clone();
+        let getter_ty = if version >= (7, 0) { ty.clone() } else { None };
         let target = if f.is_static {
             format!("self::${}", f.name)
         } else {
@@ -564,14 +646,17 @@ pub fn accessors_with(
                     ),
                     ("GET_OR_IS", getter[..getter.len() - base.len()].to_string()),
                     ("NAME", base.clone()),
-                    ("RETURN_TYPE", ty.clone().unwrap_or_default()),
+                    ("RETURN_TYPE", getter_ty.clone().unwrap_or_default()),
                     ("TYPE_HINT", ty.clone().unwrap_or_default()),
                     ("FIELD_NAME", f.name.clone()),
                 ];
                 match render("PHP Getter Method", &vars) {
                     Some(text) => out.push_str(&format!("\n{}\n", unit_indent(&text, u))),
                     None => {
-                        let ret = ty.as_ref().map(|t| format!(": {t}")).unwrap_or_default();
+                        let ret = getter_ty
+                            .as_ref()
+                            .map(|t| format!(": {t}"))
+                            .unwrap_or_default();
                         out.push_str(&format!(
                             "\npublic {stat}function {getter}(){ret}\n{{\n{u}return {target};\n}}\n"
                         ));
@@ -584,9 +669,12 @@ pub fn accessors_with(
             if !facts.methods.contains(&setter.to_ascii_lowercase()) {
                 let pty = ty.as_ref().map(|t| format!("{t} ")).unwrap_or_default();
                 let (ret, tail) = if options.fluent && !f.is_static {
-                    (": static", format!("\n{u}return $this;"))
+                    (
+                        if version >= (8, 0) { ": static" } else { "" },
+                        format!("\n{u}return $this;"),
+                    )
                 } else {
-                    (": void", String::new())
+                    (if version >= (7, 1) { ": void" } else { "" }, String::new())
                 };
                 let vars = [
                     (
@@ -598,14 +686,7 @@ pub fn accessors_with(
                         },
                     ),
                     ("NAME", base.clone()),
-                    (
-                        "RETURN_TYPE",
-                        if options.fluent && !f.is_static {
-                            "static".to_string()
-                        } else {
-                            "void".to_string()
-                        },
-                    ),
+                    ("RETURN_TYPE", ret.trim_start_matches(": ").to_string()),
                     (
                         "FLUENT_RETURN",
                         if options.fluent && !f.is_static {
@@ -691,6 +772,8 @@ pub struct Candidate {
     pub owner: String,
     pub owner_kind: ClassKind,
     pub method: MethodInfo,
+    /// Source-native signature rebound to this generation context.
+    pub native: NativeMethodSignature,
 }
 
 impl Candidate {
@@ -727,10 +810,14 @@ pub fn candidates(db: &PhpDb, facts: &ClassFacts, implement: bool) -> Vec<Candid
             if implement && !abstract_ {
                 continue;
             }
+            let Ok(native) = native_method_signature(db, &h.fqn, m, &facts.names, (8, 4)) else {
+                continue;
+            };
             out.push(Candidate {
                 owner: h.fqn.clone(),
                 owner_kind: h.kind,
                 method: m.clone(),
+                native,
             });
         }
     }
@@ -767,15 +854,20 @@ pub fn method_stubs_with(
     render: TemplateRenderer,
 ) -> String {
     let u = &facts.unit;
-    let names = &facts.names;
     let mut out = String::new();
     for c in chosen {
         let m = &c.method;
-        let params: Vec<String> = m.params.iter().map(|p| param_text(p, names)).collect();
-        let ret = m
-            .declared_return
+        let params: Vec<String> = c
+            .native
+            .params
+            .iter()
+            .map(NativeParameter::render)
+            .collect();
+        let ret = c
+            .native
+            .return_type
             .as_ref()
-            .map(|t| format!(": {}", short_type(t, names)))
+            .map(|t| format!(": {t}"))
             .unwrap_or_default();
         let visibility = match m.visibility {
             Visibility::Public => "public",
