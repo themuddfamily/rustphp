@@ -411,6 +411,23 @@ mod tests {
     const CODE: &str = "<?php\nnamespace App;\n\nclass User {\n    /** The display name. */\n    public function name(string $format = 'full'): string { return ''; }\n}\n\nclass Repo {\n    public function find(int $id, bool $lock = false): User {}\n}\n\n$repo = new Repo();\n$user = $repo->find(1);\n$user->\n";
 
     #[test]
+    fn php_smart_completion_uses_known_comparison_operand_type() {
+        let source = "<?php\nfunction compare(int $left, int $other, string $label): void { if ($left === ) {} }\n";
+        let (mut app, _dir) = php_app(source);
+        let at = source.find(" === ").unwrap() + " === ".len();
+        caret_at(&mut app, at);
+        app.open_smart_completion();
+        let labels: Vec<_> = app
+            .completion
+            .items
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect();
+        assert!(labels.contains(&"$other"), "{labels:?}");
+        assert!(!labels.contains(&"$label"), "{labels:?}");
+    }
+
+    #[test]
     fn default_php_completion_offers_postfix_on_an_incomplete_expression() {
         let source = "<?php\nfunction check(): void {\n    $value = 3;\n    $value.if\n}\n";
         let (mut app, _dir) = php_app(source);

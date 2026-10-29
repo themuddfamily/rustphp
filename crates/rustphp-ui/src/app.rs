@@ -4097,7 +4097,9 @@ impl IdeApp {
     /// Ctrl+Shift+Space: completion ranked by the expected type at the caret.
     #[cfg(not(feature = "python"))]
     fn open_smart_completion(&mut self) {
-        self.open_completion(true);
+        if !self.open_php_completion(true, true) {
+            self.open_completion(true);
+        }
     }
 
     #[cfg(feature = "python")]

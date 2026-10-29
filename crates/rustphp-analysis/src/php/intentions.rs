@@ -63,9 +63,13 @@ fn closure_use_edit(closure: &ast::Closure, name: &str) -> Option<(TextRange, St
         let close = tokens
             .iter()
             .rposition(|token| token.kind().token() == Some(T::RParen))?;
-        let separator = match tokens.get(close.checked_sub(1)?)?.kind().token() {
-            Some(T::LParen | T::Comma) => "",
-            _ => ", ",
+        let close_at = usize::from(tokens[close].text_range().start() - list.text_range().start());
+        let text = list.text().to_string();
+        let before = text.get(..close_at)?.trim_end();
+        let separator = if before.ends_with('(') || before.ends_with(',') {
+            ""
+        } else {
+            ", "
         };
         return Some((
             TextRange::empty(tokens[close].text_range().start()),
