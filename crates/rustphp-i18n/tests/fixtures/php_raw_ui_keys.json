@@ -328,6 +328,14 @@
     "Query",
     "Server (Settings › PHP › Servers)",
     "IDE key (session id)",
-    "DBGp proxy host:port"
+    "DBGp proxy host:port",
+    "Parameters",
+    "Type",
+    "Default",
+    "Value for existing calls",
+    "By reference",
+    "Variadic",
+    "Add parameter",
+    "The signature changed while this dialog was open. Reopen Change Signature."
   ]
 }

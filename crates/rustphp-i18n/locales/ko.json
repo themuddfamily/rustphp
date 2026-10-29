@@ -2819,5 +2819,13 @@
   "PHP interpreter": "PHP 인터프리터",
   "Project defaults": "프로젝트 기본값",
   "Inherit project defaults": "프로젝트 기본값 상속",
-  "Reset to project defaults": "프로젝트 기본값으로 재설정"
+  "Reset to project defaults": "프로젝트 기본값으로 재설정",
+  "Parameters": "매개변수",
+  "Type": "타입",
+  "Default": "기본값",
+  "Value for existing calls": "기존 호출에 사용할 값",
+  "By reference": "참조 전달",
+  "Variadic": "가변 인수",
+  "Add parameter": "매개변수 추가",
+  "The signature changed while this dialog was open. Reopen Change Signature.": "이 대화 상자가 열려 있는 동안 시그니처가 변경되었습니다. 시그니처 변경을 다시 여세요."
 }

@@ -2819,5 +2819,13 @@
   "PHP interpreter": "PHP 解释器",
   "Project defaults": "项目默认值",
   "Inherit project defaults": "继承项目默认值",
-  "Reset to project defaults": "重置为项目默认值"
+  "Reset to project defaults": "重置为项目默认值",
+  "Parameters": "参数",
+  "Type": "类型",
+  "Default": "默认值",
+  "Value for existing calls": "现有调用使用的值",
+  "By reference": "按引用传递",
+  "Variadic": "可变参数",
+  "Add parameter": "添加参数",
+  "The signature changed while this dialog was open. Reopen Change Signature.": "此对话框打开期间签名已发生更改。请重新打开“更改签名”。"
 }

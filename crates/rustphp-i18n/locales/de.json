@@ -2833,5 +2833,13 @@
   "PHP interpreter": "PHP-Interpreter",
   "Project defaults": "Projektstandardwerte",
   "Inherit project defaults": "Projektstandardwerte übernehmen",
-  "Reset to project defaults": "Auf Projektstandardwerte zurücksetzen"
+  "Reset to project defaults": "Auf Projektstandardwerte zurücksetzen",
+  "Parameters": "Parameter",
+  "Type": "Typ",
+  "Default": "Standardwert",
+  "Value for existing calls": "Wert für vorhandene Aufrufe",
+  "By reference": "Per Referenz",
+  "Variadic": "Variadisch",
+  "Add parameter": "Parameter hinzufügen",
+  "The signature changed while this dialog was open. Reopen Change Signature.": "Die Signatur wurde geändert, während dieser Dialog geöffnet war. Öffnen Sie „Signatur ändern“ erneut."
 }

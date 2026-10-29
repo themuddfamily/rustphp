@@ -2819,5 +2819,13 @@
   "PHP interpreter": "PHP インタープリター",
   "Project defaults": "プロジェクトの既定値",
   "Inherit project defaults": "プロジェクトの既定値を継承",
-  "Reset to project defaults": "プロジェクトの既定値にリセット"
+  "Reset to project defaults": "プロジェクトの既定値にリセット",
+  "Parameters": "パラメーター",
+  "Type": "型",
+  "Default": "既定値",
+  "Value for existing calls": "既存の呼び出しで使う値",
+  "By reference": "参照渡し",
+  "Variadic": "可変長引数",
+  "Add parameter": "パラメーターを追加",
+  "The signature changed while this dialog was open. Reopen Change Signature.": "このダイアログを開いている間にシグネチャーが変更されました。「シグネチャーを変更」を開き直してください。"
 }
