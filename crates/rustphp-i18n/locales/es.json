@@ -2887,5 +2887,7 @@
   "Use interface where possible": "Usar la interfaz cuando sea posible",
   "Create reusable indexes for this project's PHP sources, bundled runtime stubs and installed Composer packages. Bundles stay on this computer.": "Crea índices reutilizables para los archivos PHP de este proyecto, los stubs de ejecución incluidos y los paquetes de Composer instalados. Los archivos permanecen en este equipo.",
   "Debugger engine:": "Motor de depuración:",
-  "Auto (detected debugger)": "Automático (depurador detectado)"
+  "Auto (detected debugger)": "Automático (depurador detectado)",
+  "Choose a PHP data source": "Elegir un origen de datos PHP",
+  "The data source changed; import again": "El origen de datos ha cambiado; impórtalo de nuevo"
 }

@@ -217,6 +217,10 @@
       "Use a parameter name or $this->field.",
       "Keep a forwarding method",
       "Namespace usages and matching PSR-4 directories will be moved."
+    ],
+    "app/php_console_ui.rs": [
+      "Choose a PHP data source",
+      "The data source changed; import again"
     ]
   },
   "additional_keys": [

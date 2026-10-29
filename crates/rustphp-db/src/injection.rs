@@ -2,6 +2,8 @@
 use crate::workspace::*;
 use anyhow::{bail, Result};
 use std::collections::BTreeMap;
+#[path = "laravel_config.rs"]
+mod laravel_config;
 /// Substitute user parameters only outside quoted strings, identifiers and comments.
 /// Values are explicit SQL literals, never identifiers or statement fragments.
 pub fn bind_user_parameters(
@@ -496,11 +498,52 @@ fn dotenv(text: &str) -> BTreeMap<String, String> {
 
 /// Data sources declared by the PHP project at `root`.
 pub fn php_data_sources(root: &std::path::Path) -> Vec<DetectedSource> {
+    php_data_sources_with_documents(root, &[])
+}
+
+/// The same static discovery over captured unsaved config/dotenv documents.
+pub fn php_data_sources_with_documents(
+    root: &std::path::Path,
+    documents: &[(std::path::PathBuf, String)],
+) -> Vec<DetectedSource> {
+    let read = |relative: &str| -> std::io::Result<Option<String>> {
+        let path = root.join(relative);
+        if let Some((_, text)) = documents.iter().find(|(candidate, _)| candidate == &path) {
+            return if text.len() <= 2 * 1024 * 1024 {
+                Ok(Some(text.clone()))
+            } else {
+                Err(std::io::Error::other(
+                    "Config input exceeds the static analysis limit",
+                ))
+            };
+        }
+        match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.len() > 2 * 1024 * 1024 => {
+                return Err(std::io::Error::other(
+                    "Config input exceeds the static analysis limit",
+                ))
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        }
+        match std::fs::read_to_string(path) {
+            Ok(text) if text.len() <= 2 * 1024 * 1024 => Ok(Some(text)),
+            Ok(_) => Err(std::io::Error::other(
+                "Config input exceeds the static analysis limit",
+            )),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    };
     let mut found = Vec::new();
     let mut env: BTreeMap<String, String> = BTreeMap::new();
     let mut origin_of: BTreeMap<String, String> = BTreeMap::new();
     for name in [".env", ".env.local"] {
-        if let Ok(text) = std::fs::read_to_string(root.join(name)) {
+        let Ok(text) = read(name) else {
+            return Vec::new();
+        };
+        if let Some(text) = text {
             for (k, v) in dotenv(&text) {
                 origin_of.insert(k.clone(), name.to_string());
                 env.insert(k, v);
@@ -525,7 +568,17 @@ pub fn php_data_sources(root: &std::path::Path) -> Vec<DetectedSource> {
             });
         }
     }
-    // Laravel.
+    // Actual config takes priority over the conventional .env heuristic.
+    // Unknown/dynamic config is never silently replaced by a guessed SQLite DB.
+    match read("config/database.php") {
+        Ok(Some(text)) => {
+            found.extend(laravel_config::sources(root, &text, &env));
+            return found;
+        }
+        Err(_) => return found,
+        Ok(None) => {}
+    }
+    // Laravel without a saved config file.
     let laravel = root.join("artisan").is_file() || root.join("config/database.php").is_file();
     if laravel {
         let connection = env

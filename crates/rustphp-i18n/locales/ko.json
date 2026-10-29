@@ -2859,5 +2859,7 @@
   "Use interface where possible": "가능한 곳에서 인터페이스 사용",
   "Create reusable indexes for this project's PHP sources, bundled runtime stubs and installed Composer packages. Bundles stay on this computer.": "이 프로젝트의 PHP 소스, 포함된 런타임 스텁 및 설치된 Composer 패키지에 재사용할 수 있는 인덱스를 만듭니다. 번들은 이 컴퓨터에 저장됩니다.",
   "Debugger engine:": "디버거 엔진:",
-  "Auto (detected debugger)": "자동 (감지된 디버거)"
+  "Auto (detected debugger)": "자동 (감지된 디버거)",
+  "Choose a PHP data source": "PHP 데이터 소스 선택",
+  "The data source changed; import again": "데이터 소스가 변경되었습니다. 다시 가져오세요"
 }

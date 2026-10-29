@@ -112,20 +112,80 @@ impl IdeApp {
         let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
             return;
         };
-        let found = rustphp_db::injection::php_data_sources(&root);
-        let Some(first) = found.first().cloned() else {
+        let found = self.detect_php_data_sources(&root);
+        if found.is_empty() {
             self.set_status("No data source in .env (DB_* / DATABASE_URL) or config/database.php");
             return;
-        };
-        self.db_panel.load(&root);
-        self.db_panel
-            .import_database_source(first.source.clone(), first.secret.clone());
-        self.bottom = Some(BottomTool::Database);
-        let names: Vec<String> = found
+        }
+        if found.len() == 1 {
+            self.open_detected_php_source(&root, found.into_iter().next().unwrap());
+            return;
+        }
+        let items = found
             .iter()
-            .map(|d| format!("{} from {}", d.source.name, d.origin))
-            .collect();
-        self.set_status(format!("Detected data sources: {}", names.join("; ")));
+            .map(|detected| (detected.source.name.clone(), detected.origin.clone()))
+            .collect::<Vec<_>>();
+        self.php_data_source_choices = Some((root, items.clone()));
+        self.choice = Some(ChoicePopup::new(
+            ChoiceKind::PhpDataSources,
+            crate::i18n::tr_static("Choose a PHP data source").into(),
+            items,
+        ));
+    }
+
+    fn detect_php_data_sources(&self, root: &Path) -> Vec<rustphp_db::injection::DetectedSource> {
+        let paths = [
+            root.join(".env"),
+            root.join(".env.local"),
+            root.join("config/database.php"),
+        ];
+        let mut documents = Vec::new();
+        for tab in &self.tabs {
+            let Some(path) = tab.state.path.as_ref().filter(|path| paths.contains(path)) else {
+                continue;
+            };
+            if usize::from(tab.state.doc.len()) > 2 * 1024 * 1024 {
+                return Vec::new();
+            }
+            documents.push((path.clone(), tab.state.doc.text()));
+        }
+        rustphp_db::injection::php_data_sources_with_documents(root, &documents)
+    }
+
+    pub(super) fn php_data_source_chosen(&mut self, index: usize) {
+        let Some((root, choices)) = self.php_data_source_choices.take() else {
+            return;
+        };
+        if self.project.as_ref().map(|project| &project.root) != Some(&root) {
+            return;
+        }
+        let Some((name, origin)) = choices.get(index) else {
+            return;
+        };
+        // Re-read current documents after the user chooses. The popup retains
+        // labels only, never credentials or stale connection settings.
+        let selected = self
+            .detect_php_data_sources(&root)
+            .into_iter()
+            .find(|source| &source.source.name == name && &source.origin == origin);
+        if let Some(source) = selected {
+            self.open_detected_php_source(&root, source);
+        } else {
+            self.set_status(crate::i18n::tr_static(
+                "The data source changed; import again",
+            ));
+        }
+    }
+
+    fn open_detected_php_source(
+        &mut self,
+        root: &Path,
+        detected: rustphp_db::injection::DetectedSource,
+    ) {
+        self.db_panel.load(root);
+        self.db_panel
+            .import_database_source(detected.source, detected.secret);
+        self.bottom = Some(BottomTool::Database);
     }
 }
 
@@ -152,6 +212,44 @@ mod tests {
             shell_quote("a b"),
             if cfg!(windows) { "\"a b\"" } else { "'a b'" }
         );
+    }
+
+    #[test]
+    fn detected_connections_offer_a_choice_without_retaining_credentials() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("config")).unwrap();
+        let path = root.path().join("config/database.php");
+        std::fs::write(&path, "<?php return ['connections'=>['one'=>['driver'=>'mysql','database'=>'one','password'=>'secret-fixture'],'two'=>['driver'=>'pgsql','database'=>'two']]];").unwrap();
+        let mut app = IdeApp::new(Settings::default(), Some(root.path().into()));
+        app.import_php_data_sources();
+        let choice = app.choice.as_ref().unwrap();
+        assert!(choice.kind == ChoiceKind::PhpDataSources);
+        assert_eq!(choice.items.len(), 2);
+        assert!(!format!("{:?}", choice.items).contains("secret-fixture"));
+        app.apply_choice(1);
+        assert!(app.php_data_source_choices.is_none());
+        assert!(app.bottom == Some(BottomTool::Database));
+    }
+
+    #[test]
+    fn datasource_choice_revalidates_unsaved_config_and_project_identity() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("config")).unwrap();
+        let path = root.path().join("config/database.php");
+        std::fs::write(&path, "<?php return ['connections'=>['one'=>['driver'=>'mysql','database'=>'one'],'two'=>['driver'=>'pgsql','database'=>'two']]];").unwrap();
+        let mut app = IdeApp::new(Settings::default(), Some(root.path().into()));
+        app.import_php_data_sources();
+        let mut state = EditorState::from_text("<?php return ['connections'=>[]];", Language::Php);
+        state.path = Some(path);
+        app.push_tab(state);
+        app.apply_choice(0);
+        assert!(app.bottom != Some(BottomTool::Database));
+        app.php_data_source_choices = Some((
+            root.path().join("other-project"),
+            vec![("one".into(), "old".into())],
+        ));
+        app.php_data_source_chosen(0);
+        assert!(app.bottom != Some(BottomTool::Database));
     }
 
     /// SQL in a PHP string: injected (highlighted as SQL), completed with

@@ -9,6 +9,7 @@ description = "RustPHP IDE: database tools backend (SQLite data sources, schema 
 [dependencies]
 rustphp-core.workspace = true
 rustphp-net.workspace = true
+rustphp-syntax.workspace = true
 anyhow.workspace = true
 log.workspace = true
 serde.workspace = true
