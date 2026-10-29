@@ -75,8 +75,21 @@ fn doc_type_refs(token: &PhpSyntaxToken, scope: &Scope) -> Vec<PhpDocTypeRef> {
                 .trim_start()
                 .trim_start_matches(['/', '*'])
                 .trim_start();
-            line.strip_prefix("@template ")
-                .and_then(|rest| rest.split_whitespace().next())
+            let (tag, rest) = line.split_once(char::is_whitespace)?;
+            matches!(
+                tag,
+                "@template"
+                    | "@template-covariant"
+                    | "@template-contravariant"
+                    | "@phpstan-template"
+                    | "@psalm-template"
+                    | "@phpstan-template-covariant"
+                    | "@psalm-template-covariant"
+                    | "@phpstan-template-contravariant"
+                    | "@psalm-template-contravariant"
+            )
+            .then(|| rest.split_whitespace().next())
+            .flatten()
         })
         .collect();
     let mut refs = Vec::new();
@@ -96,17 +109,65 @@ fn doc_type_refs(token: &PhpSyntaxToken, scope: &Scope) -> Vec<PhpDocTypeRef> {
         }
         let trimmed = body.trim_start_matches([' ', '\t']);
         at += body.len() - trimmed.len();
-        let tag = ["@param", "@return", "@var"].into_iter().find(|tag| {
-            trimmed.starts_with(tag) && trimmed[tag.len()..].starts_with(char::is_whitespace)
-        });
-        let Some(tag) = tag else {
+        let Some((tag, body)) = trimmed.split_once(char::is_whitespace) else {
             line_offset += line.len();
             continue;
         };
-        let body = &trimmed[tag.len()..];
-        at += tag.len();
+        let plain_tag = tag
+            .strip_prefix("@phpstan-")
+            .or_else(|| tag.strip_prefix("@psalm-"))
+            .or_else(|| tag.strip_prefix('@'))
+            .unwrap_or("");
+        let template_bound = matches!(
+            plain_tag,
+            "template" | "template-covariant" | "template-contravariant"
+        );
+        if !template_bound
+            && !matches!(
+                plain_tag,
+                "param"
+                    | "return"
+                    | "var"
+                    | "throws"
+                    | "mixin"
+                    | "extends"
+                    | "implements"
+                    | "use"
+                    | "property"
+                    | "property-read"
+                    | "property-write"
+            )
+        {
+            line_offset += line.len();
+            continue;
+        }
+        // `split_once` consumes the first whitespace character. Retain byte
+        // offsets even for Unicode whitespace in documentation.
+        at += tag.len() + trimmed[tag.len()..].chars().next().unwrap().len_utf8();
         let trimmed = body.trim_start_matches([' ', '\t']);
         at += body.len() - trimmed.len();
+        let trimmed = if template_bound {
+            // The template identifier is a declaration, while its optional
+            // `of` / `as` bound is a real type use.
+            let Some((_, rest)) = trimmed.split_once(char::is_whitespace) else {
+                line_offset += line.len();
+                continue;
+            };
+            let rest = rest.trim_start();
+            let Some((keyword, bound)) = rest.split_once(char::is_whitespace) else {
+                line_offset += line.len();
+                continue;
+            };
+            if !matches!(keyword, "of" | "as") {
+                line_offset += line.len();
+                continue;
+            }
+            let bound = bound.trim_start();
+            at += trimmed.len() - bound.len();
+            bound
+        } else {
+            trimmed
+        };
         let bytes = trimmed.as_bytes();
         let mut end = 0;
         let mut depth = 0usize;
@@ -800,6 +861,62 @@ namespace Other { class X {} }
         );
         assert!(!out.refs.iter().any(|name| name == "imaginary"));
         assert!(out.refs.iter().any(|name| name == "model"));
+    }
+
+    #[test]
+    fn phpdoc_inheritance_magic_properties_and_exception_types_resolve_imports() {
+        let src = r#"<?php
+namespace App;
+use Vendor\Model as Alias;
+/**
+ * @template-covariant T of Alias
+ * @psalm-template U as \Other\Base
+ * @extends Collection<T>
+ * @phpstan-implements Contract<Alias>
+ * @use Helper<Alias>
+ * @mixin Alias prose Imaginary
+ * @property-read Alias $read description Imaginary
+ * @psalm-property-write Alias $write
+ * @phpstan-return Alias
+ * @throws \Other\Failure explanation Imaginary
+ * @param T $value
+ * @return U
+ * @see Imaginary
+ */
+class Holder {}
+"#;
+        let out = parse_scan(src);
+        let rendered: Vec<_> = out
+            .doc_types
+            .iter()
+            .map(|reference| {
+                (
+                    reference.fqn.as_str(),
+                    &src[reference.start as usize..reference.end as usize],
+                )
+            })
+            .collect();
+        assert_eq!(
+            rendered,
+            [
+                ("Vendor\\Model", "Alias"),
+                ("Other\\Base", "Base"),
+                ("App\\Collection", "Collection"),
+                ("App\\Contract", "Contract"),
+                ("Vendor\\Model", "Alias"),
+                ("App\\Helper", "Helper"),
+                ("Vendor\\Model", "Alias"),
+                ("Vendor\\Model", "Alias"),
+                ("Vendor\\Model", "Alias"),
+                ("Vendor\\Model", "Alias"),
+                ("Vendor\\Model", "Alias"),
+                ("Other\\Failure", "Failure"),
+            ]
+        );
+        assert!(!out
+            .doc_types
+            .iter()
+            .any(|reference| reference.fqn.ends_with("Imaginary")));
     }
 
     #[test]
