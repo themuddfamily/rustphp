@@ -2815,5 +2815,9 @@
   "{function}\n{calls} calls; {own}s own; {total}s total{recursive}": "{function}\n호출 {calls}회; 자체 {own}s; 합계 {total}s{recursive}",
   "{name} (suspended here)": "{name}(여기서 일시 중지됨)",
   "expensive": "비용이 높음",
-  "Output": "출력"
+  "Output": "출력",
+  "PHP interpreter": "PHP 인터프리터",
+  "Project defaults": "프로젝트 기본값",
+  "Inherit project defaults": "프로젝트 기본값 상속",
+  "Reset to project defaults": "프로젝트 기본값으로 재설정"
 }

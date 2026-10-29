@@ -2843,5 +2843,9 @@
   "{function}\n{calls} calls; {own}s own; {total}s total{recursive}": "{function}\n{calls} appels ; {own}s propres ; {total}s au total{recursive}",
   "{name} (suspended here)": "{name} (suspendu ici)",
   "expensive": "coûteux",
-  "Output": "Sortie"
+  "Output": "Sortie",
+  "PHP interpreter": "Interpréteur PHP",
+  "Project defaults": "Valeurs par défaut du projet",
+  "Inherit project defaults": "Hériter des valeurs par défaut du projet",
+  "Reset to project defaults": "Rétablir les valeurs par défaut du projet"
 }

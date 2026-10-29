@@ -2829,5 +2829,9 @@
   "{function}\n{calls} calls; {own}s own; {total}s total{recursive}": "{function}\n{calls} Aufrufe; {own}s eigen; {total}s gesamt{recursive}",
   "{name} (suspended here)": "{name} (hier angehalten)",
   "expensive": "aufwendig",
-  "Output": "Ausgabe"
+  "Output": "Ausgabe",
+  "PHP interpreter": "PHP-Interpreter",
+  "Project defaults": "Projektstandardwerte",
+  "Inherit project defaults": "Projektstandardwerte übernehmen",
+  "Reset to project defaults": "Auf Projektstandardwerte zurücksetzen"
 }

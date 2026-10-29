@@ -2815,5 +2815,9 @@
   "{function}\n{calls} calls; {own}s own; {total}s total{recursive}": "{function}\n{calls}回の呼び出し; 自身 {own}s; 合計 {total}s{recursive}",
   "{name} (suspended here)": "{name}（ここで一時停止）",
   "expensive": "高コスト",
-  "Output": "出力"
+  "Output": "出力",
+  "PHP interpreter": "PHP インタープリター",
+  "Project defaults": "プロジェクトの既定値",
+  "Inherit project defaults": "プロジェクトの既定値を継承",
+  "Reset to project defaults": "プロジェクトの既定値にリセット"
 }
