@@ -287,6 +287,7 @@ impl Server {
         server
             .php
             .configure_client(&init.capabilities, &server.config.settings);
+        server.php.set_action_root(server.model.primary());
         (server, task_rx)
     }
 
@@ -338,6 +339,7 @@ impl Server {
             return;
         }
         let php = self.php.clone();
+        php.set_action_root(Some(&root));
         let settings = self.base_settings.clone();
         let tx = self.task_tx.clone();
         self.pool.spawn(move || {
@@ -1033,6 +1035,7 @@ impl Server {
             .model
             .primary()
             .is_some_and(|r| project::is_trusted(&self.config.settings, r));
+        self.php.set_action_root(self.model.primary());
         self.files = Arc::new(ProjectFiles::new(&self.model));
         log::info!("lsp: workspace folders {:?}", self.model.folders);
         self.start_watcher();

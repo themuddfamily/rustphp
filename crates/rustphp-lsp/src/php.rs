@@ -35,6 +35,8 @@ pub fn is_php(path: &Path) -> bool {
 
 /// The PHP engine state shared by the request workers.
 pub struct PhpState {
+    action_options: RwLock<crate::php_actions::Options>,
+    action_root: RwLock<Option<PathBuf>>,
     presentation: RwLock<crate::php_presentation::Options>,
     load_lock: Mutex<()>,
     overlays: Mutex<std::collections::HashSet<PathBuf>>,
@@ -59,6 +61,8 @@ const DIAGNOSTIC_CACHE: usize = 512;
 impl PhpState {
     pub fn new(style: PhpStyle, cache_dir: Option<PathBuf>) -> Arc<PhpState> {
         Arc::new(PhpState {
+            action_options: RwLock::new(Default::default()),
+            action_root: RwLock::new(None),
             presentation: RwLock::new(crate::php_presentation::Options::default()),
             load_lock: Mutex::new(()),
             overlays: Mutex::new(Default::default()),
@@ -76,6 +80,7 @@ impl PhpState {
     /// A fresh database when the active project changes; old workers stay isolated.
     pub fn empty_project(&self) -> Arc<PhpState> {
         let state = Self::new(self.style.read().clone(), self.cache_dir.clone());
+        *state.action_options.write() = self.action_options.read().clone();
         *state.presentation.write() = self.presentation.read().clone();
         state
     }
@@ -85,7 +90,12 @@ impl PhpState {
         client: &lsp_types::ClientCapabilities,
         settings: &rustphp_settings::Settings,
     ) {
+        *self.action_options.write() = crate::php_actions::Options::new(client, settings);
         *self.presentation.write() = crate::php_presentation::Options::new(client, settings);
+    }
+
+    pub fn set_action_root(&self, root: Option<&Path>) {
+        *self.action_root.write() = root.map(Path::to_path_buf);
     }
 
     /// Whether the folder looks like a PHP project.
@@ -538,7 +548,7 @@ pub fn handle(
                 json!({"position": index.position(h.offset, enc), "label": h.label, "kind": if parameter { 2 } else { 1 }, "paddingRight": parameter})
             }).collect::<Vec<_>>()))
         }
-        "textDocument/codeAction" => code_actions(state, &db, &path, &index, enc, params),
+        "textDocument/codeAction" => code_actions(state, docs, &db, &path, &index, enc, params),
         // Python-only features have no PHP counterpart yet: empty answers.
         "textDocument/foldingRange"
         | "textDocument/selectionRange"
@@ -736,6 +746,7 @@ pub fn workspace_symbols(
 
 fn code_actions(
     state: &PhpState,
+    docs: &HashMap<PathBuf, Doc>,
     db: &PhpDb,
     path: &Path,
     index: &LineIndex,
@@ -758,7 +769,17 @@ fn code_actions(
             })
     };
     let mut out = Vec::new();
-    let action = |title: &str, kind: &str, edits: &[(TextRange, String)]| json!({"title": title, "kind": kind, "edit": {"changes": {(uri_of(path).as_str().unwrap_or_default()): edits.iter().map(|(range, text)| json!({"range": range_json(index, *range, enc), "newText": text})).collect::<Vec<_>>()}}});
+    let options = state.action_options.read().clone();
+    let action = |title: &str, kind: &str, edits: &[(TextRange, String)]| {
+        let edit = crate::php_actions::text_edit(
+            db,
+            docs,
+            enc,
+            &options,
+            std::collections::BTreeMap::from([(path.to_path_buf(), edits.to_vec())]),
+        );
+        edit.map(|edit| json!({"title": title, "kind": kind, "edit": edit}))
+    };
     if allowed("quickfix") {
         for problem in rustphp_analysis::php::inspect(db, path) {
             let d = &problem.diagnostic;
@@ -772,7 +793,9 @@ fn code_actions(
                 if fix.edits.is_empty() {
                     continue;
                 }
-                let mut value = action(&fix.title, "quickfix", &fix.edits);
+                let Some(mut value) = action(&fix.title, "quickfix", &fix.edits) else {
+                    continue;
+                };
                 value["diagnostics"] = json!([{"range": range_json(index, d.range, enc), "severity": severity_code(d.severity), "code": d.code.to_string(), "source": "rustphp", "message": d.message}]);
                 out.push(value);
             }
@@ -783,15 +806,34 @@ fn code_actions(
             rustphp_format::php::optimize_php_imports(index.text(), &state.style.read())
                 .map_err(|e| LspError::failed(e.to_string()))?;
         if formatted != index.text() {
-            out.push(action(
+            if let Some(action) = action(
                 "Optimize PHP imports",
                 "source.organizeImports",
                 &[(
                     TextRange::new(TextSize::from(0), TextSize::from(index.text().len() as u32)),
                     formatted,
                 )],
-            ));
+            ) {
+                out.push(action);
+            }
         }
     }
+    let roots = state
+        .roots
+        .read()
+        .iter()
+        .map(|r| (r.prefix.clone(), r.dir.clone()))
+        .collect::<Vec<_>>();
+    out.extend(crate::php_actions::intentions(
+        db,
+        docs,
+        path,
+        enc,
+        range,
+        params,
+        &options,
+        state.action_root.read().as_deref(),
+        &roots,
+    ));
     Ok(json!(out))
 }
