@@ -34,7 +34,10 @@ use rustphp_syntax::php::{PhpSyntaxNode, PhpSyntaxToken, PhpTokenKind as T};
 
 use super::registry::UNUSED_IMPORT;
 use super::smells::{line_indent, trimmed};
-use super::{kind, name_text, own_descendants, Cx, Options, N};
+use super::{Cx, N, Options, kind, name_text, own_descendants};
+
+#[path = "intentions_conversions.rs"]
+mod conversions;
 
 /// A class declaration and the text of its file.
 struct ClassSite {
@@ -2285,96 +2288,9 @@ impl Cx<'_> {
     }
 
     fn switch_to_match(&self, node: &PhpSyntaxNode, out: &mut Vec<PhpIntention>) {
-        let subject = node
-            .children()
-            .find_map(Expr::cast)
-            .map(|e| trimmed(e.syntax()).1);
-        let Some(subject) = subject else { return };
-        let Some(list) = node.children().find(|c| kind(c) == Some(N::CaseList)) else {
-            return;
-        };
-        let clauses: Vec<PhpSyntaxNode> = list
-            .children()
-            .filter(|c| kind(c) == Some(N::CaseClause))
-            .collect();
-        if clauses.is_empty() {
-            return;
+        if let Some(action) = conversions::switch_to_match(self, node) {
+            out.push(action);
         }
-        // Mode: every clause returns, or every clause assigns the same variable and breaks.
-        let mut arms: Vec<(Vec<String>, String)> = Vec::new();
-        let mut pending: Vec<String> = Vec::new();
-        let mut assigned: Option<String> = None;
-        let mut returns = true;
-        let mut assigns = true;
-        for clause in &clauses {
-            let is_default = ast::token(clause, T::Default).is_some();
-            let cond = clause
-                .children()
-                .find_map(Expr::cast)
-                .map(|e| trimmed(e.syntax()).1);
-            let label = if is_default {
-                "default".to_string()
-            } else {
-                cond.unwrap_or_default()
-            };
-            let stmts: Vec<Stmt> = clause.children().filter_map(Stmt::cast).collect();
-            if stmts.is_empty() {
-                pending.push(label);
-                continue;
-            }
-            pending.push(label);
-            let value = match stmts.as_slice() {
-                [Stmt::ReturnStmt(r)] => {
-                    assigns = false;
-                    r.expr().map(|e| trimmed(e.syntax()).1)
-                }
-                [Stmt::ExprStmt(e), Stmt::BreakStmt(_)] | [Stmt::ExprStmt(e)] => {
-                    returns = false;
-                    match e.expr() {
-                        Some(Expr::AssignExpr(a)) if a.op().is_some_and(|o| o.text() == "=") => {
-                            let target = a.target().map(|t| trimmed(t.syntax()).1);
-                            if assigned.is_none() {
-                                assigned = target.clone();
-                            }
-                            if target != assigned {
-                                return;
-                            }
-                            a.value().map(|v| trimmed(v.syntax()).1)
-                        }
-                        Some(Expr::ThrowExpr(t)) => Some(trimmed(t.syntax()).1),
-                        _ => return,
-                    }
-                }
-                _ => return,
-            };
-            let Some(value) = value else { return };
-            arms.push((std::mem::take(&mut pending), value));
-        }
-        if !pending.is_empty() || !(returns || (assigns && assigned.is_some())) {
-            return;
-        }
-        let indent = line_indent(self.text, node.text_range().start());
-        let body: Vec<String> = arms
-            .iter()
-            .map(|(labels, value)| {
-                let labels = if labels.iter().any(|l| l == "default") {
-                    "default".to_string()
-                } else {
-                    labels.join(", ")
-                };
-                format!("{indent}    {labels} => {value},")
-            })
-            .collect();
-        let expr = format!("match ({subject}) {{\n{}\n{indent}}}", body.join("\n"));
-        let replacement = if returns {
-            format!("return {expr};")
-        } else {
-            format!("{} = {expr};", assigned.unwrap_or_default())
-        };
-        out.push(edit(
-            "Convert 'switch' to 'match'",
-            vec![(node.text_range(), replacement)],
-        ));
     }
 
     fn closure_conversions(&self, node: &PhpSyntaxNode, out: &mut Vec<PhpIntention>) {
@@ -2560,32 +2476,9 @@ impl Cx<'_> {
         }
     }
 
-    fn coalesce_assign(&self, node: &PhpSyntaxNode, out: &mut Vec<PhpIntention>) {
-        let Some(assign) = ast::AssignExpr::cast(node.clone()) else {
-            return;
-        };
-        if assign.op().is_none_or(|o| o.text() != "=") {
-            return;
-        }
-        let (Some(target), Some(Expr::BinaryExpr(value))) = (assign.target(), assign.value())
-        else {
-            return;
-        };
-        if value.op().map(|o| o.kind().token()) != Some(Some(T::Coalesce)) {
-            return;
-        }
-        let (Some(lhs), Some(rhs)) = (value.lhs(), value.rhs()) else {
-            return;
-        };
-        let t = trimmed(target.syntax()).1;
-        if trimmed(lhs.syntax()).1 == t {
-            out.push(edit(
-                "Replace with '??='",
-                vec![(
-                    node.text_range(),
-                    format!("{t} ??= {}", trimmed(rhs.syntax()).1),
-                )],
-            ));
+    fn coalesce_assign(&mut self, node: &PhpSyntaxNode, out: &mut Vec<PhpIntention>) {
+        if let Some(action) = conversions::coalesce_assign(self, node) {
+            out.push(action);
         }
     }
 
@@ -3022,40 +2915,14 @@ impl Cx<'_> {
             return;
         };
         let list: Vec<ast::Arg> = args.args().collect();
-        // All named, in an order the signature can take positionally.
-        if !list.is_empty() && list.iter().all(|a| a.name().is_some() && !a.is_spread()) {
-            if let Some(call) = node.parent() {
-                if let Some(sig) = self.callee(&call).and_then(|c| self.signature(&c.location)) {
-                    let mut values: Vec<String> = Vec::new();
-                    let mut ok = true;
-                    for p in sig.params.iter().take(list.len()) {
-                        match list
-                            .iter()
-                            .find(|a| a.name().is_some_and(|n| n.name() == p.name))
-                        {
-                            Some(a) => values
-                                .push(a.value().map(|v| trimmed(v.syntax()).1).unwrap_or_default()),
-                            None => {
-                                ok = false;
-                                break;
-                            }
-                        }
-                    }
-                    if ok && values.len() == list.len() {
-                        let (Some(first), Some(last)) = (list.first(), list.last()) else {
-                            return;
-                        };
-                        out.push(edit(
-                            "Use positional arguments",
-                            vec![(
-                                TextRange::new(
-                                    first.syntax().text_range().start(),
-                                    last.syntax().text_range().end(),
-                                ),
-                                values.join(", "),
-                            )],
-                        ));
-                    }
+        let Some(call) = node.parent() else { return };
+        if !conversions::closed_dispatch(self, &call) {
+            return;
+        }
+        if list.iter().any(|a| a.name().is_some()) {
+            if let Some(sig) = self.callee(&call).and_then(|c| self.signature(&c.location)) {
+                if let Some(action) = conversions::named_to_positional(self, &args, &sig) {
+                    out.push(action);
                 }
             }
             return;

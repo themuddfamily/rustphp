@@ -689,7 +689,7 @@ fn php_intentions_transform_code() {
         (
             "<?php\nfunction f($v) {\n    swi<|>tch ($v) {\n        case 1:\n        case 2:\n            return 'low';\n        default:\n            return 'high';\n    }\n}\n",
             "Convert 'switch' to 'match'",
-            "<?php\nfunction f($v) {\n    return match ($v) {\n        1, 2 => 'low',\n        default => 'high',\n    };\n}\n",
+            "<?php\nfunction f($v) {\n    {\n        $__rustphp_switch_subject = $v;\n        try {\n            return match (true) {\n            ($__rustphp_switch_subject == (1)), ($__rustphp_switch_subject == (2)) => 'low',\n            default => 'high',\n            };\n        } finally {\n            unset($__rustphp_switch_subject);\n        }\n    }\n}\n",
         ),
         (
             "<?php\nfunction f($a) {\n    i<|>f ($a > 1) {\n        echo 1;\n    } else {\n        echo 2;\n    }\n}\n",
