@@ -845,7 +845,8 @@ pub fn method_stubs_with(
             }
         };
         out.push_str(&format!(
-            "\n{visibility} {stat}function {}({}){ret}\n{{\n{body}\n}}\n",
+            "\n{visibility} {stat}function {}{}({}){ret}\n{{\n{body}\n}}\n",
+            if m.by_ref { "&" } else { "" },
             m.name,
             params.join(", ")
         ));
@@ -1343,5 +1344,42 @@ mod tests {
         assert_eq!(doc, "    /**\n     * @param int $a\n     * @param ?User $u\n     * @param string ...$rest\n     * @return bool\n     * @throws NotFound\n     */\n");
         let documented = "<?php\n/** Doc. */\nfunction g() {}\n";
         assert!(phpdoc_at(documented, ts(documented.find("g()").unwrap())).is_none());
+    }
+    #[test]
+    fn generated_implementations_and_overrides_keep_return_by_reference() {
+        let files = MemorySource::new();
+        files.insert("/p/Base.php","<?php interface Contract {public function &required(int &$value):int;} abstract class Base implements Contract {public function &optional(int &$value):int{return $value;}}");
+        let text = "<?php class Child extends Base {}";
+        files.insert("/p/Child.php", text);
+        let db = PhpDb::new(Arc::new(files));
+        let facts = class_at(text, ts(text.find("Child").unwrap()), "    ").unwrap();
+        for (implement, name) in [(true, "required"), (false, "optional")] {
+            let chosen = candidates(&db, &facts, implement)
+                .into_iter()
+                .filter(|c| c.method.name == name)
+                .collect::<Vec<_>>();
+            assert_eq!(chosen.len(), 1);
+            let generated = method_stubs(&facts, &chosen, &GenerateOptions::default());
+            assert!(
+                generated.contains(&format!("function &{name}(int &$value): int")),
+                "{generated}"
+            );
+            let custom =
+                method_stubs_with(&facts, &chosen, &GenerateOptions::default(), &|_, _| {
+                    Some("return $value;".into())
+                });
+            assert!(
+                custom.contains(&format!("function &{name}(int &$value): int")),
+                "{custom}"
+            );
+            if !implement {
+                assert!(generated.contains("return parent::optional($value);"));
+            }
+            assert!(
+                rustphp_syntax::php::parse(&format!("<?php class Generated {{{custom}}}"))
+                    .errors()
+                    .is_empty()
+            );
+        }
     }
 }
