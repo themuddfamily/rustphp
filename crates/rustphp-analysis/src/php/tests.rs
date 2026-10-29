@@ -1525,3 +1525,37 @@ class Promoted {
         render(code, &problems)
     );
 }
+
+#[test]
+fn immutable_static_storage_and_reference_arguments() {
+    let code = r#"<?php
+use rustphp\rustphp\Immutable;
+#[Immutable(Immutable::PRIVATE_WRITE_SCOPE)]
+class Shared {
+    public static int $counter = 0;
+    public static function own() { self::$counter++; }
+}
+function mutateStatic() {
+    Shared::$counter += 1;
+    unset(Shared::$counter);
+    reference(Shared::$counter);
+    $alias =& Shared::$counter;
+}
+function reference(&$value) {}
+"#;
+    let path = PathBuf::from("/project/immutable_static.php");
+    let db = db_with(&[(path.clone(), code.into())]);
+    let problems = inspect(&db, &path);
+    let writes: Vec<_> = problems
+        .iter()
+        .filter(|problem| problem.diagnostic.code == IMMUTABLE_PROPERTY_WRITE)
+        .collect();
+    assert_eq!(writes.len(), 4, "{}", render(code, &problems));
+    for problem in writes {
+        let range = problem.diagnostic.range;
+        assert_eq!(
+            &code[usize::from(range.start())..usize::from(range.end())],
+            "$counter"
+        );
+    }
+}
