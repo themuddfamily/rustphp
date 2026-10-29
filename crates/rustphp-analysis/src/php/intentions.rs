@@ -1977,78 +1977,48 @@ impl Cx<'_> {
         };
         let mut missing = Vec::new();
         for c in chain.iter().chain(interfaces.iter()) {
-            for m in c
-                .methods
-                .iter()
-                .filter(|m| !m.magic && (m.is_abstract || c.kind == ClassKind::Interface))
-            {
+            for m in c.methods.iter().filter(|method| {
+                !method.magic && (method.is_abstract || c.kind == ClassKind::Interface)
+            }) {
                 if !implemented(&m.name)
-                    && !missing
-                        .iter()
-                        .any(|(n, _): &(String, _)| n.eq_ignore_ascii_case(&m.name))
+                    && !missing.iter().any(
+                        |(name, _, _): &(
+                            String,
+                            String,
+                            rustphp_semantic::php::model::MethodInfo,
+                        )| name.eq_ignore_ascii_case(&m.name),
+                    )
                 {
-                    missing.push((m.name.clone(), m.location.clone()));
+                    missing.push((m.name.clone(), c.fqn.clone(), m.clone()));
                 }
             }
         }
         if missing.is_empty() {
             return;
         }
+        let target = self.names(class.syntax());
         let mut stubs = Vec::new();
-        for (_, location) in &missing {
-            let Some(parse) = self.db.parse(&location.path) else {
-                continue;
+        for (_, owner, method) in &missing {
+            let Ok(signature) = rustphp_semantic::php::generate::native_method_signature(
+                self.db,
+                owner,
+                method,
+                &target,
+                self.options.level(),
+            ) else {
+                // Offer a complete implementation only when every required
+                // signature retains its native meaning in the target class.
+                return;
             };
-            let root = parse.syntax_node();
-            let Some(decl) = super::signature::declaration_at(&root, location.range) else {
-                continue;
-            };
-            let Some(method) = ast::MethodDecl::cast(decl) else {
-                continue;
-            };
-            // The header from the first modifier to the end of the return type / params.
-            let tokens: Vec<_> = method
-                .syntax()
-                .descendants_with_tokens()
-                .filter_map(|e| e.into_token())
-                .filter(|t| t.kind().token() != Some(T::DocComment))
-                .collect();
-            let Some(first) = tokens.iter().find(|t| {
-                !t.kind().is_trivia()
-                    && !matches!(
-                        t.parent().and_then(|p| kind(&p)),
-                        Some(N::AttributeGroup | N::Attribute)
-                    )
-            }) else {
-                continue;
-            };
-            let end = method
-                .return_type()
-                .map(|r| r.syntax().text_range().end())
-                .or_else(|| {
-                    method
-                        .syntax()
-                        .children()
-                        .find(|c| kind(c) == Some(N::ParamList))
-                        .map(|p| p.text_range().end())
-                });
-            let Some(end) = end else { continue };
-            let source = root.text().to_string();
-            let header = &source[usize::from(first.text_range().start())..usize::from(end)];
-            let header = header
-                .replace("abstract ", "")
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .replace("( ", "(")
-                .replace(" )", ")");
-            let header = if header.starts_with("function") {
-                format!("public {header}")
-            } else {
-                header
+            let visibility = match method.visibility {
+                Visibility::Protected => "protected",
+                _ => "public",
             };
             stubs.push(format!(
-                "{header}\n{{\n    throw new \\LogicException('Not implemented');\n}}"
+                "{visibility} {}function {}{}({}){}\n{{\n    throw new \\LogicException('Not implemented');\n}}",
+                if method.is_static { "static " } else { "" },
+                if method.by_ref { "&" } else { "" }, method.name,
+                signature.params_text(), signature.return_text(),
             ));
         }
         if stubs.is_empty() {
