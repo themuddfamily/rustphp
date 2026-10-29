@@ -120,9 +120,9 @@ fn edits_inside_bodies_reparse_one_block() {
     check(SAMPLE, p, p, "'");
     check(SAMPLE, p, p, "/*");
     check(SAMPLE, p, p, "?>");
-    // File-level edits parse fully.
+    // A guarded file-level insertion reuses outside siblings.
     let p = at("function helper");
-    assert_eq!(check(SAMPLE, p, p, "$x = 1;\n"), ReparseKind::Full);
+    assert_eq!(check(SAMPLE, p, p, "$x = 1;\n"), ReparseKind::FileRun);
     assert_eq!(check(SAMPLE, 0, 0, ""), ReparseKind::Unchanged);
 }
 
@@ -246,4 +246,138 @@ fn typing_inside_a_method_reparses_blocks() {
         kinds.get(&ReparseKind::Full).copied().unwrap_or(0) == 0,
         "{kinds:?}"
     );
+}
+
+#[test]
+fn file_statement_runs_reuse_unchanged_siblings_and_guards() {
+    let text = "<?php $outside = 0;\n$left = 1;\n$changed = 2;\n$right = 3;\n$tail = 4;";
+    let old = parse(text);
+    let at = text.find("2;").unwrap();
+    let new_text = text.replacen("2;", "20; $added = [1, 2];", 1);
+    let (new, kind) = reparse_text(&old, text, &new_text);
+    assert_eq!(kind, ReparseKind::FileRun);
+    let full = parse(&new_text);
+    assert_eq!(new.green(), full.green());
+    assert_eq!(new.errors(), full.errors());
+    assert_eq!(
+        check(text, at, at + 1, "20; $added = [1, 2]"),
+        ReparseKind::FileRun
+    );
+    let before = old.syntax_node().children().collect::<Vec<_>>();
+    let after = new.syntax_node().children().collect::<Vec<_>>();
+    for (old_index, new_index) in [(0, 0), (1, 1), (3, 4), (4, 5)] {
+        assert!(
+            std::ptr::eq(&*before[old_index].green(), &*after[new_index].green(),),
+            "sibling {old_index} should retain its green allocation"
+        );
+    }
+}
+
+#[test]
+fn file_runs_handle_trivia_declarations_and_multiple_siblings() {
+    for (text, needle, removed, inserted) in [
+        (
+            "<?php $a=0;\n/** old */\n$b=1;\n$c=2;\n$d=3;",
+            "old",
+            3,
+            "new documentation",
+        ),
+        (
+            "<?php $a=0;\n$b=1;\n$c=2;\n$d=3;",
+            "$b=1;\n$c=2;",
+            11,
+            "const VALUE = 8;\nfunction changed() {}\n",
+        ),
+        (
+            "<?php namespace App;\nuse OldName;\nconst VALUE = 1;\nfunction tail() {}\n$z=0;",
+            "OldName",
+            7,
+            "NewName",
+        ),
+        ("<?php $a=0;\n$b=1;\n$c=2;\n$d=3;", "$b=1;", 5, ""),
+        (
+            "<?php $a=0;\n$b=1;\n$c=2;\n$d=3;",
+            "$b=1;",
+            0,
+            "#[Example] function added() {}\n",
+        ),
+        (
+            "<?php $a=0;\n$b=<<<'END'\ntext\nEND;\n$c=2;\n$d=3;",
+            "text",
+            4,
+            "replacement",
+        ),
+    ] {
+        let at = text.find(needle).unwrap();
+        assert_eq!(
+            check(text, at, at + removed, inserted),
+            ReparseKind::FileRun,
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn file_runs_fall_back_without_two_proven_clean_guards() {
+    for (text, needle, removed, inserted) in [
+        // The first/last statement have no guard on one side.
+        ("<?php $a=0; $b=1; $c=2;", "$a", 2, "$first"),
+        ("<?php $a=0; $b=1; $c=2;", "$c", 2, "$last"),
+        // Lexical state escapes the trailing guard.
+        ("<?php $a=0; $b=1; $c=2; $d=3;", "$b", 0, "/*"),
+        (
+            "<?php $a=0; $b=1; $c=2; $d=3;",
+            "$b",
+            0,
+            "__halt_compiler();",
+        ),
+        // Recovery or consumption of an unchanged guard cannot be spliced.
+        ("<?php $a=0; $b=1; $c=2; $d=3;", "$b=1;", 5, "if ($flag)"),
+        ("<?php $a=0; $b=1; $c=2; $d=3;", "$b=1;", 5, "$b = ;"),
+        // A pre-existing parser recovery may depend on the whole file.
+        ("<?php $bad=; $a=0; $b=1; $c=2;", "$b", 2, "$new"),
+    ] {
+        let at = text.find(needle).unwrap();
+        assert_eq!(
+            check(text, at, at + removed, inserted),
+            ReparseKind::Full,
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn file_runs_preserve_lexer_options_and_lexical_diagnostics() {
+    let text = "<? $before=0; $left=1; $value=2; $right=3; $tail=4; ?>html";
+    let options = crate::php::LexOptions {
+        short_open_tag: true,
+    };
+    let old = crate::php::parse_with(text, options);
+    let new_text = text.replacen("$value=2", "$value=200", 1);
+    let (new, kind) = reparse_text(&old, text, &new_text);
+    let full = crate::php::parse_with(&new_text, options);
+    assert_eq!(kind, ReparseKind::FileRun);
+    assert_eq!(new.green(), full.green());
+    assert_eq!(new.errors(), full.errors());
+    assert_eq!(new.lexed().options(), options);
+    // Even malformed lexical edits must retain exact diagnostics via fallback.
+    let at = text.find("$value").unwrap();
+    let bad = format!("{}'{}", &text[..at], &text[at..]);
+    let (new, kind) = reparse_text(&old, text, &bad);
+    let full = crate::php::parse_with(&bad, options);
+    assert_eq!(kind, ReparseKind::Full);
+    assert_eq!(new.green(), full.green());
+    assert_eq!(new.errors(), full.errors());
+}
+
+#[test]
+fn file_run_depth_budget_falls_back_with_exact_full_parse_errors() {
+    let text = "<?php $left=0; $value=1; $right=2; $tail=3;";
+    let inserted = format!(
+        "{}1{}",
+        "(".repeat(MAX_DEPTH as usize + 1),
+        ")".repeat(MAX_DEPTH as usize + 1)
+    );
+    let at = text.find("1;").unwrap();
+    assert_eq!(check(text, at, at + 1, &inserted), ReparseKind::Full);
 }

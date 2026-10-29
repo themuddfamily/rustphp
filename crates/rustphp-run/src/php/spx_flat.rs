@@ -89,8 +89,11 @@ pub fn parse_flat(text: &str) -> Result<ProfileReport> {
         if let Some((label, value)) = line.split_once(':') {
             let label = label.trim();
             if label == "Called functions" {
-                let count = number(value, "count")?.0;
-                ensure!(count >= 0.0, "Negative SPX call count");
+                let (count, unit) = number(value, "count")?;
+                ensure!(
+                    unit == "count" && count >= 0.0,
+                    "Invalid SPX total call count"
+                );
                 total_calls = Some(count.round() as u64);
             } else {
                 let name = key(label);

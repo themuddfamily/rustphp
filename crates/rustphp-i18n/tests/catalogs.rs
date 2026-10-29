@@ -1119,3 +1119,110 @@ fn php_pages_and_dynamic_style_options_have_complete_catalogs() {
         }
     }
 }
+
+#[test]
+fn formerly_raw_php_labels_are_localized_and_preserve_runtime_tokens() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/php_raw_ui_keys.json")).unwrap();
+    let mut keys = Vec::new();
+    for (path, labels) in fixture["sources"].as_object().unwrap() {
+        let source =
+            std::fs::read_to_string(support::ui_crate_dir().join("src").join(path)).unwrap();
+        let raw = support::dialog_strings(&tokenize(&source)).untranslated;
+        for label in labels.as_array().unwrap() {
+            let key = label.as_str().unwrap();
+            assert!(
+                !raw.iter().any(|raw| raw == key),
+                "{path}: raw PHP label {key:?}"
+            );
+            keys.push(key);
+        }
+    }
+    keys.extend(
+        fixture["additional_keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|key| key.as_str().unwrap()),
+    );
+    keys.sort_unstable();
+    keys.dedup();
+    assert!(
+        keys.len() >= 240,
+        "PHP raw-label fixture must remain comprehensive"
+    );
+    for code in std::iter::once("en").chain(COMPLETE_LOCALES.iter().copied()) {
+        let catalog = catalog_map(code);
+        for key in &keys {
+            let Some(Entry::Text(text)) = catalog.get(*key) else {
+                panic!("{code}: missing PHP label {key:?}")
+            };
+            assert!(!text.trim().is_empty(), "{code}: empty PHP label {key:?}");
+            for token in [
+                "PHPDoc",
+                "@param",
+                "@return",
+                "@throws",
+                "@var",
+                "Composer",
+                "Rector",
+                "Xdebug",
+                "Zend",
+                "PHPUnit",
+                "Pest",
+                "ParaTest",
+                "Drupal",
+                "WordPress",
+                "Joomla",
+                "Magento",
+                "Symfony",
+                "Smarty",
+                "PSR-4",
+                "PHP",
+                "SPX",
+                "OSV",
+                "Packagist",
+                "composer.json",
+                "composer.lock",
+                "composer.phar",
+                "vendor/bin/phpunit",
+                "vendor/bin/pest",
+                "phpunit.xml",
+                "phpunit.xml.dist",
+                ".rustphp/php-quality-tools.json",
+                ".rustphp/php-test-frameworks.json",
+                "deptrac.yaml",
+                "name@version",
+                "shared-indexes/",
+                "rustphp-stubs",
+                "-dxdebug.mode=debug",
+                "xdebug.mode=debug",
+                "xdebug.start_with_request=trigger",
+                "XDEBUG_SESSION",
+                "XDEBUG_TRIGGER",
+                "127.0.0.1",
+                "parent::__construct()",
+                "#[\\Override]",
+                "$this",
+                "$name",
+                "$variable",
+                "{$variable}",
+                "-d name=value",
+                "getcomposer.org",
+                "require.php",
+                "core/lib/Drupal.php",
+                "bin/console",
+                "form_alter",
+                "cache:clear",
+                "Δ",
+                "m_",
+            ] {
+                assert_eq!(
+                    key.matches(token).count(),
+                    text.matches(token).count(),
+                    "{code}: PHP label {key:?} must preserve {token:?}"
+                );
+            }
+        }
+    }
+}

@@ -248,6 +248,8 @@ impl IdeApp {
         self.bg.problems.inspection = Some((code, file));
         self.bg.problems.show = true;
         let handle = TaskManager::global().task(format!("Running {selected_code}")).spawn(move |progress| {
+            let mut php_options = (*php_options).clone();
+            php_options.cancellation = Some(progress.token().clone());
             #[cfg(test)]
             pause_scan(scan_gate)?;
             let explicit_boundary=selected_file.clone();
@@ -380,6 +382,8 @@ impl IdeApp {
         let handle = TaskManager::global()
             .task("Inspecting project")
             .spawn(move |progress| {
+                let mut php_options = (*php_options).clone();
+                php_options.cancellation = Some(progress.token().clone());
                 progress.set_text("Inspecting project files");
                 let all_files =
                     rustphp_project::files::project_files_in_with_cancel(&scope, &|| {

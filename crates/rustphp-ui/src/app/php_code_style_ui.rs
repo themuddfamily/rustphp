@@ -22,7 +22,7 @@ pub(super) struct PhpCodeStylePage {
 impl IdeApp {
     pub(super) fn page_code_style_php(&mut self, ui: &mut egui::Ui) {
         let dim = self.theme.text_dim;
-        ui.heading("PHP");
+        ui.heading(crate::i18n::tr_static("PHP"));
         ui.label(
             egui::RichText::new(format!(
                 "Scheme: {} (choose and copy schemes on the Code Style page)",
@@ -59,7 +59,9 @@ impl IdeApp {
             let page = &mut self.settings_ui.php_code_style;
             ui.add(
                 egui::TextEdit::singleline(&mut page.path)
-                    .hint_text("IntelliJ code style .xml or .editorconfig")
+                    .hint_text(crate::i18n::tr_static(
+                        "IntelliJ code style .xml or .editorconfig",
+                    ))
                     .desired_width(320.0),
             );
             let path = PathBuf::from(page.path.trim());
@@ -276,7 +278,7 @@ impl IdeApp {
                     .combo_named(crate::i18n::tr_static("Static"));
                 ui.add(
                     egui::TextEdit::singleline(&mut rule.name)
-                        .hint_text("name")
+                        .hint_text(crate::i18n::tr_static("name"))
                         .desired_width(70.0),
                 );
                 ui.checkbox(&mut rule.sort_by_name, "A→Z");

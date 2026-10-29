@@ -8,6 +8,18 @@
 //! `{include}` completion and navigation; the WP-CLI / Drush / Magento
 //! command popup; and Settings › PHP › Frameworks / Smarty.
 use super::*;
+
+fn integration_label(framework: &str, detected: bool) -> String {
+    crate::i18n::tr_fmt(
+        if detected {
+            "Enable {framework} integration (detected)"
+        } else {
+            "Enable {framework} integration"
+        },
+        &[("framework", &framework)],
+    )
+}
+
 use crate::a11y::AccessibleCombo;
 use crate::endpoints_panel::{Endpoint, EndpointParam, ParamLocation};
 use rustphp_core::{TaskError, TaskHandle, TaskManager};
@@ -1134,75 +1146,76 @@ impl IdeApp {
         let mut open = true;
         let mut run: Option<String> = None;
         let mut switch: Option<Tool> = None;
-        egui::Window::new(format!("Run {} Command", tool_now.name()))
-            .collapsible(false)
-            .default_width(600.0)
-            .open(&mut open)
-            .show_modal(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    egui::ComboBox::from_id_salt("framework_console_tool")
-                        .selected_text(tool_now.name())
-                        .show_ui(ui, |ui| {
-                            for t in [Tool::WpCli, Tool::Drush, Tool::Magento] {
-                                if ui.selectable_label(t == tool_now, t.name()).clicked() {
-                                    switch = Some(t);
+        egui::Window::new(crate::i18n::tr_fmt(
+            "Run {tool} Command",
+            &[("tool", &tool_now.name())],
+        ))
+        .collapsible(false)
+        .default_width(600.0)
+        .open(&mut open)
+        .show_modal(ctx, |ui| {
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("framework_console_tool")
+                    .selected_text(tool_now.name())
+                    .show_ui(ui, |ui| {
+                        for t in [Tool::WpCli, Tool::Drush, Tool::Magento] {
+                            if ui.selectable_label(t == tool_now, t.name()).clicked() {
+                                switch = Some(t);
+                            }
+                        }
+                    })
+                    .combo_named(crate::i18n::tr_static("Console tool"));
+                ui.label(tool_now.prompt());
+                ui.add(
+                    egui::TextEdit::singleline(filter)
+                        .hint_text(crate::i18n::tr_static("command"))
+                        .desired_width(220.0),
+                )
+                .request_focus();
+                ui.add(
+                    egui::TextEdit::singleline(arguments)
+                        .hint_text(crate::i18n::tr_static("arguments"))
+                        .desired_width(180.0),
+                );
+            });
+            match &commands {
+                None => {
+                    ui.label(crate::i18n::tr_static("Loading the commands…"));
+                }
+                Some(Err(error)) => {
+                    ui.label(egui::RichText::new(error).small());
+                }
+                Some(Ok(list)) => {
+                    egui::ScrollArea::vertical()
+                        .max_height(320.0)
+                        .show(ui, |ui| {
+                            let query = filter.trim().to_string();
+                            for (name, description) in list
+                                .iter()
+                                .filter(|(n, _)| query.is_empty() || n.contains(&query))
+                                .take(300)
+                            {
+                                let response =
+                                    ui.selectable_label(false, format!("{name}    {description}"));
+                                if response.clicked() {
+                                    *filter = name.clone();
+                                }
+                                if response.double_clicked() {
+                                    run = Some(name.clone());
                                 }
                             }
-                        })
-                        .combo_named("Console tool");
-                    ui.label(tool_now.prompt());
-                    ui.add(
-                        egui::TextEdit::singleline(filter)
-                            .hint_text("command")
-                            .desired_width(220.0),
-                    )
-                    .request_focus();
-                    ui.add(
-                        egui::TextEdit::singleline(arguments)
-                            .hint_text("arguments")
-                            .desired_width(180.0),
-                    );
-                });
-                match &commands {
-                    None => {
-                        ui.label("Loading the commands…");
-                    }
-                    Some(Err(error)) => {
-                        ui.label(egui::RichText::new(error).small());
-                    }
-                    Some(Ok(list)) => {
-                        egui::ScrollArea::vertical()
-                            .max_height(320.0)
-                            .show(ui, |ui| {
-                                let query = filter.trim().to_string();
-                                for (name, description) in list
-                                    .iter()
-                                    .filter(|(n, _)| query.is_empty() || n.contains(&query))
-                                    .take(300)
-                                {
-                                    let response = ui.selectable_label(
-                                        false,
-                                        format!("{name}    {description}"),
-                                    );
-                                    if response.clicked() {
-                                        *filter = name.clone();
-                                    }
-                                    if response.double_clicked() {
-                                        run = Some(name.clone());
-                                    }
-                                }
-                            });
-                    }
+                        });
                 }
-                ui.horizontal(|ui| {
-                    if ui.button("Run").clicked() && !filter.trim().is_empty() {
-                        run = Some(filter.trim().to_string());
-                    }
-                });
-                if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !filter.trim().is_empty() {
+            }
+            ui.horizontal(|ui| {
+                if ui.button(crate::i18n::tr_static("Run")).clicked() && !filter.trim().is_empty() {
                     run = Some(filter.trim().to_string());
                 }
             });
+            if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !filter.trim().is_empty() {
+                run = Some(filter.trim().to_string());
+            }
+        });
         if let Some(t) = switch {
             self.cms.console = Some((t, String::new(), String::new()));
             self.load_console_commands(t);
@@ -1236,19 +1249,19 @@ impl IdeApp {
             .unwrap_or_default();
         let mut open = true;
         let mut chosen = None;
-        egui::Window::new("Implement Drupal Hook")
+        egui::Window::new(crate::i18n::tr_static("Implement Drupal Hook"))
             .collapsible(false)
             .default_width(560.0)
             .open(&mut open)
             .show_modal(ctx, |ui| {
                 ui.add(
                     egui::TextEdit::singleline(filter)
-                        .hint_text("hook name, e.g. form_alter")
+                        .hint_text(crate::i18n::tr_static("hook name, e.g. form_alter"))
                         .desired_width(400.0),
                 )
                 .request_focus();
                 if hooks.is_empty() {
-                    ui.label("Loading the hooks…");
+                    ui.label(crate::i18n::tr_static("Loading the hooks…"));
                 }
                 let query = filter.trim().to_string();
                 let shown: Vec<&(String, String)> = hooks
@@ -1300,20 +1313,17 @@ impl IdeApp {
             .show(ui, |ui| {
                 let detected = wordpress::detect(&root);
                 let mut enabled = settings.wordpress.enabled.unwrap_or(detected);
-                let label = format!(
-                    "Enable WordPress integration{}",
-                    if detected { " (detected)" } else { "" }
-                );
+                let label = integration_label("WordPress", detected);
                 if ui.checkbox(&mut enabled, label).changed() {
                     settings.wordpress.enabled = Some(enabled);
                 }
                 egui::Grid::new("wordpress_settings")
                     .num_columns(2)
                     .show(ui, |ui| {
-                        ui.label("Installation path");
+                        ui.label(crate::i18n::tr_static("Installation path"));
                         ui.add(
                             egui::TextEdit::singleline(&mut settings.wordpress.install_path)
-                                .hint_text("blank: found from the project")
+                                .hint_text(crate::i18n::tr_static("blank: found from the project"))
                                 .desired_width(320.0),
                         );
                         ui.end_row();
@@ -1337,10 +1347,16 @@ impl IdeApp {
                     );
                 }
                 ui.horizontal(|ui| {
-                    if ui.button("WordPress code style").clicked() {
+                    if ui
+                        .button(crate::i18n::tr_static("WordPress code style"))
+                        .clicked()
+                    {
                         style = Some("WordPress");
                     }
-                    if ui.button("WordPress Coding Standards (PHPCS)").clicked() {
+                    if ui
+                        .button(crate::i18n::tr_static("WordPress Coding Standards (PHPCS)"))
+                        .clicked()
+                    {
                         quality = Some("WordPress");
                     }
                 });
@@ -1350,27 +1366,28 @@ impl IdeApp {
             .show(ui, |ui| {
                 let detected = drupal::detect(&root);
                 let mut enabled = settings.drupal.enabled.unwrap_or(detected);
-                let label = format!(
-                    "Enable Drupal integration{}",
-                    if detected { " (detected)" } else { "" }
-                );
+                let label = integration_label("Drupal", detected);
                 if ui.checkbox(&mut enabled, label).changed() {
                     settings.drupal.enabled = Some(enabled);
                 }
                 egui::Grid::new("drupal_settings")
                     .num_columns(2)
                     .show(ui, |ui| {
-                        ui.label("Drupal root");
+                        ui.label(crate::i18n::tr_static("Drupal root"));
                         ui.add(
                             egui::TextEdit::singleline(&mut settings.drupal.install_path)
-                                .hint_text("blank: web/, docroot/ or the project")
+                                .hint_text(crate::i18n::tr_static(
+                                    "blank: web/, docroot/ or the project",
+                                ))
                                 .desired_width(320.0),
                         );
                         ui.end_row();
-                        ui.label("Version");
+                        ui.label(crate::i18n::tr_static("Version"));
                         ui.add(
                             egui::TextEdit::singleline(&mut settings.drupal.version)
-                                .hint_text("blank: from core/lib/Drupal.php")
+                                .hint_text(crate::i18n::tr_static(
+                                    "blank: from core/lib/Drupal.php",
+                                ))
                                 .desired_width(120.0),
                         );
                         ui.end_row();
@@ -1384,20 +1401,28 @@ impl IdeApp {
                     });
                 if let Some(dr) = settings.drupal_root(&root) {
                     ui.label(
-                        egui::RichText::new(format!(
-                            "Drupal {} at {}",
-                            drupal::version(&dr).unwrap_or_default(),
-                            dr.display()
+                        egui::RichText::new(crate::i18n::tr_fmt(
+                            "Drupal {version} at {path}",
+                            &[
+                                ("version", &drupal::version(&dr).unwrap_or_default()),
+                                ("path", &dr.display()),
+                            ],
                         ))
                         .color(dim)
                         .small(),
                     );
                 }
                 ui.horizontal(|ui| {
-                    if ui.button("Drupal code style").clicked() {
+                    if ui
+                        .button(crate::i18n::tr_static("Drupal code style"))
+                        .clicked()
+                    {
                         style = Some("Drupal");
                     }
-                    if ui.button("Drupal coding standard (PHPCS)").clicked() {
+                    if ui
+                        .button(crate::i18n::tr_static("Drupal coding standard (PHPCS)"))
+                        .clicked()
+                    {
                         quality = Some("Drupal");
                     }
                 });
@@ -1406,26 +1431,23 @@ impl IdeApp {
             let detected = magento::detect_joomla(&root);
             let mut enabled = settings.joomla.enabled.unwrap_or(detected);
             if ui
-                .checkbox(
-                    &mut enabled,
-                    format!(
-                        "Enable Joomla! integration{}",
-                        if detected { " (detected)" } else { "" }
-                    ),
-                )
+                .checkbox(&mut enabled, integration_label("Joomla!", detected))
                 .changed()
             {
                 settings.joomla.enabled = Some(enabled);
             }
             ui.horizontal(|ui| {
-                ui.label("Installation path");
+                ui.label(crate::i18n::tr_static("Installation path"));
                 ui.add(
                     egui::TextEdit::singleline(&mut settings.joomla.install_path)
-                        .hint_text("blank: the project or an ancestor")
+                        .hint_text(crate::i18n::tr_static("blank: the project or an ancestor"))
                         .desired_width(320.0),
                 );
             });
-            if ui.button("Joomla code style").clicked() {
+            if ui
+                .button(crate::i18n::tr_static("Joomla code style"))
+                .clicked()
+            {
                 style = Some("Joomla");
             }
         });
@@ -1433,13 +1455,7 @@ impl IdeApp {
             let detected = magento::detect(&root);
             let mut enabled = settings.magento.enabled.unwrap_or(detected);
             if ui
-                .checkbox(
-                    &mut enabled,
-                    format!(
-                        "Enable Magento 2 integration{}",
-                        if detected { " (detected)" } else { "" }
-                    ),
-                )
+                .checkbox(&mut enabled, integration_label("Magento 2", detected))
                 .changed()
             {
                 settings.magento.enabled = Some(enabled);
@@ -1459,7 +1475,10 @@ impl IdeApp {
                     .small(),
                 );
             }
-            if ui.button("Magento 2 code style").clicked() {
+            if ui
+                .button(crate::i18n::tr_static("Magento 2 code style"))
+                .clicked()
+            {
                 style = Some("Magento2");
             }
         });
@@ -1523,7 +1542,9 @@ impl IdeApp {
     /// Settings › PHP › Smarty.
     pub(super) fn page_php_smarty(&mut self, ui: &mut egui::Ui) {
         let Some((root, mut settings)) = self.cms_settings() else {
-            ui.label("Open a project to configure Smarty.");
+            ui.label(crate::i18n::tr_static(
+                "Open a project to configure Smarty.",
+            ));
             return;
         };
         let before = settings.clone();
@@ -1531,19 +1552,19 @@ impl IdeApp {
         egui::Grid::new("smarty_settings")
             .num_columns(2)
             .show(ui, |ui| {
-                ui.label("Left delimiter");
+                ui.label(crate::i18n::tr_static("Left delimiter"));
                 ui.add(
                     egui::TextEdit::singleline(&mut settings.smarty.left_delimiter)
                         .desired_width(80.0),
                 );
                 ui.end_row();
-                ui.label("Right delimiter");
+                ui.label(crate::i18n::tr_static("Right delimiter"));
                 ui.add(
                     egui::TextEdit::singleline(&mut settings.smarty.right_delimiter)
                         .desired_width(80.0),
                 );
                 ui.end_row();
-                ui.label("Template directories");
+                ui.label(crate::i18n::tr_static("Template directories"));
                 let mut dirs = settings.smarty.template_dirs.join("\n");
                 if ui
                     .add(

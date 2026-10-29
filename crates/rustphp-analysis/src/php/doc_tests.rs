@@ -236,3 +236,235 @@ fn configured_unchecked_hierarchy_filters_documented_cross_file_calls() {
     options.unchecked_exceptions = Some(Vec::new());
     assert_eq!(unhandled(&db, &caller, &options).len(), 1);
 }
+
+const GRAPH_CONTRACTS: &str = include_str!("../../tests/fixtures/phpdoc-graph/contracts.php");
+const GRAPH_BRIDGE: &str = include_str!("../../tests/fixtures/phpdoc-graph/bridge.php");
+const GRAPH_CALLER: &str = include_str!("../../tests/fixtures/phpdoc-graph/caller.php");
+
+fn graph_project() -> (Arc<MemorySource>, PhpDb, PathBuf, Options) {
+    let source = Arc::new(MemorySource::new());
+    source.insert("/runtime/stubs.php", "<?php interface Throwable {} class Exception implements Throwable {} class Error implements Throwable {} class RuntimeException extends Exception {}");
+    source.insert("/project/src/contracts.php", GRAPH_CONTRACTS);
+    source.insert("/project/lib/bridge.php", GRAPH_BRIDGE);
+    let caller = PathBuf::from("/project/app/caller.php");
+    source.insert(caller.clone(), GRAPH_CALLER);
+    let db = PhpDb::new(source.clone());
+    let options = Options {
+        composer: ComposerFacts::parse(Path::new("/project"), "{}").map(Arc::new),
+        ..Default::default()
+    };
+    (source, db, caller, options)
+}
+
+#[test]
+fn graph_resolves_inherited_static_lexical_trait_and_constructor_contracts() {
+    let (_source, db, caller, options) = graph_project();
+    let problems = unhandled(&db, &caller, &options);
+    let calls: Vec<_> = problems
+        .iter()
+        .map(|problem| {
+            let range = problem.diagnostic.range;
+            &GRAPH_CALLER[usize::from(range.start())..usize::from(range.end())]
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        vec![
+            "dispatch()",
+            "\\Pipeline\\cycleA()",
+            "$inherited->load()",
+            "$fixed->stable()",
+            "\\Domain\\Base::boot()",
+            "\\Domain\\FinalChild::boot()",
+            "\\Domain\\UsesTrait::shared()",
+            "new \\Domain\\Constructed()",
+            "parent::protectedLoad()",
+            "self::boot()",
+            "static::boot()",
+        ],
+        "{problems:?}"
+    );
+    assert!(problems
+        .iter()
+        .all(|problem| problem.diagnostic.message.contains("Checked")));
+    let fixed = rustphp_refactor::php::apply_edits(GRAPH_CALLER, &problems[0].fixes[0].edits);
+    assert!(fixed.contains("@throws \\Domain\\Checked"));
+    assert!(rustphp_syntax::php::parse(&fixed).errors().is_empty());
+}
+
+#[test]
+fn graph_crosses_many_files_and_old_depth_limit_with_path_scoped_cycles() {
+    let (source, db, caller, options) = graph_project();
+    for file in 0..4 {
+        let mut text = "<?php namespace Deep;\n".to_string();
+        for number in file * 4..file * 4 + 4 {
+            if number == 0 {
+                text.push_str("/** @throws \\Domain\\Checked */ function hop0(): void {}\n");
+            } else {
+                text.push_str(&format!(
+                    "function hop{number}(): void {{ hop{}(); }}\n",
+                    number - 1
+                ));
+            }
+        }
+        source.insert(format!("/project/deep/part{file}.php"), text);
+    }
+    source.insert(
+        caller.clone(),
+        "<?php namespace Deep; function outer(): void { hop15(); }",
+    );
+    let problems = unhandled(&db, &caller, &options);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].diagnostic.message.contains("Checked"));
+    // The SCC seed must reach either entry regardless of which call is expanded first.
+    source.insert(caller.clone(), "<?php function firstEntry(): void { \\Pipeline\\cycleA(); } function secondEntry(): void { \\Pipeline\\cycleB(); }");
+    assert_eq!(unhandled(&db, &caller, &options).len(), 2);
+    source.insert(
+        "/project/lib/bridge.php",
+        GRAPH_BRIDGE.replace("cycleA(); second();", "cycleA();"),
+    );
+    assert!(unhandled(&db, &caller, &options).is_empty());
+}
+
+#[test]
+fn graph_respects_nested_catches_error_hierarchy_and_unchecked_policy() {
+    let (source, db, caller, mut options) = graph_project();
+    source.insert(caller.clone(), "<?php function caught(): void { \\Pipeline\\caught(); } function error(): void { \\Pipeline\\exceptionDoesNotCatchError(); } function throwable(): void { \\Pipeline\\throwableCatchesError(); }");
+    assert!(unhandled(&db, &caller, &options).is_empty());
+    options.unchecked_exceptions = Some(Vec::new());
+    let problems = unhandled(&db, &caller, &options);
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(problems
+        .iter()
+        .any(|problem| problem.diagnostic.message.contains("RuntimeException")));
+    assert!(problems
+        .iter()
+        .any(|problem| problem.diagnostic.message.contains("Error")));
+    options.unchecked_exceptions =
+        Some(vec!["\\Domain\\Checked".into(), "RuntimeException".into()]);
+    let problems = unhandled(&db, &caller, &options);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].diagnostic.message.contains("Error"));
+}
+
+#[test]
+fn graph_ownership_duplicate_ancestors_and_trait_conflicts_fail_closed() {
+    let (source, db, caller, mut options) = graph_project();
+    source.insert(
+        caller.clone(),
+        "<?php function caller(): void { \\Pipeline\\second(); }",
+    );
+    options.composer = ComposerFacts::parse(
+        Path::new("/project"),
+        "{\"config\":{\"vendor-dir\":\"lib\"}}",
+    )
+    .map(Arc::new);
+    assert!(unhandled(&db, &caller, &options).is_empty());
+    options.composer = None;
+    options.root_prefixes = vec![
+        ("Client".into(), "/project/app".into()),
+        ("Pipeline".into(), "/project/lib".into()),
+        ("Domain".into(), "/project/src".into()),
+    ];
+    assert_eq!(unhandled(&db, &caller, &options).len(), 1);
+    source.insert("/project/src/duplicate.php", "<?php namespace Domain; class Base { /** @throws Other */ public static function boot() {} }");
+    source.insert(caller.clone(), "<?php function inherited(\\Domain\\FinalChild $worker): void { $worker->load(); \\Domain\\FinalChild::boot(); }");
+    assert!(unhandled(&db, &caller, &options).is_empty());
+    source.insert("/project/src/conflict.php", "<?php namespace Domain; trait One { /** @throws Checked */ public static function load() {} } trait Two { /** @throws Other */ public static function load() {} } final class Conflicted { use One, Two; }");
+    source.insert(
+        caller.clone(),
+        "<?php function conflict(): void { \\Domain\\Conflicted::load(); }",
+    );
+    assert!(unhandled(&db, &caller, &options).is_empty());
+}
+
+#[test]
+fn graph_sees_overlay_edits_and_cancellation_without_cached_partial_contracts() {
+    let (_source, db, caller, mut options) = graph_project();
+    let token = rustphp_core::CancellationToken::new();
+    token.cancel();
+    options.cancellation = Some(token);
+    assert!(unhandled(&db, &caller, &options).is_empty());
+    options.cancellation = Some(rustphp_core::CancellationToken::new());
+    assert!(!unhandled(&db, &caller, &options).is_empty());
+    db.set_overlay(
+        "/project/lib/bridge.php",
+        GRAPH_BRIDGE.replace("importedLeaf();", ""),
+    );
+    let problems = unhandled(&db, &caller, &options);
+    assert!(
+        problems.iter().all(|problem| {
+            let range = problem.diagnostic.range;
+            let call = &GRAPH_CALLER[usize::from(range.start())..usize::from(range.end())];
+            call != "dispatch()" && call != "\\Pipeline\\cycleA()"
+        }),
+        "{problems:?}"
+    );
+    db.remove_overlay(Path::new("/project/lib/bridge.php"));
+    assert!(unhandled(&db, &caller, &options).iter().any(|problem| {
+        let range = problem.diagnostic.range;
+        &GRAPH_CALLER[usize::from(range.start())..usize::from(range.end())] == "dispatch()"
+    }));
+}
+
+#[test]
+fn cancellation_during_cross_file_read_does_not_publish_partial_graph_findings() {
+    use rustphp_semantic::php::db::PhpSource;
+    struct CancellingSource {
+        source: Arc<MemorySource>,
+        token: rustphp_core::CancellationToken,
+    }
+    impl PhpSource for CancellingSource {
+        fn class_files(&self, fqn: &str) -> Vec<PathBuf> {
+            self.source.class_files(fqn)
+        }
+        fn function_files(&self, fqn: &str) -> Vec<PathBuf> {
+            self.source.function_files(fqn)
+        }
+        fn constant_files(&self, fqn: &str) -> Vec<PathBuf> {
+            self.source.constant_files(fqn)
+        }
+        fn read(&self, path: &Path) -> Option<Arc<str>> {
+            if path == Path::new("/project/lib/bridge.php") {
+                self.token.cancel();
+            }
+            self.source.read(path)
+        }
+    }
+    let (source, _db, caller, mut options) = graph_project();
+    let token = rustphp_core::CancellationToken::new();
+    options.cancellation = Some(token.clone());
+    let db = PhpDb::new(Arc::new(CancellingSource {
+        source: source.clone(),
+        token: token.clone(),
+    }));
+    assert!(unhandled(&db, &caller, &options).is_empty());
+    assert!(token.is_cancelled());
+    // A new task on the same contents must still discover the complete graph.
+    options.cancellation = Some(rustphp_core::CancellationToken::new());
+    let db = PhpDb::new(source);
+    assert!(!unhandled(&db, &caller, &options).is_empty());
+}
+
+#[test]
+fn declaration_graph_file_budget_fails_closed_without_a_depth_guess() {
+    let (source, db, caller, options) = graph_project();
+    for number in 0..40 {
+        let text = if number == 0 {
+            "<?php namespace Bounded; /** @throws \\Domain\\Checked */ function edge0() {}".into()
+        } else {
+            format!(
+                "<?php namespace Bounded; function edge{number}() {{ edge{}(); }}",
+                number - 1
+            )
+        };
+        source.insert(format!("/project/chain/edge{number}.php"), text);
+    }
+    source.insert(
+        caller.clone(),
+        "<?php namespace Bounded; function caller() { edge39(); }",
+    );
+    // The source set exceeds the explicit file budget. Unvisited declarations
+    // contribute no invented exceptions and the task still terminates.
+    assert!(unhandled(&db, &caller, &options).is_empty());
+}

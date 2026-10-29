@@ -317,12 +317,14 @@ impl IdeApp {
                         ui.checkbox(&mut st.request.is_abstract, tr_static("Abstract"));
                         ui.checkbox(&mut st.request.is_final, tr_static("Final"));
                     });
-                    ui.label("Add a private property (optional; uses PHP Field Doc Comment)");
+                    ui.label(crate::i18n::tr_static(
+                        "Add a private property (optional; uses PHP Field Doc Comment)",
+                    ));
                     ui.horizontal(|ui| {
-                        ui.label("Name:");
+                        ui.label(crate::i18n::tr_static("Name:"));
                         ui.text_edit_singleline(&mut st.field_name)
-                            .on_hover_text("Without the $ prefix");
-                        ui.label("Type:");
+                            .on_hover_text(crate::i18n::tr_static("Without the $ prefix"));
+                        ui.label(crate::i18n::tr_static("Type:"));
                         ui.text_edit_singleline(&mut st.field_type);
                     });
                 }

@@ -369,7 +369,7 @@ impl Server {
     fn php_request(&mut self, req: Request) {
         let token = CancellationToken::new();
         self.pending
-            .insert(req.id.clone(), (token, self.state_epoch));
+            .insert(req.id.clone(), (token.clone(), self.state_epoch));
         let php = self.php.clone();
         let docs = self.docs.clone();
         let enc = self.enc;
@@ -377,7 +377,7 @@ impl Server {
         self.pool.spawn(move || {
             let method = req.method.clone();
             let result = catch_unwind(AssertUnwindSafe(|| {
-                crate::php::handle(&php, &docs, enc, &req.method, &req.params)
+                crate::php::handle_cancellable(&php, &docs, enc, &req.method, &req.params, &token)
             }));
             let resp = match result {
                 Ok(Ok(value)) => Response::new_ok(req.id, value),

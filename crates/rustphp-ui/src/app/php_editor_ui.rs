@@ -733,7 +733,7 @@ impl IdeApp {
         let mut ok = false;
         let mut cancel = false;
         let mut open = true;
-        egui::Window::new(dialog.mode.title())
+        egui::Window::new(crate::i18n::tr_static(dialog.mode.title()))
             .id(egui::Id::new("php_generate"))
             .open(&mut open)
             .collapsible(false)
@@ -742,7 +742,10 @@ impl IdeApp {
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())
             .show_modal(ctx, |ui| {
-                ui.label(format!("Class {}", dialog.facts.name));
+                ui.label(crate::i18n::tr_fmt(
+                    "Class {name}",
+                    &[("name", &dialog.facts.name)],
+                ));
                 egui::ScrollArea::vertical()
                     .max_height(320.0)
                     .show(ui, |ui| {
@@ -767,44 +770,58 @@ impl IdeApp {
                     GenerateMode::Constructor => {
                         ui.checkbox(
                             &mut dialog.options.promoted,
-                            "Promote properties to constructor parameters",
+                            crate::i18n::tr_static("Promote properties to constructor parameters"),
                         );
-                        ui.checkbox(&mut dialog.options.phpdoc, "Add PHPDoc");
+                        ui.checkbox(
+                            &mut dialog.options.phpdoc,
+                            crate::i18n::tr_static("Add PHPDoc"),
+                        );
                         if dialog.parent_params.is_some() {
                             ui.checkbox(
                                 &mut dialog.options.parent_call,
-                                "Call parent::__construct()",
+                                crate::i18n::tr_static("Call parent::__construct()"),
                             );
                         }
                     }
                     GenerateMode::Setters | GenerateMode::GettersSetters => {
-                        ui.checkbox(&mut dialog.options.fluent, "Fluent setters (return $this)");
+                        ui.checkbox(
+                            &mut dialog.options.fluent,
+                            crate::i18n::tr_static("Fluent setters (return $this)"),
+                        );
                     }
                     GenerateMode::Override => {
                         ui.checkbox(
                             &mut dialog.options.override_attribute,
-                            "Add #[\\Override] (PHP 8.3+)",
+                            crate::i18n::tr_static("Add #[\\Override] (PHP 8.3+)"),
                         );
-                        ui.checkbox(&mut dialog.options.phpdoc, "Add PHPDoc");
+                        ui.checkbox(
+                            &mut dialog.options.phpdoc,
+                            crate::i18n::tr_static("Add PHPDoc"),
+                        );
                     }
                     GenerateMode::Implement => {
-                        ui.checkbox(&mut dialog.options.phpdoc, "Add PHPDoc");
+                        ui.checkbox(
+                            &mut dialog.options.phpdoc,
+                            crate::i18n::tr_static("Add PHPDoc"),
+                        );
                     }
                     _ => {}
                 }
                 if !dialog.mode.methods() && dialog.mode != GenerateMode::ToString {
                     ui.horizontal(|ui| {
-                        ui.label("Field name prefixes");
+                        ui.label(crate::i18n::tr_static("Field name prefixes"));
                         ui.text_edit_singleline(&mut dialog.prefixes).on_hover_text(
-                            "Stripped from accessor and parameter names, e.g. m_, _",
+                            crate::i18n::tr_static(
+                                "Stripped from accessor and parameter names, e.g. m_, _",
+                            ),
                         );
                     });
                 }
                 ui.horizontal(|ui| {
-                    if ui.button("OK").clicked() {
+                    if ui.button(crate::i18n::tr_static("OK")).clicked() {
                         ok = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(crate::i18n::tr_static("Cancel")).clicked() {
                         cancel = true;
                     }
                 });

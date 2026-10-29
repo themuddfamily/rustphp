@@ -60,9 +60,17 @@ pub struct Options {
     /// Absolute unchecked exception bases; None preserves the built-in defaults,
     /// while Some(empty) checks every exception class.
     pub unchecked_exceptions: Option<Vec<String>>,
+    /// One analysis task's cooperative cancellation, never cached with project settings.
+    pub cancellation: Option<rustphp_core::CancellationToken>,
 }
 
 impl Options {
+    fn cancelled(&self) -> bool {
+        self.cancellation
+            .as_ref()
+            .is_some_and(|token| token.is_cancelled())
+    }
+
     fn unchecked_exception(&self, db: &PhpDb, fqn: &str) -> bool {
         use rustphp_semantic::php::exceptions::{is_unchecked, DEFAULT_UNCHECKED};
         match &self.unchecked_exceptions {
@@ -85,6 +93,9 @@ pub fn inspect(db: &PhpDb, path: &Path) -> Vec<Problem> {
 
 /// [`inspect`] with the project's language level and Composer facts.
 pub fn inspect_with(db: &PhpDb, path: &Path, options: &Options) -> Vec<Problem> {
+    if options.cancelled() {
+        return Vec::new();
+    }
     let Some(parse) = db.parse(path) else {
         return Vec::new();
     };
@@ -103,6 +114,7 @@ pub fn inspect_with(db: &PhpDb, path: &Path, options: &Options) -> Vec<Problem> 
         units: HashMap::new(),
         options,
         signatures: HashMap::new(),
+        throws: Default::default(),
     };
     cx.run();
     let mut problems = cx.problems;
@@ -126,6 +138,7 @@ struct Cx<'a> {
     options: &'a Options,
     /// Declared signatures by declaration location (see [`signature`]).
     signatures: HashMap<(std::path::PathBuf, TextRange), Option<Arc<signature::Signature>>>,
+    throws: doc::ThrowsCache,
 }
 
 fn kind(node: &PhpSyntaxNode) -> Option<N> {
@@ -329,8 +342,15 @@ impl<'a> Cx<'a> {
     }
 
     fn run(&mut self) {
-        let nodes: Vec<PhpSyntaxNode> = self.root.descendants().collect();
+        let nodes: Vec<PhpSyntaxNode> = self
+            .root
+            .descendants()
+            .take_while(|_| !self.options.cancelled())
+            .collect();
         for node in &nodes {
+            if self.options.cancelled() {
+                return;
+            }
             match kind(node) {
                 Some(N::NewExpr) => self.new_expr(node),
                 Some(N::StaticCall) => {

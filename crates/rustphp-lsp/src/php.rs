@@ -110,7 +110,18 @@ impl PhpState {
     }
 
     fn inspection_options(&self) -> rustphp_analysis::php::Options {
+        let root = self.action_root.read().clone();
         rustphp_analysis::php::Options {
+            composer: root
+                .as_deref()
+                .and_then(rustphp_analysis::php::composer::ComposerFacts::load)
+                .map(Arc::new),
+            root_prefixes: self
+                .roots
+                .read()
+                .iter()
+                .map(|root| (root.prefix.clone(), root.dir.clone()))
+                .collect(),
             unchecked_exceptions: self.unchecked_exceptions.read().clone(),
             ..Default::default()
         }
@@ -301,6 +312,32 @@ pub fn handle(
     enc: Encoding,
     method: &str,
     params: &Value,
+) -> HResult<Value> {
+    handle_inner(state, docs, enc, method, params, None)
+}
+
+#[cfg(feature = "python")]
+pub fn handle_cancellable(
+    state: &PhpState,
+    docs: &HashMap<PathBuf, Doc>,
+    enc: Encoding,
+    method: &str,
+    params: &Value,
+    cancellation: &rustphp_core::CancellationToken,
+) -> HResult<Value> {
+    cancellation.check().map_err(|_| LspError::cancelled())?;
+    let result = handle_inner(state, docs, enc, method, params, Some(cancellation));
+    cancellation.check().map_err(|_| LspError::cancelled())?;
+    result
+}
+
+fn handle_inner(
+    state: &PhpState,
+    docs: &HashMap<PathBuf, Doc>,
+    enc: Encoding,
+    method: &str,
+    params: &Value,
+    cancellation: Option<&rustphp_core::CancellationToken>,
 ) -> HResult<Value> {
     if method == "workspace/symbol" {
         return Ok(workspace_symbols(
@@ -570,7 +607,9 @@ pub fn handle(
                 json!({"position": index.position(h.offset, enc), "label": h.label, "kind": if parameter { 2 } else { 1 }, "paddingRight": parameter})
             }).collect::<Vec<_>>()))
         }
-        "textDocument/codeAction" => code_actions(state, docs, &db, &path, &index, enc, params),
+        "textDocument/codeAction" => {
+            code_actions(state, docs, &db, &path, &index, enc, params, cancellation)
+        }
         // Python-only features have no PHP counterpart yet: empty answers.
         "textDocument/foldingRange"
         | "textDocument/selectionRange"
@@ -774,6 +813,7 @@ fn code_actions(
     index: &LineIndex,
     enc: Encoding,
     params: &Value,
+    cancellation: Option<&rustphp_core::CancellationToken>,
 ) -> HResult<Value> {
     let requested: lsp_types::Range =
         serde_json::from_value(params.get("range").cloned().unwrap_or(Value::Null))
@@ -803,7 +843,9 @@ fn code_actions(
         edit.map(|edit| json!({"title": title, "kind": kind, "edit": edit}))
     };
     if allowed("quickfix") {
-        for problem in rustphp_analysis::php::inspect_with(db, path, &state.inspection_options()) {
+        let mut inspections = state.inspection_options();
+        inspections.cancellation = cancellation.cloned();
+        for problem in rustphp_analysis::php::inspect_with(db, path, &inspections) {
             let d = &problem.diagnostic;
             if !rustphp_analysis::php::registry::enabled_by_default(d.code.as_str())
                 || !(d.range.intersect(range).is_some()

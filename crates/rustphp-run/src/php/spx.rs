@@ -1,4 +1,4 @@
-//! Native import of PHP-SPX full reports: paired `.json` and `.txt.gz` files.
+//! Native PHP-SPX full-report pairs and captured flat text reports.
 //! Format reference (independent parser, no upstream code copied):
 //! https://github.com/NoiseByNorthwest/php-spx/blob/master/src/spx_reporter_full.c
 //! `flush_buffer`, `finalize`, and `metadata_save`; wt is microseconds, zm bytes.

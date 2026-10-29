@@ -54,58 +54,58 @@ impl IdeApp {
         let mut status = None;
         let mut zend_url = None;
         let zend_port = self.settings_ui.php.project.debug.zend_port;
-        egui::Window::new("PHP Browser Debugger Helper")
+        egui::Window::new(crate::i18n::tr_static("PHP Browser Debugger Helper"))
             .id(egui::Id::new("php-browser-helper"))
             .open(&mut open)
             .resizable(true)
             .show_modeless(ctx, |ui| {
-                ui.label("Start listening for PHP debug connections before triggering a request.");
+                ui.label(crate::i18n::tr_static("Start listening for PHP debug connections before triggering a request."));
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.php_browser_helper.zend, false, "Xdebug");
                     ui.selectable_value(&mut self.php_browser_helper.zend, true, "Zend Debugger");
                 });
                 if self.php_browser_helper.zend {
-                    ui.label("Zend toolbar cookies vary by version. Copy the exact cookie name and value from your toolbar; RustPHP does not guess either value.");
+                    ui.label(crate::i18n::tr_static("Zend toolbar cookies vary by version. Copy the exact cookie name and value from your toolbar; RustPHP does not guess either value."));
                     ui.horizontal(|ui| {
-                        ui.label("Toolbar cookie name:");
+                        ui.label(crate::i18n::tr_static("Toolbar cookie name:"));
                         ui.text_edit_singleline(&mut self.php_browser_helper.cookie_name);
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Toolbar cookie value:");
+                        ui.label(crate::i18n::tr_static("Toolbar cookie value:"));
                         ui.text_edit_singleline(&mut self.php_browser_helper.cookie_value);
                     });
                     ui.separator();
-                    ui.label("Alternatively, debug one web page using Zend's start_debug query. The IDE address must be reachable from that web server (127.0.0.1 only for a local server).");
+                    ui.label(crate::i18n::tr_static("Alternatively, debug one web page using Zend's start_debug query. The IDE address must be reachable from that web server (127.0.0.1 only for a local server)."));
                     ui.horizontal(|ui| {
-                        ui.label("Web page URL:");
+                        ui.label(crate::i18n::tr_static("Web page URL:"));
                         ui.text_edit_singleline(&mut self.php_browser_helper.web_url);
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Reachable IDE host:");
+                        ui.label(crate::i18n::tr_static("Reachable IDE host:"));
                         ui.text_edit_singleline(&mut self.php_browser_helper.client_host);
-                        ui.label(format!("Zend listener port: {zend_port}"));
+                        ui.label(crate::i18n::tr_fmt("Zend listener port: {port}", &[("port", &zend_port)]));
                     });
                     let ready = zend_port != 0
                         && url::Url::parse(self.php_browser_helper.web_url.trim())
                             .is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
                     if ui
-                        .add_enabled(ready, egui::Button::new("Start Zend debugger for this page"))
+                        .add_enabled(ready, egui::Button::new(crate::i18n::tr_static("Start Zend debugger for this page")))
                         .clicked()
                     {
                         zend_url = Some(self.php_browser_helper.zend_url(zend_port));
                     }
                     if zend_port == 0 {
-                        ui.colored_label(ui.visuals().error_fg_color, "Enable the Zend listener in Settings › PHP › Debug first.");
+                        ui.colored_label(ui.visuals().error_fg_color, crate::i18n::tr_static("Enable the Zend listener in Settings › PHP › Debug first."));
                     }
                 } else {
                     ui.horizontal(|ui| {
-                        ui.label("IDE key / session:");
+                        ui.label(crate::i18n::tr_static("IDE key / session:"));
                         ui.text_edit_singleline(&mut self.php_browser_helper.key);
                     });
                 }
                 match self.php_browser_helper.helper() {
                     Ok(helper) => {
-                        ui.label("Drag links from the offline page into browser bookmarks, or copy each bookmarklet below.");
+                        ui.label(crate::i18n::tr_static("Drag links from the offline page into browser bookmarks, or copy each bookmarklet below."));
                         for (label, script) in &helper.bookmarklets {
                             ui.horizontal(|ui| {
                                 ui.label(*label);
@@ -115,10 +115,10 @@ impl IdeApp {
                             });
                         }
                         ui.horizontal(|ui| {
-                            if ui.button("Copy offline HTML").clicked() {
+                            if ui.button(crate::i18n::tr_static("Copy offline HTML")).clicked() {
                                 ui.ctx().copy_text(helper.html.clone());
                             }
-                            if ui.button("Open offline helper page").clicked() {
+                            if ui.button(crate::i18n::tr_static("Open offline helper page")).clicked() {
                                 // NamedTempFile uses a unique file outside the project and web root.
                                 let result = (|| -> Result<String, String> {
                                     let mut file = tempfile::Builder::new()
@@ -141,16 +141,16 @@ impl IdeApp {
                         });
                         ui.separator();
                         if self.php_browser_helper.zend {
-                            ui.label("Bookmarklets set or expire only the supplied Zend toolbar cookie for the current host. They never contact the server from this helper page.");
+                            ui.label(crate::i18n::tr_static("Bookmarklets set or expire only the supplied Zend toolbar cookie for the current host. They never contact the server from this helper page."));
                         } else {
-                            ui.label("Start debugger sets XDEBUG_SESSION and XDEBUG_TRIGGER on the current site. Debug this page also reloads it. Stop debugger expires both cookies (undo); it does not stop the IDE listener.");
-                            ui.label("Browser extensions: configure your Xdebug Helper extension with the same IDE key, enable Debug for the target site, and turn it off afterward. Xdebug 3 needs xdebug.mode=debug and xdebug.start_with_request=trigger; the server must connect to the IDE listener.");
+                            ui.label(crate::i18n::tr_static("Start debugger sets XDEBUG_SESSION and XDEBUG_TRIGGER on the current site. Debug this page also reloads it. Stop debugger expires both cookies (undo); it does not stop the IDE listener."));
+                            ui.label(crate::i18n::tr_static("Browser extensions: configure your Xdebug Helper extension with the same IDE key, enable Debug for the target site, and turn it off afterward. Xdebug 3 needs xdebug.mode=debug and xdebug.start_with_request=trigger; the server must connect to the IDE listener."));
                         }
-                        ui.label("The helper is generated locally; it never installs files in your web root or contacts a server.");
+                        ui.label(crate::i18n::tr_static("The helper is generated locally; it never installs files in your web root or contacts a server."));
                     }
                     Err(error) => {
                         if self.php_browser_helper.zend && self.php_browser_helper.cookie_value.is_empty() {
-                            ui.label("Supply a toolbar cookie to enable bookmarklets; the web-page URL action above does not require one.");
+                            ui.label(crate::i18n::tr_static("Supply a toolbar cookie to enable bookmarklets; the web-page URL action above does not require one."));
                         } else {
                             ui.colored_label(ui.visuals().error_fg_color, error);
                         }
