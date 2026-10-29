@@ -94,6 +94,10 @@ mod closure_use_tests;
 #[path = "intentions_magic_doc_tests.rs"]
 mod magic_doc_tests;
 
+#[cfg(test)]
+#[path = "intentions_parameter_tests.rs"]
+mod parameter_tests;
+
 /// One intention: edits of the current file and/or a file to create.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhpIntention {
@@ -1218,6 +1222,79 @@ impl Cx<'_> {
         })
     }
 
+    fn add_missing_parameter(&self, node: &PhpSyntaxNode, name: &str, out: &mut Vec<PhpIntention>) {
+        let Some(func) = node.ancestors().find_map(FunctionLike::cast) else {
+            return;
+        };
+        if !matches!(
+            func,
+            FunctionLike::FunctionDecl(_) | FunctionLike::MethodDecl(_)
+        ) {
+            // Closure captures and arrow functions must not change outer signatures.
+            return;
+        }
+        if func.params().any(|param| {
+            param.name().as_deref() == Some(name)
+                || param.default().is_some()
+                || param.is_variadic()
+        }) {
+            return;
+        }
+        let Some(list) = func
+            .syntax()
+            .children()
+            .find(|child| kind(child) == Some(N::ParamList))
+        else {
+            return;
+        };
+        let Some(close) = ast::significant_tokens(&list)
+            .filter(|token| token.kind().token() == Some(T::RParen))
+            .last()
+        else {
+            return;
+        };
+        let list_text = list.text().to_string();
+        if list_text.contains("/*") || list_text.contains("//") {
+            return;
+        }
+        let before_close = usize::from(close.text_range().start() - list.text_range().start());
+        let last = list_text.get(..before_close).unwrap_or("").trim_end();
+        let separator = if last.ends_with('(') || last.ends_with(',') {
+            ""
+        } else {
+            ", "
+        };
+        let named = func.name().map(|identifier| identifier.name());
+        let same_file_calls = named.as_deref().is_some_and(|name| {
+            self.root
+                .descendants()
+                .any(|candidate| match kind(&candidate) {
+                    Some(N::FuncCall) => ast::FuncCall::cast(candidate)
+                        .and_then(|call| call.name())
+                        .is_some_and(|called| called.text_name().eq_ignore_ascii_case(name)),
+                    Some(N::MethodCall) => ast::MethodCall::cast(candidate)
+                        .and_then(|call| call.name())
+                        .is_some_and(|called| called.name().eq_ignore_ascii_case(name)),
+                    Some(N::StaticCall) => ast::StaticCall::cast(candidate)
+                        .and_then(|call| call.name())
+                        .is_some_and(|called| called.name().eq_ignore_ascii_case(name)),
+                    _ => false,
+                })
+        });
+        let title = if same_file_calls {
+            format!("Add parameter '${name}' (call sites unchanged)")
+        } else {
+            format!("Add parameter '${name}'")
+        };
+        out.push(edit(
+            title,
+            vec![(
+                TextRange::empty(close.text_range().start()),
+                format!("{separator}${name}"),
+            )],
+        ));
+    }
+
     fn create_variable(&mut self, node: &PhpSyntaxNode, out: &mut Vec<PhpIntention>) {
         let Some(var) = ast::Variable::cast(node.clone()) else {
             return;
@@ -1281,36 +1358,9 @@ impl Cx<'_> {
                 }
             }
         }
-        // Add it as a parameter of the enclosing function.
-        if let Some(func) = node
-            .ancestors()
-            .filter_map(FunctionLike::cast)
-            .find(|f| !matches!(f, FunctionLike::ArrowFunction(_)))
-        {
-            if let Some(list) = func
-                .syntax()
-                .children()
-                .find(|c| kind(c) == Some(N::ParamList))
-            {
-                if let Some(close) = ast::significant_tokens(&list)
-                    .filter(|t| t.kind().token() == Some(T::RParen))
-                    .last()
-                {
-                    let sep = if func.params().next().is_some() {
-                        ", "
-                    } else {
-                        ""
-                    };
-                    out.push(edit(
-                        format!("Add parameter '${name}'"),
-                        vec![(
-                            TextRange::empty(close.text_range().start()),
-                            format!("{sep}${name}"),
-                        )],
-                    ));
-                }
-            }
-        }
+        // Add a required parameter only to the owning declaration; preserve
+        // call sites unless a separate signature refactoring is requested.
+        self.add_missing_parameter(node, &name, out);
         let indent = line_indent(self.text, statement.text_range().start());
         out.push(edit(
             format!("Initialize '${name}' before this statement"),
