@@ -389,6 +389,91 @@ fn named_arguments_doc_comments_and_array_keys() {
 }
 
 #[test]
+fn attribute_shape_keys_and_values_complete_only_for_resolved_literals() {
+    let source = MemorySource::new();
+    for (path, code) in MODELS {
+        source.insert(*path, code);
+    }
+    source.insert(
+        "/p/src/shape.php",
+        include_str!("../../../tests/fixtures/php-array-shape/completion.php"),
+    );
+    let db = PhpDb::new(Arc::new(source));
+    let root = "<?php namespace App;\nuse Fixture\\Settings;\nfunction f(int $number, bool $flag, string $text, Settings $settings) { ";
+    let c = basic(&db, &format!("{root}\\Fixture\\configure(['i|'=>0]); }}"));
+    assert_eq!(labels(&c), vec!["id"]);
+    assert_eq!(find(&c, "id").unwrap().1.insert, "id");
+    let c = basic(
+        &db,
+        &format!("{root}\\Fixture\\configure(['id'=>0, '|'=>true]); }}"),
+    );
+    assert_eq!(labels(&c), vec!["enabled"]);
+    assert_eq!(find(&c, "enabled").unwrap().1.detail, "optional bool");
+    let c = basic(
+        &db,
+        &format!("{root}\\Fixture\\configure(values: ['|'=>0]); }}"),
+    );
+    assert!(
+        labels(&c).contains(&"id".into()),
+        "named array argument: {:?}",
+        labels(&c)
+    );
+    let c = basic(&db, &format!("{root}\\Fixture\\configure([|]); }}"));
+    assert!(labels(&c).contains(&"'id' =>".into()), "{:?}", labels(&c));
+    assert!(labels(&c).contains(&"'enabled' =>".into()));
+
+    let c = basic(&db, &format!("{root}$settings->options = ['|'=> '']; }}"));
+    assert!(labels(&c).contains(&"title".into()), "{:?}", labels(&c));
+    assert!(labels(&c).contains(&"active".into()));
+    let c = basic(&db, &format!("{root}\\Fixture\\uncertain(['|'=>0]); }}"));
+    assert!(!labels(&c).contains(&"guessed".into()), "{:?}", labels(&c));
+    let c = basic(&db, &format!("{root}\\Fixture\\unrelated(['|'=>0]); }}"));
+    assert!(
+        !labels(&c).contains(&"notImported".into()),
+        "{:?}",
+        labels(&c)
+    );
+    let c = basic(&db, &format!("{root}\\Fixture\\configure(|); }}"));
+    assert!(
+        labels(&c).contains(&"values:".into()),
+        "named argument completion: {:?}",
+        labels(&c)
+    );
+}
+
+#[test]
+fn attribute_shape_field_values_use_expected_type() {
+    let source = MemorySource::new();
+    for (path, code) in MODELS {
+        source.insert(*path, code);
+    }
+    source.insert(
+        "/p/src/shape.php",
+        include_str!("../../../tests/fixtures/php-array-shape/completion.php"),
+    );
+    let db = PhpDb::new(Arc::new(source));
+    let c = basic(
+        &db,
+        "<?php namespace App;\nfunction f(int $number, bool $flag, string $text) { \\Fixture\\configure(['id' => |]); }\n",
+    );
+    let names = labels(&c);
+    for present in ["$number", "strlen()", "0"] {
+        assert!(names.contains(&present.to_string()), "{present}: {names:?}");
+    }
+    for absent in ["$flag", "$text", "str_contains()", "''"] {
+        assert!(!names.contains(&absent.to_string()), "{absent}: {names:?}");
+    }
+    let c = basic(
+        &db,
+        "<?php namespace App;\nfunction f(int $number) { \\Fixture\\configure(['id' => '|']); }\n",
+    );
+    assert!(
+        !labels(&c).contains(&"$number".into()),
+        "a quoted value is not a PHP expression"
+    );
+}
+
+#[test]
 fn smart_completion_by_expected_type() {
     let db = db();
     let smart = CompletionOptions {

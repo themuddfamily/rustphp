@@ -19,6 +19,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use rustphp_core::{TextRange, TextSize};
+use rustphp_syntax::php::ast::{self, PhpAstNode};
 use rustphp_syntax::php::query::significant_token_at;
 use rustphp_syntax::php::{
     tokenize, PhpNodeKind as N, PhpSyntaxNode, PhpSyntaxToken, PhpTokenKind as T,
@@ -258,6 +259,24 @@ fn complete_inner(
             T::Comment if inside => return out,
             T::InlineHtml => return out,
             T::ConstantEncapsedString | T::EncapsedAndWhitespace if inside => {
+                db.set_overlay(path, text);
+                if let Some(parse) = db.parse(path) {
+                    let root = parse.syntax_node();
+                    if let Some(token) = significant_token_at(&root, TextSize::new(offset as u32)) {
+                        let unit = unit_at(db, path, &root, TextSize::new(offset as u32));
+                        let file = File {
+                            db,
+                            path,
+                            root: &root,
+                            unit: &unit,
+                            offset,
+                            options,
+                        };
+                        if array_shape_literal_completion(&file, &token, &word, &mut out) {
+                            return out;
+                        }
+                    }
+                }
                 array_key_completion(db, path, text, offset, t, &tokens, &mut out);
                 return out;
             }
@@ -291,6 +310,9 @@ fn complete_inner(
         offset,
         options,
     };
+    if array_shape_literal_completion(&file, &token, &word, &mut out) {
+        return out;
+    }
     if options.smart {
         if let Some(expected) = expected_type(&file, &token) {
             smart_completion(&file, &expected, &word, &mut out);
@@ -1939,6 +1961,201 @@ fn array_key_completion(
         }
     }
     filter(out, typed, false);
+}
+
+fn static_shape_key(item: &ast::ArrayItem) -> Option<String> {
+    let raw = item.key()?.syntax().text().to_string();
+    let inner = raw
+        .strip_prefix('\'')
+        .and_then(|text| text.strip_suffix('\''))
+        .or_else(|| {
+            raw.strip_prefix('"')
+                .and_then(|text| text.strip_suffix('"'))
+        })?;
+    (!inner.chars().any(|ch| matches!(ch, '\\' | '\n' | '\r'))).then(|| inner.to_string())
+}
+
+/// Only a directly supplied array literal can inherit a declaration's
+/// `#[ArrayShape]`; an unresolved callee/attribute never contributes keys.
+fn literal_attribute_shape(
+    file: &File,
+    array: &PhpSyntaxNode,
+) -> Option<Vec<(String, PhpType, bool)>> {
+    let parent = array.parent()?;
+    let (declared, attribute) = match kind_of(&parent)? {
+        N::Arg => {
+            let (call, index, named) = call_at(file.root, TextSize::new(file.offset as u32))?;
+            let callee = callee_of(file.db, file.unit, &call)?;
+            let param = active_param(&callee.params, index, named.as_deref())?;
+            let attribute = super::meta::array_shape_at(file.db, &callee.location?, Some(param))?;
+            (callee.params[param].ty.clone(), attribute)
+        }
+        N::AssignExpr => {
+            if parent.children().nth(1)?.text_range() != array.text_range() {
+                return None;
+            }
+            let target = parent.first_child()?;
+            if !matches!(
+                kind_of(&target),
+                Some(N::PropertyFetch | N::NullsafePropertyFetch | N::StaticPropertyFetch)
+            ) {
+                return None;
+            }
+            let receiver = target.first_child()?;
+            let name = target
+                .children()
+                .filter(|child| matches!(kind_of(child), Some(N::Identifier | N::Variable)))
+                .last()
+                .and_then(|child| ast::significant_tokens(&child).next())?
+                .text()
+                .trim_start_matches('$')
+                .to_string();
+            let receiver_ty = if kind_of(&target) == Some(N::StaticPropertyFetch) {
+                static_receiver(file.unit, &receiver)?
+            } else {
+                file.unit.types.type_of(&receiver)?.without_null()
+            };
+            let member = file.db.member(&receiver_ty, MemberKind::Property, &name)?;
+            let attribute = super::meta::array_shape_at(file.db, &member.location, None)?;
+            (member.ty, attribute)
+        }
+        _ => return None,
+    };
+    match super::meta::refine_array_shape(declared, Some(attribute)) {
+        PhpType::Shape(fields) => Some(fields),
+        _ => None,
+    }
+}
+
+/// Key proposals use the attribute's literal fields, excluding keys already
+/// supplied; values reuse smart completion with that field's resolved type.
+fn array_shape_literal_completion(
+    file: &File,
+    token: &PhpSyntaxToken,
+    word: &Word,
+    out: &mut PhpCompletion,
+) -> bool {
+    let Some(array_node) = token
+        .parent_ancestors()
+        .find(|node| kind_of(node) == Some(N::ArrayExpr))
+    else {
+        return false;
+    };
+    let Some(array) = ast::ArrayExpr::cast(array_node.clone()) else {
+        return false;
+    };
+    let Some(current_item) = token
+        .parent_ancestors()
+        .find_map(ast::ArrayItem::cast)
+        .filter(|item| item.syntax().parent().as_ref() == Some(&array_node))
+    else {
+        return false;
+    };
+    let Some(fields) = literal_attribute_shape(file, &array_node) else {
+        return false;
+    };
+    if let Some(key) = current_item.key() {
+        let key_range = key.syntax().text_range();
+        if key_range.contains_inclusive(TextSize::new(file.offset as u32)) {
+            let Some(quote) = key.syntax().text().to_string().chars().next() else {
+                return false;
+            };
+            if !matches!(quote, '\'' | '"') {
+                return false;
+            }
+            out.prefix_start = key_range.start() + TextSize::new(1);
+            let mut already = Vec::new();
+            for other in array
+                .items()
+                .filter(|other| other.syntax() != current_item.syntax())
+            {
+                let Some(existing) = static_shape_key(&other) else {
+                    return false;
+                };
+                already.push(existing);
+            }
+            for (name, ty, optional) in &fields {
+                if already.iter().any(|existing| existing == name) {
+                    continue;
+                }
+                let mut candidate = item(
+                    name,
+                    CompletionKind::Property,
+                    format!("{}{ty}", if *optional { "optional " } else { "" }),
+                    name.clone(),
+                );
+                candidate.priority = 5;
+                out.push(candidate, None);
+            }
+            let start = usize::from(out.prefix_start);
+            let source = file.root.text().to_string();
+            let typed = source.get(start..file.offset).unwrap_or("");
+            filter(out, typed, false);
+            return true;
+        }
+        if key.syntax().text_range().end() < TextSize::new(file.offset as u32)
+            && current_item.value().is_some_and(|value| {
+                value
+                    .syntax()
+                    .text_range()
+                    .contains_inclusive(TextSize::new(file.offset as u32))
+            })
+        {
+            if matches!(
+                token.kind().token(),
+                Some(T::ConstantEncapsedString | T::EncapsedAndWhitespace)
+            ) {
+                return false;
+            }
+            if let Some((_, ty, _)) = fields.iter().find(|(name, _, _)| {
+                static_shape_key(&current_item).as_deref() == Some(name.as_str())
+            }) {
+                smart_completion(file, ty, word, out);
+                filter(out, word.ident, word.dollar);
+                return true;
+            }
+        }
+        return false;
+    }
+    // An unquoted empty item (`[|]`) has no key yet; never treat an
+    // existing positional value as a missing key.
+    if !current_item.value().is_some_and(|value| {
+        value
+            .syntax()
+            .text()
+            .to_string()
+            .trim_end()
+            .ends_with(DUMMY)
+    }) {
+        return false;
+    }
+    let mut already = Vec::new();
+    for other in array
+        .items()
+        .filter(|other| other.syntax() != current_item.syntax())
+    {
+        let Some(existing) = static_shape_key(&other) else {
+            return false;
+        };
+        already.push(existing);
+    }
+    for (name, ty, optional) in fields {
+        if already.iter().any(|existing| existing == &name)
+            || !matches_prefix(&name, &word.ident.to_ascii_lowercase())
+        {
+            continue;
+        }
+        let label = format!("'{name}' =>");
+        let mut candidate = item(
+            &label,
+            CompletionKind::Property,
+            format!("{}{ty}", if optional { "optional " } else { "" }),
+            format!("'{name}' => "),
+        );
+        candidate.priority = 5;
+        out.push(candidate, None);
+    }
+    true
 }
 
 // ----- smart completion ----------------------------------------------------------------------
