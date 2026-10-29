@@ -155,6 +155,18 @@ pub fn pull_up(
     target: &str,
     make_abstract: bool,
 ) -> Result<PhpRefactoring, String> {
+    pull_up_with_members(ws, path, offset, target, make_abstract, &[])
+}
+
+/// Pull Up with the complete explicitly selected dependency group.
+pub fn pull_up_with_members(
+    ws: &PhpWorkspace,
+    path: &Path,
+    offset: TextSize,
+    target: &str,
+    make_abstract: bool,
+    selected: &[String],
+) -> Result<PhpRefactoring, String> {
     let text = ws.text(path).ok_or("Cannot read the file")?;
     let root = ws
         .db
@@ -196,25 +208,45 @@ pub fn pull_up(
     let target_text = ws.text(&target_path).ok_or("Cannot read the target")?;
     let name = member_name(&member);
     let mut warnings = Vec::new();
-    // Dependencies on private members of the source class.
-    for t in member
-        .descendants_with_tokens()
-        .filter_map(|e| e.into_token())
+    let (range, member_src) = member_text(&text, &member);
+    let target_is_interface = kind(&target_node) == Some(N::InterfaceDecl);
+    let mut selected = selected.to_vec();
+    if !selected
+        .iter()
+        .any(|selected| selected.trim_start_matches('$') == name)
     {
-        if tkind(&t) == T::String && t.parent().is_some_and(|p| kind(&p) == Some(N::Identifier)) {
-            let used = t.text();
-            if info.methods.iter().any(|m| {
-                m.name == used && m.visibility == rustphp_semantic::php::model::Visibility::Private
-            }) || info.properties.iter().any(|p| {
-                p.name == used && p.visibility == rustphp_semantic::php::model::Visibility::Private
-            }) {
-                warnings.push(format!("{name} uses private member {used} of {source_fqn}"));
-            }
+        selected.push(name.clone());
+    }
+    if kind(&member) == Some(N::MethodDecl) && (target_is_interface || make_abstract) {
+        let modifiers = member
+            .children()
+            .find(|node| kind(node) == Some(N::ModifierList));
+        if modifiers.as_ref().is_some_and(|node| {
+            sig_tokens(node).any(|token| {
+                tkind(&token) == T::Private || target_is_interface && tkind(&token) == T::Protected
+            })
+        }) {
+            return Err(
+                "Abstract/interface contracts require a compatible non-private implementation"
+                    .into(),
+            );
+        }
+        if make_abstract && ws.db.class(target).is_some_and(|class| class.is_final) {
+            return Err("A final target cannot acquire an abstract contract".into());
         }
     }
-    let (range, member_src) = member_text(&text, &member);
-    let (body, _) = dedent(&text, range);
-    let target_is_interface = kind(&target_node) == Some(N::InterfaceDecl);
+    relocation::check_target_collision(ws, target, &member)?;
+    let relocated = relocation::relocate(
+        ws,
+        path,
+        &text,
+        &member,
+        &source_fqn,
+        target,
+        &selected,
+        !(kind(&member) == Some(N::MethodDecl) && (target_is_interface || make_abstract)),
+    )?;
+    let body = relocation::dedent_relocated(&text, range, &relocated);
     let mut edits = EditSet::default();
     if target_is_interface {
         if kind(&member) != Some(N::MethodDecl) {
@@ -230,7 +262,7 @@ pub fn pull_up(
                 &target_path,
                 &target_text,
                 &target_node,
-                &format!("{};", signature_text(&text, &member, range, false)),
+                &format!("{};", relocation::signature(&relocated, false)?),
             )?;
         }
     } else if make_abstract && kind(&member) == Some(N::MethodDecl) {
@@ -252,7 +284,7 @@ pub fn pull_up(
             &target_path,
             &target_text,
             &target_node,
-            &format!("{};", signature_text(&text, &member, range, true)),
+            &format!("{};", relocation::signature(&relocated, true)?),
         )?;
     } else {
         insert_member(&mut edits, &target_path, &target_text, &target_node, &body)?;
@@ -355,7 +387,9 @@ pub fn push_down(
         return Err(format!("{fqn} has no subclasses in the project"));
     }
     let (range, _) = member_text(&text, &member);
-    let (body, _) = dedent(&text, range);
+    if !keep_abstract {
+        relocation::retained_callers(ws, path, &member, &fqn)?;
+    }
     let mut edits = EditSet::default();
     let mut warnings = Vec::new();
     for sub in &subclasses {
@@ -380,9 +414,33 @@ pub fn push_down(
         let Some(sub_text) = ws.text(&sub_path) else {
             continue;
         };
+        let relocated =
+            relocation::relocate(ws, path, &text, &member, &fqn, sub, &[name.clone()], true)?;
+        let body = relocation::dedent_relocated(&text, range, &relocated);
         insert_member(&mut edits, &sub_path, &sub_text, &node, &body)?;
     }
     if keep_abstract && kind(&member) == Some(N::MethodDecl) {
+        let modifiers = member
+            .children()
+            .find(|node| kind(node) == Some(N::ModifierList));
+        if modifiers.as_ref().is_some_and(|node| {
+            sig_tokens(node).any(|token| matches!(tkind(&token), T::Private | T::Final))
+        }) {
+            return Err(
+                "Keeping an abstract declaration requires a non-private, non-final method".into(),
+            );
+        }
+        let class_modifiers = class
+            .children()
+            .find(|node| kind(node) == Some(N::ModifierList));
+        if !class_modifiers
+            .as_ref()
+            .is_some_and(|node| sig_tokens(node).any(|token| tkind(&token) == T::Abstract))
+        {
+            return Err(
+                "Make the source class abstract before keeping an abstract declaration".into(),
+            );
+        }
         let sig = signature_text(&text, &member, range, true);
         let indent = indent_at(&text, usize::from(range.start()));
         edits.add(
@@ -399,3 +457,6 @@ pub fn push_down(
         warnings,
     })
 }
+
+#[path = "member_relocation.rs"]
+mod relocation;
