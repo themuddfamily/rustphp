@@ -81,8 +81,8 @@ impl ComposerSettings {
     }
 
     /// The executable these settings select for `project` (`launcher` for
-    /// [`ComposerChoice::Interpreter`]; without one, that choice falls back
-    /// to detection).
+    /// [`ComposerChoice::Interpreter`]; if missing, the explicit interpreter
+    /// choice is unavailable rather than silently falling back to local Composer).
     pub fn executable(
         &self,
         project: &Path,
@@ -113,7 +113,7 @@ impl ComposerSettings {
                     launcher,
                     phar: phar.as_deref().map(absolute),
                 }),
-                None => detect(project),
+                None => None,
             },
         }
     }
@@ -444,6 +444,11 @@ mod tests {
             exe.executable(p, None),
             Some(ComposerExecutable::Binary("/opt/composer".into()))
         );
+        let remote = ComposerSettings {
+            executable: ComposerChoice::Interpreter { phar: None },
+            ..Default::default()
+        };
+        assert!(remote.executable(p, None).is_none());
     }
 
     #[test]
