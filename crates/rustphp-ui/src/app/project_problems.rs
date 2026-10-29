@@ -473,7 +473,7 @@ impl IdeApp {
                 }
                 let mut composer_inspected = false;
                 let manifest = root.join("composer.json");
-                if all_files.contains(&manifest) && !disabled.contains(rustphp_analysis::php::composer::unused::ID) {
+                if all_files.contains(&manifest) && !disabled.iter().any(|code| code == rustphp_analysis::php::composer::unused::ID) {
                     if let Some((text, problems)) = rustphp_analysis::php::composer::unused::project_problems(&root, &open_php, php_policy.as_ref(), progress.token()) {
                         composer_inspected = true;
                         let errors = problems.into_iter().map(|p| { let (line, col) = line_col(&text, usize::from(p.diagnostic.range.start())); (line, col, p.diagnostic) }).collect::<Vec<_>>();
