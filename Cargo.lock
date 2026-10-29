@@ -5775,6 +5775,7 @@ dependencies = [
  "rustls",
  "rustphp-core",
  "rustphp-net",
+ "rustphp-syntax",
  "serde",
  "serde_json",
  "tempfile",

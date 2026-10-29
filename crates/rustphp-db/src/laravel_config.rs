@@ -299,11 +299,39 @@ pub(super) fn sources(
     let syntax = parse.syntax_node();
     // Return expressions must belong to the config file itself, not a nested
     // callback/function/class. Arbitrary user statements never run.
-    let mut returns = syntax.children().filter_map(ast::ReturnStmt::cast);
-    let Some(return_) = returns.next() else {
+    let Some(return_) = syntax
+        .descendants()
+        .filter_map(ast::ReturnStmt::cast)
+        .find(|return_| {
+            !return_.syntax().ancestors().skip(1).any(|parent| {
+                matches!(
+                    parent.kind().node(),
+                    Some(
+                        N::FunctionDecl
+                            | N::MethodDecl
+                            | N::Closure
+                            | N::ArrowFunction
+                            | N::PropertyHook
+                            | N::ClassDecl
+                            | N::TraitDecl
+                            | N::InterfaceDecl
+                            | N::EnumDecl
+                            | N::AnonymousClass
+                    )
+                )
+            })
+        })
+    else {
         return Vec::new();
     };
-    if returns.next().is_some() {
+    // A conditional earlier return makes the active connection map unknown.
+    // Namespace and ordinary lexical blocks do not make a return conditional.
+    if return_.syntax().ancestors().skip(1).any(|parent| {
+        !matches!(
+            parent.kind().node(),
+            Some(N::NamespaceDecl | N::Block | N::SourceFile)
+        )
+    }) {
         return Vec::new();
     }
     let Some(value) = return_.expr() else {
@@ -532,6 +560,15 @@ mod tests {
         ] {
             assert!(sources(root.path(), config, &BTreeMap::new()).is_empty());
         }
+    }
+
+    #[test]
+    fn file_returns_respect_namespace_and_conditional_precedence() {
+        let root = tempfile::tempdir().unwrap();
+        let namespaced = "<?php namespace Config; return ['connections'=>['db'=>['driver'=>'mysql','database'=>'literal']]];";
+        assert_eq!(sources(root.path(), namespaced, &BTreeMap::new()).len(), 1);
+        let conditional = "<?php if (tenant_enabled()) { return tenant_connections(); } return ['connections'=>['db'=>['driver'=>'mysql','database'=>'fallback']]];";
+        assert!(sources(root.path(), conditional, &BTreeMap::new()).is_empty());
     }
 
     #[test]

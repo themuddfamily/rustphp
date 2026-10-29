@@ -221,6 +221,7 @@ mod tests {
         let path = root.path().join("config/database.php");
         std::fs::write(&path, "<?php return ['connections'=>['one'=>['driver'=>'mysql','database'=>'one','password'=>'secret-fixture'],'two'=>['driver'=>'pgsql','database'=>'two']]];").unwrap();
         let mut app = IdeApp::new(Settings::default(), Some(root.path().into()));
+        app.bottom = None;
         app.import_php_data_sources();
         let choice = app.choice.as_ref().unwrap();
         assert!(choice.kind == ChoiceKind::PhpDataSources);
@@ -238,6 +239,7 @@ mod tests {
         let path = root.path().join("config/database.php");
         std::fs::write(&path, "<?php return ['connections'=>['one'=>['driver'=>'mysql','database'=>'one'],'two'=>['driver'=>'pgsql','database'=>'two']]];").unwrap();
         let mut app = IdeApp::new(Settings::default(), Some(root.path().into()));
+        app.bottom = None;
         app.import_php_data_sources();
         let mut state = EditorState::from_text("<?php return ['connections'=>[]];", Language::Php);
         state.path = Some(path);
