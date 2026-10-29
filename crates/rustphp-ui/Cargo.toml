@@ -113,15 +113,13 @@ getrandom.workspace = true
 rustc-hash.workspace = true
 ignore.workspace = true
 notify.workspace = true
+which.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico"] }
 # Installed fonts (Settings › Editor › Font, fallbacks for CJK and other scripts).
 fontdb = "0.24"
 resvg = { version = "0.48.1", default-features = false, features = ["text", "raster-images"] }
 # Validates a system CJK font with the parser egui uses (egui panics on fonts it cannot read).
 skrifa = { version = "0.44", default-features = false, features = ["std"] }
-
-[dev-dependencies]
-which.workspace = true
 
 # The Windows Chromium launch diagnostic (examples/windows_chromium_diagnostic.rs).
 [target.'cfg(windows)'.dev-dependencies]
