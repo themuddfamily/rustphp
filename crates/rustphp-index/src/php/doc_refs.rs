@@ -40,6 +40,20 @@ fn normalized(doc: &str) -> String {
     String::from_utf8(bytes).expect("only ASCII comment decoration was replaced")
 }
 
+pub(super) fn template_names(doc: &str) -> Vec<String> {
+    normalized(doc)
+        .lines()
+        .filter_map(|line| {
+            let (tag, body) = line.trim_start().split_once(char::is_whitespace)?;
+            if is_template(tag) {
+                body.split_whitespace().next().map(str::to_owned)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 pub(super) fn doc_type_refs(token: &PhpSyntaxToken, scope: &Scope) -> Vec<PhpDocTypeRef> {
     let doc = normalized(token.text());
     let mut tags = Vec::new();
@@ -51,7 +65,7 @@ pub(super) fn doc_type_refs(token: &PhpSyntaxToken, scope: &Scope) -> Vec<PhpDoc
         }
         offset += line.len();
     }
-    let templates: Vec<_> = tags
+    let mut templates: Vec<_> = tags
         .iter()
         .filter_map(|&at| {
             let (tag, body) = doc[at..].split_once(char::is_whitespace)?;
@@ -60,6 +74,7 @@ pub(super) fn doc_type_refs(token: &PhpSyntaxToken, scope: &Scope) -> Vec<PhpDoc
                 .flatten()
         })
         .collect();
+    templates.extend(scope.templates.iter().map(String::as_str));
     let mut refs = Vec::new();
     for (i, &at) in tags.iter().enumerate() {
         let chunk = &doc[at..tags.get(i + 1).copied().unwrap_or(doc.len())];
@@ -444,5 +459,55 @@ class Holder {}
         );
         assert_eq!(refs[1].fqn, "外部\\型");
         assert_eq!(&source[refs[1].start as usize..refs[1].end as usize], "型");
+    }
+}
+
+#[cfg(test)]
+mod scoped_template_tests {
+    use crate::php::parse_scan::parse_scan;
+
+    #[test]
+    fn inherited_template_names_stay_out_of_class_method_and_function_type_references() {
+        let source = r#"<?php
+namespace App;
+/** @template T of Model */
+class Box {
+    /** @var T */ public $item;
+    /**
+     * @template U of OtherModel
+     * @param U $input
+     * @return T
+     */
+    function map($input) {
+        /** @var T $local */ $local = null;
+        /** @var U $other */ $other = null;
+    }
+    /** @return U */ function outsideMethodScope() {}
+}
+/**
+ * @template V of FinalModel
+ * @param V $value
+ */
+function localTemplate($value) { /** @var V $local */ $local = null; }
+/** @return T */ function outsideClassScope() {}
+/** @return V */ function outsideFunctionScope() {}
+"#;
+        let refs = parse_scan(source).doc_types;
+        let names: Vec<_> = refs.iter().map(|r| r.fqn.as_str()).collect();
+        assert!(names.contains(&"App\\Model"));
+        assert!(names.contains(&"App\\OtherModel"));
+        assert!(names.contains(&"App\\FinalModel"));
+        for (name, location) in [
+            ("App\\T", "@return T */ function outsideClassScope"),
+            ("App\\U", "@return U */ function outsideMethodScope"),
+            ("App\\V", "@return V */ function outsideFunctionScope"),
+        ] {
+            let matches: Vec<_> = refs
+                .iter()
+                .filter(|reference| reference.fqn == name)
+                .collect();
+            assert_eq!(matches.len(), 1, "{name}: {refs:?}");
+            assert!(matches[0].start as usize > source.find(location).unwrap());
+        }
     }
 }

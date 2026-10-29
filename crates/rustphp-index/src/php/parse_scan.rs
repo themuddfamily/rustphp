@@ -28,9 +28,18 @@ struct Scope {
     namespace: String,
     /// `use` class imports: (alias, target).
     classes: Vec<(String, String)>,
+    templates: Vec<String>,
 }
 
 impl Scope {
+    fn with_templates(&self, node: &PhpSyntaxNode) -> Self {
+        let mut scope = self.clone();
+        if let Some(doc) = doc_comment(node) {
+            scope.templates.extend(doc_refs::template_names(doc.text()));
+        }
+        scope
+    }
+
     fn qualify(&self, name: &str) -> String {
         if self.namespace.is_empty() {
             name.to_owned()
@@ -282,6 +291,7 @@ impl Collector {
                 *scope = Scope {
                     namespace: name.clone(),
                     classes: Vec::new(),
+                    templates: Vec::new(),
                 };
                 if !self.out.namespaces.contains(&name) {
                     self.out.namespaces.push(name);
@@ -342,8 +352,9 @@ impl Collector {
                         self.push(PhpSymbolKind::Function, &token, name, fqn, node);
                     }
                 }
-                // Functions declared inside functions are global too.
-                self.descend(node, scope);
+                // Functions declared inside functions are global too. Template
+                // names apply to body comments without leaking to later siblings.
+                self.descend(node, &mut scope.with_templates(node));
             }
             Some(N::ConstDecl) => {
                 for (i, item) in node
@@ -435,9 +446,13 @@ impl Collector {
         };
         self.out.symbols[index].extends = resolve(class.extends());
         self.out.symbols[index].implements = resolve(class.implements());
+        let class_scope = scope.with_templates(node);
+        let scope = &class_scope;
         for member in class.members() {
             match member {
                 Member::MethodDecl(m) => {
+                    let method_scope = scope.with_templates(m.syntax());
+                    let scope = &method_scope;
                     self.record_doc(m.syntax(), scope);
                     for token in m
                         .syntax()
