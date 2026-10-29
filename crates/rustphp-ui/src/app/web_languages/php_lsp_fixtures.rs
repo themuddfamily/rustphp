@@ -62,6 +62,18 @@ fn php_documents_use_the_php_profile_chosen_in_settings() {
 }
 
 #[test]
+fn native_php_alt_enter_does_not_request_an_external_language_server() {
+    let (_directory, mut app, _path) = php_app("<?php\nclass Box {}\n");
+    app.settings.php_language_server.engine = Engine::Native;
+    assert!(!app.web_actions());
+    app.open_intentions();
+    assert!(!app
+        .status
+        .as_ref()
+        .is_some_and(|(message, _)| { message.contains("Choose Intelephense or Phpactor") }));
+}
+
+#[test]
 fn language_server_results_reach_editor_surfaces() {
     let (directory, mut app, path) = php_app(FIXTURE);
     let key: Key = (directory.path().into(), "php".into());

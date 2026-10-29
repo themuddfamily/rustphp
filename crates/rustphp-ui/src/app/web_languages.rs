@@ -467,7 +467,14 @@ impl IdeApp {
     }
     /// Alt+Enter: the server's code actions open in the intention popup.
     pub(super) fn web_actions(&mut self) -> bool {
-        if self.web_snapshot().is_none() {
+        let Some(snapshot) = self.web_snapshot() else {
+            return false;
+        };
+        if self
+            .web_language(&snapshot.path)
+            .is_some_and(|(kind, _)| kind == "php")
+            && !self.settings.php_language_server.engine.external()
+        {
             return false;
         }
         self.web_request(Kind::Actions)
