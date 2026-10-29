@@ -4,6 +4,9 @@
 
 use serde_json::Value;
 
+#[path = "remote_validation.rs"]
+pub mod remote;
+
 /// `(label, javascript: URL)` bookmarklets for `idekey`.
 pub fn bookmarklets(idekey: &str) -> Vec<(&'static str, String)> {
     let key: String = idekey

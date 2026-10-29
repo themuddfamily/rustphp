@@ -146,6 +146,7 @@ impl IdeApp {
     pub(super) fn refresh_project_trust(&mut self) {
         if !self.safe_mode && self.project_safe_mode() {
             self.safe_mode = true;
+            self.cancel_php_web_validation();
             self.terminal_panel.set_auto_shell(false);
             self.stop_file_watchers();
             self.cancel_run_workflows();

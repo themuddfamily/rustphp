@@ -5792,6 +5792,7 @@ dependencies = [
  "log",
  "roxmltree 0.21.1",
  "rustphp-core",
+ "rustphp-net",
  "rustphp-project",
  "rustphp-run",
  "rustphp-settings",
@@ -5799,6 +5800,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "ureq",
  "which",
 ]
 
