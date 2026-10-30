@@ -488,6 +488,7 @@ deferred, or only part done) · `[x]` done (implemented + verified)
   - Progress 2026-10-28 at c73ea4b5: probed PHP 7 interpreters retain `track_errors` and `mbstring.func_overload`, while PHP 8+ completion/docs hide them and validation reports removal; unknown probes retain fallback. Project/packages suites 309/0, PHP-only UI 1,927/0 and strict dual-mode Clippy pass. Other historical removals and interpreter GUI acceptance remain; keep partial.
 
 ---
+  - Progress 2026-10-30 at dcfda6f1: selected-interpreter INI metadata now covers PHP 8.5 additions/removals/deprecations, contextual JIT defaults and SAPI guidance, including exact backported patch boundaries for memory_hard_limit_percent. Existing .user.ini/access/type rules remain active. Implementation complete for this lifecycle delta; regression fixtures added, verification deferred. Broader historical directive boundaries and real-interpreter acceptance remain.
 
 ## 3. Run, debug & test (`rustphp-run`, `rustphp-debug`, `rustphp-test`)
 

@@ -2919,5 +2919,8 @@
   "Outer data indent": "外层数据缩进",
   "Preserve mode keeps rendered text whitespace. Raw, verbatim and trim-marker regions always stay protected.": "保留模式保持渲染文本中的空白。raw、verbatim 和空白裁剪标记区域始终受到保护。",
   "Open Symfony Profiler": "打开 Symfony 分析器",
-  "Doctrine entity": "Doctrine 实体"
+  "Doctrine entity": "Doctrine 实体",
+  "Symfony environment": "Symfony 环境",
+  "Service entrypoints": "服务入口",
+  "Service import roots": "服务导入根目录"
 }

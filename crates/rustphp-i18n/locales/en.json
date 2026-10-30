@@ -2933,5 +2933,8 @@
   "Outer data indent": "Outer data indent",
   "Preserve mode keeps rendered text whitespace. Raw, verbatim and trim-marker regions always stay protected.": "Preserve mode keeps rendered text whitespace. Raw, verbatim and trim-marker regions always stay protected.",
   "Open Symfony Profiler": "Open Symfony Profiler",
-  "Doctrine entity": "Doctrine entity"
+  "Doctrine entity": "Doctrine entity",
+  "Symfony environment": "Symfony environment",
+  "Service entrypoints": "Service entrypoints",
+  "Service import roots": "Service import roots"
 }

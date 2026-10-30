@@ -2919,5 +2919,8 @@
   "Outer data indent": "外側のデータのインデント",
   "Preserve mode keeps rendered text whitespace. Raw, verbatim and trim-marker regions always stay protected.": "保持モードでは表示テキストの空白が維持されます。raw、verbatim、空白除去マーカーの領域は常に保護されます。",
   "Open Symfony Profiler": "Symfony Profiler を開く",
-  "Doctrine entity": "Doctrine エンティティ"
+  "Doctrine entity": "Doctrine エンティティ",
+  "Symfony environment": "Symfony 環境",
+  "Service entrypoints": "サービスのエントリーポイント",
+  "Service import roots": "サービスのインポートルート"
 }
