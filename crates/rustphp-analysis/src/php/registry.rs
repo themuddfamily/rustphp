@@ -54,6 +54,7 @@ pub const PRINTF_ARGUMENTS: &str = "PhpPrintfArgumentCountInspection";
 pub const NEW_RESULT_UNUSED: &str = "PhpNewResultUnusedInspection";
 pub const PURE_RESULT_UNUSED: &str = "PhpPureResultUnusedInspection";
 pub const IMMUTABLE_PROPERTY_WRITE: &str = "PhpImmutablePropertyWriteInspection";
+pub const UNUSED_DECLARATION: &str = "PhpUnusedDeclarationInspection";
 pub const UNUSED_IMPORT: &str = "PhpUnusedAliasInspection";
 pub const UNUSED_PRIVATE_METHOD: &str = "PhpUnusedPrivateMethodInspection";
 pub const UNUSED_PRIVATE_FIELD: &str = "PhpUnusedPrivateFieldInspection";
@@ -195,6 +196,8 @@ pub static PHP_REGISTRY: &[Inspection] = &[
         "<p>Reports a discarded result of a resolved function or method marked with rustphp <code>#[Pure]</code>.</p>"),
     php!("PhpImmutablePropertyWriteInspection", "Write to immutable property", "PHP|Control flow and probable bugs", Warning,
         "<p>Reports an assignment to a property marked with rustphp <code>#[Immutable]</code> outside the declaring class's constructor. Explicit write-scope options are not inferred.</p>"),
+    php!("PhpUnusedDeclarationInspection", "Unreachable project declaration", "PHP|Unused code", WeakWarning,
+        "<p>Reports declarations unreachable from project entry points using a complete immutable workspace snapshot. Controllers, commands, tests, public APIs, explicit entries and configuration references are preserved. Incomplete or dynamic exposure suppresses findings. Opt-in; no automatic deletion.</p>"),
     php!("PhpUnusedAliasInspection", "Unused import", "PHP|Unused code", WeakWarning,
         "<p>Reports a <code>use</code> import whose name the file does not use (code, PHPDoc or attributes). Quick-fix: remove the import.</p>"),
     php!("PhpUnusedPrivateMethodInspection", "Unused private method", "PHP|Unused code", WeakWarning,
@@ -339,6 +342,7 @@ pub const GROUPS: [&str; 11] = [
 /// Inspections the "rustphp default" preset disables (noisy on purpose).
 const OFF_BY_DEFAULT: &[&str] = &[
     COMPOSER_UNUSED,
+    UNUSED_DECLARATION,
     LOOSE_COMPARISON,
     ASSIGNMENT_IN_CONDITION,
     IN_ARRAY_STRICT,
