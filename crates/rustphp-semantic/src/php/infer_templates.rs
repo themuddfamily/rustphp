@@ -75,6 +75,13 @@ pub(crate) fn call_bindings(
 }
 fn contains(ty: &PhpType, name: &str) -> bool {
     match ty {
+        PhpType::Collection(facts) => {
+            contains(&facts.array, name)
+                || facts
+                    .tail
+                    .as_ref()
+                    .is_some_and(|(k, v)| contains(k, name) || contains(v, name))
+        }
         PhpType::Template(n) => n == name,
         PhpType::Dependent(operator) => operator.operands().iter().any(|ty| contains(ty, name)),
         PhpType::CallableSignature(signature) => {

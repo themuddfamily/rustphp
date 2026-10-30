@@ -613,7 +613,7 @@ fn stable_key(node: &PhpSyntaxNode) -> bool {
 fn array_variable(cx: &mut Cx<'_>, base: &PhpSyntaxNode, at: &PhpSyntaxNode) -> bool {
     if !matches!(
         cx.type_of(base),
-        Some(PhpType::Array { .. } | PhpType::Shape(_))
+        Some(PhpType::Collection(_) | PhpType::Array { .. } | PhpType::Shape(_))
     ) {
         return false;
     }

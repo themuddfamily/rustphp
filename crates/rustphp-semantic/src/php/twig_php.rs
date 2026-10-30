@@ -105,10 +105,10 @@ fn context_array(
                 ),
             );
         }
-    } else if let PhpType::Shape(fields) = expression_type(p, path, root, node) {
+    } else if let Some(fields) = expression_type(p, path, root, node).shape_fields() {
         for (name, ty, optional) in fields {
             if !optional {
-                out.insert(name.clone(), TwigSymbol::value(&name, ty, None));
+                out.insert(name.clone(), TwigSymbol::value(name, ty.clone(), None));
             }
         }
     }

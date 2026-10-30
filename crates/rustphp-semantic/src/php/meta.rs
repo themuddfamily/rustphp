@@ -360,6 +360,7 @@ impl PhpMeta {
                 t => Some(t.clone()),
             },
             Override::ElementType(n) => match types.get(*n)? {
+                PhpType::Collection(facts) => Some(facts.iteration().1).filter(PhpType::is_known),
                 PhpType::Array { value, .. } | PhpType::Iterable { value, .. } => {
                     Some((**value).clone()).filter(PhpType::is_known)
                 }

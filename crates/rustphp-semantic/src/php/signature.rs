@@ -898,6 +898,7 @@ pub fn callable_call_context(
         .iter()
         .map(|declaration| super::phpdoc::TemplateDeclaration {
             name: declaration.name.clone(),
+            variance: declaration.variance,
             bound: declaration
                 .bound
                 .as_ref()

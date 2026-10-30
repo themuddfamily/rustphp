@@ -93,6 +93,40 @@ impl DependentType {
     pub fn reduce(&self) -> Option<PhpType> {
         use PhpType as P;
         match self {
+            Self::KeyOf(P::Collection(facts)) => Some(facts.iteration().0),
+            Self::ValueOf(P::Collection(facts)) => Some(facts.iteration().1),
+            Self::Offset {
+                container: P::Collection(facts),
+                key,
+            } => {
+                let name = super::array_key(key);
+                if let Some(name) = name {
+                    if let P::Shape(fields) = facts.array.as_ref() {
+                        if fields.iter().any(|(k, _, _)| *k == name) {
+                            return Self::Offset {
+                                container: (*facts.array).clone(),
+                                key: key.clone(),
+                            }
+                            .reduce();
+                        }
+                    }
+                }
+                if facts.list == super::ArrayListness::List {
+                    if let P::IntLiteral(index) = key {
+                        if *index >= 0 {
+                            return Some(
+                                P::Collection(facts.clone()).element(Some(&index.to_string())),
+                            );
+                        }
+                    }
+                }
+                let (allowed, value) = facts.iteration();
+                if super::scalar_compatible(key, &allowed) == Some(true) {
+                    Some(value)
+                } else {
+                    None
+                }
+            }
             Self::KeyOf(P::Shape(fields)) => {
                 Some(P::union(fields.iter().map(|(key, _, _)| shape_key(key))))
             }
@@ -256,6 +290,13 @@ impl PhpType {
     }
     pub fn contains_dependent(&self) -> bool {
         match self {
+            Self::Collection(facts) => {
+                facts.array.contains_dependent()
+                    || facts
+                        .tail
+                        .as_ref()
+                        .is_some_and(|(k, v)| k.contains_dependent() || v.contains_dependent())
+            }
             Self::Dependent(_) => true,
             Self::Array { key, value } | Self::Iterable { key, value } => {
                 key.contains_dependent() || value.contains_dependent()
@@ -277,6 +318,12 @@ impl PhpType {
     pub fn has_unbound_dependent(&self) -> bool {
         match self {
             Self::Template(_) => true,
+            Self::Collection(facts) => {
+                facts.array.has_unbound_dependent()
+                    || facts.tail.as_ref().is_some_and(|(k, v)| {
+                        k.has_unbound_dependent() || v.has_unbound_dependent()
+                    })
+            }
             Self::Dependent(operator) => {
                 matches!(**operator, DependentType::Parameter(_))
                     || operator
@@ -314,6 +361,7 @@ pub fn replace_type(ty: &PhpType, subject: &PhpType, replacement: &PhpType) -> P
     }
     let map = |ty: &PhpType| replace_type(ty, subject, replacement);
     match ty {
+        PhpType::Collection(facts) => facts.map_types(map).into_type(),
         PhpType::Dependent(operator) => PhpType::dependent(operator.map_types(map)),
         PhpType::Array { key, value } => PhpType::array(map(key), map(value)),
         PhpType::Iterable { key, value } => PhpType::Iterable {

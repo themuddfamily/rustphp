@@ -19,6 +19,8 @@
 //! The recorded types answer "type of the expression at offset"
 //! ([`super::query`]).
 
+#[path = "infer_arrays.rs"]
+mod arrays;
 #[path = "infer_callable.rs"]
 pub(crate) mod callable;
 #[path = "infer_scalar.rs"]
@@ -267,6 +269,7 @@ impl<'a> Analyzer<'a> {
                     .iter()
                     .map(|declaration| phpdoc::TemplateDeclaration {
                         name: declaration.name.clone(),
+                        variance: declaration.variance,
                         bound: declaration.bound.clone(),
                         default: None,
                     })
@@ -561,6 +564,9 @@ impl<'a> Analyzer<'a> {
                 if let Some(args) = node.children().find(|c| kind(c) == Some(N::ArgList)) {
                     for a in args.children() {
                         if let Some(e) = exprs(&a).into_iter().next() {
+                            if self.unset_array(&e, &mut env) {
+                                continue;
+                            }
                             if let Some(key) = place_key(&e) {
                                 env.remove(&key);
                             } else {
@@ -642,6 +648,9 @@ impl<'a> Analyzer<'a> {
 
     fn narrow_inner(&mut self, cond: &PhpSyntaxNode, env: Env) -> (Env, Env) {
         let parts = exprs(cond);
+        if let Some(narrowed) = self.array_narrow(cond, &env) {
+            return narrowed;
+        }
         match kind(cond) {
             Some(N::ParenExpr) => match parts.first() {
                 Some(inner) => self.narrow(inner, env),
@@ -831,7 +840,7 @@ impl<'a> Analyzer<'a> {
                     "is_int" | "is_integer" | "is_long" => |t| t.integer_bounds().is_some(),
                     "is_float" | "is_double" => |t| matches!(t, PhpType::Float),
                     "is_bool" => |t| matches!(t, PhpType::Bool | PhpType::True | PhpType::False),
-                    "is_array" => |t| matches!(t, PhpType::Array { .. } | PhpType::Shape(_)),
+                    "is_array" => |t| t.collection_view().is_some(),
                     "is_object" => |t| {
                         matches!(
                             t,
@@ -1070,8 +1079,8 @@ impl<'a> Analyzer<'a> {
             N::ArrayDimFetch => {
                 let base = parts.first().map_or(PhpType::Mixed, |b| self.expr(b, env));
                 let key = parts.get(1).map(|d| {
-                    self.expr(d, env);
-                    string_literal_value(d)
+                    let ty = self.expr(d, env);
+                    super::types::array_key(&ty).or_else(|| string_literal_value(d))
                 });
                 match &base {
                     PhpType::Named { .. } => self
@@ -1412,52 +1421,34 @@ impl<'a> Analyzer<'a> {
     }
 
     fn array(&mut self, node: &PhpSyntaxNode, env: &mut Env) -> PhpType {
-        let mut keys = Vec::new();
-        let mut values = Vec::new();
-        let mut shape: Option<Vec<(String, PhpType, bool)>> = Some(Vec::new());
+        let mut facts = super::types::ArrayFacts::empty();
         for item in node.children().filter(|c| kind(c) == Some(N::ArrayItem)) {
             let parts = exprs(&item);
-            let keyed = tok(&item, T::DoubleArrow);
-            let spread = tok(&item, T::Ellipsis);
-            if keyed && parts.len() == 2 {
-                let kt = self.expr(&parts[0], env);
-                let vt = self.expr(&parts[1], env);
-                let literal_key = kt.literal_string().map(str::to_owned).or_else(|| {
-                    if let PhpType::IntLiteral(value) = &kt {
-                        Some(value.to_string())
+            if tok(&item, T::DoubleArrow) && parts.len() == 2 {
+                let key = self.expr(&parts[0], env);
+                let value = self.expr(&parts[1], env);
+                facts = facts.write(Some(&key), value);
+            } else if let Some(value) = parts.first() {
+                let value = self.expr(value, env);
+                if tok(&item, T::Ellipsis) {
+                    if let Some(other) = value.collection_view() {
+                        facts = facts.spread(&other);
                     } else {
-                        string_literal_value(&parts[0])
+                        facts = super::types::ArrayFacts {
+                            tail: None,
+                            array: Box::new(PhpType::mixed_array()),
+                            min_len: facts.min_len,
+                            max_len: None,
+                            list: super::types::ArrayListness::Unknown,
+                            next_index: super::types::ArrayNextIndex::Unknown,
+                        };
                     }
-                });
-                match (literal_key, shape.as_mut()) {
-                    (Some(k), Some(fields)) if fields.len() < 32 => {
-                        fields.push((k, vt.clone(), false))
-                    }
-                    _ => shape = None,
-                }
-                keys.push(match kt.base_type() {
-                    PhpType::String | PhpType::Int => kt,
-                    _ => PhpType::union([PhpType::Int, PhpType::String]),
-                });
-                values.push(vt);
-            } else if let Some(v) = parts.first() {
-                let vt = self.expr(v, env);
-                shape = None;
-                if spread {
-                    let (k, v) = vt.iteration();
-                    keys.push(k);
-                    values.push(v);
                 } else {
-                    keys.push(PhpType::Int);
-                    values.push(vt);
+                    facts = facts.write(None, value);
                 }
             }
         }
-        match shape {
-            Some(fields) if !fields.is_empty() => PhpType::Shape(fields),
-            _ if values.is_empty() => PhpType::mixed_array(),
-            _ => PhpType::array(PhpType::union(keys), PhpType::union(values)),
-        }
+        facts.into_type()
     }
 
     fn binary(&mut self, node: &PhpSyntaxNode, parts: &[PhpSyntaxNode], env: &mut Env) -> PhpType {
@@ -1499,8 +1490,10 @@ impl<'a> Analyzer<'a> {
                 _ => PhpType::String,
             },
             Some(T::Plus | T::Minus | T::Star | T::Pow) => {
-                if matches!(lhs, PhpType::Array { .. }) && op == Some(T::Plus) {
-                    return PhpType::union([lhs, rhs]);
+                if op == Some(T::Plus) {
+                    if let Some(result) = super::types::array_union(&lhs, &rhs) {
+                        return result;
+                    }
                 }
                 arithmetic(&lhs, &rhs)
             }
@@ -1561,7 +1554,12 @@ impl<'a> Analyzer<'a> {
             }
             Some(T::PlusEqual | T::MinusEqual | T::MulEqual | T::PowEqual) => {
                 let current = self.target_type(target, env);
-                arithmetic(&current, &value_ty)
+                if op == Some(T::PlusEqual) {
+                    super::types::array_union(&current, &value_ty)
+                        .unwrap_or_else(|| arithmetic(&current, &value_ty))
+                } else {
+                    arithmetic(&current, &value_ty)
+                }
             }
             Some(T::DivEqual) => PhpType::union([PhpType::Int, PhpType::Float]),
             Some(_) => PhpType::Int,
@@ -1596,46 +1594,35 @@ impl<'a> Analyzer<'a> {
                 if let Some(base) = parts.first() {
                     if let Some(key) = place_key(base) {
                         let current = env.get(&key).cloned().unwrap_or(PhpType::Mixed);
-                        let elem_key = parts.get(1).map_or(PhpType::Int, |k| {
-                            let t = self.expr(k, env);
-                            if matches!(t, PhpType::Int | PhpType::String) {
-                                t
-                            } else {
-                                PhpType::union([PhpType::Int, PhpType::String])
-                            }
-                        });
-                        let new = match current {
-                            PhpType::Shape(mut fields) => {
-                                if let Some(name) = parts.get(1).and_then(string_literal_value) {
-                                    if let Some(field) =
-                                        fields.iter_mut().find(|(key, _, _)| key == &name)
-                                    {
-                                        *field = (name, ty, false);
-                                    } else {
-                                        fields.push((name, ty, false));
-                                    }
-                                    PhpType::Shape(fields)
-                                } else {
-                                    PhpType::array(
-                                        PhpType::union([PhpType::String, elem_key]),
-                                        PhpType::union(
-                                            fields
-                                                .into_iter()
-                                                .map(|(_, value, _)| value)
-                                                .chain([ty]),
-                                        ),
-                                    )
-                                }
-                            }
-                            PhpType::Array { key, value } => PhpType::array(
-                                PhpType::union([*key, elem_key]),
-                                PhpType::union([*value, ty]),
-                            ),
-                            PhpType::Mixed | PhpType::Null => PhpType::array(elem_key, ty),
-                            other => other,
+                        let elem_key = parts.get(1).map(|k| self.expr(k, env));
+                        let current = if matches!(current, PhpType::Null | PhpType::Mixed) {
+                            super::types::ArrayFacts::empty().into_type()
+                        } else {
+                            current
                         };
+                        let new = PhpType::union(current.members().into_iter().map(|member| {
+                            member.collection_view().map_or_else(
+                                || member.clone(),
+                                |facts| facts.write(elem_key.as_ref(), ty.clone()).into_type(),
+                            )
+                        }));
                         self.record_type((base.text_range(), base.kind().raw()), new.clone());
                         env.insert(key, new);
+                    } else if kind(base) == Some(N::ArrayDimFetch) {
+                        let current = self.target_type(base, env);
+                        let elem_key = parts.get(1).map(|k| self.expr(k, env));
+                        let current = if matches!(current, PhpType::Mixed | PhpType::Null) {
+                            super::types::ArrayFacts::empty().into_type()
+                        } else {
+                            current
+                        };
+                        if let Some(facts) = current.collection_view() {
+                            self.assign_to(
+                                base,
+                                facts.write(elem_key.as_ref(), ty).into_type(),
+                                env,
+                            );
+                        }
                     } else {
                         self.expr(base, env);
                     }
@@ -1712,6 +1699,9 @@ impl<'a> Analyzer<'a> {
         let candidates = self
             .names
             .resolve_function_or_constant(&text, NameRole::Function);
+        if let Some(ty) = self.array_call(node, &candidates, &arg_types, env) {
+            return ty;
+        }
         if let Some(ty) = self.symbol_call(node, &candidates, &arg_types, env) {
             return ty;
         }
@@ -1729,6 +1719,7 @@ impl<'a> Analyzer<'a> {
                 })
                 .unwrap_or(PhpType::Mixed);
         };
+        self.invalidate_array_references(node, &func.params, env);
         if let Some(t) = self.db.extension_call_type(
             &Callee::Function(func.fqn.trim_start_matches('\\')),
             literal.as_deref(),
@@ -1813,6 +1804,7 @@ impl<'a> Analyzer<'a> {
         let Some(method) = &member.method else {
             return member.ty;
         };
+        self.invalidate_array_references(call, &method.params, env);
         let mut args = args.to_vec();
         self.refine_callback_args(call, env, &method.params, &method.templates, &mut args);
         let args = args.as_slice();
@@ -2070,6 +2062,13 @@ pub fn bind_templates<'t>(
         return out;
     }
     fn bind(param: &PhpType, arg: &PhpType, out: &mut Vec<(String, PhpType)>) {
+        if param.collection_view().is_some() && arg.collection_view().is_some() {
+            let (pk, pv) = param.iteration();
+            let (ak, av) = arg.iteration();
+            bind(&pk, &ak, out);
+            bind(&pv, &av, out);
+            return;
+        }
         match (param, arg) {
             (PhpType::Template(name), arg) if arg.is_known() => {
                 if !out.iter().any(|(n, _)| n == name) {

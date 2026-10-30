@@ -4484,6 +4484,7 @@ impl IdeApp {
                         rustphp_semantic::php::PhpType::Array { .. }
                             | rustphp_semantic::php::PhpType::Iterable { .. }
                             | rustphp_semantic::php::PhpType::Shape(_)
+                            | rustphp_semantic::php::PhpType::Collection(_)
                     );
                     let element = collection.then(|| short(&ty.without_null().iteration().1));
                     rustphp_templates::live::PhpVariable {

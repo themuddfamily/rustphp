@@ -84,7 +84,10 @@ impl Cx<'_> {
             Some(T::DoubleCast) => ty == PhpType::Float,
             Some(T::StringCast) => ty == PhpType::String,
             Some(T::BoolCast) => ty == PhpType::Bool,
-            Some(T::ArrayCast) => matches!(ty, PhpType::Array { .. } | PhpType::Shape(_)),
+            Some(T::ArrayCast) => matches!(
+                ty,
+                PhpType::Collection(_) | PhpType::Array { .. } | PhpType::Shape(_)
+            ),
             _ => false,
         };
         // Only for values whose type is certain: literals, typed parameters

@@ -254,6 +254,11 @@ impl Analyzer<'_> {
         unknown |=
             flags.is_none() || requires_prefix && prefix.as_ref().is_none_or(|p| p.is_empty());
         let fields = ordered[0].as_ref().and_then(|(node, ty)| match ty {
+            PhpType::Collection(facts) if facts.tail.is_none() => facts
+                .array
+                .shape_fields()
+                .filter(|fields| fields.len() <= LIMIT)
+                .map(|f| f.to_vec()),
             PhpType::Shape(fields) if fields.len() <= LIMIT => Some(fields.clone()),
             _ if kind(node) == Some(N::ArrayExpr)
                 && node.children().all(|n| kind(&n) != Some(N::ArrayItem)) =>

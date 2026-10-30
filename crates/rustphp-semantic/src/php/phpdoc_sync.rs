@@ -262,6 +262,25 @@ fn compatible(db: &PhpDb, doc: &PhpType, native: &PhpType, depth: usize) -> Rela
     if let P::Intersection(items) = doc {
         return any(items.iter().map(|ty| compatible(db, ty, native, depth + 1)));
     }
+    if doc.collection_view().is_some() && native.collection_view().is_some() {
+        return match crate::php::types::collection_compatible(doc, native, |v, t| match compatible(
+            db,
+            v,
+            t,
+            depth + 1,
+        ) {
+            Relation::Yes => Some(true),
+            Relation::No => Some(false),
+            Relation::Unknown => None,
+        }) {
+            Some(true) => Relation::Yes,
+            Some(false) => Relation::No,
+            None => Relation::Unknown,
+        };
+    }
+    if doc.collection_view().is_some() && matches!(native, P::Iterable { .. }) {
+        return Relation::Yes;
+    }
     match (doc, native) {
         (P::Named { fqn: a, .. }, P::Named { fqn: b, .. }) => {
             if a.eq_ignore_ascii_case(b) || db.is_subclass(a, b) {
