@@ -144,7 +144,7 @@ impl IdeApp {
         ui.label(
             egui::RichText::new(crate::i18n::tr_fmt(
                 "Scheme: {name} (choose the scheme on the Color Scheme page)",
-                &[("name", self.scheme.name.as_str())],
+                &[("name", &self.scheme.name.as_str())],
             ))
             .color(theme.text_dim)
             .small(),
@@ -155,11 +155,11 @@ impl IdeApp {
                 &[
                     (
                         "version",
-                        reference_manifest()["version"].as_str().unwrap_or(""),
+                        &reference_manifest()["version"].as_str().unwrap_or(""),
                     ),
                     (
                         "build",
-                        reference_manifest()["build"].as_str().unwrap_or(""),
+                        &reference_manifest()["build"].as_str().unwrap_or(""),
                     ),
                 ],
             ))
