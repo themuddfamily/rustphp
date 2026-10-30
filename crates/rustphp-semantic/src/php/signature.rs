@@ -19,6 +19,16 @@ use super::query::{unit_at, Unit};
 use super::types::{CallableParameter, CallableSignature, PhpType};
 use crate::features::{SignatureHelp, SignatureLabel};
 
+/// One callee's parameter declarations and retained coercion/default metadata.
+/// Keeping these aligned prevents callers from losing native input semantics
+/// while constructing dependent PHPDoc bindings.
+pub(crate) struct CallParameterContext<'a> {
+    pub params: &'a [ParamInfo],
+    pub templates: &'a [String],
+    pub native: &'a [Option<PhpType>],
+    pub defaults: &'a [Option<PhpType>],
+}
+
 /// A function, method or constructor a call invokes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Callee {
@@ -870,10 +880,12 @@ pub fn callable_call_context(
     let mut context = db.dependent_call_context_with_native(
         None,
         None,
-        &params,
-        &templates,
-        &signature.native_params,
-        &signature.defaults,
+        CallParameterContext {
+            params: &params,
+            templates: &templates,
+            native: &signature.native_params,
+            defaults: &signature.defaults,
+        },
         call,
         args,
     );

@@ -412,10 +412,8 @@ impl<'a> Analyzer<'a> {
             .collect();
         env.possible_aliases(&referenced);
         if let Some(class) = &self.class {
-            if !self.this_disabled {
-                if !env.contains_key("this") {
-                    env.insert("this".into(), class.self_type());
-                }
+            if !self.this_disabled && !env.contains_key("this") {
+                env.insert("this".into(), class.self_type());
             }
         }
     }

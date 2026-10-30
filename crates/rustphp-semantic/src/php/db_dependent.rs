@@ -3,6 +3,7 @@ use super::*;
 use crate::php::{
     model::{ParamInfo, Visibility},
     names::{NameContext, NameRole},
+    signature::CallParameterContext,
     types::{scalar_compatible, scalar_disjoint, DependentContext, DependentType},
 };
 use rustphp_syntax::php::{
@@ -192,10 +193,12 @@ impl PhpDb {
         self.dependent_call_context_with_native(
             origin,
             receiver,
-            params,
-            templates,
-            &native,
-            &[],
+            CallParameterContext {
+                params,
+                templates,
+                native: &native,
+                defaults: &[],
+            },
             call,
             args,
         )
@@ -204,13 +207,16 @@ impl PhpDb {
         &self,
         origin: Option<&Location>,
         receiver: Option<&PhpType>,
-        params: &[ParamInfo],
-        templates: &[String],
-        native: &[Option<PhpType>],
-        defaults: &[Option<PhpType>],
+        parameters: CallParameterContext<'_>,
         call: &PhpSyntaxNode,
         args: &[PhpType],
     ) -> DependentContext {
+        let CallParameterContext {
+            params,
+            templates,
+            native,
+            defaults,
+        } = parameters;
         let mut context = self.dependent_context(origin, receiver);
         let strict = crate::php::call_coercion::strict_call(call);
         let mut converted_args = args.to_vec();

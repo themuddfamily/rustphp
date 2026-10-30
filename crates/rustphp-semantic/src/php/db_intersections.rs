@@ -185,7 +185,7 @@ impl PhpDb {
                         .find(|method| method.location == member.location)
                     {
                         let resolved =
-                            resolve_method(raw, &|value| value.substitute(Some(ty), &bindings));
+                            resolve_method(raw, &|value| value.substitute(Some(ty), bindings));
                         member.ty = resolved.return_type.clone();
                         if let Some(method) = &mut member.method {
                             method.params = resolved.params;
