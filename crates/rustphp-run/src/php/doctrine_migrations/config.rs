@@ -23,7 +23,10 @@ fn member(doc: &Document, id: usize, name: &str) -> Option<usize> {
         .iter()
         .find_map(|(k, v)| (scalar(doc, *k).ok() == Some(name)).then_some(*v))
 }
-fn yaml_config(text: &str) -> Result<(Vec<(String, String)>, Vec<String>), String> {
+/// Statically declared namespace/path pairs and discovery warnings.
+type ConfiguredMigrationPaths = (Vec<(String, String)>, Vec<String>);
+
+fn yaml_config(text: &str) -> Result<ConfiguredMigrationPaths, String> {
     let docs = yaml::parse(text).map_err(|e| e.message)?;
     if docs.len() != 1 {
         return Err("Migration configuration must contain one YAML document".into());
@@ -50,7 +53,7 @@ fn yaml_config(text: &str) -> Result<(Vec<(String, String)>, Vec<String>), Strin
     }
     Ok((paths, classes))
 }
-fn xml_config(text: &str) -> Result<(Vec<(String, String)>, Vec<String>), String> {
+fn xml_config(text: &str) -> Result<ConfiguredMigrationPaths, String> {
     if text.contains("<!ENTITY") || text.contains("<!DOCTYPE") {
         return Err("Migration XML entities/DTDs are unsupported".into());
     }
@@ -184,9 +187,9 @@ fn php_class(expression: &str, source: &str) -> Option<String> {
         })
     }
 }
-fn php_config(text: &str, dir: &Path) -> Result<(Vec<(String, String)>, Vec<String>), String> {
+fn php_config(text: &str, dir: &Path) -> Result<ConfiguredMigrationPaths, String> {
     use rustphp_syntax::php::ast::{self, PhpAstNode};
-    use rustphp_syntax::php::{parse, PhpNodeKind as N};
+    use rustphp_syntax::php::{PhpNodeKind as N, parse};
     let parsed = parse(text);
     if !parsed.errors().is_empty() {
         return Err("Migration PHP configuration has syntax errors".into());
