@@ -523,7 +523,10 @@ pub(super) fn native_override(db: &PhpDb, receiver: &PhpType, name: &str) -> boo
             .iter()
             .any(|method| !method.magic && method.name.eq_ignore_ascii_case(name))
         {
-            return !class.fqn.starts_with("Illuminate\\Database\\Eloquent\\")
+            return !class
+                .fqn
+                .eq_ignore_ascii_case("Illuminate\\Database\\Concerns\\BuildsQueries")
+                && !class.fqn.starts_with("Illuminate\\Database\\Eloquent\\")
                 && !class.fqn.starts_with("Illuminate\\Support\\")
                 && !class.fqn.starts_with("Illuminate\\Collections\\")
                 && !class.fqn.starts_with("Illuminate\\Database\\Query\\");

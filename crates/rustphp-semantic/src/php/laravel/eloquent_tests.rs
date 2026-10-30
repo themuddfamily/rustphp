@@ -346,3 +346,48 @@ fn cached_table_matching_keeps_connections_qualifiers_and_ambiguity_separate() {
     }));
     assert!(extension.column_names(&db, USER).is_empty());
 }
+
+#[test]
+fn framework_builds_queries_trait_is_not_a_user_override_but_custom_builder_is() {
+    let source = MemorySource::new();
+    source.insert("/p/framework.php", r#"<?php
+namespace Illuminate\Database\Concerns;
+trait BuildsQueries {public function first($columns=['*']) {}}
+namespace Illuminate\Database\Eloquent;
+class Model {}
+/** @template TModel */ class Builder {use \Illuminate\Database\Concerns\BuildsQueries;}
+namespace App;
+class User extends \Illuminate\Database\Eloquent\Model {}
+/** @extends \Illuminate\Database\Eloquent\Builder<User> */
+class CustomBuilder extends \Illuminate\Database\Eloquent\Builder {public function first():string{return 'custom';}}
+"#);
+    let db = PhpDb::new(Arc::new(source));
+    let extension = Eloquent::new(Path::new("/p"));
+    let receiver = generic(BUILDER, vec![PhpType::named("App\\User")]);
+    assert!(!query::native_override(&db, &receiver, "first"));
+    assert_eq!(
+        extension.call_type(
+            &db,
+            &Callee::Method {
+                receiver: &receiver,
+                name: "first"
+            },
+            None,
+            &[]
+        ),
+        Some(PhpType::nullable(PhpType::named("App\\User")))
+    );
+    let custom = PhpType::named("App\\CustomBuilder");
+    assert!(query::native_override(&db, &custom, "first"));
+    assert!(extension
+        .call_type(
+            &db,
+            &Callee::Method {
+                receiver: &custom,
+                name: "first"
+            },
+            None,
+            &[]
+        )
+        .is_none());
+}

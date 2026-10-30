@@ -910,6 +910,25 @@ fn class_info_node(
                     .iter()
                     .map(|name| names.resolve_class_name(&name.text_name()))
                     .collect();
+                // Generic trait bindings are commonly documented on the
+                // physical use statement, including statements with aliases.
+                // A PHPDoc name alone must never introduce a trait edge.
+                if let Some(doc) = doc_of(u.syntax(), &names) {
+                    for used in doc.uses {
+                        if let PhpType::Named { fqn, args } = used {
+                            if use_traits
+                                .iter()
+                                .any(|name| name.eq_ignore_ascii_case(&fqn))
+                                && !info
+                                    .supertype_args
+                                    .iter()
+                                    .any(|(name, _)| name.eq_ignore_ascii_case(&fqn))
+                            {
+                                info.supertype_args.push((fqn, args));
+                            }
+                        }
+                    }
+                }
                 trait_adaptations(&u, &names, &use_traits, &mut info);
                 info.traits.extend(use_traits);
             }
