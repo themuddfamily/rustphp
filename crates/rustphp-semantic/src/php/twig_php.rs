@@ -58,9 +58,7 @@ fn args_named(list: Option<ast::ArgList>, names: &[&str]) -> Option<Vec<ast::Exp
             return None;
         }
         let slot = if let Some(name) = arg.name() {
-            names
-                .iter()
-                .position(|n| *n == name.syntax().text().to_string())?
+            names.iter().position(|n| name.syntax().text() == *n)?
         } else {
             let slot = next;
             next += 1;
@@ -207,21 +205,15 @@ pub(super) fn render_data(p: &TwigProject<'_>) -> (BTreeMap<PathBuf, Context>, V
                     .flat_map(|group| group.children().collect::<Vec<_>>())
                     .filter(|n| n.kind() == N::Attribute)
                     .find_map(|attr| {
-                        let Some(name) = attr.children().find(|n| n.kind() == N::Name) else {
-                            return None;
-                        };
-                        if NameContext::at(&root, name.text_range().start())
+                        let name = attr.children().find(|n| n.kind() == N::Name)?;
+                        if !NameContext::at(&root, name.text_range().start())
                             .resolve_class_name(&crate::php::names::compact_text(&name))
                             .eq_ignore_ascii_case("Symfony\\Bridge\\Twig\\Attribute\\Template")
-                            == false
                         {
                             return None;
                         }
                         let list = attr.children().find_map(ast::ArgList::cast);
-                        let Some(args) = args_named(list, &["template", "vars", "isStreamable"])
-                        else {
-                            return None;
-                        };
+                        let args = args_named(list, &["template", "vars", "isStreamable"])?;
                         args.first()
                             .and_then(|a| literal(&a.syntax().text().to_string()))
                             .and_then(|name| p.template(&name, path).map(|(file, _)| file.clone()))
@@ -494,9 +486,7 @@ pub(super) fn extensions(p: &TwigProject<'_>) -> Extensions {
                     let wanted = if filter { "addFilter" } else { "addFunction" };
                     return args_named(call.args(), &[if filter { "filter" } else { "function" }])
                         .is_some_and(|a| a.first().is_some_and(|a| a.syntax() == &node))
-                        && call
-                            .name()
-                            .is_some_and(|n| n.syntax().text().to_string() == wanted)
+                        && call.name().is_some_and(|n| n.syntax().text() == wanted)
                         && call.object().is_some_and(|o| {
                             receiver_matches(
                                 p,
@@ -520,10 +510,7 @@ pub(super) fn extensions(p: &TwigProject<'_>) -> Extensions {
                     if !direct {
                         return false;
                     }
-                    if !method
-                        .name()
-                        .is_some_and(|n| n.syntax().text().to_string() == wanted)
-                    {
+                    if !method.name().is_some_and(|n| n.syntax().text() == wanted) {
                         return false;
                     }
                     let unit = query::unit_at(p.db, path, &root, node.text_range().start());

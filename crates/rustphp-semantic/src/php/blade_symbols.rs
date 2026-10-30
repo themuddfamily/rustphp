@@ -187,7 +187,9 @@ fn slot(directive: &str) -> Option<(Kind, Role, usize)> {
         _ => return None,
     })
 }
-fn directives(source: &str) -> Vec<(String, Vec<Option<Literal>>, Option<Vec<String>>)> {
+type Directive = (String, Vec<Option<Literal>>, Option<Vec<String>>);
+
+fn directives(source: &str) -> Vec<Directive> {
     let tokens = blade::tokenize(source);
     let mut out = Vec::new();
     for (index, token) in tokens

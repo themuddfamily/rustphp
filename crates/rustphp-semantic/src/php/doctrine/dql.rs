@@ -218,10 +218,7 @@ pub fn context(db: &PhpDb, doctrine: &Doctrine, src: &str, caret: usize) -> Opti
             continue;
         }
         let mut j = i + 1;
-        loop {
-            let Some(first) = ts.get(j) else {
-                break;
-            };
+        while let Some(first) = ts.get(j) {
             if first.scope != t.scope || !first.text.as_bytes().first().is_some_and(|b| word(*b)) {
                 break;
             }
