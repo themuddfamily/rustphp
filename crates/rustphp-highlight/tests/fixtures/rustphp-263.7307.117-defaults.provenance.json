@@ -1,0 +1,51 @@
+{
+  "build": "PS-263.7307.117",
+  "scheme_resources": [
+    {
+      "path": "DefaultColorSchemesManager.xml",
+      "sha256": "e8eef86e79a25de2ab827c6535280019c1428afe7ff4688af94a7a50e3c9ea08"
+    },
+    {
+      "path": "themes/Light.xml",
+      "sha256": "ea2af41e12491f0681b4b5b3dcafe84245a2b56805f8d991b65df73c1a4b2dbb"
+    },
+    {
+      "path": "themes/highContrastScheme.xml",
+      "sha256": "3b4857a6509899f2af8be548d4ddd04dd712c312f45fc67123dcec1fdde69b8d"
+    },
+    {
+      "path": "colorScheme/PhpDefault.xml",
+      "sha256": "a62770988def9ad2fdfcac29f2c8fb1bd9586cfa6cc2fcf833ef1986cd720b71"
+    },
+    {
+      "path": "colorScheme/PhpDarcula.xml",
+      "sha256": "4d2e3aa1a487a09ce04285ed71399ddb3312efb7e614ea0d63a6e8605571257b"
+    }
+  ],
+  "resolution_evidence": [
+    "EditorColorsSchemeImpl-resolution-instructions.txt",
+    "AbstractColorsScheme-resolution-instructions.txt",
+    "canonical-key-fallbacks.json"
+  ],
+  "note": "Resolved static key defaults, not a GUI/pixel acceptance run. Background-only canonical keys preserve bg only. Foreground language-layer bg matches ColorScheme::style.",
+  "fallback_class_sources": [
+    {
+      "class": "com/rustphp/php/lang/highlighter/PhpHighlightingData",
+      "sha256": "e8324be85b6e64ae331a17fe1145c1eacd4234959e5c9f7dcc8e2d249ba479a8"
+    },
+    {
+      "class": "com/rustphp/twig/TwigHighlighterData",
+      "sha256": "3a779e1e0d91399efed21035c4e57c74caa15d34c7b73e7c5c2a44ae2ec36aa5"
+    },
+    {
+      "class": "com/rustphp/php/blade/highlighter/BladeHighlighter",
+      "sha256": "5716c718f13516980a3a281307587cf7580e7d2f189131a6d66ce0b7ee9b6009"
+    }
+  ],
+  "zip_url": "https://download.rustphp.com/webide/rustphp-263.7307.117.win.zip",
+  "selection": {
+    "Darcula": "DefaultColorSchemesManager.xml#Darcula",
+    "IntelliJ Light": "themes/Light.xml",
+    "High Contrast": "themes/highContrastScheme.xml"
+  }
+}

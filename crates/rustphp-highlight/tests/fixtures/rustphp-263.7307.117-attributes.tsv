@@ -62,9 +62,9 @@ Twig	TWIG_NUMBER	Number
 Twig	TWIG_OPERATION_SIGN	Operator
 Twig	TWIG_BACKGROUND	Twig code
 Twig	TWIG_STRING	String
-Blade	DIRECTIVE	Directive
-Blade	COMMENT	Comment
-Blade	TEXT_BLOCK_BOUNDARY	Text block delimiter
-Blade	BAD_CHARACTER	Illegal character
-Blade	BACKGROUND	Background
-Blade	NO_HIGHLIGHTING	No highlighting
+Blade	BLADE_DIRECTIVE	Directive
+Blade	BLADE_COMMENT	Comment
+Blade	BLADE_TEXT_BLOCK_BOUNDARY	Text block delimiter
+Blade	BLADE_BAD_CHARACTER	Illegal character
+Blade	BLADE_BACKGROUND	Background
+Blade	BLADE_NO_HIGHLIGHTING	No highlighting
