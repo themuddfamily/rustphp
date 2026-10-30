@@ -28,6 +28,9 @@ pub fn supports(cfg: &RunConfig) -> bool {
 }
 
 /// Inserts `collector OUT ROOT` after the interpreter options of a Python command line.
+///
+/// # Panics
+/// Panics without `python`; use [`try_wrap_args`] for fallible preparation.
 pub fn wrap_args(
     args: &[String],
     interpreter_option_count: usize,
@@ -35,13 +38,34 @@ pub fn wrap_args(
     out: &Path,
     root: &Path,
 ) -> Vec<String> {
-    let at = interpreter_option_count.min(args.len());
-    let mut v = args[..at].to_vec();
-    v.push(collector.to_string_lossy().into_owned());
-    v.push(out.to_string_lossy().into_owned());
-    v.push(root.to_string_lossy().into_owned());
-    v.extend_from_slice(&args[at..]);
-    v
+    try_wrap_args(args, interpreter_option_count, collector, out, root)
+        .unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// Checked argument preparation for adapters accepting saved configurations.
+/// PHP-only builds reject before constructing any collector command line.
+pub fn try_wrap_args(
+    args: &[String],
+    interpreter_option_count: usize,
+    collector: &Path,
+    out: &Path,
+    root: &Path,
+) -> Result<Vec<String>, &'static str> {
+    #[cfg(not(feature = "python"))]
+    {
+        let _ = (args, interpreter_option_count, collector, out, root);
+        Err("Python runtime type collection requires the python feature")
+    }
+    #[cfg(feature = "python")]
+    {
+        let at = interpreter_option_count.min(args.len());
+        let mut v = args[..at].to_vec();
+        v.push(collector.to_string_lossy().into_owned());
+        v.push(out.to_string_lossy().into_owned());
+        v.push(root.to_string_lossy().into_owned());
+        v.extend_from_slice(&args[at..]);
+        Ok(v)
+    }
 }
 
 /// Spawns `cfg` under the collector (falls back to a plain run for other kinds).
@@ -109,6 +133,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(feature = "python")]
     fn wraps_after_interpreter_options() {
         let args: Vec<String> = ["-X", "dev", "main.py", "--fast"]
             .iter()
@@ -282,5 +307,25 @@ mod disabled_tests {
         );
         assert!(!output_path(root.path()).exists());
         assert!(!script.exists());
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod disabled_argument_tests {
+    use super::*;
+    #[test]
+    fn collector_argument_rewriting_is_explicitly_unavailable() {
+        let args = vec!["native.php".into()];
+        assert_eq!(
+            try_wrap_args(
+                &args,
+                usize::MAX,
+                Path::new("collector.py"),
+                Path::new("types.json"),
+                Path::new("/project")
+            ),
+            Err("Python runtime type collection requires the python feature")
+        );
+        assert_eq!(args, ["native.php"]);
     }
 }

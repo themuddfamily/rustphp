@@ -414,12 +414,12 @@ impl IdeApp {
                         cfg
                     };
                     let launch = self.launch_cfg(&cfg);
+                    let (program, args, cwd, env) =
+                        RunSession::try_command_for(&launch, project.interpreter.as_ref(), root)?;
                     let (_, errors) = launch.load_env(root);
                     if let Some(error) = errors.first() {
                         return Err(error.clone());
                     }
-                    let (program, args, cwd, env) =
-                        RunSession::command_for(&launch, project.interpreter.as_ref(), root);
                     let command = make_command(
                         &program,
                         args,
