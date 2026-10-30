@@ -206,11 +206,14 @@ fn php_implementations(
 }
 
 impl IdeApp {
-    fn php_doc_options(&self) -> DocOptions {
+    fn php_doc_options(&self, i: usize) -> DocOptions {
         let d = &self.settings.editor.preferences.php_doc;
+        let style = self.php_style_for(self.tabs[i].state.path.as_deref());
         DocOptions {
             native_types: d.native_types,
             throws: d.throws,
+            use_fqcn: style.flag("PHPDOC_USE_FQCN"),
+            generate_return_void: style.flag("PHPDOC_GENERATE_RETURN_VOID"),
         }
     }
 
@@ -241,7 +244,7 @@ impl IdeApp {
             .path
             .clone()
             .unwrap_or_else(|| PathBuf::from("untitled.php"));
-        let options = self.php_doc_options();
+        let options = self.php_doc_options(i);
         let unchecked = self.settings.inspections.php_unchecked_exceptions.clone();
         let throws_policy = self.php_doc_throws_policy();
         self.tabs[i].state.phpdoc_tags = Some(crate::editor::state::PhpDocTagsProvider(Arc::new(
@@ -269,7 +272,7 @@ impl IdeApp {
             &db,
             &path,
             caret,
-            self.php_doc_options(),
+            self.php_doc_options(i),
             &self.settings.inspections.php_unchecked_exceptions,
             &self.php_doc_throws_policy(),
         ) {
@@ -308,7 +311,7 @@ impl IdeApp {
             &db,
             &path,
             caret,
-            self.php_doc_options(),
+            self.php_doc_options(i),
             &self.settings.inspections.php_unchecked_exceptions,
             &self.php_doc_throws_policy(),
         ) else {
@@ -357,7 +360,7 @@ impl IdeApp {
             &db,
             &path,
             range,
-            self.php_doc_options(),
+            self.php_doc_options(i),
             &self.settings.inspections.php_unchecked_exceptions,
             &self.php_doc_throws_policy(),
         );
@@ -728,6 +731,26 @@ mod tests {
     }
 
     const CODE: &str = "<?php\nnamespace App;\n\nclass Repo\n{\n    /**\n     * @throws \\RuntimeException\n     */\n    public function find(int $id): Repo { return $this; }\n}\n\nfunction load(Repo $r, $n = 2)\n{\n    return $r->find($n);\n}\n";
+
+    #[test]
+    fn phpdoc_generation_uses_file_style_including_editorconfig() {
+        let code = "<?php namespace Demo; function target(): void {}";
+        let (mut app, dir) = php_app(code);
+        app.settings.code_style.php.set("PHPDOC_USE_FQCN", "true");
+        assert!(app.php_doc_options(0).use_fqcn);
+        assert!(!app.php_doc_options(0).generate_return_void);
+        std::fs::write(dir.path().join(".editorconfig"), "root = true\n[*.php]\nij_php_phpdoc_use_fqcn = false\nij_php_phpdoc_generate_return_void = true\n").unwrap();
+        let options = app.php_doc_options(0);
+        assert!(!options.use_fqcn);
+        assert!(options.generate_return_void);
+        app.tabs[0]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(
+                code.find("function").unwrap() as u32,
+            ))]);
+        app.php_generate_phpdoc(0);
+        assert!(app.tabs[0].state.doc.text().contains("@return void"));
+    }
 
     #[test]
     fn generate_phpdoc_uses_project_function_template_without_losing_inferred_tags() {

@@ -34,6 +34,10 @@ pub struct DocOptions {
     pub native_types: bool,
     /// `@throws` tags.
     pub throws: bool,
+    /// Fully qualify class names in generated tags (including nested types).
+    pub use_fqcn: bool,
+    /// Add a void return tag for native or inferred void functions.
+    pub generate_return_void: bool,
 }
 
 impl Default for DocOptions {
@@ -41,7 +45,28 @@ impl Default for DocOptions {
         Self {
             native_types: true,
             throws: true,
+            use_fqcn: false,
+            generate_return_void: false,
         }
+    }
+}
+
+impl DocOptions {
+    fn render_type(self, ty: &PhpType, names: &NameContext) -> String {
+        if self.use_fqcn {
+            ty.to_string()
+        } else {
+            short_type(ty, names)
+        }
+    }
+
+    fn declared_type(self, text: &str, names: &NameContext) -> String {
+        if self.use_fqcn {
+            if let Some(ty) = super::types::parse_doc_type_str(text, names) {
+                return self.render_type(&ty, names);
+            }
+        }
+        text.to_string()
     }
 }
 
@@ -136,7 +161,7 @@ fn tags_for(
                 let variadic = p
                     .children_with_tokens()
                     .any(|e| e.kind().token() == Some(T::Ellipsis));
-                let declared = type_node(&p).map(|t| text_of(&t));
+                let declared = type_node(&p).map(|t| options.declared_type(&text_of(&t), &names));
                 if declared.is_some() && !options.native_types {
                     continue;
                 }
@@ -147,7 +172,7 @@ fn tags_for(
                     .filter(|t| t.is_known() && *t != PhpType::Null);
                 let ty = declared.unwrap_or_else(|| {
                     if let Some(d) = &default {
-                        return short_type(d, &names);
+                        return options.render_type(d, &names);
                     }
                     // The type the body sees.
                     unit.types
@@ -156,7 +181,7 @@ fn tags_for(
                         .find(|((r, _), _)| *r == var.text_range())
                         .map(|(_, t)| t.clone())
                         .filter(|t| t.is_known())
-                        .map_or_else(|| "mixed".to_string(), |t| short_type(&t, &names))
+                        .map_or_else(|| "mixed".to_string(), |t| options.render_type(&t, &names))
                 });
                 lines.push(format!(
                     "@param {ty} {}{}",
@@ -170,8 +195,14 @@ fn tags_for(
                 match decl.children().find(|c| kind(c) == Some(N::ReturnType)) {
                     Some(rt) => {
                         if options.native_types {
-                            let ty = text_of(&rt);
-                            lines.push(format!("@return {}", ty.trim_start_matches(':').trim()));
+                            let raw = text_of(&rt);
+                            let raw = raw.trim_start_matches(':').trim();
+                            if options.generate_return_void || !raw.eq_ignore_ascii_case("void") {
+                                lines.push(format!(
+                                    "@return {}",
+                                    options.declared_type(raw, &names)
+                                ));
+                            }
                         }
                     }
                     None if has_body => {
@@ -179,11 +210,13 @@ fn tags_for(
                         let ty = if unit.types.returns.is_empty() {
                             "void".to_string()
                         } else if ty.is_known() {
-                            short_type(&ty, &names)
+                            options.render_type(&ty, &names)
                         } else {
                             "mixed".to_string()
                         };
-                        lines.push(format!("@return {ty}"));
+                        if options.generate_return_void || ty != "void" {
+                            lines.push(format!("@return {ty}"));
+                        }
                     }
                     None => lines.push("@return mixed".into()),
                 }
@@ -193,14 +226,14 @@ fn tags_for(
                 for c in thrown {
                     lines.push(format!(
                         "@throws {}",
-                        short_type(&PhpType::named(c), &names)
+                        options.render_type(&PhpType::named(c), &names)
                     ));
                 }
             }
             lines
         }
         Some(N::PropertyDecl) => {
-            let declared = type_node(decl).map(|t| text_of(&t));
+            let declared = type_node(decl).map(|t| options.declared_type(&text_of(&t), &names));
             if declared.is_some() && !options.native_types {
                 return Vec::new();
             }
@@ -213,7 +246,7 @@ fn tags_for(
                             .map(|e| super::model::literal_type(&e))
                     })
                     .filter(|t| t.is_known())
-                    .map_or_else(|| "mixed".to_string(), |t| short_type(&t, &names))
+                    .map_or_else(|| "mixed".to_string(), |t| options.render_type(&t, &names))
             });
             vec![format!("@var {ty}")]
         }
@@ -621,6 +654,7 @@ mod tests {
             DocOptions {
                 native_types: false,
                 throws: false,
+                ..DocOptions::default()
             },
         )
         .unwrap();
@@ -650,6 +684,7 @@ mod tests {
                 DocOptions {
                     native_types: true,
                     throws: false,
+                    ..DocOptions::default()
                 },
             ),
         );
@@ -768,5 +803,149 @@ mod unchecked_policy_tests {
                 .iter()
                 .any(|t| t.starts_with("@throws "))
         );
+    }
+}
+
+#[cfg(test)]
+mod generation_style_tests {
+    use super::*;
+    use crate::php::MemorySource;
+    use std::sync::Arc;
+
+    fn tags(code: &str, options: DocOptions) -> Vec<String> {
+        let source = Arc::new(MemorySource::new());
+        let path = Path::new("/project/style.php");
+        source.insert(path, code);
+        let db = PhpDb::new(source);
+        doc_tags(
+            &db,
+            path,
+            TextSize::new(code.find("function target").unwrap() as u32),
+            options,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn qualified_names_apply_to_native_inferred_and_thrown_types() {
+        let options = DocOptions {
+            use_fqcn: true,
+            ..DocOptions::default()
+        };
+        let native = "<?php namespace Client; use Domain\\User as Person; use Domain\\Failure as Problem; function target(Person $user): Person { throw new Problem(); }";
+        assert_eq!(
+            tags(native, options),
+            vec![
+                "@param \\Domain\\User $user",
+                "@return \\Domain\\User",
+                "@throws \\Domain\\Failure"
+            ]
+        );
+        let inferred = "<?php namespace Client; use Domain\\User as Person; function target() { return new Person(); }";
+        assert_eq!(tags(inferred, options), vec!["@return \\Domain\\User"]);
+    }
+
+    #[test]
+    fn qualified_nested_types_preserve_literal_shape_keys_and_templates() {
+        let code = "<?php namespace Client; use Domain\\User as Person;";
+        let root = rustphp_syntax::php::parse(code).syntax_node();
+        let mut names = NameContext::at(&root, TextSize::new(code.len() as u32));
+        names.templates.push("T".into());
+        let input = "array{label: 'Person', user: Person, callback: callable(Person): T}";
+        let ty = super::super::types::parse_doc_type_str(input, &names).unwrap();
+        let text = DocOptions {
+            use_fqcn: true,
+            ..DocOptions::default()
+        }
+        .render_type(&ty, &names);
+        assert!(text.contains("'Person'"), "{text}");
+        assert!(text.contains("\\Domain\\User"), "{text}");
+        assert!(text.contains(": T"), "{text}");
+        assert_eq!(
+            super::super::types::parse_doc_type_str(&text, &names),
+            Some(ty)
+        );
+    }
+
+    #[test]
+    fn void_generation_flag_covers_native_and_inferred_bodies_but_not_constructors() {
+        for code in [
+            "<?php function target(): void {}",
+            "<?php function target() {}",
+        ] {
+            assert!(tags(code, DocOptions::default()).is_empty());
+            assert_eq!(
+                tags(
+                    code,
+                    DocOptions {
+                        generate_return_void: true,
+                        ..DocOptions::default()
+                    }
+                ),
+                vec!["@return void"]
+            );
+        }
+        assert_eq!(
+            tags(
+                "<?php function target() { return null; }",
+                DocOptions::default()
+            ),
+            vec!["@return null"]
+        );
+        assert!(tags(
+            "<?php function target(): void {}",
+            DocOptions {
+                native_types: false,
+                generate_return_void: true,
+                ..DocOptions::default()
+            }
+        )
+        .is_empty());
+        let code = "<?php class Example { function __construct() {} }";
+        let source = Arc::new(MemorySource::new());
+        let path = Path::new("/project/style.php");
+        source.insert(path, code);
+        let db = PhpDb::new(source);
+        assert!(doc_tags(
+            &db,
+            path,
+            TextSize::new(code.find("__construct").unwrap() as u32),
+            DocOptions {
+                generate_return_void: true,
+                ..DocOptions::default()
+            }
+        )
+        .unwrap()
+        .is_empty());
+    }
+
+    #[test]
+    fn generation_preferences_preserve_authored_refinements_and_void_descriptions() {
+        let code = "<?php namespace Client; use Domain\\User as Person;
+/**
+ * @param list<Person> $people authored detail
+ * @return void Kept for readers.
+ */
+function target(array $people): void {}";
+        let source = Arc::new(MemorySource::new());
+        let path = Path::new("/project/style.php");
+        source.insert(path, code);
+        let db = PhpDb::new(source);
+        let result = generate_or_update(
+            &db,
+            path,
+            TextSize::new(code.find("function target").unwrap() as u32),
+            DocOptions {
+                use_fqcn: true,
+                ..DocOptions::default()
+            },
+        );
+        if let Some((_, text)) = result {
+            assert!(
+                text.contains("@param list<Person> $people authored detail"),
+                "{text}"
+            );
+            assert!(text.contains("@return void Kept for readers."), "{text}");
+        }
     }
 }
