@@ -241,6 +241,7 @@ fn global_configuration_hooks_retain_scoped_receiver_alternatives() {
     let context = Pest::new(Path::new("/p"))
         .function_context(&db, path, function.syntax())
         .unwrap();
+    assert!(context.bound_scope.is_none());
     assert_eq!(
         context.this_type,
         Some(PhpType::union([
@@ -248,4 +249,38 @@ fn global_configuration_hooks_retain_scoped_receiver_alternatives() {
             PhpType::named("PHPUnit\\Framework\\TestCase")
         ]))
     );
+}
+
+#[test]
+fn actual_pest_callback_completes_protected_and_trait_private_without_base_private() {
+    use crate::php::completion::{complete, CompletionOptions};
+    let code = "<?php it('x',function() {$this->;});";
+    let db = database(code, "<?php uses(Tests\\TestCase::class,Illuminate\\Foundation\\Testing\\RefreshDatabase::class)->in('Feature');");
+    db.set_overlay("/p/vendor/framework.php", &FRAMEWORK.replace("public function assertTrue", "protected function protectedHelper():bool{} private function baseSecret():int{} public function assertTrue")
+        .replace("trait RefreshDatabase {", "trait RefreshDatabase {private function traitSecret():string{} "));
+    let hints = context(&db, "function()").unwrap();
+    assert_eq!(
+        hints.bound_scope.as_ref().unwrap().receiver(),
+        hints.this_type.clone().unwrap()
+    );
+    let offset = code.find("->;").unwrap() + 2;
+    let completed = complete(
+        &db,
+        Path::new("/p/tests/Feature/HomeTest.php"),
+        code,
+        offset,
+        &CompletionOptions::default(),
+    );
+    assert!(completed
+        .items
+        .iter()
+        .any(|item| item.label == "protectedHelper"));
+    assert!(completed
+        .items
+        .iter()
+        .any(|item| item.label == "traitSecret"));
+    assert!(!completed
+        .items
+        .iter()
+        .any(|item| item.label == "baseSecret"));
 }

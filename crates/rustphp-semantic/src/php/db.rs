@@ -24,6 +24,9 @@ use super::model::{
 use super::phpdoc::bind_template_arguments;
 use super::types::PhpType;
 
+#[path = "db_intersections.rs"]
+mod intersections;
+
 #[path = "db_dependent.rs"]
 mod dependent;
 #[path = "db_generics.rs"]
@@ -453,6 +456,15 @@ pub struct FunctionContext {
     pub this_type: Option<PhpType>,
     /// Optional hints by parameter position; source declarations take priority.
     pub parameters: Vec<Option<PhpType>>,
+    /// Explicit extension proof of a generated subclass/composed-trait scope.
+    /// Receiver annotations alone never confer visibility privileges.
+    pub bound_scope: Option<FunctionScope>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FunctionScope {
+    pub base: PhpType,
+    pub traits: Vec<PhpType>,
 }
 
 pub trait PhpExtension: Send + Sync {
@@ -628,6 +640,7 @@ impl PhpDb {
             }
         });
         let mut context = FunctionContext::default();
+        let mut scope_conflict = false;
         if !entered {
             return context;
         }
@@ -637,6 +650,23 @@ impl PhpDb {
             let Some(hints) = extension.function_context(self, path, function) else {
                 continue;
             };
+            if let Some(scope) = hints.bound_scope {
+                if !scope_conflict && self.valid_function_scope(&scope) {
+                    if context
+                        .bound_scope
+                        .as_ref()
+                        .is_some_and(|previous| previous != &scope)
+                    {
+                        context.bound_scope = None;
+                        scope_conflict = true;
+                    } else {
+                        context.bound_scope = Some(scope);
+                    }
+                } else {
+                    context.bound_scope = None;
+                    scope_conflict = true;
+                }
+            }
             if let Some(ty) = hints.this_type {
                 context.this_type = Some(match context.this_type.take() {
                     Some(previous) => PhpType::union([previous, ty]),
@@ -955,7 +985,7 @@ impl PhpDb {
     pub fn hierarchy(&self, ty: &PhpType) -> Vec<(Arc<ClassInfo>, Bindings)> {
         let mut out: Vec<(Arc<ClassInfo>, Bindings)> = Vec::new();
         let mut mixins: Vec<PhpType> = Vec::new();
-        for member in ty.members() {
+        for member in intersections::components(ty) {
             if let PhpType::EnumCase { fqn, .. } = member {
                 self.walk(fqn, &[], &mut out, &mut mixins, 0);
             } else if let PhpType::Named { fqn, args } = member {
@@ -985,11 +1015,17 @@ impl PhpDb {
         mixins: &mut Vec<PhpType>,
         depth: usize,
     ) {
-        if depth > MAX_HIERARCHY || out.iter().any(|(c, _)| c.fqn.eq_ignore_ascii_case(fqn)) {
+        if depth > MAX_HIERARCHY || out.len() >= 256 {
             return;
         }
         let Some(class) = self.class(fqn) else { return };
         let bindings = bind_template_arguments(&class.templates, args);
+        if out
+            .iter()
+            .any(|(class, existing)| class.fqn.eq_ignore_ascii_case(fqn) && existing == &bindings)
+        {
+            return;
+        }
         out.push((class.clone(), bindings.clone()));
         let args_for = |target: &str| -> Vec<PhpType> {
             class
@@ -1141,6 +1177,12 @@ impl PhpDb {
     }
 
     fn resolved_methods(&self, ty: &PhpType) -> Vec<MemberRef> {
+        if let Some(members) = self.intersection_members(ty) {
+            return members
+                .into_iter()
+                .filter(|member| member.kind == MemberKind::Method)
+                .collect();
+        }
         let receiver = receiver_type(ty);
         let mut out: Vec<MemberRef> = Vec::new();
         let mut used_traits = Vec::new();
@@ -1198,6 +1240,9 @@ impl PhpDb {
     /// The members of a value of type `ty` (first declaration of each name
     /// wins: a class's own `@method` before a parent's real method).
     pub fn members(&self, ty: &PhpType) -> Vec<MemberRef> {
+        if let Some(members) = self.intersection_members(ty) {
+            return members;
+        }
         let mut out = self.resolved_methods(ty);
         let receiver = receiver_type(ty);
         for (class, bindings) in self.hierarchy(ty) {
@@ -1261,6 +1306,16 @@ impl PhpDb {
 
     /// One member by kind and name (methods case-insensitively).
     pub fn member(&self, ty: &PhpType, kind: MemberKind, name: &str) -> Option<MemberRef> {
+        if let Some(members) = self.intersection_members(ty) {
+            return members.into_iter().find(|member| {
+                member.kind == kind
+                    && if kind == MemberKind::Method {
+                        member.name.eq_ignore_ascii_case(name)
+                    } else {
+                        member.name == name
+                    }
+            });
+        }
         if kind == MemberKind::Property {
             if let Some(field) = structural_members(ty)
                 .into_iter()

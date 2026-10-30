@@ -1,6 +1,6 @@
 //! Static Pest test callback contexts. No project bootstrap is executed.
 use super::{
-    db::{FunctionContext, PhpDb, PhpExtension},
+    db::{FunctionContext, FunctionScope, PhpDb, PhpExtension},
     names::{NameContext, NameRole},
     types::PhpType,
 };
@@ -96,8 +96,10 @@ impl PhpExtension for Pest {
         } else {
             config::context(db, &self.root, path)?
         };
+        let bound_scope = proven_scope(db, &ty);
         Some(FunctionContext {
             this_type: Some(ty),
+            bound_scope,
             parameters: dataset_parameters(db, &root, function),
         })
     }
@@ -201,4 +203,22 @@ fn dataset_parameters(
         node = parent;
     }
     Vec::new()
+}
+
+// The DSL/configuration above proves a generated subclass composition, rather
+// than merely annotating a receiver. Keep union alternatives correlated: a
+// global hook with differing test targets has no single access scope.
+fn proven_scope(db: &PhpDb, receiver: &PhpType) -> Option<FunctionScope> {
+    let parts = match receiver {
+        PhpType::Named { .. } => vec![receiver.clone()],
+        PhpType::Intersection(parts) if parts.len() <= 65 => parts.clone(),
+        _ => return None,
+    };
+    let mut parts = parts.into_iter();
+    let base = parts.next()?;
+    let scope = FunctionScope {
+        base,
+        traits: parts.collect(),
+    };
+    (db.valid_function_scope(&scope) && scope.receiver() == *receiver).then_some(scope)
 }
