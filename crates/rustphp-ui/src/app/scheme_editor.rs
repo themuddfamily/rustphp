@@ -393,7 +393,7 @@ mod tests {
     }
     #[test]
     fn php_keys_import_and_export_through_icls() {
-        let source = r#"<scheme name="PhpCustom" parent_scheme="Darcula"><attributes><option name="PHP_VAR"><value><option name="FOREGROUND" value="abcdef"/><option name="FONT_TYPE" value="1"/></value></option><option name="PHP_THIS_VAR" baseAttributes="PHP_KEYWORD"/></attributes></scheme>"#;
+        let source = r#"<scheme name="PhpCustom" parent_scheme="Darcula"><attributes><option name="PHP_VAR"><value><option name="FOREGROUND" value="abcdef"/><option name="FONT_TYPE" value="1"/></value></option><option name="PHP_THIS_VAR" baseAttributes="PHP_KEYWORD"/><option name="PHP_PARAMETER" baseAttributes="PHP_VAR"/></attributes></scheme>"#;
         let scheme = import_icls(source).unwrap();
         let var = scheme.style(HighlightTag::PhpVar);
         assert_eq!(var.fg, Some(Rgb::hex(0xabcdef)));
@@ -402,7 +402,7 @@ mod tests {
             scheme.style(HighlightTag::PhpThis),
             scheme.style(HighlightTag::PhpKeyword)
         );
-        // Parameters still inherit the (changed) variable color.
+        // Explicit baseAttributes overrides the canonical parent parameter style.
         assert_eq!(scheme.style(HighlightTag::PhpParameter).fg, var.fg);
         let exported = export_icls(&scheme);
         assert!(exported.contains(
@@ -411,6 +411,42 @@ mod tests {
         assert_eq!(
             import_icls(&exported).unwrap().style(HighlightTag::PhpVar),
             var
+        );
+    }
+    #[test]
+    fn canonical_parameter_style_is_independent_unless_import_declares_inheritance() {
+        let parent = ColorScheme::by_name("Darcula").unwrap();
+        let variable_only = import_icls(
+            r#"<scheme name="VariableOnly" parent_scheme="Darcula"><attributes><option name="PHP_VAR"><value><option name="FOREGROUND" value="abcdef"/></value></option></attributes></scheme>"#,
+        ).unwrap();
+        assert_eq!(
+            variable_only.style(HighlightTag::PhpVar).fg,
+            Some(Rgb::hex(0xabcdef))
+        );
+        assert_eq!(
+            variable_only.style(HighlightTag::PhpParameter),
+            parent.style(HighlightTag::PhpParameter)
+        );
+
+        let independent = import_icls(
+            r#"<scheme name="Independent" parent_scheme="Darcula"><attributes><option name="PHP_PARAMETER"><value><option name="FOREGROUND" value="123456"/></value></option><option name="PHP_VAR"><value><option name="FOREGROUND" value="abcdef"/></value></option></attributes></scheme>"#,
+        ).unwrap();
+        assert_eq!(
+            independent.style(HighlightTag::PhpVar).fg,
+            Some(Rgb::hex(0xabcdef))
+        );
+        assert_eq!(
+            independent.style(HighlightTag::PhpParameter).fg,
+            Some(Rgb::hex(0x123456))
+        );
+        let restored = import_icls(&export_icls(&independent)).unwrap();
+        assert_eq!(
+            restored.style(HighlightTag::PhpVar),
+            independent.style(HighlightTag::PhpVar)
+        );
+        assert_eq!(
+            restored.style(HighlightTag::PhpParameter),
+            independent.style(HighlightTag::PhpParameter)
         );
     }
     #[test]
