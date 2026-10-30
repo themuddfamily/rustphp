@@ -271,6 +271,24 @@ impl<'a> Analyzer<'a> {
         }
         self.bind_params(func, &mut env);
         let names = self.function_names(func.syntax());
+        if matches!(func, FunctionLike::PropertyHook(_))
+            && func.params().next().is_none()
+            && func
+                .syntax()
+                .children()
+                .find_map(ast::Identifier::cast)
+                .is_some_and(|name| name.name().eq_ignore_ascii_case("set"))
+        {
+            // The implicit setter input follows the native property contract,
+            // never its initializer or inferred backing-store value.
+            let ty = func
+                .syntax()
+                .ancestors()
+                .find(|node| node.kind().node() == Some(N::PropertyDecl))
+                .and_then(|property| property.children().find_map(ast::Type::cast))
+                .map_or(PhpType::Mixed, |ty| declared_type(&ty, &names));
+            env.declare("value".into(), self.resolve_relative(&ty));
+        }
         let authored_doc = doc_comment(func.syntax()).map(|doc| phpdoc::parse(doc.text(), &names));
         if let Some(expected) = expected {
             for (index, param) in func.params().enumerate() {
