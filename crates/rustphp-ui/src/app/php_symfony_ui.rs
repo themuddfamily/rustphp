@@ -628,7 +628,7 @@ impl IdeApp {
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
-                ui.label(crate::i18n::tr_static("Routing environment"));
+                ui.label(crate::i18n::tr_static("Symfony environment"));
                 ui.add(
                     egui::TextEdit::singleline(&mut settings.route_environment).hint_text("dev"),
                 );
@@ -653,6 +653,37 @@ impl IdeApp {
                     .join("\n");
                 if ui.text_edit_multiline(&mut roots).changed() {
                     settings.route_import_roots = roots
+                        .lines()
+                        .filter_map(|line| {
+                            let (name, path) = line.split_once('=')?;
+                            Some((
+                                name.trim().trim_start_matches('@').to_string(),
+                                path.trim().to_string(),
+                            ))
+                        })
+                        .collect();
+                }
+                ui.end_row();
+                ui.label(crate::i18n::tr_static("Service entrypoints"));
+                let mut entrypoints = settings.service_entrypoints.join("\n");
+                if ui.text_edit_multiline(&mut entrypoints).changed() {
+                    settings.service_entrypoints = entrypoints
+                        .lines()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                }
+                ui.end_row();
+                ui.label(crate::i18n::tr_static("Service import roots"));
+                let mut roots = settings
+                    .service_import_roots
+                    .iter()
+                    .map(|(name, path)| format!("{name}={path}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if ui.text_edit_multiline(&mut roots).changed() {
+                    settings.service_import_roots = roots
                         .lines()
                         .filter_map(|line| {
                             let (name, path) = line.split_once('=')?;
