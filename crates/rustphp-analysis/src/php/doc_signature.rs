@@ -231,25 +231,34 @@ impl Cx<'_> {
                 {
                     continue;
                 }
-                let native = if tag.returns {
-                    function.return_type().is_some()
+                let native_type = if tag.returns {
+                    function.return_type()
                 } else {
                     function
                         .params()
-                        .any(|param| param.name() == tag.name && param.ty().is_some())
+                        .find(|param| param.name() == tag.name)
+                        .and_then(|param| param.ty())
                 };
-                if !native {
+                let Some(native_type) = native_type else {
                     continue;
-                }
+                };
+                let native = rustphp_semantic::php::model::declared_type(&native_type, &names);
                 let replacement = updated.iter().find(|other| {
                     other.returns == tag.returns
                         && other.name == tag.name
                         && other.dialect == tag.dialect
                 });
-                if let (Some(before), Some(after)) =
-                    (&tag.ty, replacement.and_then(|tag| tag.ty.as_ref()))
-                {
-                    if before != after {
+                if let Some(before) = &tag.ty {
+                    // Proven scalar incompatibility is independent of tag
+                    // ordering/rendering in the synchronization proposal.
+                    let incompatible_scalar =
+                        rustphp_semantic::php::types::scalar_disjoint(before, &native)
+                            == Some(true);
+                    if replacement
+                        .and_then(|tag| tag.ty.as_ref())
+                        .is_some_and(|after| before != after)
+                        || incompatible_scalar
+                    {
                         let label = if tag.returns {
                             "@return".to_string()
                         } else {

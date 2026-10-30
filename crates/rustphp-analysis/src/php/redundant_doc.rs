@@ -253,6 +253,7 @@ impl Cx<'_> {
                     kind(&node),
                     Some(
                         N::ExprStmt
+                            | N::EchoStmt
                             | N::ForeachStmt
                             | N::GlobalStmt
                             | N::StaticVarStmt
@@ -302,14 +303,35 @@ impl Cx<'_> {
                 })
                 .last()
                 .map_or_else(|| self.root.clone(), |f| f.syntax().clone());
+            // This analyzer has one lexical name context. Do not use a
+            // file-wide baseline spanning distinct namespace sections: a value
+            // produced earlier may have a different meaning for the same alias.
+            if FunctionLike::cast(original_unit.clone()).is_none()
+                && self
+                    .root
+                    .descendants()
+                    .filter(|node| kind(node) == Some(N::NamespaceDecl))
+                    .take(2)
+                    .count()
+                    > 1
+            {
+                continue;
+            }
             let range = original_unit.text_range();
+            // A file can contain successive namespace/import contexts. Infer
+            // the candidate with its physical context, not SourceFile offset 0.
+            let cache_range = if FunctionLike::cast(original_unit.clone()).is_some() {
+                range
+            } else {
+                statement.text_range()
+            };
             let unit = root
                 .descendants()
                 .find(|node| node.text_range() == range && node.kind() == original_unit.kind());
             let Some(unit) = unit else {
                 continue;
             };
-            if !baselines.contains_key(&range) {
+            if !baselines.contains_key(&cache_range) {
                 if baselines.len() >= MAX_UNITS
                     || unit.descendants().take(MAX_UNIT_NODES + 1).count() > MAX_UNIT_NODES
                 {
@@ -321,15 +343,15 @@ impl Cx<'_> {
                     &original_unit,
                 );
                 let mut analyzer =
-                    Analyzer::at_path(self.db, names(&root, &unit), class, self.path);
+                    Analyzer::at_path(self.db, names(&self.root, &statement), class, self.path);
                 if let Some(function) = FunctionLike::cast(unit.clone()) {
                     analyzer.function(&function, Env::default());
                 } else {
                     analyzer.statements(&unit, Some(Env::default()));
                 }
-                baselines.insert(range, Arc::new(analyzer.out));
+                baselines.insert(cache_range, Arc::new(analyzer.out));
             }
-            let baseline = &baselines[&range];
+            let baseline = &baselines[&cache_range];
             let lines = lines(&doc, self.text);
             let names = names(&self.root, &statement);
             let redundant: Vec<_> = lines
