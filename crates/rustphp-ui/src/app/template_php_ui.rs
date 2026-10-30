@@ -12,6 +12,9 @@ use rustphp_syntax::twig::{self, TwigKind};
 
 use super::*;
 
+#[path = "template_twig_ui.rs"]
+mod twig_semantic;
+
 /// A completion proposal: `(label, insert, detail)` and where it starts.
 pub(super) struct Proposals {
     pub start: usize,
@@ -328,9 +331,35 @@ impl IdeApp {
         let root = self.project_root();
         let text = tab.state.doc.text();
         let caret = usize::from(tab.state.primary().head());
-        let proposals = match tab.state.language {
+        let language = tab.state.language;
+        let semantic = if language == Language::Twig {
+            self.twig_semantic_completion(index, &text, caret)
+        } else {
+            None
+        };
+        let proposals = match language {
             Language::Blade => blade_completions(&text, caret, &views_dir(&path, &root)),
-            _ => twig_completions(&text, caret, &template_dirs(&path, &root)),
+            _ => {
+                let builtin = twig_completions(&text, caret, &template_dirs(&path, &root));
+                match (semantic, builtin) {
+                    (Some(mut semantic), Some(builtin)) if semantic.start == builtin.start => {
+                        let additional = builtin
+                            .items
+                            .into_iter()
+                            .filter(|(name, _, _)| {
+                                !semantic
+                                    .items
+                                    .iter()
+                                    .any(|(existing, _, _)| existing == name)
+                            })
+                            .collect::<Vec<_>>();
+                        semantic.items.extend(additional);
+                        Some(semantic)
+                    }
+                    (Some(semantic), _) if !semantic.items.is_empty() => Some(semantic),
+                    (_, builtin) => builtin,
+                }
+            }
         };
         let Some(proposals) = proposals else {
             return false;
@@ -376,6 +405,10 @@ impl IdeApp {
     /// Ctrl+Click on a view / template reference.
     pub(super) fn template_php_navigation(&mut self, offset: TextSize) -> bool {
         let Some(i) = self.active else { return false };
+        if self.tabs[i].state.language == Language::Twig && self.twig_semantic_navigation(i, offset)
+        {
+            return true;
+        }
         let tab = &self.tabs[i];
         let Some(path) = tab.state.path.clone() else {
             return false;

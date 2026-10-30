@@ -29,6 +29,7 @@ pub mod query;
 pub mod signature;
 pub mod structural;
 pub mod types;
+pub mod twig;
 pub mod usages;
 
 pub use db::{
