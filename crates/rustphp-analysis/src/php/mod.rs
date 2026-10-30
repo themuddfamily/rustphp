@@ -18,6 +18,7 @@ mod generic_variance;
 mod immutable;
 pub mod injections;
 pub mod intentions;
+mod labels;
 mod level;
 mod meta_editor;
 mod metadata;
@@ -435,6 +436,7 @@ impl<'a> Cx<'a> {
             self.style(node);
             self.security(node);
         }
+        self.goto_labels(&nodes);
         self.unused_imports();
         self.file_style();
         self.composer_checks();
