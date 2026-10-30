@@ -128,10 +128,7 @@ pub fn plan(root: &Path, excluded: &[PathBuf], stub_cache: &Path) -> PhpIndexPla
         }
     }
     for dir in settings.include_path_dirs(root) {
-        let origin = if dir
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("phar"))
-        {
+        let origin = if rustphp_index::php::phar::is_phar_path(&dir) {
             PhpOrigin::Phar(dir.clone())
         } else {
             PhpOrigin::IncludePath
@@ -146,11 +143,7 @@ pub fn plan(root: &Path, excluded: &[PathBuf], stub_cache: &Path) -> PhpIndexPla
             .flatten()
         {
             let path = entry.path();
-            if path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("phar"))
-                && path.is_file()
-            {
+            if rustphp_index::php::phar::is_phar_path(&path) && path.is_file() {
                 roots.push(PhpRoot {
                     origin: PhpOrigin::Phar(path.clone()),
                     path,

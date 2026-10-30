@@ -241,12 +241,7 @@ impl PhpIndex {
         let mut roots = input.roots.clone();
         roots.sort_by(|a, b| a.origin.cmp(&b.origin));
         for root in &roots {
-            if root
-                .path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("phar"))
-                && root.path.is_file()
-            {
+            if super::phar::is_phar_path(&root.path) && root.path.is_file() {
                 if seen.insert(root.path.clone()) {
                     phars.push((root.path.clone(), root.origin.clone()));
                 }
@@ -257,7 +252,16 @@ impl PhpIndex {
             files.sort();
             for file in files {
                 if seen.insert(file.clone()) {
-                    listed.push((file, root.origin.clone()));
+                    if super::phar::is_phar_path(&file) {
+                        let origin = if root.origin == PhpOrigin::Project {
+                            PhpOrigin::Phar(file.clone())
+                        } else {
+                            root.origin.clone()
+                        };
+                        phars.push((file, origin));
+                    } else {
+                        listed.push((file, root.origin.clone()));
+                    }
                 }
             }
         }
@@ -936,5 +940,64 @@ mod tests {
             [PathBuf::from("/p/lib/Twig/Node/Expression.php")]
         );
         assert!(expected_class_paths("Application\\X", &rules).is_empty());
+    }
+    #[test]
+    fn nested_compound_phars_are_discovered_once_cached_and_respect_exclusions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let archive = root.join("nested/packages/tools.phar.tar");
+        let excluded = root.join("ignored");
+        std::fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&excluded).unwrap();
+        std::fs::write(
+            &archive,
+            super::super::phar::tests_support::build_tar_phar(&[(
+                "src/Runner.php",
+                "<?php namespace Tool; class Runner {}",
+            )]),
+        )
+        .unwrap();
+        std::fs::write(
+            excluded.join("skip.phar.tar"),
+            super::super::phar::tests_support::build_tar_phar(&[(
+                "src/Skipped.php",
+                "<?php class Skipped {}",
+            )]),
+        )
+        .unwrap();
+        let input = PhpIndexInput {
+            roots: vec![
+                PhpRoot {
+                    path: root.into(),
+                    origin: PhpOrigin::Project,
+                },
+                PhpRoot {
+                    path: archive.clone(),
+                    origin: PhpOrigin::Phar(archive.clone()),
+                },
+            ],
+            excluded: vec![excluded],
+            ..Default::default()
+        };
+        let (index, _) = PhpIndex::build(&input, &super::super::parse_scan::ParserScanner, None);
+        let filter = PhpIndexFilter::default();
+        let hits = index.classes("Tool\\Runner", &filter);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            hits[0].file.path,
+            PathBuf::from(super::super::phar::phar_url(&archive, "src/Runner.php"))
+        );
+        assert!(matches!(&hits[0].file.origin, PhpOrigin::Phar(path) if path == &archive));
+        assert!(index.class("Skipped", &filter).is_none());
+        let cache = root.join("index.cache.json.gz");
+        index.save(&cache).unwrap();
+        let restored = PhpIndex::load(&cache).unwrap();
+        let (warm, stats) = PhpIndex::build(
+            &input,
+            &super::super::parse_scan::ParserScanner,
+            Some(&restored),
+        );
+        assert_eq!(stats.scanned, 0);
+        assert!(warm.class("Tool\\Runner", &filter).is_some());
     }
 }
