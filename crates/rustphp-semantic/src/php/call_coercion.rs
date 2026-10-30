@@ -233,7 +233,7 @@ pub(crate) fn argument(value: &P, native: Option<&P>, documented: &P, strict: bo
                 } else if float {
                     floating(n as f64)
                 } else if string {
-                    P::string_literal(if n == 0 { "" } else { "1" })
+                    P::string_literal(if n == 0 { "" } else { "1" }.into())
                 } else {
                     P::Mixed
                 }
