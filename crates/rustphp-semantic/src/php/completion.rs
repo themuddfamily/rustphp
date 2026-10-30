@@ -746,24 +746,13 @@ fn in_class_body(node: &PhpSyntaxNode) -> bool {
 // ----- members -------------------------------------------------------------------
 
 /// Whether code in `caller` may use `m`.
-fn accessible(db: &PhpDb, m: &MemberRef, caller: Option<&Arc<ClassInfo>>) -> bool {
-    match m.visibility {
-        Visibility::Public => true,
-        Visibility::Protected => caller.is_some_and(|c| {
-            c.fqn.eq_ignore_ascii_case(&m.class.fqn)
-                || db.is_subclass(&c.fqn, &m.class.fqn)
-                || db.is_subclass(&m.class.fqn, &c.fqn)
-                || m.class.kind == ClassKind::Trait
-        }),
-        Visibility::Private => caller.is_some_and(|c| {
-            c.fqn.eq_ignore_ascii_case(&m.class.fqn)
-                || (m.class.kind == ClassKind::Trait
-                    && db
-                        .hierarchy(&c.self_type())
-                        .iter()
-                        .any(|(h, _)| h.fqn.eq_ignore_ascii_case(&m.class.fqn)))
-        }),
-    }
+fn accessible(
+    db: &PhpDb,
+    member: &MemberRef,
+    caller: Option<&Arc<ClassInfo>>,
+    scope: Option<&super::db::FunctionScope>,
+) -> bool {
+    db.member_accessible(member, caller.map(Arc::as_ref), scope)
 }
 
 fn method_item(m: &MemberRef, names: &NameContext, priority: u8) -> CompletionItem {
@@ -821,12 +810,18 @@ fn member_completion(file: &File, receiver: &PhpSyntaxNode, out: &mut PhpComplet
     };
     let own = receiver_class(&ty);
     let caller = unit.class.as_ref();
+    let scope = super::query::bound_scope_at(
+        file.db,
+        file.path,
+        file.root,
+        TextSize::new(file.offset as u32),
+    );
     for m in file.db.members(&ty) {
         if m.is_static {
             continue;
         }
         if matches!(m.kind, MemberKind::Constant | MemberKind::EnumCase)
-            || !accessible(file.db, &m, caller)
+            || !accessible(file.db, &m, caller, scope.as_ref())
         {
             continue;
         }
@@ -886,8 +881,14 @@ fn static_completion(file: &File, receiver: &PhpSyntaxNode, dollar: bool, out: &
             .any(|(_, env)| env.contains_key("this"));
     let own = receiver_class(&ty);
     let caller = unit.class.as_ref();
+    let scope = super::query::bound_scope_at(
+        file.db,
+        file.path,
+        file.root,
+        TextSize::new(file.offset as u32),
+    );
     for m in file.db.members(&ty) {
-        if !accessible(file.db, &m, caller) {
+        if !accessible(file.db, &m, caller, scope.as_ref()) {
             continue;
         }
         let priority = member_priority(&m, own.as_deref());

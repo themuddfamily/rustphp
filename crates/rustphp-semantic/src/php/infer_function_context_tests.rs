@@ -18,6 +18,7 @@ impl PhpExtension for Contexts {
         Some(FunctionContext {
             this_type: Some(PhpType::named("FrameworkContext")),
             parameters: vec![Some(PhpType::String)],
+            bound_scope: None,
         })
     }
 }
