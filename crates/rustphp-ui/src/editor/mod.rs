@@ -28,6 +28,7 @@ pub mod php_folding;
 pub mod php_structure;
 pub mod php_unwrap;
 pub(crate) mod preferences;
+#[cfg(feature = "python")]
 pub mod python_indent;
 pub mod review_comments;
 pub mod rich_copy;
@@ -36,7 +37,13 @@ mod scheme_effects;
 pub mod session;
 mod shared_views;
 pub mod smart_end;
+#[cfg(feature = "python")]
 pub mod smart_keys;
+#[cfg(not(feature = "python"))]
+#[path = "smart_keys_disabled.rs"]
+pub mod smart_keys;
+#[cfg(test)]
+mod smart_keys_shared_tests;
 pub mod soft_wrap;
 pub mod state;
 pub(crate) mod string_paste;
