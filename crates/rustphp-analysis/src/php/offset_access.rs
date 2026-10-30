@@ -429,12 +429,11 @@ fn presence_guarded(cx: &mut Cx<'_>, node: &PhpSyntaxNode) -> bool {
             }
             Some(N::TernaryExpr) => {
                 let parts: Vec<_> = parent.children().collect();
-                if parts.len() == 3 {
-                    if parts.get(1) == Some(&child) && guard(cx, &parts[0], true, node)
-                        || parts.get(2) == Some(&child) && guard(cx, &parts[0], false, node)
-                    {
-                        return true;
-                    }
+                if parts.len() == 3
+                    && (parts.get(1) == Some(&child) && guard(cx, &parts[0], true, node)
+                        || parts.get(2) == Some(&child) && guard(cx, &parts[0], false, node))
+                {
+                    return true;
                 }
             }
             _ => {}

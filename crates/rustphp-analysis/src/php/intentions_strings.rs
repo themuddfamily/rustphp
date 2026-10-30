@@ -316,9 +316,10 @@ fn document(
         label.push('_');
     }
     let line_indent = line_indent(cx.text, range.start());
-    let mut indent = if cx.options.level() < (7, 3) || force_column_zero {
-        String::new()
-    } else if line_indent.contains('\t') && line_indent.contains(' ') {
+    let mut indent = if cx.options.level() < (7, 3)
+        || force_column_zero
+        || line_indent.contains('\t') && line_indent.contains(' ')
+    {
         String::new()
     } else if line_indent.contains('\t') {
         format!("{line_indent}\t")

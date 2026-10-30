@@ -107,9 +107,7 @@ impl Property {
                     .object()
                     .is_some_and(|o| o.syntax().text().to_string().trim() == "$this")
                 {
-                    let Some(name) = access.name() else {
-                        return None;
-                    };
+                    let name = access.name()?;
                     if name.name() == self.name {
                         return Some(false);
                     }

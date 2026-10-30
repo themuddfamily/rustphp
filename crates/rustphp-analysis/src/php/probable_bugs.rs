@@ -680,7 +680,7 @@ fn incompatible(a: &PhpType, b: &PhpType, strict: bool) -> bool {
     } else {
         matches!(
             (family(a), family(b)),
-            (Some(5), Some(2 | 3 | 4)) | (Some(2 | 3 | 4), Some(5))
+            (Some(5), Some(2..=4)) | (Some(2..=4), Some(5))
         )
     }
 }
