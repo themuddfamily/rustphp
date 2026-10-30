@@ -166,7 +166,7 @@ pub fn search_with_db_cancellable(
     cancellation: Option<&rustphp_core::CancellationToken>,
 ) -> Vec<Match> {
     let root = rustphp_syntax::php::parse(text).syntax_node();
-    let type_cache = std::cell::RefCell::new(HashMap::<TextRange, Option<String>>::new());
+    let type_cache = std::cell::RefCell::new(HashMap::<TextRange, Vec<String>>::new());
     let matches = php::search_filtered(&pattern.inner, text, &|capture| {
         if cancellation.is_some_and(rustphp_core::CancellationToken::is_cancelled) {
             return false;
@@ -212,11 +212,28 @@ pub fn search_with_db_cancellable(
                         .types
                         .type_of(&expression)
                         .filter(|ty| ty.is_known())
-                        .map(ToString::to_string);
+                        .map(|ty| {
+                            // Keep exact refinements available to regexes, while
+                            // also admitting their proven broad type (42 is int).
+                            let exact = ty.to_string();
+                            let base = ty.base_type();
+                            let mut names = vec![exact.clone()];
+                            if exact.starts_with('\\') {
+                                names.push(exact.trim_start_matches('\\').to_owned());
+                            }
+                            if base.is_known() {
+                                let base = base.to_string();
+                                if !names.contains(&base) {
+                                    names.push(base);
+                                }
+                            }
+                            names
+                        })
+                        .unwrap_or_default();
                     type_cache.borrow_mut().insert(range, value.clone());
                     value
                 });
-                if !ty.is_some_and(|ty| regex.is_match(&ty)) {
+                if !ty.iter().any(|ty| regex.is_match(ty)) {
                     return false;
                 }
             }
@@ -309,6 +326,42 @@ mod tests {
         let matches = search(&pattern, text);
         assert_eq!(matches.len(), 2);
         assert_eq!(expand("log($value$)", &matches[1]), "log('a  b')");
+    }
+    #[test]
+    fn refined_filters_keep_exact_literals_and_proven_base_types() {
+        let text = "<?php consume(42); consume(7); consume('42'); consume($unknown);";
+        for (regex, expected) in [("^int$", 2), ("^42$", 1), ("^mixed$", 0)] {
+            let pattern = compile(
+                "consume($value$)",
+                &options(
+                    "value",
+                    Constraint {
+                        type_regex: Some(regex.into()),
+                        ..Default::default()
+                    },
+                ),
+            )
+            .unwrap();
+            assert_eq!(search(&pattern, text).len(), expected, "{regex}");
+        }
+    }
+    #[test]
+    fn receiver_filters_accept_fully_qualified_names_without_losing_namespace() {
+        let text = "<?php namespace App; class User {} $u=new User; $u->save();";
+        for (regex, expected) in [(r"^App\\User$", 1), (r"^\\App\\User$", 1), ("^User$", 0)] {
+            let pattern = compile(
+                "$receiver$->save()",
+                &options(
+                    "receiver",
+                    Constraint {
+                        type_regex: Some(regex.into()),
+                        ..Default::default()
+                    },
+                ),
+            )
+            .unwrap();
+            assert_eq!(search(&pattern, text).len(), expected, "{regex}");
+        }
     }
     #[test]
     fn name_regex_empty_lists_and_statement_kinds() {
