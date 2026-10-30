@@ -20,6 +20,7 @@ fn ts(n: usize) -> TextSize {
     TextSize::new(n as u32)
 }
 
+#[cfg(feature = "python")]
 const DEDENT_KEYWORDS: &[&str] = &["return", "pass", "break", "continue", "raise"];
 
 /// Enter lexes the text before the caret; beyond this much text it falls back
@@ -178,6 +179,7 @@ impl EditorState {
         if self.php_smart_char(c, opts) {
             return true;
         }
+        #[cfg(feature = "python")]
         if self.language.is_pythonic() {
             if c == ':' && opts.auto_indent && self.dedent_clause_on_colon(opts) {
                 return true;
@@ -331,10 +333,14 @@ impl EditorState {
         // Python: indentation from the tokens before the caret (brackets,
         // multi-line headers, continuations). Lexing is linear, so skip it for
         // huge files and many carets.
+        #[cfg(feature = "python")]
         let smart = opts.auto_indent
             && self.language.is_pythonic()
             && !self.is_large_file()
             && self.carets.len() <= 8;
+        #[cfg(not(feature = "python"))]
+        let smart = false;
+        #[cfg(feature = "python")]
         let full_text = if smart {
             self.doc.text()
         } else {
@@ -360,6 +366,7 @@ impl EditorState {
                 // down unchanged and keeps its own indentation.
                 indent = indent_width(&line_text, opts.tab_size);
             } else if smart && usize::from(start) <= SMART_ENTER_MAX_PREFIX {
+                #[cfg(feature = "python")]
                 if let Some(e) = super::python_indent::indent_after_enter_with_continuation(
                     &full_text[..usize::from(start)],
                     opts.tab_size,
@@ -384,25 +391,31 @@ impl EditorState {
                 insert_closing_line = close;
                 closer_indent = closer;
             } else if opts.auto_indent && self.language.is_pythonic() {
-                if trimmed.ends_with(':') && !trimmed.trim_start().starts_with('#') {
-                    indent += opts.indent_size;
-                } else if trimmed.ends_with(['(', '[', '{']) {
-                    indent += opts.indent_size;
-                    let after = self.doc.char_at(k.range().end());
-                    insert_closing_line = matches!(after, Some(')' | ']' | '}'));
-                } else if DEDENT_KEYWORDS.iter().any(|kw| {
-                    trimmed.trim_start() == *kw
-                        || trimmed.trim_start().starts_with(&format!("{kw} "))
-                }) {
-                    indent = indent.saturating_sub(opts.indent_size);
+                #[cfg(feature = "python")]
+                {
+                    if trimmed.ends_with(':') && !trimmed.trim_start().starts_with('#') {
+                        indent += opts.indent_size;
+                    } else if trimmed.ends_with(['(', '[', '{']) {
+                        indent += opts.indent_size;
+                        let after = self.doc.char_at(k.range().end());
+                        insert_closing_line = matches!(after, Some(')' | ']' | '}'));
+                    } else if DEDENT_KEYWORDS.iter().any(|kw| {
+                        trimmed.trim_start() == *kw
+                            || trimmed.trim_start().starts_with(&format!("{kw} "))
+                    }) {
+                        indent = indent.saturating_sub(opts.indent_size);
+                    }
                 }
             }
             let indent_str = if opts.use_tabs && opts.smart_tabs == Some(true) && smart {
+                #[cfg(feature = "python")]
                 let block = super::python_indent::continuation_base(
                     &full_text[..usize::from(start)],
                     opts.tab_size,
                 )
                 .unwrap_or(indent);
+                #[cfg(not(feature = "python"))]
+                let block = indent;
                 rustphp_format::TabIndent {
                     width: opts.tab_size,
                     smart: true,
@@ -506,6 +519,7 @@ impl EditorState {
                 let line = doc.line_of(k.range().start());
                 let line_text = doc.line_text(line);
                 let byte_column = usize::from(k.range().start() - doc.line_range(line).start());
+                #[cfg(feature = "python")]
                 let aligned = opts.smart_tabs == Some(true)
                     && self.language.is_pythonic()
                     && !self.is_large_file()
@@ -518,6 +532,8 @@ impl EditorState {
                         opts.tab_size,
                     )
                     .is_some();
+                #[cfg(not(feature = "python"))]
+                let aligned = false;
                 let text = if opts.use_tabs && aligned {
                     let vis = indent_width(&line_text[..byte_column], opts.tab_size);
                     " ".repeat(opts.tab_size.max(1) - vis % opts.tab_size.max(1))

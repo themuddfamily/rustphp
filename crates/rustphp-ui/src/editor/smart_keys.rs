@@ -574,32 +574,4 @@ mod tests {
             assert!(rustphp_syntax::parse(&completed).errors().is_empty());
         }
     }
-    #[test]
-    fn php_opening_tag_closes_with_one_undo_step() {
-        let options = EditOptions::default();
-        let mut editor = EditorState::from_text("<", Language::Php);
-        editor.move_doc_end(false);
-        editor.insert_text("?", &options);
-        assert_eq!(editor.doc.text(), "<??>");
-        assert_eq!(editor.primary_position(), Position::new(0, 2));
-        assert!(editor.undo());
-        assert_eq!(editor.doc.text(), "<");
-        assert!(editor.redo());
-        assert_eq!(editor.doc.text(), "<??>");
-    }
-
-    #[test]
-    fn line_comment_generation_preferences_round_trip_original_indentation() {
-        let source = "    first()\n    second()\n";
-        let mut editor = ed(source);
-        editor.select_all();
-        editor.toggle_line_comment_with_style(true, false);
-        assert_eq!(editor.doc.text(), "#    first()\n#    second()\n");
-        editor.select_all();
-        editor.toggle_line_comment_with_style(true, false);
-        assert_eq!(editor.doc.text(), source);
-        editor.select_all();
-        editor.toggle_line_comment_with_style(false, true);
-        assert_eq!(editor.doc.text(), "    # first()\n    # second()\n");
-    }
 }

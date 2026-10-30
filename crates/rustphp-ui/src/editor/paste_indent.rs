@@ -4,10 +4,26 @@
 //! Lines inside multi-line strings are never touched.
 
 use rustphp_core::{TextRange, TextSize};
+#[cfg(feature = "python")]
 use rustphp_syntax::SyntaxKind;
 use rustphp_text::util::{char_width, indent_width, make_indent};
 
+#[cfg(feature = "python")]
 use super::python_indent::{classify_lines, indent_after_enter_with_continuation, LineKind};
+
+// Shared indentation shifting does not require a disabled Python lexer. Its
+// feature-off input is plain text; native PHP literal protection is separate.
+#[cfg(not(feature = "python"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LineKind {
+    Logical,
+    InString,
+}
+#[cfg(not(feature = "python"))]
+fn classify_lines(text: &str) -> Vec<LineKind> {
+    vec![LineKind::Logical; text.split('\n').count()]
+}
+
 use super::state::{EditOptions, EditorState, Language};
 
 /// Pastes larger than this are inserted unchanged (re-indenting needs a lexer pass).
@@ -19,6 +35,11 @@ fn width(s: &str, tab_size: usize) -> usize {
 }
 
 /// Whether the logical line starting `text` ends with a block-opening `:`.
+#[cfg(not(feature = "python"))]
+fn first_statement_is_header(_text: &str) -> bool {
+    false
+}
+#[cfg(feature = "python")]
 fn first_statement_is_header(text: &str) -> bool {
     let (tokens, _) = rustphp_syntax::lexer::tokenize(text);
     let mut last = None;
@@ -142,7 +163,8 @@ impl EditorState {
     /// Whether Python smart paste applies to `text` in this editor.
     pub(super) fn reindents_paste(&self, text: &str, opts: &EditOptions) -> bool {
         opts.paste_indent_block
-            && (self.language.is_pythonic() || self.language == Language::Php)
+            && ((cfg!(feature = "python") && self.language.is_pythonic())
+                || self.language == Language::Php)
             && !self.is_large_file()
             && text.len() <= MAX_REINDENT_BYTES
     }
@@ -168,14 +190,21 @@ impl EditorState {
         if self.language != Language::Python {
             return false;
         }
-        let root = self.syntax().syntax_node();
-        super::syntax_support::token_at(&root, off).any(|t| {
-            matches!(
-                t.kind(),
-                SyntaxKind::STRING | SyntaxKind::FSTRING_MIDDLE | SyntaxKind::TSTRING_MIDDLE
-            ) && t.text_range().start() < off
-                && off < t.text_range().end()
-        })
+        #[cfg(not(feature = "python"))]
+        {
+            false
+        }
+        #[cfg(feature = "python")]
+        {
+            let root = self.syntax().syntax_node();
+            super::syntax_support::token_at(&root, off).any(|t| {
+                matches!(
+                    t.kind(),
+                    SyntaxKind::STRING | SyntaxKind::FSTRING_MIDDLE | SyntaxKind::TSTRING_MIDDLE
+                ) && t.text_range().start() < off
+                    && off < t.text_range().end()
+            })
+        }
     }
 
     /// Indentation for code placed on the blank line `line`: what Enter after
@@ -184,6 +213,7 @@ impl EditorState {
         let is_blank = |l: usize| self.doc.line_text(l).trim().is_empty();
         let prev = (0..line).rev().find(|&l| !is_blank(l));
         let next = (line + 1..self.doc.line_count()).find(|&l| !is_blank(l));
+        #[cfg(feature = "python")]
         let after_prev = prev.map(|p| {
             let before = self.doc.slice(TextRange::new(
                 TextSize::new(0),
@@ -215,21 +245,28 @@ impl EditorState {
                 (None, b) => b.unwrap_or(0),
             };
         }
-        match (after_prev, next_indent) {
-            (Some(a), Some(b)) => a.min(b),
-            // Nothing follows: go deeper only into a block the previous line
-            // opens; otherwise the caret's column 0 stands (top level).
-            (Some(a), None) => {
-                let prev_indent = prev
-                    .map(|p| indent_width(&self.doc.line_text(p), opts.tab_size))
-                    .unwrap_or(0);
-                if a > prev_indent {
-                    a
-                } else {
-                    0
+        #[cfg(not(feature = "python"))]
+        {
+            next_indent.unwrap_or(0)
+        }
+        #[cfg(feature = "python")]
+        {
+            match (after_prev, next_indent) {
+                (Some(a), Some(b)) => a.min(b),
+                // Nothing follows: go deeper only into a block the previous line
+                // opens; otherwise the caret's column 0 stands (top level).
+                (Some(a), None) => {
+                    let prev_indent = prev
+                        .map(|p| indent_width(&self.doc.line_text(p), opts.tab_size))
+                        .unwrap_or(0);
+                    if a > prev_indent {
+                        a
+                    } else {
+                        0
+                    }
                 }
+                (None, b) => b.unwrap_or(0),
             }
-            (None, b) => b.unwrap_or(0),
         }
     }
 
@@ -299,6 +336,7 @@ impl EditorState {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "python")]
     fn shift(text: &str, at_line_start: bool, target: usize) -> String {
         shift_block(text, at_line_start, target, &EditOptions::default()).0
     }
@@ -389,7 +427,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod smart_tabs_tests {
     use super::*;
     #[test]
