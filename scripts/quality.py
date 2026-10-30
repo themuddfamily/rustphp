@@ -28,6 +28,9 @@ STAGES = {
 }
 PHP_EXTENSIONS = (".php", ".phtml", ".inc")
 PYTHON_EXTENSIONS = (".py", ".pyi")
+# Shared contract with qa/tests/parser_sources.rs; count every discovered entry.
+MAX_CORPUS_ENTRIES = 50_000
+MAX_CORPUS_DEPTH = 32
 
 
 def stage_command(stage, python=False):
@@ -60,24 +63,48 @@ def allocated_temporary(value):
     return path
 
 
+def _corpus_files(root, remaining):
+    # Stream directory entries: os.walk would allocate an unbounded file/name
+    # list before yielding one directory, defeating the discovery budget.
+    stack = [(root, 0)]
+    while stack:
+        directory, depth = stack.pop()
+        if depth > MAX_CORPUS_DEPTH:
+            raise ValueError("corpus directory depth exceeds 32")
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if remaining[0] == 0:
+                        raise ValueError("declared corpus exceeds 50000 directory entries; split into explicit batches")
+                    remaining[0] -= 1
+                    if entry.is_symlink():
+                        continue
+                    path = Path(entry.path)
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append((path, depth + 1))
+                    elif entry.is_file(follow_symlinks=False):
+                        yield path
+        except OSError as error:
+            raise ValueError(f"cannot inspect declared corpus directory {directory}: {error}") from error
+
+
 def admitted_corpus(value, extensions=PHP_EXTENSIONS):
     if not value:
         raise ValueError("explicit nonempty corpus roots required")
     roots = value.split(os.pathsep)
+    remaining = [MAX_CORPUS_ENTRIES]
     for raw in roots:
         if not raw:
             raise ValueError("empty corpus path component is not a declared root")
         root = Path(raw)
         if not root.is_dir() or root.is_symlink():
             raise ValueError(f"corpus root must be an existing non-symlink directory: {root}")
-        # Admission must not silently delegate an empty root to a permissive
-        # upstream test. Do not follow symlinks or admit FIFOs/devices.
         found = False
-        for base, directories, files in os.walk(root,followlinks=False):
-            directories[:] = [name for name in directories if not (Path(base)/name).is_symlink()]
-            if any((Path(base)/name).suffix in extensions and not (Path(base)/name).is_symlink() and (Path(base)/name).is_file() for name in files):
+        for path in _corpus_files(root, remaining):
+            if path.suffix in extensions and not path.is_symlink() and path.is_file():
                 found = True
-                break
+            # Finish the bounded discovery even after finding source, so a
+            # broad non-PHP tree cannot bypass admission with one early file.
         if not found:
             raise ValueError(f"declared corpus root has no regular {', '.join(extensions)} inputs: {root}")
     return roots

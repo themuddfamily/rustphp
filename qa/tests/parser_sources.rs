@@ -4,11 +4,17 @@ use std::{
     path::{Path, PathBuf},
 };
 const MAX_FILES: usize = 4096;
+// Shared with scripts/quality.py, including non-source and symlink entries.
+const MAX_ENTRIES: usize = 50_000;
 const MAX_FILE: usize = 2 * 1024 * 1024;
 const MAX_TOTAL: usize = 64 * 1024 * 1024;
-fn collect(root: &Path, files: &mut Vec<PathBuf>, depth: usize) {
+fn collect(root: &Path, files: &mut Vec<PathBuf>, depth: usize, entries: &mut usize) {
     assert!(depth <= 32, "corpus directory depth exceeds 32");
     for item in std::fs::read_dir(root).expect("read corpus root") {
+        *entries = entries
+            .checked_add(1)
+            .filter(|n| *n <= MAX_ENTRIES)
+            .expect("declared corpus exceeds 50000 directory entries; split into explicit batches");
         let item = item.unwrap();
         let kind = item.file_type().unwrap();
         if kind.is_symlink() {
@@ -16,7 +22,7 @@ fn collect(root: &Path, files: &mut Vec<PathBuf>, depth: usize) {
         }
         let path = item.path();
         if kind.is_dir() {
-            collect(&path, files, depth + 1)
+            collect(&path, files, depth + 1, entries)
         } else if kind.is_file()
             && path
                 .extension()
@@ -59,6 +65,7 @@ fn declared_valid_corpora_are_lossless_and_error_free() {
     let roots = std::env::var_os("RUSTPHP_VALID_CORPUS_DIRS")
         .expect("set valid .php/.phtml/.inc roots; no source is executed");
     let mut files = Vec::new();
+    let mut entries = 0usize;
     for root in std::env::split_paths(&roots) {
         let metadata = std::fs::symlink_metadata(&root).expect("declared root exists");
         assert!(
@@ -66,7 +73,7 @@ fn declared_valid_corpora_are_lossless_and_error_free() {
             "root must be a regular directory"
         );
         let before = files.len();
-        collect(&root, &mut files, 0);
+        collect(&root, &mut files, 0, &mut entries);
         assert!(
             files.len() > before,
             "each root must contribute regular PHP sources"
@@ -112,4 +119,15 @@ fn declared_valid_corpora_are_lossless_and_error_free() {
         files.len(),
         failures.join("\n")
     );
+}
+
+#[test]
+#[should_panic(expected = "declared corpus exceeds 50000 directory entries")]
+fn non_php_entries_consume_the_global_discovery_budget() {
+    // Two existing license files, neither a source candidate. The second entry
+    // must fail the shared budget even though MAX_FILES has not been touched.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("php-corpus/conformance/licenses");
+    let mut entries = MAX_ENTRIES - 1;
+    let mut files = Vec::new();
+    collect(&root, &mut files, 0, &mut entries);
 }

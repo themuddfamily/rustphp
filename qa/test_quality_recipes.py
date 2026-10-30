@@ -1,5 +1,6 @@
 """Authored, unexecuted regression checks for source-only quality infrastructure."""
 import importlib.util
+import os
 from pathlib import Path
 import unittest
 ROOT = Path(__file__).resolve().parent.parent
@@ -90,12 +91,12 @@ class QualityAdmissionContracts(unittest.TestCase):
         from unittest.mock import patch
         recipe = load('quality_corpus_admission', ROOT / 'scripts/quality.py')
         with patch.object(Path,'is_dir',return_value=True), patch.object(Path,'is_symlink',return_value=False), patch.object(Path,'is_file',return_value=True):
-            with patch.object(recipe.os,'walk',side_effect=[[('/fixture/one',[],['valid.php'])],[('/fixture/empty',[],['readme.txt'])]]):
+            with patch.object(recipe,'_corpus_files',side_effect=[[Path('/fixture/one/valid.php')],[Path('/fixture/empty/readme.txt')]]):
                 with self.assertRaises(ValueError): recipe.admitted_corpus('/fixture/one:/fixture/empty')
-            with patch.object(recipe.os,'walk',return_value=[('/fixture/stubs',[],['module.pyi'])]):
+            with patch.object(recipe,'_corpus_files',return_value=[Path('/fixture/stubs/module.pyi')]):
                 with self.assertRaises(ValueError): recipe.admitted_corpus('/fixture/stubs',('.py',))
             with self.assertRaises(ValueError): recipe.admitted_corpus(':/fixture/one')
-        with patch.object(Path,'is_dir',return_value=True), patch.object(Path,'is_symlink',return_value=False), patch.object(Path,'is_file',return_value=False), patch.object(recipe.os,'walk',return_value=[('/fixture',[],['pipe.php'])]):
+        with patch.object(Path,'is_dir',return_value=True), patch.object(Path,'is_symlink',return_value=False), patch.object(Path,'is_file',return_value=False), patch.object(recipe,'_corpus_files',return_value=[Path('/fixture/pipe.php')]):
             with self.assertRaises(ValueError): recipe.admitted_corpus('/fixture')
 
     def test_fuzz_corpus_and_artifacts_are_isolated_from_tracked_seeds(self):
@@ -131,6 +132,72 @@ class QualityAdmissionContracts(unittest.TestCase):
         self.assertIn('--frozen', deny)
         self.assertLess(deny.index('--frozen'), deny.index('check'))
         self.assertEqual(deny[deny.index('--config') + 1], 'qa/deny.toml')
+
+class BoundedCorpusDiscoveryContracts(unittest.TestCase):
+    """Source fixtures only: no Cargo, corpus parser or project source execution."""
+
+    def test_script_and_native_reader_share_the_entry_ceiling(self):
+        import re
+        recipe = load('quality_shared_discovery_bound', ROOT / 'scripts/quality.py')
+        native = (ROOT / 'qa/tests/parser_sources.rs').read_text(encoding='utf-8')
+        value = re.search(r'const MAX_ENTRIES: usize = ([0-9_]+);', native)
+        self.assertIsNotNone(value)
+        self.assertEqual(recipe.MAX_CORPUS_ENTRIES, int(value.group(1).replace('_', '')))
+        self.assertEqual(recipe.MAX_CORPUS_ENTRIES, 50_000)
+
+    def test_non_php_entries_and_early_valid_source_cannot_bypass_streaming_limit(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        for early_php in (False, True):
+            recipe = load('quality_streaming_discovery_' + str(early_php), ROOT / 'scripts/quality.py')
+            consumed = []
+
+            def entries():
+                # An eager list/os.walk-style materialization would consume the
+                # fourth entry and fail this fixture before consulting its cap.
+                for index in range(4):
+                    consumed.append(index)
+                    if index > 2:
+                        raise AssertionError('unbounded directory materialization')
+                    suffix = 'php' if early_php and index == 0 else 'txt'
+                    yield SimpleNamespace(
+                        path=f'/fixture/root/input{index}.{suffix}',
+                        is_symlink=lambda: False,
+                        is_dir=lambda **kwargs: False,
+                        is_file=lambda **kwargs: True,
+                    )
+
+            with patch.object(Path, 'is_dir', return_value=True), \
+                 patch.object(Path, 'is_symlink', return_value=False), \
+                 patch.object(Path, 'is_file', return_value=True), \
+                 patch.object(recipe, 'MAX_CORPUS_ENTRIES', 2), \
+                 patch.object(recipe.os, 'scandir', return_value=nullcontext(entries())):
+                with self.assertRaisesRegex(ValueError, 'directory entries'):
+                    recipe.admitted_corpus('/fixture/root')
+            self.assertEqual(consumed, [0, 1, 2])
+
+    def test_entry_budget_is_shared_across_declared_roots(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        recipe = load('quality_multiple_root_discovery', ROOT / 'scripts/quality.py')
+
+        def directory(path):
+            entry = SimpleNamespace(
+                path=str(path / 'input.php'), is_symlink=lambda: False,
+                is_dir=lambda **kwargs: False, is_file=lambda **kwargs: True,
+            )
+            return nullcontext(iter([entry]))
+
+        with patch.object(Path, 'is_dir', return_value=True), \
+             patch.object(Path, 'is_symlink', return_value=False), \
+             patch.object(Path, 'is_file', return_value=True), \
+             patch.object(recipe, 'MAX_CORPUS_ENTRIES', 1), \
+             patch.object(recipe.os, 'scandir', side_effect=directory):
+            with self.assertRaisesRegex(ValueError, 'directory entries'):
+                recipe.admitted_corpus('/fixture/one' + os.pathsep + '/fixture/two')
+
 
 if __name__ == '__main__':
     unittest.main()
