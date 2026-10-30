@@ -36,7 +36,7 @@ pub(super) fn uses_doctrine(root: &Path) -> bool {
 
 impl IdeApp {
     /// The semantic-model extensions of the open project: Eloquent and the
-    /// container typing for Laravel, Doctrine when installed.
+    /// container typing for Laravel, Doctrine when installed, and fresh Symfony DI.
     pub(super) fn php_framework_extensions(&mut self) -> Vec<Arc<dyn PhpExtension>> {
         let root = self.project_root();
         if self.orm_ui.root.as_ref() != Some(&root) {
