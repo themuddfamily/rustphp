@@ -127,11 +127,11 @@ Send back `windows-acceptance-2-summary.txt` (and `windows-acceptance-2-report.j
    It then installs it per user into the temporary folder with
    `ASSOCIATE_FILES=0 CONTEXT_MENU=0`, checks rustphp.exe, the Start menu
    shortcut, PATH and the feature states, that your `HKCU\Software\Classes`
-   `.py`/`.pyi`/`.ipynb` keys (default values and all subkeys) are unchanged
+   PHP/PHTML/Twig/JSON keys (default values and all subkeys) are unchanged
    and that no RustPHP ProgId or context-menu entry was added, uninstalls it
-   and checks everything is removed and the `.py` keys are identical to
+   and checks everything is removed and the association snapshots are identical to
    before. A second, full install (associations and context menu on) runs
-   only when no per-user `.py`/`.pyi`/`.ipynb` association exists; both are
+   only when no per-user PHP/PHTML/Twig association or RustPHP JSON OpenWith value exists; both are
    skipped (with the manual command printed) when a RustPHP installation
    already exists. An aborted run uninstalls the test MSI. Without WiX it
    prints SKIP and the install command:
@@ -202,3 +202,10 @@ It cross-builds `rustphp.exe` with cargo-xwin, packs it with makemsix
 (`packaging/windows/build-msix.sh --sign`; `BUILD_MAKEMSIX=1` builds makemsix
 first) and signs a copy with osslsigncode. Never run the Windows executables
 from WSL; copy the folder to Windows.
+
+Legacy pack 2 includes Python environment provisioning only when assembled with
+`INCLUDE_PYTHON_HELPER=1`. That helper is built explicitly with
+`--no-default-features --features python`; without it the Python scenario is
+reported as skipped. MSI checks follow the PHP/PHTML/Twig ProgIDs (Blade uses
+`.php`) and JSON OpenWith registration, preserve the JSON default application,
+and separately compare existing Python associations before/after installation.

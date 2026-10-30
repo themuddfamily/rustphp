@@ -20,9 +20,9 @@
 # Everything happens in one folder under %TEMP% that is deleted at the end.
 # Browsers run headless with throw-away profiles. When no RustPHP installation
 # exists, the MSI is installed per user into that temporary folder with the
-# file-association and context-menu features off (your .py/.pyi/.ipynb keys are
+# file-association and context-menu features off (your PHP/template/JSON keys are
 # compared before and after) and uninstalled; a second, full install that
-# associates the files runs only when no per-user .py/.pyi/.ipynb association
+# associates the files runs only when no per-user PHP/template association
 # exists (otherwise it is skipped and the exact manual command is printed). Any
 # registry or PATH difference left by an uninstall is reported and restored.
 # Results: windows-acceptance-2-summary.txt and windows-acceptance-2-report.json
@@ -210,6 +210,9 @@ $msiPath = $null
 try {
 # ============================================================================
 Note "== 1. Add Interpreter: environments (Virtualenv / existing / system / py launcher / uv / WSL) =="
+if (-not (Test-Path (Join-Path $PSScriptRoot 'windows_interpreter_acceptance.exe'))) {
+    Skip 'Optional Python environment helper not included (assemble with INCLUDE_PYTHON_HELPER=1)'
+} else {
 if (-not $Python) {
     if (Test-Path 'C:\Python314\python.exe') { $Python = 'C:\Python314\python.exe' }
     else {
@@ -305,6 +308,7 @@ if (-not $Python -or -not (Test-Path -LiteralPath $Python)) {
     }
 }
 $catalogueAfter = if (Test-Path -LiteralPath $userCatalogue) { (Get-Item -LiteralPath $userCatalogue).LastWriteTimeUtc.Ticks } else { 0 }
+}
 Check ($catalogueBefore -eq $catalogueAfter) "your own RustPHP interpreter catalogue ($userCatalogue) was not touched"
 Note ""
 
@@ -515,7 +519,7 @@ if (-not $wix) {
             # Non-advertised ProgIds (Advertise is off) are written to the Registry
             # table; there is no Extension table, so look for the class keys there.
             $regKeys = @(& $query 'SELECT `Key` FROM `Registry`')
-            $ext = @('py', 'pyi', 'ipynb' | Where-Object { $e = $_; @($regKeys | Where-Object { $_ -match ('(^|\\)\.' + $e + '$') }).Count -gt 0 })
+            $ext = @('php', 'phtml', 'twig' | Where-Object { $e = $_; @($regKeys | Where-Object { $_ -match ('(^|\\)\.' + $e + '$') }).Count -gt 0 })
             Check ($ext.Count -eq 3) "file associations in the package (Registry table class keys): .$($ext -join ', .')"
             $files = & $query 'SELECT `FileName` FROM `File`'
             Check (@($files | Where-Object { $_ -match 'rustphp\.exe' }).Count -eq 1) "rustphp.exe is in the File table ($($files -join ', '))"
@@ -538,9 +542,9 @@ if (-not $wix) {
             Check (-not $missingCond.Count) "convenience properties disable the features (Condition table: $($conditions -join '; '))"
             # Each resource belongs to the right feature.
             $regFeat = @(& $query 'SELECT `Registry`.`Key`, `FeatureComponents`.`Feature_` FROM `Registry`, `FeatureComponents` WHERE `Registry`.`Component_` = `FeatureComponents`.`Component_`' 2)
-            $wrongAssoc = @($regFeat | Where-Object { $k, $f = $_ -split '\|'; ($k -match '(^|\\)(\.(py|pyi|ipynb)|RustPHP\.(Python|PythonStub|Notebook))(\\|$)') -and $f -ne 'FileAssociations' })
-            $assocRows = @($regFeat | Where-Object { ($_ -split '\|')[0] -match '(^|\\)\.(py|pyi|ipynb)$' })
-            Check ($assocRows.Count -ge 3 -and -not $wrongAssoc.Count) "the .py/.pyi/.ipynb associations and ProgIds belong to FileAssociations $(if ($wrongAssoc.Count) { "(wrong: $($wrongAssoc -join ', '))" })"
+            $wrongAssoc = @($regFeat | Where-Object { $k, $f = $_ -split '\|'; ($k -match '(^|\\)(\.(php|phtml|twig|json)|RustPHP\.(php|phtml|twig|json))(\\|$)') -and $f -ne 'FileAssociations' })
+            $assocRows = @($regFeat | Where-Object { ($_ -split '\|')[0] -match '(^|\\)\.(php|phtml|twig|json)$' })
+            Check ($assocRows.Count -ge 3 -and -not $wrongAssoc.Count) "the PHP/PHTML/Blade (.php)/Twig associations and JSON OpenWith ProgIds belong to FileAssociations $(if ($wrongAssoc.Count) { "(wrong: $($wrongAssoc -join ', '))" })"
             $menuRows = @($regFeat | Where-Object { ($_ -split '\|')[0] -match '\\shell\\RustPHP(\\|$)' })
             Check ($menuRows.Count -ge 6 -and -not @($menuRows | Where-Object { ($_ -split '\|')[1] -ne 'ContextMenu' }).Count) "the Explorer context menu keys belong to ContextMenu ($($menuRows.Count) values)"
             $envRows = @(& $query 'SELECT `Environment`.`Name`, `FeatureComponents`.`Feature_` FROM `Environment`, `FeatureComponents` WHERE `Environment`.`Component_` = `FeatureComponents`.`Component_`' 2)
@@ -570,11 +574,16 @@ if (-not $wix) {
             return [int]$installer.GetType().InvokeMember('FeatureState', 'GetProperty', $null, $installer, [object[]]@([string]$pc, [string]$feature))
         }
         $classes = 'HKCU:\Software\Classes'
-        $progIds = @("$classes\RustPHP.Python", "$classes\RustPHP.PythonStub", "$classes\RustPHP.Notebook")
+        $progIds = @("$classes\RustPHP.php", "$classes\RustPHP.phtml", "$classes\RustPHP.twig", "$classes\RustPHP.json")
         $menuKeys = @("$classes\*\shell\RustPHP", "$classes\Directory\shell\RustPHP", "$classes\Directory\Background\shell\RustPHP")
         $owned = @("HKCU:\Software\RustPHP", "$classes\Applications\rustphp.exe") + $menuKeys + $progIds
-        $assoc = @("$classes\.py", "$classes\.pyi", "$classes\.ipynb")
-        $assocSub = @('Software\Classes\.py', 'Software\Classes\.pyi', 'Software\Classes\.ipynb')
+        $assoc = @("$classes\.php", "$classes\.phtml", "$classes\.twig")
+        $assocSub = @('Software\Classes\.php', 'Software\Classes\.phtml', 'Software\Classes\.twig', 'Software\Classes\.json')
+        $pythonSnapshot = { @('Software\Classes\.py', 'Software\Classes\.pyi', 'Software\Classes\.ipynb' | ForEach-Object { Registry-Snapshot $_ }) -join "`n" }
+        $pythonBefore = & $pythonSnapshot
+        $jsonBefore = Registry-Snapshot 'Software\Classes\.json'
+        $jsonKeyBefore = Get-Item -LiteralPath "$classes\.json" -ErrorAction SilentlyContinue
+        $jsonDefaultBefore = if ($jsonKeyBefore) { $jsonKeyBefore.GetValue('') } else { $null }
         $assocSnapshot = { @($assocSub | ForEach-Object { Registry-Snapshot $_ }) -join "`n" }
         $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\RustPHP.lnk'
         $blockers = @()
@@ -582,6 +591,8 @@ if (-not $wix) {
         foreach ($k in $owned) { if (Test-Path -LiteralPath $k) { $blockers += "$k exists" } }
         if (Test-Path -LiteralPath $shortcut) { $blockers += "$shortcut exists" }
         $assocBlockers = @($assoc | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { "$_ exists" })
+        $jsonOpenWithBefore = Get-Item -LiteralPath "$classes\.json\OpenWithProgids" -ErrorAction SilentlyContinue
+        if ($jsonOpenWithBefore -and ($jsonOpenWithBefore.GetValueNames() -contains 'RustPHP.json')) { $assocBlockers += 'JSON RustPHP.json OpenWith value already exists' }
         $installDir = Join-Path $tmp 'msi-install\RustPHP'
         $manual = "msiexec /i `"$msiPath`" /qn INSTALLFOLDER=`"$installDir`""
         $manualNoAssoc = "$manual ASSOCIATE_FILES=0 CONTEXT_MENU=0"
@@ -640,21 +651,23 @@ if (-not $wix) {
             $programs = Join-Path $env:LOCALAPPDATA 'Programs'
             $programsExisted = Test-Path -LiteralPath $programs
 
-            # (a) Associations and context menu deselected: your .py/.pyi/.ipynb keys
+            # (a) Associations and context menu deselected: your PHP/template/JSON keys
             # (default value and every subkey) must stay exactly as they are.
             $assocBefore = & $assocSnapshot
             & $install @('ASSOCIATE_FILES=0', 'CONTEXT_MENU=0') 'install-no-assoc.log' 'file associations and context menu off'
             # A feature disabled by its Level 0 condition reports -1 (unknown), deselected 2 (absent).
             Check (@(-1, 2) -contains (& $featureState 'FileAssociations') -and @(-1, 2) -contains (& $featureState 'ContextMenu') -and (& $featureState 'AddToPath') -eq 3) "feature states: FileAssociations $(& $featureState 'FileAssociations'), ContextMenu $(& $featureState 'ContextMenu') (-1 disabled / 2 absent), AddToPath $(& $featureState 'AddToPath') (3 = local)"
             $assocDuring = & $assocSnapshot
-            Check ($assocDuring -ceq $assocBefore) "HKCU .py/.pyi/.ipynb keys untouched by the install (default values and subkeys compared)"
+            Check ($assocDuring -ceq $assocBefore) "HKCU PHP/PHTML/Twig/JSON keys untouched by the install (default values and subkeys compared)"
             if ($assocDuring -cne $assocBefore) { Note "  before: $($assocBefore -replace "`n", ' ; ')"; Note "  after:  $($assocDuring -replace "`n", ' ; ')" }
             $presentProg = @($progIds | Where-Object { Test-Path -LiteralPath $_ })
             Check (-not $presentProg.Count) "no RustPHP ProgId registered ($($presentProg -join ', '))"
             $presentMenu = @($menuKeys | Where-Object { Test-Path -LiteralPath $_ })
             Check (-not $presentMenu.Count) "no Explorer context menu entry added ($($presentMenu -join ', '))"
+            Check ((& $pythonSnapshot) -ceq $pythonBefore) "Python associations unchanged with optional MSI features off"
             & $uninstall 'uninstall-no-assoc.log'
-            Check ((& $assocSnapshot) -ceq $assocBefore) "HKCU .py/.pyi/.ipynb keys identical to before after the uninstall"
+            Check ((& $pythonSnapshot) -ceq $pythonBefore) "Python associations unchanged after feature-off uninstall"
+            Check ((& $assocSnapshot) -ceq $assocBefore) "HKCU PHP/PHTML/Twig/JSON keys identical to before after the uninstall"
 
             # (b) Default install with every feature: only when no per-user association exists.
             if ($assocBlockers.Count) {
@@ -662,15 +675,29 @@ if (-not $wix) {
             } elseif (-not $msiInstalled) {
                 & $install @() 'install.log' 'all features'
                 Check ((& $featureState 'FileAssociations') -eq 3 -and (& $featureState 'ContextMenu') -eq 3) "feature states: FileAssociations $(& $featureState 'FileAssociations'), ContextMenu $(& $featureState 'ContextMenu') (3 = local)"
-                $pyProg = (Get-Item -LiteralPath "$classes\.py" -ErrorAction SilentlyContinue).GetValue('')
-                Check ($pyProg -eq 'RustPHP.Python') ".py is associated with RustPHP.Python ($pyProg)"
-                $openCmd = (Get-Item -LiteralPath "$classes\RustPHP.Python\shell\open\command" -ErrorAction SilentlyContinue).GetValue('')
-                Check ("$openCmd".ToLowerInvariant().Contains((Norm $exeInstalled))) ".py open command runs the installed rustphp.exe: $openCmd"
+                foreach ($extension in @('php', 'phtml', 'twig')) {
+                    $key = Get-Item -LiteralPath "$classes\.$extension" -ErrorAction SilentlyContinue
+                    $actual = if ($key) { $key.GetValue('') } else { $null }
+                    Check ($actual -eq "RustPHP.$extension") ".$extension is associated with RustPHP.$extension ($actual)"
+                }
+                foreach ($id in @('php', 'phtml', 'twig', 'json')) {
+                    $key = Get-Item -LiteralPath "$classes\RustPHP.$id\shell\open\command" -ErrorAction SilentlyContinue
+                    $openCmd = if ($key) { $key.GetValue('') } else { $null }
+                    Check ($openCmd -ceq "`"$exeInstalled`" `"%1`"") "RustPHP.$id has the exact quoted open command"
+                }
+                $json = Get-Item -LiteralPath "$classes\.json\OpenWithProgids" -ErrorAction SilentlyContinue
+                Check ($json -and ($json.GetValueNames() -contains 'RustPHP.json')) "composer.json offered through JSON OpenWith"
+                $jsonKey = Get-Item -LiteralPath "$classes\.json" -ErrorAction SilentlyContinue
+                $jsonDefault = if ($jsonKey) { $jsonKey.GetValue('') } else { $null }
+                Check ($jsonDefault -ceq $jsonDefaultBefore) "JSON default application unchanged"
+                Check ((& $pythonSnapshot) -ceq $pythonBefore) "existing Python associations unchanged by the PHP MSI"
                 $ctx = (Get-Item -LiteralPath "$classes\*\shell\RustPHP\command" -ErrorAction SilentlyContinue).GetValue('')
                 Check ("$ctx".ToLowerInvariant().Contains((Norm $exeInstalled))) "Explorer context menu 'Open with RustPHP': $ctx"
                 & $uninstall 'uninstall.log'
                 $leftAssoc = @($assoc | Where-Object { Test-Path -LiteralPath $_ })
-                Check (-not $leftAssoc.Count) "the .py/.pyi/.ipynb associations removed ($($leftAssoc -join ', '))"
+                Check (-not $leftAssoc.Count) "the PHP/PHTML/Twig associations removed ($($leftAssoc -join ', '))"
+                Check ((Registry-Snapshot 'Software\Classes\.json') -ceq $jsonBefore) "JSON association restored exactly after uninstall"
+                Check ((& $pythonSnapshot) -ceq $pythonBefore) "Python associations unchanged after uninstall"
                 foreach ($k in $leftAssoc) { Remove-Item -LiteralPath $k -Recurse -Force -ErrorAction SilentlyContinue; Note "  removed leftover $k" }
             }
             $envKey.Close()

@@ -14,14 +14,21 @@ jobs="${CARGO_BUILD_JOBS:-2}"
 cargo xwin build --release -j"$jobs" --target "$triple" -p rustphp --features native-web-preview
 cargo xwin build --release -j"$jobs" --target "$triple" -p rustphp-ui --features native-web-preview \
     --example windows_browser_acceptance --example windows_chromium_diagnostic
-cargo xwin build --release -j"$jobs" --target "$triple" -p rustphp-project \
-    --example windows_interpreter_acceptance
+if [ "${INCLUDE_PYTHON_HELPER:-0}" = 1 ]; then
+    cargo xwin build --release -j"$jobs" --target "$triple" -p rustphp-project \
+        --no-default-features --features python --example windows_interpreter_acceptance
+fi
 bin="$target_dir/$triple/release"
 mkdir -p "$out"
 cp "$bin/rustphp.exe" "$out/"
 # The PDB (~400 MB) stays in the target dir unless asked for.
 if [ -n "${INCLUDE_PDB:-}" ]; then cp "$bin/rustphp.pdb" "$out/"; fi
-cp "$bin/examples/windows_browser_acceptance.exe" "$bin/examples/windows_interpreter_acceptance.exe" \
+if [ "${INCLUDE_PYTHON_HELPER:-0}" = 1 ]; then
+    cp "$bin/examples/windows_interpreter_acceptance.exe" "$out/"
+else
+    rm -f "$out/windows_interpreter_acceptance.exe"
+fi
+cp "$bin/examples/windows_browser_acceptance.exe" \
     "$bin/examples/windows_chromium_diagnostic.exe" "$out/"
 cp qa/windows/run-windows-acceptance-2.ps1 qa/windows/run-chromium-diagnostic.ps1 \
     qa/windows/check-native-icon.ps1 qa/windows/README.md "$out/"
