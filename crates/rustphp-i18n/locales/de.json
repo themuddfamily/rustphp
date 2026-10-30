@@ -3170,5 +3170,6 @@
   "Variables//Property": "Variablen//Eigenschaft",
   "Filters, functions, tests//Filter": "Filter, Funktionen, Tests//Filter",
   "Filters, functions, tests//Function": "Filter, Funktionen, Tests//Funktion",
-  "Filters, functions, tests//Test": "Filter, Funktionen, Tests//Test"
+  "Filters, functions, tests//Test": "Filter, Funktionen, Tests//Test",
+  "Connection": "Verbindung"
 }

@@ -2904,8 +2904,8 @@
   "Format outer HTML/XML tag whitespace": "外側の HTML/XML タグ内の空白を整形",
   "Rendered text, comments, raw regions and whitespace-control markers are preserved.": "表示テキスト、コメント、raw 領域、空白制御マーカーは保持されます。",
   "Native template preview": "ネイティブテンプレートプレビュー",
-  "Blade": "Blade",
-  "Twig": "Twig",
+  "Blade": "Blade テンプレート",
+  "Twig": "Twig テンプレート",
   "Open wp-config.php": "wp-config.php を開く",
   "No readable WordPress configuration found": "読み取り可能な WordPress 設定が見つかりません",
   "No static data source in .env, config/database.php or wp-config.php": ".env、config/database.php、wp-config.php に静的なデータソースがありません",
@@ -2973,7 +2973,7 @@
   "Magento DI metadata changed; markers refreshed": "Magento DI メタデータが変更されました。マーカーを更新しました",
   "Open a project to configure Phing.": "Phing を設定するにはプロジェクトを開いてください。",
   "PHP script and argv (selected interpreter)": "PHP スクリプトと argv（選択したインタープリター）",
-  "Phing": "Phing",
+  "Phing": "Phing ビルドツール",
   "Phing Build": "Phing ビルド",
   "Phing PHP script / PHAR (blank: Composer bin-dir)": "Phing PHP スクリプト / PHAR（空欄: Composer の bin-dir）",
   "Phing import file": "Phing インポートファイル",
@@ -3156,5 +3156,6 @@
   "Variables//Property": "変数//プロパティ",
   "Filters, functions, tests//Filter": "フィルター、関数、テスト//フィルター",
   "Filters, functions, tests//Function": "フィルター、関数、テスト//関数",
-  "Filters, functions, tests//Test": "フィルター、関数、テスト//テスト"
+  "Filters, functions, tests//Test": "フィルター、関数、テスト//テスト",
+  "Connection": "接続"
 }
