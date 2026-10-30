@@ -179,7 +179,7 @@ fn debug_launches_forward_xdebug_and_map_docker_hosts_without_executing() {
         root.join("main.php")
     );
 
-    // `compose exec` has its own -e placement and does not execute Docker here.
+    // Compose resolves the gateway and sets debug variables in its child.
     let mut compose = PhpInterpreter::remote(
         "Compose",
         PhpTarget::Compose(ComposeTarget {
@@ -201,11 +201,19 @@ fn debug_launches_forward_xdebug_and_map_docker_hosts_without_executing() {
     let separator = args.iter().position(|arg| arg == "--").unwrap();
     assert!(args[..separator]
         .windows(2)
-        .any(|pair| pair == ["-e", "XDEBUG_MODE=debug"]));
-    assert!(args[..separator]
-        .windows(2)
         .any(|pair| pair == ["-w", "/srv/app"]));
-    assert!(args.contains(&"-dxdebug.client_host=host.docker.internal".into()));
+    assert_eq!(&args[separator + 1..separator + 4], ["web", "sh", "-c"]);
+    let child = &args[separator + 4];
+    for required in [
+        "exec env ",
+        "XDEBUG_MODE=debug",
+        "client_host=$rustphp_xdebug_host",
+        "-dxdebug.client_port=9017",
+        "idekey=RUSTPHP-321-7",
+        "/srv/app/main.php",
+    ] {
+        assert!(child.contains(required), "missing {required}: {child}");
+    }
 }
 
 #[test]
@@ -352,13 +360,16 @@ fn remote_servers_refuse_unpublishable_targets_and_external_hosts() {
         }),
         "php",
     );
-    assert!(super::interpreter::bind_launch_owned(
+    let unmapped = super::interpreter::bind_launch_owned(
         lowered(&cfg),
         &registry(vec![compose.clone()], Some("Compose")),
-        root
+        root,
     )
-    .unwrap_err()
-    .contains("path mapping"));
+    .unwrap_err();
+    assert_eq!(
+        unmapped,
+        format!("{} has no mapped Unix target path", root.display())
+    );
     compose.path_mappings = vec![rustphp_project::php::PathMapping::new(root, "/srv/app")];
     let mapped = registry(vec![compose], Some("Compose"));
     assert!(

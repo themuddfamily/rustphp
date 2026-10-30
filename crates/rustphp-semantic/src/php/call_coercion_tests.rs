@@ -182,9 +182,20 @@ $c=1;$pointer=rebind(...);$pointer($c);$c;
 $d=1;byValue($d);$d;$unchanged=($d===1.0);$unchanged;
 $items=[1];rebind($items[0]);$items;
 "#;
-    for marker in ["$a;", "$b;", "$c;", "$items;"] {
+    for marker in ["$a;", "$b;", "$c;"] {
         assert_eq!(inferred(code, marker), P::Mixed, "{marker}");
     }
+    let items = inferred(code, "$items;").collection_view().unwrap();
+    assert_eq!(
+        items.array.as_ref(),
+        &P::Shape(vec![("0".into(), P::Mixed, false)])
+    );
+    assert_eq!((items.min_len, items.max_len), (1, Some(1)));
+    assert_eq!(items.list, crate::php::types::ArrayListness::List);
+    assert_eq!(
+        items.next_index,
+        crate::php::types::ArrayNextIndex::Exact(1)
+    );
     assert_eq!(inferred(code, "$after;"), P::Bool);
     assert_eq!(inferred(code, "$d;"), P::IntLiteral(1));
     assert_eq!(inferred(code, "$unchanged;"), P::False);

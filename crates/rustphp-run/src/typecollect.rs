@@ -130,6 +130,7 @@ pub fn spawn_collecting(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "python")]
     use super::*;
 
     #[test]
