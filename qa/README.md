@@ -54,6 +54,32 @@ Python target; `bench --python` adds the inherited Python benchmarks. Existing
 `RUSTPHP_CORPUS_PYTHON`. They do not serve as a PHP oracle. All these contracts are
 authored source; execution and lockfile refresh remain centrally deferred.
 
+## Standalone no-Python dependency isolation (final verification)
+
+Workspace tests intentionally permit Cargo to unify a dependency's Python feature
+through another selected member, even when the CLI or formatter's own feature is
+off. Their native PHP assertions still run in that graph. A passing workspace
+fixture therefore does **not** establish standalone Python isolation.
+
+Run both strict gates separately from the repository root, using the existing
+shared `CARGO_TARGET_DIR` and isolated nested `TMPDIR`. The explicit marker requires
+the actual Python parser to reject source with its feature-unavailable diagnostic;
+a normal or dev dependency that enables Python makes the strict gate fail. Do not
+set this marker for the feature-unified workspace suite. Commands are deferred to
+final verification and run serially under the shared Cargo lock and two-core cap:
+
+```sh
+flock --exclusive /tmp/rustpy-work/cargo.lock taskset -c 0,1 nice -n 10 \
+  env CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2 RUST_TEST_THREADS=2 RUSTPHP_EXPECT_PYTHON_ISOLATION=1 \
+  cargo test --locked -p rustphp-cli --no-default-features --test no_default_isolation -- --test-threads=2
+flock --exclusive /tmp/rustpy-work/cargo.lock taskset -c 0,1 nice -n 10 \
+  env CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2 RUST_TEST_THREADS=2 RUSTPHP_EXPECT_PYTHON_ISOLATION=1 \
+  cargo test --locked -p rustphp-format --no-default-features --test no_default_isolation -- --test-threads=2
+```
+
+Retain both standalone logs alongside the workspace result; neither replaces the
+other. These gates execute no GUI, interpreter, corpus or performance workload.
+
 ## UI snapshots
 
 `crates/rustphp-ui/src/ui_snapshot.rs` renders IDE surfaces through the real `IdeApp`
