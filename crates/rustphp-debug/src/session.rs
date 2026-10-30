@@ -115,6 +115,10 @@ pub struct LaunchSetup {
 
 #[derive(Debug)]
 enum Pending {
+    FullValue {
+        epoch: u64,
+        copy: bool,
+    },
     #[cfg(feature = "python")]
     BackendCommand {
         kind: String,
@@ -213,6 +217,8 @@ pub struct DebugSession {
     pub exception_info: Option<(String, String, String)>,
     /// Incremented on every suspension; variable references are only valid within one.
     pub stop_epoch: u64,
+    /// Exact paused-stop scalar result; encoding is explicit, never display text.
+    pub full_value: Option<(u64, bool, Result<(String, String, usize), String>)>,
     pub started: Instant,
     pub protocol: crate::protocol::ProtocolState,
     pub backend: crate::backend_workspace::BackendWorkspace,
@@ -427,6 +433,7 @@ impl DebugSession {
             step_in_targets: None,
             exception_info: None,
             stop_epoch: 0,
+            full_value: None,
             started: Instant::now(),
             child: None,
             client: Some(client),
@@ -603,6 +610,7 @@ impl DebugSession {
             step_in_targets: None,
             exception_info: None,
             stop_epoch: 0,
+            full_value: None,
             started: Instant::now(),
             child: Some(child),
             client: None,
@@ -956,6 +964,7 @@ impl DebugSession {
             self.javascript_children.handshake_failed = true;
         }
         match pending {
+            Pending::FullValue {epoch,copy} => { if epoch==self.stop_epoch && self.is_stopped() {self.full_value=Some((epoch,copy,Err(msg)));} }
             Pending::Evaluate(target, epoch) => {
                 if epoch != self.stop_epoch {
                     return;
@@ -1257,6 +1266,37 @@ impl DebugSession {
 
     fn handle_response(&mut self, pending: Pending, body: Value) {
         match pending {
+            Pending::FullValue { epoch, copy } => {
+                if epoch == self.stop_epoch && self.is_stopped() {
+                    let result = (|| -> Result<(String, String, usize), String> {
+                        let encoding = body["encoding"]
+                            .as_str()
+                            .ok_or("Missing full-value encoding")?;
+                        if !matches!(encoding, "utf-8" | "base64") {
+                            return Err("Unsupported full-value encoding".into());
+                        }
+                        let text = body["value"].as_str().ok_or("Missing full value")?;
+                        let size = body["byteLength"]
+                            .as_u64()
+                            .ok_or("Missing scalar byte length")?;
+                        if size > 8 * 1024 * 1024 || text.len() > 12 * 1024 * 1024 {
+                            return Err("Full scalar exceeds size limit".into());
+                        }
+                        let bytes = if encoding == "base64" {
+                            crate::php::dbgp::base64_decode(text).ok_or("Invalid scalar base64")?
+                        } else {
+                            text.as_bytes().to_vec()
+                        };
+                        if bytes.len() as u64 != size || encoding == "utf-8" && text.contains('\0')
+                        {
+                            return Err("Inconsistent scalar bytes".into());
+                        }
+                        Ok((encoding.into(), text.into(), size as usize))
+                    })();
+                    self.full_value = Some((epoch, copy, result));
+                }
+            }
+
             Pending::Initialize => {
                 self.protocol.negotiate(body.clone());
                 let mut files: Vec<PathBuf> = self
@@ -2019,6 +2059,37 @@ impl DebugSession {
     }
 
     /// Loads the children of `reference` once (no-op while loaded or loading).
+    pub fn full_value_pending(&self) -> bool {
+        self.pending
+            .values()
+            .any(|p| matches!(p, Pending::FullValue { .. }))
+    }
+    pub fn request_full_value(&mut self, container: Option<i64>, name: &str, copy: bool) {
+        if !self.is_php() || !self.is_stopped() {
+            self.errors
+                .push("Full scalar retrieval requires a paused PHP session".into());
+            return;
+        }
+        if self
+            .pending
+            .values()
+            .any(|p| matches!(p, Pending::FullValue { .. }))
+        {
+            return;
+        }
+        let Some(frame) = self.frames.get(self.selected_frame).map(|f| f.id) else {
+            return;
+        };
+        self.full_value = None;
+        self.request(
+            "rustphp/fullValue",
+            json!({"container":container,"name":name,"frameId":frame}),
+            Pending::FullValue {
+                epoch: self.stop_epoch,
+                copy,
+            },
+        );
+    }
     pub fn request_variables(&mut self, reference: i64) {
         if reference == 0
             || self.variables.contains_key(&reference)
@@ -4014,3 +4085,79 @@ mod bootstrap_tests;
 mod protocol_requests;
 
 mod backend_requests;
+
+#[cfg(test)]
+mod full_scalar_session_tests {
+    use super::*;
+    #[test]
+    fn delayed_scalar_results_and_failures_cannot_cross_resume_or_stop_epochs() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut session = DebugSession::attach_adapter(
+            "127.0.0.1",
+            listener.local_addr().unwrap().port(),
+            DebugOptions::default(),
+            HashMap::new(),
+            "php",
+        )
+        .unwrap();
+        let (_peer, _) = listener.accept().unwrap();
+        session.state = DebugState::Stopped {
+            thread_id: 1,
+            reason: "breakpoint".into(),
+            description: String::new(),
+        };
+        session.stop_epoch = 4;
+        let body = json!({"encoding":"utf-8","value":"raw\nvalue","byteLength":9});
+        session.handle_response(
+            Pending::FullValue {
+                epoch: 3,
+                copy: true,
+            },
+            body.clone(),
+        );
+        assert!(session.full_value.is_none());
+        session.state = DebugState::Running;
+        session.handle_response(
+            Pending::FullValue {
+                epoch: 4,
+                copy: true,
+            },
+            body.clone(),
+        );
+        assert!(session.full_value.is_none());
+        session.handle_failure(
+            Pending::FullValue {
+                epoch: 4,
+                copy: true,
+            },
+            "rustphp/fullValue",
+            "old error".into(),
+        );
+        assert!(session.full_value.is_none());
+        session.state = DebugState::Stopped {
+            thread_id: 1,
+            reason: "breakpoint".into(),
+            description: String::new(),
+        };
+        session.stop_epoch = 5;
+        session.handle_response(
+            Pending::FullValue {
+                epoch: 5,
+                copy: false,
+            },
+            body,
+        );
+        assert_eq!(
+            session.full_value.as_ref().unwrap().2.as_ref().unwrap().1,
+            "raw\nvalue"
+        );
+        session.handle_response(
+            Pending::FullValue {
+                epoch: 5,
+                copy: true,
+            },
+            json!({"encoding":"utf-8","value":"truncated","byteLength":100}),
+        );
+        assert!(session.full_value.as_ref().unwrap().2.is_err());
+    }
+}

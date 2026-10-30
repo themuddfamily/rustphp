@@ -335,6 +335,11 @@ pub(super) fn handle(
                 v
             }).collect::<Vec<_>>()})
         }
+        "rustphp/fullValue" => backend.full_value(
+            args["container"].as_i64(),
+            args["name"].as_str().unwrap_or_default(),
+            args["frameId"].as_i64(),
+        )?,
         "dataBreakpointInfo" => {
             let name = args["name"].as_str().unwrap_or_default();
             let reference = args["variablesReference"].as_i64().unwrap_or(0);

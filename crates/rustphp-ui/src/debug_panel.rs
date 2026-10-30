@@ -479,6 +479,68 @@ impl DebugPanel {
             );
             return events;
         };
+        if let Some((epoch, copy, result)) = session.full_value.take() {
+            if session.is_stopped() && session.stop_epoch == epoch {
+                match result {
+                    Ok((encoding, text, size)) => {
+                        // A copy request opens binary data for explicit Copy base64 consent.
+                        if full_scalar_auto_copy(copy, &encoding) {
+                            ui.ctx().copy_text(text);
+                        } else {
+                            session.full_value = Some((epoch, false, Ok((encoding, text, size))));
+                        }
+                    }
+                    Err(message) => {
+                        session.full_value = Some((epoch, false, Err(message)));
+                    }
+                }
+            }
+        }
+        if session.full_value_pending() {
+            ui.horizontal(|ui| {
+                crate::a11y::spinner(ui);
+                ui.label(crate::i18n::tr_static("Loading full scalar value…"));
+            });
+        }
+        let mut close_full = false;
+        if let Some((_, _, Err(error))) = &session.full_value {
+            egui::Window::new(crate::i18n::tr_static("Full scalar value")).show(ui.ctx(), |ui| {
+                ui.label(error);
+                if ui.button(crate::i18n::tr_static("Close")).clicked() {
+                    close_full = true;
+                }
+            });
+        }
+        if let Some((epoch, _, Ok((encoding, text, size)))) = &session.full_value {
+            if session.is_stopped() && *epoch == session.stop_epoch {
+                egui::Window::new(crate::i18n::tr_static("Full scalar value"))
+                    .id(egui::Id::new(("full-scalar", session as *const _ as usize)))
+                    .show(ui.ctx(), |ui| {
+                        ui.label(format!("{size} bytes · {encoding}"));
+                        if ui
+                            .button(crate::i18n::tr_static(if encoding == "base64" {
+                                "Copy base64"
+                            } else {
+                                "Copy raw text"
+                            }))
+                            .clicked()
+                        {
+                            ui.ctx().copy_text(text.clone());
+                        }
+                        egui::ScrollArea::both().max_height(360.0).show(ui, |ui| {
+                            ui.monospace(text);
+                        });
+                        if ui.button(crate::i18n::tr_static("Close")).clicked() {
+                            close_full = true;
+                        }
+                    });
+            } else {
+                close_full = true;
+            }
+        }
+        if close_full {
+            session.full_value = None;
+        }
         let panel_rect = ui.max_rect();
         if ui.input(|i| i.pointer.any_pressed()) {
             self.focused = ui
@@ -1447,6 +1509,30 @@ impl DebugPanel {
                 ui.close();
             }
             ui.separator();
+            if session.is_php() && session.is_stopped() && v.type_name == "string" {
+                if ui
+                    .button(crate::i18n::tr_static("View full value…"))
+                    .clicked()
+                {
+                    session.request_full_value(
+                        container,
+                        if container.is_some() { &v.name } else { &expr },
+                        false,
+                    );
+                    ui.close();
+                }
+                if ui
+                    .button(crate::i18n::tr_static("Copy full value…"))
+                    .clicked()
+                {
+                    session.request_full_value(
+                        container,
+                        if container.is_some() { &v.name } else { &expr },
+                        true,
+                    );
+                    ui.close();
+                }
+            }
             if ui.button(crate::i18n::tr_static("Copy Value")).clicked() {
                 ui.ctx().copy_text(v.value.clone());
                 ui.close();
@@ -1599,6 +1685,24 @@ impl DebugPanel {
                 ui.close();
             }
             ui.separator();
+            if session.is_php() && session.is_stopped() && v.type_name == "string" {
+                if let Some(name) = &v.evaluate_name {
+                    if ui
+                        .button(crate::i18n::tr_static("View full value…"))
+                        .clicked()
+                    {
+                        session.request_full_value(None, name, false);
+                        ui.close();
+                    }
+                    if ui
+                        .button(crate::i18n::tr_static("Copy full value…"))
+                        .clicked()
+                    {
+                        session.request_full_value(None, name, true);
+                        ui.close();
+                    }
+                }
+            }
             if ui.button(crate::i18n::tr_static("Copy Value")).clicked() {
                 ui.ctx().copy_text(v.value.clone());
                 ui.close();
@@ -2291,5 +2395,21 @@ mod localized_expression_hint_tests {
     fn native_php_value_edits_do_not_advertise_python_expressions() {
         assert_eq!(super::value_expression_hint(true), "PHP expression");
         assert_eq!(super::value_expression_hint(false), "Python expression");
+    }
+}
+
+fn full_scalar_auto_copy(requested: bool, encoding: &str) -> bool {
+    requested && encoding == "utf-8"
+}
+#[cfg(test)]
+mod full_scalar_ui_tests {
+    use super::*;
+    #[test]
+    fn binary_copy_requires_explicit_base64_action_and_view_never_auto_copies() {
+        assert!(full_scalar_auto_copy(true, "utf-8"));
+        for encoding in ["base64", "unknown", ""] {
+            assert!(!full_scalar_auto_copy(true, encoding));
+        }
+        assert!(!full_scalar_auto_copy(false, "utf-8"));
     }
 }
