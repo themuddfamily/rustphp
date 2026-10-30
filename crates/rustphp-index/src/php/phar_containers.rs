@@ -317,8 +317,34 @@ fn archive(
     Ok(archive)
 }
 pub(super) fn is_tar(bytes: &[u8]) -> bool {
-    bytes.len() >= 512
-        && (bytes.get(257..262) == Some(b"ustar") || bytes[..100].windows(5).any(|s| s == b".phar"))
+    let Some(header) = bytes.get(..512) else {
+        return false;
+    };
+    if header.get(257..262) == Some(b"ustar") {
+        return true;
+    }
+    // Old tar has no magic. Require a plausible physical header and its
+    // checksum, rather than a filename substring also present in native stubs.
+    let Ok(expected) = number(&header[148..156]) else {
+        return false;
+    };
+    let checksum = header
+        .iter()
+        .enumerate()
+        .map(|(index, byte)| {
+            if (148..156).contains(&index) {
+                32
+            } else {
+                u64::from(*byte)
+            }
+        })
+        .sum::<u64>();
+    expected == checksum
+        && field(&header[..100]).is_ok_and(|name| !name.is_empty())
+        && [100..108, 108..116, 116..124, 124..136, 136..148]
+            .into_iter()
+            .all(|range| number(&header[range]).is_ok())
+        && matches!(header[156], 0 | b'0'..=b'7' | b'L' | b'K' | b'x' | b'g')
 }
 fn number(raw: &[u8]) -> Result<u64, PharError> {
     if raw.first().is_some_and(|b| b & 0x80 != 0) {
@@ -815,4 +841,37 @@ fn dos_time(date: u16, time: u16) -> u32 {
     let doy = (153 * mp + 2) / 5 + d - 1;
     let days = era * 146097 + yo * 365 + yo / 4 - yo / 100 + doy - 719468;
     u32::try_from(days * 86400 + i64::from(hour * 3600 + min * 60 + sec)).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod detection_tests {
+    use super::*;
+
+    #[test]
+    fn large_native_phar_with_dot_phar_stub_is_not_tar() {
+        let payload = "content\n".repeat(200);
+        let bytes = super::super::tests_support::build_phar(&[("one.txt", &payload, false)]);
+        assert!(bytes.len() > 512);
+        assert!(bytes[..100].windows(5).any(|part| part == b".phar"));
+        assert!(!is_tar(&bytes));
+        assert!(PharArchive::parse(Path::new("native.phar"), bytes).is_ok());
+    }
+
+    #[test]
+    fn old_tar_needs_a_valid_header_checksum_while_ustar_keeps_format_detection() {
+        let mut bytes = super::super::tests_support::build_tar_phar(&[]);
+        assert!(is_tar(&bytes));
+        bytes[257..265].fill(0);
+        bytes[148..156].fill(b' ');
+        let checksum = bytes[..512]
+            .iter()
+            .map(|byte| u32::from(*byte))
+            .sum::<u32>();
+        bytes[148..156].copy_from_slice(format!("{checksum:06o}\0 ").as_bytes());
+        assert!(is_tar(&bytes));
+        bytes[100] ^= 1;
+        assert!(!is_tar(&bytes));
+        bytes[257..262].copy_from_slice(b"ustar");
+        assert!(is_tar(&bytes));
+    }
 }
