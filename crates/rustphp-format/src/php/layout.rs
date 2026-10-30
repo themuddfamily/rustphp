@@ -7,7 +7,8 @@
 //! (`KEEP_LINE_BREAKS`), statement and block structure is normalized.
 //!
 //! Files mixing PHP and HTML are formatted conservatively: line structure
-//! and indentation stay as written, only the spacing within lines changes.
+//! stays as written; PHP indentation is relative to each opening-tag line.
+//! Raw HTML and tag placement stay outside the PHP whitespace layout.
 
 use std::collections::{HashMap, HashSet};
 
@@ -74,6 +75,10 @@ pub(crate) struct Layout<'a> {
     column: Vec<usize>,
     stack: Vec<Ctx>,
     conservative: bool,
+    /// Physical baseline for PHP code in each island (opening-tag line indent
+    /// plus the optional PHP-tags indent). Scope owners may be in older islands.
+    tag_base: Vec<usize>,
+    active_item: usize,
     /// Comment-delimited spans whose tokens and preceding trivia stay verbatim.
     disabled: Vec<bool>,
     indent_unit: usize,
@@ -338,6 +343,33 @@ impl<'a> Layout<'a> {
             }
         }
         let tabs = style.flag("USE_TAB_CHARACTER");
+        let tab_size = style.number("TAB_SIZE").max(1);
+        let indent_unit = style.number("INDENT_SIZE").max(1);
+        let mut tag_base = Vec::with_capacity(n);
+        let mut base = 0;
+        for item in &items {
+            if matches!(item.kind, T::OpenTag | T::OpenTagWithEcho) && !item.in_string {
+                let offset = usize::from(item.token.text_range().start());
+                let line = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+                // Inline HTML remains verbatim. Its content columns are not
+                // indentation, so an inline tag uses its host line's indent.
+                base = 0;
+                for c in text[line..offset]
+                    .chars()
+                    .take_while(|c| matches!(c, ' ' | '\t'))
+                {
+                    base += if c == '\t' {
+                        tab_size - base % tab_size
+                    } else {
+                        1
+                    };
+                }
+                if style.flag("INDENT_CODE_IN_PHP_TAGS") {
+                    base += indent_unit;
+                }
+            }
+            tag_base.push(base);
+        }
         Layout {
             style,
             text,
@@ -354,6 +386,8 @@ impl<'a> Layout<'a> {
             align: HashMap::new(),
             stack: Vec::new(),
             conservative,
+            tag_base,
+            active_item: 0,
             disabled,
             indent_unit: style.number("INDENT_SIZE").max(1),
             continuation: style.number("CONTINUATION_INDENT_SIZE"),
@@ -456,6 +490,7 @@ impl<'a> Layout<'a> {
     pub(crate) fn run(&mut self) {
         self.conversions();
         for i in 0..self.items.len() {
+            self.active_item = i;
             let gap = self.gap(i);
             self.column[i] = match gap.rfind('\n') {
                 Some(pos) => self.width(&gap[pos + 1..]),
@@ -661,35 +696,53 @@ impl<'a> Layout<'a> {
             self.line_indent[b] = self.line_indent[a];
             return original;
         }
-        if self.kind(b) == T::OpenTag {
-            self.line_indent[b] = 0;
+        if matches!(
+            self.kind(b),
+            T::OpenTag | T::OpenTagWithEcho | T::CloseTag | T::InlineHtml
+        ) || matches!(self.kind(a), T::CloseTag | T::InlineHtml)
+        {
+            self.line_indent[b] = self.tag_base[b];
             return original;
         }
-        if self.kind(a) == T::OpenTag && self.conservative && !original.contains('\n') {
-            self.line_indent[b] = 0;
-            return original;
-        }
-        if self.kind(a) == T::OpenTag && !self.conservative {
-            // `<?php` carries its own whitespace (up to one newline).
+        if matches!(self.kind(a), T::OpenTag | T::OpenTagWithEcho) {
+            // The lexer includes at most one whitespace character/newline in
+            // <?php itself. Short echo tags keep all following trivia in gap.
+            let tag = self.items[a].token.text();
+            let after_break = tag.ends_with('\n') || original.contains('\n');
+            let indent = if self.keep_first_column_comment(b) {
+                0
+            } else {
+                self.indent(b)
+            };
+            self.line_indent[b] = indent;
+            let prefix = self.php_indentation(b, indent);
+            if self.conservative {
+                if !after_break {
+                    return original;
+                }
+                self.realign_multiline_comment(b, indent);
+                return format!("{}{prefix}", "\n".repeat(original.matches('\n').count()));
+            }
             let n = original.matches('\n').count();
             let keep = self.style.number("KEEP_BLANK_LINES_IN_DECLARATIONS");
             let minimum = self.style.number("BLANK_LINES_AFTER_OPENING_TAG");
-            self.line_indent[b] = 0;
-            if self.items[a].token.text().ends_with('\n') {
-                return "\n".repeat(n.min(keep).max(minimum));
+            if tag.ends_with('\n') {
+                self.realign_multiline_comment(b, indent);
+                return format!("{}{prefix}", "\n".repeat(n.min(keep).max(minimum)));
             }
-            let tag = self.items[a].token.text();
             if n == 0
                 && self.style.flag("NEW_LINE_AFTER_PHP_OPENING_TAG")
                 && tag.trim_end().eq_ignore_ascii_case("<?php")
             {
                 self.replace[a] = Some(tag.trim_end().to_string());
-                return "\n".repeat(minimum + 1);
+                self.realign_multiline_comment(b, indent);
+                return format!("{}{prefix}", "\n".repeat(minimum + 1));
             }
             if n == 0 {
                 return original;
             }
-            return "\n".repeat(n.min(keep + 1).max(minimum + 1));
+            self.realign_multiline_comment(b, indent);
+            return format!("{}{prefix}", "\n".repeat(n.min(keep + 1).max(minimum + 1)));
         }
         let original_newlines = original.matches('\n').count();
         let newlines = if self.conservative {
@@ -721,9 +774,8 @@ impl<'a> Layout<'a> {
                 top.hanging = true;
             }
         }
-        let indent = if self.conservative {
-            let last_line = original.rsplit('\n').next().unwrap_or("");
-            self.width(last_line)
+        let indent = if self.keep_first_column_comment(b) {
+            0
         } else {
             self.special_wrap
                 .get(&b)
@@ -732,13 +784,66 @@ impl<'a> Layout<'a> {
                 .unwrap_or_else(|| self.indent(b))
         };
         self.line_indent[b] = indent;
-        // Block / doc comments keep their inner lines aligned.
-        if matches!(self.kind(b), T::DocComment | T::Comment)
-            && self.items[b].token.text().contains('\n')
-        {
-            self.realign_comment(b, indent);
+        self.realign_multiline_comment(b, indent);
+        self.php_line_gap(a, b, newlines, indent)
+    }
+
+    /// A preserved first-column comment must not become a scope anchor for
+    /// following PHP. Only the comment's own placement is exempt.
+    fn keep_first_column_comment(&self, item: usize) -> bool {
+        if !self.style.flag("KEEP_FIRST_COLUMN_COMMENT") || !self.is_comment(item) {
+            return false;
         }
-        self.line_gap(a, b, newlines, indent)
+        let offset = usize::from(self.items[item].token.text_range().start());
+        offset == 0 || self.text.as_bytes().get(offset - 1) == Some(&b'\n')
+    }
+
+    /// Rebase an existing lexical scope into the current PHP island. This
+    /// keeps a cross-island if/function body from adding the tag indent twice.
+    fn indent_of(&self, item: usize) -> usize {
+        self.line_indent[item].saturating_sub(self.tag_base[item]) + self.tag_base[self.active_item]
+    }
+
+    fn php_indentation(&self, item: usize, columns: usize) -> String {
+        self.indentation(columns, self.structural_columns(item) + self.tag_base[item])
+    }
+
+    fn php_line_gap(&self, previous: usize, next: usize, lines: usize, indent: usize) -> String {
+        if self.tag_base[next] == 0 {
+            return self.line_gap(previous, next, lines, indent);
+        }
+        // Preserve existing empty-line policy; adjust the PHP structural base
+        // for Smart Tabs without changing the shared whitespace provider.
+        let prefix = self.php_indentation(next, indent);
+        if self.conservative || !self.style.flag("KEEP_INDENTS_ON_EMPTY_LINES") || lines < 2 {
+            return format!("{}{prefix}", "\n".repeat(lines));
+        }
+        let blank_columns = indent.max(self.indent_of(previous));
+        let blank = self.indentation(
+            blank_columns,
+            self.structural_columns(previous)
+                .max(self.structural_columns(next))
+                + self.tag_base[next],
+        );
+        let mut out = String::from("\n");
+        for _ in 1..lines {
+            out.push_str(&blank);
+            out.push('\n');
+        }
+        out.push_str(&prefix);
+        out
+    }
+
+    fn realign_multiline_comment(&mut self, item: usize, indent: usize) {
+        if self.is_comment(item)
+            && self.items[item].token.text().contains('\n')
+            && !self.keep_first_column_comment(item)
+            && self
+                .range
+                .is_none_or(|range| range.contains_range(self.items[item].token.text_range()))
+        {
+            self.realign_comment(item, indent);
+        }
     }
 
     fn maybe_trailing_comma(&mut self, close: usize) {
@@ -774,7 +879,7 @@ impl<'a> Layout<'a> {
             let line = line.trim_end();
             let trimmed = line.trim_start();
             if trimmed.starts_with('*') {
-                out.push_str(&self.indentation(indent, self.structural_columns(i)));
+                out.push_str(&self.php_indentation(i, indent));
                 out.push(' ');
                 out.push_str(trimmed);
             } else {
@@ -809,7 +914,7 @@ impl<'a> Layout<'a> {
             let text = self.replace[i]
                 .as_deref()
                 .unwrap_or(self.items[i].token.text());
-            let indent = self.indentation(self.line_indent[i], self.structural_columns(i));
+            let indent = self.php_indentation(i, self.line_indent[i]);
             if let Some(formatted) =
                 super::phpdoc::format(text, &indent, self.column[i], self.style)
                     .or_else(|| super::phpdoc::separator(text, &indent, self.style))
@@ -1343,8 +1448,8 @@ impl<'a> Layout<'a> {
             .and_then(|owner| self.first_item(&owner))
             .filter(|&first| first < brace)
             .map_or_else(
-                || self.line_indent[brace.min(self.line_indent.len() - 1)],
-                |first| self.line_indent[first],
+                || self.indent_of(brace.min(self.line_indent.len() - 1)),
+                |first| self.indent_of(first),
             )
     }
 
@@ -1366,7 +1471,7 @@ impl<'a> Layout<'a> {
             };
             return (base, base + extra, None);
         }
-        let base = self.line_indent[ctx.opener];
+        let base = self.indent_of(ctx.opener);
         let match_arms = parent_kind(opener) == Some(N::MatchArmList);
         if ctx.hanging || match_arms || block_container(opener).is_some() {
             let hanging = !match_arms && block_container(opener).is_none();
@@ -1386,7 +1491,12 @@ impl<'a> Layout<'a> {
             };
             let first = ctx.opener + 1;
             if align && first < self.items.len() && !self.is_comment(first) {
-                (base, self.column[first], Some(false))
+                (
+                    base,
+                    self.column[first].saturating_sub(self.tag_base[first])
+                        + self.tag_base[self.active_item],
+                    Some(false),
+                )
             } else {
                 (base, base + self.continuation, Some(false))
             }
@@ -1419,7 +1529,7 @@ impl<'a> Layout<'a> {
                 .filter(|parent| node_kind(parent) == Some(N::CaseClause))
             {
                 if let Some(first) = self.first_item(&case) {
-                    return self.line_indent[first];
+                    return self.indent_of(first);
                 }
             }
         }
@@ -1435,7 +1545,7 @@ impl<'a> Layout<'a> {
                 })
                 .filter(|c| c.parent().as_ref() == tb.parent().as_ref());
             if let Some(first) = clause.and_then(|c| self.first_item(&c)) {
-                return self.line_indent[first] + self.indent_unit;
+                return self.indent_of(first) + self.indent_unit;
             }
         }
         // Innermost context: an open bracket or a case / alternative body.
@@ -1454,7 +1564,7 @@ impl<'a> Layout<'a> {
                     .filter(|&colon| colon < b)
                     .map(|colon| {
                         let case = self.first_item(&node).unwrap_or(colon);
-                        (colon, self.line_indent[case] + self.indent_unit)
+                        (colon, self.indent_of(case) + self.indent_unit)
                     }),
                 Some(N::AltBlock) | Some(N::CaseList) => {
                     let opener = self.first_item(&node);
@@ -1469,7 +1579,7 @@ impl<'a> Layout<'a> {
                                 } else {
                                     o
                                 };
-                                Some((o, self.line_indent[f] + self.indent_unit))
+                                Some((o, self.indent_of(f) + self.indent_unit))
                             }
                             _ => None,
                         }
@@ -1486,7 +1596,7 @@ impl<'a> Layout<'a> {
             }
         }
         let Some((opener, inner, plain)) = best else {
-            return self.continuation_for(b, 0, None);
+            return self.continuation_for(b, self.tag_base[b], None);
         };
         if let Some(c) = bracket.filter(|c| c.opener == opener) {
             if closes(kb) && self.matching_close(c.opener) == Some(b) {
@@ -1523,7 +1633,7 @@ impl<'a> Layout<'a> {
                             )
                         })
                     {
-                        return self.line_indent[first];
+                        return self.indent_of(first);
                     }
                 }
             }
@@ -1548,6 +1658,9 @@ impl<'a> Layout<'a> {
                 | T::LBracket
                 | T::Comma
                 | T::OpenTag
+                | T::OpenTagWithEcho
+                | T::CloseTag
+                | T::InlineHtml
                 | T::Attribute
         ) || (kp == T::RBrace
             && !matches!(

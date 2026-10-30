@@ -21,6 +21,8 @@ mod phpdoc;
 mod statement_conversion;
 
 #[cfg(test)]
+mod first_column_tag_indent_tests;
+#[cfg(test)]
 mod tests;
 
 use rustphp_core::{TextRange, TextSize};
