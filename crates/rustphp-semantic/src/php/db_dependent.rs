@@ -984,10 +984,10 @@ impl Evaluation<'_> {
                 let Some(expression) = ast::BinaryExpr::cast(node.clone()) else {
                     return PhpType::Mixed;
                 };
-                let left = expression.left().map_or(PhpType::Mixed, |e| {
+                let left = expression.lhs().map_or(PhpType::Mixed, |e| {
                     self.expression(e.syntax(), names, context, depth + 1)
                 });
-                let right = expression.right().map_or(PhpType::Mixed, |e| {
+                let right = expression.rhs().map_or(PhpType::Mixed, |e| {
                     self.expression(e.syntax(), names, context, depth + 1)
                 });
                 expression

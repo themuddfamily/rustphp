@@ -1022,8 +1022,10 @@ impl<'a> Analyzer<'a> {
                         PhpType::IntLiteral,
                     )
                 }
-                Some(ast::LiteralKind::Float) => super::types::parse_float(&l.text())
-                    .map_or(PhpType::Float, PhpType::FloatLiteral),
+                Some(ast::LiteralKind::Float) => {
+                    super::types::parse_float(&node.text().to_string())
+                        .map_or(PhpType::Float, PhpType::FloatLiteral)
+                }
                 Some(ast::LiteralKind::String) => {
                     super::types::decode_string(&node.text().to_string())
                         .map_or(PhpType::String, PhpType::string_literal)
