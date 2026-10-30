@@ -1,5 +1,6 @@
 //! Explicit Laravel connection bindings to already captured database catalogs.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use crate::i18n::tr_static;
 use rustphp_db::workspace::{Object, Source};
 use rustphp_semantic::php::laravel::eloquent::{CachedColumn, CachedSchema, CachedTable};

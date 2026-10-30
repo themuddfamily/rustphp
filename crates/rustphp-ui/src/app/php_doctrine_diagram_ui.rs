@@ -179,7 +179,6 @@ fn capture(
         }
         bytes += text.len();
         if php_path(&path) {
-            db.set_overlay(path.clone(), &text);
             php.insert(path, text);
         } else {
             xml.insert(path, text);
