@@ -38,11 +38,24 @@ fn packed(code: &mut Vec<u8>, offset: i64, length: usize) {
     code.extend(signed((offset << 32) | length as i64));
 }
 
+#[allow(dead_code)] // The native UI fixture uses the precise-type entry point below.
 pub fn guest(
     batch: &serde_json::Value,
     success: &serde_json::Value,
     failure: &serde_json::Value,
 ) -> Vec<u8> {
+    guest_expecting_type(batch, success, failure, "int")
+}
+
+/// The WASM guest itself checks the exact serialized native type, including literals.
+pub fn guest_expecting_type(
+    batch: &serde_json::Value,
+    success: &serde_json::Value,
+    failure: &serde_json::Value,
+    expected_type: &str,
+) -> Vec<u8> {
+    let needle = format!("\"ty\":{}", serde_json::to_string(expected_type).unwrap()).into_bytes();
+    assert!(needle.len() < 3000);
     let batch = serde_json::to_vec(batch).unwrap();
     let success = serde_json::to_vec(success).unwrap();
     let failure = serde_json::to_vec(failure).unwrap();
@@ -77,7 +90,7 @@ pub fn guest(
     constant(&mut invoke, 17);
     invoke.extend([0x10, 2, 0x04, 0x7e, 0x20, 0, 0x20, 1]);
     constant(&mut invoke, 12352);
-    constant(&mut invoke, 10);
+    constant(&mut invoke, needle.len() as i64);
     invoke.extend([0x10, 2, 0x04, 0x7e]);
     packed(&mut invoke, 4096, success.len());
     invoke.push(0x05);
@@ -106,7 +119,7 @@ pub fn guest(
         (4096, success),
         (8192, failure),
         (12288, b"\"query_results\":[".to_vec()),
-        (12352, b"\"ty\":\"int\"".to_vec()),
+        (12352, needle),
     ] {
         data.extend([0, 0x41]);
         data.extend(signed(offset));
