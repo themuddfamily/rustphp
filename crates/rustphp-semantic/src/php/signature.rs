@@ -718,146 +718,6 @@ pub fn signature_help(db: &PhpDb, path: &Path, offset: TextSize) -> Option<Signa
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::php::db::MemorySource;
-
-    fn db(files: &[(&str, &str)]) -> PhpDb {
-        let source = MemorySource::new();
-        for (path, text) in files {
-            source.insert(*path, text);
-        }
-        PhpDb::new(Arc::new(source))
-    }
-
-    fn help_at(db: &PhpDb, path: &str, text: &str) -> Option<SignatureHelp> {
-        let offset = text.find('|').unwrap();
-        let text = text.replace('|', "");
-        db.set_overlay(path, &text);
-        signature_help(db, Path::new(path), TextSize::new(offset as u32))
-    }
-
-    #[test]
-    fn global_function_overloads_and_real_method_doc_overloads() {
-        let db = db(&[
-            (
-                "/p/stubs.php",
-                "<?php\nfunction strtr(string $string, string $from, string $to): string {}\nfunction strtr(string $string, array $replace_pairs): string {}\n",
-            ),
-            (
-                "/p/Repo.php",
-                "<?php namespace App;\n/**\n * @method static find(int $id, string $by)\n */\nclass Repo {\n public function find(int $id) {}\n}\n",
-            ),
-        ]);
-        let h = help_at(&db, "/p/main.php", "<?php\nstrtr('a', |);\n").unwrap();
-        assert_eq!(h.overloads, 2);
-        let h = help_at(&db, "/p/main.php", "<?php\nstrtr('a', 'b', |);\n").unwrap();
-        assert_eq!(h.active, Some(2));
-        let h = help_at(
-            &db,
-            "/p/main.php",
-            "<?php namespace App;\n(new Repo)->find(1, |);\n",
-        )
-        .unwrap();
-        assert_eq!(h.overloads, 2, "{:?}", h.signatures);
-        assert!(h.label.contains("string $by"), "{}", h.label);
-        assert_eq!(
-            h.active_signature, 1,
-            "the extra argument selects the PHPDoc overload"
-        );
-        assert_eq!(h.active, Some(1));
-        let named = help_at(
-            &db,
-            "/p/main.php",
-            "<?php namespace App;\n(new Repo)->find(by: |'name', id: 1);\n",
-        )
-        .unwrap();
-        assert_eq!(named.active_signature, 1);
-        assert_eq!(
-            named.active,
-            Some(1),
-            "named argument picks $by, not its call position"
-        );
-        assert_eq!(
-            &named.label[named.params[1].0..named.params[1].1],
-            "string $by"
-        );
-        let declared = help_at(
-            &db,
-            "/p/main.php",
-            "<?php namespace App;\n(new Repo)->find(id: |1);\n",
-        )
-        .unwrap();
-        assert_eq!(
-            declared.active_signature, 0,
-            "the real declaration remains first"
-        );
-        assert_eq!(declared.active, Some(0));
-    }
-
-    #[test]
-    fn method_and_magic_method_overloads() {
-        let db = db(&[(
-            "/p/Q.php",
-            "<?php namespace App;\nclass Base {\n public static function where(string $column, mixed $value = null): static {}\n}\n/** @method static static where(array $conditions) */\nclass Q extends Base {}\n",
-        )]);
-        let h = help_at(&db, "/p/m.php", "<?php namespace App;\nQ::where('a', |);\n").unwrap();
-        assert_eq!(h.overloads, 2);
-        assert_eq!(h.signatures.len(), 2);
-        assert!(h
-            .signatures
-            .iter()
-            .any(|s| s.label.contains("array $conditions")));
-        // The second argument fits only the real method.
-        assert!(h.label.contains("string $column"), "{}", h.label);
-        assert_eq!(h.active, Some(1));
-    }
-
-    #[test]
-    fn functions_methods_constructors_and_named_arguments() {
-        let db = db(&[
-            (
-                "/p/User.php",
-                "<?php namespace App;\nclass User {\n /** Creates a user. */\n public function __construct(string $name, int $age = 18, string ...$tags) {}\n /** Renames. */\n public function rename(string $to, bool &$changed = false): static { return $this; }\n public static function find(int $id): ?User {}\n}\n/** Greets. */\nfunction greet(User $user, string $greeting = 'Hello'): string {}\n",
-            ),
-        ]);
-        let path = "/p/main.php";
-        let h = help_at(&db, path, "<?php namespace App;\n$u = new User('a', |);\n").unwrap();
-        assert_eq!(
-            h.label,
-            "User(string $name, int $age = 18, string ...$tags)"
-        );
-        assert_eq!(h.active, Some(1));
-        assert_eq!(h.docstring.as_deref(), Some("Creates a user."));
-        let h = help_at(&db, path, "<?php namespace App;\nnew User('a', 1, 'x', |\n").unwrap();
-        assert_eq!(h.active, Some(2), "variadic");
-        let h = help_at(
-            &db,
-            path,
-            "<?php namespace App;\n$u = new User('a');\n$u->rename(|);\n",
-        )
-        .unwrap();
-        assert_eq!(
-            h.label,
-            "User::rename(string $to, bool &$changed = false): User"
-        );
-        assert_eq!(
-            &h.label[h.params[1].0..h.params[1].1],
-            "bool &$changed = false"
-        );
-        let h = help_at(&db, path, "<?php namespace App;\ngreet(greeting: |);\n").unwrap();
-        assert_eq!(h.active, Some(1), "named argument");
-        assert_eq!(
-            h.label,
-            "greet(User $user, string $greeting = 'Hello'): string"
-        );
-        let h = help_at(&db, path, "<?php\nApp\\User::find(|);\n").unwrap();
-        assert_eq!(h.label, "User::find(int $id): ?\\App\\User");
-        assert!(help_at(&db, path, "<?php\nunknown(|);\n").is_none());
-    }
-}
-
 /// Bind dynamic callable arguments without treating an omitted optional value
 /// as an unknown supplied value. Generic defaults may depend on these values.
 pub fn callable_call_context(
@@ -1011,5 +871,145 @@ pub fn callable_contract(
             .as_ref()
             .map(|l| db.call_template_declarations(l, receiver))
             .unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::php::db::MemorySource;
+
+    fn db(files: &[(&str, &str)]) -> PhpDb {
+        let source = MemorySource::new();
+        for (path, text) in files {
+            source.insert(*path, text);
+        }
+        PhpDb::new(Arc::new(source))
+    }
+
+    fn help_at(db: &PhpDb, path: &str, text: &str) -> Option<SignatureHelp> {
+        let offset = text.find('|').unwrap();
+        let text = text.replace('|', "");
+        db.set_overlay(path, &text);
+        signature_help(db, Path::new(path), TextSize::new(offset as u32))
+    }
+
+    #[test]
+    fn global_function_overloads_and_real_method_doc_overloads() {
+        let db = db(&[
+            (
+                "/p/stubs.php",
+                "<?php\nfunction strtr(string $string, string $from, string $to): string {}\nfunction strtr(string $string, array $replace_pairs): string {}\n",
+            ),
+            (
+                "/p/Repo.php",
+                "<?php namespace App;\n/**\n * @method static find(int $id, string $by)\n */\nclass Repo {\n public function find(int $id) {}\n}\n",
+            ),
+        ]);
+        let h = help_at(&db, "/p/main.php", "<?php\nstrtr('a', |);\n").unwrap();
+        assert_eq!(h.overloads, 2);
+        let h = help_at(&db, "/p/main.php", "<?php\nstrtr('a', 'b', |);\n").unwrap();
+        assert_eq!(h.active, Some(2));
+        let h = help_at(
+            &db,
+            "/p/main.php",
+            "<?php namespace App;\n(new Repo)->find(1, |);\n",
+        )
+        .unwrap();
+        assert_eq!(h.overloads, 2, "{:?}", h.signatures);
+        assert!(h.label.contains("string $by"), "{}", h.label);
+        assert_eq!(
+            h.active_signature, 1,
+            "the extra argument selects the PHPDoc overload"
+        );
+        assert_eq!(h.active, Some(1));
+        let named = help_at(
+            &db,
+            "/p/main.php",
+            "<?php namespace App;\n(new Repo)->find(by: |'name', id: 1);\n",
+        )
+        .unwrap();
+        assert_eq!(named.active_signature, 1);
+        assert_eq!(
+            named.active,
+            Some(1),
+            "named argument picks $by, not its call position"
+        );
+        assert_eq!(
+            &named.label[named.params[1].0..named.params[1].1],
+            "string $by"
+        );
+        let declared = help_at(
+            &db,
+            "/p/main.php",
+            "<?php namespace App;\n(new Repo)->find(id: |1);\n",
+        )
+        .unwrap();
+        assert_eq!(
+            declared.active_signature, 0,
+            "the real declaration remains first"
+        );
+        assert_eq!(declared.active, Some(0));
+    }
+
+    #[test]
+    fn method_and_magic_method_overloads() {
+        let db = db(&[(
+            "/p/Q.php",
+            "<?php namespace App;\nclass Base {\n public static function where(string $column, mixed $value = null): static {}\n}\n/** @method static static where(array $conditions) */\nclass Q extends Base {}\n",
+        )]);
+        let h = help_at(&db, "/p/m.php", "<?php namespace App;\nQ::where('a', |);\n").unwrap();
+        assert_eq!(h.overloads, 2);
+        assert_eq!(h.signatures.len(), 2);
+        assert!(h
+            .signatures
+            .iter()
+            .any(|s| s.label.contains("array $conditions")));
+        // The second argument fits only the real method.
+        assert!(h.label.contains("string $column"), "{}", h.label);
+        assert_eq!(h.active, Some(1));
+    }
+
+    #[test]
+    fn functions_methods_constructors_and_named_arguments() {
+        let db = db(&[
+            (
+                "/p/User.php",
+                "<?php namespace App;\nclass User {\n /** Creates a user. */\n public function __construct(string $name, int $age = 18, string ...$tags) {}\n /** Renames. */\n public function rename(string $to, bool &$changed = false): static { return $this; }\n public static function find(int $id): ?User {}\n}\n/** Greets. */\nfunction greet(User $user, string $greeting = 'Hello'): string {}\n",
+            ),
+        ]);
+        let path = "/p/main.php";
+        let h = help_at(&db, path, "<?php namespace App;\n$u = new User('a', |);\n").unwrap();
+        assert_eq!(
+            h.label,
+            "User(string $name, int $age = 18, string ...$tags)"
+        );
+        assert_eq!(h.active, Some(1));
+        assert_eq!(h.docstring.as_deref(), Some("Creates a user."));
+        let h = help_at(&db, path, "<?php namespace App;\nnew User('a', 1, 'x', |\n").unwrap();
+        assert_eq!(h.active, Some(2), "variadic");
+        let h = help_at(
+            &db,
+            path,
+            "<?php namespace App;\n$u = new User('a');\n$u->rename(|);\n",
+        )
+        .unwrap();
+        assert_eq!(
+            h.label,
+            "User::rename(string $to, bool &$changed = false): User"
+        );
+        assert_eq!(
+            &h.label[h.params[1].0..h.params[1].1],
+            "bool &$changed = false"
+        );
+        let h = help_at(&db, path, "<?php namespace App;\ngreet(greeting: |);\n").unwrap();
+        assert_eq!(h.active, Some(1), "named argument");
+        assert_eq!(
+            h.label,
+            "greet(User $user, string $greeting = 'Hello'): string"
+        );
+        let h = help_at(&db, path, "<?php\nApp\\User::find(|);\n").unwrap();
+        assert_eq!(h.label, "User::find(int $id): ?\\App\\User");
+        assert!(help_at(&db, path, "<?php\nunknown(|);\n").is_none());
     }
 }
