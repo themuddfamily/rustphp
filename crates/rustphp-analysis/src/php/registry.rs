@@ -30,6 +30,7 @@ pub const UNDEFINED_FIELD: &str = "PhpUndefinedFieldInspection";
 pub const UNDEFINED_VARIABLE: &str = "PhpUndefinedVariableInspection";
 pub const POSSIBLY_UNDEFINED_VARIABLE: &str = "PhpPossiblyUndefinedVariableInspection";
 pub const UNDEFINED_GOTO_LABEL: &str = "PhpUndefinedGotoLabelInspection";
+pub const UNDEFINED_NAMESPACE: &str = "PhpUndefinedNamespaceInspection";
 pub const MULTIPLE_CLASS_DECLARATIONS: &str = "PhpMultipleClassDeclarationsInspection";
 pub const ARGUMENT_COUNT: &str = "PhpParamsInspection";
 pub const VOID_RESULT_USED: &str = "PhpVoidFunctionResultUsedInspection";
@@ -162,6 +163,8 @@ pub static PHP_REGISTRY: &[Inspection] = &[
         "<p>Reports a variable read before a binding is established in its current function context. Quiet reads and unresolved dynamic symbol-table effects are treated conservatively.</p>"),
     php!("PhpPossiblyUndefinedVariableInspection", "Possibly undefined variable", "PHP|Undefined symbols", Warning,
         "<p>Reports a variable read whose binding is established on only some incoming control-flow paths.</p>"),
+    php!("PhpUndefinedNamespaceInspection", "Undefined namespace", "PHP|Undefined symbols", Warning,
+        "<p>Reports a namespace reference absent from the indexed declarations and current editor overlays.</p>"),
     php!("PhpUndefinedGotoLabelInspection", "Undefined goto label", "PHP|Undefined symbols", Error,
         "<p>Reports a goto whose case-sensitive target label is absent from the same file and function context.</p>"),
     php!("PhpMultipleClassDeclarationsInspection", "Multiple class declarations", "PHP|Undefined symbols", WeakWarning,
