@@ -10,6 +10,32 @@ temporary folder, which is deleted at the end.
 
 Run from a normal (non-admin) PowerShell window in the pack folder.
 
+## PHP-only pack
+
+`assemble-php-pack.sh <output directory>` builds the current GNU portable PHP-only
+application and `windows_php_acceptance.exe` with the shared Cargo target. Run
+the assembler under the shared lock, two-core affinity and reduced priority at
+final verification. It never executes a Windows binary under WSL.
+
+On native Windows, select an installed, trusted PHP CLI interpreter:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\run-php-acceptance.ps1 -Php C:\php\php.exe
+```
+
+The script checks pack hashes, native application identity and icon resources,
+PHP-only project discovery, probe results against PHP itself, PATH candidates,
+format dry-run/write/idempotence on a project path containing spaces and Unicode,
+PHP lint of the result, and native syntax diagnostics in SARIF. It opens no GUI,
+installs no packages and changes no registry settings. Only the selected PHP
+interpreter is executed. Configuration and cache data stay in a temporary
+directory; `-KeepTemp` retains it for diagnosis. Send back
+`php-acceptance-summary.txt` and `php-acceptance-report.json`.
+
+This pack does not verify MSI/MSIX installation, WSL/container/SSH transports,
+debugger engines, browser preview or visual artwork. The older packs below
+retain Python interpreter scenarios for explicit Python-enabled builds.
+
 ## Pack 1: interpreter discovery
 
 `run-windows-acceptance.ps1` + `windows_acceptance.exe`
