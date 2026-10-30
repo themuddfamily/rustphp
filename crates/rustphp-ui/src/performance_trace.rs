@@ -1,7 +1,6 @@
 //! Opt-in bounded local acceptance measurements, not general telemetry.
 //! No worker, network, process owner or implicit output directory is created.
 use serde_json::{json, Value};
-#[cfg(feature = "python")]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
     collections::BTreeMap,
@@ -16,13 +15,10 @@ struct Sink {
     typing: Option<(Instant, usize, bool)>,
     completion: Option<Instant>,
     first_frame: bool,
-    #[cfg(feature = "python")]
     index: Option<(bool, usize, u64)>,
-    #[cfg(feature = "python")]
     mode: Option<(bool, bool)>,
     /// Completed frames, written or not (index rows carry it, so busy
     /// intervals stay measurable when `frame` rows are count-only).
-    #[cfg(feature = "python")]
     frames: u64,
     rows: RowLimits,
 }
@@ -103,7 +99,6 @@ impl RowLimits {
     }
 }
 static SINK: OnceLock<Option<Mutex<Sink>>> = OnceLock::new();
-#[cfg(feature = "python")]
 static NEXT: AtomicU64 = AtomicU64::new(1);
 fn sink() -> Option<&'static Mutex<Sink>> {
     SINK.get_or_init(|| {
@@ -120,11 +115,8 @@ fn sink() -> Option<&'static Mutex<Sink>> {
             typing: None,
             completion: None,
             first_frame: false,
-            #[cfg(feature = "python")]
             index: None,
-            #[cfg(feature = "python")]
             mode: None,
-            #[cfg(feature = "python")]
             frames: 0,
             rows: RowLimits::from_env(),
         }))
@@ -178,7 +170,6 @@ pub(crate) fn event(kind: &str, data: Value) {
         }
     }
 }
-#[cfg(feature = "python")]
 pub(crate) fn next_id() -> u64 {
     if enabled() {
         NEXT.fetch_add(1, Ordering::Relaxed)
@@ -227,10 +218,7 @@ pub(crate) fn completion_drawn(items: usize) {
 pub(crate) fn frame(duration: Duration, had_input: bool) {
     if let Some(sink) = sink() {
         if let Ok(mut sink) = sink.lock() {
-            #[cfg(feature = "python")]
-            {
-                sink.frames += 1;
-            }
+            sink.frames += 1;
             if !sink.first_frame {
                 sink.first_frame = true;
                 write(&mut sink, "first_frame", json!({}));
@@ -250,7 +238,6 @@ pub(crate) fn frame(duration: Duration, had_input: bool) {
         }
     }
 }
-#[cfg(feature = "python")]
 pub(crate) fn index(busy: bool, files: usize, generation: u64) {
     if let Some(sink) = sink() {
         if let Ok(mut sink) = sink.lock() {
@@ -296,7 +283,6 @@ pub(crate) fn record_creation_context(cc: &eframe::CreationContext<'_>) {
     }
 }
 
-#[cfg(feature = "python")]
 pub(crate) fn mode(power_save: bool, indexing: bool) {
     if let Some(sink) = sink() {
         if let Ok(mut sink) = sink.lock() {

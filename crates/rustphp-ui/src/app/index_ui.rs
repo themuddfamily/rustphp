@@ -369,23 +369,49 @@ impl IdeApp {
         if self.php_index.maintain(&crate::symbol_index::index_dir()) {
             self.everywhere.set_php_index(self.php_index.current());
         }
+        let trace_php = crate::performance_trace::enabled()
+            && (!crate::PYTHON
+                || self
+                    .project
+                    .as_ref()
+                    .is_some_and(|project| crate::php_index::is_php_project(&project.root)));
+        if trace_php {
+            crate::performance_trace::mode(self.settings.power_save_mode, self.php_index.busy());
+            let files = self.php_index.current().map_or(0, |build| {
+                build
+                    .index
+                    .files()
+                    .iter()
+                    .filter(|file| matches!(file.origin, rustphp_index::php::PhpOrigin::Project))
+                    .count()
+            });
+            crate::performance_trace::index(
+                self.php_index.busy(),
+                files,
+                self.php_index.generation(),
+            );
+        }
         #[cfg(feature = "python")]
         {
-            crate::performance_trace::mode(
-                self.settings.power_save_mode,
-                self.symbol_indexes.busy(),
-            );
+            if !trace_php {
+                crate::performance_trace::mode(
+                    self.settings.power_save_mode,
+                    self.symbol_indexes.busy(),
+                );
+            }
             self.symbol_indexes.poll();
             // Cheap: the snapshot only shares what the index jobs computed.
             let snapshot = self.symbol_indexes.snapshot();
-            crate::performance_trace::index(
-                self.symbol_indexes.busy(),
-                snapshot
-                    .project_files
-                    .as_ref()
-                    .map_or(0, |files| files.len()),
-                snapshot.generation,
-            );
+            if !trace_php {
+                crate::performance_trace::index(
+                    self.symbol_indexes.busy(),
+                    snapshot
+                        .project_files
+                        .as_ref()
+                        .map_or(0, |files| files.len()),
+                    snapshot.generation,
+                );
+            }
             let current = &self.everywhere.index;
             if snapshot.generation != current.generation
                 || snapshot.library_pending != current.library_pending

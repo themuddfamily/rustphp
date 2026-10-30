@@ -485,6 +485,7 @@ impl IdeApp {
             return;
         }
         self.settings.power_save_mode = on;
+        self.php_inspections.cancel_pending();
         let _ = self.settings.save();
         #[cfg(feature = "python")]
         {
