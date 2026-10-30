@@ -16,7 +16,29 @@ fn project() -> Option<PathBuf> {
 fn routes_services_parameters_and_commands_of_a_real_app() {
     let Some(root) = project() else { return };
     assert!(symfony::detect(&root));
-    let settings = SymfonySettings::default();
+    let mut settings = SymfonySettings::default();
+    // Static route imports require an explicit bundle alias. Derive its root
+    // from Composer's installed PSR-4 metadata, including custom vendor dirs.
+    let autoload = rustphp_project::php::composer_autoload::ProjectAutoload::load(&root)
+        .expect("installed Symfony Composer metadata");
+    let bundles: Vec<_> = autoload
+        .packages
+        .iter()
+        .filter(|package| package.name == "symfony/framework-bundle")
+        .collect();
+    assert_eq!(bundles.len(), 1, "unambiguous installed FrameworkBundle");
+    let roots: Vec<_> = bundles[0]
+        .autoload
+        .psr4
+        .iter()
+        .filter(|mapping| mapping.prefix == "Symfony\\Bundle\\FrameworkBundle")
+        .collect();
+    assert_eq!(roots.len(), 1, "unambiguous FrameworkBundle PSR-4 root");
+    assert!(roots[0].path.join("FrameworkBundle.php").is_file());
+    settings.route_import_roots.insert(
+        "FrameworkBundle".into(),
+        roots[0].path.to_string_lossy().into_owned(),
+    );
     let app = symfony::load(&root, &settings, Path::new("php"));
     assert!(app.errors.is_empty(), "{:?}", app.errors);
     // Routes from debug:router, located in the attributes / YAML.

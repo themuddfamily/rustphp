@@ -307,13 +307,22 @@ mod tests {
     }
     #[test]
     fn persistent_transports_use_guarded_mapped_server_and_selected_debug_route() {
+        let vagrant = tempfile::tempdir().unwrap();
+        std::fs::write(
+            vagrant.path().join("Vagrantfile"),
+            "Vagrant.configure('2') {}\n",
+        )
+        .unwrap();
         for target in [
             PhpTarget::Ssh(SshTarget {
                 host: "fixture.invalid".into(),
                 ..Default::default()
             }),
             PhpTarget::Wsl(WslTarget::default()),
-            PhpTarget::Vagrant(VagrantTarget::default()),
+            PhpTarget::Vagrant(VagrantTarget {
+                vagrantfile_dir: vagrant.path().into(),
+                ..Default::default()
+            }),
             PhpTarget::Compose(ComposeTarget {
                 service: "php".into(),
                 mode: ComposeMode::Exec,

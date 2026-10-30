@@ -167,20 +167,22 @@ $cleanup = function () use (&$server, &$closed, &$pipes, &$announced, $state, $d
         $drain(); foreach ($pipes as $pipe) { if (is_resource($pipe)) { @fclose($pipe); } }
         @proc_close($server);
     }
-    if ($announced) { clearstatcache(true, $state . '/server.log'); $offset = max(0, (int) @filesize($state . '/server.log') - 65536); $log = @file_get_contents($state . '/server.log', false, null, $offset, 65536); echo json_encode(['ended' => true, 'logs_offset' => $offset, 'logs' => bin2hex($log === false ? '' : $log)]) . "\n"; flush(); }
+    if ($announced) { clearstatcache(true, $state . '/server.log'); $offset = max(0, (int) @filesize($state . '/server.log') - 65536); $log = @file_get_contents($state . '/server.log', false, null, $offset, 65536); }
     foreach (['router.php', 'revision', 'server.log'] as $name) { @unlink($state . '/' . $name); }
     @rmdir($state);
+    // Retire resources before best-effort notification: the owner may be dead.
+    if ($announced) { echo json_encode(['ended' => true, 'logs_offset' => $offset, 'logs' => bin2hex($log === false ? '' : $log)]) . "\n"; flush(); }
 };
 register_shutdown_function($cleanup);
 try {
     // Keep the cleanup owner outside SSH/Compose supervisor process-group
     // teardown. Without this capability it is unsafe to start a target child.
-    if (!function_exists('posix_setsid') || @posix_setsid() === -1) { throw new RuntimeException('Target POSIX session ownership is unavailable'); }
+    if (!function_exists('posix_getppid') || !isset($c['supervisor_pid']) || posix_getppid() !== $c['supervisor_pid'] || !function_exists('posix_setsid') || @posix_setsid() === -1) { throw new RuntimeException('Target POSIX session ownership is unavailable'); }
     $socket = @stream_socket_server('tcp://127.0.0.1:0', $errno, $error);
     if (!$socket) { throw new RuntimeException('Cannot reserve target loopback port'); }
     $address = stream_socket_get_name($socket, false); fclose($socket);
     $port = (int) substr(strrchr($address, ':'), 1);
-    $command = isset($c['server_args']) ? array_merge($c['server_php'], ['-S', '127.0.0.1:' . $port], $c['server_args']) : array_merge($c['php'], ['-S', '127.0.0.1:' . $port, '-t', $c['root'], $state . '/router.php']);
+    $command = isset($c['server_args']) ? array_merge($c['server_php'], ['-S', '127.0.0.1:' . $port], $c['server_args']) : array_merge($c['server_php'] ?? $c['php'], ['-S', '127.0.0.1:' . $port, '-t', $c['root'], $state . '/router.php']);
     $environment = array_merge(getenv(), $c['environment'] ?? []);
     foreach (['XDEBUG_MODE','XDEBUG_CONFIG','XDEBUG_SESSION','XDEBUG_TRIGGER','QUERY_STRING'] as $key) { if (isset($environment['RUSTPHP_SERVER_' . $key])) { $environment[$key] = $environment['RUSTPHP_SERVER_' . $key]; unset($environment['RUSTPHP_SERVER_' . $key]); } }
     if (isset($c['server_args'])) {
@@ -197,6 +199,7 @@ try {
     stream_set_blocking($pipes[1], false); stream_set_blocking($pipes[2], false);
     $until = microtime(true) + 5;
     do {
+        if (posix_getppid() !== $c['supervisor_pid']) { throw new RuntimeException('Preview supervisor exited'); }
         $drain();
         $ready = @stream_socket_client('tcp://127.0.0.1:' . $port, $errno, $error, 0.1);
         if ($ready) { fclose($ready); break; }
@@ -207,6 +210,7 @@ try {
     $announced = true; echo json_encode(['ready' => $port, 'pid' => proc_get_status($server)['pid'], 'debug_host' => $debugHost ?? null]) . "\n"; flush();
     $lease = microtime(true);
     while (proc_get_status($server)['running']) {
+        if (posix_getppid() !== $c['supervisor_pid']) { break; }
         $drain();
         $read = [STDIN]; $write = $except = [];
         $available = @stream_select($read, $write, $except, 0, 200000);
@@ -236,7 +240,7 @@ $cleanup = function () use (&$guard, &$pipes, &$closed, $state) {
 register_shutdown_function($cleanup);
 try {
     if ((isset($c['router']) && file_put_contents($state . '/router.php', $c['router']) === false) || file_put_contents($state . '/revision', '1') === false) { throw new RuntimeException(); }
-    $c['root'] = $root; $c['state'] = $state;
+    $c['root'] = $root; $c['state'] = $state; $c['supervisor_pid'] = getmypid();
     $command = array_merge($c['php'], ['-r', $c['guard'], '--', json_encode($c, JSON_THROW_ON_ERROR)]);
     $guard = @proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['file', $state . '/server.log', 'a']], $pipes, $root);
     if (!is_resource($guard)) { throw new RuntimeException(); }
@@ -571,7 +575,13 @@ impl RemoteRelay {
                     }
                 }
                 let _ = input.write_all(b"{\"kind\":\"stop\"}\n");
+                let _ = input.flush();
                 drop(input);
+                // A failure reply can precede target-side finally cleanup.
+                let until = std::time::Instant::now() + Duration::from_secs(2);
+                while matches!(child.try_wait(), Ok(None)) && std::time::Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
                 tree.force(&mut child);
                 let _ = child.wait();
                 let _ = reader.join();
@@ -1267,11 +1277,11 @@ mod tests {
         child_php: &Path,
     ) -> CommandLine {
         let prefix = vec![
-            child_php.to_string_lossy().into_owned(),
+            php.to_string_lossy().into_owned(),
             "-d".into(),
             format!("sys_temp_dir={}", temporary.display()),
         ];
-        let config = serde_json::json!({"root":root,"reload":true,"php":prefix,"router":ROUTER,"guard":REMOTE_GUARD});
+        let config = serde_json::json!({"root":root,"reload":true,"php":prefix,"server_php":[child_php],"router":ROUTER,"guard":REMOTE_GUARD});
         CommandLine {
             program: php.into(),
             args: vec![
@@ -1416,17 +1426,24 @@ mod tests {
         let Some((php, _dir, root, temporary)) = local_bootstrap_fixture() else {
             return;
         };
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let result = RemoteRelay::start(
-            local_supervisor_line(&php, &root, &temporary, Path::new("/missing-preview-php")),
-            listener,
-        );
-        assert!(result.is_err());
-        assert!(
-            std::fs::read_dir(&temporary).unwrap().next().is_none(),
-            "failed startup leaked target state"
-        );
-        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+        for guardian_failure in [false, true] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let mut line =
+                local_supervisor_line(&php, &root, &temporary, Path::new("/missing-preview-php"));
+            if guardian_failure {
+                let mut config: serde_json::Value =
+                    serde_json::from_str(line.args.last().unwrap()).unwrap();
+                config["php"][0] = serde_json::json!("/missing-preview-guardian-php");
+                *line.args.last_mut().unwrap() = config.to_string();
+            }
+            let result = RemoteRelay::start(line, listener);
+            assert!(result.is_err());
+            assert!(
+                std::fs::read_dir(&temporary).unwrap().next().is_none(),
+                "failed startup leaked target state (guardian failure: {guardian_failure})"
+            );
+            assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+        }
     }
 }

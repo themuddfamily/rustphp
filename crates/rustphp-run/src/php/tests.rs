@@ -180,7 +180,7 @@ fn debug_launches_forward_xdebug_and_map_docker_hosts_without_executing() {
     );
 
     // `compose exec` has its own -e placement and does not execute Docker here.
-    let compose = PhpInterpreter::remote(
+    let mut compose = PhpInterpreter::remote(
         "Compose",
         PhpTarget::Compose(ComposeTarget {
             service: "web".into(),
@@ -188,6 +188,7 @@ fn debug_launches_forward_xdebug_and_map_docker_hosts_without_executing() {
         }),
         "php",
     );
+    compose.path_mappings = vec![rustphp_project::php::PathMapping::new(root, "/srv/app")];
     let (_, args) = program(
         &bind_launch(
             lowered(&cfg),
@@ -235,7 +236,8 @@ fn debug_server_uses_request_trigger_and_rejects_unpublished_wsl() {
     assert!(!local.config.env.contains_key("XDEBUG_TRIGGER"));
     assert_eq!(local.config.env["XDEBUG_MODE"], "debug");
 
-    let wsl = PhpInterpreter::remote("WSL", PhpTarget::Wsl(WslTarget::default()), "php");
+    let mut wsl = PhpInterpreter::remote("WSL", PhpTarget::Wsl(WslTarget::default()), "php");
+    wsl.path_mappings = vec![rustphp_project::php::PathMapping::new(root, "/srv/app")];
     assert!(
         bind_launch(lowered(&cfg), &registry(vec![wsl], Some("WSL")), root)
             .unwrap_err()
@@ -336,7 +338,7 @@ fn remote_servers_refuse_unpublishable_targets_and_external_hosts() {
         ),
         ..RunConfig::default()
     };
-    let compose = PhpInterpreter::remote(
+    let mut compose = PhpInterpreter::remote(
         "Compose",
         PhpTarget::Compose(ComposeTarget {
             service: "web".into(),
@@ -347,11 +349,22 @@ fn remote_servers_refuse_unpublishable_targets_and_external_hosts() {
     );
     assert!(bind_launch(
         lowered(&cfg),
-        &registry(vec![compose], Some("Compose")),
+        &registry(vec![compose.clone()], Some("Compose")),
         root
     )
     .unwrap_err()
-    .contains("Exec cannot publish"));
+    .contains("path mapping"));
+    compose.path_mappings = vec![rustphp_project::php::PathMapping::new(root, "/srv/app")];
+    let mapped = registry(vec![compose], Some("Compose"));
+    assert!(
+        super::interpreter::bind_launch_owned(lowered(&cfg), &mapped, root)
+            .unwrap()
+            .managed_server
+            .is_some()
+    );
+    assert!(bind_launch(lowered(&cfg), &mapped, root)
+        .unwrap_err()
+        .contains("owned managed PHP server launcher"));
     let docker = PhpInterpreter::remote(
         "Docker",
         PhpTarget::Docker(DockerTarget {
@@ -424,4 +437,45 @@ fn remote_script_binding_uses_owned_reverse_forwarding_for_legacy_debugger() {
     assert!(args.join(" ").contains("xdebug.remote_autostart=1"));
     assert!(args.join(" ").contains("/srv/app/app.php"));
     assert!(!args.join(" ").contains("xdebug.start_with_request=yes"));
+}
+
+#[test]
+fn legacy_server_debugging_keeps_connections_but_requires_request_triggers() {
+    for (marker, config_key) in [
+        ("xdebug.remote_enable", "XDEBUG_CONFIG"),
+        ("zend_debugger.expose_remotely", "QUERY_STRING"),
+    ] {
+        let mut cfg = RunConfig {
+            type_options: Some(
+                rustphp_project::configuration_types::ConfigurationSpec::new(
+                    ConfigurationType::PhpBuiltInServer,
+                ),
+            ),
+            ..Default::default()
+        };
+        cfg.type_options.as_mut().unwrap().php.directives.extend([
+            PhpDirective {
+                name: marker.into(),
+                value: "1".into(),
+            },
+            PhpDirective {
+                name: "xdebug.remote_autostart".into(),
+                value: "1".into(),
+            },
+            PhpDirective {
+                name: "xdebug.idekey".into(),
+                value: "RUSTPHP-LEGACY".into(),
+            },
+        ]);
+        let bound = bind_launch(lowered(&cfg), &PathInterpreter, Path::new("/project")).unwrap();
+        for name in ["XDEBUG_TRIGGER", "XDEBUG_SESSION", "QUERY_STRING"] {
+            assert!(!bound.config.env.contains_key(name), "{marker}: {name}");
+        }
+        let (_, args) = program(&bound.config);
+        assert!(!args.contains(&"-dxdebug.remote_autostart=1".into()));
+        if config_key == "XDEBUG_CONFIG" {
+            assert!(bound.config.env[config_key].contains("remote_autostart=0"));
+            assert!(bound.config.env[config_key].contains("idekey=RUSTPHP-LEGACY"));
+        }
+    }
 }
