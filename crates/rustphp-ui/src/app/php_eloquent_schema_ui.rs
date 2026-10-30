@@ -227,6 +227,9 @@ impl IdeApp {
             ui.label(tr_static(
                 "Uses cached introspection only. Refresh the database catalog to update types.",
             ));
+            ui.label(tr_static(
+                "Select a namespace to use unqualified table names.",
+            ));
             let (_, catalogs) = self.db_panel.database_schema_catalogs(root);
             let mut remove = None;
             for (index, binding) in state.options.bindings.iter_mut().enumerate() {
