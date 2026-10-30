@@ -80,8 +80,8 @@
       "utf8_bytes": 3507
     },
     "attribute-descriptors.json": {
-      "sha256": "21a130668427714efdac56c8c63fd597848db2b258ff13f2fe6cc2e658167f69",
-      "utf8_bytes": 17725
+      "sha256": "53447b17b9761e7f92a9841b12ccfbdb889238d9b74fea913387f8325385d8cf",
+      "utf8_bytes": 17762
     }
   },
   "phpdoc": "uses same combined PHP sample; no separate color-page registration",
@@ -103,5 +103,11 @@
   "marker_strip": "Only exact opening/closing names in php-marker-map.json removed; HTML a/p and PHP open tag retained.",
   "extraction": "Static data extraction and independent text substitution; no JVM/plugin/GUI execution.",
   "content_scope": "Short functional color-settings example data, English attribute descriptors and provenance only; no product binaries or decompiled implementation.",
-  "palette_scope": "Exact reference text and canonical attribute identities. Preview RGB values come from the selected RustPHP scheme; dynamic rainbow colors are not claimed as rustphp palette-output parity."
+  "palette_scope": "Exact reference text and canonical attribute identities. Preview RGB values come from the selected RustPHP scheme; dynamic rainbow colors are not claimed as rustphp palette-output parity.",
+  "blade_attribute_key_construction": {
+    "class_entry": "plugins/blade/lib/blade.jar!/com/rustphp/php/blade/highlighter/BladeHighlighter.class",
+    "class_sha256": "5716c718f13516980a3a281307587cf7580e7d2f189131a6d66ce0b7ee9b6009",
+    "prefix": "BLADE_",
+    "note": "BladeHighlighter.create constructs canonical external names by prefixing the descriptor field suffix with BLADE_. Raw field suffixes remain compatibility aliases, not canonical keys. No product implementation is distributed."
+  }
 }

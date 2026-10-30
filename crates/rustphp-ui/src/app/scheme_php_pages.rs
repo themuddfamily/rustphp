@@ -342,6 +342,31 @@ mod tests {
         }
     }
     #[test]
+    fn blade_reference_external_names_include_the_runtime_factory_prefix() {
+        let descriptors: serde_json::Value = serde_json::from_str(REFERENCE_DESCRIPTORS).unwrap();
+        let keys: Vec<_> = descriptors["Blade"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["external_name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "BLADE_DIRECTIVE",
+                "BLADE_COMMENT",
+                "BLADE_TEXT_BLOCK_BOUNDARY",
+                "BLADE_BAD_CHARACTER",
+                "BLADE_BACKGROUND",
+                "BLADE_NO_HIGHLIGHTING"
+            ]
+        );
+        assert_eq!(
+            reference_manifest()["blade_attribute_key_construction"]["prefix"],
+            "BLADE_"
+        );
+    }
+    #[test]
     fn reference_spans_are_nonoverlapping_complete_utf8_partitions() {
         for page in [
             LanguagePage::Php,
