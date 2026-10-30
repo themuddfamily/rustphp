@@ -98,6 +98,8 @@ impl IdeApp {
         self.cms.settings = Some((root.to_path_buf(), settings));
         self.cms.hooks = None;
         self.cms.drupal = None;
+        self.php_native.reset();
+        self.php_inspections.reset_framework_snapshot();
     }
 
     /// PHP files to scan: the PHP index's files (project, vendor, include
@@ -290,7 +292,10 @@ impl IdeApp {
                 self.cms.drupal_job = None;
                 match result {
                     Ok(project) => {
-                        self.cms.drupal = Some((root, Arc::new(project), std::time::Instant::now()))
+                        self.cms.drupal =
+                            Some((root, Arc::new(project), std::time::Instant::now()));
+                        self.php_native.reset();
+                        self.php_inspections.reset_framework_snapshot();
                     }
                     Err(TaskError::Failed(error)) => self.set_status(format!("Drupal: {error}")),
                     Err(TaskError::Cancelled) => {}
@@ -393,6 +398,9 @@ impl IdeApp {
     /// services, routes and YAML classes, Magento XML classes and Smarty /
     /// Latte includes. False when the caret is on none of them.
     pub(super) fn cms_navigation(&mut self, offset: TextSize) -> bool {
+        if self.drupal_native_yaml_navigation(offset) {
+            return true;
+        }
         let Some((i, path, text, _)) = self.active_text() else {
             return false;
         };
@@ -559,6 +567,13 @@ impl IdeApp {
 
     fn drupal_yaml_navigation(&mut self, path: &Path, text: &str, offset: usize) -> bool {
         match drupal::yaml_reference_at(path, text, offset) {
+            Some((drupal::Target::Class { .. }, _))
+                if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    n.ends_with(".services.yml") || n.ends_with(".routing.yml")
+                }) =>
+            {
+                false
+            }
             Some((target, _)) => self.drupal_target(target),
             None => false,
         }
@@ -690,6 +705,9 @@ impl IdeApp {
     /// Completion of WordPress hook names, Drupal hooks / services / routes /
     /// `.info.yml` keys, and Smarty / Latte tags, modifiers and variables.
     pub(super) fn open_cms_completion(&mut self, explicit: bool) -> bool {
+        if self.open_drupal_native_yaml_completion(explicit) {
+            return true;
+        }
         let Some((i, path, text, caret)) = self.active_text() else {
             return false;
         };
