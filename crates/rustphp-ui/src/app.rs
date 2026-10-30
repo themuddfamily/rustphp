@@ -320,6 +320,7 @@ mod php_symfony_forms_ui;
 mod php_symfony_ui;
 mod php_test_ui;
 mod php_twig_settings_ui;
+mod php_unused_ui;
 mod plugin_runtime;
 mod plugin_scripting;
 mod plugin_vim;
@@ -1188,6 +1189,7 @@ pub struct IdeApp {
         std::collections::HashMap<PathBuf, Option<rustphp_core::vfs::ContentRevision>>,
     vfs: Arc<rustphp_core::vfs::Vfs>,
     fs_overflow: Arc<std::sync::atomic::AtomicBool>,
+    fs_revision: Arc<std::sync::atomic::AtomicU64>,
     file_session: u64,
     /// Explicit per-file decoding choices, including unknown keys for round-trip compatibility.
     encoding_overrides: std::collections::HashMap<PathBuf, String>,
@@ -1548,6 +1550,7 @@ impl IdeApp {
             observed_revisions: Default::default(),
             vfs: Arc::new(rustphp_core::vfs::Vfs::new()),
             fs_overflow: Default::default(),
+            fs_revision: Default::default(),
             file_session: 0,
             encoding_overrides: Default::default(),
             encoding_generation: 0,

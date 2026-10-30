@@ -146,6 +146,7 @@ impl IdeApp {
     pub(super) fn refresh_project_files(&mut self) {
         self.code_vision.note_rescan();
         self.magento_gutter.note_rescan();
+        self.bg.problems.note_source_change();
         self.queue_open_file_reconciliation();
         self.reconcile_external_changes();
         let root = self.project.as_ref().map(|p| p.root.clone());

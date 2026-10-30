@@ -125,10 +125,14 @@ impl IdeApp {
         let (tx, rx) = crossbeam_channel::bounded(1024);
         self.fs_overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let overflow = self.fs_overflow.clone();
+        self.fs_revision = Default::default();
+        let revision = self.fs_revision.clone();
         match notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
             if !forwards_watcher_event(&ev) {
                 return;
             }
+            // Invalidate batch captures before the UI drains this event queue.
+            revision.fetch_add(1, Ordering::Release);
             if tx.try_send(ev).is_err() {
                 overflow.store(true, Ordering::Release);
             }
@@ -166,6 +170,7 @@ impl IdeApp {
                     Err(error) => {
                         self.code_vision.note_rescan();
                         self.magento_gutter.note_rescan();
+                        self.bg.problems.note_source_change();
                         log::warn!("file watcher: {error}");
                         rescan = true;
                     }
@@ -199,6 +204,7 @@ impl IdeApp {
                         };
                         self.code_vision.note_fs_event(&event);
                         self.magento_gutter.note_fs_event(&event);
+                        self.bg.problems.note_source_change();
                         rescan |= event.need_rescan();
                         self.fs_dirty_since = Some(now);
                         self.project_index.note_project_file(&event.paths);
@@ -271,6 +277,7 @@ impl IdeApp {
         if rescan {
             self.code_vision.note_rescan();
             self.magento_gutter.note_rescan();
+            self.bg.problems.note_source_change();
             self.reload_analysis_from_disk();
             self.queue_open_file_reconciliation();
             self.refresh_project_files();
