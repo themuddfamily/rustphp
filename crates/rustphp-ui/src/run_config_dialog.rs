@@ -38,6 +38,7 @@ pub struct DialogInput<'a> {
     pub project_interpreter: Option<&'a Interpreter>,
     /// Names of the configured PHP CLI interpreters.
     pub php_interpreters: &'a [String],
+    pub behat_discovery: Option<&'a rustphp_test::php::behat::Discovery>,
 }
 
 /// Configuration kinds offered by the "+" menu.
@@ -423,7 +424,7 @@ fn form(
     other_names: &[String],
     input: &DialogInput,
 ) -> bool {
-    let mut changed = typed_form(ui, cfg, input.php_interpreters);
+    let mut changed = typed_form(ui, cfg, input.php_interpreters, input.behat_discovery);
     let typed = cfg.type_options.is_some();
     let is_test = matches!(
         cfg.kind,
@@ -666,14 +667,19 @@ fn form(
 }
 
 /// The type-specific editor is intentionally separate from shared launch options.
-fn typed_form(ui: &mut egui::Ui, cfg: &mut RunConfig, php_interpreters: &[String]) -> bool {
+fn typed_form(
+    ui: &mut egui::Ui,
+    cfg: &mut RunConfig,
+    php_interpreters: &[String],
+    behat_discovery: Option<&rustphp_test::php::behat::Discovery>,
+) -> bool {
     let Some(spec) = &mut cfg.type_options else {
         return false;
     };
     let mut changed = false;
     ui.heading(spec.label());
     if spec.kind.is_php() {
-        let changed = php_form::fields(ui, spec, php_interpreters);
+        let changed = php_form::fields(ui, spec, php_interpreters, behat_discovery);
         let options = spec.clone();
         if changed {
             if let Ok(lowered) = options.materialize(cfg) {

@@ -61,6 +61,8 @@ pub struct PhpOptions {
     pub test_groups: String,
     /// PHPUnit: `--testsuite`.
     pub test_suite: String,
+    /// Behat --profile (blank: runtime default).
+    pub behat_profile: String,
     /// PHP Console Command: the framework console (`artisan`, `symfony`,
     /// `wp-cli`, `drush`, `magento`; blank: `console_script` as given).
     pub console_tool: String,
@@ -92,6 +94,7 @@ impl Default for PhpOptions {
             test_bootstrap: String::new(),
             test_groups: String::new(),
             test_suite: String::new(),
+            behat_profile: String::new(),
             console_tool: String::new(),
             console_script: String::new(),
         }

@@ -196,6 +196,7 @@ pub(super) fn fields(
     ui: &mut egui::Ui,
     spec: &mut ConfigurationSpec,
     interpreters: &[String],
+    behat_discovery: Option<&rustphp_test::php::behat::Discovery>,
 ) -> bool {
     let mut changed = false;
     egui::Grid::new("php_configuration_options")
@@ -287,6 +288,22 @@ pub(super) fn fields(
                         "blank: Settings › Tools › Web Browsers default",
                     );
                 }
+            }
+            ConfigurationType::Behat => {
+                changed |= text_row(ui, "Test scope", &mut spec.target, "blank: all; a feature file, directory or scenario id");
+                changed |= text_row(ui, "Configuration file", &mut spec.php.test_configuration, "blank: Behat auto-discovery");
+                // A previous config snapshot must never supply choices for an
+                // edited configuration path, even within this same frame.
+                let discovery = behat_discovery.filter(|d| d.requested == spec.php.test_configuration);
+                let profiles: Vec<String> = discovery.map(|d| d.profiles.keys().cloned().collect()).unwrap_or_default();
+                changed |= behat_choice(ui, "Behat profile", &mut spec.php.behat_profile, &profiles);
+                let suites = discovery.map(|d| d.suites(&spec.php.behat_profile)).unwrap_or_default();
+                changed |= behat_choice(ui, "Test suite", &mut spec.php.test_suite, &suites);
+                if let Some(discovery) = discovery {
+                    for warning in &discovery.unknown { ui.label(egui::RichText::new(crate::i18n::tr(warning)).small()); ui.end_row(); }
+                }
+                changed |= arguments_row(ui, spec, "Test runner options");
+                changed |= interpreter_rows(ui, spec, interpreters);
             }
             ConfigurationType::PhpUnit | ConfigurationType::Pest => {
                 changed |= text_row(
@@ -415,4 +432,30 @@ mod tests {
             ]
         );
     }
+}
+
+/// Keep manual selection available for dynamic configurations without claiming
+/// it was discovered. Blank always delegates defaults to Behat itself.
+fn behat_choice(ui: &mut egui::Ui, label: &str, selected: &mut String, choices: &[String]) -> bool {
+    ui.label(crate::i18n::tr(label));
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        changed |= ui
+            .add(egui::TextEdit::singleline(selected).desired_width(170.0))
+            .changed();
+        egui::ComboBox::from_id_salt(label)
+            .selected_text(crate::i18n::tr_static("Discover"))
+            .show_ui(ui, |ui| {
+                changed |= ui
+                    .selectable_value(selected, String::new(), crate::i18n::tr_static("Default"))
+                    .changed();
+                for choice in choices {
+                    changed |= ui
+                        .selectable_value(selected, choice.clone(), choice)
+                        .changed();
+                }
+            });
+    });
+    ui.end_row();
+    changed
 }
