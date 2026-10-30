@@ -14,6 +14,8 @@ pub(super) struct Owner {
     scope: ProjectScope,
     documents: Vec<(PathBuf, rustphp_text::DocumentId, u64)>,
     epoch: u64,
+    watcher_epoch: u64,
+    watcher_session: u64,
 }
 impl Owner {
     pub(super) fn capture(app: &IdeApp, scope: ProjectScope) -> Self {
@@ -21,11 +23,15 @@ impl Owner {
             scope,
             documents: documents(app),
             epoch: app.bg.problems.source_epoch,
+            watcher_epoch: app.fs_revision.load(std::sync::atomic::Ordering::Acquire),
+            watcher_session: app.file_session,
         }
     }
     pub(super) fn current(&self, app: &IdeApp) -> bool {
         app.project_scope().as_ref() == Some(&self.scope)
             && app.bg.problems.source_epoch == self.epoch
+            && app.file_session == self.watcher_session
+            && app.fs_revision.load(std::sync::atomic::Ordering::Acquire) == self.watcher_epoch
             && documents(app) == self.documents
     }
 }
@@ -116,6 +122,18 @@ mod tests {
         let mut different = scope;
         different.excluded.push(root.join("src"));
         assert!(!Owner::capture(&app, different).current(&app));
+    }
+    #[test]
+    fn queued_watcher_event_invalidates_publication_before_main_thread_drain() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let app = super::super::php_run_ui::tests::app_with_project(&root);
+        let owner = Owner::capture(&app, app.project_scope().unwrap());
+        app.fs_revision
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        // source_epoch is unchanged: the event has not reached poll_fs_events.
+        assert_eq!(app.bg.problems.source_epoch, owner.epoch);
+        assert!(!owner.current(&app));
     }
     #[test]
     fn publication_owner_rejects_new_unsaved_editor() {

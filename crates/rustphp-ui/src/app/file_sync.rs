@@ -125,10 +125,14 @@ impl IdeApp {
         let (tx, rx) = crossbeam_channel::bounded(1024);
         self.fs_overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let overflow = self.fs_overflow.clone();
+        self.fs_revision = Default::default();
+        let revision = self.fs_revision.clone();
         match notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
             if !forwards_watcher_event(&ev) {
                 return;
             }
+            // Invalidate batch captures before the UI drains this event queue.
+            revision.fetch_add(1, Ordering::Release);
             if tx.try_send(ev).is_err() {
                 overflow.store(true, Ordering::Release);
             }
