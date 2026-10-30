@@ -246,7 +246,7 @@ impl ArrayFacts {
     /// None is append; nonliteral keys widen values without inventing a key.
     pub fn write(mut self, key: Option<&PhpType>, value: PhpType) -> Self {
         use ArrayListness::*;
-        use ArrayNextIndex::*;
+        use ArrayNextIndex::{Exact, Length};
         let explicit = key.and_then(array_key);
         let append = key.is_none();
         let actual = if append {
@@ -335,7 +335,7 @@ impl ArrayFacts {
         ) {
             (Exact(old), Some(n)) if n >= 0 => n
                 .checked_add(1)
-                .map_or(Unknown, |next| Exact(old.max(next))),
+                .map_or(ArrayNextIndex::Unknown, |next| Exact(old.max(next))),
             (Length, _) if append && self.list == List => Length,
             (old, Some(n)) if n >= 0 && matches!(old, Length) && self.list == List => Length,
             (old, _)
@@ -345,7 +345,7 @@ impl ArrayFacts {
             {
                 old
             }
-            _ => Unknown,
+            _ => ArrayNextIndex::Unknown,
         };
         self
     }
