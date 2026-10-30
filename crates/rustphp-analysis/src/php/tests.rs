@@ -930,8 +930,8 @@ fn php_intentions_sweep_additions() {
         ),
         (
             "<?php\nfunction t<|>wice(int $a) {\n    return $a * 2;\n}\n",
-            "Add declared return type 'int' (inferred)",
-            "<?php\nfunction twice(int $a): int {\n    return $a * 2;\n}\n",
+            "Add declared return type 'float|int' (inferred)",
+            "<?php\nfunction twice(int $a): float|int {\n    return $a * 2;\n}\n",
         ),
         (
             "<?php\nclass P {\n    public function __construct(private int $<|>x)\n    {\n    }\n}\n",
@@ -1107,6 +1107,18 @@ fn create_from_usage_respects_project_ownership_and_unsaved_targets() {
             &|_| Vec::new(),
         );
         assert!(!found.iter().any(|intent| intent.other_file.is_some()));
+        // The first check covers a dangling external destination represented
+        // only by source texts; an existing external file must also stay owned
+        // by its physical location, irrespective of the lexical project path.
+        std::fs::write(&outside, "<?php class External {}\n").unwrap();
+        let existing = intentions::intentions_at(
+            &linked_db,
+            &main,
+            rustphp_core::TextSize::from(at as u32),
+            &options,
+            &|_| Vec::new(),
+        );
+        assert!(!existing.iter().any(|intent| intent.other_file.is_some()));
     }
 }
 
