@@ -20,6 +20,7 @@ use crate::i18n::tr_static;
 #[derive(Default)]
 pub(super) struct OrmUi {
     root: Option<PathBuf>,
+    dev_import: dev_interpreter_ui::State,
     eloquent: Option<Arc<Eloquent>>,
     doctrine: Option<Arc<Doctrine>>,
     meta: Option<Arc<LaravelMeta>>,
@@ -40,8 +41,10 @@ impl IdeApp {
         let root = self.project_root();
         if self.orm_ui.root.as_ref() != Some(&root) {
             let laravel = self.laravel_project().is_some();
+            let dev_import = std::mem::take(&mut self.orm_ui.dev_import);
             self.orm_ui = OrmUi {
                 root: Some(root.clone()),
+                dev_import,
                 eloquent: laravel.then(|| Arc::new(Eloquent::new(&root))),
                 doctrine: uses_doctrine(&root).then(|| Arc::new(Doctrine::new(&root))),
                 meta: laravel.then(|| Arc::new(LaravelMeta::load(&root))),
@@ -305,6 +308,7 @@ impl IdeApp {
                 }
             });
         }
+        self.php_dev_interpreter_controls(ui);
         let root = self.project_root();
         if uses_doctrine(&root) {
             ui.add_space(6.0);
@@ -417,3 +421,6 @@ mod tests {
         assert!(interpreters.find(&name).unwrap().target.is_remote());
     }
 }
+
+#[path = "php_dev_interpreter_ui.rs"]
+mod dev_interpreter_ui;

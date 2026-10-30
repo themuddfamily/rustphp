@@ -13,6 +13,9 @@ fn main() -> ExitCode {
     // Covers every mode, including askpass and failures before CLI dispatch.
     // Reports are local and the hook never writes to protocol stdout.
     rustphp_cli::diagnostics::install_panic_hook();
+    if let Some(code) = rustphp_ui::container_exec_helper_main() {
+        return exit(code);
+    }
     if let Some(code) = rustphp_ui::redirected_input_helper_main() {
         return exit(code);
     }

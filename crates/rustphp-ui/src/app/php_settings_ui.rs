@@ -33,16 +33,18 @@ enum AddKind {
     Wsl,
     Ssh,
     Vagrant,
+    ContainerExec,
 }
 
 impl AddKind {
-    const ALL: [AddKind; 6] = [
+    const ALL: [AddKind; 7] = [
         AddKind::Local,
         AddKind::Docker,
         AddKind::Compose,
         AddKind::Wsl,
         AddKind::Ssh,
         AddKind::Vagrant,
+        AddKind::ContainerExec,
     ];
     fn label(self) -> &'static str {
         match self {
@@ -52,6 +54,7 @@ impl AddKind {
             AddKind::Wsl => "WSL",
             AddKind::Ssh => "SSH",
             AddKind::Vagrant => "Vagrant",
+            AddKind::ContainerExec => "Running container",
         }
     }
 }
@@ -71,6 +74,7 @@ struct AddForm {
     volumes: String,
     compose_run: bool,
     project_scope: bool,
+    workspace_root: String,
 }
 
 impl AddForm {
@@ -131,6 +135,22 @@ impl AddForm {
                 },
                 ..Default::default()
             }),
+            AddKind::ContainerExec => {
+                PhpTarget::ContainerExec(rustphp_project::php::ContainerExecTarget {
+                    container_id: self.target.trim().into(),
+                    context: if self.extra.trim().is_empty() {
+                        "default".into()
+                    } else {
+                        self.extra.trim().into()
+                    },
+                    daemon_host: self.options.trim().into(),
+                    docker: None,
+                    user: None,
+                    workspace_root: self.workspace_root.trim().into(),
+                    workspace_local: root.to_path_buf(),
+                    control_php: php.clone(),
+                })
+            }
             AddKind::Vagrant => PhpTarget::Vagrant(VagrantTarget {
                 vagrantfile_dir: if self.target.trim().is_empty() {
                     root.to_path_buf()
@@ -380,6 +400,7 @@ impl IdeApp {
                     AddKind::Wsl => (Some(("Distribution:", crate::i18n::tr_static("default distribution"))), Some(("User:", crate::i18n::tr_static("default WSL user"))), None),
                     AddKind::Ssh => (Some(("Host:", "example.com")), Some(("User:", "deploy")), Some(("Port:", "22"))),
                     AddKind::Vagrant => (Some(("Vagrantfile directory:", "project root")), None, Some(("Machine:", "default"))),
+                    AddKind::ContainerExec => (Some(("Container ID:", "full immutable 64-character ID")),Some(("Docker context:","default")),Some(("Docker daemon endpoint:","unix:///var/run/docker.sock"))),
                 };
                 field(
                     ui,
@@ -396,6 +417,7 @@ impl IdeApp {
                 if let Some((label, hint)) = options {
                     field(ui, label, &mut form.options, hint);
                 }
+                if form.kind == AddKind::ContainerExec {field(ui,"Workspace folder in container:",&mut form.workspace_root,"/workspaces/project");}
                 if form.kind == AddKind::Docker {
                     ui.horizontal(|ui| {
                         let label = ui.label(tr_static("Volumes:"));
@@ -806,6 +828,21 @@ impl IdeApp {
                     changed = true;
                 }
             });
+            if let PhpTarget::ContainerExec(container) = &mut interpreter.target {
+                container.control_php = interpreter.php.clone();
+                ui.monospace(format!(
+                    "{} · {}",
+                    container.container_id, container.context
+                ));
+                ui.horizontal(|ui| {
+                    ui.label(tr_static("Execution user (blank uses container default):"));
+                    let mut user = container.user.clone().unwrap_or_default();
+                    if ui.text_edit_singleline(&mut user).lost_focus() {
+                        container.user = (!user.trim().is_empty()).then(|| user.trim().into());
+                        changed = true;
+                    }
+                });
+            }
             if let PhpTarget::Docker(docker) = &mut interpreter.target {
                 ui.label(tr_static("Docker volumes (host → container):"));
                 let mut remove = None;

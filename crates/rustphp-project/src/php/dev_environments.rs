@@ -9,6 +9,18 @@ use std::path::{Path, PathBuf};
 use super::model::{InterpreterScope, PhpInterpreter};
 use super::remote::{ComposeMode, ComposeTarget, PathMapping, PhpTarget};
 
+/// Configuration discovery never reads an unbounded project file.
+pub(super) fn read_configuration(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(1024 * 1024 + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() <= 1024 * 1024).then_some(text)
+}
+
 /// Where Sail mounts the application.
 pub const SAIL_APP_ROOT: &str = "/var/www/html";
 
@@ -92,8 +104,8 @@ pub fn compose_services(yaml: &str) -> Vec<(String, String)> {
 /// Compose file with a service built from Sail's runtimes.
 pub fn detect_sail(root: &Path) -> Option<DevEnvironment> {
     let installed = root.join("vendor/bin/sail").exists()
-        || std::fs::read_to_string(root.join("composer.json"))
-            .is_ok_and(|t| t.contains("\"laravel/sail\""));
+        || read_configuration(&root.join("composer.json"))
+            .is_some_and(|t| t.contains("\"laravel/sail\""));
     if !installed {
         return None;
     }
@@ -101,7 +113,7 @@ pub fn detect_sail(root: &Path) -> Option<DevEnvironment> {
         .iter()
         .map(|f| root.join(f))
         .find(|p| p.is_file())?;
-    let yaml = std::fs::read_to_string(&config).ok()?;
+    let yaml = read_configuration(&config)?;
     let services = compose_services(&yaml);
     let (service, body) = services
         .iter()
@@ -135,7 +147,7 @@ pub fn detect_sail(root: &Path) -> Option<DevEnvironment> {
 pub fn detect(root: &Path) -> Vec<DevEnvironment> {
     let mut out: Vec<DevEnvironment> = detect_sail(root).into_iter().collect();
     let ddev = root.join(".ddev/config.yaml");
-    if let Ok(text) = std::fs::read_to_string(&ddev) {
+    if let Some(text) = read_configuration(&ddev) {
         let php_version = text.lines().find_map(|l| {
             l.trim()
                 .strip_prefix("php_version:")
@@ -149,7 +161,7 @@ pub fn detect(root: &Path) -> Vec<DevEnvironment> {
         });
     }
     let lando = root.join(".lando.yml");
-    if let Ok(text) = std::fs::read_to_string(&lando) {
+    if let Some(text) = read_configuration(&lando) {
         let php_version = text.lines().find_map(|l| {
             l.trim()
                 .strip_prefix("php:")
@@ -167,7 +179,7 @@ pub fn detect(root: &Path) -> Vec<DevEnvironment> {
         root.join(".devcontainer/devcontainer.json"),
         root.join(".devcontainer.json"),
     ] {
-        let Ok(text) = std::fs::read_to_string(&candidate) else {
+        let Some(text) = read_configuration(&candidate) else {
             continue;
         };
         let lower = text.to_ascii_lowercase();

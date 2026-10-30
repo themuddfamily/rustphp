@@ -216,6 +216,12 @@ impl PhpInterpreter {
         } else {
             None
         };
+        if matches!(self.target, PhpTarget::ContainerExec(_))
+            && cwd.is_some()
+            && remote_cwd.is_none()
+        {
+            return Err("Container execution working directory has no mapping".into());
+        }
         remote_command_line(
             &self.target,
             RemoteLaunch {

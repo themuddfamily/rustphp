@@ -196,7 +196,11 @@ pub fn read_remote_snapshot_with_executor(
 ) -> Result<Vec<u8>> {
     if !matches!(
         interpreter.target,
-        PhpTarget::Ssh(_) | PhpTarget::Docker(_) | PhpTarget::Compose(_) | PhpTarget::Wsl(_)
+        PhpTarget::Ssh(_)
+            | PhpTarget::Docker(_)
+            | PhpTarget::ContainerExec(_)
+            | PhpTarget::Compose(_)
+            | PhpTarget::Wsl(_)
     ) {
         bail!("snapshot retrieval requires an SSH, Docker, Compose or WSL interpreter");
     }

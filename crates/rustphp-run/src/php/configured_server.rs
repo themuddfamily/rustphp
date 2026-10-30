@@ -372,3 +372,51 @@ mod tests {
         assert!(pending.browser_url().contains("debug_host=172.20.0.1"));
     }
 }
+
+#[cfg(test)]
+mod existing_container_server_tests {
+    use super::*;
+    #[test]
+    fn configured_server_uses_guarded_exec_without_container_creation_or_publish() {
+        let root = Path::new("/project");
+        let target = rustphp_project::php::ContainerExecTarget {
+            container_id: "b".repeat(64),
+            context: "default".into(),
+            daemon_host: "unix:///socket".into(),
+            docker: None,
+            user: None,
+            workspace_root: "/app".into(),
+            workspace_local: root.into(),
+            control_php: "php".into(),
+        };
+        let interpreter = rustphp_project::php::PhpInterpreter::remote(
+            "existing",
+            PhpTarget::ContainerExec(target),
+            "php",
+        );
+        let mut registry = super::super::PhpInterpreterRegistry::default();
+        registry.interpreters.interpreters.push(interpreter);
+        registry.project = Some("existing".into());
+        let mut spec = rustphp_project::configuration_types::ConfigurationSpec::new(
+            ConfigurationType::PhpBuiltInServer,
+        );
+        spec.host = "127.0.0.1".into();
+        spec.port = 8091;
+        spec.php.document_root = "public".into();
+        let mut cfg = RunConfig::default();
+        cfg.type_options = Some(spec);
+        let plan = plan(&cfg, &registry, root).unwrap().unwrap();
+        assert_eq!(
+            plan.command.args,
+            [rustphp_project::php::container_exec::HELPER_FLAG]
+        );
+        let payload = &plan.command.env[0].1;
+        assert!(payload.contains("server_args"));
+        assert!(payload.contains("/app/public"));
+        assert!(!plan
+            .command
+            .args
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "run" | "stop" | "rm")));
+    }
+}

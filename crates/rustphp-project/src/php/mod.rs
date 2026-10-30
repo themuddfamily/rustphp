@@ -2,7 +2,9 @@
 //! remote targets with path mappings, and the project language level.
 
 pub mod composer_autoload;
+pub mod container_exec;
 pub mod credentials;
+pub mod dev_environment_runtime;
 pub mod dev_environments;
 pub mod discovery;
 pub mod language_level;
@@ -24,6 +26,6 @@ pub use model::{
 pub use probe::{probe, probe_state, InterpreterState, PhpDebugger, PhpInfo};
 pub use project_settings::{PhpDebugSettings, PhpProjectSettings, PhpServer, PhpServerDebugger};
 pub use remote::{
-    CommandLine, ComposeMode, ComposeTarget, DockerTarget, PathMapping, PhpTarget, SshAuth,
-    SshTarget, VagrantTarget, WslTarget,
+    CommandLine, ComposeMode, ComposeTarget, ContainerExecTarget, DockerTarget, PathMapping,
+    PhpTarget, SshAuth, SshTarget, VagrantTarget, WslTarget,
 };

@@ -115,6 +115,11 @@ pub mod web_preview_server;
 /// Run as `GIT_ASKPASS`/`SSH_ASKPASS` by a git process of the IDE: forwards
 /// the prompt to the running IDE and returns the exit code (`None`: a normal
 /// start). The binary calls it before anything else.
+/// Hidden owned-container execution mode; dispatch before GUI/CLI logging.
+pub fn container_exec_helper_main() -> Option<i32> {
+    rustphp_project::php::container_exec::helper_main()
+}
+
 pub fn askpass_helper_main() -> Option<i32> {
     rustphp_vcs::askpass::helper_main()
 }
