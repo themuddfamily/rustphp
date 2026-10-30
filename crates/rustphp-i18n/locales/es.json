@@ -3022,5 +3022,9 @@
   "Static DI declarations; runtime interception is not inferred": "Declaraciones estáticas de DI; no se infiere la interceptación en ejecución",
   "Static build model; tasks run only after an explicit Run action.": "Modelo de compilación estático; las tareas solo se ejecutan tras una acción explícita de Ejecutar.",
   "Static value known": "Valor estático conocido",
-  "Undefined array offset": "Índice de matriz no definido"
+  "Undefined array offset": "Índice de matriz no definido",
+  "Go to super method": "Ir al supermétodo",
+  "Go to implementations": "Ir a las implementaciones",
+  "Open code review comment": "Abrir comentario de revisión de código",
+  "Show context actions": "Mostrar acciones contextuales"
 }

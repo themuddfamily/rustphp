@@ -2994,5 +2994,9 @@
   "Static DI declarations; runtime interception is not inferred": "静态 DI 声明；不推断运行时拦截",
   "Static build model; tasks run only after an explicit Run action.": "静态构建模型；仅在明确执行运行操作后才运行任务。",
   "Static value known": "静态值已知",
-  "Undefined array offset": "未定义的数组偏移量"
+  "Undefined array offset": "未定义的数组偏移量",
+  "Go to super method": "转到超方法",
+  "Go to implementations": "转到实现",
+  "Open code review comment": "打开代码审查评论",
+  "Show context actions": "显示上下文操作"
 }

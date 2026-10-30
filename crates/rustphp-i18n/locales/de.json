@@ -3008,5 +3008,9 @@
   "Static DI declarations; runtime interception is not inferred": "Statische DI-Deklarationen; Laufzeit-Interception wird nicht abgeleitet",
   "Static build model; tasks run only after an explicit Run action.": "Statisches Build-Modell; Aufgaben werden nur nach einer ausdrücklichen Ausführen-Aktion gestartet.",
   "Static value known": "Statischer Wert bekannt",
-  "Undefined array offset": "Undefinierter Array-Index"
+  "Undefined array offset": "Undefinierter Array-Index",
+  "Go to super method": "Gehe zu Supermethode",
+  "Go to implementations": "Zu Implementierungen",
+  "Open code review comment": "Code-Review-Kommentar öffnen",
+  "Show context actions": "Kontextaktionen anzeigen"
 }

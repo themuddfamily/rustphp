@@ -2994,5 +2994,9 @@
   "Static DI declarations; runtime interception is not inferred": "静的な DI 宣言です。実行時のインターセプションは推論しません",
   "Static build model; tasks run only after an explicit Run action.": "静的なビルドモデルです。タスクは明示的な実行操作の後にのみ実行されます。",
   "Static value known": "静的な値は既知",
-  "Undefined array offset": "未定義の配列オフセット"
+  "Undefined array offset": "未定義の配列オフセット",
+  "Go to super method": "スーパーメソッドへ移動",
+  "Go to implementations": "実装へ移動",
+  "Open code review comment": "コードレビューのコメントを開く",
+  "Show context actions": "コンテキストアクションの表示"
 }

@@ -2994,5 +2994,9 @@
   "Static DI declarations; runtime interception is not inferred": "정적 DI 선언입니다. 런타임 가로채기는 추론하지 않습니다",
   "Static build model; tasks run only after an explicit Run action.": "정적 빌드 모델입니다. 명시적으로 실행한 경우에만 작업이 실행됩니다.",
   "Static value known": "정적 값을 알고 있음",
-  "Undefined array offset": "정의되지 않은 배열 오프셋"
+  "Undefined array offset": "정의되지 않은 배열 오프셋",
+  "Go to super method": "슈퍼 메서드로 이동",
+  "Go to implementations": "구현으로 이동",
+  "Open code review comment": "코드 리뷰 댓글 열기",
+  "Show context actions": "컨텍스트 액션 표시"
 }
