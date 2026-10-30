@@ -259,3 +259,30 @@ fn coalesce_comments_and_rhs_laziness_are_preserved() {
     assert_eq!(result.matches("fallback()").count(), 1);
     assert!(result.contains("$a ??= fallback()"));
 }
+
+#[test]
+fn coalesce_uses_evaluated_read_facts_without_weakening_native_array_proof() {
+    for source in [
+        "<?php function f(array $data) { $data[0] = $data<|>[0] ?? 1; }",
+        "<?php $data = ['key' => null]; $data['key'] = $data<|>['key'] ?? nextValue();",
+    ] {
+        assert!(apply(source, (7, 4), COALESCE).contains("??="));
+    }
+    absent(
+        "<?php $data = []; $data = new ArrayObject; $data[0] = $data<|>[0] ?? 1;",
+        (7, 4),
+        COALESCE,
+    );
+}
+
+#[test]
+fn named_arguments_accept_nested_parenthesized_fresh_receivers_once() {
+    let result = apply(
+        "<?php class Service { function target($a, $b) {} } ((new Service))->target(b: second(), a<|>: first());",
+        (8, 0), NAMED,
+    );
+    assert_eq!(result.matches("new Service").count(), 1);
+    assert_eq!(result.matches("second()").count(), 1);
+    assert_eq!(result.matches("first()").count(), 1);
+    assert!(result.contains("target(...(static function"));
+}
