@@ -8,18 +8,19 @@ struct Token {
     at: usize,
 }
 #[derive(Clone, Debug)]
-struct Expr {
-    kind: E,
-    at: usize,
+pub(in crate::php::symfony) struct Expr {
+    pub(in crate::php::symfony) kind: E,
+    pub(in crate::php::symfony) at: usize,
 }
 #[derive(Clone, Debug)]
-enum E {
+pub(in crate::php::symfony) enum E {
     Literal(Value),
     Var(String),
     Name(String),
     Array(Vec<(Option<Expr>, Expr)>),
     New(String, Vec<(Option<String>, Expr)>),
     Member(Box<Expr>, String, Vec<(Option<String>, Expr)>),
+    Call(Box<Expr>, Vec<(Option<String>, Expr)>),
     Static(String, String, Vec<(Option<String>, Expr)>),
     Concat(Box<Expr>, Box<Expr>),
     Equal(Box<Expr>, Box<Expr>, bool),
@@ -27,7 +28,7 @@ enum E {
     Unknown,
 }
 #[derive(Clone, Debug)]
-enum Stmt {
+pub(in crate::php::symfony) enum Stmt {
     Assign(String, Expr),
     Expr(Expr),
     Return(Expr),
@@ -194,7 +195,10 @@ impl Parser {
                 kind = E::Unknown;
                 break;
             }
-            if self.eat("->") || self.eat("?->") {
+            if self.eat("(") {
+                let args = self.args(")");
+                kind = E::Call(Box::new(Expr { kind, at }), args);
+            } else if self.eat("->") || self.eat("?->") {
                 let method = self.take().text;
                 if !self.eat("(") {
                     kind = E::Unknown;
@@ -432,7 +436,7 @@ impl Eval<'_> {
         }
         match &expr.kind {
             E::Literal(value) => Runtime::Data(value.clone()),
-            E::Unknown => self.unknown(),
+            E::Unknown | E::Call(..) => self.unknown(),
             E::Var(name) => self.vars.get(name).cloned().unwrap_or(Runtime::Unknown),
             E::Name(name) => match name.as_str() {
                 "__DIR__" => Runtime::Data(Value::String(
@@ -971,7 +975,7 @@ fn controller(value: &Value) -> Option<String> {
         _ => None,
     }
 }
-fn names(text: &str) -> (String, BTreeMap<String, String>) {
+pub(in crate::php::symfony) fn names(text: &str) -> (String, BTreeMap<String, String>) {
     let mut namespace = String::new();
     let mut aliases = BTreeMap::new();
     // Top-level use declarations (including grouped and aliased imports).
@@ -1010,6 +1014,12 @@ fn names(text: &str) -> (String, BTreeMap<String, String>) {
             .map(|t| t.text(text))
             .collect::<Vec<_>>()
             .join(" ");
+        let function_use = words.starts_with("function ");
+        let words = if function_use {
+            words.trim_start_matches("function ").to_string()
+        } else {
+            words
+        };
         let (prefix, body) = if let Some((prefix, body)) = words.split_once('{') {
             (
                 prefix.replace(' ', ""),
@@ -1020,7 +1030,16 @@ fn names(text: &str) -> (String, BTreeMap<String, String>) {
         };
         for part in body.split(',') {
             let parts: Vec<_> = part.split_whitespace().collect();
-            if parts.is_empty() || matches!(parts[0], "function" | "const") {
+            if parts.is_empty() || parts[0] == "const" {
+                continue;
+            }
+            let function = function_use || parts[0] == "function";
+            let parts = if parts[0] == "function" {
+                &parts[1..]
+            } else {
+                &parts[..]
+            };
+            if parts.is_empty() {
                 continue;
             }
             let full = format!("{prefix}{}", parts[0])
@@ -1031,7 +1050,14 @@ fn names(text: &str) -> (String, BTreeMap<String, String>) {
             } else {
                 full.rsplit('\\').next().unwrap_or("").to_string()
             };
-            aliases.insert(alias, full);
+            aliases.insert(
+                if function {
+                    format!("function {alias}")
+                } else {
+                    alias
+                },
+                full,
+            );
         }
     }
     (namespace, aliases)
@@ -1507,4 +1533,46 @@ fn annotation_methods(args: &str) -> Vec<String> {
     re.captures_iter(&rest[..end])
         .map(|m| m[1].into())
         .collect()
+}
+
+pub(in crate::php::symfony) fn script(text: &str) -> (Vec<Stmt>, bool) {
+    let (tokens, errors) = php::tokenize(text);
+    let tokens = tokens
+        .into_iter()
+        .filter(|t| {
+            !t.kind.is_trivia()
+                && !matches!(
+                    t.kind,
+                    PhpTokenKind::OpenTag | PhpTokenKind::CloseTag | PhpTokenKind::InlineHtml
+                )
+        })
+        .map(|t| Token {
+            text: t.text(text).into(),
+            at: usize::from(t.range.start()),
+        })
+        .collect();
+    let mut parser = Parser {
+        tokens,
+        at: 0,
+        depth: 0,
+    };
+    (parser.statements(false), !errors.is_empty())
+}
+pub(in crate::php::symfony) fn expression(text: &str) -> Expr {
+    let code = format!("<?php {text}");
+    let (tokens, _) = php::tokenize(&code);
+    let tokens = tokens
+        .into_iter()
+        .filter(|t| !t.kind.is_trivia() && t.kind != PhpTokenKind::OpenTag)
+        .map(|t| Token {
+            text: t.text(&code).into(),
+            at: usize::from(t.range.start()).saturating_sub(6),
+        })
+        .collect();
+    Parser {
+        tokens,
+        at: 0,
+        depth: 0,
+    }
+    .expr()
 }

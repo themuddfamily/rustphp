@@ -3,10 +3,10 @@
 //! XmlFileLoader, PhpFileLoader, Loader/Configurator/{Routing,Collection,Import}Configurator.
 //! https://github.com/symfony/routing/tree/7.4/Loader
 //! Legacy builders: https://github.com/symfony/symfony/blob/3.4/src/Symfony/Component/Routing/RouteCollectionBuilder.php
-mod php;
+pub(super) mod php;
 #[cfg(test)]
 mod tests;
-mod xml;
+pub(super) mod xml;
 use super::{Location, Route, SymfonySettings};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -207,7 +207,7 @@ fn dedup(routes: Vec<Route>) -> Vec<Route> {
 /// Static loader metadata: environment and additional explicit routing entrypoints.
 /// Additional paths may be relative or absolute. Bundle aliases map `@Alias/...`
 /// to a configured import root; arbitrary service/expression resources stay unknown.
-pub fn load(root: &Path, settings: &SymfonySettings, overlays: &[(PathBuf, String)]) -> Inventory {
+fn capture_graph(root: &Path, settings: &SymfonySettings, overlays: &[(PathBuf, String)]) -> Graph {
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut graph = Graph {
         root: root.clone(),
@@ -321,6 +321,11 @@ pub fn load(root: &Path, settings: &SymfonySettings, overlays: &[(PathBuf, Strin
             }
         }
     }
+    graph
+}
+pub fn load(root: &Path, settings: &SymfonySettings, overlays: &[(PathBuf, String)]) -> Inventory {
+    let mut graph = capture_graph(root, settings, overlays);
+    let root = graph.root.clone();
     let config = root.join("config");
     let mut entries: Vec<_> = graph
         .files
@@ -998,5 +1003,97 @@ fn yaml(path: &Path, text: &str, env: &str, inventory: &mut Inventory) -> Vec<En
             ));
             Vec::new()
         }
+    }
+}
+
+/// Shared bounded source-capture seam for Symfony's static DI loader.
+pub(super) struct StaticSources {
+    graph: Graph,
+}
+impl StaticSources {
+    pub(super) fn new(
+        root: &Path,
+        settings: &SymfonySettings,
+        overlays: &[(PathBuf, String)],
+        aliases: &BTreeMap<String, String>,
+    ) -> Self {
+        let mut settings = settings.clone();
+        settings.route_import_roots = aliases.clone();
+        Self {
+            graph: capture_graph(root, &settings, overlays),
+        }
+    }
+    pub(super) fn root(&self) -> &Path {
+        &self.graph.root
+    }
+    pub(super) fn environment(&self) -> &str {
+        &self.graph.env
+    }
+    pub(super) fn files(&self) -> &BTreeMap<PathBuf, String> {
+        &self.graph.files
+    }
+    pub(super) fn text(&self, path: &Path) -> Option<String> {
+        self.graph.files.get(path).cloned()
+    }
+    pub(super) fn expand(
+        &mut self,
+        from: &Path,
+        resource: &str,
+        exclude: &[String],
+        optional: bool,
+    ) -> Vec<PathBuf> {
+        if resource.len() > 4096 || exclude.len() > 32 || exclude.iter().any(|s| s.len() > 4096) {
+            self.graph
+                .problem("Service import exceeds static capture limits".into());
+            return Vec::new();
+        }
+        let resource = resource.replace("%kernel.project_dir%", &self.graph.root.to_string_lossy());
+        let path = if let Some(alias) = resource.strip_prefix('@') {
+            let (alias, rest) = alias.split_once('/').unwrap_or((alias, ""));
+            self.graph.aliases.get(alias).map(|root| root.join(rest))
+        } else if resource.contains('%') || resource.contains("://") {
+            None
+        } else {
+            Some(from.parent().unwrap_or(&self.graph.root).join(&resource))
+        };
+        let Some(path) = path else {
+            self.graph
+                .problem(format!("Unresolved service resource {resource}"));
+            return Vec::new();
+        };
+        let path = normalize(&self.graph.root, &path);
+        let path = self.graph.capture_target(&path, optional);
+        let pattern = path.to_string_lossy();
+        let targets: Vec<_> = self
+            .graph
+            .files
+            .keys()
+            .filter(|candidate| {
+                (if pattern.contains(['*', '?', '{']) {
+                    glob(&pattern, &candidate.to_string_lossy())
+                } else {
+                    *candidate == &path || candidate.starts_with(&path)
+                }) && !exclude.iter().any(|excluded| {
+                    let excluded = normalize(
+                        &self.graph.root,
+                        &from.parent().unwrap_or(&self.graph.root).join(excluded),
+                    );
+                    glob(&excluded.to_string_lossy(), &candidate.to_string_lossy())
+                        || candidate.starts_with(&excluded)
+                })
+            })
+            .cloned()
+            .collect();
+        if targets.is_empty() && !optional {
+            self.graph
+                .problem(format!("No service resource matches {resource}"));
+        }
+        targets
+    }
+    pub(super) fn problems(&self) -> (bool, Vec<String>) {
+        (
+            self.graph.inventory.incomplete,
+            self.graph.inventory.errors.clone(),
+        )
     }
 }
