@@ -135,6 +135,16 @@ pub(super) struct PhpInspections {
     pub(super) other_files: Vec<CrossFileIntention>,
 }
 
+impl PhpInspections {
+    pub(super) fn reset_framework_snapshot(&mut self) {
+        self.db = None;
+        self.shown = None;
+        if let Some((_, _, _, _, job)) = self.job.take() {
+            job.cancel();
+        }
+    }
+}
+
 /// Inspects `path` (the overlay text is set by the caller) with parser errors.
 /// `explicit`: an inspection run by name keeps its problems even when it
 /// is off by default.
@@ -195,6 +205,7 @@ impl IdeApp {
     /// The PHP semantic database over the current PHP index (None while the
     /// first index is being built).
     pub(super) fn php_index_db(&mut self) -> Option<Arc<PhpDb>> {
+        self.sync_symfony_semantic_snapshot();
         let build = self.php_index.current()?;
         let trusted = !self.project_safe_mode();
         let generation = self.php_index.generation() * 2 + u64::from(trusted);
@@ -210,6 +221,9 @@ impl IdeApp {
             Arc::new(rustphp_semantic::php::WithoutMeta(source))
         };
         let db = Arc::new(PhpDb::new(source));
+        for extension in self.php_framework_extensions() {
+            db.add_extension(extension);
+        }
         self.php_inspections.db = Some((generation, db.clone()));
         Some(db)
     }
@@ -318,6 +332,7 @@ impl IdeApp {
         now: f64,
         dictionary: Option<Arc<rustphp_spell::Dictionary>>,
     ) {
+        self.sync_symfony_semantic_snapshot();
         let blade_custom = if self
             .tabs
             .get(i)

@@ -48,6 +48,7 @@ impl IdeApp {
         if self.symfony.semantic_stamp != stamp {
             self.symfony.semantic_stamp = stamp;
             self.php_native.reset();
+            self.php_inspections.reset_framework_snapshot();
         }
     }
 
