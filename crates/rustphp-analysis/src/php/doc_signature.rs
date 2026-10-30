@@ -97,6 +97,28 @@ fn tags(doc: &str, start: TextSize, names: &NameContext) -> Vec<Tag> {
     }
     result
 }
+// Order and type errors can coexist on one tag. The inspection dispatcher
+// deduplicates code+range, so give a type error its own precise contract span.
+fn type_range(tag: &Tag, names: &NameContext) -> TextRange {
+    let Some(label_end) = tag.text.find(char::is_whitespace) else {
+        return tag.range;
+    };
+    let input = tag.text[label_end..].trim_start();
+    let start = tag.text.len() - input.len();
+    let Some((_, length)) = rustphp_semantic::php::types::parse_doc_type(input, names) else {
+        return tag.range;
+    };
+    // Continuations are normalized for parsing; only the first physical line
+    // has offsets directly represented by this tag's source range.
+    let available = usize::from(tag.range.len());
+    if start >= available {
+        return tag.range;
+    }
+    TextRange::new(
+        tag.range.start() + TextSize::new(start as u32),
+        tag.range.start() + TextSize::new((start + length).min(available) as u32),
+    )
+}
 fn effective(tags: &[Tag], index: usize) -> bool {
     let tag = &tags[index];
     // Match the parser's last-prefixed-wins policy; a plain portability tag
@@ -276,7 +298,7 @@ impl Cx<'_> {
                         } else {
                             format!("@param '${}'", tag.name.as_deref().unwrap_or(""))
                         };
-                        issues.push((tag.range,format!("PHPDoc {label} type '{before}' is incompatible with the native declaration"),true));
+                        issues.push((type_range(tag, &names),format!("PHPDoc {label} type '{before}' is incompatible with the native declaration"),true));
                     }
                 }
             }

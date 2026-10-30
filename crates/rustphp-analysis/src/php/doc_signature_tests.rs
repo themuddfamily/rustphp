@@ -70,6 +70,20 @@ function target(int $first,int $second=2,string $third='x'):int{return 1;}
                 && p.diagnostic.message.contains("incompatible")),
         "{problems:?}"
     );
+    let incompatible = problems
+        .iter()
+        .find(|problem| {
+            problem.diagnostic.message.contains("@param '$first'")
+                && problem.diagnostic.message.contains("incompatible")
+        })
+        .unwrap();
+    assert_eq!(
+        &code[std::ops::Range::<usize>::from(incompatible.diagnostic.range)],
+        "string"
+    );
+    assert!(problems
+        .iter()
+        .any(|problem| problem.diagnostic.message.contains("declaration order")));
     let fix = problems
         .iter()
         .flat_map(|p| &p.fixes)
