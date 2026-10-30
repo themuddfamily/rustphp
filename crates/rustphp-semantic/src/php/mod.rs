@@ -30,6 +30,8 @@ pub mod postfix;
 pub mod query;
 pub mod signature;
 pub mod structural;
+pub mod symfony_di;
+pub mod symfony_forms;
 pub mod twig;
 pub mod types;
 pub mod usages;

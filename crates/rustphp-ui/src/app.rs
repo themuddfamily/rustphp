@@ -308,6 +308,7 @@ mod php_save_commit_ui;
 mod php_settings_ui;
 mod php_smart_keys_ui;
 mod php_status;
+mod php_symfony_forms_ui;
 mod php_symfony_ui;
 mod php_test_ui;
 mod plugin_runtime;
