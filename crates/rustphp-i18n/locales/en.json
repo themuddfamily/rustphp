@@ -3066,5 +3066,21 @@
   "Place the caret on a function, method or closure": "Place the caret on a function, method or closure",
   "Native PHP call hierarchy is partial; query limits were reached": "Native PHP call hierarchy is partial; query limits were reached",
   "Dynamic or unresolved calls are omitted": "Dynamic or unresolved calls are omitted",
-  "PHP sources changed; refresh the call hierarchy": "PHP sources changed; refresh the call hierarchy"
+  "PHP sources changed; refresh the call hierarchy": "PHP sources changed; refresh the call hierarchy",
+  "Eloquent Entity Diagram": "Eloquent Entity Diagram",
+  "Model": "Model",
+  "Pivot table": "Pivot table",
+  "Through model": "Through model",
+  "Morph type": "Morph type",
+  "Show Eloquent Entity Diagram": "Show Eloquent Entity Diagram",
+  "PHPDoc type references": "PHPDoc type references",
+  "String and callable references": "String and callable references",
+  "Potential references (unresolved / ambiguous)": "Potential references (unresolved / ambiguous)",
+  "Potential references are candidates, not proof of symbol identity.": "Potential references are candidates, not proof of symbol identity.",
+  "Potential reference search is incomplete.": "Potential reference search is incomplete.",
+  "Potential references": "Potential references",
+  "Unresolved receiver": "Unresolved receiver",
+  "Ambiguous receiver": "Ambiguous receiver",
+  "Unresolved callable": "Unresolved callable",
+  "Dynamic method name": "Dynamic method name"
 }

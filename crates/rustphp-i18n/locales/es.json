@@ -3080,5 +3080,21 @@
   "Place the caret on a function, method or closure": "Coloque el cursor en una función, método o cierre",
   "Native PHP call hierarchy is partial; query limits were reached": "La jerarquía de llamadas nativa de PHP es parcial; se alcanzaron los límites de consulta",
   "Dynamic or unresolved calls are omitted": "Se omiten las llamadas dinámicas o sin resolver",
-  "PHP sources changed; refresh the call hierarchy": "Las fuentes PHP han cambiado; actualice la jerarquía de llamadas"
+  "PHP sources changed; refresh the call hierarchy": "Las fuentes PHP han cambiado; actualice la jerarquía de llamadas",
+  "Eloquent Entity Diagram": "Diagrama de entidades de Eloquent",
+  "Model": "Modelo",
+  "Pivot table": "Tabla intermedia",
+  "Through model": "Modelo intermedio",
+  "Morph type": "Tipo polimórfico",
+  "Show Eloquent Entity Diagram": "Mostrar diagrama de entidades de Eloquent",
+  "PHPDoc type references": "Referencias de tipos PHPDoc",
+  "String and callable references": "Referencias de cadenas e invocables",
+  "Potential references (unresolved / ambiguous)": "Referencias potenciales (sin resolver o ambiguas)",
+  "Potential references are candidates, not proof of symbol identity.": "Las referencias potenciales son candidatas, no una prueba de identidad del símbolo.",
+  "Potential reference search is incomplete.": "La búsqueda de referencias potenciales está incompleta.",
+  "Potential references": "Referencias potenciales",
+  "Unresolved receiver": "Receptor sin resolver",
+  "Ambiguous receiver": "Receptor ambiguo",
+  "Unresolved callable": "Invocable sin resolver",
+  "Dynamic method name": "Nombre de método dinámico"
 }

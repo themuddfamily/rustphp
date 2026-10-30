@@ -3052,5 +3052,21 @@
   "Place the caret on a function, method or closure": "関数、メソッド、またはクロージャにキャレットを置いてください",
   "Native PHP call hierarchy is partial; query limits were reached": "クエリの上限に達したため、ネイティブ PHP 呼び出し階層は一部のみ表示されています",
   "Dynamic or unresolved calls are omitted": "動的な呼び出しや未解決の呼び出しは省略されます",
-  "PHP sources changed; refresh the call hierarchy": "PHP ソースが変更されました。呼び出し階層を更新してください"
+  "PHP sources changed; refresh the call hierarchy": "PHP ソースが変更されました。呼び出し階層を更新してください",
+  "Eloquent Entity Diagram": "Eloquent エンティティ図",
+  "Model": "モデル",
+  "Pivot table": "中間テーブル",
+  "Through model": "中間モデル",
+  "Morph type": "ポリモーフィック型",
+  "Show Eloquent Entity Diagram": "Eloquent エンティティ図を表示",
+  "PHPDoc type references": "PHPDoc の型参照",
+  "String and callable references": "文字列と callable の参照",
+  "Potential references (unresolved / ambiguous)": "参照候補（未解決・曖昧）",
+  "Potential references are candidates, not proof of symbol identity.": "参照候補は候補であり、同じシンボルであることの証明ではありません。",
+  "Potential reference search is incomplete.": "参照候補の検索は不完全です。",
+  "Potential references": "参照候補",
+  "Unresolved receiver": "未解決のレシーバー",
+  "Ambiguous receiver": "曖昧なレシーバー",
+  "Unresolved callable": "未解決の callable",
+  "Dynamic method name": "動的なメソッド名"
 }
