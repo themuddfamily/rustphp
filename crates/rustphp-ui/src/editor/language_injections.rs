@@ -350,6 +350,7 @@ pub(crate) fn discover_in(
 }
 /// Injections of a PHP file (strings, heredocs; see
 /// `rustphp_analysis::php::injections`), minus disabled languages.
+#[cfg(test)]
 pub(crate) fn discover_php(
     source: &str,
     preferences: &rustphp_settings::editor_pages::Preferences,
