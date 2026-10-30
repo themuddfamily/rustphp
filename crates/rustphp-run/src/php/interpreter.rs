@@ -288,7 +288,16 @@ pub fn bind_launch_owned(
         } else {
             // Do not debug the server itself or every request; the browser
             // supplies the trigger for the request being debugged.
+            for name in ["XDEBUG_TRIGGER", "XDEBUG_SESSION", "QUERY_STRING"] {
+                config.env.remove(name);
+            }
+            if let Some(config) = config.env.get_mut("XDEBUG_CONFIG") {
+                *config = config.replace("remote_autostart=1", "remote_autostart=0");
+            }
             for arg in &mut php_args {
+                if arg == "-dxdebug.remote_autostart=1" {
+                    *arg = "-dxdebug.remote_autostart=0".into();
+                }
                 if arg == "-dxdebug.start_with_request=yes" {
                     *arg = "-dxdebug.start_with_request=trigger".into();
                 }
