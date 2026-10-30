@@ -97,11 +97,11 @@ fn runtime_scope(
     path: &Path,
     root: &PhpSyntaxNode,
     node: &PhpSyntaxNode,
-    source: &str,
+    classes: (&str, &str),
     kind_: MemberKind,
     name: &str,
-    target: &str,
 ) -> Option<String> {
+    let (source, target) = classes;
     let selected = ws.db.member(&PhpType::named(source), kind_, name)?;
     if selected.location.path == path
         && node
@@ -555,7 +555,7 @@ fn code_references(
                 if raw.eq_ignore_ascii_case("static") && !source_final {
                     return Err("Late-bound static references require a final source class".into());
                 }
-                let from = runtime_scope(ws, path, root, &node, source, kind_, name, target);
+                let from = runtime_scope(ws, path, root, &node, (source, target), kind_, name);
                 if !visible(ws, visibility, target, from.as_deref()) {
                     return Err(format!(
                         "Moving {name} would make a {} reference inaccessible",
@@ -1249,7 +1249,7 @@ fn literal_references(
             token
                 .parent()
                 .as_ref()
-                .and_then(|node| runtime_scope(ws, path, root, node, source, kind_, name, target))
+                .and_then(|node| runtime_scope(ws, path, root, node, (source, target), kind_, name))
                 .as_deref(),
         ) {
             return Err("A moved callable/string reference would lose member visibility".into());
@@ -1342,7 +1342,7 @@ fn literal_references(
                 ws,
                 visibility,
                 target,
-                runtime_scope(ws, path, root, &node, source, kind_, name, target).as_deref(),
+                runtime_scope(ws, path, root, &node, (source, target), kind_, name).as_deref(),
             ) {
                 return Err(
                     "Moving the member would make a callable/reflection reference inaccessible"
@@ -1362,15 +1362,11 @@ fn words(text: &str) -> Vec<((usize, usize), &str)> {
     while let Some((start, character)) = chars.next() {
         if matches!(character, '\'' | '"') {
             let mut escaped = false;
-            while let Some((_, next)) = chars.next() {
+            for (_, next) in chars.by_ref() {
                 if next == character && !escaped {
                     break;
                 }
-                if next == '\\' && !escaped {
-                    escaped = true;
-                } else {
-                    escaped = false;
-                }
+                escaped = next == '\\' && !escaped;
             }
             continue;
         }

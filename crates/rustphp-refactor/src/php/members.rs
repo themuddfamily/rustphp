@@ -241,8 +241,10 @@ pub fn pull_up_with_members(
         path,
         &text,
         &member,
-        &source_fqn,
-        target,
+        relocation::RelocationClasses {
+            source: &source_fqn,
+            target,
+        },
         &selected,
         !(kind(&member) == Some(N::MethodDecl) && (target_is_interface || make_abstract)),
     )?;
@@ -414,8 +416,18 @@ pub fn push_down(
         let Some(sub_text) = ws.text(&sub_path) else {
             continue;
         };
-        let relocated =
-            relocation::relocate(ws, path, &text, &member, &fqn, sub, &[name.clone()], true)?;
+        let relocated = relocation::relocate(
+            ws,
+            path,
+            &text,
+            &member,
+            relocation::RelocationClasses {
+                source: &fqn,
+                target: sub,
+            },
+            std::slice::from_ref(&name),
+            true,
+        )?;
         let body = relocation::dedent_relocated(&text, range, &relocated);
         insert_member(&mut edits, &sub_path, &sub_text, &node, &body)?;
     }
