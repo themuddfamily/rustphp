@@ -21,6 +21,7 @@ pub struct Configuration {
     pub php: PhpStyle,
     pub outer_language: String,
     pub directives: Vec<String>,
+    pub registry: Vec<rustphp_syntax::blade::CustomDirective>,
     file: PathBuf,
     scope: String,
 }
@@ -50,6 +51,7 @@ impl Configuration {
             outer_language: &self.outer_language,
             range,
             php_directives: &self.directives,
+            custom_directives: &self.registry,
         };
         let Some(ranges) = ranges else {
             return rustphp_format::template::format(source, &options(None))
@@ -185,21 +187,24 @@ pub fn configuration(
     if !style.enabled {
         return Err("Template formatting is disabled by Code Style".into());
     }
-    let (outer_language, directives) = if let Some(root) = &root {
-        let directives = if language == Language::Blade {
-            let settings = rustphp_project::php::blade::BladeSettings::read(root)?;
-            settings
-                .custom_directives
-                .into_iter()
-                .filter(|d| d.php_arguments)
-                .flat_map(|d| std::iter::once(d.name).chain(d.branch))
-                .collect()
+    let registry = if let Some(root) = &root {
+        if language == Language::Blade {
+            rustphp_project::php::blade::BladeSettings::read(root)?.custom_directives
         } else {
             Vec::new()
-        };
-        (outer_language(root, file)?, directives)
+        }
     } else {
-        ("html".into(), Vec::new())
+        Vec::new()
+    };
+    let directives = registry
+        .iter()
+        .filter(|d| d.php_arguments)
+        .flat_map(|d| std::iter::once(d.name.clone()).chain(d.branch.clone()))
+        .collect();
+    let outer_language = if let Some(root) = &root {
+        outer_language(root, file)?
+    } else {
+        "html".into()
     };
     Ok(Configuration {
         language,
@@ -207,6 +212,7 @@ pub fn configuration(
         php,
         outer_language,
         directives,
+        registry,
         file: file.to_path_buf(),
         scope: effective.code_style.reformat_scope.clone(),
     })

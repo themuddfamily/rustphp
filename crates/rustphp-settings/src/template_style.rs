@@ -16,6 +16,10 @@ pub struct TemplateStyle {
     pub continuation_indent: usize,
     pub format_embedded_php: bool,
     pub format_outer_data: bool,
+    /// Opt-in: reindent existing markup/data lines and template block bodies.
+    /// Preserve remains the default because markup whitespace is rendered data.
+    pub reindent_outer: bool,
+    pub outer_indent: usize,
 }
 impl Default for TemplateStyle {
     fn default() -> Self {
@@ -30,6 +34,8 @@ impl Default for TemplateStyle {
             continuation_indent: 4,
             format_embedded_php: true,
             format_outer_data: true,
+            reindent_outer: false,
+            outer_indent: 2,
         }
     }
 }
@@ -61,6 +67,7 @@ impl TemplateStyle {
             "wrap_expressions" => Some(&mut self.wrap_expressions),
             "format_embedded_php" => Some(&mut self.format_embedded_php),
             "format_outer_data" => Some(&mut self.format_outer_data),
+            "reindent_outer" => Some(&mut self.reindent_outer),
             _ => None,
         };
         if let Some(target) = target {
@@ -71,6 +78,12 @@ impl TemplateStyle {
             return false;
         }
         match key {
+            "outer_indent" => {
+                if let Ok(value) = value.parse::<usize>() {
+                    self.outer_indent = value.clamp(1, 16);
+                    return true;
+                }
+            }
             "right_margin" => {
                 if let Ok(value) = value.parse::<usize>() {
                     self.right_margin = value.clamp(20, 4096);

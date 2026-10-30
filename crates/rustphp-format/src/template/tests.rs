@@ -14,6 +14,7 @@ fn formatted(
         outer_language: outer,
         range,
         php_directives: &[],
+        custom_directives: &[],
     };
     let once = format(source, &options)?;
     if range.is_none() {
@@ -214,6 +215,7 @@ fn custom_php_argument_contract_is_explicit_and_unknown_payloads_stay_exact() {
         outer_language: "text",
         range: None,
         php_directives: &names,
+        custom_directives: &[],
     };
     let once = format(source, &options).unwrap();
     assert!(once.contains("@feature($value + 1)"), "{once}");

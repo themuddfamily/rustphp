@@ -77,15 +77,17 @@ impl IdeApp {
         let php = self.php_style_for(path);
         let outer = self.template_format_outer(path)?;
         let mut php_directives = Vec::new();
+        let mut custom_directives = Vec::new();
         if language == rustphp_format::template::Language::Blade {
             if let Some(project) = &self.project {
-                for directive in rustphp_project::php::blade::BladeSettings::load(&project.root)
-                    .custom_directives
-                {
+                custom_directives =
+                    rustphp_project::php::blade::BladeSettings::read(&project.root)?
+                        .custom_directives;
+                for directive in &custom_directives {
                     if directive.php_arguments {
-                        php_directives.push(directive.name);
-                        if let Some(branch) = directive.branch {
-                            php_directives.push(branch);
+                        php_directives.push(directive.name.clone());
+                        if let Some(branch) = &directive.branch {
+                            php_directives.push(branch.clone());
                         }
                     }
                 }
@@ -98,6 +100,7 @@ impl IdeApp {
             outer_language: &outer,
             range,
             php_directives: &php_directives,
+            custom_directives: &custom_directives,
         };
         rustphp_format::template::edits(source, &options).map_err(|e| e.to_string())
     }

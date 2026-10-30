@@ -1,7 +1,12 @@
 //! Native template code formatting with opaque outer-language islands. Rendered
 //! text, comments, raw regions and whitespace-control delimiters retain bytes.
-//! Only verified PHP/Twig code whitespace and verified HTML tag trivia change.
+//! Preserve policy keeps markup text exact. Opt-in outer layout reindents
+//! existing markup/template lines while protecting raw and trim-sensitive data.
+//! Structured/code outer languages use masked islands and token/value checks.
 mod blade;
+mod outer;
+mod outer_code;
+mod outer_layout;
 mod twig;
 use rustphp_core::{TextRange, TextSize};
 use rustphp_settings::{php_style::PhpStyle, template_style::TemplateStyle};
@@ -11,6 +16,7 @@ pub enum Language {
     Blade,
     Twig,
 }
+#[derive(Clone, Copy)]
 pub struct Options<'a> {
     pub language: Language,
     pub style: &'a TemplateStyle,
@@ -18,6 +24,7 @@ pub struct Options<'a> {
     pub outer_language: &'a str,
     pub range: Option<TextRange>,
     pub php_directives: &'a [String],
+    pub custom_directives: &'a [rustphp_syntax::blade::CustomDirective],
 }
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -85,9 +92,12 @@ fn protected(source: &str) -> Vec<Range<usize>> {
     }
     out
 }
-fn html(source: &str, islands: &[Range<usize>], options: &Options<'_>) -> Result<String, Error> {
+fn html_tags(
+    source: &str,
+    islands: &[Range<usize>],
+    options: &Options<'_>,
+) -> Result<String, Error> {
     if !options.style.format_outer_data
-        || !matches!(options.outer_language, "html" | "xml" | "HTML" | "XML")
         || options.range.is_some()
         || source.contains("@formatter:off")
     {
@@ -145,12 +155,33 @@ fn html(source: &str, islands: &[Range<usize>], options: &Options<'_>) -> Result
     }
     Ok(rendered)
 }
+fn html(source: &str, islands: &[Range<usize>], options: &Options<'_>) -> Result<String, Error> {
+    outer::format(source, islands, options)
+}
+fn mapped_options<'a>(options: &Options<'a>, edits: &[Edit]) -> Options<'a> {
+    let mut mapped = *options;
+    if let Some(range) = options.range {
+        let delta: isize = edits
+            .iter()
+            .map(|e| e.text.len() as isize - (e.range.end - e.range.start) as isize)
+            .sum();
+        mapped.range = Some(TextRange::new(
+            range.start(),
+            TextSize::from((usize::from(range.end()) as isize + delta) as u32),
+        ));
+    }
+    mapped
+}
 pub fn format(source: &str, options: &Options<'_>) -> Result<String, Error> {
     if source.len() > 128 * 1024 || source.contains('\0') {
         return Err(Error::Budget);
     }
     if !options.style.enabled {
         return Ok(source.into());
+    }
+    if options.language == Language::Blade {
+        rustphp_syntax::blade::validate_directives(options.custom_directives)
+            .map_err(Error::Syntax)?;
     }
     let result = match options.language {
         Language::Blade => blade::format(source, options),
@@ -195,5 +226,7 @@ pub fn edits(source: &str, options: &Options<'_>) -> Result<Vec<crate::php::PhpE
         text: output[start..output.len() - suffix].into(),
     }])
 }
+#[cfg(test)]
+mod outer_tests;
 #[cfg(test)]
 mod tests;
