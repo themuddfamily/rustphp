@@ -14,10 +14,10 @@ use crate::style::{self, Decision, StyleResolver};
 
 /// Masks used when `-mask` is not given.
 #[cfg(feature = "python")]
-pub const DEFAULT_MASKS: &[&str] = &["*.php", "*.phtml", "*.inc", "*.py", "*.pyi"];
-/// Default file masks (PHP only without the `python` feature).
+pub const DEFAULT_MASKS: &[&str] = &["*.php", "*.phtml", "*.inc", "*.twig", "*.py", "*.pyi"];
+/// Default file masks for PHP and native templates without Python.
 #[cfg(not(feature = "python"))]
-pub const DEFAULT_MASKS: &[&str] = &["*.php", "*.phtml", "*.inc"];
+pub const DEFAULT_MASKS: &[&str] = &["*.php", "*.phtml", "*.inc", "*.twig"];
 
 /// An encoding forced with `-charset`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -184,10 +184,10 @@ pub fn format_file(
     resolver: &mut StyleResolver,
     dry: bool,
 ) -> Outcome {
-    // The default PHP build must not even decode Python or other non-PHP files.
+    // The default build only decodes PHP and native Blade/Twig templates.
     #[cfg(not(feature = "python"))]
-    if !crate::php_format::is_php(path) {
-        return Outcome::Skipped("not a PHP file".into());
+    if !crate::php_format::is_php(path) && crate::template_format::language(path).is_none() {
+        return Outcome::Skipped("not a PHP or Blade/Twig template file".into());
     }
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
@@ -206,6 +206,31 @@ pub fn format_file(
         Ok(d) => d,
         Err(e) => return Outcome::Failed(e),
     };
+    // Blade must be routed before the PHP suffix check.
+    if crate::template_format::language(path).is_some() {
+        let configuration = match resolver.template_configuration(path) {
+            Ok(configuration) => configuration,
+            Err(reason) => return Outcome::Skipped(reason),
+        };
+        let formatted = match configuration.format(&text) {
+            Ok(formatted) => formatted,
+            Err(error) => return Outcome::Failed(error),
+        };
+        if formatted == text {
+            return Outcome::AlreadyFormatted;
+        }
+        if dry {
+            return Outcome::NeedsReformatting;
+        }
+        let out = match encode(&formatted, how) {
+            Ok(bytes) => bytes,
+            Err(error) => return Outcome::Failed(error),
+        };
+        return match std::fs::write(path, out) {
+            Ok(()) => Outcome::Formatted,
+            Err(error) => Outcome::Failed(format!("cannot write: {error}")),
+        };
+    }
     if crate::php_format::is_php(path) {
         let style = match resolver.php_style(path) {
             Ok(style) => style,
@@ -404,6 +429,7 @@ pub fn run(args: &FormatArgs, settings: Settings, out: &mut dyn Write, err: &mut
     };
     let mut resolver = StyleResolver::new(settings, style_file, args.allow_defaults);
     resolver.php_style_file = php_style_file;
+    resolver.template_style_file = args.settings.clone();
     let mut summary = Summary::default();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let verb = if args.dry { "Checking" } else { "Formatting" };

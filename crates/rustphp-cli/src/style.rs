@@ -365,6 +365,7 @@ pub struct StyleResolver {
     /// Parsed formatter configuration per (directory, tool) (`None`: none there).
     tool_configs: HashMap<(PathBuf, String), Option<(PathBuf, toml::Table)>>,
     /// A `-s` PHP code style (rustphp XML, `.editorconfig`, settings).
+    pub template_style_file: Option<PathBuf>,
     pub php_style_file: Option<rustphp_settings::php_style::PhpStyle>,
 }
 
@@ -376,7 +377,25 @@ impl StyleResolver {
             allow_defaults,
             tool_configs: HashMap::new(),
             php_style_file: None,
+            template_style_file: None,
         }
+    }
+
+    pub fn template_configuration(
+        &self,
+        file: &Path,
+    ) -> Result<crate::template_format::Configuration, String> {
+        let fixed = match &self.style_file {
+            Some(StyleFile::Settings(settings)) => Some(settings.as_ref()),
+            _ => None,
+        };
+        crate::template_format::configuration(
+            file,
+            &self.settings,
+            fixed,
+            self.template_style_file.as_deref(),
+            self.allow_defaults,
+        )
     }
 
     /// The PHP code style for `file` (see [`crate::php_format`]).
