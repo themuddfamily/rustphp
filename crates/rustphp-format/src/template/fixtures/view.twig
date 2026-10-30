@@ -1,0 +1,14 @@
+<div  class = "{{type}}">
+   Hello  {{name~'!'}} !
+	Literal indentation stays here.
+{%if active and ready%}
+<span  title = 'ok'>{{name|upper}}</span>
+{%endif%}
+{%for item in items%}
+{{-item.name-}}
+{%endfor%}
+{# comment {{ untouched }} #}
+{% verbatim %}
+<div  class = "raw">{{ raw }}</div>
+{% endverbatim %}
+</div>

@@ -39,6 +39,7 @@ pub mod other_vcs;
 pub mod path_variables;
 pub mod persist;
 pub mod php_style;
+pub mod template_style;
 pub mod plugins;
 pub mod profiler;
 pub mod project_directory;
@@ -647,6 +648,8 @@ pub struct CodeStyleSettings {
     pub python: python_style::PythonStyle,
     /// Settings › Editor › Code Style › PHP.
     pub php: php_style::PhpStyle,
+    pub blade: template_style::TemplateStyle,
+    pub twig: template_style::TemplateStyle,
     pub languages: std::collections::BTreeMap<String, code_style_schemes::LanguageStyle>,
     /// all | changed | vcs (HEAD-relative current document ranges).
     pub reformat_scope: String,
@@ -688,6 +691,8 @@ impl Default for CodeStyleSettings {
             use_black_default: false,
             python: Default::default(),
             php: Default::default(),
+            blade: Default::default(),
+            twig: Default::default(),
             languages: Default::default(),
             reformat_scope: "all".into(),
             formatter_markers: false,

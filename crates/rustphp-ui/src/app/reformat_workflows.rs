@@ -593,6 +593,9 @@ impl IdeApp {
         Ok(())
     }
     pub(super) fn request_reformat(&mut self, force_dialog: bool) {
+        if self.template_reformat_active(!force_dialog) {
+            return;
+        }
         // PHP: the native formatter is the default (no language-server or
         // dialog round trip); Reformat File formats the whole file.
         if let Some(index) = self.active_php_tab() {
@@ -1283,6 +1286,9 @@ impl IdeApp {
 #[cfg(not(feature = "python"))]
 impl IdeApp {
     pub(super) fn request_reformat(&mut self, force_dialog: bool) {
+        if self.template_reformat_active(!force_dialog) {
+            return;
+        }
         if let Some(index) = self.active_php_tab() {
             if force_dialog {
                 self.php_reformat(index, false);
