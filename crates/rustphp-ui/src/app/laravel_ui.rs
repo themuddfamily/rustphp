@@ -31,6 +31,8 @@ pub(super) struct LaravelUi {
     index: Option<(u64, Arc<LaravelIndex>)>,
     checked: Option<Instant>,
     generation: u64,
+    support_key: u64,
+    validation: Option<(u64, Arc<laravel::validation::Index>)>,
     /// `(document identity, version, index generation)` the inspections ran for.
     inspected: Option<(rustphp_text::DocumentId, u64, u64)>,
     artisan: ArtisanPopup,
@@ -67,17 +69,25 @@ fn files_stamp(root: &Path) -> u64 {
         "config",
         "routes",
         "lang",
-        "resources/lang",
-        "resources/views",
-        "app/Providers",
+        "resources",
+        "public",
+        "app",
+        "bootstrap",
     ]
     .iter()
     .map(|d| root.join(d))
     .collect();
-    let mut files: Vec<PathBuf> = [".env", ".env.example", "composer.json", "composer.lock"]
-        .iter()
-        .map(|f| root.join(f))
-        .collect();
+    let mut files: Vec<PathBuf> = [
+        ".env",
+        ".env.example",
+        "composer.json",
+        "composer.lock",
+        "webpack.mix.js",
+        "vendor/laravel/framework/src/Illuminate/Validation/Concerns/ValidatesAttributes.php",
+    ]
+    .iter()
+    .map(|f| root.join(f))
+    .collect();
     let mut budget = 20_000usize;
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -188,6 +198,54 @@ impl IdeApp {
             .map(|(_, index)| index.clone())
     }
 
+    fn laravel_validation_index(
+        &mut self,
+        overlays: &[(PathBuf, String)],
+    ) -> Option<Arc<laravel::validation::Index>> {
+        use std::hash::{Hash, Hasher};
+        let project = self.laravel_project()?;
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        project.root.hash(&mut hash);
+        self.laravel_ui
+            .index
+            .as_ref()
+            .map(|(stamp, _)| stamp)
+            .hash(&mut hash);
+        for (path, text) in overlays {
+            let known_definition = self
+                .laravel_ui
+                .validation
+                .as_ref()
+                .is_some_and(|(_, index)| index.rules.iter().any(|rule| &rule.file == path));
+            if path.starts_with(project.root.join("app/Providers"))
+                || path.starts_with(project.root.join("bootstrap"))
+                || path.starts_with(project.root.join("routes"))
+                || path.ends_with("Validation/Concerns/ValidatesAttributes.php")
+                || text.contains("extend")
+                || known_definition
+            {
+                path.hash(&mut hash);
+                text.hash(&mut hash);
+            }
+        }
+        let key = hash.finish();
+        if self
+            .laravel_ui
+            .validation
+            .as_ref()
+            .is_none_or(|(current, _)| *current != key)
+        {
+            self.laravel_ui.validation = Some((
+                key,
+                Arc::new(laravel::validation::Index::build(&project.root, overlays)),
+            ));
+        }
+        self.laravel_ui
+            .validation
+            .as_ref()
+            .map(|(_, index)| index.clone())
+    }
+
     /// The key string at `offset` of the active PHP file or Blade template.
     fn laravel_key_at(&self, offset: usize) -> Option<context::KeyContext> {
         let tab = self.tabs.get(self.active?)?;
@@ -215,15 +273,58 @@ impl IdeApp {
             return false;
         }
         let caret = usize::from(self.tabs[index].state.primary().head());
-        let Some(ctx) = self.laravel_key_at(caret) else {
-            return false;
-        };
         let Some(laravel) = self.laravel_index() else {
             return false;
         };
-        let start = usize::from(ctx.range.start());
-        let typed = &self.tabs[index].state.doc.text()[start..caret.max(start)];
-        let items = key_proposals(&laravel, ctx.kind, typed);
+        let text = self.tabs[index].state.doc.text();
+        let (start, items) = if self.tabs[index].state.language == Language::Php {
+            if let Some(rule) = laravel::validation::at(&text, caret) {
+                let overlays = self.frontend_source_overlays();
+                let Some(rules) = self.laravel_validation_index(&overlays) else {
+                    return false;
+                };
+                let start = usize::from(rule.range.start());
+                let typed = &text[start..caret];
+                let items = rules
+                    .rules
+                    .iter()
+                    .filter(|rule| rule.name.starts_with(typed))
+                    .take(500)
+                    .map(|rule| CompletionItem {
+                        label: rule.name.as_str().into(),
+                        insert: rule.name.clone(),
+                        detail: if rule.custom {
+                            "Laravel custom validation rule"
+                        } else {
+                            "Laravel validation rule"
+                        }
+                        .into(),
+                        kind: CompletionKind::Function,
+                        caret_offset: None,
+                        priority: 0,
+                    })
+                    .collect();
+                (start, items)
+            } else {
+                let Some(ctx) = self.laravel_key_at(caret) else {
+                    return false;
+                };
+                let start = usize::from(ctx.range.start());
+                (
+                    start,
+                    key_proposals(&laravel, ctx.kind, &text[start..caret.max(start)]),
+                )
+            }
+        } else {
+            let Some(ctx) = self.laravel_key_at(caret) else {
+                return false;
+            };
+            let start = usize::from(ctx.range.start());
+            (
+                start,
+                key_proposals(&laravel, ctx.kind, &text[start..caret.max(start)]),
+            )
+        };
         if items.is_empty() {
             return explicit;
         }
@@ -253,6 +354,29 @@ impl IdeApp {
     /// or a facade method.
     pub(super) fn laravel_navigation(&mut self, offset: TextSize) -> bool {
         let offset = usize::from(offset);
+        if let Some(tab) = self
+            .active
+            .and_then(|index| self.tabs.get(index))
+            .filter(|tab| tab.state.language == Language::Php)
+        {
+            if let Some(context) = laravel::validation::at(&tab.state.doc.text(), offset) {
+                let overlays = self.frontend_source_overlays();
+                if let Some(index) = self.laravel_validation_index(&overlays) {
+                    if let Some(rule) = index
+                        .find(&context.name)
+                        .filter(|rule| !rule.file.as_os_str().is_empty())
+                    {
+                        self.navigate_to(&rule.file, rule.range);
+                        return true;
+                    }
+                }
+                self.set_status(format!(
+                    "No static declaration for validation rule '{}'",
+                    context.name
+                ));
+                return true;
+            }
+        }
         if let Some(ctx) = self.laravel_key_at(offset) {
             let Some(laravel) = self.laravel_index() else {
                 return false;
@@ -425,6 +549,21 @@ impl IdeApp {
         let Some(laravel) = self.laravel_index() else {
             return;
         };
+        let overlays = self.frontend_source_overlays();
+        let rules = self.laravel_validation_index(&overlays);
+        {
+            use std::hash::{Hash, Hasher};
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            for (path, text) in &overlays {
+                path.hash(&mut hash);
+                text.hash(&mut hash);
+            }
+            let support_key = hash.finish();
+            if self.laravel_ui.support_key != support_key {
+                self.laravel_ui.support_key = support_key;
+                self.laravel_ui.generation += 1;
+            }
+        }
         let tab = &mut self.tabs[i];
         let key = (
             tab.state.doc.identity(),
@@ -441,8 +580,19 @@ impl IdeApp {
         } else {
             context::key_strings(&text)
         };
+        let extra = if tab.state.language == Language::Php {
+            rules
+                .map(|rules| rules.problems(&laravel::validation::contexts(&text)))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let diagnostics = laravel::problems(&laravel, &keys)
             .into_iter()
+            .chain(extra)
+            .chain(rustphp_semantic::php::frontend::asset_problems(
+                &root, &text, &overlays,
+            ))
             .map(|p| {
                 let severity = if p.message.starts_with("Route") || p.message.starts_with("View") {
                     rustphp_core::Severity::Warning

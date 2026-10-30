@@ -758,6 +758,23 @@ impl IdeApp {
             .filter(|c| !c.is_empty())
     }
 
+    /// Unsaved source/manifest bytes shared by completion, navigation and diagnostics.
+    pub(super) fn frontend_source_overlays(&self) -> Vec<(PathBuf, String)> {
+        let root = self.project_root();
+        self.tabs
+            .iter()
+            .filter(|tab| {
+                !tab.state.is_large_file() && usize::from(tab.state.doc.len()) <= 2 * 1024 * 1024
+            })
+            .filter_map(|tab| {
+                let path = tab.state.path.as_ref()?;
+                path.starts_with(&root)
+                    .then(|| (path.clone(), tab.state.doc.text()))
+            })
+            .take(128)
+            .collect()
+    }
+
     /// Completion of `package.json` versions, asset paths, Inertia pages,
     /// Alpine attributes and Tailwind classes. False elsewhere.
     pub(super) fn open_frontend_completion(&mut self, explicit: bool) -> bool {
@@ -820,7 +837,8 @@ impl IdeApp {
         }
         let root = self.project_root();
         if matches!(language, Language::Php | Language::Blade | Language::Twig) {
-            if let Some(asset) = frontend::asset_at(&text, caret) {
+            if let Some(query) = frontend::asset_query_at(&text, caret) {
+                let asset = &query.reference;
                 let prefix = &text[asset.range.start..caret.max(asset.range.start)];
                 let detail = match asset.kind {
                     AssetKind::Vite => "Vite",
@@ -828,12 +846,13 @@ impl IdeApp {
                     AssetKind::Public => "public/",
                     AssetKind::InertiaPage => "Inertia page",
                 };
-                let items = frontend::candidates(&root, asset.kind)
-                    .into_iter()
-                    .filter(|c| c.contains(prefix))
-                    .take(1000)
-                    .map(|c| mk(c, detail, CompletionKind::Variable))
-                    .collect();
+                let items =
+                    frontend::candidates_for_query(&root, &query, &self.frontend_source_overlays())
+                        .into_iter()
+                        .filter(|c| c.contains(prefix))
+                        .take(1000)
+                        .map(|c| mk(c, detail, CompletionKind::Variable))
+                        .collect();
                 return self.show_frontend_items(i, items, asset.range.start, explicit);
             }
         }
@@ -966,18 +985,20 @@ impl IdeApp {
         ) {
             return false;
         }
-        let Some(asset) = frontend::asset_at(&text, offset) else {
+        let Some(query) = frontend::asset_query_at(&text, offset) else {
             return false;
         };
         let root = self.project_root();
-        let targets: Vec<features::Location> = frontend::resolve(&root, &asset)
-            .into_iter()
-            .map(|p| features::Location {
-                path: p,
-                range: TextRange::empty(TextSize::new(0)),
-                is_stub: false,
-            })
-            .collect();
+        let asset = &query.reference;
+        let targets: Vec<features::Location> =
+            frontend::resolve_query(&root, &query, &self.frontend_source_overlays())
+                .into_iter()
+                .map(|p| features::Location {
+                    path: p,
+                    range: TextRange::empty(TextSize::new(0)),
+                    is_stub: false,
+                })
+                .collect();
         self.navigate_locations(targets, &format!("'{}' not found", asset.name));
         true
     }
