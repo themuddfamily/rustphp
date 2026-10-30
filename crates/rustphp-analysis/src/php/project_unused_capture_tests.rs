@@ -1440,7 +1440,7 @@ fn archived_xml_and_documentation_are_not_executed_as_php_sources() {
     write(
         dir.path(),
         "src/include-doc.php",
-        "<?php include 'phar://tool.phar/README.md';",
+        "<?php include 'phar://test.phar/README.md';",
     );
     // A reachable attempt to execute a data member is unresolved, never proof
     // that the documentation contains no additional PHP declarations.
