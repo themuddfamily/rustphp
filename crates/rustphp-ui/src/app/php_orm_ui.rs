@@ -21,9 +21,10 @@ use crate::i18n::tr_static;
 pub(super) struct OrmUi {
     root: Option<PathBuf>,
     dev_import: dev_interpreter_ui::State,
-    eloquent: Option<Arc<Eloquent>>,
+    pub(super) eloquent: Option<Arc<Eloquent>>,
     doctrine: Option<Arc<Doctrine>>,
     meta: Option<Arc<LaravelMeta>>,
+    pub(super) schema: php_eloquent_schema_ui::State,
 }
 
 /// Whether the project uses Doctrine ORM.
@@ -37,10 +38,10 @@ pub(super) fn uses_doctrine(root: &Path) -> bool {
 impl IdeApp {
     /// The semantic-model extensions of the open project: Eloquent and the
     /// container typing for Laravel, Doctrine when installed, and fresh Symfony DI.
-    pub(super) fn php_framework_extensions(&mut self) -> Vec<Arc<dyn PhpExtension>> {
+    pub(super) fn ensure_php_framework_extensions(&mut self) {
         let root = self.project_root();
-        if self.orm_ui.root.as_ref() != Some(&root) {
-            let laravel = self.laravel_project().is_some();
+        let laravel = self.laravel_project().is_some();
+        if self.orm_ui.root.as_ref() != Some(&root) || self.orm_ui.eloquent.is_some() != laravel {
             let dev_import = std::mem::take(&mut self.orm_ui.dev_import);
             self.orm_ui = OrmUi {
                 root: Some(root.clone()),
@@ -48,8 +49,16 @@ impl IdeApp {
                 eloquent: laravel.then(|| Arc::new(Eloquent::new(&root))),
                 doctrine: uses_doctrine(&root).then(|| Arc::new(Doctrine::new(&root))),
                 meta: laravel.then(|| Arc::new(LaravelMeta::load(&root))),
+                schema: Default::default(),
             };
+            self.php_native.reset();
+            self.php_inspections.reset_framework_snapshot();
         }
+    }
+
+    pub(super) fn php_framework_extensions(&mut self) -> Vec<Arc<dyn PhpExtension>> {
+        self.ensure_php_framework_extensions();
+        self.sync_eloquent_cached_schema();
         let mut out: Vec<Arc<dyn PhpExtension>> = Vec::new();
         if let Some(e) = &self.orm_ui.eloquent {
             out.push(e.clone());
@@ -71,6 +80,7 @@ impl IdeApp {
     pub(super) fn reset_php_framework_extensions(&mut self) {
         self.orm_ui = OrmUi::default();
         self.php_native.reset();
+        self.php_inspections.reset_framework_snapshot();
     }
 
     /// The ORM name string at `offset` of the active PHP editor.

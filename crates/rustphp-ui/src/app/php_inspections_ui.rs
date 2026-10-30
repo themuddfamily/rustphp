@@ -205,6 +205,7 @@ impl IdeApp {
     /// The PHP semantic database over the current PHP index (None while the
     /// first index is being built).
     pub(super) fn php_index_db(&mut self) -> Option<Arc<PhpDb>> {
+        self.sync_eloquent_cached_schema();
         self.sync_symfony_semantic_snapshot();
         let build = self.php_index.current()?;
         let trusted = !self.project_safe_mode();
@@ -333,6 +334,7 @@ impl IdeApp {
         dictionary: Option<Arc<rustphp_spell::Dictionary>>,
     ) {
         self.sync_symfony_semantic_snapshot();
+        self.sync_eloquent_cached_schema();
         let blade_custom = if self
             .tabs
             .get(i)

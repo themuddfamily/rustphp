@@ -9,6 +9,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
 };
+type SchemaCatalogs<'a> = Vec<(&'a Source, Vec<&'a [Object]>)>;
 #[derive(Default)]
 pub(super) struct DatabaseWorkspace {
     pub model: Workspace,
@@ -28,6 +29,7 @@ pub(super) struct DatabaseWorkspace {
     pub search: String,
     pub schema_filter: String,
     pub objects: HashMap<u64, Vec<Object>>,
+    pub schema_revision: u64,
     pub table: Option<Object>,
     pub filter: String,
     pub order: String,
@@ -166,6 +168,7 @@ impl DatabaseWorkspace {
         self.active = None;
         self.selected = None;
         self.objects.clear();
+        self.schema_revision = self.schema_revision.wrapping_add(1);
         self.table = None;
         self.changes.clear();
         self.url_text.clear();
@@ -221,6 +224,7 @@ impl DatabaseWorkspace {
                     }
                     Reply::Catalog(objects) => {
                         self.objects.insert(console.owner.id, objects);
+                        self.schema_revision = self.schema_revision.wrapping_add(1);
                     }
                     Reply::Done(text) => {
                         if console.submitted > 0
@@ -1007,6 +1011,39 @@ impl DbPanel {
     }
 }
 impl DbPanel {
+    /// Cached metadata only: this accessor never creates or refreshes a session.
+    pub(crate) fn database_schema_catalogs(&self, root: &Path) -> (u64, SchemaCatalogs<'_>) {
+        if self.workspace.root.as_deref() != Some(root) {
+            return (0, Vec::new());
+        }
+        let rows = self
+            .workspace
+            .model
+            .sources
+            .iter()
+            .map(|source| {
+                let catalogs = self
+                    .workspace
+                    .owners
+                    .iter()
+                    .filter(|console| {
+                        console.owner.source == *source
+                            && console.owner.alive()
+                            && !console.owner.stopping
+                    })
+                    .filter_map(|console| {
+                        self.workspace
+                            .objects
+                            .get(&console.owner.id)
+                            .map(Vec::as_slice)
+                    })
+                    .collect();
+                (source, catalogs)
+            })
+            .collect();
+        (self.workspace.schema_revision, rows)
+    }
+
     pub(crate) fn database_diagram_snapshot(&self) -> Result<(String, Vec<Object>), String> {
         let console = self
             .workspace

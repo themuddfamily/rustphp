@@ -743,7 +743,9 @@ impl IdeApp {
             }
             self.laravel_ui.detected = None;
             self.laravel_ui.checked = None;
+            self.reset_php_framework_extensions();
         }
+        self.eloquent_schema_settings_ui(ui, &root);
         match self.laravel_project() {
             Some(project) => {
                 let routes = self.laravel_endpoints().len();
