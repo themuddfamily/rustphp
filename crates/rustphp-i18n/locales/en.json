@@ -2936,5 +2936,7 @@
   "Doctrine entity": "Doctrine entity",
   "Symfony environment": "Symfony environment",
   "Service entrypoints": "Service entrypoints",
-  "Service import roots": "Service import roots"
+  "Service import roots": "Service import roots",
+  "Laravel custom validation rule": "Laravel custom validation rule",
+  "Laravel validation rule": "Laravel validation rule"
 }

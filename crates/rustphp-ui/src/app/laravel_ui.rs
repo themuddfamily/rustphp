@@ -294,9 +294,9 @@ impl IdeApp {
                         label: rule.name.as_str().into(),
                         insert: rule.name.clone(),
                         detail: if rule.custom {
-                            "Laravel custom validation rule"
+                            crate::i18n::tr_static("Laravel custom validation rule")
                         } else {
-                            "Laravel validation rule"
+                            crate::i18n::tr_static("Laravel validation rule")
                         }
                         .into(),
                         kind: CompletionKind::Function,

@@ -2922,5 +2922,7 @@
   "Doctrine entity": "Doctrine 엔티티",
   "Symfony environment": "Symfony 환경",
   "Service entrypoints": "서비스 진입점",
-  "Service import roots": "서비스 가져오기 루트"
+  "Service import roots": "서비스 가져오기 루트",
+  "Laravel custom validation rule": "Laravel 사용자 지정 유효성 검사 규칙",
+  "Laravel validation rule": "Laravel 유효성 검사 규칙"
 }

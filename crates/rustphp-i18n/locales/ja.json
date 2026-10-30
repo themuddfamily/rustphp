@@ -2922,5 +2922,7 @@
   "Doctrine entity": "Doctrine エンティティ",
   "Symfony environment": "Symfony 環境",
   "Service entrypoints": "サービスのエントリーポイント",
-  "Service import roots": "サービスのインポートルート"
+  "Service import roots": "サービスのインポートルート",
+  "Laravel custom validation rule": "Laravel カスタムバリデーションルール",
+  "Laravel validation rule": "Laravel バリデーションルール"
 }

@@ -2936,5 +2936,7 @@
   "Doctrine entity": "Doctrine-Entität",
   "Symfony environment": "Symfony-Umgebung",
   "Service entrypoints": "Service-Einstiegspunkte",
-  "Service import roots": "Service-Importwurzeln"
+  "Service import roots": "Service-Importwurzeln",
+  "Laravel custom validation rule": "Benutzerdefinierte Laravel-Validierungsregel",
+  "Laravel validation rule": "Laravel-Validierungsregel"
 }

@@ -2950,5 +2950,7 @@
   "Doctrine entity": "Entidad de Doctrine",
   "Symfony environment": "Entorno de Symfony",
   "Service entrypoints": "Puntos de entrada de servicios",
-  "Service import roots": "Raíces de importación de servicios"
+  "Service import roots": "Raíces de importación de servicios",
+  "Laravel custom validation rule": "Regla de validación personalizada de Laravel",
+  "Laravel validation rule": "Regla de validación de Laravel"
 }

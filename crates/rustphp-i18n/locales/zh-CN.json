@@ -2922,5 +2922,7 @@
   "Doctrine entity": "Doctrine 实体",
   "Symfony environment": "Symfony 环境",
   "Service entrypoints": "服务入口",
-  "Service import roots": "服务导入根目录"
+  "Service import roots": "服务导入根目录",
+  "Laravel custom validation rule": "Laravel 自定义验证规则",
+  "Laravel validation rule": "Laravel 验证规则"
 }
