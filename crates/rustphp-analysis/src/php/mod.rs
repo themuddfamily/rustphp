@@ -23,6 +23,7 @@ mod level;
 mod meta_editor;
 mod metadata;
 mod namespaces;
+mod probable_bugs;
 pub mod project;
 pub mod project_unused;
 pub mod project_unused_capture;
@@ -431,6 +432,7 @@ impl<'a> Cx<'a> {
             }
             self.type_checks(node);
             self.smells(node);
+            self.probable_bugs(node);
             self.language_level(node);
             self.doc_checks(node);
             self.generic_variance_checks(node);
