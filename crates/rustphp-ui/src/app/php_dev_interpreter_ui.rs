@@ -103,7 +103,7 @@ impl IdeApp {
                         .first()
                         .and_then(|c| match &c.interpreter.target {
                             rustphp_project::php::PhpTarget::ContainerExec(target) => {
-                                target.user.clone()
+                                target.declared_user().map(str::to_string)
                             }
                             _ => None,
                         })
@@ -231,7 +231,9 @@ impl IdeApp {
                 .candidates
                 .get(self.orm_ui.dev_import.selected)
                 .and_then(|c| match &c.interpreter.target {
-                    rustphp_project::php::PhpTarget::ContainerExec(target) => target.user.clone(),
+                    rustphp_project::php::PhpTarget::ContainerExec(target) => {
+                        target.declared_user().map(str::to_string)
+                    }
                     _ => None,
                 })
                 .unwrap_or_default();
@@ -307,7 +309,7 @@ impl IdeApp {
         else {
             return Err("Not a running-container interpreter".into());
         };
-        target.user = (!user.trim().is_empty()).then(|| user.trim().into());
+        target.set_declared_user(&user);
         candidate.interpreter.validate()?;
         let mut registry = rustphp_project::php::PhpInterpreters::load(Some(&root));
         let base = candidate.interpreter.name.clone();

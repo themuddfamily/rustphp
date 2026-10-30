@@ -837,9 +837,9 @@ impl IdeApp {
                 ));
                 ui.horizontal(|ui| {
                     ui.label(tr_static("Execution user (blank uses container default):"));
-                    let mut user = container.user.clone().unwrap_or_default();
+                    let mut user = container.declared_user().unwrap_or_default().to_string();
                     if ui.text_edit_singleline(&mut user).lost_focus() {
-                        container.user = (!user.trim().is_empty()).then(|| user.trim().into());
+                        container.set_declared_user(&user);
                         changed = true;
                     }
                 });

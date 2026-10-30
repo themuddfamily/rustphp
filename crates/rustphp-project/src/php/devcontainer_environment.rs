@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Environment {
+    /// Unresolved identity declaration; resolved only during authorized execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_user: Option<String>,
     #[serde(default)]
     pub remote_env: BTreeMap<String, Option<String>>,
     #[serde(default = "default_probe")]
@@ -13,6 +16,7 @@ pub struct Environment {
 impl Default for Environment {
     fn default() -> Self {
         Self {
+            execution_user: None,
             remote_env: BTreeMap::new(),
             user_env_probe: default_probe(),
         }
@@ -69,10 +73,17 @@ impl Environment {
                 }
             }
         }
+        let selected_user = remote_user.or(container_user);
+        result.execution_user = selected_user.clone();
         result.validate()?;
-        Ok((result, remote_user.or(container_user)))
+        Ok((result, selected_user))
     }
     pub fn validate(&self) -> Result<(), String> {
+        if self.execution_user.as_ref().is_some_and(|value| {
+            value.is_empty() || value.len() > 4096 || value.chars().any(char::is_control)
+        }) {
+            return Err("Invalid Dev Container execution user declaration".into());
+        }
         if !matches!(
             self.user_env_probe.as_str(),
             "none" | "interactiveShell" | "loginShell" | "loginInteractiveShell"
@@ -96,6 +107,25 @@ impl Environment {
             }
         }
         Ok(())
+    }
+    pub fn resolve_user(
+        &self,
+        target: &super::remote::ContainerExecTarget,
+        container: &BTreeMap<String, String>,
+        local: impl Fn(&str) -> Option<String>,
+    ) -> Result<Option<String>, String> {
+        self.validate()?;
+        let user = self
+            .execution_user
+            .as_ref()
+            .map(|value| substitute(value, target, container, &local))
+            .transpose()?;
+        if let Some(user) = &user {
+            let mut checked = target.clone();
+            checked.user = Some(user.clone());
+            checked.validate()?;
+        }
+        Ok(user)
     }
     pub fn resolve(
         &self,

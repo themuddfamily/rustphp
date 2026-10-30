@@ -141,8 +141,11 @@ fn metadata(mut command: Command) -> Result<serde_json::Value, String> {
         .map_err(|_| "Cannot verify configured container identity".to_string())?;
     serde_json::from_slice(&bytes).map_err(|_| "Invalid container identity metadata".into())
 }
-fn helper(spec: Launch) -> Result<i32, String> {
+fn helper(mut spec: Launch) -> Result<i32, String> {
     spec.target.validate()?;
+    let local_environment: std::collections::BTreeMap<String, String> = std::env::vars_os()
+        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+        .collect();
     let mut context = docker(&spec.target);
     context.args(["context", "inspect", &spec.target.context]);
     let context = metadata(context)?;
@@ -172,11 +175,23 @@ fn helper(spec: Launch) -> Result<i32, String> {
                 .map(|(key, value)| (key.into(), value.into()))
         })
         .collect();
+    if let Some(settings) = &spec.target.devcontainer_environment {
+        if let Some(user) = settings.resolve_user(&spec.target, &env, |name| {
+            local_environment.get(name).cloned()
+        })? {
+            spec.target.user = Some(user);
+        }
+    }
+    spec.target.validate()?;
     let remote_env = spec
         .target
         .devcontainer_environment
         .as_ref()
-        .map(|settings| settings.resolve(&spec.target, &env, |name| std::env::var(name).ok()))
+        .map(|settings| {
+            settings.resolve(&spec.target, &env, |name| {
+                local_environment.get(name).cloned()
+            })
+        })
         .transpose()?
         .unwrap_or_default();
     let probe = spec
@@ -437,6 +452,76 @@ mod tests {
         assert!(!GUARD.contains("docker stop"));
         assert!(!GUARD.contains("docker rm"));
         assert!(!GUARD.contains("??"));
+    }
+    #[test]
+    fn declared_users_resolve_against_captured_environment_and_revalidate_identity() {
+        use super::super::devcontainer_environment::Environment;
+        let target = target();
+        let container = [("EXEC_USER".into(), "developer".into())].into();
+        for (declaration, expected) in [
+            (
+                "${localEnv:EXEC_UID:1000}:${containerEnv:GROUP:1000}",
+                "2000:1000",
+            ),
+            ("${containerEnv:EXEC_USER}", "developer"),
+            ("${localWorkspaceFolderBasename}", "project"),
+            ("${containerWorkspaceFolderBasename}", "app"),
+        ] {
+            let environment =
+                Environment::from_layers(&[serde_json::json!({"remoteUser":declaration})])
+                    .unwrap()
+                    .0;
+            let resolved = environment
+                .resolve_user(&target, &container, |name| {
+                    (name == "EXEC_UID").then(|| "2000".into())
+                })
+                .unwrap();
+            assert_eq!(resolved.as_deref(), Some(expected));
+            assert_eq!(environment.execution_user.as_deref(), Some(declaration));
+        }
+        for declaration in [
+            "${localWorkspaceFolder}",
+            "${containerWorkspaceFolder}",
+            "${localEnv:MISSING}",
+            "${unsupported:USER}",
+        ] {
+            let environment =
+                Environment::from_layers(&[serde_json::json!({"containerUser":declaration})])
+                    .unwrap()
+                    .0;
+            assert!(environment
+                .resolve_user(&target, &container, |_| None)
+                .is_err());
+        }
+        let environment =
+            Environment::from_layers(&[serde_json::json!({"remoteUser":"${localEnv:EXEC_USER}"})])
+                .unwrap()
+                .0;
+        assert!(environment
+            .resolve_user(&target, &container, |_| Some("--privileged".into()))
+            .is_err());
+        assert!(environment
+            .resolve_user(&target, &container, |_| Some("user\nsecret".into()))
+            .is_err());
+        let mut edited = target.clone();
+        edited.devcontainer_environment = Some(environment);
+        edited.set_declared_user("${containerEnv:EXEC_USER}");
+        assert_eq!(edited.declared_user(), Some("${containerEnv:EXEC_USER}"));
+        assert!(edited.user.is_none());
+        edited.validate().unwrap();
+        edited.set_declared_user("1001:1002");
+        assert_eq!(edited.user.as_deref(), Some("1001:1002"));
+        assert_eq!(
+            edited
+                .devcontainer_environment
+                .as_ref()
+                .unwrap()
+                .execution_user
+                .as_deref(),
+            Some("1001:1002")
+        );
+        edited.set_declared_user("");
+        assert!(edited.declared_user().is_none());
     }
     #[test]
     fn devcontainer_probe_is_bounded_owned_and_keeps_explicit_environment_last() {
