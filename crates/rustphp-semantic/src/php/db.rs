@@ -1660,8 +1660,8 @@ fn resolve_method(m: &MethodInfo, resolve: &impl Fn(&PhpType) -> PhpType) -> Met
         .map(|name| (format!("\0method:{name}"), PhpType::Template(name.clone())))
         .collect();
     let scoped = |ty: &PhpType| {
-        let masked = ty.substitute(Some(&PhpType::SelfType), &hidden);
-        resolve(&masked).substitute(Some(&PhpType::SelfType), &restored)
+        let masked = ty.substitute_templates(&hidden);
+        resolve(&masked).substitute_templates(&restored)
     };
     for p in &mut m.params {
         p.ty = scoped(&p.ty);

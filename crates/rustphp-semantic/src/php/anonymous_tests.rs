@@ -96,6 +96,42 @@ fn physical_anonymous_model_keeps_native_members_promotion_hierarchy_and_return_
         Some(true)
     );
 }
+
+#[test]
+fn inherited_generic_methods_preserve_late_static_and_lexical_self_independently() {
+    let source = MemorySource::new();
+    source.insert(
+        "/project/library.php",
+        r"<?php namespace Fixture;
+class GenericBase {
+    /**
+     * @template T
+     * @param T $value
+     */
+    public function late($value): static { return $this; }
+    /**
+     * @template T
+     * @param T $value
+     */
+    public function lexical($value): self { return $this; }
+}
+",
+    );
+    let code = "<?php $value=new class extends \\Fixture\\GenericBase {}; $value;";
+    source.insert("/project/main.php", code);
+    let db = PhpDb::new(Arc::new(source));
+    let receiver = ty(&db, code, "$value;");
+    assert!(matches!(receiver, P::AnonymousClass(_)));
+    let late = db.member(&receiver, MemberKind::Method, "late").unwrap();
+    let lexical = db.member(&receiver, MemberKind::Method, "lexical").unwrap();
+    assert_eq!(late.ty, receiver);
+    assert_eq!(lexical.ty, P::named("Fixture\\GenericBase"));
+    for member in [late, lexical] {
+        let method = member.method.unwrap();
+        assert_eq!(method.params[0].ty, P::Template("T".into()));
+        assert_eq!(method.templates, vec!["T"]);
+    }
+}
 #[test]
 fn member_navigation_hover_and_constructor_parameter_info_use_physical_ranges() {
     let db = db(CODE);

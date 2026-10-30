@@ -472,8 +472,23 @@ impl PhpType {
     /// Replaces `static`/`self`/`$this` by `class` and template names by
     /// their bindings.
     pub fn substitute(&self, class: Option<&PhpType>, bindings: &[(String, PhpType)]) -> PhpType {
-        let sub = |t: &PhpType| t.substitute(class, bindings);
+        self.substitute_inner(class, bindings, false)
+    }
+
+    /// Rename or bind templates without resolving the lexical/late-bound receiver.
+    pub(super) fn substitute_templates(&self, bindings: &[(String, PhpType)]) -> PhpType {
+        self.substitute_inner(None, bindings, true)
+    }
+
+    fn substitute_inner(
+        &self,
+        class: Option<&PhpType>,
+        bindings: &[(String, PhpType)],
+        preserve_receiver: bool,
+    ) -> PhpType {
+        let sub = |t: &PhpType| t.substitute_inner(class, bindings, preserve_receiver);
         match self {
+            PhpType::Static | PhpType::SelfType if preserve_receiver => self.clone(),
             PhpType::Static | PhpType::SelfType => class.cloned().unwrap_or(PhpType::Object),
             PhpType::CallableSignature(signature) => {
                 let outer: Vec<_> = bindings
@@ -482,7 +497,7 @@ impl PhpType {
                     .cloned()
                     .collect();
                 PhpType::CallableSignature(Box::new(
-                    signature.map_types(|t| t.substitute(class, &outer)),
+                    signature.map_types(|t| t.substitute_inner(class, &outer, preserve_receiver)),
                 ))
             }
             PhpType::Dependent(operator) => {
