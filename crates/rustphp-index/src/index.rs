@@ -2,6 +2,7 @@
 //! arena, fixed-size records), plus the lookup tables built over them when an
 //! index is created or loaded.
 
+#[cfg(feature = "python")]
 use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,7 +10,9 @@ use std::sync::Arc;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
-use crate::extract::{FileSymbols, SymbolKind, FLAG_EXPLICIT_REEXPORT, STORED_FLAGS};
+#[cfg(feature = "python")]
+use crate::extract::FLAG_EXPLICIT_REEXPORT;
+use crate::extract::{FileSymbols, SymbolKind, STORED_FLAGS};
 use crate::hash::ContentHash;
 
 /// What an index covers.
@@ -46,6 +49,11 @@ pub enum RootKind {
 }
 
 impl RootKind {
+    #[cfg(not(feature = "python"))]
+    pub fn classify(_path: &Path) -> RootKind {
+        RootKind::Other
+    }
+
     pub fn code(self) -> u8 {
         match self {
             RootKind::Project => 0,
@@ -79,6 +87,7 @@ impl RootKind {
     /// `os.py` and the `encodings` package is the standard library (a project
     /// on `sys.path` with its own `os.py` is not), `site-packages` /
     /// `dist-packages` hold installed packages.
+    #[cfg(feature = "python")]
     pub fn classify(path: &Path) -> RootKind {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if name == "site-packages" || name == "dist-packages" {
@@ -201,6 +210,7 @@ pub(crate) struct SymRec {
 }
 
 /// In memory only: the symbol is part of its module's importable API.
+#[cfg(feature = "python")]
 pub(crate) const FLAG_EXPORTED: u8 = 1 << 7;
 
 /// A distinct symbol name and the symbols that have it.
@@ -236,6 +246,7 @@ fn kind_bit(kind: SymbolKind) -> u8 {
     1 << kind.code()
 }
 
+#[cfg(feature = "python")]
 fn is_dunder(name: &str) -> bool {
     name.len() > 4 && name.starts_with("__") && name.ends_with("__")
 }
@@ -246,6 +257,7 @@ fn is_dunder(name: &str) -> bool {
 /// editables' (hatchling, pdm) `_editable_impl_<project>.py`, meson-python's
 /// `_<project>_editable_loader.py` and scikit-build-core's `_<project>_editable.py`.
 /// Bundles leave them out (a file left out is parsed where the bundle is used).
+#[cfg(feature = "python")]
 pub(crate) fn is_editable_install_hook(rel: &str) -> bool {
     if rel.starts_with("__editable__") {
         return true;
@@ -258,7 +270,19 @@ pub(crate) fn is_editable_install_hook(rel: &str) -> bool {
             && (stem.ends_with("_editable_loader") || stem.ends_with("_editable")))
 }
 
+fn python_editable_hook(rel: &str) -> bool {
+    #[cfg(feature = "python")]
+    {
+        is_editable_install_hook(rel)
+    }
+    #[cfg(not(feature = "python"))]
+    {
+        let _ = rel;
+        false
+    }
+}
 /// Whether any component of a dotted module name is private (`_core`, `pkg._impl`).
+#[cfg(feature = "python")]
 fn is_private_module(module: &str) -> bool {
     module
         .split('.')
@@ -266,6 +290,7 @@ fn is_private_module(module: &str) -> bool {
 }
 
 /// Whether `name` starts with `lower_prefix` ignoring case (ASCII without allocating).
+#[cfg(feature = "python")]
 fn starts_with_lower(name: &str, lower_prefix: &str) -> bool {
     if name.is_ascii() && lower_prefix.is_ascii() {
         name.len() >= lower_prefix.len()
@@ -394,37 +419,48 @@ pub struct SymbolIndex {
     pub(crate) symbols: Vec<SymRec>,
     names: Vec<NameRow>,
     by_name: Vec<u32>,
+    #[cfg(feature = "python")]
     by_module: FxHashMap<Box<str>, u32>,
     /// Stub files (`.pyi`) by module: consulted first when following imports.
+    #[cfg(feature = "python")]
     stub_by_module: FxHashMap<Box<str>, u32>,
     /// File -> files whose module does `from <its module> import *`.
+    #[cfg(feature = "python")]
     star_importers: FxHashMap<u32, Vec<u32>>,
     /// Per file: number of its top-level package (groups import candidates).
+    #[cfg(feature = "python")]
     file_top: Vec<u32>,
     /// Per symbol: for exported imports, the kind of what they import
     /// (`SymbolKind::code()` or a `KIND_*` value).
+    #[cfg(feature = "python")]
     def_kind: Vec<u8>,
 }
 
 /// [`SymbolIndex::def_kind`]: the import binds a module.
+#[cfg(feature = "python")]
 const KIND_MODULE: u8 = 0xFD;
 /// The import could not be followed to a definition.
+#[cfg(feature = "python")]
 const KIND_UNRESOLVED: u8 = 0xFE;
 /// Not an exported import.
+#[cfg(feature = "python")]
 const KIND_NONE: u8 = 0xFF;
 
 /// How good a module is to import a name from (lower is better): public
 /// before private, shallow before deep, followed to a definition before not,
 /// project before stdlib before packages, short before long.
+#[cfg(feature = "python")]
 type Rank = (bool, usize, bool, RootKind, usize);
 
 /// Star imports followed from a module offering a name (`from .core import *`
 /// in `pkg/__init__.py`, and a package star-importing that).
+#[cfg(feature = "python")]
 const STAR_DEPTH: u32 = 3;
 /// Work spent following star imports for one query at most (one unit per
 /// importing module looked at, plus the length of its `__all__` when that is
 /// searched): candidates are computed on the UI thread, and star imports can
 /// form dense graphs. Real environments need a small fraction of it.
+#[cfg(feature = "python")]
 const STAR_BUDGET: usize = 1_000_000;
 /// Other top-level packages one definition is offered from at most through
 /// star imports (`from numpy import *` in `pylab`). Within its own package
@@ -432,9 +468,11 @@ const STAR_BUDGET: usize = 1_000_000;
 /// star-importing each other would otherwise turn every import followed
 /// into an offer, about a million per query (PyCharm offers a definition
 /// from its canonical module, not from every module that re-exports it).
+#[cfg(feature = "python")]
 const MAX_STAR_OFFERS: usize = 8;
 
 /// The bookkeeping of one candidate query.
+#[cfg(feature = "python")]
 struct Offers {
     /// (name row, top-level package) -> best offer.
     best: FxHashMap<(u32, u32), Offer>,
@@ -442,6 +480,7 @@ struct Offers {
     budget: usize,
 }
 
+#[cfg(feature = "python")]
 impl Offers {
     fn new() -> Offers {
         Offers {
@@ -452,6 +491,7 @@ impl Offers {
 }
 
 #[derive(Clone, Copy)]
+#[cfg(feature = "python")]
 struct Offer {
     rank: Rank,
     file: u32,
@@ -460,8 +500,10 @@ struct Offer {
 }
 
 /// Module-level symbols sorted by `(file, name id, symbol id)`.
+#[cfg(feature = "python")]
 struct TopLevel(Vec<(u32, u32, u32)>);
 
+#[cfg(feature = "python")]
 impl TopLevel {
     /// The first module-level symbol named `name` in `file`.
     fn get(&self, file: u32, name: u32) -> Option<u32> {
@@ -663,10 +705,15 @@ impl SymbolIndex {
             symbols,
             names: Vec::new(),
             by_name: Vec::new(),
+            #[cfg(feature = "python")]
             by_module: FxHashMap::default(),
+            #[cfg(feature = "python")]
             stub_by_module: FxHashMap::default(),
+            #[cfg(feature = "python")]
             star_importers: FxHashMap::default(),
+            #[cfg(feature = "python")]
             file_top: Vec::new(),
+            #[cfg(feature = "python")]
             def_kind: Vec::new(),
         };
         index.derive();
@@ -674,37 +721,21 @@ impl SymbolIndex {
     }
 
     fn derive(&mut self) {
-        // Modules: the first file wins (roots are in `sys.path` order, and
-        // `x.py` sorts before `x.pyi`).
-        let mut tops: FxHashMap<&str, u32> = FxHashMap::default();
-        let mut file_top = Vec::with_capacity(self.files.len());
-        for (i, f) in self.files.iter().enumerate() {
-            let module = self.strings.get(f.module);
-            if !module.is_empty() {
-                if self.strings.get(f.rel).ends_with(".pyi")
-                    && !self.stub_by_module.contains_key(module)
-                {
-                    self.stub_by_module.insert(module.into(), i as u32);
-                }
-                if !self.by_module.contains_key(module) {
-                    self.by_module.insert(module.into(), i as u32);
-                }
-            }
-            let top = module.split('.').next().unwrap_or("");
-            let next = tops.len() as u32;
-            file_top.push(*tops.entry(top).or_insert(next));
-        }
-        self.file_top = file_top;
-        self.mark_exports();
+        #[cfg(feature = "python")]
+        self.derive_python_modules();
         // Names: symbols grouped by name id, in symbol order within a name.
         // (Sorted rather than counted per string id: tables the size of the
         // string table would let a hostile bundle of tiny strings take far
         // more memory than its body.)
+        #[cfg(feature = "python")]
         let star = self
             .symbols
             .iter()
             .find(|s| self.strings.get(s.name) == "*")
             .map(|s| s.name);
+        #[cfg(not(feature = "python"))]
+        let mut by_name: Vec<u32> = (0..self.symbols.len() as u32).collect();
+        #[cfg(feature = "python")]
         let mut by_name: Vec<u32> = (0..self.symbols.len() as u32)
             .filter(|&i| Some(self.symbols[i as usize].name) != star)
             .collect();
@@ -735,6 +766,36 @@ impl SymbolIndex {
         }
         by_name.shrink_to_fit();
         self.by_name = by_name;
+        #[cfg(feature = "python")]
+        self.derive_python_imports(star);
+    }
+    #[cfg(feature = "python")]
+    fn derive_python_modules(&mut self) {
+        // Modules: the first file wins (roots are in `sys.path` order, and
+        // `x.py` sorts before `x.pyi`).
+        let mut tops: FxHashMap<&str, u32> = FxHashMap::default();
+        let mut file_top = Vec::with_capacity(self.files.len());
+        for (i, f) in self.files.iter().enumerate() {
+            let module = self.strings.get(f.module);
+            if !module.is_empty() {
+                if self.strings.get(f.rel).ends_with(".pyi")
+                    && !self.stub_by_module.contains_key(module)
+                {
+                    self.stub_by_module.insert(module.into(), i as u32);
+                }
+                if !self.by_module.contains_key(module) {
+                    self.by_module.insert(module.into(), i as u32);
+                }
+            }
+            let top = module.split('.').next().unwrap_or("");
+            let next = tops.len() as u32;
+            file_top.push(*tops.entry(top).or_insert(next));
+        }
+        self.file_top = file_top;
+        self.mark_exports();
+    }
+    #[cfg(feature = "python")]
+    fn derive_python_imports(&mut self, star: Option<u32>) {
         // Star imports, for re-exports through `from .core import *`.
         for s in &self.symbols {
             if Some(s.name) != star || s.parent != NONE {
@@ -753,6 +814,7 @@ impl SymbolIndex {
     }
 
     /// Follows every exported import to what it imports (see `def_kind`).
+    #[cfg(feature = "python")]
     fn resolve_import_kinds(&mut self) {
         // Module-level symbols by (file, name), sorted (12 bytes each: less
         // than a hash map, decoding stays within a small multiple of the body).
@@ -776,6 +838,7 @@ impl SymbolIndex {
 
     /// The kind of what import `id` binds: the imported definition's kind,
     /// following re-exports (stubs first, as they declare more precisely).
+    #[cfg(feature = "python")]
     fn follow_import(&self, id: u32, top: &TopLevel, depth: u32) -> u8 {
         let s = &self.symbols[id as usize];
         if s.kind != SymbolKind::Import {
@@ -815,6 +878,7 @@ impl SymbolIndex {
     /// when it is known exactly) and re-exported imports (listed in
     /// `__all__`, imported `as` the same name, or imported from within the
     /// package by a package `__init__.py`).
+    #[cfg(feature = "python")]
     fn mark_exports(&mut self) {
         for fi in 0..self.files.len() {
             let f = self.files[fi].clone();
@@ -866,6 +930,7 @@ impl SymbolIndex {
 
     /// The absolute module named by an import's `from` part (`.core`, `..x`,
     /// `pkg.mod`) as seen from `file`.
+    #[cfg(feature = "python")]
     fn resolve_import_module(&self, file: u32, from: &str) -> Option<String> {
         let level = from.chars().take_while(|c| *c == '.').count();
         if level == 0 {
@@ -923,7 +988,14 @@ impl SymbolIndex {
 
     /// Number of distinct module names.
     pub fn module_count(&self) -> usize {
-        self.by_module.len()
+        #[cfg(not(feature = "python"))]
+        {
+            0
+        }
+        #[cfg(feature = "python")]
+        {
+            self.by_module.len()
+        }
     }
 
     /// Absolute path of file `i`.
@@ -942,7 +1014,15 @@ impl SymbolIndex {
 
     /// The file implementing `module`, if indexed.
     pub fn module_path(&self, module: &str) -> Option<PathBuf> {
-        self.by_module.get(module).map(|&i| self.file_path(i))
+        #[cfg(not(feature = "python"))]
+        {
+            let _ = module;
+            None
+        }
+        #[cfg(feature = "python")]
+        {
+            self.by_module.get(module).map(|&i| self.file_path(i))
+        }
     }
 
     /// Absolute paths of all files (see [`SearchOptions::exclude_files`]).
@@ -1147,6 +1227,7 @@ impl SymbolIndex {
 
     /// Orders symbols sharing a name: project before stdlib before packages,
     /// public modules before private ones, shallow before deep, sources before stubs.
+    #[cfg(feature = "python")]
     fn rank_key(&self, id: u32) -> (RootKind, bool, usize, bool, u32) {
         let s = &self.symbols[id as usize];
         let f = &self.files[s.file as usize];
@@ -1163,6 +1244,20 @@ impl SymbolIndex {
         )
     }
 
+    #[cfg(not(feature = "python"))]
+    fn rank_key(&self, id: u32) -> (RootKind, bool, usize, bool, u32) {
+        let file = self.symbols[id as usize].file;
+        let root = self.files[file as usize].root;
+        (
+            self.roots
+                .get(root as usize)
+                .map_or(RootKind::Other, |root| root.kind),
+            false,
+            0,
+            false,
+            file,
+        )
+    }
     /// Go to Symbol / Go to Class: definitions whose name matches `query`
     /// according to `score` (higher is better, `None` = no match), best
     /// first. `Class.meth` and `module.name` queries match the part after
@@ -1188,6 +1283,7 @@ impl SymbolIndex {
         } else {
             !kind_bit(SymbolKind::Import)
         };
+        #[cfg(feature = "python")]
         let dunder_query = q.starts_with("__");
         let mut scored: Vec<(i32, u32)> = Vec::new();
         for (i, row) in self.names.iter().enumerate() {
@@ -1195,6 +1291,7 @@ impl SymbolIndex {
                 continue;
             }
             let name = self.strings.get(row.name);
+            #[cfg(feature = "python")]
             if !dunder_query && is_dunder(name) {
                 continue;
             }
@@ -1272,6 +1369,7 @@ impl SymbolIndex {
     /// from the best module that exports it ([`Rank`]), once per top-level
     /// package (`pandas.DataFrame`, not also `pandas.core.frame.DataFrame`),
     /// and from private modules only when no public one has it.
+    #[cfg(feature = "python")]
     pub fn import_candidates(
         &self,
         lower_prefix: &str,
@@ -1280,7 +1378,31 @@ impl SymbolIndex {
     ) -> Vec<ImportCandidate> {
         self.import_candidates_kind(lower_prefix, matches, limit, None)
     }
+    /// Python import queries are unavailable without the Python feature.
+    #[cfg(not(feature = "python"))]
+    pub fn import_candidates(
+        &self,
+        _prefix: &str,
+        _matches: &dyn Fn(&str) -> bool,
+        _limit: usize,
+    ) -> Vec<ImportCandidate> {
+        Vec::new()
+    }
+    #[cfg(not(feature = "python"))]
+    pub fn class_import_candidates(
+        &self,
+        _prefix: &str,
+        _matches: &dyn Fn(&str) -> bool,
+        _limit: usize,
+    ) -> Vec<ImportCandidate> {
+        Vec::new()
+    }
+    #[cfg(not(feature = "python"))]
+    pub fn exact_import_candidates(&self, _name: &str, _limit: usize) -> Vec<ImportCandidate> {
+        Vec::new()
+    }
     /// Public class exports for basic completion, filtered before ranking/capping.
+    #[cfg(feature = "python")]
     pub fn class_import_candidates(
         &self,
         lower_prefix: &str,
@@ -1289,6 +1411,7 @@ impl SymbolIndex {
     ) -> Vec<ImportCandidate> {
         self.import_candidates_kind(lower_prefix, matches, limit, Some(SymbolKind::Class))
     }
+    #[cfg(feature = "python")]
     fn import_candidates_kind(
         &self,
         lower_prefix: &str,
@@ -1325,6 +1448,7 @@ impl SymbolIndex {
 
     /// Modules to import exactly `name` from (the "Import" quick fix for an
     /// unresolved reference), best first: one per top-level package.
+    #[cfg(feature = "python")]
     pub fn exact_import_candidates(&self, name: &str, limit: usize) -> Vec<ImportCandidate> {
         if name.is_empty() || name.starts_with('_') || limit == 0 {
             return Vec::new();
@@ -1342,9 +1466,11 @@ impl SymbolIndex {
     }
 
     /// Offers every exported module-level symbol of name row `row`.
+    #[cfg(feature = "python")]
     fn offer_row(&self, row: u32, prefix: bool, offers: &mut Offers) {
         self.offer_row_kind(row, prefix, offers, None)
     }
+    #[cfg(feature = "python")]
     fn offer_row_kind(
         &self,
         row: u32,
@@ -1381,6 +1507,7 @@ impl SymbolIndex {
     /// private modules for names that a public module offers too. Names are
     /// lower-cased once per name rather than per comparison, and only the
     /// best `limit` offers are sorted (a broad query has tens of thousands).
+    #[cfg(feature = "python")]
     fn finish_offers(
         &self,
         best: FxHashMap<(u32, u32), Offer>,
@@ -1433,6 +1560,7 @@ impl SymbolIndex {
     /// once, at most [`STAR_DEPTH`] imports away, from at most
     /// [`MAX_STAR_OFFERS`] other packages and within the query's budget:
     /// dense star-import graphs cost no more than their size).
+    #[cfg(feature = "python")]
     fn offer(
         &self,
         file: u32,
@@ -1503,6 +1631,7 @@ impl SymbolIndex {
     /// Records name row `row` as importable from the module of `file`:
     /// `Some(true)` when no module of that top-level package offered it
     /// before, `None` when that module cannot be imported from.
+    #[cfg(feature = "python")]
     fn offer_one(
         &self,
         file: u32,
@@ -1581,7 +1710,7 @@ impl SymbolIndex {
             };
             if f.hash.is_none()
                 || f.flags & FILE_EXTENSION != 0
-                || is_editable_install_hook(self.strings.get(f.rel))
+                || python_editable_hook(self.strings.get(f.rel))
             {
                 continue;
             }
@@ -2299,6 +2428,7 @@ pub(crate) mod tests {
         assert_eq!(idx.declaration(idx.symbol_count() as u32), None);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn only_a_real_standard_library_is_classified_as_one() {
         let dir = tempfile::tempdir().unwrap();
@@ -2436,6 +2566,7 @@ pub(crate) mod tests {
         assert!(text.contains("getcwd") && text.contains("helper"));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn editable_install_hooks_are_recognized() {
         for hook in [
@@ -2464,6 +2595,7 @@ pub(crate) mod tests {
         assert_eq!(char_mask("get_value") & char_mask("gv"), char_mask("gv"));
         assert_ne!(char_mask("abc") & char_mask("x"), char_mask("x"));
         assert_ne!(char_mask("größe") & (1 << 37), 0);
+        #[cfg(feature = "python")]
         assert!(
             is_private_module("pkg._impl")
                 && is_private_module("_ssl")
@@ -2500,3 +2632,7 @@ mod basic_class_import_tests {
         assert_eq!(found[0].module, "package");
     }
 }
+
+#[cfg(test)]
+#[path = "feature_gate_tests.rs"]
+mod feature_gate_tests;
