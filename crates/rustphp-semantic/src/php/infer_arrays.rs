@@ -42,7 +42,15 @@ impl Analyzer<'_> {
                 t.collection_view()
                     .map_or_else(|| t.clone(), |facts| facts.unset(key.as_ref()).into_type())
             }));
-            env.insert(place, updated);
+            if key
+                .as_ref()
+                .and_then(super::super::types::array_key)
+                .is_none()
+            {
+                env.collection_mutation(place, updated);
+            } else {
+                env.insert(place, updated);
+            }
         }
         true
     }
@@ -145,7 +153,7 @@ impl Analyzer<'_> {
         let facts = first.collection_view()?;
         let mut update = |new: PhpType| {
             if let Some(place) = nodes.first().and_then(|n| n.as_ref()).and_then(place_key) {
-                env.insert(place, new);
+                env.collection_mutation(place, new);
             }
         };
         Some(match name.as_str() {
@@ -585,11 +593,7 @@ impl Analyzer<'_> {
                         // Input declarations describe entry, not a proven
                         // postcondition. A ref callee can coerce or rebind.
                         let prefix = format!("{key}->");
-                        for (name, ty) in env.iter_mut() {
-                            if name.starts_with(&prefix) {
-                                *ty = PhpType::Mixed;
-                            }
-                        }
+                        env.invalidate_where(|name| name.starts_with(&prefix));
                         env.insert(key, PhpType::Mixed);
                     }
                 }
