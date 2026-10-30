@@ -388,6 +388,7 @@ mod existing_container_server_tests {
             workspace_root: "/app".into(),
             workspace_local: root.into(),
             control_php: "php".into(),
+            devcontainer_environment: None,
         };
         let interpreter = rustphp_project::php::PhpInterpreter::remote(
             "existing",

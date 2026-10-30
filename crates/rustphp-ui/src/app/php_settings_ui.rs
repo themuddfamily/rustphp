@@ -149,6 +149,7 @@ impl AddForm {
                     workspace_root: self.workspace_root.trim().into(),
                     workspace_local: root.to_path_buf(),
                     control_php: php.clone(),
+                    devcontainer_environment: None,
                 })
             }
             AddKind::Vagrant => PhpTarget::Vagrant(VagrantTarget {
