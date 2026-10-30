@@ -50,6 +50,22 @@ pub struct Directive {
 impl Directive {
     /// Markdown documentation for hovers and completion details.
     pub fn documentation(&self) -> String {
+        self.documentation_for(DirectiveContext::default())
+    }
+
+    pub fn default_for(&self, context: DirectiveContext<'_>) -> &str {
+        if self.name == "opcache.jit_hot_loop"
+            && context.version_id.is_some_and(|version| version >= 80500)
+        {
+            "61"
+        } else {
+            &self.default
+        }
+    }
+
+    /// Context-aware defaults and lifecycle notes, without mutating the shared catalog.
+    pub fn documentation_for(&self, context: DirectiveContext<'_>) -> String {
+        let default = self.default_for(context);
         let mut out = format!("**{}** ({})", self.name, self.extension);
         if !self.doc.is_empty() {
             out.push_str("\n\n");
@@ -57,11 +73,7 @@ impl Directive {
         }
         out.push_str(&format!(
             "\n\nDefault: `{}` · Changeable: {}",
-            if self.default.is_empty() {
-                "\"\""
-            } else {
-                &self.default
-            },
+            if default.is_empty() { "\"\"" } else { default },
             match self.access.as_str() {
                 "system" => "php.ini only",
                 "perdir" => "php.ini, .user.ini, .htaccess",
@@ -69,6 +81,10 @@ impl Directive {
                 _ => "anywhere",
             }
         ));
+        if let Some(note) = ini_versions::deprecation(&self.name, context.version_id) {
+            out.push_str("\n\n");
+            out.push_str(note);
+        }
         if !self.url.is_empty() {
             out.push_str(&format!("\n\n{}", self.url));
         }
@@ -90,6 +106,8 @@ pub struct DirectiveContext<'a> {
     pub zend_extensions: Option<&'a [String]>,
     pub xdebug_major: Option<u32>,
     pub user_ini: bool,
+    /// Known probe SAPI; unavailable metadata leaves SAPI-specific guidance conditional.
+    pub sapi: Option<&'a str>,
 }
 
 impl<'a> DirectiveContext<'a> {
@@ -110,6 +128,7 @@ impl<'a> DirectiveContext<'a> {
             zend_extensions: loaded_extensions.map(|_| info.zend_extensions.as_slice()),
             xdebug_major: info.xdebug.as_ref().map(|debugger| debugger.major()),
             user_ini: is_user_ini(path),
+            sapi: (!info.sapi.is_empty()).then_some(info.sapi.as_str()),
         }
     }
 
@@ -124,17 +143,29 @@ impl<'a> DirectiveContext<'a> {
         if self.user_ini && !matches!(directive.access.as_str(), "all" | "perdir") {
             return Some("cannot be set in .user.ini".into());
         }
-        if let (Some(current), Some(minimum)) = (
-            self.version_id,
-            ini_versions::minimum(directive.name.as_str()),
-        ) {
-            if current < minimum {
-                return Some(format!(
-                    "requires PHP {}.{}",
-                    minimum / 10_000,
-                    (minimum / 100) % 100
-                ));
+        if let Some(current) = self.version_id {
+            if let Some(minimum) = ini_versions::minimum_for(directive.name.as_str(), current) {
+                if current < minimum {
+                    return Some(format!(
+                        "requires PHP {}",
+                        if minimum % 100 == 0 {
+                            format!("{}.{}", minimum / 10000, (minimum / 100) % 100)
+                        } else {
+                            format!(
+                                "{}.{}.{}",
+                                minimum / 10000,
+                                (minimum / 100) % 100,
+                                minimum % 100
+                            )
+                        }
+                    ));
+                }
             }
+        }
+        if directive.name == "fastcgi.script_path_encoded"
+            && self.sapi.is_some_and(|sapi| sapi != "fpm-fcgi")
+        {
+            return Some("requires the PHP-FPM SAPI".into());
         }
         if let (Some(current), Some(removed)) = (
             self.version_id,
@@ -417,6 +448,14 @@ fn looks_numeric(name: &str) -> bool {
 }
 
 fn kind_for(name: &str, default: &str) -> ValueKind {
+    match name {
+        "fatal_error_backtraces"
+        | "opcache.file_cache_read_only"
+        | "fastcgi.script_path_encoded" => return ValueKind::Bool,
+        "max_memory_limit" => return ValueKind::Size,
+        "memory_hard_limit_percent" => return ValueKind::Integer,
+        _ => {}
+    }
     if name == "mbstring.func_overload" {
         return ValueKind::Integer;
     }
@@ -514,6 +553,10 @@ pub fn directives() -> &'static [Directive] {
                 url: format!("https://xdebug.org/docs/all_settings#{}", name.trim_start_matches("xdebug.")),
                 kind: kind_for(name, default),
             });
+        }
+        for addition in ini_versions::ADDITIONS {
+            if all.iter().any(|directive|directive.name==addition.name){continue;}
+            all.push(Directive{name:addition.name.into(),default:addition.default.into(),access:addition.access.into(),extension:addition.extension.into(),doc:addition.doc.into(),url:addition.source.into(),kind:kind_for(addition.name,addition.default)});
         }
         for removed in ini_versions::REMOVALS {
             if all.iter().any(|directive| directive.name == removed.name) {
@@ -720,6 +763,15 @@ pub fn check_value(d: &Directive, value: &str) -> Option<String> {
         return None;
     }
     let lower = v.to_ascii_lowercase();
+    if d.name == "memory_hard_limit_percent" {
+        return (v
+            .parse::<i64>()
+            .ok()
+            .is_none_or(|value| value != -1 && value < 100))
+        .then(|| {
+            "memory_hard_limit_percent expects at least 100, or -1 for the automatic default".into()
+        });
+    }
     match d.kind {
         ValueKind::Bool => (!matches!(
             lower.as_str(),
@@ -807,12 +859,48 @@ pub fn validate_for(text: &str, context: DirectiveContext<'_>) -> Vec<IniProblem
                         message: format!("`{name}` {reason}"),
                         error: false,
                     });
-                } else if let Some(message) = check_value(d, &e.value) {
-                    problems.push(IniProblem {
-                        range: e.value_range.clone(),
-                        message,
-                        error: false,
-                    });
+                } else {
+                    if let Some(message) = check_value(d, &e.value) {
+                        problems.push(IniProblem {
+                            range: e.value_range.clone(),
+                            message,
+                            error: false,
+                        });
+                    }
+                    if let Some(note) = ini_versions::deprecation(&d.name, context.version_id) {
+                        problems.push(IniProblem {
+                            range: e.name_range.clone(),
+                            message: note.into(),
+                            error: false,
+                        });
+                    }
+                    if context.version_id.is_some_and(|version| version >= 80500) {
+                        let module = e
+                            .value
+                            .rsplit(['/', '\\'])
+                            .next()
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        if name.eq_ignore_ascii_case("zend_extension")
+                            && matches!(
+                                module.as_str(),
+                                "opcache" | "opcache.so" | "php_opcache.dll"
+                            )
+                        {
+                            problems.push(IniProblem{range:e.value_range.clone(),message:"OPcache is built into PHP 8.5; remove its zend_extension loading directive".into(),error:false});
+                        }
+                        if name.eq_ignore_ascii_case("register_argc_argv")
+                            && context
+                                .sapi
+                                .is_some_and(|sapi| sapi != "cli" && sapi != "phpdbg")
+                            && matches!(
+                                e.value.to_ascii_lowercase().as_str(),
+                                "1" | "on" | "yes" | "true"
+                            )
+                        {
+                            problems.push(IniProblem{range:e.value_range.clone(),message:"Deriving argc/argv from the query string is deprecated for non-CLI SAPIs in PHP 8.5".into(),error:false});
+                        }
+                    }
                 }
             }
             None => {
@@ -878,7 +966,7 @@ pub fn complete_for(
                     label: d.name.clone(),
                     insert: format!("{} = ", d.name),
                     detail: if d.summary().is_empty() {
-                        format!("default {}", d.default)
+                        format!("default {}", d.default_for(context))
                     } else {
                         d.summary().to_string()
                     },
@@ -906,6 +994,12 @@ pub fn complete_for(
                     .filter(|v| !v.is_empty())
                     .map(|s| s.to_string())
                     .collect(),
+                ValueKind::Integer if d.name == "memory_hard_limit_percent" => {
+                    ["-1", "100", "150", "200"]
+                        .iter()
+                        .map(|value| value.to_string())
+                        .collect()
+                }
                 ValueKind::Size => ["128M", "256M", "512M", "1G", "-1"]
                     .iter()
                     .map(|s| s.to_string())
@@ -938,7 +1032,7 @@ pub fn complete_for(
                     names.dedup();
                     names
                 }
-                _ => vec![d.default.clone()]
+                _ => vec![d.default_for(context).to_string()]
                     .into_iter()
                     .filter(|v| !v.is_empty())
                     .collect(),
@@ -947,7 +1041,7 @@ pub fn complete_for(
                 .into_iter()
                 .filter(|v| v.to_ascii_lowercase().starts_with(&prefix))
                 .map(|v| IniCompletion {
-                    detail: if v == d.default {
+                    detail: if v == d.default_for(context) {
                         "default".into()
                     } else {
                         String::new()
@@ -1412,3 +1506,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "ini_php85_tests.rs"]
+mod php85_tests;

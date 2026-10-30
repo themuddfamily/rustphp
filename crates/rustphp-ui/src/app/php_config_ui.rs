@@ -116,7 +116,7 @@ fn php_config_documentation_for(
     match kind {
         PhpConfig::DotEnv => dotenv::documentation_at(text, offset),
         PhpConfig::Ini => ini::directive_at_for(text, offset, ini_context)
-            .map(|directive| directive.documentation()),
+            .map(|directive| directive.documentation_for(ini_context)),
         PhpConfig::Phpstan => phpstan::documentation_at(text, offset),
         PhpConfig::Nette => nette::documentation_at(text, offset),
         PhpConfig::Neon | PhpConfig::PhpFile(_) => None,
@@ -518,6 +518,29 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn php85_ini_documentation_uses_the_selected_runtime_default() {
+        let source = "opcache.jit_hot_loop=61";
+        let mut info = rustphp_project::php::probe::PhpInfo {
+            version_id: 80500,
+            extensions: vec!["Core".into(), "opcache".into()],
+            ..Default::default()
+        };
+        let context = ini::DirectiveContext::for_probe(&info, Path::new("php.ini"));
+        assert!(
+            php_config_documentation_for(PhpConfig::Ini, source, 3, context)
+                .unwrap()
+                .contains("Default: `61`")
+        );
+        info.version_id = 80499;
+        let context = ini::DirectiveContext::for_probe(&info, Path::new("php.ini"));
+        assert!(
+            php_config_documentation_for(PhpConfig::Ini, source, 3, context)
+                .unwrap()
+                .contains("Default: `64`")
+        );
+    }
 
     #[test]
     fn dotenv_find_usages_replaces_disk_hits_with_unsaved_editor_snapshots() {
