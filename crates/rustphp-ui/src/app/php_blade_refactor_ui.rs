@@ -39,7 +39,19 @@ impl IdeApp {
             files: &files,
             roots: &model.roots,
         };
-        Workspace::capture(&ws, &overlays, self.php_framework_extensions(), None)
+        let root = self.project_root();
+        let (settings, baseline) =
+            rustphp_project::php::blade::BladeSettings::read_with_baseline(&root)?;
+        let mut captured = Workspace::capture_with_directives(
+            &ws,
+            &overlays,
+            self.php_framework_extensions(),
+            &settings.custom_directives,
+            None,
+        )?;
+        let config = rustphp_project::php::blade::BladeSettings::path(&root);
+        captured.inputs.insert(config, baseline);
+        Ok(captured)
     }
     pub(in crate::app) fn php_mapped_rename_action(&mut self) -> bool {
         let Some(index) = self.active.filter(|i| {

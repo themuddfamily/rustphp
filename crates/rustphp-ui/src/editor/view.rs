@@ -1431,7 +1431,7 @@ pub fn show(
         {
             // Template blocks: `@foreach` … `@endforeach`, `{% if %}` … `{% endif %}`.
             let head = usize::from(state.primary().head());
-            if let Some((a, b)) = crate::editor::template_folding::matching_block(state.language, &state.doc.text(), head) {
+            if let Some((a, b)) = crate::editor::template_folding::matching_block_with_blade(state.language, &state.doc.text(), head, state.blade_directives()) {
                 for r in [a, b] {
                     paint_text_range(&painter, state, &layouts, r, rgb(cfg.scheme.editor.matched_brace_bg), tab_size, char_w, line_h);
                 }

@@ -318,6 +318,18 @@ impl IdeApp {
         now: f64,
         dictionary: Option<Arc<rustphp_spell::Dictionary>>,
     ) {
+        let blade_custom = if self
+            .tabs
+            .get(i)
+            .is_some_and(|tab| tab.state.language == Language::Blade)
+        {
+            let custom = rustphp_project::php::blade::BladeSettings::load(&self.project_root())
+                .custom_directives;
+            self.tabs[i].state.set_blade_directives(custom.clone());
+            custom
+        } else {
+            Vec::new()
+        };
         let library_path = super::structural_ui::structural_library_path();
         let stamp = std::fs::metadata(&library_path).ok().and_then(|metadata| {
             metadata
@@ -360,6 +372,7 @@ impl IdeApp {
                     tab.state.doc.identity().hash(&mut hash);
                 }
             }
+            blade_custom.hash(&mut hash);
             let dependencies = hash.finish();
             if self.php_inspections.blade_dependencies != dependencies {
                 self.php_inspections.blade_dependencies = dependencies;
@@ -458,12 +471,13 @@ impl IdeApp {
                 options.cancellation = Some(progress.token().clone());
                 let session = if blade {
                     db.as_ref().and_then(|db| {
-                        rustphp_semantic::php::blade::Session::new(
+                        rustphp_semantic::php::blade::Session::with_directives(
                             db.source().clone(),
                             &job_path,
                             &text,
                             &overlays,
                             extensions,
+                            &blade_custom,
                             options.cancellation.as_ref(),
                         )
                     })

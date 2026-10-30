@@ -1,6 +1,6 @@
 //! Source-mapped, analysis-only PHP projection of Blade. Host bytes and the
 //! Blade CST are never changed. Generated delimiters have no source location.
-use super::{tokenize, BladeKind};
+use super::BladeKind;
 use rustphp_core::{CancellationToken, TextRange, TextSize};
 
 #[derive(Clone, Debug)]
@@ -277,7 +277,8 @@ fn service_class(argument: &str) -> Option<String> {
 }
 
 struct Block {
-    end: &'static str,
+    end: String,
+    conditional: bool,
     forelse: bool,
     empty: bool,
 }
@@ -286,10 +287,21 @@ struct Block {
 /// fragments. Unknown runtime Blade predicates are opaque branches, not true
 /// constants. Partial/malformed blocks recover with unmapped closing syntax.
 pub fn project(source: &str, cancellation: Option<&CancellationToken>) -> Option<Projection> {
+    project_with(source, &[], cancellation)
+}
+
+pub fn project_with(
+    source: &str,
+    custom: &[super::CustomDirective],
+    cancellation: Option<&CancellationToken>,
+) -> Option<Projection> {
+    if super::validate_directives(custom).is_err() {
+        return None;
+    }
     if source.len() > 2 * 1024 * 1024 || cancellation.is_some_and(CancellationToken::is_cancelled) {
         return None;
     }
-    let tokens = tokenize(source);
+    let tokens = super::tokenize_with(source, custom);
     let mut out = Projection {
         text: "<?php\n".into(),
         segments: Vec::new(),
@@ -405,6 +417,56 @@ pub fn project(source: &str, cancellation: Option<&CancellationToken>) -> Option
                     out.copy(source, token.range.end, token.range.end);
                     out.generated("\n;\n");
                 }
+                if let Some(directive) = custom.iter().find(|directive| directive.name == name) {
+                    if directive.php_arguments {
+                        if let Some((start, end)) = inner {
+                            out.generated("[");
+                            out.copy(source, start, end);
+                            out.generated("];\n");
+                        }
+                    }
+                    if let Some(end) = &directive.end {
+                        out.generated(if directive.conditional {
+                            "if (\\defined('__rustphp_blade_custom')) {\n"
+                        } else {
+                            "{\n"
+                        });
+                        blocks.push(Block {
+                            end: end.clone(),
+                            conditional: directive.conditional,
+                            forelse: false,
+                            empty: false,
+                        });
+                    }
+                    if inner.is_some() {
+                        i = next;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if let Some(directive) = custom
+                    .iter()
+                    .find(|directive| directive.branch.as_deref() == Some(name))
+                {
+                    if blocks.last().is_some_and(|block| {
+                        Some(block.end.as_str()) == directive.end.as_deref() && block.conditional
+                    }) {
+                        out.generated("} elseif (");
+                        if directive.php_arguments {
+                            if let Some((start, end)) = inner {
+                                out.generated("[");
+                                out.copy(source, start, end);
+                                out.generated("] && ");
+                            }
+                        }
+                        out.generated("\\defined('__rustphp_blade_custom')) {\n");
+                    }
+                    if inner.is_some() {
+                        i = next;
+                    }
+                    i += 1;
+                    continue;
+                }
                 match name {
                     "use" if inner.is_some() => {
                         let (start, end) = inner.unwrap();
@@ -513,19 +575,14 @@ pub fn project(source: &str, cancellation: Option<&CancellationToken>) -> Option
                                 "isset" => "endisset",
                                 "empty" => "endempty",
                                 _ => "endif",
-                            },
+                            }
+                            .into(),
+                            conditional: true,
                             forelse: false,
                             empty: false,
                         });
                     }
-                    "elseif"
-                        if blocks.last().is_some_and(|b| {
-                            !matches!(
-                                b.end,
-                                "endfor" | "endforeach" | "endwhile" | "endswitch" | "endforelse"
-                            )
-                        }) =>
-                    {
+                    "elseif" if blocks.last().is_some_and(|b| b.conditional) => {
                         out.generated("} elseif (");
                         if let Some((start, end)) = inner {
                             out.copy(source, start, end);
@@ -545,14 +602,7 @@ pub fn project(source: &str, cancellation: Option<&CancellationToken>) -> Option
                             consumed = true;
                         }
                     }
-                    "else"
-                        if blocks.last().is_some_and(|b| {
-                            !matches!(
-                                b.end,
-                                "endfor" | "endforeach" | "endwhile" | "endswitch" | "endforelse"
-                            )
-                        }) =>
-                    {
+                    "else" if blocks.last().is_some_and(|b| b.conditional) => {
                         out.generated("} else {\n")
                     }
                     "for" | "foreach" | "while" | "switch" | "forelse" if inner.is_some() => {
@@ -573,7 +623,9 @@ pub fn project(source: &str, cancellation: Option<&CancellationToken>) -> Option
                                 "while" => "endwhile",
                                 "switch" => "endswitch",
                                 _ => "endforelse",
-                            },
+                            }
+                            .into(),
+                            conditional: false,
                             forelse: name == "forelse",
                             empty: false,
                         });
@@ -636,7 +688,9 @@ pub fn project(source: &str, cancellation: Option<&CancellationToken>) -> Option
                                 "error" => "enderror",
                                 "session" => "endsession",
                                 _ => "endcontext",
-                            },
+                            }
+                            .into(),
+                            conditional: true,
                             forelse: false,
                             empty: false,
                         });
@@ -745,5 +799,41 @@ mod tests {
             let projected = project(host, None).unwrap();
             assert!(projected.host_range(range(0, 5)).is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod configured_tests {
+    use super::*;
+    #[test]
+    fn declared_php_arguments_share_scope_but_literal_payloads_never_project() {
+        let custom = vec![
+            super::super::CustomDirective {
+                name: "approved".into(),
+                end: Some("done".into()),
+                branch: Some("otherwise".into()),
+                conditional: true,
+                ..Default::default()
+            },
+            super::super::CustomDirective {
+                name: "literal".into(),
+                php_arguments: false,
+                ..Default::default()
+            },
+        ];
+        let host = "@php($user = new User) @approved($user->ok()) {{ $user->name }} @otherwise @literal(not PHP $hidden) {{ $user }} @done";
+        let out = project_with(host, &custom, None).unwrap();
+        assert!(out.text.contains("$user->ok()"));
+        assert!(!out.text.contains("$hidden"));
+        assert!(out.text.contains("elseif"));
+        for segment in &out.segments {
+            assert_eq!(&host[segment.host], &out.text[segment.php]);
+        }
+        let at = host.find("$user->name").unwrap();
+        let mapped = out.host_to_php(TextSize::new(at as u32)).unwrap();
+        assert_eq!(out.php_to_host(mapped), Some(TextSize::new(at as u32)));
+        assert!(out
+            .host_range(TextRange::new(TextSize::new(0), TextSize::new(5)))
+            .is_none());
     }
 }

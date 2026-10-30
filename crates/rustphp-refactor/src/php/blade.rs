@@ -104,6 +104,16 @@ impl Workspace {
         extensions: Vec<Arc<dyn PhpExtension>>,
         cancel: Option<&CancellationToken>,
     ) -> Result<Self, String> {
+        Self::capture_with_directives(ws, overlays, extensions, &[], cancel)
+    }
+    pub fn capture_with_directives(
+        ws: &PhpWorkspace,
+        overlays: &[(PathBuf, String)],
+        extensions: Vec<Arc<dyn PhpExtension>>,
+        custom: &[rustphp_syntax::blade::CustomDirective],
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Self, String> {
+        rustphp_syntax::blade::validate_directives(custom)?;
         let db = PhpDb::new(ws.db.source().clone());
         for extension in extensions {
             db.add_extension(extension);
@@ -132,8 +142,8 @@ impl Workspace {
                 })?;
             inputs.insert(path.clone(), Some(text.clone()));
             if path.to_string_lossy().ends_with(".blade.php") {
-                let projection =
-                    rustphp_syntax::blade::php::project(&text, cancel).ok_or_else(|| {
+                let projection = rustphp_syntax::blade::php::project_with(&text, custom, cancel)
+                    .ok_or_else(|| {
                         format!(
                             "Cannot safely project {} for Rename/references",
                             path.display()

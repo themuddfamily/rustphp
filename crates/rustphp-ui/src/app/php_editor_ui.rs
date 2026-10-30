@@ -469,7 +469,11 @@ impl IdeApp {
     pub(super) fn php_hover_target(&self, i: usize, offset: TextSize) -> Option<TextSize> {
         if self.tabs[i].state.language == Language::Blade {
             let text = self.tabs[i].state.doc.text();
-            let projection = rustphp_syntax::blade::php::project(&text, None)?;
+            let projection = rustphp_syntax::blade::php::project_with(
+                &text,
+                self.tabs[i].state.blade_directives(),
+                None,
+            )?;
             let at = projection.host_to_php(offset)?;
             let (tokens, _) = rustphp_syntax::php::tokenize(&projection.text);
             let token = tokens.iter().find(|token| token.range.contains(at))?;

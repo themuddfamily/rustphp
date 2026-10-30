@@ -139,3 +139,40 @@ fn renderer_annotations_service_injection_and_branches_keep_types() {
     )
     .is_none());
 }
+
+#[test]
+fn configured_directives_keep_native_cross_fragment_types_and_exact_completion_ranges() {
+    let source = MemorySource::new();
+    source.insert("/p/User.php", MODEL);
+    let host =
+        "@php($user = new \\App\\User) @approved($user) {{ $user->na }} @done @literal($hidden)";
+    let custom = vec![
+        rustphp_syntax::blade::CustomDirective {
+            name: "approved".into(),
+            end: Some("done".into()),
+            ..Default::default()
+        },
+        rustphp_syntax::blade::CustomDirective {
+            name: "literal".into(),
+            php_arguments: false,
+            ..Default::default()
+        },
+    ];
+    let view = Session::with_directives(
+        Arc::new(source),
+        Path::new("/p/a.blade.php"),
+        host,
+        &[],
+        Vec::new(),
+        &custom,
+        None,
+    )
+    .unwrap();
+    let caret = at(host, "na }}") + TextSize::new(2);
+    let completion = view
+        .completion(caret, &CompletionOptions::default())
+        .unwrap();
+    assert!(completion.items.iter().any(|item| item.label == "name"));
+    assert_eq!(&host[TextRange::new(completion.prefix_start, caret)], "na");
+    assert!(view.offset(at(host, "$hidden")).is_none());
+}

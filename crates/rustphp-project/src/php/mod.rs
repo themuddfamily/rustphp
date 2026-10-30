@@ -1,6 +1,7 @@
 //! PHP CLI interpreters (roadmap §2.13): the model, local discovery, probing,
 //! remote targets with path mappings, and the project language level.
 
+pub mod blade;
 pub mod composer_autoload;
 pub mod container_exec;
 pub mod credentials;

@@ -354,3 +354,49 @@ fn unproven_service_names_and_nonvariable_binding_edits_refuse_atomically() {
         .iter()
         .any(|(range, text)| &host[*range] == "user" && text == "account"));
 }
+
+#[test]
+fn configured_argument_rename_preserves_literal_payload_and_checked_host_bytes() {
+    let php = "<?php class User { public function greet(){} }";
+    let blade = "@php($user = new User) @invoke($user->greet()) @literal($user->greet())";
+    let fixture = Fixture::new(&[("/p/User.php", php), ("/p/a.blade.php", blade)]);
+    let custom = vec![
+        rustphp_syntax::blade::CustomDirective {
+            name: "invoke".into(),
+            ..Default::default()
+        },
+        rustphp_syntax::blade::CustomDirective {
+            name: "literal".into(),
+            php_arguments: false,
+            ..Default::default()
+        },
+    ];
+    let view = Workspace::capture_with_directives(
+        &PhpWorkspace {
+            db: &fixture.db,
+            files: &fixture.files,
+            roots: &[],
+        },
+        &[],
+        Vec::new(),
+        &custom,
+        None,
+    )
+    .unwrap();
+    let checked = view
+        .rename(
+            Path::new("/p/User.php"),
+            at(php, "greet"),
+            "welcome",
+            RenameOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        fixture.after(&checked.plan, "/p/a.blade.php"),
+        "@php($user = new User) @invoke($user->welcome()) @literal($user->greet())"
+    );
+    assert_eq!(
+        checked.inputs[Path::new("/p/a.blade.php")].as_deref(),
+        Some(blade)
+    );
+}

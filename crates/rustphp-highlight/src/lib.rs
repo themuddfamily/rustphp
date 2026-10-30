@@ -61,7 +61,9 @@ pub use rustphp_core::TextRange;
 pub use scheme::{ColorScheme, Rgb, TextStyle};
 pub use shell::highlight_shell;
 pub use sql::highlight_sql;
-pub use template_php::{highlight_blade, highlight_latte, highlight_smarty, highlight_twig};
+pub use template_php::{
+    highlight_blade, highlight_blade_with, highlight_latte, highlight_smarty, highlight_twig,
+};
 pub use toml::highlight_toml;
 pub use yaml::highlight_yaml;
 

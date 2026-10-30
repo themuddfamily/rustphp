@@ -2370,10 +2370,11 @@ impl EditorState {
     /// Ctrl+Shift+M: jump to the matching bracket.
     pub fn move_to_matching_brace(&mut self) {
         let head = self.primary().head();
-        if let Some((open, close)) = super::template_folding::matching_block(
+        if let Some((open, close)) = super::template_folding::matching_block_with_blade(
             self.language,
             &self.doc.text(),
             usize::from(head),
+            self.blade_directives(),
         ) {
             // A template block: the other directive or tag.
             let target = if open.contains_inclusive(head) {

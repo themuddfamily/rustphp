@@ -5,6 +5,9 @@
 //! "Show phpinfo", and the project language level with composer.json sync.
 //! Changes are written at once, like the Python interpreter page.
 
+#[path = "php_blade_settings_ui.rs"]
+mod blade_settings;
+
 use super::*;
 use crate::a11y::AccessibleCombo;
 use crate::i18n::tr_static;
@@ -194,6 +197,7 @@ impl Drop for PhpWebValidation {
 /// Page state that is not stored in `Settings`.
 #[derive(Default)]
 pub(super) struct PhpSettingsPage {
+    blade: blade_settings::State,
     /// Project the lists were loaded for (`None`: no project open).
     loaded: Option<Option<PathBuf>>,
     pub(super) interpreters: PhpInterpreters,
@@ -1346,6 +1350,7 @@ impl IdeApp {
                 ui.separator();
                 return self.page_php_frameworks_all(ui);
             }
+            PhpSection::Blade => return self.page_php_blade(ui),
             PhpSection::Smarty => return self.page_php_smarty(ui),
             PhpSection::TemplateDataLanguages => return self.page_template_data_languages(ui),
             _ => {}

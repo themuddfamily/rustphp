@@ -64,14 +64,17 @@ fn php_fragment(out: &mut Vec<Span>, src: &str, range: std::ops::Range<usize>, t
 
 /// Highlights a Blade template.
 pub fn highlight_blade(src: &str) -> Vec<Span> {
-    let tokens = blade::tokenize(src);
+    highlight_blade_with(src, &[])
+}
+pub fn highlight_blade_with(src: &str, custom: &[blade::CustomDirective]) -> Vec<Span> {
+    let tokens = blade::tokenize_with(src, custom);
     let holes: Vec<_> = tokens
         .iter()
         .filter(|t| t.kind != BladeKind::Text)
         .map(|t| t.range.clone())
         .collect();
     let mut out = html_around(src, &holes);
-    for t in &tokens {
+    for (index, t) in tokens.iter().enumerate() {
         let r = t.range.clone();
         match t.kind {
             BladeKind::Text => {}
@@ -82,6 +85,20 @@ pub fn highlight_blade(src: &str) -> Vec<Span> {
             BladeKind::Directive => out.extend(span(r.start, r.end, T::BladeDirective)),
             BladeKind::Escaped => {}
             BladeKind::DirectiveArgs => {
+                let directive = tokens[..index]
+                    .iter()
+                    .rev()
+                    .find(|token| token.kind == BladeKind::Directive)
+                    .map(|token| &src[token.range.start + 1..token.range.end]);
+                if directive.is_some_and(|name| {
+                    custom.iter().any(|directive| {
+                        (directive.name == name || directive.branch.as_deref() == Some(name))
+                            && !directive.php_arguments
+                    })
+                }) {
+                    out.extend(span(r.start, r.end, T::BladeDirective));
+                    continue;
+                }
                 out.extend(span(r.start, r.start + 1, T::PhpParentheses));
                 let inner_end = if src[r.clone()].ends_with(')') {
                     r.end - 1
@@ -237,5 +254,31 @@ mod tests {
         assert!(has(&t, "n:if", T::TwigTagName));
         assert!(has(&t, "foreach", T::TwigTagName));
         check_all(highlight_latte, latte);
+    }
+}
+
+#[cfg(test)]
+mod configured_tests {
+    use super::*;
+    #[test]
+    fn literal_custom_payload_is_never_highlighted_as_php() {
+        let src = "@literal($not_php) @approved {{ $real }} @done";
+        let custom = vec![
+            blade::CustomDirective {
+                name: "literal".into(),
+                php_arguments: false,
+                ..Default::default()
+            },
+            blade::CustomDirective {
+                name: "approved".into(),
+                end: Some("done".into()),
+                ..Default::default()
+            },
+        ];
+        let spans = highlight_blade_with(src, &custom);
+        let at = src.find("$not_php").unwrap();
+        assert!(!spans.iter().any(|s| s.tag == T::PhpVar
+            && usize::from(s.range.start()) <= at
+            && at < usize::from(s.range.end())));
     }
 }

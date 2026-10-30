@@ -5,6 +5,7 @@
 //! [`db::PhpSource`] (the project index with the runtime stubs in the IDE).
 
 pub mod blade;
+pub mod blade_symbols;
 pub mod cms;
 pub mod completion;
 pub mod create_guard;
@@ -28,8 +29,8 @@ pub mod postfix;
 pub mod query;
 pub mod signature;
 pub mod structural;
-pub mod types;
 pub mod twig;
+pub mod types;
 pub mod usages;
 
 pub use db::{
