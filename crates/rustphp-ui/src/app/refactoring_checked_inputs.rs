@@ -118,6 +118,40 @@ impl IdeApp {
     }
 }
 
+/// Exact operation roots, deliberately excluding missing parents and future operations.
+/// Empty directories created for an operation may remain after a failed transaction.
+pub(super) fn capture_owned_write(
+    op: &FileOp,
+    open: bool,
+) -> Result<Option<FilesystemUndo>, String> {
+    if open && matches!(op, FileOp::Edit(_, _)) {
+        return Ok(None);
+    }
+    let roots = refactor_ui::file_op_paths(std::slice::from_ref(op));
+    let before = capture_tree(&roots)?;
+    // Until a successful write has a retained poststate, only the original state
+    // is safe to claim. A partial failed write is preserved and reported.
+    Ok(Some(FilesystemUndo {
+        roots,
+        after: before.clone(),
+        before,
+    }))
+}
+
+pub(super) fn rollback_owned_writes(writes: &[FilesystemUndo]) -> Result<(), String> {
+    let mut errors = Vec::new();
+    for write in writes.iter().rev() {
+        if let Err(error) = write.restore() {
+            errors.push(error);
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,39 +385,5 @@ mod tests {
         // Restoring the planning bytes still cannot validate the different Undo bytes.
         std::fs::write(&path, "<?php old();").unwrap();
         assert!(app.revalidate_checked_inputs(&baselines, &group).is_err());
-    }
-}
-
-/// Exact operation roots, deliberately excluding missing parents and future operations.
-/// Empty directories created for an operation may remain after a failed transaction.
-pub(super) fn capture_owned_write(
-    op: &FileOp,
-    open: bool,
-) -> Result<Option<FilesystemUndo>, String> {
-    if open && matches!(op, FileOp::Edit(_, _)) {
-        return Ok(None);
-    }
-    let roots = refactor_ui::file_op_paths(std::slice::from_ref(op));
-    let before = capture_tree(&roots)?;
-    // Until a successful write has a retained poststate, only the original state
-    // is safe to claim. A partial failed write is preserved and reported.
-    Ok(Some(FilesystemUndo {
-        roots,
-        after: before.clone(),
-        before,
-    }))
-}
-
-pub(super) fn rollback_owned_writes(writes: &[FilesystemUndo]) -> Result<(), String> {
-    let mut errors = Vec::new();
-    for write in writes.iter().rev() {
-        if let Err(error) = write.restore() {
-            errors.push(error);
-        }
-    }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors.join("; "))
     }
 }
