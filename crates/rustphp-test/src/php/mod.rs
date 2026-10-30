@@ -7,6 +7,7 @@
 //!   sets `…::testSums["one plus one"]` / `…::testSums[#0]`;
 //! * Pest: `tests/Feature/X.php::it adds`, inside `describe('math')` blocks
 //!   `tests/Feature/X.php::math::it adds`, datasets `…::it adds["(1, 2)"]`.
+pub mod behat;
 mod debug;
 pub mod discover;
 pub mod profile;
@@ -67,6 +68,8 @@ pub struct PhpTestOptions {
     pub bootstrap: Option<PathBuf>,
     /// `--testsuite`.
     pub test_suite: String,
+    /// Behat --profile (blank: runtime default).
+    pub behat_profile: String,
     /// `--group` / `--exclude-group`.
     pub groups: Vec<String>,
     pub exclude_groups: Vec<String>,
@@ -666,9 +669,9 @@ pub fn detect_php_frameworks(root: &Path) -> Vec<Framework> {
         found.push(Framework::Codeception);
     }
     if bin("behat")
-        || root.join("behat.yml").is_file()
-        || root.join("behat.yml.dist").is_file()
-        || root.join("behat.php").is_file()
+        || behat::candidates()
+            .iter()
+            .any(|path| root.join(path).is_file())
     {
         found.push(Framework::Behat);
     }
@@ -841,6 +844,7 @@ fn report_command(
             report.junit.push(xml);
         }
         Framework::Behat => {
+            args.extend(behat::selection_arguments(options));
             let out = dir.join("behat");
             args.extend([
                 "--no-colors".into(),

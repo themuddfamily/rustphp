@@ -47,6 +47,38 @@ pub(crate) struct PhpTests {
     /// Settings › PHP › Test Frameworks being edited, per project root.
     settings: Option<(PathBuf, PhpTestFrameworks)>,
     settings_interpreter: String,
+    behat: Option<BehatDiscoveryJob>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct BehatDiscoveryRequest {
+    root: PathBuf,
+    cwd: PathBuf,
+    configuration: String,
+    overlays: rustphp_test::php::behat::Overlays,
+}
+struct BehatDiscoveryJob {
+    request: BehatDiscoveryRequest,
+    snapshot: Option<rustphp_test::php::behat::Discovery>,
+    receiver: Option<
+        std::sync::mpsc::Receiver<(
+            BehatDiscoveryRequest,
+            Option<rustphp_test::php::behat::Discovery>,
+        )>,
+    >,
+    refreshed: std::time::Instant,
+}
+
+impl BehatDiscoveryJob {
+    fn publish(
+        &mut self,
+        completed: BehatDiscoveryRequest,
+        snapshot: Option<rustphp_test::php::behat::Discovery>,
+    ) {
+        if completed == self.request {
+            self.snapshot = snapshot.filter(|s| s.disk_is_current());
+        }
+    }
 }
 
 struct TestProfile {
@@ -75,6 +107,112 @@ struct CreateTest {
 }
 
 impl IdeApp {
+    /// Bounded static configuration discovery runs off the render thread. A
+    /// request owns its root/config/overlay snapshot; replacement invalidates
+    /// publication while retaining the single bounded worker retirement slot.
+    pub(in crate::app) fn php_behat_dialog_snapshot(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> Option<rustphp_test::php::behat::Discovery> {
+        let project = self.project.as_ref()?;
+        let selected = project.run_configs.selected.as_ref().and_then(|name| {
+            project
+                .run_configs
+                .configs
+                .iter()
+                .find(|cfg| &cfg.name == name)
+        })?;
+        let config = selected
+            .type_options
+            .as_ref()
+            .filter(|spec| spec.kind == ConfigurationType::Behat)?;
+        let cwd = selected
+            .working_dir
+            .as_ref()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| project.root.join(p))
+            .unwrap_or_else(|| project.root.clone());
+        let mut overlays = rustphp_test::php::behat::Overlays::new();
+        let mut bytes = 0usize;
+        for tab in &self.tabs {
+            if let Some(path) = &tab.state.path {
+                let name = path.to_string_lossy();
+                if name.ends_with(".yml")
+                    || name.ends_with(".yaml")
+                    || name.ends_with(".yml.dist")
+                    || name.ends_with(".yaml.dist")
+                    || name.ends_with(".php") && name.contains("behat")
+                {
+                    let text = tab.state.doc.text();
+                    bytes = bytes.saturating_add(text.len());
+                    if bytes > 1024 * 1024 || overlays.len() >= 64 {
+                        self.php_tests.behat = None;
+                        return None;
+                    }
+                    overlays.insert(path.clone(), text);
+                }
+            }
+        }
+        let request = BehatDiscoveryRequest {
+            root: project.root.clone(),
+            cwd,
+            configuration: config.php.test_configuration.clone(),
+            overlays,
+        };
+        let changed = self
+            .php_tests
+            .behat
+            .as_ref()
+            .is_none_or(|job| job.request != request);
+        if changed && self.php_tests.behat.is_some() {
+            let job = self.php_tests.behat.as_mut()?;
+            job.request = request.clone();
+            job.snapshot = None;
+            job.refreshed = std::time::Instant::now() - std::time::Duration::from_secs(2);
+        }
+        if self.php_tests.behat.is_none() {
+            self.php_tests.behat = Some(BehatDiscoveryJob {
+                request: request.clone(),
+                snapshot: None,
+                receiver: None,
+                refreshed: std::time::Instant::now() - std::time::Duration::from_secs(2),
+            });
+        }
+        let job = self.php_tests.behat.as_mut()?;
+        if let Some(receiver) = &job.receiver {
+            match receiver.try_recv() {
+                Ok((completed, snapshot)) => {
+                    job.publish(completed, snapshot);
+                    job.receiver = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => job.receiver = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if job.snapshot.as_ref().is_some_and(|s| !s.disk_is_current()) {
+            job.snapshot = None;
+        }
+        if job.receiver.is_none() && job.refreshed.elapsed() >= std::time::Duration::from_secs(1) {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let request = job.request.clone();
+            std::thread::spawn(move || {
+                let snapshot = rustphp_test::php::behat::discover_at(
+                    &request.root,
+                    &request.cwd,
+                    &request.configuration,
+                    &request.overlays,
+                );
+                let stable =
+                    snapshot.is_current(&request.root, &request.configuration, &request.overlays);
+                let _ = sender.send((request, stable.then_some(snapshot)));
+            });
+            job.receiver = Some(receiver);
+            job.refreshed = std::time::Instant::now();
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        job.snapshot.clone()
+    }
+
     fn configure_php_test_coverage(
         &mut self,
         name: &str,
@@ -147,6 +285,7 @@ impl IdeApp {
             &spec.php.test_groups,
             &spec.php.test_suite,
         );
+        php.behat_profile = spec.php.behat_profile.clone();
         php.interpreter = selected.unwrap_or_default();
         php.framework_defaults_applied = true;
         php.directives = spec
@@ -1258,5 +1397,39 @@ mod tests {
             std::fs::read(framework_settings::settings_path(root)).unwrap(),
             before
         );
+    }
+}
+
+#[cfg(test)]
+mod behat_discovery_tests {
+    use super::*;
+    #[test]
+    fn pending_old_project_or_overlay_result_cannot_supply_current_choices() {
+        let old = BehatDiscoveryRequest {
+            root: "/old".into(),
+            cwd: "/old".into(),
+            configuration: String::new(),
+            overlays: Default::default(),
+        };
+        let mut current = old.clone();
+        current.root = "/new".into();
+        current.cwd = "/new".into();
+        let mut job = BehatDiscoveryJob {
+            request: current.clone(),
+            snapshot: None,
+            receiver: None,
+            refreshed: std::time::Instant::now(),
+        };
+        job.publish(old, Some(Default::default()));
+        assert!(job.snapshot.is_none());
+        let mut edited = current.clone();
+        edited
+            .overlays
+            .insert("/new/behat.yml".into(), "ci: {}".into());
+        job.request = edited.clone();
+        job.publish(current, Some(Default::default()));
+        assert!(job.snapshot.is_none());
+        job.publish(edited, Some(Default::default()));
+        assert!(job.snapshot.is_some());
     }
 }
