@@ -15,6 +15,9 @@ use rustphp_refactor::php::{
 use rustphp_semantic::php::{MemorySource, PhpDb};
 use std::collections::BTreeMap;
 
+#[path = "php_blade_refactor_ui.rs"]
+mod blade_views;
+
 #[path = "php_move_ui.rs"]
 mod move_ui;
 #[path = "php_signature_ui.rs"]
@@ -119,6 +122,7 @@ pub(super) struct PhpRefactorState {
     pub flag: bool,
     pub error: Option<String>,
     pub focused: bool,
+    pub rename_inputs: Option<BTreeMap<PathBuf, Option<String>>>,
 }
 
 impl IdeApp {
@@ -127,7 +131,7 @@ impl IdeApp {
     /// no index, with open PHP editors as overlays.
     pub(super) fn php_project_model(&mut self) -> Option<PhpProjectModel> {
         let root = self.project.as_ref().map(|p| p.root.clone());
-        let (db, files, roots) = match self.php_index.current() {
+        let (db, files, roots) = match self.php_index.current_for(root.as_deref()) {
             Some(build) => {
                 let files: Vec<PathBuf> = build
                     .index
@@ -214,6 +218,9 @@ impl IdeApp {
     /// Routes refactoring actions in PHP editors to the native engine.
     /// Returns whether the action was handled.
     pub(super) fn php_refactor_action(&mut self, action: Action) -> bool {
+        if action == Action::Rename {
+            return self.php_mapped_rename_action();
+        }
         if !matches!(
             action,
             Action::Rename
@@ -254,6 +261,7 @@ impl IdeApp {
             flag: false,
             error: None,
             focused: false,
+            rename_inputs: None,
         };
         // Shift+F6 during an in-place rename: the dialog with the typed name.
         if action == Action::Rename && self.inplace_rename_in(index) {
@@ -513,6 +521,7 @@ impl IdeApp {
             flag: false,
             error: None,
             focused: false,
+            rename_inputs: None,
         }));
     }
 
@@ -578,6 +587,10 @@ impl IdeApp {
         &mut self,
         st: &PhpRefactorState,
     ) -> Result<(PhpRefactoring, BTreeMap<PathBuf, Option<String>>), String> {
+        if matches!(st.kind, PhpRefactorKind::Rename(_)) {
+            let checked = self.php_mapped_rename_plan(st)?;
+            return Ok((checked.plan, checked.inputs));
+        }
         if !matches!(st.kind, PhpRefactorKind::Move(move_ui::Kind::Global)) {
             return self.php_plan(st).map(|plan| (plan, BTreeMap::new()));
         }
@@ -620,7 +633,7 @@ impl IdeApp {
             .ok_or("The editor was closed")?;
         match &st.kind {
             PhpRefactorKind::Rename(_) => {
-                php_refactor::rename::rename(&ws, &st.path, st.offset, &st.name, st.options)
+                self.php_mapped_rename_plan(st).map(|checked| checked.plan)
             }
             PhpRefactorKind::ExtractVariable => php_refactor::extract::extract_variable(
                 &st.path,

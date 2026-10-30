@@ -262,13 +262,24 @@ impl IdeApp {
                 self.set_status("Search source no longer exists");
                 return;
             };
-            if rustphp_refactor::php::occurrences::symbol_at(
-                &model.ws(),
-                &target.path,
-                target.offset,
-                true,
-            )
-            .is_none_or(|symbol| symbol.name() != target.name)
+            let view = match self.php_projected_workspace(&model) {
+                Ok(view) => view,
+                Err(error) => {
+                    self.set_status(error);
+                    return;
+                }
+            };
+            if view
+                .offset(&target.path, target.offset)
+                .and_then(|offset| {
+                    rustphp_refactor::php::occurrences::symbol_at(
+                        &view.ws(),
+                        &target.path,
+                        offset,
+                        true,
+                    )
+                })
+                .is_none_or(|symbol| symbol.name() != target.name)
             {
                 self.set_status("Search target changed; invoke Find Usages on the symbol again");
                 return;

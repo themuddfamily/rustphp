@@ -31,6 +31,48 @@ impl Projection {
             php: range(at, self.text.len()),
         });
     }
+    // Import/service metadata can change delimiters while retaining literal
+    // identifier bytes. Map only those proven identical words, never wrappers
+    // or escape sequences; namespace-spanning edits still refuse explicitly.
+    fn words_from(&mut self, source: &str, host: TextRange, php: TextRange) {
+        fn words(text: &str) -> Vec<(usize, usize, &str)> {
+            let mut out = Vec::new();
+            let mut start = None;
+            for (at, c) in text.char_indices() {
+                if c.is_alphanumeric() || c == '_' || !c.is_ascii() {
+                    start.get_or_insert(at);
+                } else if let Some(from) = start.take() {
+                    out.push((from, at, &text[from..at]));
+                }
+            }
+            if let Some(from) = start {
+                out.push((from, text.len(), &text[from..]));
+            }
+            out
+        }
+        let target = words(&self.text[php]);
+        let mut next = 0;
+        for (start, end, word) in words(&source[host]) {
+            if let Some(found) = target[next..]
+                .iter()
+                .position(|(_, _, candidate)| *candidate == word)
+                .map(|i| i + next)
+            {
+                let (a, b, _) = target[found];
+                self.segments.push(Segment {
+                    host: TextRange::new(
+                        host.start() + TextSize::new(start as u32),
+                        host.start() + TextSize::new(end as u32),
+                    ),
+                    php: TextRange::new(
+                        php.start() + TextSize::new(a as u32),
+                        php.start() + TextSize::new(b as u32),
+                    ),
+                });
+                next = found + 1;
+            }
+        }
+    }
     pub fn host_to_php(&self, offset: TextSize) -> Option<TextSize> {
         self.segments
             .iter()
@@ -191,7 +233,9 @@ fn injected_service(inner: &str) -> Option<String> {
     {
         return None;
     }
-    Some(format!("/** @var {class} ${variable} */ ${variable};\n"))
+    Some(format!(
+        "/** @var {class} ${variable} */ ${variable};\n{class}::class;\n"
+    ))
 }
 
 struct Block {
@@ -244,7 +288,8 @@ pub fn project(source: &str, cancellation: Option<&CancellationToken>) -> Option
                     );
                     out.generated("*/\n");
                     if let Some(variable) = annotated_variable(inner) {
-                        out.generated(variable);
+                        let from = variable.as_ptr() as usize - source.as_ptr() as usize;
+                        out.copy(source, from, from + variable.len());
                         out.generated(";\n");
                     }
                 }
@@ -280,8 +325,10 @@ pub fn project(source: &str, cancellation: Option<&CancellationToken>) -> Option
                     {
                         let code = format!("<?php {}", &source[start..end]);
                         if let Some(variable) = annotated_variable(doc.text(&code)) {
+                            let offset = variable.as_ptr() as usize - code.as_ptr() as usize;
+                            let from = start + offset - 6;
                             out.generated("\n");
-                            out.generated(variable);
+                            out.copy(source, from, from + variable.len());
                         }
                     }
                 }
@@ -322,7 +369,9 @@ pub fn project(source: &str, cancellation: Option<&CancellationToken>) -> Option
                     "use" if inner.is_some() => {
                         let (start, end) = inner.unwrap();
                         if let Some(statement) = import_statement(&source[start..end]) {
+                            let at = out.text.len();
                             out.generated(&statement);
+                            out.words_from(source, range(start, end), range(at, out.text.len()));
                         }
                         consumed = true; // @use's import grammar is not a PHP expression.
                     }
@@ -332,7 +381,31 @@ pub fn project(source: &str, cancellation: Option<&CancellationToken>) -> Option
                         out.copy(source, start, end);
                         out.generated("];\n");
                         if let Some(statement) = injected_service(&source[start..end]) {
+                            let at = out.text.len();
                             out.generated(&statement);
+                            let args = arguments(&source[start..end]);
+                            if let Some(class) = args.get(1) {
+                                let from = class.as_ptr() as usize - source.as_ptr() as usize;
+                                let generated = out.text[at..].to_string();
+                                let first = generated.find("@var ").map(|i| i + 5).unwrap();
+                                let first_end = first + generated[first..].find(" $").unwrap();
+                                let second = generated[first_end..]
+                                    .find('\n')
+                                    .map(|i| first_end + i + 1)
+                                    .unwrap();
+                                let second_end =
+                                    second + generated[second..].find("::class").unwrap();
+                                out.words_from(
+                                    source,
+                                    range(from, from + class.len()),
+                                    range(at + first, at + first_end),
+                                );
+                                out.words_from(
+                                    source,
+                                    range(from, from + class.len()),
+                                    range(at + second, at + second_end),
+                                );
+                            }
                         }
                         consumed = true;
                     }
@@ -570,7 +643,7 @@ mod tests {
         assert!(projected.text.contains("@var \\App\\Metrics $metrics"));
         assert!(projected
             .host_to_php(TextSize::new(host.find("App\\Models").unwrap() as u32))
-            .is_none());
+            .is_some());
         for segment in &projected.segments {
             assert_eq!(&host[segment.host], &projected.text[segment.php]);
         }
