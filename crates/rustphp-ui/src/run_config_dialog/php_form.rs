@@ -389,6 +389,32 @@ pub(super) fn fields(
     changed
 }
 
+/// Keep manual selection available for dynamic configurations without claiming
+/// it was discovered. Blank always delegates defaults to Behat itself.
+fn behat_choice(ui: &mut egui::Ui, label: &str, selected: &mut String, choices: &[String]) -> bool {
+    ui.label(crate::i18n::tr(label));
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        changed |= ui
+            .add(egui::TextEdit::singleline(selected).desired_width(170.0))
+            .changed();
+        egui::ComboBox::from_id_salt(label)
+            .selected_text(crate::i18n::tr_static("Discover"))
+            .show_ui(ui, |ui| {
+                changed |= ui
+                    .selectable_value(selected, String::new(), crate::i18n::tr_static("Default"))
+                    .changed();
+                for choice in choices {
+                    changed |= ui
+                        .selectable_value(selected, choice.clone(), choice)
+                        .changed();
+                }
+            });
+    });
+    ui.end_row();
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,30 +458,4 @@ mod tests {
             ]
         );
     }
-}
-
-/// Keep manual selection available for dynamic configurations without claiming
-/// it was discovered. Blank always delegates defaults to Behat itself.
-fn behat_choice(ui: &mut egui::Ui, label: &str, selected: &mut String, choices: &[String]) -> bool {
-    ui.label(crate::i18n::tr(label));
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        changed |= ui
-            .add(egui::TextEdit::singleline(selected).desired_width(170.0))
-            .changed();
-        egui::ComboBox::from_id_salt(label)
-            .selected_text(crate::i18n::tr_static("Discover"))
-            .show_ui(ui, |ui| {
-                changed |= ui
-                    .selectable_value(selected, String::new(), crate::i18n::tr_static("Default"))
-                    .changed();
-                for choice in choices {
-                    changed |= ui
-                        .selectable_value(selected, choice.clone(), choice)
-                        .changed();
-                }
-            });
-    });
-    ui.end_row();
-    changed
 }
