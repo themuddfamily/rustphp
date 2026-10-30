@@ -319,6 +319,7 @@ mod php_status;
 mod php_symfony_forms_ui;
 mod php_symfony_ui;
 mod php_test_ui;
+mod php_twig_settings_ui;
 mod plugin_runtime;
 mod plugin_scripting;
 mod plugin_vim;
