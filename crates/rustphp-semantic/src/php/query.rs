@@ -113,7 +113,7 @@ pub fn unit_at(db: &PhpDb, path: &Path, root: &PhpSyntaxNode, offset: TextSize) 
         },
     );
     let class = enclosing_class(db, path, &unit_node);
-    let mut analyzer = Analyzer::new(db, names.clone(), class.clone());
+    let mut analyzer = Analyzer::at_path(db, names.clone(), class.clone(), path);
     match &func {
         Some(f) => {
             analyzer.function(f, Env::default());

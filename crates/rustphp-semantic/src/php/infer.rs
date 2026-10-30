@@ -80,6 +80,8 @@ impl BodyTypes {
 /// Walks one body.
 pub struct Analyzer<'a> {
     db: &'a PhpDb,
+    path: Option<std::path::PathBuf>,
+    this_disabled: bool,
     names: NameContext,
     class: Option<Arc<ClassInfo>>,
     pub out: BodyTypes,
@@ -171,6 +173,8 @@ impl<'a> Analyzer<'a> {
     pub fn new(db: &'a PhpDb, names: NameContext, class: Option<Arc<ClassInfo>>) -> Self {
         Analyzer {
             db,
+            path: None,
+            this_disabled: false,
             names,
             class,
             out: BodyTypes::default(),
@@ -191,6 +195,21 @@ impl<'a> Analyzer<'a> {
         }
     }
 
+    /// Enables source-aware extension hints for this exact analyzed file.
+    /// `new` deliberately leaves them disabled for synthetic/unowned syntax.
+    pub fn at_path(
+        db: &'a PhpDb,
+        names: NameContext,
+        class: Option<Arc<ClassInfo>>,
+        path: &std::path::Path,
+    ) -> Self {
+        Self::new(db, names, class).with_path(path)
+    }
+    pub fn with_path(mut self, path: &std::path::Path) -> Self {
+        self.path = Some(path.to_path_buf());
+        self
+    }
+
     // ----- entry points -------------------------------------------------------------
 
     /// Walks a function-like body: parameters, then the statements (arrow
@@ -204,11 +223,28 @@ impl<'a> Analyzer<'a> {
         mut env: Env,
         expected: Option<&super::types::CallableSignature>,
     ) -> PhpType {
+        let saved_this_disabled = self.this_disabled;
+        self.this_disabled = static_function(func)
+            || saved_this_disabled
+                && matches!(
+                    func,
+                    FunctionLike::Closure(_) | FunctionLike::ArrowFunction(_)
+                );
+        if self.this_disabled {
+            env.remove("this");
+        }
         self.bind_params(func, &mut env);
+        let names = self.function_names(func.syntax());
+        let authored_doc = doc_comment(func.syntax()).map(|doc| phpdoc::parse(doc.text(), &names));
         if let Some(expected) = expected {
             for (index, param) in func.params().enumerate() {
                 if let (Some(name), Some(wanted)) = (param.name(), expected.params.get(index)) {
-                    if env.get(&name).is_some_and(PhpType::is_mixed) && param.ty().is_none() {
+                    if env.get(&name).is_some_and(PhpType::is_mixed)
+                        && param.ty().is_none()
+                        && !authored_doc.as_ref().is_some_and(|doc| {
+                            doc.params.iter().any(|(parameter, _)| parameter == &name)
+                        })
+                    {
                         let ty = if param.is_variadic() {
                             PhpType::array(PhpType::Int, wanted.ty.clone())
                         } else {
@@ -251,6 +287,7 @@ impl<'a> Analyzer<'a> {
                 }
             }
         }
+        self.this_disabled = saved_this_disabled;
         PhpType::union(self.out.returns.iter().cloned())
     }
 
@@ -280,6 +317,16 @@ impl<'a> Analyzer<'a> {
     fn bind_params(&mut self, func: &FunctionLike, env: &mut Env) {
         let names = self.function_names(func.syntax());
         let doc = doc_comment(func.syntax()).map(|d| phpdoc::parse(d.text(), &names));
+        let hints = self
+            .path
+            .as_deref()
+            .map(|path| self.db.extension_function_context(path, func.syntax()))
+            .unwrap_or_default();
+        if self.class.is_none() && !self.this_disabled && !env.contains_key("this") {
+            if let Some(this) = hints.this_type {
+                env.insert("this".into(), this);
+            }
+        }
         let bounds: Vec<_> = doc
             .as_ref()
             .map(|d| {
@@ -295,7 +342,7 @@ impl<'a> Analyzer<'a> {
             })
             .unwrap_or_default();
         let body_bindings = phpdoc::complete_template_bindings(&bounds, &[], |_, _| true);
-        for p in func.params() {
+        for (index, p) in func.params().enumerate() {
             let Some(name) = p.name() else { continue };
             let declared = p.ty().map(|t| declared_type(&t, &names));
             let doc_ty = doc.as_ref().and_then(|d| {
@@ -304,11 +351,17 @@ impl<'a> Analyzer<'a> {
                     .find(|(n, _)| *n == name)
                     .map(|(_, t)| t.clone())
             });
+            let hinted = declared.is_none() && doc_ty.is_none();
             let mut ty = match (declared, doc_ty) {
                 (_, Some(d)) if d.is_known() => d,
                 (Some(d), _) => d,
                 _ => PhpType::Mixed,
             };
+            if hinted {
+                if let Some(Some(hint)) = hints.parameters.get(index) {
+                    ty = hint.clone();
+                }
+            }
             ty = ty.substitute(Some(&PhpType::SelfType), &body_bindings);
             ty = super::meta::refine_shapes(
                 ty,
@@ -339,15 +392,7 @@ impl<'a> Analyzer<'a> {
             env.insert(name, ty);
         }
         if let Some(class) = &self.class {
-            let is_static = match func {
-                FunctionLike::MethodDecl(m) => {
-                    m.modifiers().is_some_and(|l| l.has(ast::Modifier::Static))
-                }
-                FunctionLike::Closure(c) => c.is_static(),
-                FunctionLike::ArrowFunction(a) => a.is_static(),
-                _ => false,
-            };
-            if !is_static {
+            if !self.this_disabled {
                 env.insert("this".into(), class.self_type());
             }
         }
@@ -1081,6 +1126,9 @@ impl<'a> Analyzer<'a> {
                     return t.clone();
                 }
                 if name == "this" {
+                    if self.this_disabled {
+                        return PhpType::Mixed;
+                    }
                     return self
                         .class
                         .as_ref()
@@ -2349,6 +2397,9 @@ impl<'a> Analyzer<'a> {
         };
         let names = NameContext::at(&root, func.syntax().text_range().start());
         let mut inner = Analyzer::new(self.db, names, class);
+        if self.path.is_some() {
+            inner = inner.with_path(&location.path);
+        }
         inner.infer_calls = self.infer_calls - 1;
         inner.function(&func, Env::default())
     }
@@ -2686,3 +2737,18 @@ mod call_template_tests;
 #[cfg(test)]
 #[path = "callable_tests.rs"]
 mod callable_tests;
+
+fn static_function(function: &FunctionLike) -> bool {
+    match function {
+        FunctionLike::MethodDecl(method) => method
+            .modifiers()
+            .is_some_and(|modifiers| modifiers.has(ast::Modifier::Static)),
+        FunctionLike::Closure(closure) => closure.is_static(),
+        FunctionLike::ArrowFunction(arrow) => arrow.is_static(),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+#[path = "infer_function_context_tests.rs"]
+mod function_context_tests;
