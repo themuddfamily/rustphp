@@ -16,7 +16,14 @@
 //! Raw external PHP/eval/unbounded includes are unavailable
 //! regardless of `reviewed`. This never executes config or uses an index subset
 //! as evidence of absence. Excluded project sources withhold authority; Composer
-//! dependency roots remain inventoried with dependency provenance.
+//! dependency roots remain inventoried with dependency provenance. Configured
+//! PHP project/Composer include directories are captured read-only libraries;
+//! inside-scope project ownership remains unchanged. Lookup directories retain
+//! declared order but are candidate sets, not observed runtime search priority.
+//! The project root is appended only as a possible project-CWD candidate.
+//! Runtime php.ini paths and archive/Phar streams remain unavailable.
+#[path = "project_unused_capture_include_paths.rs"]
+mod include_paths;
 use super::project_unused::{Authority, EntryPolicy, Limits, Origin, Snapshot, SourceFile, ID};
 use crate::inspections::infrastructure::Policy;
 use rustphp_core::CancellationToken;
@@ -968,6 +975,15 @@ pub fn capture(
     } else {
         Value::Null
     };
+    let mut include_roots = Vec::new();
+    include_paths::project(&mut reader, &root, &mut include_roots)?;
+    include_paths::composer(
+        &mut reader,
+        &composer_value,
+        &root,
+        &composer,
+        &mut include_roots,
+    )?;
     let vendor = composer_value
         .pointer("/config/vendor-dir")
         .map(|v| {
@@ -1010,6 +1026,11 @@ pub fn capture(
                 e.to_string(),
             )
         })?);
+    }
+    for library in &include_roots {
+        if !allowed.contains(&library.canonical) {
+            allowed.push(library.canonical.clone());
+        }
     }
     reader.allowed = allowed.clone();
     let project_autoload = composer_roots(&composer_value, &root, &allowed, &composer)?;
@@ -1064,6 +1085,19 @@ pub fn capture(
             if !package_root.starts_with(&vendor) {
                 return Err(error(CaptureErrorKind::Incomplete,Some(package_root),"External/custom Composer installation is not covered by dependency provenance; project-unused authority withheld"));
             }
+            include_paths::composer(
+                &mut reader,
+                package,
+                &package_root,
+                &installed,
+                &mut include_roots,
+            )?;
+            for library in &include_roots {
+                if !allowed.contains(&library.canonical) {
+                    allowed.push(library.canonical.clone());
+                }
+            }
+            reader.allowed = allowed.clone();
             composer_roots(package, &package_root, &allowed, &installed)?;
         }
     }
@@ -1092,6 +1126,9 @@ pub fn capture(
     if vendor_original.exists() && !stack.iter().any(|p| vendor_original.starts_with(p)) {
         stack.push(vendor_original.clone());
     }
+    for library in &include_roots {
+        stack.push(library.canonical.clone());
+    }
     let mut directories = BTreeSet::new();
     let mut files: BTreeMap<PathBuf, Origin> = BTreeMap::new();
     let mut steps = 0;
@@ -1116,7 +1153,11 @@ pub fn capture(
                 "Source disappeared during inventory",
             )
         })?;
-        let dependency = p.starts_with(&vendor) || p.starts_with(&vendor_original);
+        let project_owned = project_roots.iter().any(|root| p.starts_with(root))
+            && !normalized_scope.is_excluded(&p);
+        let dependency = p.starts_with(&vendor)
+            || p.starts_with(&vendor_original)
+            || (include_paths::is_library(&p, &include_roots) && !project_owned);
         if normalized_scope.is_excluded(&p) && !dependency {
             return Err(error(CaptureErrorKind::ExcludedSource,Some(p),"Excluded/ignored input may contain callers; remove that exclusion or disable project-wide unused analysis for this scope"));
         }
@@ -1196,8 +1237,14 @@ pub fn capture(
         }
     }
     for path in reader.overlays.keys() {
-        if project_roots.iter().any(|r| path.starts_with(r)) || path.starts_with(&vendor) {
-            if normalized_scope.is_excluded(path) && !path.starts_with(&vendor) {
+        if project_roots.iter().any(|r| path.starts_with(r))
+            || path.starts_with(&vendor)
+            || include_paths::is_library(path, &include_roots)
+        {
+            if normalized_scope.is_excluded(path)
+                && !path.starts_with(&vendor)
+                && !include_paths::is_library(path, &include_roots)
+            {
                 return Err(error(
                     CaptureErrorKind::ExcludedSource,
                     Some(path.clone()),
@@ -1205,9 +1252,13 @@ pub fn capture(
                 ));
             }
             if !files.contains_key(path) {
+                let project_owned = project_roots.iter().any(|root| path.starts_with(root))
+                    && !normalized_scope.is_excluded(path);
+                let dependency = path.starts_with(&vendor)
+                    || (include_paths::is_library(path, &include_roots) && !project_owned);
                 files.insert(
                     path.clone(),
-                    if path.starts_with(&vendor)
+                    if dependency
                         && !project_autoload
                             .iter()
                             .any(|own| own.starts_with(&vendor) && path.starts_with(own))
@@ -1331,13 +1382,6 @@ pub fn capture(
             })?;
             composer_roots(&v, path.parent().unwrap_or(&root), &allowed, &path)?;
         }
-        if path == root.join(".rustphp/php.xml")
-            && decoded_text(&path, &text)?
-                .iter()
-                .any(|t| t.contains("include_path") || t.contains("PhpIncludePathManager"))
-        {
-            return Err(error(CaptureErrorKind::Incomplete,Some(path),"Configured PHP include_path cannot yet be certified by this capture; project-unused analysis is unavailable for this root"));
-        }
         if matches!(name, "php.ini" | ".user.ini")
             && text
                 .lines()
@@ -1401,8 +1445,33 @@ pub fn capture(
         baseline.disk_bytes.hash(&mut hash);
     }
     let revision = hash.finish();
+    let include_paths = include_paths::lookup_paths(&include_roots, &root);
+    let mut path_aliases: BTreeSet<(PathBuf, PathBuf)> = reader
+        .baselines
+        .values()
+        .filter_map(|b| {
+            b.resolved_link
+                .as_ref()
+                .filter(|resolved| *resolved != &b.path)
+                .map(|resolved| (b.path.clone(), resolved.clone()))
+        })
+        .collect();
+    for library in &include_roots {
+        if library.original != library.canonical {
+            path_aliases.insert((library.original.clone(), library.canonical.clone()));
+        }
+    }
+    if path_aliases.len() > 1024 {
+        return Err(error(
+            CaptureErrorKind::Budget,
+            None,
+            "Frozen include/source path aliases exceed 1024",
+        ));
+    }
     let capture = Capture {
         snapshot: Snapshot {
+            include_paths,
+            path_aliases: path_aliases.into_iter().collect(),
             revision,
             files: source_files,
             external_references: references.into_iter().collect(),

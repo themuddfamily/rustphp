@@ -452,3 +452,334 @@ fn reviewed_empty_exposure_is_explicit_none_not_missing_contract() {
         CaptureErrorKind::DynamicExternalReferences
     );
 }
+
+fn php_include_settings(root: &Path, entries: &[String]) {
+    let mut settings = rustphp_project::php::project_settings::PhpProjectSettings::default();
+    settings.include_path = entries.to_vec();
+    write(root, ".rustphp/php.xml", &settings.to_xml());
+}
+#[test]
+fn include_paths_inside_project_preserve_candidate_ownership_and_declared_order() {
+    let dir = tiny();
+    write(
+        dir.path(),
+        "lib/library.php",
+        "<?php function local_library() {} ",
+    );
+    php_include_settings(
+        dir.path(),
+        &[
+            "$PROJECT_DIR$/lib".into(),
+            "$PROJECT_DIR$".into(),
+            "$PROJECT_DIR$/lib".into(),
+        ],
+    );
+    let captured = get(dir.path());
+    assert_eq!(
+        captured.snapshot.include_paths,
+        vec![dir.path().join("lib"), dir.path().to_path_buf()]
+    );
+    assert!(captured
+        .snapshot
+        .files
+        .iter()
+        .all(|source| source.origin == Origin::Project));
+    assert!(captured
+        .snapshot
+        .files
+        .iter()
+        .any(|source| source.path.ends_with("lib/library.php")));
+}
+#[test]
+fn explicitly_configured_external_include_roots_are_read_only_dependencies() {
+    let dir = tiny();
+    let library = tempfile::tempdir().unwrap();
+    write(
+        library.path(),
+        "library.php",
+        "<?php function external_library() {} ",
+    );
+    php_include_settings(dir.path(), &[library.path().to_string_lossy().into_owned()]);
+    let captured = get(dir.path());
+    let source = captured
+        .snapshot
+        .files
+        .iter()
+        .find(|s| s.path == library.path().join("library.php"))
+        .unwrap();
+    assert_eq!(source.origin, Origin::Dependency);
+    assert_eq!(captured.snapshot.include_paths[0], library.path());
+    assert!(captured
+        .snapshot
+        .files
+        .iter()
+        .any(|s| s.origin == Origin::Project));
+    captured
+        .validate(
+            &ProjectScope::new(dir.path()),
+            &BTreeMap::new(),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    write(
+        library.path(),
+        "new.php",
+        "<?php function added_library_caller() {} ",
+    );
+    assert_eq!(
+        captured
+            .validate(
+                &ProjectScope::new(dir.path()),
+                &BTreeMap::new(),
+                &CancellationToken::new()
+            )
+            .unwrap_err()
+            .kind,
+        CaptureErrorKind::Stale
+    );
+}
+#[test]
+fn configured_libraries_can_be_read_without_reporting_excluded_project_candidates() {
+    let dir = tiny();
+    write(
+        dir.path(),
+        "readonly/caller.php",
+        "<?php function readonly_callback() { main(); }",
+    );
+    php_include_settings(dir.path(), &["$PROJECT_DIR$/readonly".into()]);
+    let scope = ProjectScope::new(dir.path()).with_excluded([dir.path().join("readonly")]);
+    let captured = capture(&scope, BTreeMap::new(), &CancellationToken::new()).unwrap();
+    let source = captured
+        .snapshot
+        .files
+        .iter()
+        .find(|s| s.path.ends_with("readonly/caller.php"))
+        .unwrap();
+    assert_eq!(source.origin, Origin::Dependency);
+    assert!(captured
+        .snapshot
+        .files
+        .iter()
+        .any(|s| s.origin == Origin::Project));
+}
+#[test]
+fn project_include_config_and_library_overlays_are_frozen_and_invalidated() {
+    let dir = tiny();
+    let library = tempfile::tempdir().unwrap();
+    write(
+        library.path(),
+        "library.php",
+        "<?php function before_overlay() {}",
+    );
+    let mut settings = rustphp_project::php::project_settings::PhpProjectSettings::default();
+    settings.include_path = vec![library.path().to_string_lossy().into_owned()];
+    let path = dir.path().join(".rustphp/php.xml");
+    let source = library.path().join("library.php");
+    let mut overlays = BTreeMap::new();
+    overlays.insert(path.clone(), Arc::<str>::from(settings.to_xml()));
+    overlays.insert(
+        source.clone(),
+        Arc::<str>::from("<?php function unsaved_library() {}"),
+    );
+    let scope = ProjectScope::new(dir.path());
+    let captured = capture(&scope, overlays.clone(), &CancellationToken::new()).unwrap();
+    assert!(captured.snapshot.files.iter().any(|s| s.path == source
+        && s.text.contains("unsaved_library")
+        && s.origin == Origin::Dependency));
+    captured
+        .validate(&scope, &overlays, &CancellationToken::new())
+        .unwrap();
+    overlays.remove(&path);
+    assert_eq!(
+        captured
+            .validate(&scope, &overlays, &CancellationToken::new())
+            .unwrap_err()
+            .kind,
+        CaptureErrorKind::Stale
+    );
+    php_include_settings(dir.path(), &[library.path().to_string_lossy().into_owned()]);
+    let captured = get(dir.path());
+    php_include_settings(dir.path(), &[]);
+    assert_eq!(
+        captured
+            .validate(&scope, &BTreeMap::new(), &CancellationToken::new())
+            .unwrap_err()
+            .kind,
+        CaptureErrorKind::Stale
+    );
+}
+#[test]
+fn composer_root_and_installed_package_include_paths_are_proven_and_ordered() {
+    let dir = tiny();
+    let library = tempfile::tempdir().unwrap();
+    write(
+        library.path(),
+        "external.php",
+        "<?php function package_library() {} ",
+    );
+    write(
+        dir.path(),
+        "root-lib/root.php",
+        "<?php function root_library() {} ",
+    );
+    write(
+        dir.path(),
+        "composer.json",
+        r#"{"config":{"vendor-dir":"deps"},"include-path":["root-lib"]}"#,
+    );
+    write(
+        dir.path(),
+        "deps/acme/pkg/pkg-lib/pkg.php",
+        "<?php function installed_library() {} ",
+    );
+    let installed = serde_json::json!({"packages":[{"name":"acme/pkg","install_path":"../acme/pkg","include-path":["pkg-lib",library.path().to_string_lossy()]}]});
+    write(
+        dir.path(),
+        "deps/composer/installed.json",
+        &installed.to_string(),
+    );
+    let captured = get(dir.path());
+    assert_eq!(
+        captured.snapshot.include_paths,
+        vec![
+            dir.path().join("root-lib"),
+            dir.path().join("deps/acme/pkg/pkg-lib"),
+            library.path().to_path_buf(),
+            dir.path().to_path_buf()
+        ]
+    );
+    assert_eq!(
+        captured
+            .snapshot
+            .files
+            .iter()
+            .find(|s| s.path == library.path().join("external.php"))
+            .unwrap()
+            .origin,
+        Origin::Dependency
+    );
+}
+#[test]
+fn missing_dynamic_file_and_archive_include_entries_do_not_certify_authority() {
+    let dir = tiny();
+    php_include_settings(dir.path(), &["$PROJECT_DIR$/missing".into()]);
+    let err = capture(
+        &ProjectScope::new(dir.path()),
+        BTreeMap::new(),
+        &CancellationToken::new(),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, CaptureErrorKind::Incomplete);
+    assert_eq!(
+        err.path.as_deref(),
+        Some(dir.path().join("missing").as_path())
+    );
+    php_include_settings(dir.path(), &["${ENV_INCLUDE_PATH}".into()]);
+    assert_eq!(
+        capture(
+            &ProjectScope::new(dir.path()),
+            BTreeMap::new(),
+            &CancellationToken::new()
+        )
+        .unwrap_err()
+        .kind,
+        CaptureErrorKind::Incomplete
+    );
+    write(
+        dir.path(),
+        "library.phar",
+        "<?php // not an extracted directory",
+    );
+    php_include_settings(
+        dir.path(),
+        &[dir
+            .path()
+            .join("library.phar")
+            .to_string_lossy()
+            .into_owned()],
+    );
+    assert_eq!(
+        capture(
+            &ProjectScope::new(dir.path()),
+            BTreeMap::new(),
+            &CancellationToken::new()
+        )
+        .unwrap_err()
+        .kind,
+        CaptureErrorKind::Incomplete
+    );
+    php_include_settings(dir.path(), &["phar://library.phar/src".into()]);
+    assert_eq!(
+        capture(
+            &ProjectScope::new(dir.path()),
+            BTreeMap::new(),
+            &CancellationToken::new()
+        )
+        .unwrap_err()
+        .kind,
+        CaptureErrorKind::Incomplete
+    );
+}
+#[test]
+fn graph_retains_project_code_reached_only_through_a_configured_library_include() {
+    let dir = tiny();
+    closed(dir.path());
+    let library = tempfile::tempdir().unwrap();
+    write(dir.path(),"src/main.php","<?php function main() { include 'bridge.php'; } function used_from_library() {} function unused_project() {} main();");
+    write(library.path(), "bridge.php", "<?php used_from_library();");
+    php_include_settings(dir.path(), &[library.path().to_string_lossy().into_owned()]);
+    let captured = get(dir.path());
+    let result = super::super::project_unused::inspect_snapshot_detailed(
+        &captured.snapshot,
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert!(!result
+        .problems
+        .iter()
+        .any(|(_, p)| p.diagnostic.message.contains("used_from_library")));
+    assert!(result
+        .problems
+        .iter()
+        .any(|(_, p)| p.diagnostic.message.contains("unused_project")));
+    assert!(result
+        .problems
+        .iter()
+        .all(|(path, _)| path.starts_with(dir.path())));
+}
+#[cfg(unix)]
+#[test]
+fn configured_library_symlink_aliases_map_to_captured_keys_and_pin_link_identity() {
+    let dir = tiny();
+    let library = tempfile::tempdir().unwrap();
+    write(
+        library.path(),
+        "bridge.php",
+        "<?php function aliased_library() {}",
+    );
+    std::os::unix::fs::symlink(library.path(), dir.path().join("library-link")).unwrap();
+    php_include_settings(dir.path(), &["$PROJECT_DIR$/library-link".into()]);
+    let captured = get(dir.path());
+    assert!(captured.snapshot.path_aliases.contains(&(
+        dir.path().join("library-link"),
+        library.path().to_path_buf()
+    )));
+    assert_eq!(captured.snapshot.include_paths[0], library.path());
+    assert!(captured.snapshot.files.iter().any(|s| s.path
+        == captured.snapshot.include_paths[0].join("bridge.php")
+        && s.origin == Origin::Dependency));
+    let other = tempfile::tempdir().unwrap();
+    std::fs::remove_file(dir.path().join("library-link")).unwrap();
+    std::os::unix::fs::symlink(other.path(), dir.path().join("library-link")).unwrap();
+    assert_eq!(
+        captured
+            .validate(
+                &ProjectScope::new(dir.path()),
+                &BTreeMap::new(),
+                &CancellationToken::new()
+            )
+            .unwrap_err()
+            .kind,
+        CaptureErrorKind::Stale
+    );
+}
