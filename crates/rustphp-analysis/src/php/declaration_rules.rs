@@ -244,9 +244,49 @@ impl Cx<'_> {
             Some(true)
         } else if value.is_mixed() {
             Some(false)
+        } else if let (
+            PhpType::Named {
+                fqn: value_name,
+                args: a,
+            },
+            PhpType::Named {
+                fqn: target_name,
+                args: b,
+            },
+        ) = (value, target)
+        {
+            // Declared nominal contracts differ from uncertain runtime values:
+            // a complete Base declaration is not a subtype of its Child.
+            if a.is_empty() && b.is_empty() {
+                if let (Some(value_class), Some(target_class)) =
+                    (self.db.class(value_name), self.db.class(target_name))
+                {
+                    if self.hierarchy_complete(&value_class)
+                        && self.hierarchy_complete(&target_class)
+                    {
+                        return Some(self.db.is_subclass(value_name, target_name));
+                    }
+                }
+            }
+            self.assignable(value, target, true)
         } else {
             self.assignable(value, target, true)
         }
+    }
+    fn declaration_receiver_classes(&self, receiver: &PhpType) -> Option<Vec<Arc<ClassInfo>>> {
+        let mut classes = Vec::new();
+        for member in receiver.members() {
+            let class = match member {
+                PhpType::AnonymousClass(identity) => self.db.anonymous_class(identity)?,
+                PhpType::Named { fqn, .. } => self.db.class(fqn)?,
+                _ => return None,
+            };
+            if !self.hierarchy_complete(&class) {
+                return None;
+            }
+            classes.push(class);
+        }
+        (!classes.is_empty()).then_some(classes)
     }
     fn property_declaration(&mut self, p: &Property) {
         let Some(class) = self.enclosing_class(&p.node) else {
@@ -695,12 +735,15 @@ impl Cx<'_> {
             };
             (receiver, variable.name())
         };
-        if self.known_classes(&receiver).is_none_or(|c| c.len() != 1) {
+        if self
+            .declaration_receiver_classes(&receiver)
+            .is_none_or(|c| c.len() != 1)
+        {
             return;
         }
         let Some(mut member) = self.db.member(&receiver, MemberKind::Property, &name) else {
             let readonly_class = self
-                .known_classes(&receiver)
+                .declaration_receiver_classes(&receiver)
                 .and_then(|c| c.into_iter().next())
                 .is_some_and(|c| c.is_readonly);
             if mutation
