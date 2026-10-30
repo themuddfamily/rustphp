@@ -880,14 +880,15 @@ mod tests {
     use super::super::db::MemorySource;
     use super::*;
     fn run(models: &str, migration: &str, cached: Option<&CachedSchema>) -> EntityGraph {
-        let php = vec![(PathBuf::from("/diagram/models.php"), models.into())];
-        let migrations = vec![(
+        let php: Vec<(PathBuf, String)> =
+            vec![(PathBuf::from("/diagram/models.php"), models.into())];
+        let migrations: Vec<(PathBuf, String)> = vec![(
             PathBuf::from("/diagram/database/migrations/001.php"),
             migration.into(),
         )];
         let source = Arc::new(MemorySource::new());
         for (path, text) in php.iter().chain(migrations.iter()) {
-            source.insert(path, text)
+            source.insert(path, text.as_str());
         }
         let db = PhpDb::new(source);
         capture(&CaptureInput {
