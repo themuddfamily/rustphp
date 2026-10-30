@@ -841,6 +841,10 @@ mod tests {
         let controller = root.join("src/Controller/BlogController.php");
         app.open_file(&controller);
         let index = app.active.unwrap();
+        // Opening a PHP overlay changes the source snapshot even before edits.
+        // Await that exact capture rather than completing against the previous
+        // disk-only project model.
+        loaded(&mut app);
         let text = app.tabs[index].state.doc.text();
         // Completion inside generateUrl('…').
         let at = text.find("'blog_show'").unwrap() + 1 + "blog_".len();

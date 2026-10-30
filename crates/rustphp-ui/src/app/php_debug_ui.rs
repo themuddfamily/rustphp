@@ -1011,6 +1011,40 @@ mod tests {
         rustphp_debug::php::launch::xdebug_available(&php).then_some(php)
     }
 
+    // Configure only this fixture's child interpreter. Availability includes
+    // installed-but-disabled modules; command planning deliberately never probes
+    // or enables those globally.
+    fn selected_xdebug_interpreter(php: &Path, root: &Path) -> String {
+        use rustphp_project::php::{model::InterpreterScope, PhpInterpreter, PhpInterpreters};
+        let mut interpreter = PhpInterpreter::local("fixture-xdebug", php);
+        interpreter.scope = InterpreterScope::Project;
+        interpreter.debugger_extension = xdebug_extension_to_load(php);
+        let mut probe = interpreter.clone();
+        if let Some(extension) = &interpreter.debugger_extension {
+            probe.options.push(rustphp_project::php::IniDirective::new(
+                "zend_extension",
+                extension,
+            ));
+        }
+        let info = rustphp_project::php::probe::probe(&probe, root)
+            .expect("probe the exact fixture interpreter with its child-only extension");
+        assert!(
+            info.xdebug.is_some(),
+            "selected interpreter has no Xdebug: {info:?}"
+        );
+        interpreter.debugger_kind = Some(DebuggerKind::select(None, Some(&info)));
+        let name = interpreter.name.clone();
+        PhpInterpreters {
+            interpreters: vec![interpreter],
+        }
+        .save_to(
+            &root.join("isolated-shared.json"),
+            Some(&rustphp_project::php::model::project_store_path(root)),
+        )
+        .unwrap();
+        name
+    }
+
     /// Debug of a PHP Script configuration: the run starts with Xdebug, the
     /// connection is routed by IDE key to a debug session that stops at the
     /// breakpoint and shows variables; Stop ends the script.
@@ -1031,8 +1065,9 @@ mod tests {
         app.settings_ui.php.ensure_loaded(Some(&dir.0));
         app.settings_ui.php.project.debug.xdebug_ports = vec![0];
         app.breakpoints.toggle(&script, 4);
+        let interpreter = selected_xdebug_interpreter(&php, &dir.0);
         let mut cfg = rustphp_run::php::script_config(&script);
-        cfg.type_options.as_mut().unwrap().executable = php;
+        cfg.type_options.as_mut().unwrap().php.interpreter_id = interpreter;
         assert!(app.launch_php_debug(&cfg));
         assert!(app.php_debug.is_listening());
         assert!(app.php_debug_listening.is_some());

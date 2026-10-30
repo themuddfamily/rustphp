@@ -910,12 +910,23 @@ mod configured_remote_server_ui_tests {
         interpreter.path_mappings = vec![PathMapping::new(root.path(), "/srv/app")];
         let mut list = PhpInterpreters::default();
         list.interpreters.push(interpreter);
-        list.save_to(&root.path().join("isolated-shared.json"), Some(root.path()))
-            .unwrap();
+        list.save_to(
+            &root.path().join("isolated-shared.json"),
+            Some(&rustphp_project::php::model::project_store_path(
+                root.path(),
+            )),
+        )
+        .unwrap();
         let mut settings = PhpProjectSettings::default();
         settings.interpreter = Some("ssh".into());
         settings.save(root.path()).unwrap();
         let mut app = super::tests::app_with_project(root.path());
+        let registry = app.php_registry();
+        assert_eq!(registry.project.as_deref(), Some("ssh"));
+        assert!(matches!(
+            registry.interpreters.find("ssh").unwrap().target,
+            PhpTarget::Ssh(_)
+        ));
         app.safe_mode = true;
         let mut cfg = RunConfig::default();
         let mut spec = ConfigurationSpec::new(ConfigurationType::PhpBuiltInServer);
