@@ -8,6 +8,7 @@
 //! in-memory set of files ([`MemorySource`]) in tests and tools. Open editor
 //! buffers override files on disk ([`PhpDb::set_overlay`]).
 
+use rustphp_syntax::php::PhpSyntaxNode;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
