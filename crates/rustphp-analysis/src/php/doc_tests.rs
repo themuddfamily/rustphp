@@ -307,7 +307,7 @@ fn graph_crosses_many_files_and_old_depth_limit_with_path_scoped_cycles() {
                 ));
             }
         }
-        source.insert(format!("/project/deep/part{file}.php"), text);
+        source.insert(format!("/project/deep/part{file}.php"), &text);
     }
     source.insert(
         caller.clone(),
@@ -321,7 +321,7 @@ fn graph_crosses_many_files_and_old_depth_limit_with_path_scoped_cycles() {
     assert_eq!(unhandled(&db, &caller, &options).len(), 2);
     source.insert(
         "/project/lib/bridge.php",
-        GRAPH_BRIDGE.replace("cycleA(); second();", "cycleA();"),
+        &GRAPH_BRIDGE.replace("cycleA(); second();", "cycleA();"),
     );
     assert!(unhandled(&db, &caller, &options).is_empty());
 }
@@ -389,7 +389,7 @@ fn graph_sees_overlay_edits_and_cancellation_without_cached_partial_contracts() 
     assert!(!unhandled(&db, &caller, &options).is_empty());
     db.set_overlay(
         "/project/lib/bridge.php",
-        GRAPH_BRIDGE.replace("importedLeaf();", ""),
+        &GRAPH_BRIDGE.replace("importedLeaf();", ""),
     );
     let problems = unhandled(&db, &caller, &options);
     assert!(
@@ -459,7 +459,7 @@ fn declaration_graph_file_budget_fails_closed_without_a_depth_guess() {
                 number - 1
             )
         };
-        source.insert(format!("/project/chain/edge{number}.php"), text);
+        source.insert(format!("/project/chain/edge{number}.php"), &text);
     }
     source.insert(
         caller.clone(),
@@ -619,7 +619,7 @@ fn undocumented_seed_overlays_and_project_ownership_remain_snapshot_scoped() {
     assert_eq!(unhandled(&db, &caller, &options).len(), 1);
     db.set_overlay(
         "/project/src/raw.php",
-        RAW_CALLEES.replace("throw (new Checked());", ""),
+        &RAW_CALLEES.replace("throw (new Checked());", ""),
     );
     assert!(unhandled(&db, &caller, &options).is_empty());
     db.remove_overlay(Path::new("/project/src/raw.php"));

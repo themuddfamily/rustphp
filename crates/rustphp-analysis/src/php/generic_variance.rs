@@ -194,7 +194,6 @@ impl Cx<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use rustphp_semantic::php::{MemorySource, PhpDb};
     use std::{path::Path, sync::Arc};
     fn issues(code: &str, inspection: &str) -> Vec<String> {
