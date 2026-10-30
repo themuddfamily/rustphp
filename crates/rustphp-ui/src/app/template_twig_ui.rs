@@ -13,6 +13,7 @@ struct Snapshot {
     php_files: Vec<PathBuf>,
     templates: Vec<(PathBuf, String)>,
     roots: Vec<PathBuf>,
+    loader: twig::loader::TwigLoader,
 }
 impl Snapshot {
     fn query(&self) -> TwigProject<'_> {
@@ -21,50 +22,160 @@ impl Snapshot {
             php_files: &self.php_files,
             templates: &self.templates,
             roots: &self.roots,
+            loader: Some(&self.loader),
             cancellation: None,
         }
     }
 }
-fn read_templates(roots: &[PathBuf]) -> BTreeMap<PathBuf, String> {
+fn read_templates(roots: &[PathBuf]) -> (BTreeMap<PathBuf, String>, bool) {
     let mut files = BTreeMap::new();
-    let mut queue: Vec<_> = roots.iter().cloned().map(|p| (p, 0)).collect();
+    let mut queue: Vec<_> = roots.iter().rev().cloned().map(|p| (p, 0)).collect();
     let mut seen = BTreeSet::new();
     let mut bytes = 0;
+    let mut complete = true;
     while let Some((dir, depth)) = queue.pop() {
         if depth > 24 || seen.len() >= 1024 || files.len() >= 512 || bytes >= 8 * 1024 * 1024 {
+            complete = false;
             break;
         }
         if !seen.insert(dir.clone()) {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(_) => {
+                if dir.exists() {
+                    complete = false
+                }
+                continue;
+            }
         };
-        for entry in entries.take(2048).flatten() {
+        for (index, entry) in entries.take(2049).enumerate() {
+            if index == 2048 {
+                complete = false;
+                break;
+            }
+            let Ok(entry) = entry else {
+                complete = false;
+                continue;
+            };
             let path = entry.path();
             let Ok(kind) = entry.file_type() else {
+                complete = false;
                 continue;
             };
             if kind.is_symlink() {
+                complete = false;
                 continue;
             }
             if kind.is_dir() {
-                if !entry.file_name().to_string_lossy().starts_with('.') {
-                    queue.push((path, depth + 1));
+                queue.push((path, depth + 1));
+            } else if path.extension().is_some_and(|e| e == "twig") {
+                if files.len() >= 512 {
+                    complete = false;
+                    break;
                 }
-            } else if path.extension().is_some_and(|e| e == "twig") && files.len() < 512 {
-                let Ok(meta) = entry.metadata() else { continue };
-                if meta.len() > 2 * 1024 * 1024 || bytes + meta.len() as usize > 8 * 1024 * 1024 {
+                let Ok(meta) = entry.metadata() else {
+                    complete = false;
+                    continue;
+                };
+                if meta.len() > 2 * 1024 * 1024 {
+                    files.insert(path, String::new());
                     continue;
                 }
-                if let Ok(text) = std::fs::read_to_string(&path) {
-                    bytes += text.len();
-                    files.insert(path, text);
+                if bytes + meta.len() as usize > 8 * 1024 * 1024 {
+                    complete = false;
+                    break;
+                }
+                match std::fs::read_to_string(&path) {
+                    Ok(text) => {
+                        bytes += text.len();
+                        files.insert(path, text);
+                    }
+                    Err(_) => {
+                        complete = false;
+                    }
                 }
             }
         }
     }
-    files
+    (files, complete)
+}
+/// Capture bounded config inputs, then overlay open editors in twig_snapshot.
+fn read_configs(root: &Path) -> (BTreeMap<PathBuf, String>, bool) {
+    let mut out = BTreeMap::new();
+    let config = root.join("config");
+    let mut queue = vec![(config, 0)];
+    let mut seen = BTreeSet::new();
+    let mut bytes = 0;
+    let mut complete = true;
+    while let Some((dir, depth)) = queue.pop() {
+        if depth > 8 || out.len() >= 256 || bytes >= 4 * 1024 * 1024 {
+            complete = false;
+            break;
+        }
+        if let Ok(canonical) = dir.canonicalize() {
+            if !seen.insert(canonical) {
+                continue;
+            }
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            if dir.exists() {
+                complete = false;
+            }
+            continue;
+        };
+        let mut entries: Vec<_> = entries.take(513).collect();
+        if entries.len() > 512 {
+            complete = false;
+        }
+        if entries.iter().any(Result::is_err) {
+            complete = false;
+        }
+        let mut entries: Vec<_> = entries.drain(..).filter_map(Result::ok).collect();
+        entries.sort_by_key(|e| e.path());
+        for entry in entries {
+            let path = entry.path();
+            let Ok(kind) = entry.metadata().map(|m| m.file_type()) else {
+                complete = false;
+                continue;
+            };
+            if kind.is_dir() {
+                queue.push((path, depth + 1));
+            } else if path.extension().is_some_and(|e| e == "yaml" || e == "yml") {
+                if let Ok(meta) = entry.metadata() {
+                    if meta.len() <= 512 * 1024 && bytes + meta.len() as usize <= 4 * 1024 * 1024 {
+                        if let Ok(text) = std::fs::read_to_string(&path) {
+                            bytes += text.len();
+                            out.insert(path, text);
+                        } else {
+                            complete = false;
+                        }
+                    } else {
+                        complete = false;
+                    }
+                } else {
+                    complete = false;
+                }
+            }
+        }
+    }
+    for name in [".env", ".env.local"] {
+        let path = root.join(name);
+        if let Ok(meta) = std::fs::symlink_metadata(&path) {
+            if meta.is_file() && meta.len() <= 64 * 1024 {
+                match std::fs::read_to_string(&path) {
+                    Ok(text) => {
+                        out.insert(path, text);
+                    }
+                    Err(_) => complete = false,
+                }
+            } else {
+                complete = false
+            }
+        }
+    }
+    (out, complete)
 }
 impl IdeApp {
     fn twig_snapshot(&mut self, i: usize) -> Option<Snapshot> {
@@ -73,7 +184,8 @@ impl IdeApp {
             return None;
         }
         let path = tab.state.path.as_ref()?;
-        let roots = template_dirs(path, &self.project_root());
+        let root = self.project_root();
+        let mut roots = template_dirs(path, &root);
         let current = self
             .php_index
             .current_for(self.project.as_ref().map(|p| p.root.as_path()));
@@ -109,13 +221,22 @@ impl IdeApp {
         for extension in self.php_framework_extensions() {
             db.add_extension(extension)
         }
-        let mut templates = read_templates(&roots);
+        let mut template_overlays = BTreeMap::new();
+        let (mut configs, config_complete) = read_configs(&root);
         for tab in &self.tabs {
             let Some(path) = &tab.state.path else {
                 continue;
             };
             if usize::from(tab.state.doc.len()) > 2 * 1024 * 1024 {
                 continue;
+            }
+            if path.starts_with(&root)
+                && (path.extension().is_some_and(|e| e == "yaml" || e == "yml")
+                    || path
+                        .file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with(".env")))
+            {
+                configs.insert(path.clone(), tab.state.doc.text().to_string());
             }
             match tab.state.language {
                 Language::Php => {
@@ -125,17 +246,41 @@ impl IdeApp {
                     }
                 }
                 Language::Twig => {
-                    templates.insert(path.clone(), tab.state.doc.text().to_string());
+                    template_overlays.insert(path.clone(), tab.state.doc.text().to_string());
                 }
                 _ => {}
             }
         }
         php_files.truncate(2048);
+        let configs: Vec<_> = configs
+            .into_iter()
+            .map(|(path, text)| twig::loader::ConfigInput { path, text })
+            .collect();
+        let mut loader = twig::loader::discover(&twig::loader::LoaderProject {
+            root: &root,
+            db: &db,
+            php_files: &php_files,
+            configs: &configs,
+            environment: None,
+            cancellation: None,
+        });
+        if !config_complete {
+            loader.mark_incomplete();
+        }
+        if loader.configured {
+            roots = loader.all_roots();
+        }
+        let (mut templates, template_complete) = read_templates(&roots);
+        if !template_complete {
+            loader.mark_incomplete();
+        }
+        templates.extend(template_overlays);
         Some(Snapshot {
             db,
             php_files,
             templates: templates.into_iter().collect(),
             roots,
+            loader,
         })
     }
     pub(in crate::app) fn twig_semantic_completion(
@@ -146,8 +291,13 @@ impl IdeApp {
     ) -> Option<Proposals> {
         let path = self.tabs.get(i)?.state.path.clone()?;
         let snapshot = self.twig_snapshot(i)?;
-        let semantic = twig::complete(&snapshot.query(), &path, text, offset)?;
-        Some(Proposals {
+        let semantic = twig::complete(&snapshot.query(), &path, text, offset);
+        let tokens = rustphp_syntax::twig::tokenize(text);
+        let template_string = snapshot.loader.configured
+            && tokens.iter().any(|t| {
+                t.kind == TwigKind::String && t.range.start < offset && offset < t.range.end
+            });
+        let mut proposals = semantic.map(|semantic| Proposals {
             start: semantic.start,
             items: semantic
                 .items
@@ -161,7 +311,23 @@ impl IdeApp {
                     (s.name, insert, s.detail)
                 })
                 .collect(),
-        })
+        });
+        if !template_string {
+            if let Some(builtin) = twig_completions(text, offset, &snapshot.roots) {
+                match &mut proposals {
+                    Some(p) if p.start == builtin.start => {
+                        for item in builtin.items {
+                            if !p.items.iter().any(|s| s.0 == item.0) {
+                                p.items.push(item)
+                            }
+                        }
+                    }
+                    None => proposals = Some(builtin),
+                    _ => {}
+                }
+            }
+        }
+        proposals
     }
     pub(in crate::app) fn twig_symbol_at(
         &mut self,
@@ -178,7 +344,23 @@ impl IdeApp {
         twig::resolve_at(&snapshot.query(), &path, &text, usize::from(offset))
     }
     pub(in crate::app) fn twig_semantic_navigation(&mut self, i: usize, offset: TextSize) -> bool {
-        let Some(symbol) = self.twig_symbol_at(i, offset) else {
+        let symbol = self.twig_symbol_at(i, offset);
+        let Some(symbol) = symbol else {
+            let Some(snapshot) = self.twig_snapshot(i) else {
+                return false;
+            };
+            if snapshot.loader.configured {
+                let text = self.tabs[i].state.doc.text();
+                let tokens = rustphp_syntax::twig::tokenize(&text);
+                if rustphp_syntax::twig::template_references(&text, &tokens)
+                    .iter()
+                    .any(|r| {
+                        r.range.start <= usize::from(offset) && usize::from(offset) <= r.range.end
+                    })
+                {
+                    return true;
+                }
+            }
             return false;
         };
         let mut locations = symbol.locations;
@@ -279,5 +461,75 @@ mod tests {
             .templates
             .iter()
             .any(|(p, _)| p.ends_with("macros.twig")));
+    }
+}
+
+#[cfg(test)]
+mod loader_tests {
+    use super::*;
+    #[test]
+    fn captured_yaml_overlays_update_named_template_completion_and_navigation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("config/packages")).unwrap();
+        std::fs::create_dir(root.join("admin")).unwrap();
+        std::fs::create_dir(root.join("alternate")).unwrap();
+        std::fs::create_dir(root.join("templates")).unwrap();
+        let config = root.join("config/packages/twig.yaml");
+        std::fs::write(&config, "twig:\n  paths: {admin: Admin}\n").unwrap();
+        std::fs::write(root.join("admin/home.twig"), "admin").unwrap();
+        std::fs::write(root.join("alternate/home.twig"), "alternate").unwrap();
+        let path = root.join("templates/page.twig");
+        let text = "{% include '@Admin/ho' %}";
+        std::fs::write(&path, text).unwrap();
+        let mut settings = Settings::default();
+        settings.php_language_server.automatic = false;
+        let mut app = IdeApp::new(settings, Some(root.into()));
+        app.open_file(&config);
+        app.open_file(&path);
+        let i = app.active.unwrap();
+        let offset = text.find("ho").unwrap() + 2;
+        assert!(app
+            .twig_semantic_completion(i, text, offset)
+            .unwrap()
+            .items
+            .iter()
+            .any(|s| s.0 == "@Admin/home.twig"));
+        let configs = app
+            .tabs
+            .iter()
+            .position(|t| t.state.path.as_ref() == Some(&config))
+            .unwrap();
+        let length = app.tabs[configs].state.doc.len();
+        app.tabs[configs].state.apply_text_edits(
+            vec![(
+                TextRange::new(TextSize::new(0), length),
+                "twig:\n  paths: {alternate: Admin}\n".into(),
+            )],
+            "Change captured Twig paths",
+        );
+        let snapshot = app.twig_snapshot(i).unwrap();
+        assert_eq!(
+            snapshot.loader.roots("Admin").unwrap(),
+            [root.join("alternate")]
+        );
+        assert_eq!(
+            snapshot
+                .loader
+                .resolve("@Admin/home.twig", &snapshot.templates)
+                .unwrap()
+                .0,
+            root.join("alternate/home.twig")
+        );
+        assert!(app
+            .twig_semantic_completion(i, text, offset)
+            .unwrap()
+            .items
+            .iter()
+            .any(|s| s.0 == "@Admin/home.twig"));
+        assert_eq!(
+            std::fs::read_to_string(root.join("config/packages/twig.yaml")).unwrap(),
+            "twig:\n  paths: {admin: Admin}\n"
+        );
     }
 }
