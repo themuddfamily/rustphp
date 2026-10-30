@@ -261,6 +261,29 @@ impl Property {
     }
 }
 
+/// Execution state returned by the DBGp status/continuation commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecutionStatus {
+    Starting,
+    Stopping,
+    Stopped,
+    Running,
+    Break,
+    Detached,
+}
+impl ExecutionStatus {
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "starting" => Self::Starting,
+            "stopping" => Self::Stopping,
+            "stopped" => Self::Stopped,
+            "running" => Self::Running,
+            "break" => Self::Break,
+            "detached" => Self::Detached,
+            _ => return None,
+        })
+    }
+}
 /// A breakpoint as reported by `breakpoint_list` / `breakpoint_resolved`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BreakpointInfo {
@@ -271,6 +294,9 @@ pub struct BreakpointInfo {
     pub state: String,
     pub resolved: Option<String>,
     pub hit_count: usize,
+    pub hit_value: usize,
+    pub hit_condition: String,
+    pub expression: Option<String>,
 }
 
 /// A `<response>` packet.
@@ -409,6 +435,15 @@ fn parse_breakpoint(node: roxmltree::Node) -> BreakpointInfo {
         lineno: attr(node, "lineno").and_then(|v| v.parse().ok()),
         state: attr(node, "state").unwrap_or_default(),
         resolved: attr(node, "resolved"),
+        hit_value: attr(node, "hit_value")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0),
+        hit_condition: attr(node, "hit_condition").unwrap_or_else(|| ">=".into()),
+        expression: node
+            .children()
+            .find(|n| n.is_element() && n.tag_name().name() == "expression")
+            .and_then(node_text)
+            .or_else(|| attr(node, "expression")),
         hit_count: attr(node, "hit_count")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0),
@@ -775,5 +810,33 @@ mod full_scalar_tests {
             panic!()
         };
         assert_eq!(r.value_bytes, Some(Vec::new()));
+    }
+}
+
+#[cfg(test)]
+mod breakpoint_inventory_tests {
+    use super::*;
+    #[test]
+    fn status_is_typed_without_treating_starting_or_unknown_as_paused() {
+        for s in [
+            "starting", "stopping", "stopped", "running", "break", "detached",
+        ] {
+            assert!(ExecutionStatus::parse(s).is_some());
+        }
+        assert_ne!(
+            ExecutionStatus::parse("starting"),
+            Some(ExecutionStatus::Break)
+        );
+        assert_eq!(ExecutionStatus::parse("paused"), None);
+    }
+    #[test]
+    fn list_preserves_conditions_hit_operators_counts_and_non_line_kinds() {
+        let Packet::Response(r)=parse_packet(r#"<response command="breakpoint_list" transaction_id="1"><breakpoint id="native-1" type="conditional" filename="file:///a.php" lineno="12" state="enabled" resolved="resolved" hit_value="3" hit_condition="%" hit_count="9"><expression>$n &gt; 2</expression></breakpoint><breakpoint id="other" type="watch" state="enabled"/></response>"#).unwrap() else{panic!()};
+        let bp = &r.breakpoints[0];
+        assert_eq!(bp.expression.as_deref(), Some("$n > 2"));
+        assert_eq!(bp.hit_value, 3);
+        assert_eq!(bp.hit_condition, "%");
+        assert_eq!(bp.hit_count, 9);
+        assert_eq!(r.breakpoints[1].kind, "watch");
     }
 }
