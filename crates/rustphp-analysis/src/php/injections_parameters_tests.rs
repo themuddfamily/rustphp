@@ -46,10 +46,10 @@ fn actual_cross_file_function_alias_and_named_parameters_resolve_declaration_att
 fn inherited_trait_alias_and_constructor_contracts_keep_physical_parameter_origins() {
     let declaration = r#"<?php namespace Library; use rustphp\rustphp\Language; trait Commands { public function send(#[Language('SQL')] string $body) {} } class ParentClient { use Commands { send as aliasSend; } } class Client extends ParentClient {} class Box { public function __construct(#[Language('XML')] string $data) {} } class Other {public function send(string $body){}}"#;
     let source="<?php $client=new \\Library\\Client(); $client->aliasSend('sql payload'); new \\Library\\Box(data:'xml payload'); $other=new \\Library\\Other(); $other->send('plain payload');";
-    let facts = context(&source, &[("/project/client.php", declaration)]);
-    assert_eq!(language(&facts, &source, "'sql payload'"), Some("sql"));
-    assert_eq!(language(&facts, &source, "'xml payload'"), Some("xml"));
-    assert_eq!(language(&facts, &source, "'plain payload'"), None);
+    let facts = context(source, &[("/project/client.php", declaration)]);
+    assert_eq!(language(&facts, source, "'sql payload'"), Some("sql"));
+    assert_eq!(language(&facts, source, "'xml payload'"), Some("xml"));
+    assert_eq!(language(&facts, source, "'plain payload'"), None);
 }
 #[test]
 fn direct_and_single_binding_closures_use_their_own_attributes_only() {

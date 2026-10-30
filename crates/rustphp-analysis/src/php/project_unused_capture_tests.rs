@@ -401,7 +401,7 @@ fn proven_internal_links_are_stamped_but_external_links_and_unreadable_sources_f
     );
     std::fs::remove_file(dir.path().join("outside")).unwrap();
     let file = dir.path().join("src/main.php");
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o0)).unwrap();
     let result = capture(
         &ProjectScope::new(dir.path()),
         BTreeMap::new(),
@@ -1069,15 +1069,18 @@ fn frozen_native_phar_uses_one_loader_and_canonical_dependency_members() {
     assert_eq!(loaders.len(), 1);
     assert!(loaders[0].text.contains("__HALT_COMPILER"));
     assert_eq!(loaders[0].origin, Origin::Dependency);
-    assert!(captured.snapshot.files.iter().any(|s| s.path
-        == PathBuf::from(rustphp_index::php::phar::phar_url(
-            &archive,
-            "src/Library.php"
-        ))
-        && s.origin == Origin::Dependency));
-    assert!(captured.snapshot.files.iter().any(|s| s.path
-        == PathBuf::from(rustphp_index::php::phar::phar_url(&archive, "callers.txt"))
-        && s.text.contains("main()")));
+    let library_url = rustphp_index::php::phar::phar_url(&archive, "src/Library.php");
+    let callers_url = rustphp_index::php::phar::phar_url(&archive, "callers.txt");
+    assert!(captured
+        .snapshot
+        .files
+        .iter()
+        .any(|s| s.path == Path::new(&library_url) && s.origin == Origin::Dependency));
+    assert!(captured
+        .snapshot
+        .files
+        .iter()
+        .any(|s| s.path == Path::new(&callers_url) && s.text.contains("main()")));
     assert!(!captured
         .snapshot
         .files
