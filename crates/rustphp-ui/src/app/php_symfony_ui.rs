@@ -330,7 +330,7 @@ impl IdeApp {
             .filter(|(label, _)| label.starts_with(prefix) || label.contains(prefix))
             .take(500)
             .map(|(label, detail)| CompletionItem {
-                insert: label.clone(),
+                insert: context::insertion(&path, &text, &reference.range, &label),
                 label: label.into(),
                 detail,
                 kind: CompletionKind::Variable,
