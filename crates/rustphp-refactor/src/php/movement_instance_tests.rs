@@ -301,6 +301,8 @@ fn unsafe_receivers_visibility_late_binding_and_local_introspection_are_refused(
         "public function run(T $target):array {return compact('target');}",
         "public function run(T $target):string {return static::class;}",
         "private function hidden():int {return 1;} public function run(T $target):int {return \\call_user_func([$this,'hidden']);}",
+        "private function hidden():int {return 1;} public function run(T $target):int {return call_user_func([$this,'hidden']);}",
+        "protected function hidden():int {return 1;} public function run(T $target):int {return \\call_user_func_array([$this,'hidden'],[]);}",
     ] {
         let text=format!("<?php class S {{{method}}}");let fixture=Fixture::new(&[("/p/S.php",&text),("/p/T.php","<?php class T {}")]);
         assert!(fixture.plan("/p/S.php","run","target",true).is_err(),"{method}");

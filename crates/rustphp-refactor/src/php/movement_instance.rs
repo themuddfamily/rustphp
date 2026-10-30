@@ -1236,7 +1236,14 @@ pub fn move_instance_method_with_options(
         };
         let second =
             type_at(ws.db, path, values[1].syntax().text_range().start()).unwrap_or(PhpType::Mixed);
-        if !matches!(second, PhpType::String | PhpType::Mixed) {
+        if !matches!(
+            second,
+            PhpType::String
+                | PhpType::StringLiteral(_)
+                | PhpType::NonEmptyString
+                | PhpType::NonFalsyString
+                | PhpType::Mixed
+        ) {
             continue;
         }
         let written = values[1].syntax().text().to_string();

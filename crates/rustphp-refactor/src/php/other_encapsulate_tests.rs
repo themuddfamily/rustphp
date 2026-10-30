@@ -189,7 +189,7 @@ fn reference_aliases_binding_and_known_reference_arguments_are_explicit() {
         ("/p/C.php", "<?php class C { public $value; }"),
         (
             "/p/use.php",
-            "<?php function touchValue(&$v) { $v++; } function run(C $c, &$v) { $alias =& $c->value; $c->value =& $v; touchValue($c->value); $list = [&$c->value]; }",
+            "<?php function touchValue(&$v) { $v++; } function aliasValue(C $c) { $alias =& $c->value; } function bindValue(C $c, &$v) { $c->value =& $v; } function callValue(C $c) { touchValue($c->value); } function arrayValue(C $c) { $list = [&$c->value]; }",
         ),
     ]);
     let plan = f.plan("$value", &defaults()).unwrap();
@@ -202,6 +202,18 @@ fn reference_aliases_binding_and_known_reference_arguments_are_explicit() {
     assert!(owner.contains("function &referenceValue()"));
     assert!(owner.contains("function &bindValue(&$value)"));
     assert!(plan.warnings.iter().any(|w| w.contains("reference")));
+}
+
+#[test]
+fn a_receiver_unproven_after_property_reference_escape_still_refuses_encapsulation() {
+    let f = Fixture::new(&[
+        ("/p/C.php", "<?php class C { public $value; }"),
+        ("/p/use.php", "<?php function touchValue(&$v) { $v++; } function run(C $c, &$v) { $alias =& $c->value; $c->value =& $v; touchValue($c->value); $list = [&$c->value]; }"),
+    ]);
+    assert!(f
+        .plan("$value", &defaults())
+        .unwrap_err()
+        .contains("unproven property receiver"));
 }
 
 #[test]
