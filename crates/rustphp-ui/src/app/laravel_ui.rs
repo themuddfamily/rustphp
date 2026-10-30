@@ -6,6 +6,7 @@
 //! completion and history; Laravel routes in the Endpoints tool window.
 //! The model lives in `rustphp_semantic::php::laravel`.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,7 @@ use super::*;
 use crate::a11y::{AccessibleCombo, DialogWindow};
 use crate::endpoints_panel::{Endpoint, EndpointParam, ParamLocation};
 use crate::i18n::tr_static;
+use rustphp_semantic::endpoint_model::EndpointTarget;
 
 /// How often the files behind the index are checked for changes.
 const RESCAN: Duration = Duration::from_secs(2);
@@ -29,6 +31,7 @@ pub(super) struct LaravelUi {
     detected: Option<Instant>,
     /// The index and the file stamp it was built from.
     index: Option<(u64, Arc<LaravelIndex>)>,
+    route_sources: Option<RouteSourcesKey>,
     checked: Option<Instant>,
     generation: u64,
     support_key: u64,
@@ -36,6 +39,22 @@ pub(super) struct LaravelUi {
     /// `(document identity, version, index generation)` the inspections ran for.
     inspected: Option<(rustphp_text::DocumentId, u64, u64)>,
     artisan: ArtisanPopup,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct RouteSourcesKey {
+    root: PathBuf,
+    level: Option<(u8, u8)>,
+    documents: Vec<(PathBuf, rustphp_text::DocumentId, u64, usize, bool)>,
+    complete: bool,
+}
+fn route_options(root: &Path) -> laravel::routes::AttributeRouteOptions {
+    let (major, minor) = rustphp_project::php::PhpProjectSettings::load(root)
+        .effective_level(root)
+        .version();
+    laravel::routes::AttributeRouteOptions {
+        php_level: Some((major as u8, minor as u8)),
+    }
 }
 
 /// Tools › Run Artisan Command.
@@ -169,28 +188,114 @@ impl IdeApp {
             .and_then(|(_, p)| p.clone())
     }
 
-    /// The Laravel index, rebuilt when its files change.
+    /// PHP/JSON inputs may live outside the project through provider settings.
+    /// Keep every relevant open path as an override, even when its content is
+    /// over budget: a tombstone prevents stale disk source from resurfacing.
+    fn laravel_route_inputs(
+        &self,
+        root: &Path,
+        options: &laravel::routes::AttributeRouteOptions,
+        capture: bool,
+    ) -> (RouteSourcesKey, BTreeMap<PathBuf, Arc<str>>) {
+        let mut key = RouteSourcesKey {
+            root: root.into(),
+            level: options.php_level,
+            documents: Vec::new(),
+            complete: true,
+        };
+        let mut overlays = BTreeMap::new();
+        let mut bytes = 0usize;
+        for tab in &self.tabs {
+            let Some(path) = &tab.state.path else {
+                continue;
+            };
+            let json = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+            if tab.state.language != Language::Php
+                && !json
+                && !rustphp_syntax::php::is_php_file(path.to_str().unwrap_or(""))
+            {
+                continue;
+            }
+            if key.documents.len() >= 4096 {
+                key.complete = false;
+                break;
+            }
+            let length = usize::from(tab.state.doc.len());
+            key.documents.push((
+                path.clone(),
+                tab.state.doc.identity(),
+                tab.state.doc.version(),
+                length,
+                tab.state.is_large_file(),
+            ));
+            if capture {
+                let text: Arc<str> = if !tab.state.is_large_file()
+                    && length <= 2 * 1024 * 1024
+                    && bytes
+                        .checked_add(length)
+                        .is_some_and(|n| n <= 16 * 1024 * 1024)
+                {
+                    bytes += length;
+                    Arc::from(tab.state.doc.text())
+                } else {
+                    Arc::from(if json {
+                        "{invalid oversized route overlay"
+                    } else {
+                        "<?php \0"
+                    })
+                };
+                overlays.insert(path.clone(), text);
+            }
+        }
+        (key, overlays)
+    }
+
+    /// Base files keep their two-second stamp policy. Route source versions
+    /// and the effective project PHP level refresh the route subset immediately.
     pub(super) fn laravel_index(&mut self) -> Option<Arc<LaravelIndex>> {
         let project = self.laravel_project()?;
+        let options = route_options(&project.root);
+        let (key, _) = self.laravel_route_inputs(&project.root, &options, false);
         let due = self.laravel_ui.checked.is_none_or(|t| t.elapsed() > RESCAN)
             || self
                 .laravel_ui
                 .index
                 .as_ref()
                 .is_none_or(|(_, index)| index.root != project.root);
-        if due {
+        let stamp = if due {
             self.laravel_ui.checked = Some(Instant::now());
-            let stamp = files_stamp(&project.root);
-            let current = self
-                .laravel_ui
+            files_stamp(&project.root)
+        } else {
+            self.laravel_ui
                 .index
                 .as_ref()
-                .is_some_and(|(s, index)| *s == stamp && index.root == project.root);
-            if !current {
-                let index = Arc::new(LaravelIndex::build(&project.root));
-                self.laravel_ui.index = Some((stamp, index));
-                self.laravel_ui.generation += 1;
+                .map(|(stamp, _)| *stamp)
+                .unwrap_or(0)
+        };
+        let rebuild = self
+            .laravel_ui
+            .index
+            .as_ref()
+            .is_none_or(|(old, index)| *old != stamp || index.root != project.root);
+        if rebuild || self.laravel_ui.route_sources.as_ref() != Some(&key) {
+            let (_, overlays) = self.laravel_route_inputs(&project.root, &options, true);
+            let mut index = if rebuild {
+                LaravelIndex::build_with_route_options(&project.root, &overlays, &options)
+            } else {
+                let mut index = self.laravel_ui.index.as_ref().unwrap().1.as_ref().clone();
+                index.refresh_route_sources(&overlays, &options);
+                index
+            };
+            if !key.complete {
+                index.routes.clear();
+                index.keys.retain(|key| key.kind != KeyKind::Route);
             }
+            self.laravel_ui.index = Some((stamp, Arc::new(index)));
+            self.laravel_ui.route_sources = Some(key);
+            self.laravel_ui.generation += 1;
         }
         self.laravel_ui
             .index
@@ -379,11 +484,11 @@ impl IdeApp {
             .filter_map(|t| t.state.path.clone())
             .take(128)
             .collect();
-        let overlays: std::collections::BTreeMap<_, Arc<str>> = self
-            .frontend_source_overlays()
-            .into_iter()
-            .map(|(p, t)| (p, Arc::from(t)))
-            .collect();
+        let options = route_options(&index.root);
+        let (key, overlays) = self.laravel_route_inputs(&index.root, &options, true);
+        if !key.complete {
+            return None;
+        }
         let mut aliases = index.container.class_aliases.clone();
         if let Some(source) = overlays.get(&index.root.join("config/app.php")) {
             // Dynamic/partial aliases cannot retain stale cached URL/Redirect identities.
@@ -405,7 +510,8 @@ impl IdeApp {
                 cancellation: None,
             };
             let context = project.context(path, offset)?;
-            let routes = laravel::routes::project_routes_with_sources(&index.root, &overlays);
+            let routes =
+                laravel::routes::project_routes_with_options(&index.root, &overlays, &options);
             let project = ActionProject {
                 routes: &routes,
                 ..project
@@ -788,6 +894,10 @@ impl IdeApp {
                     })
                     .collect(),
                 body: None,
+                target: Some(EndpointTarget {
+                    domain: r.details.domain.clone(),
+                    defaults: r.details.defaults.clone(),
+                }),
             })
             .collect()
     }
@@ -1643,5 +1753,86 @@ mod tests {
             app.tabs[app.active.unwrap()].state.path.as_deref(),
             Some(root.join("app/Users.php").as_path())
         );
+    }
+    #[test]
+    fn route_overlays_and_effective_level_refresh_without_resetting_base_stamp() {
+        use rustphp_project::php::{language_level::PhpLanguageLevel, PhpProjectSettings};
+        let dir = laravel_app();
+        let root = dir.path();
+        let mut app = app_with(
+            root,
+            "routes/web.php",
+            "<?php Route::get('/old',fn()=>1)->name('old');",
+        );
+        let initial = app.laravel_index().unwrap();
+        let checked = app.laravel_ui.checked;
+        assert!(initial
+            .routes
+            .iter()
+            .any(|r| r.name.as_deref() == Some("old")));
+        let active = app.active.unwrap();
+        app.tabs[active].state.doc =
+            rustphp_text::Document::new("<?php Route::get('/fresh',fn()=>1)->name('fresh');");
+        let changed = app.laravel_index().unwrap();
+        assert!(changed
+            .routes
+            .iter()
+            .any(|r| r.name.as_deref() == Some("fresh")));
+        assert!(!changed
+            .routes
+            .iter()
+            .any(|r| r.name.as_deref() == Some("old")));
+        assert_eq!(app.laravel_ui.checked, checked);
+        assert!(initial
+            .routes
+            .iter()
+            .any(|r| r.name.as_deref() == Some("old")));
+        let mut settings = PhpProjectSettings::load(root);
+        settings.synchronize_with_composer = false;
+        settings.language_level = PhpLanguageLevel::Php74;
+        settings.save(root).unwrap();
+        app.laravel_index().unwrap();
+        assert_eq!(
+            app.laravel_ui.route_sources.as_ref().unwrap().level,
+            Some((7, 4))
+        );
+        assert_eq!(app.laravel_ui.checked, checked);
+    }
+    #[test]
+    fn external_json_and_oversize_php_are_captured_without_stale_disk_fallback() {
+        let dir = laravel_app();
+        let root = dir.path();
+        let external = tempfile::tempdir().unwrap();
+        let json = external.path().join("attribute-provider.json");
+        std::fs::write(&json, "{}").unwrap();
+        let mut app = app_with(
+            root,
+            "routes/web.php",
+            "<?php Route::get('/stale',fn()=>1)->name('stale');",
+        );
+        app.laravel_index().unwrap();
+        app.open_file(&json);
+        let options = route_options(root);
+        let (_, overlays) = app.laravel_route_inputs(root, &options, true);
+        assert_eq!(overlays[&json].as_ref(), "{}");
+        let route = root.join("routes/web.php");
+        let index = app
+            .tabs
+            .iter()
+            .position(|t| t.state.path.as_ref() == Some(&route))
+            .unwrap();
+        app.tabs[index].state.doc = rustphp_text::Document::new(&format!(
+            "<?php /*{}*/ Route::get('/unsaved',fn()=>1);",
+            "x".repeat(2 * 1024 * 1024)
+        ));
+        let (_, overlays) = app.laravel_route_inputs(root, &options, true);
+        assert!(overlays[&route].len() < 128);
+        assert!(!app
+            .laravel_index()
+            .unwrap()
+            .routes
+            .iter()
+            .any(|r| r.name.as_deref() == Some("stale")));
+        assert!(std::fs::read_to_string(route).unwrap().contains("stale"));
     }
 }
