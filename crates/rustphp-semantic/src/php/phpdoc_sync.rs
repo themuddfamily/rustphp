@@ -218,6 +218,17 @@ fn known_hierarchy(db: &PhpDb, name: &str) -> bool {
 }
 fn compatible(db: &PhpDb, doc: &PhpType, native: &PhpType, depth: usize) -> Relation {
     use PhpType as P;
+    if doc.contains_dependent() {
+        let resolved =
+            db.evaluate_dependent_type(doc, &super::super::types::DependentContext::default());
+        if resolved.is_mixed() {
+            return Relation::Unknown;
+        }
+        if &resolved != doc {
+            return compatible(db, &resolved, native, depth + 1);
+        }
+        return Relation::Unknown;
+    }
     if let Some(relation) = super::super::types::scalar_compatible(doc, native) {
         return if relation {
             Relation::Yes

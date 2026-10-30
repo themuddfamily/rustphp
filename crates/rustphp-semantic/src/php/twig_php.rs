@@ -397,6 +397,7 @@ fn signature_symbol(
         is_closure: false,
         by_ref: false,
         templates: vec![],
+        defaults: vec![],
     };
     let mut s = TwigSymbol::value(
         name,

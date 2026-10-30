@@ -7,6 +7,9 @@ impl PhpType {
         let sub = |ty: &Self| ty.base_type();
         match self {
             Self::IntLiteral(_) | Self::IntRange { .. } => Self::Int,
+            Self::Dependent(operator) => operator
+                .reduce()
+                .map_or_else(|| operator.unresolved_base(), |t| t.base_type()),
             Self::StringLiteral(_) | Self::NonEmptyString | Self::NonFalsyString => Self::String,
             Self::Array { key, value } => Self::array(sub(key), sub(value)),
             Self::Iterable { key, value } => Self::Iterable {
@@ -411,6 +414,12 @@ pub fn scalar_disjoint(value: &PhpType, target: &PhpType) -> Option<bool> {
             }
             _ => false,
         });
+    }
+    if matches!(
+        (value, target),
+        (P::Bool, P::True | P::False) | (P::True | P::False, P::Bool)
+    ) {
+        return Some(false);
     }
     scalar_compatible(value, target).map(|relation| !relation)
 }

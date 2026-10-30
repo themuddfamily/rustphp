@@ -2643,6 +2643,17 @@ fn expected_type(file: &File, token: &PhpSyntaxToken) -> Option<PhpType> {
 /// Whether a value of type `value` may be passed where `expected` is.
 pub fn assignable(db: &PhpDb, value: &PhpType, expected: &PhpType) -> bool {
     use PhpType as P;
+    if value.contains_dependent() || expected.contains_dependent() {
+        let context = super::types::DependentContext::default();
+        let resolved_value = db.evaluate_dependent_type(value, &context);
+        let resolved_expected = db.evaluate_dependent_type(expected, &context);
+        if &resolved_value != value || &resolved_expected != expected {
+            return assignable(db, &resolved_value, &resolved_expected);
+        }
+        if matches!(value, P::Dependent(_)) || matches!(expected, P::Dependent(_)) {
+            return false;
+        }
+    }
     if let Some(relation) = super::types::scalar_compatible(value, expected) {
         return relation;
     }

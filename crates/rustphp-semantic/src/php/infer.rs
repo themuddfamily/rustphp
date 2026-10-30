@@ -20,11 +20,11 @@
 //! ([`super::query`]).
 
 #[path = "infer_callable.rs"]
-mod callable;
+pub(crate) mod callable;
 #[path = "infer_scalar.rs"]
 mod scalar_inference;
 #[path = "infer_templates.rs"]
-mod template_calls;
+pub(crate) mod template_calls;
 
 use std::sync::Arc;
 
@@ -303,6 +303,13 @@ impl<'a> Analyzer<'a> {
                 ty = PhpType::array(PhpType::Int, ty);
             }
             let ty = self.resolve_relative(&ty);
+            let context = super::types::DependentContext {
+                receiver: self.class.as_ref().map(|class| class.self_type()),
+                lexical_class: self.class.as_ref().map(|class| class.fqn.clone()),
+                preserve_unbound: true,
+                ..Default::default()
+            };
+            let ty = self.db.evaluate_dependent_type(&ty, &context);
             if let Some(v) = p.variable() {
                 if let Some(parent) = v.parent() {
                     self.record_type((v.text_range(), parent.kind().raw()), ty.clone());
@@ -1029,7 +1036,14 @@ impl<'a> Analyzer<'a> {
                             .resolve_function_or_constant(&text, NameRole::Constant);
                         self.db
                             .first_constant(&candidates)
-                            .map_or(PhpType::Mixed, |c| c.ty)
+                            .map_or(PhpType::Mixed, |c| {
+                                let resolved = self.db.evaluate_constant_value(&c.location, None);
+                                if resolved.is_mixed() {
+                                    c.ty
+                                } else {
+                                    resolved
+                                }
+                            })
                     }
                 }
             }
@@ -1068,7 +1082,15 @@ impl<'a> Analyzer<'a> {
                             .member(&obj_ty.without_null(), MemberKind::Property, name)
                             .map_or(PhpType::Mixed, |m| {
                                 super::meta::refine_shapes(
-                                    m.ty.erase_templates(),
+                                    self.db
+                                        .evaluate_dependent_type(
+                                            &m.ty,
+                                            &self.db.dependent_context(
+                                                Some(&m.location),
+                                                Some(&obj_ty),
+                                            ),
+                                        )
+                                        .erase_templates(),
                                     super::meta::shape_metadata_at(self.db, &m.location, None),
                                 )
                             })
@@ -1099,7 +1121,14 @@ impl<'a> Analyzer<'a> {
                     .member(&class_ty, MemberKind::Property, &name)
                     .map_or(PhpType::Mixed, |m| {
                         super::meta::refine_shapes(
-                            m.ty.erase_templates(),
+                            self.db
+                                .evaluate_dependent_type(
+                                    &m.ty,
+                                    &self
+                                        .db
+                                        .dependent_context(Some(&m.location), Some(&class_ty)),
+                                )
+                                .erase_templates(),
                             super::meta::shape_metadata_at(self.db, &m.location, None),
                         )
                     })
@@ -1124,7 +1153,24 @@ impl<'a> Analyzer<'a> {
                 }
                 self.db
                     .member(&class_ty, MemberKind::Constant, name)
-                    .map_or(PhpType::Mixed, |m| m.ty.erase_templates())
+                    .map_or(PhpType::Mixed, |m| {
+                        if m.kind == MemberKind::EnumCase {
+                            m.ty
+                        } else {
+                            let context = super::types::DependentContext {
+                                receiver: Some(class_ty.clone()),
+                                lexical_class: self.class.as_ref().map(|class| class.fqn.clone()),
+                                ..Default::default()
+                            };
+                            self.db.evaluate_dependent_type(
+                                &PhpType::dependent(super::types::DependentType::ClassConstant {
+                                    class: class_ty.clone(),
+                                    member: name.into(),
+                                }),
+                                &context,
+                            )
+                        }
+                    })
             }
             N::FuncCall => self.func_call(node, env),
             N::MethodCall | N::NullsafeMethodCall => {
@@ -1680,16 +1726,17 @@ impl<'a> Analyzer<'a> {
             return ty;
         }
         self.refine_callback_args(node, env, &func.params, &func.templates, &mut arg_types);
-        let inferred =
-            template_calls::call_bindings(&func.templates, &func.params, node, &arg_types);
-        let bindings = phpdoc::complete_template_bindings(
-            &self.db.call_template_declarations(&func.location, None),
-            &inferred,
-            |default, bound| self.db.template_default_compatible(default, bound),
+        let context = self.db.dependent_call_context(
+            Some(&func.location),
+            None,
+            &func.params,
+            &func.templates,
+            node,
+            &arg_types,
         );
-        let ty = func
-            .return_type
-            .substitute(None, &bindings)
+        let ty = self
+            .db
+            .evaluate_dependent_type(&func.return_type, &context)
             .erase_templates();
         let ty = super::meta::refine_shapes(
             ty,
@@ -1751,21 +1798,18 @@ impl<'a> Analyzer<'a> {
         let mut args = args.to_vec();
         self.refine_callback_args(call, env, &method.params, &method.templates, &mut args);
         let args = args.as_slice();
-        let ty = if method.templates.is_empty() {
-            member.ty.clone()
-        } else {
-            let inferred =
-                template_calls::call_bindings(&method.templates, &method.params, call, args);
-            let bindings = phpdoc::complete_template_bindings(
-                &self
-                    .db
-                    .call_template_declarations(&method.location, Some(receiver)),
-                &inferred,
-                |default, bound| self.db.template_default_compatible(default, bound),
-            );
-            member.ty.substitute(None, &bindings)
-        };
-        let ty = ty.erase_templates();
+        let context = self.db.dependent_call_context(
+            Some(&method.location),
+            Some(receiver),
+            &method.params,
+            &method.templates,
+            call,
+            args,
+        );
+        let ty = self
+            .db
+            .evaluate_dependent_type(&member.ty, &context)
+            .erase_templates();
         let ty = super::meta::refine_shapes(
             ty,
             (!method.magic)
@@ -2012,6 +2056,11 @@ pub fn bind_templates<'t>(
             (PhpType::Template(name), arg) if arg.is_known() => {
                 if !out.iter().any(|(n, _)| n == name) {
                     out.push((name.clone(), arg.clone()));
+                }
+            }
+            (PhpType::Dependent(operator), arg) => {
+                if let Some(resolved) = operator.reduce() {
+                    bind(&resolved, arg, out);
                 }
             }
             (PhpType::ClassString(Some(p)), PhpType::ClassString(Some(a))) => bind(p, a, out),

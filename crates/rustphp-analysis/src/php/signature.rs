@@ -263,7 +263,11 @@ impl Cx<'_> {
                                 .iter()
                                 .find(|(name, _)| Some(name.as_str()) == param.name().as_deref())
                         })
-                        .map(|(_, ty)| ty.clone())
+                        .map(|(_, ty)| {
+                            let mut context = self.db.dependent_context(Some(location), None);
+                            context.preserve_unbound = true;
+                            self.db.evaluate_dependent_type(ty, &context)
+                        })
                         .filter(|refined| {
                             refined.has_scalar_refinements()
                                 && ty.as_ref().is_none_or(|native| {
@@ -325,6 +329,17 @@ impl Cx<'_> {
         strict: bool,
     ) -> Option<bool> {
         use PhpType as P;
+        if value.contains_dependent() || target.contains_dependent() {
+            let context = rustphp_semantic::php::types::DependentContext::default();
+            let resolved_value = self.db.evaluate_dependent_type(value, &context);
+            let resolved_target = self.db.evaluate_dependent_type(target, &context);
+            if &resolved_value != value || &resolved_target != target {
+                return self.assignable(&resolved_value, &resolved_target, strict);
+            }
+            if matches!(value, P::Dependent(_)) || matches!(target, P::Dependent(_)) {
+                return None;
+            }
+        }
         if !value.is_known() || !target.is_known() {
             return None;
         }
@@ -572,6 +587,7 @@ pub(super) fn strict_types(root: &PhpSyntaxNode) -> bool {
 pub(super) fn show(ty: &PhpType) -> String {
     use PhpType as P;
     match ty {
+        P::Dependent(_) => ty.to_string(),
         P::Mixed => "mixed".into(),
         P::Never => "never".into(),
         P::Void => "void".into(),

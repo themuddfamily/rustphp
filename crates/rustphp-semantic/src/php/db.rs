@@ -23,6 +23,9 @@ use super::model::{
 use super::phpdoc::bind_template_arguments;
 use super::types::PhpType;
 
+#[path = "db_dependent.rs"]
+mod dependent;
+
 /// Where declarations live and what files contain.
 pub trait PhpSource: Send + Sync {
     /// Files declaring the class-like `fqn` (best first).
@@ -1581,6 +1584,12 @@ fn template_context(
 ) -> PhpType {
     let sub = |t: &PhpType| template_context(t, receiver, parent, bindings);
     match ty {
+        PhpType::Dependent(operator) => {
+            let mapped = operator.map_types(sub);
+            mapped
+                .reduce()
+                .unwrap_or_else(|| PhpType::dependent(mapped))
+        }
         PhpType::SelfType | PhpType::Static => receiver.cloned().unwrap_or(PhpType::Mixed),
         PhpType::Parent => parent.cloned().unwrap_or(PhpType::Mixed),
         PhpType::Array { key, value } => PhpType::array(sub(key), sub(value)),
@@ -1618,6 +1627,15 @@ fn template_context(
 }
 fn template_bound(db: &PhpDb, value: &PhpType, bound: &PhpType, depth: u8) -> bool {
     use PhpType as P;
+    if matches!(value, P::Dependent(_)) || matches!(bound, P::Dependent(_)) {
+        let context = super::types::DependentContext::default();
+        let value = db.evaluate_dependent_type(value, &context);
+        let bound = db.evaluate_dependent_type(bound, &context);
+        if matches!(value, P::Dependent(_) | P::Mixed) || matches!(bound, P::Dependent(_)) {
+            return false;
+        }
+        return template_bound(db, &value, &bound, depth + 1);
+    }
     if let Some(relation) = super::types::scalar_compatible(value, bound) {
         return relation;
     }

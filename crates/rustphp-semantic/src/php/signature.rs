@@ -116,7 +116,7 @@ fn constructor(db: &PhpDb, fqn: &str) -> Option<Callee> {
 
 /// The callee of a call-like node (`FuncCall`, `MethodCall`,
 /// `NullsafeMethodCall`, `StaticCall`, `NewExpr`, `Attribute`).
-pub fn callee_of(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Option<Callee> {
+fn callee_of_raw(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Option<Callee> {
     match call.kind().node()? {
         N::FuncCall => {
             if let Some(receiver) = call
@@ -197,11 +197,94 @@ pub fn callee_of(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Option<Callee
     }
 }
 
+/// Resolve dependent return/parameter types against this actual invocation.
+pub fn callee_of(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Option<Callee> {
+    use rustphp_syntax::php::ast::{ArgList, PhpAstNode};
+    let mut callee = callee_of_raw(db, unit, call)?;
+    let receiver = call
+        .first_child()
+        .and_then(|node| match call.kind().node() {
+            Some(N::StaticCall) => static_receiver(unit, &node),
+            Some(N::MethodCall | N::NullsafeMethodCall) => unit.types.type_of(&node).cloned(),
+            _ => None,
+        });
+    let list = call.children().find_map(ArgList::cast);
+    let args = list
+        .as_ref()
+        .map(|list| {
+            list.args()
+                .map(|argument| {
+                    argument
+                        .value()
+                        .and_then(|value| unit.types.type_of(value.syntax()).cloned())
+                        .unwrap_or(PhpType::Mixed)
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let declarations = callee
+        .location
+        .as_ref()
+        .map(|location| db.call_template_declarations(location, receiver.as_ref()))
+        .unwrap_or_default();
+    let templates = declarations
+        .iter()
+        .map(|declaration| declaration.name.clone())
+        .collect::<Vec<_>>();
+    let mut context = if list
+        .as_ref()
+        .is_some_and(|list| list.is_first_class_callable())
+    {
+        let mut context = db.dependent_context(callee.location.as_ref(), receiver.as_ref());
+        context.preserve_unbound = true;
+        context
+    } else {
+        db.dependent_call_context(
+            callee.location.as_ref(),
+            receiver.as_ref(),
+            &callee.params,
+            &templates,
+            call,
+            &args,
+        )
+    };
+    // A dynamic callable owns its generic declarations without a source location.
+    if callee.location.is_none() {
+        if let Some(signature) = call
+            .first_child()
+            .and_then(|node| unit.types.type_of(&node))
+            .and_then(PhpType::callable_signature)
+        {
+            context = callable_call_context(db, signature, call, &args);
+        }
+    }
+    for param in &mut callee.params {
+        param.ty = db.evaluate_dependent_type(&param.ty, &context);
+    }
+    callee.return_type = db.evaluate_dependent_type(&callee.return_type, &context);
+    Some(callee)
+}
+
 /// Every declaration of the called method through the receiver's
 /// hierarchy with a distinct parameter list (a real method next to an
 /// `@method` overload, a parent's different signature): Parameter Info
 /// overloads. Functions and constructors have one.
 pub fn overloads_of(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Vec<Callee> {
+    use rustphp_syntax::php::ast::{ArgList, PhpAstNode};
+    let args = call
+        .children()
+        .find_map(ArgList::cast)
+        .map(|list| {
+            list.args()
+                .map(|argument| {
+                    argument
+                        .value()
+                        .and_then(|value| unit.types.type_of(value.syntax()).cloned())
+                        .unwrap_or(PhpType::Mixed)
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     if call.kind().node() == Some(N::FuncCall) {
         if let Some(receiver) = call
             .first_child()
@@ -212,7 +295,17 @@ pub fn overloads_of(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Vec<Callee
                     .members()
                     .iter()
                     .filter_map(|t| t.callable_signature())
-                    .map(|signature| callable_callee(signature, receiver.text().to_string().trim()))
+                    .map(|signature| {
+                        let mut callee =
+                            callable_callee(signature, receiver.text().to_string().trim());
+                        let context = callable_call_context(db, signature, call, &args);
+                        for param in &mut callee.params {
+                            param.ty = db.evaluate_dependent_type(&param.ty, &context);
+                        }
+                        callee.return_type =
+                            db.evaluate_dependent_type(&callee.return_type, &context);
+                        callee
+                    })
                     .collect::<Vec<_>>();
                 if !signatures.is_empty() {
                     return signatures;
@@ -741,6 +834,88 @@ mod tests {
     }
 }
 
+/// Bind dynamic callable arguments without treating an omitted optional value
+/// as an unknown supplied value. Generic defaults may depend on these values.
+pub fn callable_call_context(
+    db: &PhpDb,
+    signature: &CallableSignature,
+    call: &PhpSyntaxNode,
+    args: &[PhpType],
+) -> super::types::DependentContext {
+    use rustphp_syntax::php::ast::{ArgList, PhpAstNode};
+    let params = callable_parameters(signature);
+    let mut templates = signature
+        .templates
+        .iter()
+        .map(|d| d.name.clone())
+        .collect::<Vec<_>>();
+    super::infer::callable::collect_templates(&signature.return_type, &mut templates);
+    for parameter in &signature.params {
+        super::infer::callable::collect_templates(&parameter.ty, &mut templates);
+    }
+
+    let mut context = db.dependent_call_context(None, None, &params, &templates, call, args);
+    let mut supplied = std::collections::HashSet::new();
+    let mut uncertain = false;
+    let mut position = 0;
+    if let Some(list) = call.children().find_map(ArgList::cast) {
+        for argument in list.args() {
+            if argument.is_spread() {
+                uncertain = true;
+                continue;
+            }
+            let index = if let Some(name) = argument.name() {
+                params.iter().position(|p| p.name == name.name())
+            } else {
+                let index = position;
+                position += 1;
+                Some(index)
+            };
+            if let Some(index) = index {
+                supplied.insert(index);
+            }
+        }
+    }
+    if !uncertain {
+        for (index, value) in signature.defaults.iter().enumerate() {
+            if !supplied.contains(&index) {
+                if let (Some(value), Some(param)) = (value, signature.params.get(index)) {
+                    if let Some((_, actual)) = context
+                        .parameters
+                        .iter_mut()
+                        .find(|(name, _)| param.name.as_deref() == Some(name))
+                    {
+                        *actual = value.clone();
+                    }
+                }
+            }
+        }
+    }
+    let mut symbolic = context.clone();
+    symbolic.preserve_unbound = true;
+    let declarations = signature
+        .templates
+        .iter()
+        .map(|declaration| super::phpdoc::TemplateDeclaration {
+            name: declaration.name.clone(),
+            bound: declaration
+                .bound
+                .as_ref()
+                .map(|t| db.evaluate_dependent_type(t, &symbolic)),
+            default: declaration
+                .default
+                .as_ref()
+                .map(|t| db.evaluate_dependent_type(t, &symbolic)),
+        })
+        .collect::<Vec<_>>();
+    context.bindings = super::phpdoc::complete_template_bindings(
+        &declarations,
+        &context.bindings,
+        |value, bound| db.template_default_compatible(value, bound),
+    );
+    context
+}
+
 /// Parameter metadata for signature help, named arguments and generic binding.
 pub fn callable_parameters(signature: &CallableSignature) -> Vec<ParamInfo> {
     signature
@@ -826,6 +1001,11 @@ pub fn callable_contract(
         return_type: Box::new(callee.return_type.clone()),
         is_closure,
         by_ref,
+        defaults: db.dependent_parameter_defaults(
+            callee.location.as_ref(),
+            receiver,
+            &callee.params,
+        ),
         templates: callee
             .location
             .as_ref()
