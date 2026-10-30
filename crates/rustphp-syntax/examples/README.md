@@ -79,7 +79,7 @@ passes the corpus. Keep failed reports for diagnosis.
   Results 2026-10-24 (nikic 5.9.0): laravel/framework + symfony/symfony via
   Composer, 10,115/10,115 files identical; php-src master `.phpt` `--FILE--`
   sections, 23,189/23,189 nikic-accepted files identical.
-- `php_corpus`: syntax errors, round-trip and throughput over a corpus
+- `php_syntax_corpus`: syntax errors, round-trip and throughput over a corpus
   (`--skip-invalid` takes the files `php -l` rejects).
 - `php_perf <dir> [lines]`: builds a 50 000-line file and times full and
   incremental re-parses.
