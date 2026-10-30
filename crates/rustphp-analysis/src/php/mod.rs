@@ -309,14 +309,7 @@ impl<'a> Cx<'a> {
 
     /// The class model of the class-like declaration around `node`.
     fn enclosing_class(&self, node: &PhpSyntaxNode) -> Option<Arc<ClassInfo>> {
-        let class = node.ancestors().find_map(ClassLike::cast)?;
-        let range = class.name()?.syntax().text_range();
-        self.db
-            .file_model(self.path)?
-            .classes
-            .iter()
-            .find(|c| c.location.range == range)
-            .cloned()
+        rustphp_semantic::php::query::enclosing_class(self.db, self.path, node)
     }
 
     /// Inferred types of the unit containing `node`.
@@ -1079,7 +1072,17 @@ impl<'a> Cx<'a> {
         };
         self.duplicate_members(&info);
         self.multiple_declarations(&info);
-        self.inheritance_rules(node, &class_like, &info);
+        let methods = class_like
+            .members()
+            .filter_map(|member| match member {
+                Member::MethodDecl(method) => Some(method),
+                _ => None,
+            })
+            .collect();
+        let keyword = matches!(class_like, ClassLike::ClassDecl(_))
+            .then(|| ast::token(node, T::Class))
+            .flatten();
+        self.inheritance_rules(methods, keyword, &info);
         self.unused_private_members(node, &class_like, &info);
     }
 
@@ -1197,20 +1200,13 @@ impl<'a> Cx<'a> {
 
     fn inheritance_rules(
         &mut self,
-        node: &PhpSyntaxNode,
-        class_like: &ClassLike,
+        members: Vec<ast::MethodDecl>,
+        keyword: Option<PhpSyntaxToken>,
         info: &Arc<ClassInfo>,
     ) {
         let chain = self.implementation_chain(info);
         let interfaces = self.interfaces(info);
         // Overrides: final methods, visibility, #[\Override].
-        let members: Vec<ast::MethodDecl> = class_like
-            .members()
-            .filter_map(|m| match m {
-                Member::MethodDecl(m) => Some(m),
-                _ => None,
-            })
-            .collect();
         for decl in &members {
             let Some(name_node) = decl.name() else {
                 continue;
@@ -1337,15 +1333,16 @@ impl<'a> Cx<'a> {
         } else {
             String::new()
         };
-        let message = format!(
-            "Class '{}' must be declared abstract or implement {shown}{more}",
-            info.name
-        );
+        let message = if info.anonymous_id().is_some() {
+            format!("Anonymous class must implement {shown}{more}")
+        } else {
+            format!(
+                "Class '{}' must be declared abstract or implement {shown}{more}",
+                info.name
+            )
+        };
         let range = info.location.range;
-        let keyword = matches!(class_like, ClassLike::ClassDecl(_))
-            .then(|| ast::token(node, T::Class))
-            .flatten()
-            .filter(|_| !info.is_final && !info.is_readonly);
+        let keyword = keyword.filter(|_| !info.is_final && !info.is_readonly);
         match keyword {
             Some(token) => self.fix(
                 ABSTRACT_NOT_IMPLEMENTED,

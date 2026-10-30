@@ -332,3 +332,113 @@ fn enums_reject_forbidden_magic_methods_even_when_imported_from_traits() {
         ENUM_CASE
     ));
 }
+
+#[test]
+fn anonymous_readonly_initialization_and_reference_checks_use_the_physical_owner() {
+    assert!(!has(
+        "<?php $a=new class{public readonly int $x;function initialize(){$this->x=1;}};",
+        READONLY_PROPERTY
+    ));
+    assert!(has(
+        "<?php $a=new class{public readonly int $x;function expose(){$r=&$this->x;}};",
+        READONLY_PROPERTY
+    ));
+    assert!(has(
+        "<?php $a=new class{public readonly int $x;};$a->x=1;",
+        READONLY_PROPERTY
+    ));
+}
+#[test]
+fn anonymous_inherited_readonly_write_obeys_selected_php_version() {
+    let code="<?php class Base{public readonly int $x;}$a=new class extends Base{function initialize(){$this->x=1;}};";
+    assert!(!diagnostics(code, (8, 3), READONLY_PROPERTY).is_empty());
+    assert!(diagnostics(code, (8, 4), READONLY_PROPERTY).is_empty());
+}
+#[test]
+fn anonymous_hooks_asymmetry_and_static_self_access_reuse_native_rules() {
+    assert!(has(
+        "<?php $a=new class{public static int $x{get=>1;}};",
+        PROPERTY_HOOK
+    ));
+    assert!(has(
+        "<?php $a=new class{public private(set) int $x;};$a->x=1;",
+        ASYMMETRIC_VISIBILITY
+    ));
+    assert!(!has(
+        "<?php $a=new class{public private(set) static int $x;function set(){self::$x=1;}};",
+        ASYMMETRIC_VISIBILITY
+    ));
+    assert!(has("<?php class Base{protected const int X=1;}$a=new class extends Base{protected const string X='bad';};",CONSTANT_OVERRIDE));
+}
+#[test]
+fn anonymous_class_traits_and_interface_hook_requirements_are_checked() {
+    assert!(has(
+        "<?php trait A{function f(){}}trait B{function f(){}}$c=new class{use A,B;};",
+        TRAIT_COLLISION
+    ));
+    assert!(!has("<?php trait A{function f(){}}trait B{function f(){}}$c=new class{use A,B{A::f insteadof B;}};",TRAIT_COLLISION));
+    assert!(has(
+        "<?php interface I{public int $x{get;}}$c=new class implements I{};",
+        PROPERTY_HOOK
+    ));
+    assert!(!has(
+        "<?php interface I{public int $x{get;}}$c=new class implements I{public readonly int $x;};",
+        PROPERTY_HOOK
+    ));
+}
+#[test]
+fn anonymous_constructor_arguments_keep_outer_this_and_access_scope() {
+    let code="<?php class Outer{public readonly int $x;function create(){return new class($this->x=1){public readonly int $other;function initialize(){$this->other=1;}};}}";
+    assert!(!has(code, READONLY_PROPERTY));
+    assert!(has("<?php class Outer{public readonly int $x;}function create(Outer $o){return new class($o->x=1){};}",READONLY_PROPERTY));
+}
+#[test]
+fn separate_anonymous_bodies_do_not_share_private_set_permissions() {
+    let code =
+        "<?php $other=new class{function set(){(new class{public private(set) int $x;})->x=1;}};";
+    assert!(has(code, ASYMMETRIC_VISIBILITY));
+}
+#[test]
+fn anonymous_classes_reuse_final_override_and_abstract_method_checks() {
+    assert!(has(
+        "<?php final class Base{}$a=new class extends Base{};",
+        FINAL_CLASS_EXTENSION
+    ));
+    assert!(has(
+        "<?php class Base{final function f(){}}$a=new class extends Base{function f(){}};",
+        FINAL_METHOD_OVERRIDE
+    ));
+    assert!(has("<?php class Base{public function f(){}}$a=new class extends Base{protected function f(){}};",VISIBILITY_WEAKENING));
+    assert!(has(
+        r"<?php $a=new class{#[\Override]function absent(){}};",
+        OVERRIDE_WITHOUT_PARENT
+    ));
+    assert!(has(
+        "<?php interface I{function f();}$a=new class implements I{};",
+        ABSTRACT_NOT_IMPLEMENTED
+    ));
+    assert!(!has(
+        "<?php interface I{function f();}$a=new class implements I{function f(){}};",
+        ABSTRACT_NOT_IMPLEMENTED
+    ));
+}
+#[test]
+fn missing_anonymous_method_diagnostic_has_no_fake_name_or_abstract_quick_fix() {
+    let source = MemorySource::new();
+    source.insert(
+        "/p/main.php",
+        "<?php interface I{function f();}$a=new class implements I{};",
+    );
+    let db = PhpDb::new(Arc::new(source));
+    let problems = inspect_with(&db, Path::new("/p/main.php"), &Options::default());
+    let missing = problems
+        .iter()
+        .find(|p| p.diagnostic.code == ABSTRACT_NOT_IMPLEMENTED)
+        .unwrap();
+    assert!(missing
+        .diagnostic
+        .message
+        .to_ascii_lowercase()
+        .contains("anonymous class"));
+    assert!(!missing.fixes.iter().any(|f| f.title.contains("abstract")));
+}
