@@ -291,8 +291,10 @@ mod tests {
         spec.port = 8091;
         spec.php.document_root = "public".into();
         spec.php.router_script = "router.php".into();
-        let mut cfg = RunConfig::default();
-        cfg.type_options = Some(spec);
+        let mut cfg = RunConfig {
+            type_options: Some(spec),
+            ..Default::default()
+        };
         cfg.env.insert("CUSTOM".into(), "quoted ' value".into());
         if debug {
             cfg.env.extend([
@@ -404,8 +406,10 @@ mod existing_container_server_tests {
         spec.host = "127.0.0.1".into();
         spec.port = 8091;
         spec.php.document_root = "public".into();
-        let mut cfg = RunConfig::default();
-        cfg.type_options = Some(spec);
+        let cfg = RunConfig {
+            type_options: Some(spec),
+            ..Default::default()
+        };
         let plan = plan(&cfg, &registry, root).unwrap().unwrap();
         assert_eq!(
             plan.command.args,

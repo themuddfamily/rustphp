@@ -510,8 +510,10 @@ mod credential_tests {
         let script = dir.path().join("script.php");
         std::fs::write(&script, "<?php echo 'native PHP';\n").unwrap();
         let interpreter = fixture::interpreter(dir.path(), &php);
-        let mut registry = PhpInterpreterRegistry::default();
-        registry.project = Some(interpreter.name.clone());
+        let mut registry = PhpInterpreterRegistry {
+            project: Some(interpreter.name.clone()),
+            ..Default::default()
+        };
         registry.interpreters.interpreters.push(interpreter);
         let cfg = rustphp_project::configuration_types::php_script_config(&script);
         let lowered = cfg

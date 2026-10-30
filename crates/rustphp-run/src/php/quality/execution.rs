@@ -164,8 +164,10 @@ mod tests {
 
     fn registry(root: &Path, php: &Path) -> PhpInterpreterRegistry {
         let interpreter = fixture::interpreter(root, php);
-        let mut registry = PhpInterpreterRegistry::default();
-        registry.project = Some(interpreter.name.clone());
+        let mut registry = PhpInterpreterRegistry {
+            project: Some(interpreter.name.clone()),
+            ..Default::default()
+        };
         registry.interpreters.interpreters.push(interpreter);
         registry
     }
