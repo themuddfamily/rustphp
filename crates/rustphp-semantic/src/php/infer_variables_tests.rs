@@ -116,7 +116,7 @@ fn finite_indirect_symbols_share_normal_reference_and_binding_cells() {
             DefinitionState::Unknown,
         ),
         (
-            "$name='x';if(isset($$name)){/*read*/$x;}",
+            "$name='x';if($flag){$x=1;}if(isset($$name)){/*read*/$x;}",
             DefinitionState::Defined,
         ),
     ] {
@@ -227,6 +227,18 @@ fn symbol_builtins_and_unknown_tables_affect_only_their_flow_suffix() {
         );
     }
 }
+#[test]
+fn impossible_indirect_isset_branch_does_not_invent_access_events() {
+    let source = "<?php function subject(){$name='x';if(isset($$name)){/*read*/$x;}}";
+    let (types, offset) = facts(source);
+    assert!(
+        !types.variable_accesses.iter().any(|(range, accesses)| {
+            range.start() == offset && accesses.iter().any(|access| access.name == "x")
+        }),
+        "dead branch must not create a live variable read"
+    );
+}
+
 #[test]
 fn finite_name_budget_never_turns_an_unbounded_symbol_table_into_proven_locals() {
     assert_eq!(
