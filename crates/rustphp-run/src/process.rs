@@ -123,31 +123,68 @@ impl RunSession {
     pub fn interpreter_option_count(cfg: &RunConfig) -> usize {
         RunConfig::split_args(&cfg.interpreter_options).len()
     }
-    /// Builds the command for a configuration.
+    /// Builds an admitted command. Call [`Self::try_command_for`] for user
+    /// configurations, which can contain an unavailable opt-in language.
+    ///
+    /// # Panics
+    /// Panics when a Python configuration is supplied without `python`.
     pub fn command_for(
         cfg: &RunConfig,
         interpreter: Option<&Interpreter>,
         project_root: &Path,
     ) -> (PathBuf, Vec<String>, PathBuf, BTreeMap<String, String>) {
+        Self::try_command_for(cfg, interpreter, project_root)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Rejects unavailable Python configurations before reading environment
+    /// files, resolving executables, or preparing remote/container resources.
+    #[allow(clippy::type_complexity)]
+    pub fn try_command_for(
+        cfg: &RunConfig,
+        interpreter: Option<&Interpreter>,
+        project_root: &Path,
+    ) -> Result<(PathBuf, Vec<String>, PathBuf, BTreeMap<String, String>), String> {
+        #[cfg(not(feature = "python"))]
+        {
+            let _ = interpreter;
+            if matches!(
+                &cfg.kind,
+                RunConfigKind::Python { .. }
+                    | RunConfigKind::PythonModule { .. }
+                    | RunConfigKind::Pytest { .. }
+                    | RunConfigKind::Unittest { .. }
+            ) {
+                return Err("Python execution requires the python feature".into());
+            }
+        }
+        #[cfg(feature = "python")]
         let python = cfg
             .interpreter
             .clone()
             .or_else(|| interpreter.map(|i| i.path.clone()))
             .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
         let mut args: Vec<String> = Vec::new();
-        let mut program = python.clone();
+        #[cfg(feature = "python")]
+        let mut program = python;
+        #[cfg(not(feature = "python"))]
+        let program;
+        #[cfg(feature = "python")]
         let interp_opts = RunConfig::split_args(&cfg.interpreter_options);
         let cwd = Self::working_dir_for(cfg, project_root);
         match &cfg.kind {
+            #[cfg(feature = "python")]
             RunConfigKind::Python { script } => {
                 args.extend(interp_opts);
                 args.push(script.to_string_lossy().into_owned());
             }
+            #[cfg(feature = "python")]
             RunConfigKind::PythonModule { module } => {
                 args.extend(interp_opts);
                 args.push("-m".into());
                 args.push(module.clone());
             }
+            #[cfg(feature = "python")]
             RunConfigKind::Pytest { target, keywords } => {
                 args.extend(interp_opts);
                 args.extend(["-m".to_string(), "pytest".to_string()]);
@@ -168,6 +205,7 @@ impl RunSession {
                     args.push(keywords.clone());
                 }
             }
+            #[cfg(feature = "python")]
             RunConfigKind::Unittest { target } => {
                 args.extend(interp_opts);
                 args.extend(["-m".to_string(), "unittest".to_string()]);
@@ -175,6 +213,13 @@ impl RunSession {
                     target,
                     project_root,
                 ));
+            }
+            #[cfg(not(feature = "python"))]
+            RunConfigKind::Python { .. }
+            | RunConfigKind::PythonModule { .. }
+            | RunConfigKind::Pytest { .. }
+            | RunConfigKind::Unittest { .. } => {
+                unreachable!("unavailable configurations were rejected")
             }
             RunConfigKind::ShellScript { script } => {
                 program = PathBuf::from(if cfg!(windows) { "cmd" } else { "sh" });
@@ -203,32 +248,37 @@ impl RunSession {
             }
         }
         args.extend(RunConfig::split_args(&cfg.parameters));
-        let (mut env, errors) = cfg.load_env(project_root);
+        let (env, errors) = cfg.load_env(project_root);
         for e in errors {
             log::warn!("{}: {e}", cfg.name);
         }
-        env.entry("PYTHONUNBUFFERED".into()).or_insert("1".into());
-        env.entry("PYTHONIOENCODING".into())
-            .or_insert_with(|| cfg.console_encoding.clone());
-        if cfg.console_encoding.eq_ignore_ascii_case("utf-8") {
-            env.entry("PYTHONUTF8".into()).or_insert("1".into());
-        }
-        if cfg.add_content_roots {
-            let mut pp = project_root.to_string_lossy().into_owned();
-            if let Some(existing) = cfg
-                .workflow
-                .inherit_environment
-                .then(|| std::env::var("PYTHONPATH").ok())
-                .flatten()
-            {
-                if !existing.is_empty() {
-                    pp.push(if cfg!(windows) { ';' } else { ':' });
-                    pp.push_str(&existing);
-                }
+        #[cfg(feature = "python")]
+        let env = {
+            let mut env = env;
+            env.entry("PYTHONUNBUFFERED".into()).or_insert("1".into());
+            env.entry("PYTHONIOENCODING".into())
+                .or_insert_with(|| cfg.console_encoding.clone());
+            if cfg.console_encoding.eq_ignore_ascii_case("utf-8") {
+                env.entry("PYTHONUTF8".into()).or_insert("1".into());
             }
-            env.entry("PYTHONPATH".into()).or_insert(pp);
-        }
-        (program, args, cwd, env)
+            if cfg.add_content_roots {
+                let mut pp = project_root.to_string_lossy().into_owned();
+                if let Some(existing) = cfg
+                    .workflow
+                    .inherit_environment
+                    .then(|| std::env::var("PYTHONPATH").ok())
+                    .flatten()
+                {
+                    if !existing.is_empty() {
+                        pp.push(if cfg!(windows) { ';' } else { ':' });
+                        pp.push_str(&existing);
+                    }
+                }
+                env.entry("PYTHONPATH".into()).or_insert(pp);
+            }
+            env
+        };
+        Ok((program, args, cwd, env))
     }
 
     /// The configuration's working directory (see [`RunConfig::working_dir_in`]).
@@ -244,7 +294,15 @@ impl RunSession {
         interpreter: Option<&Interpreter>,
         project_root: &Path,
     ) -> RunSession {
-        let (program, mut args, cwd, env) = Self::command_for(cfg, interpreter, project_root);
+        let (program, mut args, cwd, env) =
+            match Self::try_command_for(cfg, interpreter, project_root) {
+                Ok(command) => command,
+                Err(error) => {
+                    let mut session = Self::failed_preparation(id, &cfg.name, error);
+                    session.config = Some(cfg.clone());
+                    return session;
+                }
+            };
         if cfg.type_options.as_ref().is_some_and(|spec| {
             spec.kind == rustphp_project::configuration_types::ConfigurationType::DockerCompose
                 && spec.compose_owned_project
@@ -463,7 +521,14 @@ impl RunSession {
     /// browser processes after the launcher exits) keep running until they
     /// exit or the session is stopped, which still ends the whole tree.
     pub fn spawn_launcher(id: u64, cfg: &RunConfig, project_root: &Path) -> RunSession {
-        let (program, args, cwd, env) = Self::command_for(cfg, None, project_root);
+        let (program, args, cwd, env) = match Self::try_command_for(cfg, None, project_root) {
+            Ok(command) => command,
+            Err(error) => {
+                let mut session = Self::failed_preparation(id, &cfg.name, error);
+                session.config = Some(cfg.clone());
+                return session;
+            }
+        };
         let mut session = Self::spawn_owned(
             id,
             &cfg.name,
@@ -1497,6 +1562,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "python")]
     fn runs_python_and_captures_output() {
         let Ok(py) = which::which("python3") else {
             return;
@@ -1652,8 +1718,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("loop.py");
         std::fs::write(&script, "import time\nwhile True:\n    time.sleep(0.1)\n").unwrap();
-        let mut cfg = RunConfig::for_script(&script);
-        cfg.interpreter = Some(py);
+        let cfg = fixture_program(&script, py);
         let mut s = RunSession::spawn(2, &cfg, None, dir.path());
         std::thread::sleep(std::time::Duration::from_millis(300));
         s.stop();
@@ -1665,6 +1730,15 @@ mod tests {
         assert!(!s.is_running());
     }
 
+    fn fixture_program(script: &Path, program: PathBuf) -> RunConfig {
+        RunConfig {
+            kind: RunConfigKind::Program {
+                program,
+                args: vec![script.to_string_lossy().into_owned()],
+            },
+            ..RunConfig::default()
+        }
+    }
     fn wait_for_exit(s: &mut RunSession) {
         let start = Instant::now();
         while s.is_running() && start.elapsed().as_secs() < 20 {
@@ -1686,8 +1760,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.path().join("input.txt"), "from the file\n").unwrap();
-        let mut cfg = RunConfig::for_script(&dir.path().join("s.py"));
-        cfg.interpreter = Some(py);
+        let mut cfg = fixture_program(&dir.path().join("s.py"), py);
         cfg.redirect_input = Some(PathBuf::from("input.txt"));
         assert_eq!(cfg.input_problem(dir.path()), None);
         let mut s = RunSession::spawn(3, &cfg, None, dir.path());
@@ -1723,8 +1796,7 @@ mod tests {
         // reads these exact bytes; its disappearance must instead deliver EOF.
         let input = dir.path().join("null");
         std::fs::write(&input, "pip fixture output\n").unwrap();
-        let mut cfg = RunConfig::for_script(&script);
-        cfg.interpreter = Some(py);
+        let mut cfg = fixture_program(&script, py);
         cfg.redirect_input = Some(input.clone());
         let stdout = |session: &RunSession| {
             session
@@ -1762,6 +1834,7 @@ mod tests {
     /// directory target runs its tests, as a plain directory or a package
     /// (`python -m unittest tests` used to report "Ran 0 tests").
     #[test]
+    #[cfg(feature = "python")]
     fn unittest_directory_target_runs_its_tests() {
         let Ok(py) = which::which("python3") else {
             return;
@@ -1813,6 +1886,10 @@ mod tests {
         )
         .unwrap();
         let cfg = RunConfig {
+            kind: RunConfigKind::Program {
+                program: "native-tool".into(),
+                args: vec![],
+            },
             env_files: vec![PathBuf::from(".env")],
             ..Default::default()
         };
@@ -1823,6 +1900,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "python")]
     fn command_uses_env_files_and_resolves_relative_paths() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -1893,8 +1971,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("progress.py");
         std::fs::write(&script, "import sys, time\nsys.stdout.write('step 1/2')\nsys.stdout.flush()\ntime.sleep(2)\nsys.stdout.write('\\rstep 2/2 done\\n')\n").unwrap();
-        let mut cfg = RunConfig::for_script(&script);
-        cfg.interpreter = Some(py);
+        let cfg = fixture_program(&script, py);
         let mut s = RunSession::spawn(3, &cfg, None, dir.path());
         let start = Instant::now();
         while !s.console.text().contains("step 1/2") && start.elapsed().as_secs() < 10 {
@@ -1967,6 +2044,7 @@ mod tests {
         assert_eq!(l[0].2, 7);
     }
     #[test]
+    #[cfg(feature = "python")]
     fn console_encoding_and_environment_inheritance_are_command_policy() {
         let mut config = RunConfig::for_script(Path::new("/project/main.py"));
         config.console_encoding = "latin-1".into();
@@ -2193,5 +2271,128 @@ mod managed_service_tests {
             .output
             .iter()
             .any(|chunk| chunk.text.contains("PHP server log")));
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_command_tests {
+    use super::*;
+    const UNAVAILABLE: &str = "Python execution requires the python feature";
+    #[test]
+    fn saved_python_kinds_fail_before_launch_or_environment_preparation() {
+        let root = tempfile::tempdir().unwrap();
+        for kind in [
+            RunConfigKind::Python {
+                script: "main.py".into(),
+            },
+            RunConfigKind::PythonModule {
+                module: "application".into(),
+            },
+            RunConfigKind::Pytest {
+                target: "tests/test_x.py::test_x".into(),
+                keywords: "fast".into(),
+            },
+            RunConfigKind::Unittest {
+                target: "tests".into(),
+            },
+        ] {
+            let config = RunConfig {
+                kind,
+                interpreter: Some("unavailable-python".into()),
+                interpreter_options: "unterminated '".into(),
+                env_files: vec!["must-not-read.env".into()],
+                redirect_input: Some("must-not-open.input".into()),
+                emulate_terminal: true,
+                ..RunConfig::default()
+            };
+            assert_eq!(
+                RunSession::try_command_for(&config, None, root.path()),
+                Err(UNAVAILABLE.into())
+            );
+            for session in [
+                RunSession::spawn(71, &config, None, root.path()),
+                RunSession::spawn_launcher(72, &config, root.path()),
+            ] {
+                assert_eq!(session.status, SessionStatus::Failed(UNAVAILABLE.into()));
+                assert!(!session.launched);
+                assert_eq!(session.process_id(), None);
+                assert!(!session.is_pty());
+                assert!(!session.owns_process());
+                assert_eq!(session.config, Some(config.clone()));
+            }
+        }
+    }
+    #[test]
+    fn native_php_program_preserves_argv_env_and_explicit_python_named_data() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("native.env"), "TOKEN='native value'\n").unwrap();
+        let config = RunConfig {
+            kind: RunConfigKind::Program {
+                program: PathBuf::from("/native/php"),
+                args: vec!["-d".into(), "memory_limit=256M".into(), "main.php".into()],
+            },
+            parameters: "--name 'a b'".into(),
+            working_dir: Some("sub".into()),
+            env_files: vec!["native.env".into()],
+            env: BTreeMap::from([("PYTHONPATH".into(), "explicit user data".into())]),
+            ..RunConfig::default()
+        };
+        let (program, args, cwd, env) =
+            RunSession::try_command_for(&config, None, root.path()).unwrap();
+        assert_eq!(program, PathBuf::from("/native/php"));
+        assert_eq!(
+            args,
+            ["-d", "memory_limit=256M", "main.php", "--name", "a b"]
+        );
+        assert_eq!(cwd, root.path().join("sub"));
+        assert_eq!(env.get("TOKEN").map(String::as_str), Some("native value"));
+        assert_eq!(
+            env.get("PYTHONPATH").map(String::as_str),
+            Some("explicit user data")
+        );
+        for key in ["PYTHONUNBUFFERED", "PYTHONIOENCODING", "PYTHONUTF8"] {
+            assert!(!env.contains_key(key));
+        }
+    }
+    #[test]
+    fn shell_and_php_composer_plans_do_not_require_python_command_preparation() {
+        let root = Path::new("/project");
+        let shell = RunConfig {
+            kind: RunConfigKind::ShellScript {
+                script: "task.sh".into(),
+            },
+            parameters: "'two words'".into(),
+            ..RunConfig::default()
+        };
+        let (program, args, _, env) = RunSession::try_command_for(&shell, None, root).unwrap();
+        assert_eq!(
+            program,
+            PathBuf::from(if cfg!(windows) { "cmd" } else { "sh" })
+        );
+        assert_eq!(args, ["task.sh", "two words"]);
+        assert!(!env.keys().any(|k| k.starts_with("PYTHON")));
+        let composer = RunConfig {
+            kind: RunConfigKind::ComposerScript {
+                script: "check".into(),
+                composer: Some("/tools/composer.phar".into()),
+            },
+            interpreter: Some("/native/php".into()),
+            parameters: "--strict".into(),
+            ..RunConfig::default()
+        };
+        let (program, args, _, env) = RunSession::try_command_for(&composer, None, root).unwrap();
+        assert_eq!(program, PathBuf::from("/native/php"));
+        assert_eq!(
+            args,
+            [
+                "/tools/composer.phar",
+                "--no-interaction",
+                "run-script",
+                "check",
+                "--",
+                "--strict"
+            ]
+        );
+        assert!(!env.keys().any(|k| k.starts_with("PYTHON")));
     }
 }

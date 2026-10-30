@@ -950,7 +950,8 @@ mod tests {
             add_source_roots: false,
             ..Default::default()
         };
-        let (program, args, cwd, env) = RunSession::command_for(&cfg, None, project);
+        let (program, args, cwd, env) = RunSession::try_command_for(&cfg, None, project)
+            .expect("the fixture uses a native Program configuration");
         let out = rustphp_core::interpreter_launch::interpreter_command(&program)
             .args(&args)
             .current_dir(&cwd)
