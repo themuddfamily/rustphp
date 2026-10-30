@@ -41,10 +41,24 @@ pub const FINAL_CLASS_EXTENSION: &str = "PhpFinalClassExtensionInspection";
 pub const FINAL_METHOD_OVERRIDE: &str = "PhpFinalMethodOverrideInspection";
 pub const VISIBILITY_WEAKENING: &str = "PhpVisibilityWeakeningInspection";
 pub const DUPLICATE_MEMBER: &str = "PhpDuplicateMemberInspection";
+pub const READONLY_PROPERTY: &str = "PhpReadonlyPropertyInspection";
+pub const ENUM_CASE: &str = "PhpEnumCaseValueInspection";
+pub const PROPERTY_HOOK: &str = "PhpPropertyHookInspection";
+pub const ASYMMETRIC_VISIBILITY: &str = "PhpAsymmetricVisibilityInspection";
+pub const TRAIT_COLLISION: &str = "PhpTraitMethodCollisionInspection";
+pub const CONSTANT_OVERRIDE: &str = "PhpClassConstantOverrideInspection";
 pub const ENUM_PROPERTY: &str = "PhpEnumPropertyInspection";
 pub const PROMOTION_OUTSIDE_CONSTRUCTOR: &str = "PhpPromotionOutsideConstructorInspection";
 pub const OVERRIDE_WITHOUT_PARENT: &str = "PhpOverrideWithoutParentInspection";
 pub const UNREACHABLE: &str = "PhpUnreachableStatementInspection";
+pub const FOREACH_NON_ITERABLE: &str = "PhpForeachNonIterableInspection";
+pub const SWITCH_FALLTHROUGH: &str = "PhpSwitchFallthroughInspection";
+pub const INFINITE_RECURSION: &str = "PhpInfiniteRecursionInspection";
+pub const LOOP_VARIABLE_OVERWRITE: &str = "PhpLoopVariableOverwriteInspection";
+pub const TERNARY_COALESCE_PRECEDENCE: &str = "PhpTernaryCoalescePrecedenceInspection";
+pub const INCOMPATIBLE_COMPARISON: &str = "PhpIncompatibleComparisonInspection";
+pub const UNUSED_MATCH_RESULT: &str = "PhpUnusedMatchResultInspection";
+pub const INVALID_PREG_PATTERN: &str = "PhpPregPatternInspection";
 pub const UNEXPECTED_RETURN_VALUE: &str = "PhpUnexpectedReturnValueInspection";
 pub const UNEXPECTED_ARGUMENT_VALUE: &str = "PhpUnexpectedArgumentValueInspection";
 pub const ASSIGNMENT_IN_CONDITION: &str = "PhpAssignmentInConditionInspection";
@@ -158,6 +172,22 @@ pub static PHP_REGISTRY: &[Inspection] = &[
         "<p>Reports using the result of a call to a function declared <code>: void</code>; it is always <code>null</code>.</p>"),
     php!("PhpNeverTypedFunctionReturnInspection", "'never' function returns", "PHP|Type compatibility", Error,
         "<p>Reports a <code>return</code> in a function declared <code>: never</code>, which must throw or exit.</p>"),
+    php!("PhpForeachNonIterableInspection", "foreach over a non-iterable value", "PHP|Control flow and probable bugs", Warning,
+        "<p>Reports foreach over a value whose known runtime alternatives are all non-iterable scalar types.</p>"),
+    php!("PhpSwitchFallthroughInspection", "Implicit switch fall-through", "PHP|Control flow and probable bugs", Warning,
+        "<p>Reports a nonempty switch case that reaches the next case without a terminating statement or an intentional fall-through comment.</p>"),
+    php!("PhpInfiniteRecursionInspection", "Unconditional recursion", "PHP|Control flow and probable bugs", Warning,
+        "<p>Reports a callable whose normal execution unconditionally reaches the same statically resolved callable without a base case.</p>"),
+    php!("PhpLoopVariableOverwriteInspection", "Loop variable overwritten", "PHP|Control flow and probable bugs", Warning,
+        "<p>Reports a nested loop overwriting an outer loop variable that is still in use.</p>"),
+    php!("PhpTernaryCoalescePrecedenceInspection", "Ambiguous ternary and null-coalescing precedence", "PHP|Control flow and probable bugs", WeakWarning,
+        "<p>Reports mixed ternary and null-coalescing expressions whose unparenthesized grouping is easy to misread.</p>"),
+    php!("PhpIncompatibleComparisonInspection", "Comparison of incompatible types", "PHP|Control flow and probable bugs", Warning,
+        "<p>Reports comparisons whose reliably known operand types cannot be equal under the operator's PHP comparison rules.</p>"),
+    php!("PhpUnusedMatchResultInspection", "Unused match result", "PHP|Control flow and probable bugs", WeakWarning,
+        "<p>Reports a discarded match expression whose arms produce values without observable work.</p>"),
+    php!("PhpPregPatternInspection", "Invalid regular expression pattern", "PHP|Control flow and probable bugs", Warning,
+        "<p>Reports invalid constant preg patterns using PHP delimiter/modifier rules and PCRE2 syntax validation, without matching the pattern.</p>"),
     php!("PhpMissingReturnStatementInspection", "Missing return statement", "PHP|Control flow and probable bugs", Error,
         "<p>Reports a function with a declared return type (other than <code>void</code>, <code>never</code>, <code>mixed</code> or a nullable type) whose body neither returns a value nor ends by throwing or exiting.</p>"),
     php!("PhpClassMustBeAbstractInspection", "Abstract methods not implemented", "PHP|Declaration and OOP", Error,
@@ -170,6 +200,18 @@ pub static PHP_REGISTRY: &[Inspection] = &[
         "<p>Reports a method overriding a <code>final</code> method of a parent class.</p>"),
     php!("PhpVisibilityWeakeningInspection", "Weaker visibility of an overriding method", "PHP|Declaration and OOP", Error,
         "<p>Reports an overriding method with a more restrictive visibility than the method it overrides (for example <code>protected</code> over <code>public</code>).</p>"),
+    php!("PhpReadonlyPropertyInspection", "Invalid readonly property operation", "PHP|Declaration and OOP rules", Error,
+        "<p>Reports writes or declarations that violate native PHP readonly property rules.</p>"),
+    php!("PhpEnumCaseValueInspection", "Invalid enum case value", "PHP|Declaration and OOP rules", Error,
+        "<p>Reports enum cases inconsistent with their backing type or with another proven case value.</p>"),
+    php!("PhpPropertyHookInspection", "Invalid property hook", "PHP|Declaration and OOP rules", Error,
+        "<p>Reports property hook declarations or overrides that violate PHP property contracts.</p>"),
+    php!("PhpAsymmetricVisibilityInspection", "Invalid asymmetric property visibility", "PHP|Declaration and OOP rules", Error,
+        "<p>Reports invalid property setter visibility or writes outside its allowed scope.</p>"),
+    php!("PhpTraitMethodCollisionInspection", "Unresolved trait method collision", "PHP|Declaration and OOP rules", Error,
+        "<p>Reports concrete trait methods whose composition has no resolving class override or trait adaptation.</p>"),
+    php!("PhpClassConstantOverrideInspection", "Invalid class constant override", "PHP|Declaration and OOP rules", Error,
+        "<p>Reports overriding constants with incompatible final, visibility or type contracts.</p>"),
     php!("PhpDuplicateMemberInspection", "Duplicate member", "PHP|Declaration and OOP", Error,
         "<p>Reports a method, property or constant declared twice in one class.</p>"),
     php!("PhpEnumPropertyInspection", "Property in enum", "PHP|Declaration and OOP", Error,
