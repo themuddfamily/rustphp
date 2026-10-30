@@ -549,6 +549,9 @@ impl Evaluation<'_> {
             return None;
         }
         use PhpType as P;
+        if matches!(target, P::Mixed) {
+            return Some(true);
+        }
         if matches!(value, P::Mixed | P::Template(_) | P::Dependent(_))
             || matches!(target, P::Dependent(_) | P::Template(_))
         {
@@ -598,7 +601,78 @@ impl Evaluation<'_> {
             (P::Named { .. } | P::ObjectShape(_) | P::CallableSignature(_), P::Object) => {
                 Some(true)
             }
-            (P::Array { .. } | P::Shape(_), P::Array { .. }) => Some(true),
+            (
+                P::Shape(fields),
+                P::Array {
+                    key,
+                    value: expected,
+                },
+            ) => {
+                let mut unknown = false;
+                for (name, value, optional) in fields {
+                    for relation in [
+                        self.relation(&crate::php::types::shape_key(name), key, depth + 1),
+                        self.relation(value, expected, depth + 1),
+                    ] {
+                        match relation {
+                            Some(false) if !optional => return Some(false),
+                            Some(true) => {}
+                            _ => unknown = true,
+                        }
+                    }
+                }
+                if unknown {
+                    None
+                } else {
+                    Some(true)
+                }
+            }
+            (
+                P::Array { key, value },
+                P::Array {
+                    key: expected_key,
+                    value: expected,
+                },
+            ) => {
+                if self.relation(key, expected_key, depth + 1) == Some(true)
+                    && self.relation(value, expected, depth + 1) == Some(true)
+                {
+                    Some(true)
+                } else {
+                    None
+                }
+            }
+            (P::Shape(fields), P::Shape(required)) => {
+                let mut unknown = fields
+                    .iter()
+                    .any(|(name, _, _)| !required.iter().any(|(key, _, _)| key == name));
+                for (name, wanted, optional) in required {
+                    match fields.iter().find(|(key, _, _)| key == name) {
+                        None if !optional => return Some(false),
+                        None => {}
+                        Some((_, value, absent)) => {
+                            if *absent && !*optional {
+                                unknown = true
+                            }
+                            match self.relation(value, wanted, depth + 1) {
+                                Some(false) if !absent => return Some(false),
+                                Some(true) => {}
+                                _ => unknown = true,
+                            }
+                        }
+                    }
+                }
+                if unknown {
+                    None
+                } else {
+                    Some(true)
+                }
+            }
+            (P::CallableSignature(value), P::CallableSignature(target)) => {
+                crate::php::types::callable_compatible(value, target, |value, target| {
+                    self.relation(value, target, depth + 1)
+                })
+            }
             (P::Array { .. } | P::Shape(_), P::Object | P::Named { .. }) => Some(false),
             (P::CallableSignature(_), P::Callable) => Some(true),
             (P::CallableSignature(signature), P::Named { fqn, .. })
@@ -606,14 +680,38 @@ impl Evaluation<'_> {
             {
                 Some(signature.is_closure)
             }
-            (P::Named { fqn: a, .. }, P::Named { fqn: b, .. }) => {
+            (
+                P::Named { fqn: a, .. },
+                P::Named {
+                    fqn: b,
+                    args: expected_args,
+                },
+            ) => {
                 let a = self.db.class(a)?;
                 let b = self.db.class(b)?;
                 if a.kind == ClassKind::Trait || b.kind == ClassKind::Trait {
                     return None;
                 }
                 if self.db.is_subclass(&a.fqn, &b.fqn) {
-                    return Some(true);
+                    if expected_args.is_empty() {
+                        return Some(true);
+                    }
+                    let hierarchy = self.db.hierarchy(value);
+                    let (_, bindings) = hierarchy.iter().find(|(class, _)| class.fqn == b.fqn)?;
+                    return if expected_args.len() <= b.templates.len()
+                        && expected_args
+                            .iter()
+                            .zip(&b.templates)
+                            .all(|(expected, (name, _))| {
+                                bindings
+                                    .iter()
+                                    .any(|(key, actual)| key == name && actual == expected)
+                            })
+                    {
+                        Some(true)
+                    } else {
+                        None
+                    };
                 }
                 if self.db.is_subclass(&b.fqn, &a.fqn) {
                     return None;

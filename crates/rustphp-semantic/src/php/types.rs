@@ -1846,7 +1846,7 @@ mod tests {
 pub fn callable_compatible(
     value: &CallableSignature,
     expected: &CallableSignature,
-    assignable: impl Fn(&PhpType, &PhpType) -> Option<bool>,
+    mut assignable: impl FnMut(&PhpType, &PhpType) -> Option<bool>,
 ) -> Option<bool> {
     if expected.is_closure && !value.is_closure || expected.by_ref && !value.by_ref {
         return Some(false);
@@ -1886,7 +1886,7 @@ pub fn callable_compatible(
                 _ => {}
             }
         }
-        let check = |input: &PhpType, target: &PhpType| {
+        let mut check = |input: &PhpType, target: &PhpType| {
             if target.is_mixed() || input == target {
                 Some(true)
             } else if input.is_mixed() {
@@ -1938,3 +1938,7 @@ pub fn callable_compatible(
 #[cfg(test)]
 #[path = "scalar_tests.rs"]
 mod scalar_tests;
+
+#[cfg(test)]
+#[path = "dependent_tests.rs"]
+mod dependent_tests;

@@ -906,3 +906,7 @@ impl Cx<'_> {
 #[cfg(test)]
 #[path = "scalar_contract_tests.rs"]
 mod scalar_contract_tests;
+
+#[cfg(test)]
+#[path = "dependent_contract_tests.rs"]
+mod dependent_contract_tests;
