@@ -24,7 +24,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\run-php-acceptance.ps1 -Ph
 ```
 
 The script checks pack hashes, native application identity and icon resources,
-PHP-only project discovery, probe results against PHP itself, PATH candidates,
+PHP-only project discovery, probe results against PHP itself, the first PATH candidate,
 format dry-run/write/idempotence on a project path containing spaces and Unicode,
 PHP lint of the result, and native syntax diagnostics in SARIF. It opens no GUI,
 installs no packages and changes no registry settings. Only the selected PHP

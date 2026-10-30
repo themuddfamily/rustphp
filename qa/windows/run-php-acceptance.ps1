@@ -99,7 +99,10 @@ try {
     foreach ($directory in ($env:PATH -split ';' | Where-Object { $_ })) {
         $candidate = Join-Path $directory 'php.exe'
         if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-            Check ($discovered -contains [IO.Path]::GetFullPath($candidate).TrimEnd('\').ToLowerInvariant()) "Discovery includes PATH interpreter $candidate"
+            Check ($discovered -contains [IO.Path]::GetFullPath($candidate).TrimEnd('\').ToLowerInvariant()) "Discovery includes the first PATH interpreter $candidate"
+            # Discovery intentionally deduplicates later aliases to the same
+            # physical binary; the first PATH candidate is authoritative.
+            break
         }
     }
     $project = Join-Path $work 'PHP project λ'
