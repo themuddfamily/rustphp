@@ -823,7 +823,12 @@ impl Eval<'_> {
                                 }
                             }
                             "defaults" | "addDefaults" => {
-                                modifier.controller = first.get("_controller").and_then(controller)
+                                if let Some(value) = first.get("_controller") {
+                                    modifier.controller = controller(value);
+                                    if modifier.controller.is_none() {
+                                        self.inventory.incomplete = true;
+                                    }
+                                }
                             }
                             "requirements" | "options" | "host" | "schemes" | "condition"
                             | "locale" | "format" | "stateless" | "utf8" | "priority" => {}
@@ -870,11 +875,16 @@ impl Eval<'_> {
                                     .unwrap_or_default();
                             }
                         }
-                        "setDefaults" | "addDefaults" => {
+                        "setDefaults" => {
                             route.controller = first
                                 .get("_controller")
                                 .and_then(controller)
-                                .unwrap_or_default()
+                                .unwrap_or_default();
+                        }
+                        "addDefaults" => {
+                            if let Some(value) = first.get("_controller") {
+                                route.controller = controller(value).unwrap_or_default();
+                            }
                         }
                         _ => self.inventory.incomplete = true,
                     },
