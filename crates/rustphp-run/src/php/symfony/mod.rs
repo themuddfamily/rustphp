@@ -5,6 +5,7 @@
 pub mod context;
 pub mod extras;
 pub mod route_config;
+pub mod runtime;
 pub mod scan;
 
 use std::collections::BTreeMap;
@@ -212,39 +213,17 @@ pub fn console(
     settings: &SymfonySettings,
     args: &[&str],
 ) -> Result<String, String> {
-    let console = settings.console_path(root);
-    if !console.is_file() {
-        return Err(format!("{} not found", console.display()));
-    }
-    let output = std::process::Command::new(php)
-        .arg(&console)
-        .args(args)
-        .arg("--no-interaction")
-        .current_dir(root)
-        .env(
-            "APP_ENV",
-            if settings.route_environment.is_empty() {
-                "dev"
-            } else {
-                &settings.route_environment
-            },
-        )
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|error| format!("Cannot run {}: {error}", php.display()))?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    } else {
-        Err(format!(
-            "bin/console {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr)
-                .trim()
-                .lines()
-                .last()
-                .unwrap_or("")
-        ))
-    }
+    let mut config = runtime::configuration(root, settings, args)?;
+    let mut spec = config
+        .type_options
+        .clone()
+        .ok_or("Missing Symfony PHP configuration")?;
+    spec.executable = php.to_path_buf();
+    config = spec.materialize_at(&config, root)?;
+    config.type_options = Some(spec);
+    let bound =
+        super::interpreter::bind_launch_owned(config, &super::interpreter::PathInterpreter, root)?;
+    runtime::capture(bound, root, &rustphp_core::CancellationToken::new())
 }
 
 /// Routes from `bin/console debug:router --format=json`.
@@ -311,6 +290,19 @@ pub fn load_with_overlays(
     php: &Path,
     overlays: &[(PathBuf, String)],
 ) -> SymfonyProject {
+    load_with_console(root, settings, overlays, |args| {
+        console(php, root, settings, args)
+    })
+}
+
+/// Caller-owned console execution seam. Automatic loads pass use_console=false;
+/// explicit refreshes supply captured, bounded JSON from their selected runtime.
+pub fn load_with_console(
+    root: &Path,
+    settings: &SymfonySettings,
+    overlays: &[(PathBuf, String)],
+    mut run_console: impl FnMut(&[&str]) -> Result<String, String>,
+) -> SymfonyProject {
     let mut project = SymfonyProject::default();
     let mut sources = scan::scan_auxiliary_sources(root);
     let inventory = route_config::load(root, settings, overlays);
@@ -329,14 +321,31 @@ pub fn load_with_overlays(
         }
     }
     if settings.use_console {
-        match console(php, root, settings, &["debug:router", "--format=json"]) {
+        match run_console(&["debug:router", "--format=json"]).and_then(|json| {
+            let value: serde_json::Value = serde_json::from_str(&json)
+                .map_err(|error| format!("Invalid Symfony router JSON: {error}"))?;
+            if !value.is_object() {
+                return Err("Symfony router JSON must be an object".into());
+            }
+            Ok(json)
+        }) {
             Ok(json) => {
                 project.routes = routes_from_router_json(&json);
                 project.route_incomplete = false;
             }
             Err(error) => project.errors.push(error),
         }
-        match console(php, root, settings, &["list", "--format=json"]) {
+        match run_console(&["list", "--format=json"]).and_then(|json| {
+            let value: serde_json::Value = serde_json::from_str(&json)
+                .map_err(|error| format!("Invalid Symfony command JSON: {error}"))?;
+            if !value
+                .get("commands")
+                .is_some_and(|commands| commands.is_array())
+            {
+                return Err("Symfony command JSON must contain a commands array".into());
+            }
+            Ok(json)
+        }) {
             Ok(json) => project.commands = commands_from_list_json(&json),
             Err(error) => project.errors.push(error),
         }

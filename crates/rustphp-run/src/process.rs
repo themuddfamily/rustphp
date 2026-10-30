@@ -1064,6 +1064,12 @@ impl RunSession {
         }
     }
 
+    /// Monotonic pipe-chunk sequence numbers, including chunks subsequently
+    /// evicted from the raw ring. Structured consumers can detect lost output.
+    pub fn captured_chunk_counts(&self) -> (u64, u64) {
+        (self.stdout_revision, self.stderr_revision)
+    }
+
     /// Clears the console and the raw output ("Clear All").
     pub fn clear_output(&mut self) {
         self.output.clear();
