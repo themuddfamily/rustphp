@@ -6,6 +6,10 @@ impl PhpType {
     pub fn base_type(&self) -> Self {
         let sub = |ty: &Self| ty.base_type();
         match self {
+            Self::Collection(facts) => {
+                let (key, value) = facts.iteration();
+                Self::array(sub(&key), sub(&value))
+            }
             Self::IntLiteral(_) | Self::IntRange { .. } => Self::Int,
             Self::Dependent(operator) => operator
                 .reduce()
@@ -82,6 +86,9 @@ impl PhpType {
     pub fn refined_truthy(&self) -> Self {
         match self {
             Self::Union(items) => Self::union(items.iter().map(Self::refined_truthy)),
+            Self::Collection(_) | Self::Array { .. } | Self::Shape(_) => {
+                self.restrict_count(1, None)
+            }
             Self::Null | Self::False | Self::Void => Self::Never,
             Self::Bool => Self::True,
             Self::StringLiteral(value) if value.is_empty() || value == "0" => Self::Never,
@@ -96,6 +103,9 @@ impl PhpType {
     pub fn falsey(&self) -> Self {
         match self {
             Self::Union(items) => Self::union(items.iter().map(Self::falsey)),
+            Self::Collection(_) | Self::Array { .. } | Self::Shape(_) => {
+                self.restrict_count(0, Some(0))
+            }
             Self::Mixed => Self::Mixed,
             Self::Null | Self::False | Self::Void => self.clone(),
             Self::Bool => Self::False,
@@ -108,7 +118,7 @@ impl PhpType {
             Self::StringLiteral(value) if value.is_empty() || value == "0" => self.clone(),
             Self::StringLiteral(_) => Self::Never,
             _ if self.integer_bounds().is_some() => self.restrict_integer(Some(0), Some(0)),
-            Self::Float | Self::Array { .. } | Self::Shape(_) => self.clone(),
+            Self::Float => self.clone(),
             _ => Self::Never,
         }
     }
@@ -209,6 +219,7 @@ pub fn scalar_compatible(value: &PhpType, target: &PhpType) -> Option<bool> {
                 | P::Never
                 | P::Array { .. }
                 | P::Shape(_)
+                | P::Collection(_)
                 | P::Object
                 | P::ObjectShape(_)
                 | P::Named { .. }

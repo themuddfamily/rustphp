@@ -242,7 +242,13 @@ fn attributes(project: &TwigProject<'_>, ty: &PhpType, explicit: Option<&str>) -
         }
         return all;
     }
-    if let PhpType::Shape(fields) | PhpType::ObjectShape(fields) = ty {
+    if let Some(fields) = ty.shape_fields().or_else(|| {
+        if let PhpType::ObjectShape(fields) = ty {
+            Some(fields.as_slice())
+        } else {
+            None
+        }
+    }) {
         return fields
             .iter()
             .filter(|(_, _, optional)| !*optional)

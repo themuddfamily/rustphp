@@ -275,6 +275,7 @@ impl PhpDb {
             .into_iter()
             .map(|declaration| crate::php::phpdoc::TemplateDeclaration {
                 name: declaration.name,
+                variance: declaration.variance,
                 bound: declaration
                     .bound
                     .map(|t| self.evaluate_dependent_type(&t, &symbolic)),
@@ -462,6 +463,17 @@ impl Evaluation<'_> {
                     }
                 })
             }
+            P::Collection(facts) => {
+                let mut mapped = (**facts).clone();
+                mapped.array = Box::new(self.ty(&facts.array, context, depth + 1));
+                mapped.tail = facts.tail.as_ref().map(|(k, v)| {
+                    (
+                        self.ty(k, context, depth + 1),
+                        self.ty(v, context, depth + 1),
+                    )
+                });
+                mapped.into_type()
+            }
             P::Array { key, value } => P::array(
                 self.ty(key, context, depth + 1),
                 self.ty(value, context, depth + 1),
@@ -552,6 +564,11 @@ impl Evaluation<'_> {
         if matches!(target, P::Mixed) {
             return Some(true);
         }
+        if value.collection_view().is_some() && target.collection_view().is_some() {
+            return crate::php::types::collection_compatible(value, target, |v, t| {
+                self.relation(v, t, depth + 1)
+            });
+        }
         if matches!(value, P::Mixed | P::Template(_) | P::Dependent(_))
             || matches!(target, P::Dependent(_) | P::Template(_))
         {
@@ -595,6 +612,11 @@ impl Evaluation<'_> {
         }
         if scalar_disjoint(value, target) == Some(true) {
             return Some(false);
+        }
+        if matches!((value, target), (P::Named { .. }, P::Named { .. }))
+            && self.db.generic_compatible(value, target) == Some(true)
+        {
+            return Some(true);
         }
         match (value, target) {
             (P::Null, _) | (_, P::Null) => Some(false),
@@ -959,51 +981,28 @@ impl Evaluation<'_> {
                 }
             }
             Some(N::ArrayExpr) => {
-                let mut fields = Vec::new();
-                let mut next = 0i64;
-                for item in node.children().filter_map(ast::ArrayItem::cast) {
-                    if fields.len() >= 256 || item.is_spread() {
+                let mut facts = crate::php::types::ArrayFacts::empty();
+                for (index, item) in node.children().filter_map(ast::ArrayItem::cast).enumerate() {
+                    if index >= 256 {
                         return PhpType::mixed_array();
                     }
-                    let key = if let Some(key) = item.key() {
-                        match self.expression(key.syntax(), names, context, depth + 1) {
-                            PhpType::IntLiteral(value) => {
-                                if value < 0 {
-                                    return PhpType::mixed_array();
-                                }
-                                next = next.max(value.saturating_add(1));
-                                value.to_string()
-                            }
-                            PhpType::StringLiteral(value) => {
-                                if let Ok(integer) = value.parse::<i64>() {
-                                    if integer.to_string() == value {
-                                        if integer < 0 {
-                                            return PhpType::mixed_array();
-                                        }
-                                        next = next.max(integer.saturating_add(1));
-                                    }
-                                }
-                                value
-                            }
-                            _ => return PhpType::mixed_array(),
-                        }
-                    } else {
-                        let key = next.to_string();
-                        next = next.saturating_add(1);
-                        key
-                    };
                     let value = item.value().map_or(PhpType::Mixed, |value| {
                         self.expression(value.syntax(), names, context, depth + 1)
                     });
-                    if let Some((_, previous, _)) =
-                        fields.iter_mut().find(|(name, _, _)| name == &key)
-                    {
-                        *previous = value
+                    if item.is_spread() {
+                        if let Some(other) = value.collection_view() {
+                            facts = facts.spread(&other);
+                        } else {
+                            return PhpType::mixed_array();
+                        }
                     } else {
-                        fields.push((key, value, false));
+                        let key = item
+                            .key()
+                            .map(|key| self.expression(key.syntax(), names, context, depth + 1));
+                        facts = facts.write(key.as_ref(), value);
                     }
                 }
-                PhpType::Shape(fields)
+                facts.into_type()
             }
             Some(N::PrefixExpr) => {
                 let Some(expression) = ast::PrefixExpr::cast(node.clone()) else {

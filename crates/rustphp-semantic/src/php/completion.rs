@@ -2300,6 +2300,11 @@ fn array_key_completion(
     out.prefix_start = TextSize::new((start + 1) as u32);
     let typed = &text[start + 1..offset];
     for t in ty.members() {
+        let t = if let PhpType::Collection(facts) = t {
+            facts.array.as_ref()
+        } else {
+            t
+        };
         if let PhpType::Shape(fields) = t {
             for (key, value, optional) in fields {
                 let mut it = item(
@@ -2375,6 +2380,10 @@ fn literal_attribute_shape(
         _ => return None,
     };
     match super::meta::refine_array_shape(declared, Some(attribute)) {
+        PhpType::Collection(facts) => match *facts.array {
+            PhpType::Shape(fields) => Some(fields),
+            _ => None,
+        },
         PhpType::Shape(fields) => Some(fields),
         _ => None,
     }
@@ -2654,6 +2663,11 @@ pub fn assignable(db: &PhpDb, value: &PhpType, expected: &PhpType) -> bool {
             return false;
         }
     }
+    if value.collection_view().is_some() && expected.collection_view().is_some() {
+        return super::types::collection_compatible(value, expected, |v, t| {
+            Some(assignable(db, v, t))
+        }) == Some(true);
+    }
     if let Some(relation) = super::types::scalar_compatible(value, expected) {
         return relation;
     }
@@ -2924,7 +2938,11 @@ fn smart_completion(file: &File, expected: &PhpType, word: &Word, out: &mut PhpC
             }
             PhpType::Float => keyword_items(&["0.0"], out, 15),
             PhpType::String => keyword_items(&["''"], out, 15),
-            PhpType::Array { .. } | PhpType::Shape(_) | PhpType::Iterable { .. } => {
+            PhpType::Collection(facts) if facts.min_len > 0 => {}
+            PhpType::Collection(_)
+            | PhpType::Array { .. }
+            | PhpType::Shape(_)
+            | PhpType::Iterable { .. } => {
                 let mut it = item("[]", CompletionKind::Keyword, "array".into(), "[]".into());
                 it.caret_offset = Some(1);
                 it.priority = 15;

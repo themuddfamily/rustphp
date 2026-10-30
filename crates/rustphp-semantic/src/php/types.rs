@@ -7,6 +7,11 @@
 //! `literal-string`, case refinements, integer masks) currently retain base types.
 
 use std::fmt;
+#[path = "types_array.rs"]
+mod arrays;
+pub use arrays::{
+    array_key, array_union, collection_compatible, ArrayFacts, ArrayListness, ArrayNextIndex,
+};
 
 #[path = "types_scalar.rs"]
 mod scalar;
@@ -83,6 +88,8 @@ pub enum PhpType {
     },
     /// `array{a: int, b?: string}`: keys, types and whether a key is optional.
     Shape(Vec<(String, PhpType, bool)>),
+    /// Array cardinality, ordered-list constraints and append-index history.
+    Collection(Box<ArrayFacts>),
     /// Structural object properties; distinct from array offsets.
     ObjectShape(Vec<(String, PhpType, bool)>),
     /// `iterable<K, V>`.
@@ -116,6 +123,13 @@ pub enum PhpType {
 }
 
 impl PhpType {
+    pub fn shape_fields(&self) -> Option<&[(String, PhpType, bool)]> {
+        match self {
+            Self::Shape(fields) => Some(fields),
+            Self::Collection(facts) => facts.array.shape_fields(),
+            _ => None,
+        }
+    }
     pub fn callable_signature(&self) -> Option<&CallableSignature> {
         if let Self::CallableSignature(signature) = self {
             Some(signature)
@@ -341,11 +355,12 @@ impl PhpType {
     /// The element type when iterating (`foreach`): `(key, value)`.
     pub fn iteration(&self) -> (PhpType, PhpType) {
         match self {
+            PhpType::Collection(facts) => facts.iteration(),
             PhpType::Array { key, value } | PhpType::Iterable { key, value } => {
                 ((**key).clone(), (**value).clone())
             }
             PhpType::Shape(fields) => (
-                PhpType::union(fields.iter().map(|_| PhpType::String)),
+                PhpType::union(fields.iter().map(|(key, _, _)| shape_key(key))),
                 PhpType::union(fields.iter().map(|(_, t, _)| t.clone())),
             ),
             PhpType::Union(items) => {
@@ -359,6 +374,36 @@ impl PhpType {
     /// The type of `$value[...]`.
     pub fn element(&self, key: Option<&str>) -> PhpType {
         match self {
+            PhpType::Collection(facts) => {
+                if let (Some(key), PhpType::Shape(fields)) = (key, facts.array.as_ref()) {
+                    if let Some((_, value, optional)) =
+                        fields.iter().find(|(name, _, _)| name == key)
+                    {
+                        return if *optional {
+                            PhpType::nullable(value.clone())
+                        } else {
+                            value.clone()
+                        };
+                    }
+                }
+                if facts.list == ArrayListness::List {
+                    if let Some(index) = key.and_then(|key| key.parse::<u64>().ok()) {
+                        if facts.max_len.is_some_and(|max| index >= max) {
+                            return PhpType::Mixed;
+                        }
+                        let value = facts.iteration().1;
+                        return if index < facts.min_len {
+                            value
+                        } else {
+                            PhpType::nullable(value)
+                        };
+                    }
+                }
+                if let Some((_, value)) = &facts.tail {
+                    return value.clone();
+                }
+                facts.array.element(key)
+            }
             PhpType::Array { value, .. } => (**value).clone(),
             PhpType::Shape(fields) => match key {
                 Some(k) => fields
@@ -411,6 +456,7 @@ impl PhpType {
                 .iter()
                 .find(|(n, _)| n == name)
                 .map_or_else(|| self.clone(), |(_, t)| t.clone()),
+            PhpType::Collection(facts) => facts.map_types(sub).into_type(),
             PhpType::Array { key, value } => PhpType::array(sub(key), sub(value)),
             PhpType::Iterable { key, value } => PhpType::Iterable {
                 key: Box::new(sub(key)),
@@ -446,6 +492,9 @@ impl PhpType {
     }
     fn erase_templates_except(&self, bound: &[String]) -> PhpType {
         match self {
+            PhpType::Collection(facts) => facts
+                .map_types(|t| t.erase_templates_except(bound))
+                .into_type(),
             PhpType::Template(name) if bound.contains(name) => self.clone(),
             PhpType::Dependent(operator) => {
                 let mapped = operator.map_types(|t| t.erase_templates_except(bound));
@@ -510,7 +559,7 @@ impl PhpType {
 
 /// Variance of a declared template or a generic type argument. An invariant
 /// argument cannot contain a covariant or contravariant template.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TemplateVariance {
     Invariant,
     Covariant,
@@ -683,6 +732,17 @@ pub fn check_template_variance(
                     TemplateTypePath::IterableValue,
                 );
             }
+            PhpType::Collection(facts) => {
+                descend(
+                    &facts.array,
+                    TemplateVariance::Covariant,
+                    TemplateTypePath::ArrayValue,
+                );
+                if let Some((k, v)) = &facts.tail {
+                    descend(k, TemplateVariance::Covariant, TemplateTypePath::ArrayKey);
+                    descend(v, TemplateVariance::Covariant, TemplateTypePath::ArrayValue);
+                }
+            }
             PhpType::Shape(fields) | PhpType::ObjectShape(fields) => {
                 for (name, ty, _) in fields {
                     descend(
@@ -756,6 +816,49 @@ impl fmt::Display for PhpType {
             Ok(())
         };
         match self {
+            PhpType::Collection(facts) => {
+                if let PhpType::Shape(fields) = facts.array.as_ref() {
+                    let required =
+                        fields.iter().filter(|(_, _, optional)| !*optional).count() as u64;
+                    let prefix = if facts.min_len > required {
+                        "non-empty-"
+                    } else {
+                        ""
+                    };
+                    let shape = facts.array.to_string();
+                    let mut body = shape
+                        .trim_start_matches("array{")
+                        .trim_end_matches('}')
+                        .to_string();
+                    if let Some((key, value)) = &facts.tail {
+                        if !body.is_empty() {
+                            body.push_str(", ");
+                        }
+                        body.push_str(&format!("...<{key}, {value}>"));
+                    }
+                    write!(
+                        f,
+                        "{prefix}{}{{{body}}}",
+                        if facts.list == ArrayListness::List {
+                            "list"
+                        } else {
+                            "array"
+                        }
+                    )
+                } else if facts.list == ArrayListness::List {
+                    write!(
+                        f,
+                        "{}list<{}>",
+                        if facts.min_len > 0 { "non-empty-" } else { "" },
+                        facts.iteration().1
+                    )
+                } else if facts.min_len > 0 {
+                    let (key, value) = facts.iteration();
+                    write!(f, "non-empty-array<{key}, {value}>")
+                } else {
+                    facts.array.fmt(f)
+                }
+            }
             PhpType::Mixed => f.write_str("mixed"),
             PhpType::Never => f.write_str("never"),
             PhpType::Void => f.write_str("void"),
@@ -931,8 +1034,10 @@ pub fn keyword_type(name: &str) -> Option<PhpType> {
         "scalar" => PhpType::union([PhpType::Int, PhpType::Float, PhpType::String, PhpType::Bool]),
         "numeric" | "number" => PhpType::union([PhpType::Int, PhpType::Float]),
         "array-key" => PhpType::union([PhpType::Int, PhpType::String]),
-        "array" | "non-empty-array" | "associative-array" => PhpType::mixed_array(),
-        "list" | "non-empty-list" => PhpType::array(PhpType::Int, PhpType::Mixed),
+        "array" | "associative-array" => PhpType::mixed_array(),
+        "non-empty-array" => PhpType::nonempty_array(PhpType::Mixed, PhpType::Mixed),
+        "list" => PhpType::list(PhpType::Mixed, false),
+        "non-empty-list" => PhpType::list(PhpType::Mixed, true),
         "iterable" => PhpType::Iterable {
             key: Box::new(PhpType::Mixed),
             value: Box::new(PhpType::Mixed),
@@ -1153,10 +1258,7 @@ impl<'a> DocParser<'_, 'a> {
                 .any(|token| match token {
                     Tok::Name(name) => matches!(
                         name.to_ascii_lowercase().as_str(),
-                        "list"
-                            | "non-empty-array"
-                            | "non-empty-list"
-                            | "numeric-string"
+                        "numeric-string"
                             | "literal-string"
                             | "lowercase-string"
                             | "uppercase-string"
@@ -1357,7 +1459,17 @@ impl<'a> DocParser<'_, 'a> {
             "array" | "non-empty-array" | "list" | "non-empty-list" | "iterable" => {
                 let is_list = lower.ends_with("list");
                 if self.peek() == Some(Tok::Punct('{')) {
-                    return self.shape();
+                    let mut shape = self.shape()?;
+                    if is_list {
+                        let mut facts = shape.collection_view()?;
+                        facts.list = ArrayListness::List;
+                        shape = facts.into_type();
+                    }
+                    return Some(if lower.starts_with("non-empty") {
+                        shape.restrict_count(1, None)
+                    } else {
+                        shape
+                    });
                 }
                 let args = self.args()?;
                 let (key, value) = match (is_list, args.len()) {
@@ -1379,7 +1491,11 @@ impl<'a> DocParser<'_, 'a> {
                     ),
                     (false, _) => (args[0].clone(), args[1].clone()),
                 };
-                return Some(if lower == "iterable" {
+                return Some(if is_list {
+                    PhpType::list(value, lower.starts_with("non-empty"))
+                } else if lower == "non-empty-array" {
+                    PhpType::nonempty_array(key, value)
+                } else if lower == "iterable" {
                     PhpType::Iterable {
                         key: Box::new(key),
                         value: Box::new(value),
@@ -1617,19 +1733,12 @@ impl<'a> DocParser<'_, 'a> {
             }
         }
         if let Some((key, value)) = tail {
-            let keys = PhpType::union(
-                fields
-                    .iter()
-                    .map(|(key, _, _)| shape_key(key))
-                    .chain(std::iter::once(key)),
-            );
-            let values = PhpType::union(
-                fields
-                    .into_iter()
-                    .map(|(_, value, _)| value)
-                    .chain(std::iter::once(value)),
-            );
-            Some(PhpType::array(keys, values))
+            let shape = PhpType::Shape(fields);
+            let mut facts = shape.collection_view()?;
+            facts.tail = Some((key, value));
+            facts.max_len = None;
+            facts.list = ArrayListness::Unknown;
+            Some(facts.into_type())
         } else {
             Some(PhpType::Shape(fields))
         }
@@ -1942,3 +2051,7 @@ mod scalar_tests;
 #[cfg(test)]
 #[path = "dependent_tests.rs"]
 mod dependent_tests;
+
+#[cfg(test)]
+#[path = "collection_tests.rs"]
+mod collection_tests;

@@ -313,6 +313,13 @@ impl Analyzer<'_> {
 }
 pub(crate) fn collect_templates(ty: &PhpType, out: &mut Vec<String>) {
     match ty {
+        PhpType::Collection(facts) => {
+            collect_templates(&facts.array, out);
+            if let Some((k, v)) = &facts.tail {
+                collect_templates(k, out);
+                collect_templates(v, out);
+            }
+        }
         PhpType::Dependent(operator) => {
             for operand in operator.operands() {
                 collect_templates(operand, out);
