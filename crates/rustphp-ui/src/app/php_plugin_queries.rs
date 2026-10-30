@@ -541,7 +541,7 @@ mod tests {
         ];
         let results = host.query_batch(&queries).unwrap();
         assert!(
-            matches!(&results[0].value, Some(PhpQueryValue::Type { ty:Some(ty) }) if ty == "int")
+            matches!(&results[0].value, Some(PhpQueryValue::Type { ty:Some(ty) }) if ty == "42")
         );
         assert!(
             matches!(&results[1].value, Some(PhpQueryValue::Syntax { items, .. }) if items.iter().any(|item| item.kind == "T_VARIABLE"))
@@ -566,10 +566,11 @@ mod tests {
         let host = host(code);
         let offset = code.rfind("$count").unwrap() + 1;
         let batch = serde_json::json!({"api_version":1,"php_queries":[{"id":1,"query":{"kind":"type_at","offset":offset}}]});
-        let wasm = query_guest::guest(
+        let wasm = query_guest::guest_expecting_type(
             &batch,
-            &serde_json::json!({"api_version":1,"status":"native int"}),
+            &serde_json::json!({"api_version":1,"status":"native literal 42"}),
             &serde_json::json!({"api_version":1,"status":"wrong type"}),
+            "42",
         );
         let directory = tempfile::tempdir().unwrap();
         let manifest = RuntimeManifest {
@@ -601,7 +602,7 @@ mod tests {
             || Ok(()),
         )
         .unwrap();
-        assert_eq!(result.status, "native int");
+        assert_eq!(result.status, "native literal 42");
     }
     #[test]
     fn bad_utf8_offsets_truncated_ranges_and_cancellation_never_write_source() {
