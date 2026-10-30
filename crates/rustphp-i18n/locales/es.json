@@ -2933,5 +2933,8 @@
   "Rendered text, comments, raw regions and whitespace-control markers are preserved.": "Se conservan el texto renderizado, los comentarios, las regiones raw y los marcadores de control de espacios.",
   "Native template preview": "Vista previa nativa de plantilla",
   "Blade": "Blade",
-  "Twig": "Twig"
+  "Twig": "Twig",
+  "Open wp-config.php": "Abrir wp-config.php",
+  "No readable WordPress configuration found": "No se encontró ninguna configuración de WordPress legible",
+  "No static data source in .env, config/database.php or wp-config.php": "No hay ninguna fuente de datos estática en .env, config/database.php o wp-config.php"
 }

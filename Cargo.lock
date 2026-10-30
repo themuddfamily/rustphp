@@ -6186,6 +6186,7 @@ dependencies = [
  "smol_str 0.3.6",
  "tempfile",
  "unicode-normalization",
+ "yaml-rust2",
 ]
 
 [[package]]

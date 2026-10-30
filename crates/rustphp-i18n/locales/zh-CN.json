@@ -2905,5 +2905,8 @@
   "Rendered text, comments, raw regions and whitespace-control markers are preserved.": "保留渲染文本、注释、raw 区域和空白控制标记。",
   "Native template preview": "原生模板预览",
   "Blade": "Blade",
-  "Twig": "Twig"
+  "Twig": "Twig",
+  "Open wp-config.php": "打开 wp-config.php",
+  "No readable WordPress configuration found": "未找到可读取的 WordPress 配置",
+  "No static data source in .env, config/database.php or wp-config.php": ".env、config/database.php 或 wp-config.php 中没有静态数据源"
 }

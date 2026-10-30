@@ -2905,5 +2905,8 @@
   "Rendered text, comments, raw regions and whitespace-control markers are preserved.": "렌더링되는 텍스트, 주석, raw 영역 및 공백 제어 표시는 유지됩니다.",
   "Native template preview": "네이티브 템플릿 미리 보기",
   "Blade": "Blade",
-  "Twig": "Twig"
+  "Twig": "Twig",
+  "Open wp-config.php": "wp-config.php 열기",
+  "No readable WordPress configuration found": "읽을 수 있는 WordPress 구성을 찾을 수 없습니다",
+  "No static data source in .env, config/database.php or wp-config.php": ".env, config/database.php 또는 wp-config.php에 정적 데이터 소스가 없습니다"
 }

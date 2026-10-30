@@ -2905,5 +2905,8 @@
   "Rendered text, comments, raw regions and whitespace-control markers are preserved.": "表示テキスト、コメント、raw 領域、空白制御マーカーは保持されます。",
   "Native template preview": "ネイティブテンプレートプレビュー",
   "Blade": "Blade",
-  "Twig": "Twig"
+  "Twig": "Twig",
+  "Open wp-config.php": "wp-config.php を開く",
+  "No readable WordPress configuration found": "読み取り可能な WordPress 設定が見つかりません",
+  "No static data source in .env, config/database.php or wp-config.php": ".env、config/database.php、wp-config.php に静的なデータソースがありません"
 }
