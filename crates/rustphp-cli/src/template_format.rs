@@ -1,7 +1,8 @@
 //! Native template routing; never hand Blade or Twig text to PHP/Python.
+use rustphp_core::{TextRange, TextSize};
 use rustphp_format::template::{Language, Options};
 use rustphp_settings::{php_style::PhpStyle, template_style::TemplateStyle, Settings};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub fn language(path: &Path) -> Option<Language> {
     let name = path.file_name()?.to_str()?.to_ascii_lowercase();
@@ -20,21 +21,67 @@ pub struct Configuration {
     pub php: PhpStyle,
     pub outer_language: String,
     pub directives: Vec<String>,
+    file: PathBuf,
+    scope: String,
 }
 impl Configuration {
     pub fn format(&self, source: &str) -> Result<String, String> {
-        rustphp_format::template::format(
-            source,
-            &Options {
-                language: self.language,
-                style: &self.style,
-                php: &self.php,
-                outer_language: &self.outer_language,
-                range: None,
-                php_directives: &self.directives,
-            },
-        )
-        .map_err(|error| error.to_string())
+        let ranges = match self.scope.as_str() {
+            "changed" => Some(Vec::new()),
+            "vcs" => {
+                let git = rustphp_vcs::GitRepo::discover(&self.file)
+                    .ok_or("VCS changed text requires Git")?;
+                let lines = git
+                    .line_changes(&self.file, source)
+                    .into_iter()
+                    .map(|change| (change.start, change.count))
+                    .collect::<Vec<_>>();
+                Some(line_ranges(source, &lines))
+            }
+            _ => None,
+        };
+        self.format_ranges(source, ranges.as_deref())
+    }
+    fn format_ranges(&self, source: &str, ranges: Option<&[TextRange]>) -> Result<String, String> {
+        let options = |range| Options {
+            language: self.language,
+            style: &self.style,
+            php: &self.php,
+            outer_language: &self.outer_language,
+            range,
+            php_directives: &self.directives,
+        };
+        let Some(ranges) = ranges else {
+            return rustphp_format::template::format(source, &options(None))
+                .map_err(|e| e.to_string());
+        };
+        let mut edits = Vec::new();
+        // Every invocation sees the same captured source and original offsets.
+        for range in ranges {
+            let selected = rustphp_format::template::edits(source, &options(Some(*range)))
+                .map_err(|e| e.to_string())?;
+            for edit in selected {
+                if edit.range.start() < range.start() || edit.range.end() > range.end() {
+                    return Err("Template formatter edit escaped its captured range".into());
+                }
+                edits.push(edit);
+            }
+        }
+        edits.sort_by_key(|edit| edit.range.start());
+        if edits
+            .windows(2)
+            .any(|pair| pair[0].range.end() > pair[1].range.start())
+        {
+            return Err("Template formatter returned overlapping edits".into());
+        }
+        let mut result = source.to_owned();
+        for edit in edits.into_iter().rev() {
+            result.replace_range(
+                usize::from(edit.range.start())..usize::from(edit.range.end()),
+                &edit.text,
+            );
+        }
+        Ok(result)
     }
 }
 
@@ -66,14 +113,6 @@ pub fn configuration(
     if effective.formatting_excluded(file, &context)? {
         return Err("Excluded by Code Style".into());
     }
-    // The template API admits one contiguous source range. Do not silently
-    // broaden a changed-lines-only policy into formatting the entire file.
-    if matches!(
-        effective.code_style.reformat_scope.as_str(),
-        "changed" | "vcs"
-    ) {
-        return Err("Template CLI formatting requires the whole-file reformat scope".into());
-    }
     let id = match language {
         Language::Blade => "blade",
         Language::Twig => "twig",
@@ -90,22 +129,34 @@ pub fn configuration(
         if name != ".editorconfig"
             && path.extension().and_then(|n| n.to_str()) != Some("editorconfig")
         {
-            return Err("Blade/Twig -s requires RustPHP settings JSON or EditorConfig".into());
+            if language == Language::Blade
+                && path
+                    .extension()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("xml"))
+            {
+                php = crate::php_format::load_php_style_file(path)?
+                    .ok_or("XML scheme contains no supported PHP style for Blade")?;
+            } else {
+                return Err("Blade/Twig -s requires RustPHP settings JSON, EditorConfig or a Blade PHP XML style".into());
+            }
+            Default::default()
+        } else {
+            let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+            // Give a standalone -s file the same basename matching semantics
+            // as an EditorConfig next to the target, without inheriting others.
+            let overlay = format!("root = true\n{text}");
+            let at = file
+                .parent()
+                .unwrap_or(Path::new("."))
+                .join(".editorconfig");
+            let resolved =
+                rustphp_settings::editorconfig::resolve_with_overlay(file, Some((&at, &overlay)));
+            if !resolved.errors.is_empty() {
+                return Err(resolved.errors.join("; "));
+            }
+            resolved.props
         }
-        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        // Give a standalone -s file the same basename matching semantics
-        // as an EditorConfig next to the target, without inheriting others.
-        let overlay = format!("root = true\n{text}");
-        let at = file
-            .parent()
-            .unwrap_or(Path::new("."))
-            .join(".editorconfig");
-        let resolved =
-            rustphp_settings::editorconfig::resolve_with_overlay(file, Some((&at, &overlay)));
-        if !resolved.errors.is_empty() {
-            return Err(resolved.errors.join("; "));
-        }
-        resolved.props
     } else {
         effective.editor.editorconfig_for(file)
     };
@@ -156,7 +207,41 @@ pub fn configuration(
         php,
         outer_language,
         directives,
+        file: file.to_path_buf(),
+        scope: effective.code_style.reformat_scope.clone(),
     })
+}
+
+fn line_ranges(source: &str, lines: &[(usize, usize)]) -> Vec<TextRange> {
+    let mut starts = vec![0];
+    starts.extend(source.match_indices('\n').map(|(at, _)| at + 1));
+    let mut ranges = lines
+        .iter()
+        .filter(|(_, count)| *count > 0)
+        .filter_map(|(start, count)| {
+            let from = *starts.get(*start)?;
+            let end = starts
+                .get(start.saturating_add(*count))
+                .copied()
+                .unwrap_or(source.len());
+            (from < end).then_some((from, end))
+        })
+        .collect::<Vec<_>>();
+    ranges.sort_unstable();
+    let mut merged = Vec::<(usize, usize)>::new();
+    for (start, end) in ranges {
+        if let Some(previous) = merged.last_mut().filter(|last| last.1 >= start) {
+            previous.1 = previous.1.max(end);
+        } else {
+            merged.push((start, end));
+        }
+    }
+    merged
+        .into_iter()
+        .map(|(start, end)| {
+            TextRange::new(TextSize::from(start as u32), TextSize::from(end as u32))
+        })
+        .collect()
 }
 
 fn outer_language(root: &Path, file: &Path) -> Result<String, String> {
@@ -262,5 +347,41 @@ mod tests {
             crate::format::Outcome::Formatted
         ));
         assert!(std::fs::read(&path).unwrap().starts_with(b"\xef\xbb\xbf"));
+    }
+    #[test]
+    fn changed_scopes_combine_original_ranges_without_touching_other_islands() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("view.twig");
+        let config = configuration(&file, &Settings::default(), None, None, true).unwrap();
+        let source = "{{a}}\n{{b}}\n{{c}}\n";
+        let ranges = line_ranges(source, &[(0, 1), (2, 1)]);
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(
+            config.format_ranges(source, Some(&ranges)).unwrap(),
+            "{{ a }}\n{{b}}\n{{ c }}\n"
+        );
+        let partial = [TextRange::new(1.into(), 4.into())];
+        assert_eq!(
+            config.format_ranges(source, Some(&partial)).unwrap(),
+            source
+        );
+        assert_eq!(config.format_ranges(source, Some(&[])).unwrap(), source);
+        assert_eq!(line_ranges(source, &[(0, 1), (1, 1)]).len(), 1);
+        let mut settings = Settings::default();
+        settings.code_style.reformat_scope = "changed".into();
+        let config = configuration(&file, &settings, None, None, true).unwrap();
+        assert_eq!(config.format(source).unwrap(), source);
+    }
+    #[test]
+    fn blade_accepts_php_xml_without_resetting_template_style() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("view.blade.php");
+        let xml = dir.path().join("php.xml");
+        std::fs::write(&xml, r#"<code_scheme name="Test"><PHPCodeStyleSettings><option name="SPACE_AFTER_TYPE_CAST" value="false" /></PHPCodeStyleSettings></code_scheme>"#).unwrap();
+        let mut settings = Settings::default();
+        settings.code_style.blade.spaces_inside_delimiters = false;
+        let config = configuration(&file, &settings, None, Some(&xml), true).unwrap();
+        assert!(!config.style.spaces_inside_delimiters);
+        assert!(!config.php.flag("SPACE_AFTER_TYPE_CAST"));
     }
 }
