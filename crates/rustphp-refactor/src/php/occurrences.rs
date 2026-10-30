@@ -14,6 +14,14 @@ use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpSyntaxToken, PhpTo
 
 use super::syntax::{kind, parent_kind, scope_of, sig_tokens, tkind};
 use super::PhpWorkspace;
+#[path = "potential_references.rs"]
+mod potential;
+#[cfg(test)]
+#[path = "potential_references_tests.rs"]
+mod potential_tests;
+pub use potential::{
+    potential_references, PotentialOccurrence, PotentialReason, PotentialReferences,
+};
 
 /// What a refactoring operates on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -429,6 +437,7 @@ fn file_occurrences(
     search: Search,
     out: &mut Vec<Occurrence>,
 ) {
+    let mut queries = potential::Queries::new(ws.db, path, root);
     let push = |out: &mut Vec<Occurrence>, range: TextRange, kind: OccurrenceKind| {
         out.push(Occurrence {
             path: path.to_path_buf(),
@@ -730,7 +739,12 @@ fn file_occurrences(
                         ))
                         && family.contains(&m.class.fqn.to_ascii_lowercase())
                 });
-                if ok {
+                let consensus = declaration
+                    || parent.parent().is_none_or(|owner| {
+                        queries.node_certainty(&owner, *member_kind, name, family)
+                            == potential::Certainty::Confirmed
+                    });
+                if ok && consensus {
                     push(
                         out,
                         token.text_range(),
@@ -900,6 +914,7 @@ fn callable_method_strings(
     family: &BTreeSet<String>,
     out: &mut Vec<Occurrence>,
 ) {
+    let mut queries = potential::Queries::new(ws.db, path, root);
     for token in root
         .descendants_with_tokens()
         .filter_map(|e| e.into_token())
@@ -908,29 +923,36 @@ fn callable_method_strings(
             continue;
         }
         let raw = token.text();
-        let Some(inner) = raw.get(1..raw.len().saturating_sub(1)) else {
+        let Some(decoded) = rustphp_semantic::php::types::decode_string(raw) else {
             continue;
         };
-        let decoded = inner.replace("\\\\", "\\");
         let target = if let Some((class, method)) = decoded.rsplit_once("::") {
             if !method.eq_ignore_ascii_case(name) {
                 continue;
             }
-            let names = NameContext::at(root, token.text_range().start());
-            let class = if class.contains('\\') {
-                class.trim_start_matches('\\').to_string()
-            } else {
-                names.resolve_class_name(class)
-            };
-            let Some(method_at) = raw.rfind("::").map(|i| i + 2) else {
+            let class = class.trim_start_matches('\\');
+            if class.is_empty() || !class.split('\\').all(super::is_identifier) {
+                continue;
+            }
+            let Some(method_at) = raw.rfind("::").map(|at| at + 2) else {
                 continue;
             };
+            if !raw
+                .get(method_at..raw.len().saturating_sub(1))
+                .is_some_and(|written| written.eq_ignore_ascii_case(method))
+            {
+                continue;
+            }
             (
                 PhpType::named(class),
                 token.text_range().start() + TextSize::from(method_at as u32),
             )
         } else {
-            if !decoded.eq_ignore_ascii_case(name) {
+            if !decoded.eq_ignore_ascii_case(name)
+                || !raw
+                    .get(1..raw.len().saturating_sub(1))
+                    .is_some_and(|written| written.eq_ignore_ascii_case(name))
+            {
                 continue;
             }
             let Some(item) = token
@@ -951,36 +973,24 @@ fn callable_method_strings(
             let Some(receiver) = items[0].first_child() else {
                 continue;
             };
-            let ty = if kind(&receiver) == Some(N::ClassConstFetch) {
-                let Some(class) = receiver.first_child() else {
-                    continue;
-                };
-                let written: String = sig_tokens(&class).map(|t| t.text().to_string()).collect();
-                let names = NameContext::at(root, class.text_range().start());
-                Some(PhpType::named(names.resolve_class_name(&written)))
-            } else {
-                let written = receiver.text().to_string();
-                let written = written.trim();
-                let literal = written
-                    .strip_prefix('\'')
-                    .and_then(|s| s.strip_suffix('\''))
-                    .or_else(|| written.strip_prefix('"').and_then(|s| s.strip_suffix('"')));
-                literal
-                    .map(|class| class.replace("\\\\", "\\"))
-                    .filter(|class| ws.db.class(class.trim_start_matches('\\')).is_some())
-                    .map(|class| PhpType::named(class.trim_start_matches('\\')))
-                    .or_else(|| {
-                        rustphp_semantic::php::type_at(ws.db, path, receiver.text_range().start())
-                    })
-            };
+            let ty = queries.expression_type(&receiver).map(|ty| match ty {
+                PhpType::StringLiteral(class)
+                    if !class.trim_start_matches('\\').is_empty()
+                        && class
+                            .trim_start_matches('\\')
+                            .split('\\')
+                            .all(super::is_identifier) =>
+                {
+                    PhpType::named(class.trim_start_matches('\\'))
+                }
+                other => other,
+            });
             let Some(ty) = ty else { continue };
             (ty, token.text_range().start() + TextSize::from(1))
         };
         let (ty, start) = target;
-        if !ws
-            .db
-            .member(&ty.without_null(), MemberKind::Method, name)
-            .is_some_and(|method| family.contains(&method.class.fqn.to_ascii_lowercase()))
+        if potential::member_certainty(ws.db, Some(&ty), MemberKind::Method, name, family)
+            != potential::Certainty::Confirmed
         {
             continue;
         }
@@ -1061,6 +1071,7 @@ pub(crate) fn calls(
             Some(N::MethodCall | N::NullsafeMethodCall | N::StaticCall),
             Symbol::Member {
                 kind: MemberKind::Method,
+                name,
                 family,
                 ..
             },
@@ -1068,7 +1079,13 @@ pub(crate) fn calls(
             let Some(id) = call.children().find(|c| kind(c) == Some(N::Identifier)) else {
                 return false;
             };
-            matches!(target_at(&id), Some(Symbol::Member { declaring, .. }) if family.contains(&declaring.to_ascii_lowercase()))
+            let Some(root) = call.ancestors().last() else {
+                return false;
+            };
+            let mut queries = potential::Queries::new(ws.db, path, &root);
+            queries.node_certainty(call, MemberKind::Method, name, family)
+                == potential::Certainty::Confirmed
+                && matches!(target_at(&id), Some(Symbol::Member { declaring, .. }) if family.contains(&declaring.to_ascii_lowercase()))
         }
         (
             Some(N::NewExpr),

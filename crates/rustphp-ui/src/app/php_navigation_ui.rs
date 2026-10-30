@@ -738,6 +738,29 @@ fn phpdoc_type_usages(
     occurrences.dedup();
 }
 
+/// Immutable declaration identity for one native usage session. Hierarchy
+/// membership can grow between reruns; the declaring identity must not change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct NativeTargetKey(rustphp_refactor::php::occurrences::Symbol);
+impl From<&rustphp_refactor::php::occurrences::Symbol> for NativeTargetKey {
+    fn from(symbol: &rustphp_refactor::php::occurrences::Symbol) -> Self {
+        use rustphp_refactor::php::occurrences::Symbol;
+        fn clear_family(symbol: &mut Symbol) {
+            match symbol {
+                Symbol::Member { family, .. } => family.clear(),
+                Symbol::Variable {
+                    param_of: Some(owner),
+                    ..
+                } => clear_family(owner),
+                _ => {}
+            }
+        }
+        let mut identity = symbol.clone();
+        clear_family(&mut identity);
+        Self(identity)
+    }
+}
+
 impl IdeApp {
     /// Native Find Usages (Alt+F7) in PHP editors: occurrences of the
     /// symbol under the caret across the project's PHP files (overriding
@@ -752,6 +775,20 @@ impl IdeApp {
             return false;
         };
         let offset = self.tabs[i].state.primary().head();
+        self.php_native_find_usages_at(&path, offset, None, self.settings.php_find_usages)
+    }
+    /// Re-run an owned search target without changing editor selection/focus.
+    pub(super) fn php_native_find_usages_at(
+        &mut self,
+        path: &Path,
+        offset: TextSize,
+        expected_key: Option<&NativeTargetKey>,
+        options: rustphp_settings::php_find_usages::NativePhpUsageOptions,
+    ) -> bool {
+        let path = path.to_path_buf();
+        let blade = path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().ends_with(".blade.php"));
         let Some(model) = self.php_project_model() else {
             return false;
         };
@@ -759,44 +796,83 @@ impl IdeApp {
             Ok(view) => view,
             Err(error) => {
                 self.set_status(error);
-                return true;
+                return expected_key.is_none();
             }
         };
         let ws = view.ws();
         let Some(native_offset) = view.offset(&path, offset) else {
-            if self.tabs[i].state.language == Language::Blade {
+            if blade {
                 self.set_status("Select a PHP symbol inside Blade for Find Usages");
-                return true;
+                return expected_key.is_none();
             }
             return false;
         };
         let Some(symbol) =
             rustphp_refactor::php::occurrences::symbol_at(&ws, &path, native_offset, true)
         else {
-            if self.tabs[i].state.language == Language::Blade {
+            if blade {
                 self.set_status("No PHP symbol at this Blade position");
-                return true;
+                return expected_key.is_none();
             }
             return false;
         };
         let name = symbol.name();
+        let target_key = NativeTargetKey::from(&symbol);
+        if expected_key.is_some_and(|expected| expected != &target_key) {
+            return false;
+        }
         let mut occurrences = rustphp_refactor::php::occurrences::occurrences(
             &ws,
             &symbol,
             rustphp_refactor::php::occurrences::Search {
-                docs: true,
-                strings: true,
+                docs: options.docs,
+                strings: options.strings,
             },
         );
         occurrences.extend(view.alias_occurrences(&symbol));
         if let rustphp_refactor::php::occurrences::Symbol::Class { fqn } = &symbol {
-            // Scan captured projected text, not cached host-file PHPDoc offsets.
-            let open: Vec<_> = view
-                .files
-                .iter()
-                .filter_map(|path| Some((path.clone(), view.db.text(path)?.to_string())))
-                .collect();
-            phpdoc_type_usages(&ws, None, &open, fqn, &mut occurrences);
+            if options.docs {
+                // Scan captured projected text, not cached host-file PHPDoc offsets.
+                let open: Vec<_> = view
+                    .files
+                    .iter()
+                    .filter_map(|path| Some((path.clone(), view.db.text(path)?.to_string())))
+                    .collect();
+                phpdoc_type_usages(&ws, None, &open, fqn, &mut occurrences);
+            }
+        }
+        let mut classified: Vec<_> = occurrences
+            .into_iter()
+            .map(|occurrence| (occurrence, None))
+            .collect();
+        let mut partial = false;
+        if options.potential {
+            let candidates = rustphp_refactor::php::occurrences::potential_references(
+                &ws,
+                &symbol,
+                &rustphp_core::CancellationToken::new(),
+            );
+            partial = candidates.partial;
+            classified.extend(
+                candidates
+                    .occurrences
+                    .into_iter()
+                    .filter(|occurrence| {
+                        options.strings
+                            || occurrence.kind
+                                != rustphp_refactor::php::occurrences::OccurrenceKind::String
+                    })
+                    .map(|occurrence| {
+                        (
+                            rustphp_refactor::php::occurrences::Occurrence {
+                                path: occurrence.path,
+                                range: occurrence.range,
+                                kind: occurrence.kind,
+                            },
+                            Some(occurrence.reason),
+                        )
+                    }),
+            );
         }
         let mut parsed: std::collections::HashMap<
             PathBuf,
@@ -804,7 +880,7 @@ impl IdeApp {
         > = Default::default();
         let mut hits = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
-        for mut occurrence in occurrences {
+        for (mut occurrence, potential) in classified {
             let Some(host_range) = view.range(&occurrence.path, occurrence.range) else {
                 continue;
             };
@@ -819,6 +895,14 @@ impl IdeApp {
             if view.doc_source(&occurrence.path, host_range) {
                 occurrence.kind = rustphp_refactor::php::occurrences::OccurrenceKind::Doc;
             }
+            if (!options.docs
+                && occurrence.kind == rustphp_refactor::php::occurrences::OccurrenceKind::Doc)
+                || (!options.strings
+                    && occurrence.kind
+                        == rustphp_refactor::php::occurrences::OccurrenceKind::String)
+            {
+                continue;
+            }
             let entry = parsed.entry(occurrence.path.clone()).or_insert_with(|| {
                 let text = ws
                     .db
@@ -829,6 +913,11 @@ impl IdeApp {
                 (text, root)
             });
             let (kind, group, write) = usage_group(&entry.1, &entry.0, &occurrence);
+            let kind = if potential.is_some() {
+                rustphp_search::usages::results::Kind::Dynamic
+            } else {
+                kind
+            };
             let Some(text) = view
                 .inputs
                 .get(&occurrence.path)
@@ -848,7 +937,7 @@ impl IdeApp {
                 line_text: text[line_start..line_end].to_string(),
                 is_write: write,
                 is_definition: kind == rustphp_search::usages::results::Kind::Definition,
-                dynamic: false,
+                dynamic: potential.is_some(),
                 non_code: matches!(
                     occurrence.kind,
                     rustphp_refactor::php::occurrences::OccurrenceKind::Doc
@@ -857,17 +946,31 @@ impl IdeApp {
             };
             let mut hit = rustphp_search::usages::results::Hit::from_usage(usage);
             hit.kind = kind;
-            hit.class = group.to_string();
+            hit.class = if potential.is_some() {
+                "Potential references".into()
+            } else {
+                group.to_string()
+            };
+            if let Some(reason) = potential {
+                hit.module = crate::i18n::tr_static(reason.label()).into();
+            }
             hits.push(hit);
         }
         let count = hits
             .iter()
             .filter(|h| h.kind != rustphp_search::usages::results::Kind::Definition)
             .count();
-        self.set_status(format!("{count} usage(s) of '{name}'"));
+        self.set_status(if partial {
+            format!("{count} usage(s) of '{name}'; potential reference search is incomplete")
+        } else {
+            format!("{count} usage(s) of '{name}'")
+        });
         self.usages_title = format!("Usages of '{name}' ({count})");
         self.usages = hits.iter().map(|h| h.usage.clone()).collect();
         self.usage_ui.adopt(self.usages_title.clone(), hits);
+        self.usage_ui.php_options = Some(options);
+        self.usage_ui.php_target_key = Some(target_key);
+        self.usage_ui.php_partial = partial;
         self.usage_ui.target = Some(super::usage_results_ui::Target { path, offset, name });
         self.bottom = Some(BottomTool::Find);
         true
