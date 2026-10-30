@@ -7,6 +7,9 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use super::{Location, SymfonyProject};
+#[path = "service_context.rs"]
+mod di;
+pub use di::insertion;
 
 /// What a string literal (or YAML value) refers to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +28,9 @@ pub enum RefKind {
     EnvVar,
     /// Keys of form options: `$builder->add('x', T::class, ['label' => …])`.
     FormOption,
+    Class,
+    Tag,
+    InjectionTarget,
 }
 
 /// A Symfony reference at a position: its kind and the byte range of the
@@ -330,14 +336,24 @@ fn is_yaml(path: &Path) -> bool {
 
 /// The reference whose name contains `offset` (caret), in a PHP, Twig or YAML file.
 pub fn reference_at(path: &Path, text: &str, offset: usize) -> Option<Reference> {
-    let references = if is_yaml(path) {
+    let references = references(path, text);
+    references
+        .into_iter()
+        .find(|r| r.range.start <= offset && offset <= r.range.end)
+}
+
+fn references(path: &Path, text: &str) -> Vec<Reference> {
+    let mut references = if is_yaml(path) {
         yaml_references(text)
     } else {
         code_references(text)
     };
+    for reference in di::references(path, text) {
+        references.retain(|old| old.range != reference.range || old.kind != reference.kind);
+        references.push(reference);
+    }
+    references.sort_by_key(|r| (r.range.start, r.range.end));
     references
-        .into_iter()
-        .find(|r| r.range.start <= offset && offset <= r.range.end)
 }
 
 /// Completion candidates `(label, detail)` for a reference kind.
@@ -389,6 +405,38 @@ pub fn candidates(project: &SymfonyProject, kind: RefKind) -> Vec<(String, Strin
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
+        RefKind::Class => {
+            let mut names: std::collections::BTreeSet<_> =
+                project.container.classes.keys().cloned().collect();
+            names.extend(
+                project
+                    .services
+                    .iter()
+                    .filter(|s| !s.class.is_empty())
+                    .map(|s| s.class.clone()),
+            );
+            names
+                .into_iter()
+                .map(|name| (name, "service class".into()))
+                .collect()
+        }
+        RefKind::Tag => project
+            .services
+            .iter()
+            .flat_map(|s| s.tags.iter().cloned())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(|tag| (tag, "service tag".into()))
+            .collect(),
+        RefKind::InjectionTarget => project
+            .container
+            .definitions
+            .keys()
+            .filter_map(|id| {
+                id.split_once(" $")
+                    .map(|(_, name)| (name.into(), "autowiring target".into()))
+            })
+            .collect(),
         RefKind::FormOption => super::extras::FORM_OPTIONS
             .iter()
             .map(|(o, d)| (o.to_string(), d.to_string()))
@@ -407,10 +455,13 @@ pub fn declaration(
         RefKind::Route => project.route(&reference.name)?.location.clone(),
         RefKind::Service => {
             let service = project.service(&reference.name)?;
-            if !service.alias.is_empty() && service.location.is_none() {
-                return project.service(&service.alias)?.location.clone();
-            }
-            service.location.clone()
+            service.location.clone().or_else(|| {
+                project
+                    .container
+                    .resolved_id(&reference.name)
+                    .and_then(|d| project.container.classes.get(&d.service.class))
+                    .map(|c| c.location.clone())
+            })
         }
         RefKind::Template => {
             let path: PathBuf = templates_dir.join(&reference.name);
@@ -421,11 +472,28 @@ pub fn declaration(
             .iter()
             .find(|(k, _)| *k == reference.name)
             .map(|(_, l)| l.clone()),
-        RefKind::Parameter
-        | RefKind::Role
-        | RefKind::Event
-        | RefKind::EnvVar
-        | RefKind::FormOption => None,
+        RefKind::Class => project
+            .container
+            .classes
+            .get(&reference.name)
+            .map(|c| c.location.clone()),
+        RefKind::Tag => project
+            .services
+            .iter()
+            .find(|s| s.tags.contains(&reference.name))
+            .and_then(|s| s.location.clone()),
+        RefKind::InjectionTarget => project
+            .container
+            .definitions
+            .iter()
+            .find(|(id, _)| id.ends_with(&format!(" ${}", reference.name)))
+            .and_then(|(_, d)| d.service.location.clone()),
+        RefKind::Parameter => project
+            .container
+            .parameter_locations
+            .get(&reference.name)
+            .cloned(),
+        RefKind::Role | RefKind::Event | RefKind::EnvVar | RefKind::FormOption => None,
     }
 }
 
@@ -437,12 +505,8 @@ pub fn unknown_references(
     project: &SymfonyProject,
     templates_dir: &Path,
 ) -> Vec<(Range<usize>, String)> {
-    let references = if is_yaml(path) {
-        yaml_references(text)
-    } else {
-        code_references(text)
-    };
-    references
+    let references = references(path, text);
+    let mut diagnostics: Vec<_> = references
         .into_iter()
         .filter(|r| !r.name.is_empty() && !r.name.contains(['$', '{', '~']))
         .filter_map(|r| {
@@ -453,13 +517,16 @@ pub fn unknown_references(
                         || project.routes.is_empty()
                 }
                 RefKind::Service => {
-                    project.service(&r.name).is_some() || project.services.is_empty()
+                    project.container.incomplete
+                        || project.service(&r.name).is_some()
+                        || project.services.is_empty()
                 }
                 RefKind::Template => {
                     templates_dir.join(&r.name).is_file() || !r.name.ends_with(".twig")
                 }
                 RefKind::Parameter => {
-                    project.parameters.contains_key(&r.name)
+                    project.container.incomplete
+                        || project.parameters.contains_key(&r.name)
                         || project.parameters.is_empty()
                         || r.name.starts_with("env(")
                 }
@@ -467,6 +534,19 @@ pub fn unknown_references(
                     project.translations.is_empty()
                         || project.translations.contains_key(&r.name)
                         || r.name.contains(' ')
+                }
+                RefKind::Class => true,
+                RefKind::Tag => {
+                    project.container.incomplete
+                        || project.services.iter().any(|s| s.tags.contains(&r.name))
+                }
+                RefKind::InjectionTarget => {
+                    project.container.incomplete
+                        || project
+                            .container
+                            .definitions
+                            .keys()
+                            .any(|id| id.ends_with(&format!(" ${}", r.name)))
                 }
                 RefKind::Role | RefKind::Event | RefKind::EnvVar | RefKind::FormOption => true,
             };
@@ -476,6 +556,9 @@ pub fn unknown_references(
                     RefKind::Service => "service",
                     RefKind::Template => "template",
                     RefKind::Parameter => "parameter",
+                    RefKind::Class => "service class",
+                    RefKind::Tag => "service tag",
+                    RefKind::InjectionTarget => "autowiring target",
                     _ => "translation key",
                 };
                 (
@@ -484,5 +567,21 @@ pub fn unknown_references(
                 )
             })
         })
-        .collect()
+        .collect();
+    if !project.container.incomplete {
+        for wiring in &project.container.wiring {
+            if wiring.location.path == path {
+                if let Some(problem) = &wiring.problem {
+                    let (start, end) = wiring.range;
+                    if start <= end
+                        && end <= text.len()
+                        && text.get(start..end) == Some(format!("${}", wiring.argument).as_str())
+                    {
+                        diagnostics.push((start..end, format!("Symfony: {problem}")));
+                    }
+                }
+            }
+        }
+    }
+    diagnostics
 }

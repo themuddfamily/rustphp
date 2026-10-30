@@ -1,13 +1,13 @@
 //! Small bounded routing XML reader. No DTDs, external entities or includes.
 use super::*;
 #[derive(Clone, Debug, Default)]
-struct Node {
-    name: String,
+pub(in crate::php::symfony) struct Node {
+    pub(in crate::php::symfony) name: String,
     qualified: String,
-    attrs: BTreeMap<String, String>,
-    children: Vec<Node>,
-    text: String,
-    line: usize,
+    pub(in crate::php::symfony) attrs: BTreeMap<String, String>,
+    pub(in crate::php::symfony) children: Vec<Node>,
+    pub(in crate::php::symfony) text: String,
+    pub(in crate::php::symfony) line: usize,
 }
 fn decode(text: &str) -> Option<String> {
     let mut out = String::new();
@@ -96,7 +96,7 @@ fn node(tag: &str, line: usize) -> Option<Node> {
         line,
     })
 }
-fn tree(text: &str) -> Option<Node> {
+pub(in crate::php::symfony) fn tree(text: &str) -> Option<Node> {
     let mut stack = vec![Node::default()];
     let mut at = 0;
     let mut count = 0;
@@ -156,9 +156,7 @@ fn tree(text: &str) -> Option<Node> {
         return None;
     }
     let root = stack.pop()?.children.into_iter().next()?;
-    if root.name != "routes" {
-        return None;
-    }
+
     Some(root)
 }
 fn paths(node: &Node, tag: &str, attribute: &str) -> Vec<(Option<String>, String)> {
@@ -298,6 +296,10 @@ pub(super) fn parse(path: &Path, text: &str, env: &str, inventory: &mut Inventor
         ));
         return Vec::new();
     };
+    if root.name != "routes" {
+        inventory.incomplete = true;
+        return Vec::new();
+    }
     let namespaces: BTreeMap<_, _> = root
         .attrs
         .iter()

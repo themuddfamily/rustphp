@@ -7,6 +7,7 @@ pub mod extras;
 pub mod route_config;
 pub mod runtime;
 pub mod scan;
+pub mod service_config;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -31,6 +32,10 @@ pub struct SymfonySettings {
     pub route_environment: String,
     /// Additional static entry files/directories/globs, relative or absolute.
     pub route_entrypoints: Vec<String>,
+    /// Static DI config entry files/directories/globs, relative or absolute.
+    pub service_entrypoints: Vec<String>,
+    /// Explicit @BundleAlias DI import roots, relative or absolute.
+    pub service_import_roots: BTreeMap<String, String>,
     /// Explicit @BundleAlias roots, relative to the project root or absolute.
     pub route_import_roots: BTreeMap<String, String>,
 }
@@ -45,6 +50,8 @@ impl Default for SymfonySettings {
             use_console: true,
             route_environment: "dev".into(),
             route_entrypoints: Vec::new(),
+            service_entrypoints: Vec::new(),
+            service_import_roots: BTreeMap::new(),
             route_import_roots: BTreeMap::new(),
         }
     }
@@ -184,6 +191,7 @@ pub struct SymfonyProject {
     pub routes: Vec<Route>,
     /// Dynamic/unavailable imports make absence unprovable in source mode.
     pub route_incomplete: bool,
+    pub container: service_config::ContainerModel,
     pub services: Vec<Service>,
     pub parameters: BTreeMap<String, String>,
     pub commands: Vec<Command>,
@@ -329,6 +337,26 @@ pub fn load_with_console(
             Err(error) => project.errors.push(format!("{}: {error}", xml.display())),
         }
     }
+    project.container = service_config::load_with_compiled(
+        root,
+        settings,
+        overlays,
+        &project.services,
+        &project.parameters,
+    );
+    sources.services = project.container.services();
+    sources.parameters = project
+        .container
+        .parameters
+        .iter()
+        .filter_map(|(name, value)| {
+            if let service_config::ConfigValue::Literal(value) = value {
+                Some((name.clone(), value.clone()))
+            } else {
+                None
+            }
+        })
+        .collect();
     if settings.use_console {
         match run_console(&["debug:router", "--format=json"]).and_then(|json| {
             let value: serde_json::Value = serde_json::from_str(&json)
@@ -379,12 +407,12 @@ pub fn load_with_console(
     }
     for service in sources.services {
         match project.services.iter_mut().find(|s| s.id == service.id) {
-            Some(known) => known.location = service.location,
+            Some(known) => *known = service,
             None => project.services.push(service),
         }
     }
     for (key, value) in sources.parameters {
-        project.parameters.entry(key).or_insert(value);
+        project.parameters.insert(key, value);
     }
     for service in &mut project.services {
         if service.location.is_none() {
@@ -396,6 +424,16 @@ pub fn load_with_console(
             }
         }
     }
+    project.services.retain(|service| {
+        !project.container.removed.contains(&service.id)
+            && !project
+                .container
+                .definitions
+                .get(&service.id)
+                .is_some_and(|d| d.excluded)
+    });
+    project.container.merge_compiled(&project.services);
+    project.errors.extend(project.container.errors.clone());
     project.templates = scan::templates(&settings.templates_dir(root));
     extras::load(root, &mut project);
     project.routes.sort_by(|a, b| a.name.cmp(&b.name));
