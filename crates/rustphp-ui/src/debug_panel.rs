@@ -2,7 +2,7 @@
 //! debug console (roadmap §3.3); also the value trees of the Evaluate dialog
 //! and of the editor's value popup.
 
-use crate::a11y::AccessibleCombo;
+use crate::a11y::{AccessibleCombo, DialogWindow};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -504,18 +504,21 @@ impl DebugPanel {
         }
         let mut close_full = false;
         if let Some((_, _, Err(error))) = &session.full_value {
-            egui::Window::new(crate::i18n::tr_static("Full scalar value")).show(ui.ctx(), |ui| {
-                ui.label(error);
-                if ui.button(crate::i18n::tr_static("Close")).clicked() {
-                    close_full = true;
-                }
-            });
+            egui::Window::new(crate::i18n::tr_static("Full scalar value")).show_modeless(
+                ui.ctx(),
+                |ui| {
+                    ui.label(error);
+                    if ui.button(crate::i18n::tr_static("Close")).clicked() {
+                        close_full = true;
+                    }
+                },
+            );
         }
         if let Some((epoch, _, Ok((encoding, text, size)))) = &session.full_value {
             if session.is_stopped() && *epoch == session.stop_epoch {
                 egui::Window::new(crate::i18n::tr_static("Full scalar value"))
                     .id(egui::Id::new(("full-scalar", session as *const _ as usize)))
-                    .show(ui.ctx(), |ui| {
+                    .show_modeless(ui.ctx(), |ui| {
                         ui.label(format!("{size} bytes · {encoding}"));
                         if ui
                             .button(crate::i18n::tr_static(if encoding == "base64" {

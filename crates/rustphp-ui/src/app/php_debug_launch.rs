@@ -352,8 +352,16 @@ mod tests {
         remote.debugger_kind = Some(DebuggerKind::Xdebug2);
         let mut list = PhpInterpreters::default();
         list.interpreters.push(remote.clone());
-        list.save_to(&root.path().join("isolated-shared.json"), Some(root.path()))
-            .unwrap();
+        let project_store = rustphp_project::php::model::project_store_path(root.path());
+        list.save_to(
+            &root.path().join("isolated-shared.json"),
+            Some(&project_store),
+        )
+        .unwrap();
+        assert!(
+            project_store.is_file(),
+            "fixture stores interpreter JSON, not the project directory"
+        );
         let mut settings = PhpProjectSettings::default();
         settings.interpreter = Some("remote".into());
         settings.save(root.path()).unwrap();

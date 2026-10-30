@@ -1,5 +1,6 @@
 //! Explicit migration actions reuse the selected PHP interpreter and Run console.
 use super::*;
+use crate::a11y::{AccessibleCombo, DialogWindow};
 use crate::i18n::tr_static;
 use rustphp_core::{TaskError, TaskHandle, TaskManager};
 use rustphp_run::php::doctrine_migrations::{self as migrations, Action, Inventory, Overlays};
@@ -155,7 +156,7 @@ impl IdeApp {
         egui::Window::new(tr_static("Doctrine Migrations"))
             .open(&mut opened)
             .default_width(700.0)
-            .show(ctx, |ui| {
+            .show_modeless(ctx, |ui| {
                 ui.label(tr_static(
                     "Static source inventory; use Status to query the database.",
                 ));
@@ -220,7 +221,8 @@ impl IdeApp {
                         for (i, label) in labels.iter().enumerate() {
                             ui.selectable_value(&mut state.workflow, i, *label);
                         }
-                    });
+                    })
+                    .combo_named(tr_static("Action"));
                 if state.workflow == 3 {
                     egui::ComboBox::from_id_salt("doctrine-migration-target")
                         .selected_text(&state.target)
@@ -235,7 +237,8 @@ impl IdeApp {
                                     &migration.class,
                                 );
                             }
-                        });
+                        })
+                        .combo_named(tr_static("Migration"));
                 }
                 if state.workflow >= 3 {
                     ui.checkbox(
