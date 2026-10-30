@@ -623,7 +623,7 @@ mod tests;
 /// Native member lists serve completion even for incomplete/errorful programs.
 /// Navigation additionally needs one physical trait/parent export, never the
 /// first of conflicting traits. Adaptations retain the backing declaration.
-fn physical_method(
+pub(crate) fn physical_method(
     db: &PhpDb,
     class: &ClassInfo,
     name: &str,
