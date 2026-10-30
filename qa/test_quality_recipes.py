@@ -34,6 +34,12 @@ class QualityRecipes(unittest.TestCase):
         self.assertIn('fuzz', recipe.STAGES)
         self.assertIn('-jobs=1', recipe.STAGES['fuzz'])
         self.assertIn('-max_total_time=60', recipe.STAGES['fuzz'])
+        self.assertIn('php', recipe.stage_command('fuzz'))
+        self.assertNotIn('python', recipe.stage_command('fuzz'))
+        for stage in ('oracle-valid', 'oracle-mutation'):
+            with self.assertRaises(ValueError): recipe.stage_command(stage)
+            command = recipe.stage_command(stage, python=True)
+            self.assertEqual(command[command.index('--features') + 1], 'python')
         for command in recipe.STAGES.values():
             self.assertNotIn('install', command)
             self.assertNotIn('publish', command)
@@ -53,6 +59,8 @@ class QualityRecipes(unittest.TestCase):
         self.assertIn('--ignored', recipe.STAGES['corpus'])
         self.assertIn('--test-threads=1', recipe.STAGES['corpus'])
         self.assertEqual(recipe.STAGES['corpus'][recipe.STAGES['corpus'].index('--test') + 1], 'parser_sources')
+        python_corpus = recipe.stage_command('corpus', python=True)
+        self.assertEqual(python_corpus[python_corpus.index('--test') + 1], 'python_parser_sources')
         self.assertEqual(recipe.STAGES['bench'][recipe.STAGES['bench'].index('--bench') + 1], 'editor_pipeline')
 
     def test_keymap_generation_retains_unbound_and_alternative_bindings(self):
@@ -73,20 +81,21 @@ class QualityAdmissionContracts(unittest.TestCase):
         from unittest.mock import patch
         recipe = load('quality_admission', ROOT / 'scripts/quality.py')
         with patch.object(Path, 'is_dir', return_value=True):
-            for path in ('/tmp','/tmp/rustphp-existing','/root/profile','/tmp/unrelated/child'):
+            for path in ('/tmp','/tmp/rustphp-existing','/tmp/rustpy-work','/root/profile','/tmp/unrelated/child'):
                 with self.assertRaises(ValueError): recipe.allocated_temporary(path)
             self.assertEqual(recipe.allocated_temporary('/tmp/rustphp-existing/final'),Path('/tmp/rustphp-existing/final'))
+            self.assertEqual(recipe.allocated_temporary('/tmp/rustpy-work/final'),Path('/tmp/rustpy-work/final'))
 
     def test_each_declared_corpus_root_must_contribute_inputs(self):
         from unittest.mock import patch
         recipe = load('quality_corpus_admission', ROOT / 'scripts/quality.py')
         with patch.object(Path,'is_dir',return_value=True), patch.object(Path,'is_symlink',return_value=False), patch.object(Path,'is_file',return_value=True):
-            with patch.object(recipe.os,'walk',side_effect=[[('/fixture/one',[],['valid.py'])],[('/fixture/empty',[],['readme.txt'])]]):
+            with patch.object(recipe.os,'walk',side_effect=[[('/fixture/one',[],['valid.php'])],[('/fixture/empty',[],['readme.txt'])]]):
                 with self.assertRaises(ValueError): recipe.admitted_corpus('/fixture/one:/fixture/empty')
             with patch.object(recipe.os,'walk',return_value=[('/fixture/stubs',[],['module.pyi'])]):
                 with self.assertRaises(ValueError): recipe.admitted_corpus('/fixture/stubs',('.py',))
             with self.assertRaises(ValueError): recipe.admitted_corpus(':/fixture/one')
-        with patch.object(Path,'is_dir',return_value=True), patch.object(Path,'is_symlink',return_value=False), patch.object(Path,'is_file',return_value=False), patch.object(recipe.os,'walk',return_value=[('/fixture',[],['pipe.py'])]):
+        with patch.object(Path,'is_dir',return_value=True), patch.object(Path,'is_symlink',return_value=False), patch.object(Path,'is_file',return_value=False), patch.object(recipe.os,'walk',return_value=[('/fixture',[],['pipe.php'])]):
             with self.assertRaises(ValueError): recipe.admitted_corpus('/fixture')
 
     def test_fuzz_corpus_and_artifacts_are_isolated_from_tracked_seeds(self):
@@ -97,8 +106,11 @@ class QualityAdmissionContracts(unittest.TestCase):
         first = command[command.index('--')+1]
         second = command[command.index('--')+2]
         self.assertEqual(first,'/tmp/rustphp-root/final/gate/fuzz-corpus')
-        self.assertEqual(second,str(ROOT/'qa/fuzz/corpus/python'))
+        self.assertEqual(second,str(ROOT/'qa/fuzz/corpus/php'))
         self.assertIn('-artifact_prefix=/tmp/rustphp-root/final/gate/fuzz-artifacts/',command)
+        with patch.object(Path,'mkdir'):
+            command = recipe.fuzz_arguments(recipe.stage_command('fuzz', python=True),Path('/tmp/rustphp-root/final/python-gate'),python=True)
+        self.assertEqual(command[command.index('--')+2],str(ROOT/'qa/fuzz/corpus/python'))
 
     def test_offline_app_paths_and_caps_override_real_user_environment(self):
         from unittest.mock import patch

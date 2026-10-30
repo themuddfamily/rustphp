@@ -1,16 +1,17 @@
-use rustphp_semantic::{db::Analysis, features::diagnostics};
-use std::path::Path;
+//! Original PHP inspection golden: identity/severity/range/message, plus overlay retirement.
+use rustphp_analysis::php::inspect;
+use rustphp_semantic::php::{MemorySource, PhpDb};
+use std::{path::Path, sync::Arc};
+const FILE: &str = "/quality-golden/main.php";
 #[test]
-fn unresolved_reference_has_stable_identity_severity_range_and_message() {
-    let db = Analysis::for_project(Path::new("/quality-golden"));
-    let id = db.set_file_text(
-        Path::new("/quality-golden/main.py"),
-        include_str!("../goldens/unresolved.py"),
-    );
-    let file = db.file(id).unwrap();
-    let mut rows: Vec<_> = diagnostics(&db, &file)
+fn undefined_function_has_stable_identity_severity_range_and_message() {
+    let source = MemorySource::new();
+    source.insert(FILE, include_str!("goldens/unresolved.php"));
+    let db = PhpDb::new(Arc::new(source));
+    let mut rows: Vec<_> = inspect(&db, Path::new(FILE))
         .into_iter()
-        .filter(|d| d.code.as_str() == "PyUnresolvedReferences")
+        .map(|p| p.diagnostic)
+        .filter(|d| d.code == "PhpUndefinedFunctionInspection")
         .map(|d| {
             format!(
                 "{}\t{:?}\t{}\t{}\t{}",
@@ -25,19 +26,13 @@ fn unresolved_reference_has_stable_identity_severity_range_and_message() {
     rows.sort();
     assert_eq!(
         rows.join("\n") + "\n",
-        include_str!("../goldens/unresolved.tsv")
+        include_str!("goldens/php_unresolved.tsv")
     );
-}
-#[test]
-fn resolved_reference_does_not_reuse_old_unresolved_diagnostic() {
-    let db = Analysis::for_project(Path::new("/quality-golden"));
-    let path = Path::new("/quality-golden/main.py");
-    let id = db.set_file_text(path, include_str!("../goldens/unresolved.py"));
-    assert!(diagnostics(&db, &db.file(id).unwrap())
+    db.set_overlay(
+        FILE,
+        "<?php function missing_call():void{} missing_call();\n",
+    );
+    assert!(!inspect(&db, Path::new(FILE))
         .iter()
-        .any(|d| d.code.as_str() == "PyUnresolvedReferences"));
-    db.set_file_text(path, "missing_name = 1\nvalue = missing_name\n");
-    assert!(!diagnostics(&db, &db.file(id).unwrap())
-        .iter()
-        .any(|d| d.code.as_str() == "PyUnresolvedReferences"));
+        .any(|p| p.diagnostic.code == "PhpUndefinedFunctionInspection"));
 }

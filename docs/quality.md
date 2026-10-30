@@ -8,15 +8,16 @@ the orchestrator remains valid for its exact revision; it does not cover later s
 | Requirement | Existing or newly authored entry point | Remaining proof |
 |---|---|---|
 | Unit tests per crate | Workspace `cargo test`; inline `#[test]` and crate `tests/` | Run every crate, report counts/ignored tests; a crate with no executable tests is a coverage gap |
-| CPython/parser corpus | `rustphp-syntax/tests/corpus.rs`; CPython oracle and mutation tests | Provision pinned CPython Lib/test and popular-package sources; record accepted/rejected/skipped counts |
-| Typeshed/popular valid sources | `qa/tests/parser_sources.rs` includes `.py` and `.pyi`, no silent empty success | Provision pinned valid-source roots; triage every parse/encoding failure |
-| Inference conformance subset | `qa/tests/typing_conformance.rs`; extensive `rustphp-semantic/tests/` controls | Execute subset and maintained semantic suite; no full upstream-conformance claim |
-| Inspection goldens | Semantic inspection tests, syntax support JSON goldens, TextMate token goldens | Compare diagnostic code/severity/range/quick-fix outputs, review updates |
-| Formatter | `rustphp-format/tests/black_corpus.rs`, pinned manifest/provenance and formatter unit fixtures | Run full corpus, idempotency and range/comment/import checks; retain Black-version provenance |
+| Native PHP parser corpus | `qa/tests/parser_sources.rs`, original PHP fixtures and explicit `.php`/`.phtml`/`.inc` roots | Run bounded UTF-8 batches and report every rejection; no PHP interpreter or upstream-conformance claim |
+| Optional Python oracle | `rustphp-syntax/tests/corpus.rs`; explicit `--python` CPython oracle/mutations | Provision pinned Python sources/interpreter separately; record accepted/rejected/skipped counts |
+| Optional Python valid sources | `qa/tests/python_parser_sources.rs`, gated by QA `python` feature | Set `RUSTPHP_PYTHON_VALID_CORPUS_DIRS`; triage every parse/encoding failure |
+| Native PHP type subset | `qa/tests/typing_conformance.rs`; declared/nullable types, inherited constructor and physical anonymous class | Execute authored subset and maintained native semantic controls; no PHPStan/Psalm/upstream claim |
+| Native PHP inspection goldens | `qa/tests/inspection_goldens.rs`, `qa/tests/goldens/` and native analysis fixtures | Compare diagnostic code/severity/range/message and overlay retirement; review updates |
+| Native PHP formatter | `qa/tests/formatter_contracts.rs`, PHP formatter unit fixtures and pure-PHP program/comment fingerprint | Run source preservation and idempotence; PHP/HTML uses the native checked-fragment contract. Black fixtures remain optional Python evidence |
 | Refactoring | `rustphp-refactor` fixtures and UI connected editor/refactor tests | Execute stale/read-only/multi-file/undo controls |
 | UI snapshots/behavior | Headless egui `rustphp-ui` connected fixtures (`Context::run_ui`), accessibility/tree tests; golden paint digests (`rustphp-ui/src/ui_snapshot.rs`, `app/ui_snapshot_tests.rs`, `qa/goldens/ui/`) | Generate and review the first goldens, then run with `RUSTPHP_REQUIRE_SNAPSHOTS=1`; native scripted screenshots and visual review on each platform |
-| Fuzzing | `qa/fuzz/fuzz_targets/python.rs`: lexer/parser/lossless/formatter-idempotency; seed corpus | Provision nightly/cargo-fuzz; bounded serial run, triage/minimize crashes; not exhaustive proof |
-| Benchmarks | `qa/benches/editor_pipeline.rs`, Criterion lexer/parser/formatter sizes | Record release hardware/toolchain/baseline/noise; million-line gate separately deferred |
+| Fuzzing | `qa/fuzz/fuzz_targets/php.rs`: native lexer/parser/lossless/formatter contracts; original seeds (Python target requires explicit feature) | Provision nightly/cargo-fuzz; bounded serial run, triage/minimize crashes; not exhaustive proof |
+| Benchmarks | `qa/benches/editor_pipeline.rs`, Criterion native PHP lexer/parser/formatter sizes; optional Python cases | Record release hardware/toolchain/baseline/noise; million-line gate separately deferred |
 | Platform matrix | Disabled CI Linux/Windows/macOS source recipe; release architecture recipes | Actual native builds and GUI/input/process/keyring/font/browser checks on supported platforms |
 | fmt / Clippy | Workspace commands below | Execute on integrated revision, fix concrete findings |
 | Dependencies | `qa/deny.toml`: advisories/licenses/source restrictions | Provision cargo-deny and advisory DB, resolve findings, verify vendored/resources/corpus licenses separately |
@@ -28,7 +29,7 @@ source integration; its counts refer only to the source used for generation.
 
 ## Resource envelope
 
-Use the existing shared `CARGO_TARGET_DIR=/tmp/rustphp-insight3-fix/target` and an
+Use the existing shared `CARGO_TARGET_DIR=/root/rustphp/target` and an
 **already allocated** isolated `TMPDIR` inside the existing RustPHP temporary root.
 Do not copy caches or make another top-level RustPHP folder. Keep all gates serial.
 Linux execution through `scripts/quality.py` selects at most two CPUs from the
@@ -37,9 +38,9 @@ and Rust test threads. It refuses execution if the existing target/temp director
 are absent. Its default mode only prints the command.
 
 ```sh
-export CARGO_TARGET_DIR=/tmp/rustphp-insight3-fix/target
+export CARGO_TARGET_DIR=/root/rustphp/target
 # Set this to the already allocated final-verification directory, not /tmp itself.
-export TMPDIR=/path/inside/existing-rustphp-root/final-verification
+export TMPDIR=/tmp/rustpy-work/tmp
 python3 scripts/quality.py fmt
 # Execute only in the authorized final verification stage:
 python3 scripts/quality.py fmt --execute
@@ -53,8 +54,9 @@ python3 scripts/quality.py deny --execute
 
 Run `python3 -m unittest discover -s qa -p 'test_*.py'` for the authored recipe/generator guards.
 
-The separate `qa/Cargo.toml` and `qa/fuzz/Cargo.toml` have reviewed lockfiles
-resolved at final verification (Criterion 0.5.1 and libfuzzer-sys 0.4.13). Shared
+The separate `qa/Cargo.toml` and `qa/fuzz/Cargo.toml` require centrally refreshed
+lockfiles after native inspection dependencies change (Criterion 0.5.1 and
+libfuzzer-sys 0.4.13). Refreshing a lockfile is not test execution evidence. Shared
 dependency versions match the main lockfile; Criterion additionally needs
 itertools 0.10.5. Dependency archives, cargo-fuzz/nightly and cargo-deny are not
 assumed installed. Run `cargo fmt --manifest-path qa/Cargo.toml -- --check` and the
@@ -76,22 +78,33 @@ cargo test --offline --locked --manifest-path vendor/egui_glow/Cargo.toml --no-d
 The local egui_glow patch is required: standalone vendor commands do not inherit
 the parent workspace's patch table. Adjust its absolute path for another checkout.
 
-For valid corpora, set `RUSTPHP_VALID_CORPUS_DIRS` using the platform PATH separator,
-including vendored `crates/rustphp-semantic/typeshed/stdlib` and explicitly selected
-valid package/test roots, then run `python3 scripts/quality.py corpus --execute`.
-The valid-source harness treats non-UTF8 as a reported failure; source-codec and
-CPython-oracle gates classify those cases separately. Do not point it blindly at
-CPython intentionally invalid fixtures and then suppress errors. For the existing
-oracle gates set `RUSTPHP_CORPUS_DIRS` and `RUSTPHP_CORPUS_PYTHON`, and run `python3 scripts/quality.py oracle-valid --execute` and
-`python3 scripts/quality.py oracle-mutation --execute` under the same resource envelope.
-Its `corpus_perf_100k_lines` and any million-line workload remain performance gates.
-Record corpus repository revisions, interpreter version and every exclusion. Empty roots/files, zero parsed sources or zero mutants fail the ignored
-acceptance gates; unreadable declared inputs are failures. Non-UTF8 skips remain
-explicitly counted and cannot make an otherwise unexercised gate pass.
+For native PHP corpora, set `RUSTPHP_VALID_CORPUS_DIRS` using the platform PATH
+separator to explicit valid `.php`/`.phtml`/`.inc` source roots, then run
+`python3 scripts/quality.py corpus --execute`. Every root must contribute a regular
+file. The gate fails on non-UTF-8 input, files over 2 MiB, depth over 32, more than
+4096 sources or a batch over 64 MiB; split larger corpora into explicit recorded
+batches. Sources and PHP executables are never run. `.phpt` containers, intentionally
+invalid source cases and runtime behavior need distinct future/admitted oracles.
+Original fixtures are not an upstream PHP/PHPStan/Psalm conformance claim.
+
+Python coverage is opt-in. Use `qa --python`, `corpus --python`, `fuzz --python` or
+`bench --python` on the wrapper; the QA Cargo feature is `python`. The inherited
+valid parser gate reads `RUSTPHP_PYTHON_VALID_CORPUS_DIRS` (`.py`/`.pyi`). Python-only
+oracle stages require `--python`, explicit `RUSTPHP_CORPUS_DIRS` and an available
+`RUSTPHP_CORPUS_PYTHON`; they refuse default invocation. For example:
+
+```sh
+python3 scripts/quality.py oracle-valid --python --execute
+python3 scripts/quality.py oracle-mutation --python --execute
+```
+
+Record repository revisions, interpreter versions where applicable, and every
+exclusion. Empty/unreadable roots and zero admitted sources fail rather than count
+as success. Python oracle results do not establish PHP behavior.
 
 At the final stage run `python3 scripts/quality.py fuzz --execute` and
-`python3 scripts/quality.py bench --execute` separately. Fuzz memory/length/time
-limits are explicit. Keep crash artifacts in the allocated temporary root using
+`python3 scripts/quality.py bench --execute` separately. The default targets native PHP; `--python` explicitly changes the fuzz target.
+Fuzz memory/length/time limits are explicit. Keep crash artifacts in the allocated temporary root using
 libFuzzer's artifact-prefix option; retain minimal regressions before cleanup.
 Criterion output shares the existing target and should not be presented as a stable
 regression threshold without a measured baseline.
@@ -117,13 +130,12 @@ reason to change the wrapper or claim another binary was measured.
 
 `qa/performance/driver.py` (plan by default, `--execute` only at the final stage):
 
-- **Cores and workers.** `--cores` is the CPU-affinity cap of the driver and all
-  children (default 10, the shared PC's current cap); `--workers` sets the
-  background analysis pool via `RUSTPHP_BACKGROUND_THREADS` (default cores − 1, the
-  IDE's own reservation of one core for the UI thread). The roadmap asks for
-  "parallel analysis across cores" without naming a core count, so the million-line
-  target is measured with the multi-core default; a 2-core run leaves one worker
-  and is diagnostic only. Both values are recorded in `run.json`/`acceptance.json`.
+- **Cores and workers.** This shared machine permits at most two CPUs, two Cargo
+  jobs, two Rayon workers and two Rust test threads at reduced priority. The
+  inherited performance driver defaults are not authorization to exceed these
+  caps: any separately authorized final run must explicitly pass `--cores 2
+  --workers 2`, inherit the capped environment, and record both values. No
+  performance workload is run during feature implementation.
 - **Million.** The release test binary is built first with
   `cargo test --no-run --message-format=json` outside the 1 GB whole-tree watchdog
   (or supplied as `--test-binary`), then only that binary runs under the watchdog
@@ -160,7 +172,8 @@ entire process tree (Windows job/ProcessStartInfo or OS runner policy; macOS run
 CPU allocation). The Linux wrapper deliberately fails closed elsewhere. CI matrix
 commands alone do not establish CPU affinity and remain disabled recipes.
 
-Provision and record only the integrations a gate exercises: Python versions,
+Provision and record only the integrations a gate exercises: PHP interpreter/debugger
+versions for separately authorized runtime acceptance; optional Python versions,
 debugpy/pytest/coverage, notebook kernels, shell/PTY, SSH/Docker/WSL, VCS providers,
 database drivers, package managers, browser engine/native-web-preview feature,
 keyring and signing tools. Test missing-tool and untrusted-project behavior too.
