@@ -24,6 +24,7 @@ which.workspace = true
 sha2.workspace = true
 anyhow.workspace = true
 regex.workspace = true
+roxmltree = "=0.20.0"
 once_cell.workspace = true
 portable-pty.workspace = true
 flate2 = "1"
