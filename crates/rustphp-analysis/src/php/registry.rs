@@ -88,6 +88,8 @@ pub const POSSIBLY_UNDEFINED_OFFSET: &str = "PhpPossiblyUndefinedArrayOffsetInsp
 pub const STRING_OFFSET: &str = "PhpIllegalStringOffsetInspection";
 pub const ARRAY_KEY_TYPE: &str = "PhpIllegalArrayKeyTypeInspection";
 pub const SIGNATURE_MISMATCH: &str = "PhpSignatureMismatchDuringInheritanceInspection";
+pub const REDUNDANT_DOC: &str = "PhpRedundantDocCommentInspection";
+pub const REDUNDANT_VAR_DOC: &str = "PhpRedundantVariableDocTypeInspection";
 pub const REDUNDANT_CAST: &str = "PhpRedundantCastInspection";
 pub const REDUNDANT_NULL_COALESCE: &str = "PhpRedundantNullCoalescingInspection";
 pub const UNNECESSARY_FQN: &str = "PhpUnnecessaryFullyQualifiedNameInspection";
@@ -279,6 +281,10 @@ pub static PHP_REGISTRY: &[Inspection] = &[
         "<p>Reports an array key of an array or object type; PHP keys are integers or strings.</p>"),
     php!("PhpSignatureMismatchDuringInheritanceInspection", "Incompatible signature of an overriding method", "PHP|Type compatibility", Error,
         "<p>Reports a method whose signature is incompatible with the method it overrides or implements: more required parameters, a narrower parameter type (parameters are contravariant), a wider or missing return type (returns are covariant), or a different <code>static</code> modifier.</p>"),
+    php!("PhpRedundantDocCommentInspection", "Redundant PHPDoc comment", "PHP|PHPDoc", WeakWarning,
+        "<p>Reports declaration tags that repeat native types, preserving descriptions, refinements and other metadata.</p>"),
+    php!("PhpRedundantVariableDocTypeInspection", "Redundant @var tag", "PHP|PHPDoc", WeakWarning,
+        "<p>Reports inline variable annotations whose type is already inferred after removing inline annotations from the analyzed source.</p>"),
     php!("PhpRedundantCastInspection", "Redundant cast", "PHP|Redundant and code smells", WeakWarning,
         "<p>Reports a cast of a value that already has the target type. Quick-fix: remove the cast.</p>"),
     php!("PhpRedundantNullCoalescingInspection", "Redundant '?? null'", "PHP|Redundant and code smells", WeakWarning,

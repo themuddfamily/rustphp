@@ -25,6 +25,7 @@ mod metadata;
 pub mod project;
 pub mod project_unused;
 pub mod project_unused_capture;
+mod redundant_doc;
 pub mod registry;
 mod security;
 mod signature;
@@ -437,6 +438,7 @@ impl<'a> Cx<'a> {
             self.security(node);
         }
         self.goto_labels(&nodes);
+        self.redundant_docs();
         self.unused_imports();
         self.file_style();
         self.composer_checks();
