@@ -57,6 +57,7 @@ pub struct Graph {
     pub incomplete: bool,
     documents: Vec<(PathBuf, Arc<str>)>,
     file_limit: usize,
+    model_helpers: Option<super::laravel::model_helpers::ModelHelperPolicy>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
@@ -91,7 +92,7 @@ fn location(path: &Path, range: TextRange) -> Location {
     }
 }
 fn unique_class(db: &PhpDb, name: &str) -> bool {
-    let files = db.source().class_files(name);
+    let files = db.class_declaration_files(name);
     files.len() == 1
         && db.file_model(&files[0]).is_some_and(|m| {
             m.classes
@@ -261,6 +262,7 @@ impl Graph {
     ) -> Self {
         let mut graph = Self {
             file_limit: limits.file_bytes,
+            model_helpers: db.model_helper_policy(),
             ..Default::default()
         };
         let source = Arc::new(MemorySource::new());
@@ -297,6 +299,7 @@ impl Graph {
             documents.push(path.clone());
         }
         let frozen = PhpDb::new(source);
+        frozen.set_model_helper_policy(db.model_helper_policy());
         let mut physical = HashMap::new();
         for path in &documents {
             if cancel() {
@@ -523,6 +526,9 @@ impl Graph {
     /// Exact captured text guards, including saved-file changes between index
     /// publications. Never reinterpret an old physical range in new source.
     pub fn matches_current(&self, db: &PhpDb, cancel: impl Fn() -> bool) -> bool {
+        if self.model_helpers != db.model_helper_policy() {
+            return false;
+        }
         self.documents.iter().all(|(path, text)| {
             !cancel()
                 && !std::fs::metadata(path).is_ok_and(|m| m.len() > self.file_limit as u64)

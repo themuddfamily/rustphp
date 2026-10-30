@@ -38,12 +38,24 @@ impl IndexHandle for crate::php_index::PhpIndexBuild {
     }
 }
 
+type ModelHelperPolicy = rustphp_semantic::php::laravel::model_helpers::ModelHelperPolicy;
+
+#[derive(Clone, PartialEq, Eq)]
+struct HelperPolicyOwner {
+    root: Option<PathBuf>,
+    trusted: bool,
+    generation: u64,
+    fs_revision: u64,
+    session: u64,
+}
+
 /// The semantic database over the current PHP index (rebuilt when a new
 /// index generation lands).
 #[derive(Default)]
 pub(super) struct PhpNativeUi {
     db: Option<(u64, Option<PathBuf>, Arc<PhpDb>)>,
     cold_overlay: Option<PathBuf>,
+    model_helpers: Option<(HelperPolicyOwner, Option<ModelHelperPolicy>)>,
 }
 
 impl PhpNativeUi {
@@ -52,10 +64,41 @@ impl PhpNativeUi {
     pub(super) fn reset(&mut self) {
         self.db = None;
         self.cold_overlay = None;
+        self.model_helpers = None;
     }
 }
 
 impl IdeApp {
+    /// Project policy is captured at the UI entry boundary, then reused until
+    /// project/trust/index/watch ownership or framework settings are replaced.
+    pub(super) fn php_model_helper_policy(&mut self) -> Option<ModelHelperPolicy> {
+        let owner = HelperPolicyOwner {
+            root: self.project.as_ref().map(|p| p.root.clone()),
+            trusted: !self.project_safe_mode(),
+            generation: self.php_index.generation(),
+            fs_revision: self.fs_revision.load(std::sync::atomic::Ordering::Acquire),
+            session: self.file_session,
+        };
+        if let Some((cached, policy)) = &self.php_native.model_helpers {
+            if *cached == owner {
+                return policy.clone();
+            }
+        }
+        let policy = owner
+            .root
+            .as_deref()
+            .and_then(|root| ModelHelperPolicy::from_project(root, owner.trusted));
+        self.php_native.model_helpers = Some((owner, policy.clone()));
+        policy
+    }
+
+    pub(super) fn php_cached_model_helper_policy(&self) -> Option<ModelHelperPolicy> {
+        self.php_native
+            .model_helpers
+            .as_ref()
+            .and_then(|(_, policy)| policy.clone())
+    }
+
     /// The active PHP editor when the native engine answers code insight.
     pub(super) fn php_native_tab(&self) -> Option<usize> {
         if self.non_text_source_hidden() || !self.settings.php_language_server.native_code_insight()
@@ -115,6 +158,7 @@ impl IdeApp {
                 db
             }
         };
+        db.set_model_helper_policy(self.php_model_helper_policy());
         let cold = current.is_none();
         let cold_path = cold
             .then(|| self.active.and_then(|i| self.tabs.get(i)))
@@ -823,3 +867,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "php_model_helper_ui_tests.rs"]
+mod model_helper_tests;

@@ -522,8 +522,7 @@ impl Cx<'_> {
             }
             if self
                 .db
-                .source()
-                .class_files(&class.fqn)
+                .class_declaration_files(&class.fqn)
                 .iter()
                 .any(|p| p != self.path)
             {

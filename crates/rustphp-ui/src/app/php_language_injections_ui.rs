@@ -19,6 +19,7 @@ struct Owner {
     epoch: u64,
     session: u64,
     trusted: bool,
+    model_helpers: Option<rustphp_semantic::php::laravel::model_helpers::ModelHelperPolicy>,
     documents: Vec<(Option<PathBuf>, rustphp_text::DocumentId, u64)>,
     active: rustphp_text::DocumentId,
     rules: Vec<rustphp_settings::editor_pages::InjectionRule>,
@@ -34,6 +35,7 @@ impl Owner {
             epoch: app.fs_revision.load(Ordering::Acquire),
             session: app.file_session,
             trusted: !app.project_safe_mode(),
+            model_helpers: app.php_cached_model_helper_policy(),
             documents: app
                 .tabs
                 .iter()
@@ -365,6 +367,7 @@ impl IdeApp {
         self.php_language_injections.due.is_some() || self.php_language_injections.job.is_some()
     }
     pub(super) fn poll_php_language_injections(&mut self) {
+        let model_helpers = self.php_model_helper_policy();
         let active = self.active.filter(|i| {
             self.tabs[*i].state.language == Language::Php && !self.tabs[*i].state.is_large_file()
         });
@@ -444,6 +447,7 @@ impl IdeApp {
                         let frozen =
                             Arc::new(FrozenSource::new(base, overlays, progress.token().clone()));
                         let db = PhpDb::new(frozen.clone());
+                        db.set_model_helper_policy(model_helpers);
                         let facts =
                             resolve_parameter_languages(&db, &path, &source, progress.token());
                         progress.check()?;

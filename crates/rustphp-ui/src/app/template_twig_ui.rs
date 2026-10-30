@@ -218,6 +218,7 @@ impl IdeApp {
             source
         };
         let db = PhpDb::new(source);
+        db.set_model_helper_policy(self.php_model_helper_policy());
         for extension in self.php_framework_extensions() {
             db.add_extension(extension)
         }

@@ -1338,7 +1338,7 @@ fn class_reference(file: &File, fqn: &str) -> (String, Option<String>) {
         return (qualified, None);
     }
     let local = format!("{}\\{short}", names.namespace);
-    if !file.db.source().class_files(&local).is_empty() || !file.options.import_in_namespace {
+    if !file.db.class_declaration_files(&local).is_empty() || !file.options.import_in_namespace {
         return (qualified, None);
     }
     (short.to_string(), Some(fqn.to_string()))

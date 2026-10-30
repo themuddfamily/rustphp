@@ -151,6 +151,18 @@ pub fn plan(root: &Path, excluded: &[PathBuf], stub_cache: &Path) -> PhpIndexPla
             }
         }
     }
+    if let Some(policy) =
+        rustphp_semantic::php::laravel::model_helpers::ModelHelperPolicy::from_project(root, false)
+    {
+        for path in policy.files {
+            if path.is_file() && !roots.iter().any(|r| r.path == path) {
+                roots.push(PhpRoot {
+                    path,
+                    origin: PhpOrigin::Project,
+                });
+            }
+        }
+    }
     match stubs::materialize(stub_cache) {
         Ok(dir) => roots.extend(stubs::stub_roots(&dir)),
         Err(error) => log::warn!("rustphp-stubs: {error}"),

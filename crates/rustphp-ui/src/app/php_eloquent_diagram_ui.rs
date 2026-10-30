@@ -13,11 +13,14 @@ use std::{
 fn php_path(path: &Path) -> bool {
     rustphp_syntax::php::is_php_file(path.to_str().unwrap_or(""))
 }
+type ModelHelperPolicy = rustphp_semantic::php::laravel::model_helpers::ModelHelperPolicy;
 #[derive(Clone)]
 struct Stamp {
     root: PathBuf,
     index: u64,
     trusted: bool,
+    model_helpers: Option<ModelHelperPolicy>,
+    fs_revision: u64,
     owner: u64,
     documents: Vec<(PathBuf, u64)>,
 }
@@ -126,13 +129,18 @@ fn bounded_read(source: &dyn PhpSource, path: &Path) -> Option<String> {
         .ok()?;
     (text.len() <= 2 * 1024 * 1024).then_some(text)
 }
+#[derive(Default)]
+struct CaptureContext {
+    cached: Option<Arc<rustphp_semantic::php::laravel::eloquent::CachedSchema>>,
+    model_helpers: Option<ModelHelperPolicy>,
+}
 fn capture(
     source: Arc<dyn PhpSource>,
     root: &Path,
     paths: Vec<PathBuf>,
     overlays: BTreeMap<PathBuf, String>,
     excluded: BTreeSet<PathBuf>,
-    cached: Option<Arc<rustphp_semantic::php::laravel::eloquent::CachedSchema>>,
+    context: CaptureContext,
     cancel: rustphp_core::CancellationToken,
 ) -> EntityGraph {
     let (discovered, mut truncated) = mapping_paths(root, &cancel);
@@ -140,6 +148,9 @@ fn capture(
     let mut ordered: Vec<_> = overlays.keys().cloned().collect();
     ordered.extend(discovered);
     ordered.extend(paths);
+    if let Some(policy) = &context.model_helpers {
+        ordered.extend(policy.files.iter().cloned());
+    }
     let mut text = BTreeMap::new();
     let mut bytes = 0;
     let mut seen = BTreeSet::new();
@@ -182,6 +193,7 @@ fn capture(
         text: memory,
         paths: text.keys().cloned().collect(),
     }));
+    db.set_model_helper_policy(context.model_helpers);
     let (migrations, php): (Vec<_>, Vec<_>) = text
         .into_iter()
         .partition(|(path, _)| path.starts_with(root.join("database/migrations")));
@@ -189,14 +201,14 @@ fn capture(
         db: &db,
         php: &php,
         migrations: &migrations,
-        cached: cached.as_deref(),
+        cached: context.cached.as_deref(),
         cancellation: Some(&cancel),
         limits: Limits::default(),
     });
     let captured: BTreeSet<_> = graph.sources.keys().cloned().collect();
     graph.nodes.retain(|node| {
-        let keep = source
-            .class_files(&node.class)
+        let keep = db
+            .class_declaration_files(&node.class)
             .first()
             .is_none_or(|p| captured.contains(p));
         truncated |= !keep;
@@ -373,11 +385,14 @@ impl IdeApp {
         documents.sort_by(|a, b| a.0.cmp(&b.0));
         self.diagram_panel.project_context(&root);
         let owner = self.diagram_panel.begin_source_capture();
+        let model_helpers = self.php_model_helper_policy();
         let stamp = Stamp {
             root: root.clone(),
             owner,
             index,
             trusted,
+            model_helpers: model_helpers.clone(),
+            fs_revision: self.fs_revision.load(std::sync::atomic::Ordering::Acquire),
             documents,
         };
         let cancel = rustphp_core::CancellationToken::new();
@@ -391,7 +406,11 @@ impl IdeApp {
         let token = cancel.clone();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let graph = capture(source, &root, paths, overlays, excluded, cached, token);
+            let context = CaptureContext {
+                cached,
+                model_helpers,
+            };
+            let graph = capture(source, &root, paths, overlays, excluded, context, token);
             let _ = tx.send(graph);
         });
         self.eloquent_diagram.job = Some(Job {
@@ -406,6 +425,7 @@ impl IdeApp {
             return;
         }
         self.sync_eloquent_cached_schema();
+        let current_model_helpers = self.php_model_helper_policy();
         let Some(job) = &self.eloquent_diagram.job else {
             return;
         };
@@ -431,7 +451,9 @@ impl IdeApp {
             || documents != job.stamp.documents
             || current != Some(job.stamp.root.as_path())
             || self.php_index.generation() != job.stamp.index
-            || !self.project_safe_mode() != job.stamp.trusted;
+            || !self.project_safe_mode() != job.stamp.trusted
+            || current_model_helpers != job.stamp.model_helpers
+            || self.fs_revision.load(std::sync::atomic::Ordering::Acquire) != job.stamp.fs_revision;
         if changed {
             self.eloquent_diagram.job.take();
             return;
@@ -484,7 +506,7 @@ mod tests {
             vec![],
             BTreeMap::from([(path.clone(), overlay.into())]),
             BTreeSet::new(),
-            None,
+            CaptureContext::default(),
             rustphp_core::CancellationToken::new(),
         );
         let (classes, _) = diagram(&graph);
@@ -505,12 +527,15 @@ mod tests {
         let owner = app.diagram_panel.begin_source_capture();
         let cancel = rustphp_core::CancellationToken::new();
         let (tx, rx) = mpsc::channel();
+        let model_helpers = app.php_model_helper_policy();
         tx.send(EntityGraph::default()).unwrap();
         app.eloquent_diagram.job = Some(Job {
             stamp: Stamp {
                 root,
                 index: app.php_index.generation(),
                 trusted: !app.project_safe_mode(),
+                model_helpers,
+                fs_revision: app.fs_revision.load(std::sync::atomic::Ordering::Acquire),
                 owner,
                 documents: vec![],
             },

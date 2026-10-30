@@ -205,8 +205,7 @@ fn declaration(
         .find(|c| c.methods.iter().any(|m| m.location.range == location.range))
     {
         if db
-            .source()
-            .class_files(&owner.fqn)
+            .class_declaration_files(&owner.fqn)
             .into_iter()
             .collect::<std::collections::HashSet<_>>()
             .len()

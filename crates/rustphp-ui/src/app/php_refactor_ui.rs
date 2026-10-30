@@ -182,6 +182,7 @@ impl IdeApp {
                 (Arc::new(PhpDb::new(Arc::new(source))), files, roots)
             }
         };
+        db.set_model_helper_policy(self.php_model_helper_policy());
         // Explicit source/test-root properties override Composer's mapping for
         // that directory, while unrelated Composer roots stay available.
         let mut roots = roots;

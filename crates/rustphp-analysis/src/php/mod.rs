@@ -1029,6 +1029,12 @@ impl<'a> Cx<'a> {
         let Some(class_like) = ClassLike::cast(node.clone()) else {
             return;
         };
+        if self
+            .enclosing_class_of_decl(&class_like)
+            .is_some_and(|info| self.db.is_model_helper_declaration(&info.fqn, self.path))
+        {
+            return;
+        }
         for name in class_like
             .extends()
             .into_iter()
@@ -1130,6 +1136,9 @@ impl<'a> Cx<'a> {
     }
 
     fn multiple_declarations(&mut self, info: &ClassInfo) {
+        if self.db.is_model_helper_declaration(&info.fqn, self.path) {
+            return;
+        }
         let in_vendor = |p: &Path| {
             let text = p.to_string_lossy();
             text.contains("/vendor/")
@@ -1139,7 +1148,7 @@ impl<'a> Cx<'a> {
         if in_vendor(self.path) {
             return;
         }
-        let files = self.db.source().class_files(&info.fqn);
+        let files = self.db.class_declaration_files(&info.fqn);
         if files
             .iter()
             .any(|f| f.as_path() != self.path && !in_vendor(f))

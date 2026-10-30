@@ -163,7 +163,7 @@ impl Graph<'_> {
         if self.options.cancelled() {
             return None;
         }
-        let indexed = self.db.source().class_files(fqn);
+        let indexed = self.db.class_declaration_files(fqn);
         let path = match indexed.as_slice() {
             [path] => path.clone(),
             [] => cx.path.to_path_buf(),

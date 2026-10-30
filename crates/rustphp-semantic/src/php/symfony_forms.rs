@@ -536,8 +536,7 @@ fn registered_extensions(db: &PhpDb) -> BTreeSet<String> {
     let mut files = BTreeSet::new();
     for symbol in db.source().symbols("", 2048) {
         for path in db
-            .source()
-            .class_files(&symbol.fqn)
+            .class_declaration_files(&symbol.fqn)
             .into_iter()
             .chain(db.source().function_files(&symbol.fqn))
         {

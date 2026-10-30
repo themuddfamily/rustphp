@@ -232,11 +232,13 @@ impl IdeApp {
     pub(super) fn php_index_db(&mut self) -> Option<Arc<PhpDb>> {
         self.sync_eloquent_cached_schema();
         self.sync_symfony_semantic_snapshot();
+        let model_helpers = self.php_model_helper_policy();
         let build = self.php_index.current()?;
         let trusted = !self.project_safe_mode();
         let generation = self.php_index.generation() * 2 + u64::from(trusted);
         if let Some((cached, db)) = &self.php_inspections.db {
             if *cached == generation {
+                db.set_model_helper_policy(model_helpers);
                 return Some(db.clone());
             }
         }
@@ -247,6 +249,7 @@ impl IdeApp {
             Arc::new(rustphp_semantic::php::WithoutMeta(source))
         };
         let db = Arc::new(PhpDb::new(source));
+        db.set_model_helper_policy(model_helpers);
         for extension in self.php_framework_extensions() {
             db.add_extension(extension);
         }

@@ -91,6 +91,7 @@ impl IdeApp {
             &custom,
             cancellation,
         )?;
+        session.db.set_model_helper_policy(db.model_helper_policy());
         self.livewire_seed_session(i, &mut session, cancellation);
         Some(session)
     }

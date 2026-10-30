@@ -13,11 +13,14 @@ use std::{
 fn php_path(path: &Path) -> bool {
     rustphp_syntax::php::is_php_file(path.to_str().unwrap_or(""))
 }
+type ModelHelperPolicy = rustphp_semantic::php::laravel::model_helpers::ModelHelperPolicy;
 #[derive(Clone)]
 struct Stamp {
     root: PathBuf,
     index: u64,
     trusted: bool,
+    model_helpers: Option<ModelHelperPolicy>,
+    fs_revision: u64,
     owner: u64,
     documents: Vec<(PathBuf, u64)>,
 }
@@ -132,6 +135,7 @@ fn capture(
     paths: Vec<PathBuf>,
     overlays: BTreeMap<PathBuf, String>,
     excluded: BTreeSet<PathBuf>,
+    model_helpers: Option<ModelHelperPolicy>,
     cancel: rustphp_core::CancellationToken,
 ) -> EntityGraph {
     let (mut php, mut xml) = (BTreeMap::new(), BTreeMap::new());
@@ -152,6 +156,9 @@ fn capture(
     xml_paths.dedup();
     let mut ordered: Vec<_> = overlays.keys().filter(|p| php_path(p)).cloned().collect();
     ordered.extend(paths);
+    if let Some(policy) = &model_helpers {
+        ordered.extend(policy.files.iter().cloned());
+    }
     let mut seen = BTreeSet::new();
     for path in ordered.into_iter().chain(xml_paths) {
         if cancel.is_cancelled() {
@@ -193,6 +200,7 @@ fn capture(
         text: memory,
         paths: php.keys().cloned().collect(),
     }));
+    db.set_model_helper_policy(model_helpers);
     let php: Vec<_> = php.into_iter().collect();
     let xml: Vec<_> = xml.into_iter().collect();
     let mut graph = doctrine_diagram::capture(&doctrine_diagram::CaptureInput {
@@ -206,8 +214,8 @@ fn capture(
     let mut binding_issues = Vec::new();
     graph.nodes.retain(|node| {
         if php_path(&node.mapping.path)
-            && source
-                .class_files(&node.class)
+            && db
+                .class_declaration_files(&node.class)
                 .first()
                 .is_some_and(|p| !captured_paths.contains(p))
         {
@@ -390,18 +398,29 @@ impl IdeApp {
         documents.sort_by(|a, b| a.0.cmp(&b.0));
         self.diagram_panel.project_context(&root);
         let owner = self.diagram_panel.begin_source_capture();
+        let model_helpers = self.php_model_helper_policy();
         let stamp = Stamp {
             root: root.clone(),
             owner,
             index,
             trusted,
+            model_helpers: model_helpers.clone(),
+            fs_revision: self.fs_revision.load(std::sync::atomic::Ordering::Acquire),
             documents,
         };
         let cancel = rustphp_core::CancellationToken::new();
         let token = cancel.clone();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let graph = capture(source, &root, paths, overlays, excluded, token);
+            let graph = capture(
+                source,
+                &root,
+                paths,
+                overlays,
+                excluded,
+                model_helpers,
+                token,
+            );
             let _ = tx.send(graph);
         });
         self.doctrine_diagram.job = Some(Job {
@@ -411,6 +430,10 @@ impl IdeApp {
         });
     }
     pub(super) fn poll_doctrine_entity_diagram(&mut self) {
+        if self.doctrine_diagram.job.is_none() {
+            return;
+        }
+        let current_model_helpers = self.php_model_helper_policy();
         let Some(job) = &self.doctrine_diagram.job else {
             return;
         };
@@ -432,7 +455,9 @@ impl IdeApp {
             || documents != job.stamp.documents
             || current != Some(job.stamp.root.as_path())
             || self.php_index.generation() != job.stamp.index
-            || !self.project_safe_mode() != job.stamp.trusted;
+            || !self.project_safe_mode() != job.stamp.trusted
+            || current_model_helpers != job.stamp.model_helpers
+            || self.fs_revision.load(std::sync::atomic::Ordering::Acquire) != job.stamp.fs_revision;
         if changed {
             self.doctrine_diagram.job.take();
             return;
@@ -481,6 +506,7 @@ mod tests {
             vec![file.clone()],
             overlay,
             BTreeSet::new(),
+            None,
             rustphp_core::CancellationToken::new(),
         );
         let (classes, _) = diagram(&graph);
@@ -501,12 +527,15 @@ mod tests {
         let owner = app.diagram_panel.begin_source_capture();
         let cancel = rustphp_core::CancellationToken::new();
         let (tx, rx) = mpsc::channel();
+        let model_helpers = app.php_model_helper_policy();
         tx.send(EntityGraph::default()).unwrap();
         app.doctrine_diagram.job = Some(Job {
             stamp: Stamp {
                 root,
                 index: app.php_index.generation(),
                 trusted: !app.project_safe_mode(),
+                model_helpers,
+                fs_revision: app.fs_revision.load(std::sync::atomic::Ordering::Acquire),
                 owner,
                 documents: vec![],
             },
@@ -536,6 +565,7 @@ mod tests {
             vec![],
             BTreeMap::new(),
             BTreeSet::new(),
+            None,
             rustphp_core::CancellationToken::new(),
         );
         assert_eq!(graph.nodes.len(), 1);
@@ -557,6 +587,7 @@ mod tests {
             vec![path.clone()],
             BTreeMap::new(),
             BTreeSet::from([path]),
+            None,
             rustphp_core::CancellationToken::new(),
         );
         assert!(graph.nodes.is_empty());

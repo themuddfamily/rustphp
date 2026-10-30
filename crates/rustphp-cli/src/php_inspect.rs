@@ -129,12 +129,13 @@ impl PhpInspector {
         let cache = cache_dir.map(|dir| ResultCache {
             dir: dir.join("inspect-results"),
             context: format!(
-                "{}:{}:{:016x}:{}:{}",
+                "{}:{}:{:016x}:{}:{}:{:?}",
                 INSPECTION_CACHE_SCHEMA,
                 env!("CARGO_PKG_VERSION"),
                 index.declarations_fingerprint(),
                 profile_key,
-                project.display()
+                project.display(),
+                db.model_helper_policy()
             ),
         });
         PhpInspector {
@@ -396,6 +397,53 @@ mod tests {
             first.project.declarations_fingerprint(),
             next.project.declarations_fingerprint()
         );
+    }
+
+    #[test]
+    fn model_helper_policy_separates_cached_duplicate_findings() {
+        use rustphp_semantic::php::laravel::LaravelSettings;
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let cache = root.join(".cache");
+        let source = root.join("User.php");
+        let text =
+            "<?php namespace App; class User extends \\Illuminate\\Database\\Eloquent\\Model {}";
+        std::fs::write(&source, text).unwrap();
+        std::fs::write(root.join("_ide_helper_models.php"), "<?php /** A helper file for your Eloquent Models */ namespace App; /** @property string $generated */ class User extends \\Eloquent {}").unwrap();
+        let mut settings = LaravelSettings {
+            enabled: Some(true),
+            ..Default::default()
+        };
+        settings.save(root).unwrap();
+        let enabled = PhpInspector::new(root, Some(&cache), None, "model-policy");
+        assert!(!enabled
+            .diagnostics(&source, text)
+            .iter()
+            .any(|d| d.code == "PhpMultipleClassDeclarationsInspection"));
+        assert_eq!(
+            enabled
+                .db
+                .declared_class("App\\User")
+                .unwrap()
+                .location
+                .path,
+            source
+        );
+        settings.use_ide_helpers = false;
+        settings.save(root).unwrap();
+        let disabled = PhpInspector::new(root, Some(&cache), None, "model-policy");
+        assert!(disabled
+            .diagnostics(&source, text)
+            .iter()
+            .any(|d| d.code == "PhpMultipleClassDeclarationsInspection"));
+        // Re-enable with unchanged sources/profile: the policy has its own cache identity.
+        settings.use_ide_helpers = true;
+        settings.save(root).unwrap();
+        let restored = PhpInspector::new(root, Some(&cache), None, "model-policy");
+        assert!(!restored
+            .diagnostics(&source, text)
+            .iter()
+            .any(|d| d.code == "PhpMultipleClassDeclarationsInspection"));
     }
 
     #[test]

@@ -109,6 +109,18 @@ pub fn plan(
         };
         roots.push(PhpRoot { path: dir, origin });
     }
+    if let Some(policy) =
+        rustphp_semantic::php::laravel::model_helpers::ModelHelperPolicy::from_project(root, false)
+    {
+        for path in policy.files {
+            if path.is_file() && !roots.iter().any(|r| r.path == path) {
+                roots.push(PhpRoot {
+                    path,
+                    origin: PhpOrigin::Project,
+                });
+            }
+        }
+    }
     match stubs::materialize(stub_cache) {
         Ok(dir) => roots.extend(stubs::stub_roots(&dir)),
         Err(error) => log::warn!("rustphp-stubs: {error}"),
@@ -204,10 +216,18 @@ impl ProjectIndex {
     /// A semantic database over the index.
     pub fn db(&self) -> PhpDb {
         let handle: Arc<dyn IndexHandle> = self.index.clone();
-        PhpDb::new(Arc::new(IndexSource {
+        let db = PhpDb::new(Arc::new(IndexSource {
             index: handle,
             filter: self.plan.filter.clone(),
-        }))
+        }));
+        // Headless analysis is an explicit read-only project request; helper
+        // metadata still requires its persisted Laravel admission policy.
+        db.set_model_helper_policy(
+            rustphp_semantic::php::laravel::model_helpers::ModelHelperPolicy::from_project(
+                &self.root, true,
+            ),
+        );
+        db
     }
 
     /// The project's own PHP files (not vendor, stubs or include paths).

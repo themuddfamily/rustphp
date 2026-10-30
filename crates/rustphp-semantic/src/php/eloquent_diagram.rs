@@ -231,7 +231,7 @@ pub fn model_storage(db: &PhpDb, class: &ClassInfo) -> Option<ModelStorage> {
     if db
         .hierarchy(&class.self_type())
         .iter()
-        .any(|(owner, _)| !framework(owner) && db.source().class_files(&owner.fqn).len() != 1)
+        .any(|(owner, _)| !framework(owner) && db.class_declaration_files(&owner.fqn).len() != 1)
     {
         return None;
     }
@@ -702,7 +702,7 @@ pub fn capture(input: &CaptureInput<'_>) -> EntityGraph {
             .hierarchy(&class.self_type())
             .iter()
             .any(|(owner, _)| {
-                !framework(owner) && input.db.source().class_files(&owner.fqn).len() != 1
+                !framework(owner) && input.db.class_declaration_files(&owner.fqn).len() != 1
             })
         {
             graph

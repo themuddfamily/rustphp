@@ -60,6 +60,7 @@ pub(in crate::app) struct Snapshot {
     text: Arc<str>,
     source: Arc<dyn PhpSource>,
     extensions: Vec<Arc<dyn PhpExtension>>,
+    model_helpers: Option<rustphp_semantic::php::laravel::model_helpers::ModelHelperPolicy>,
 }
 
 impl IdeApp {
@@ -74,13 +75,16 @@ impl IdeApp {
             .clone()
             .unwrap_or_else(|| PathBuf::from("untitled.php"));
         let text = Arc::from(tab.state.doc.text());
-        let source = self.php_db().source().clone();
+        let db = self.php_db();
+        let source = db.source().clone();
+        let model_helpers = db.model_helper_policy();
         let extensions = self.php_framework_extensions();
         Some(Snapshot {
             path,
             text,
             source,
             extensions,
+            model_helpers,
         })
     }
 }
@@ -210,6 +214,7 @@ impl Snapshot {
             local,
             budget: budget.clone(),
         }));
+        db.set_model_helper_policy(self.model_helpers);
         for extension in self.extensions {
             db.add_extension(extension);
         }
@@ -497,6 +502,7 @@ mod tests {
             text: Arc::from(code),
             source: Arc::new(source),
             extensions: Vec::new(),
+            model_helpers: None,
         }
         .into_host(rustphp_core::CancellationToken::new())
     }
