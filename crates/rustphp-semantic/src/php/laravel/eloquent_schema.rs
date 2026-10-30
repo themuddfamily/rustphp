@@ -89,7 +89,7 @@ impl Eloquent {
     }
 }
 /// Storage types are hints, not driver-dependent casts. Unknown domains stay mixed.
-fn cached_column_type(data_type: &str) -> PhpType {
+pub(super) fn cached_column_type(data_type: &str) -> PhpType {
     let ty = data_type.trim().to_ascii_lowercase();
     let ty = ty.split(['(', ' ']).next().unwrap_or("");
     match ty {

@@ -389,23 +389,29 @@ impl Schema {
 
 /// Model facts read from its source: table, casts, relation targets.
 #[derive(Clone, Debug, Default)]
-struct ModelSource {
-    table: Option<String>,
-    table_declared: bool,
-    table_dynamic: bool,
-    connection: Option<String>,
-    connection_declared: bool,
-    connection_dynamic: bool,
-    casts: Vec<(String, String)>,
+pub struct CapturedModelFacts {
+    pub table: Option<String>,
+    pub table_declared: bool,
+    pub table_dynamic: bool,
+    pub connection: Option<String>,
+    pub connection_declared: bool,
+    pub connection_dynamic: bool,
+    pub primary_key: Option<String>,
+    pub primary_key_declared: bool,
+    pub primary_key_dynamic: bool,
+    pub casts: Vec<(String, String)>,
     /// Relation method → (related class, relation kind) from
     /// `$this->hasMany(Post::class)`.
-    related: BTreeMap<String, (String, String)>,
+    pub related: BTreeMap<String, (String, String)>,
 }
 
-fn model_source(src: &str, class_name: &str) -> ModelSource {
+pub fn captured_model_facts(src: &str, class_name: &str) -> CapturedModelFacts {
+    model_source(src, class_name)
+}
+fn model_source(src: &str, class_name: &str) -> CapturedModelFacts {
     let t = Toks::new(src);
     let imports = Imports::of(&t);
-    let mut out = ModelSource::default();
+    let mut out = CapturedModelFacts::default();
     // The class body.
     let Some(class_at) = (0..t.len())
         .find(|&i| (t.is(i, T::Class) || t.is(i, T::Trait)) && t.text(i + 1) == class_name)
@@ -443,6 +449,11 @@ fn model_source(src: &str, class_name: &str) -> ModelSource {
             out.connection_dynamic =
                 out.connection.is_none() && !t.text(i + 2).eq_ignore_ascii_case("null");
         }
+        if t.is(i, T::Variable) && t.text(i) == "$primaryKey" && t.is(i + 1, T::Eq) {
+            out.primary_key_declared = true;
+            out.primary_key = t.string(i + 2).map(|(s, _)| s);
+            out.primary_key_dynamic = out.primary_key.is_none();
+        }
         if t.is(i, T::Variable) && t.text(i) == "$casts" && t.is(i + 1, T::Eq) {
             out.casts.extend(cast_entries(&t, i + 2, &imports));
         }
@@ -465,7 +476,13 @@ fn model_source(src: &str, class_name: &str) -> ModelSource {
                         && RELATION_METHODS.contains(&t.text(k + 2).to_ascii_lowercase().as_str())
                     {
                         let args = t.args(k + 3);
-                        if let Some(class) = args.first().and_then(|&(s, e)| t.class_constant(s, e))
+                        if let Some(class) = args
+                            .iter()
+                            .find(|&&(s, _)| t.text(s) == "related" && t.is(s + 1, T::Colon))
+                            .or_else(|| args.first().filter(|&&(s, _)| !t.is(s + 1, T::Colon)))
+                            .and_then(|&(s, e)| {
+                                t.class_constant(if t.is(s + 1, T::Colon) { s + 2 } else { s }, e)
+                            })
                         {
                             out.related.insert(
                                 name.to_ascii_lowercase(),
@@ -736,6 +753,60 @@ impl Eloquent {
             cached_schema: RwLock::new(None),
             schema_generation: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    /// Already supplied catalog only; never connects to a DB or loads files.
+    pub fn cached_schema_snapshot(&self) -> Option<Arc<CachedSchema>> {
+        self.cached_schema.read().clone()
+    }
+
+    /// Diagram/capture column lookup from an already frozen migration schema.
+    /// Optional selected cached catalogs remain authoritative, using the exact
+    /// same connection/table validation as ordinary Eloquent column insight.
+    pub fn captured_columns(
+        class: &ClassInfo,
+        table: &str,
+        connection: Option<&str>,
+        schema: &Schema,
+        cached: Option<&CachedSchema>,
+    ) -> Vec<Column> {
+        if let Some(cached) = cached {
+            if cached.tables.len() > 4096 {
+                return Vec::new();
+            }
+            let mut matching = cached
+                .tables
+                .iter()
+                .filter(|t| t.name == table && t.connection.as_deref() == connection);
+            let Some(table) = matching.next() else {
+                return Vec::new();
+            };
+            if matching.next().is_some() || table.columns.len() > 4096 {
+                return Vec::new();
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            let mut columns = Vec::new();
+            for column in &table.columns {
+                if column.name.is_empty() || !seen.insert(&column.name) {
+                    return Vec::new();
+                }
+                let location = column.location.as_ref().unwrap_or(&class.location);
+                columns.push(Column {
+                    name: column.name.clone(),
+                    ty: cached::cached_column_type(&column.data_type),
+                    nullable: column.nullable,
+                    file: location.path.clone(),
+                    range: location.range,
+                });
+            }
+            return columns;
+        }
+        schema
+            .tables
+            .get(table)
+            .filter(|columns| columns.len() <= 4096)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The migrations' schema (re-read when they change; checked at most

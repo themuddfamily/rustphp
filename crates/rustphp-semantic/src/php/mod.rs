@@ -17,6 +17,7 @@ pub mod docs;
 pub mod doctrine;
 pub mod doctrine_diagram;
 pub mod editing;
+pub mod eloquent_diagram;
 pub mod exceptions;
 pub mod frontend;
 pub mod generate;
