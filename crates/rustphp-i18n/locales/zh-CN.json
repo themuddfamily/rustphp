@@ -2998,5 +2998,20 @@
   "Go to super method": "转到超方法",
   "Go to implementations": "转到实现",
   "Open code review comment": "打开代码审查评论",
-  "Show context actions": "显示上下文操作"
+  "Show context actions": "显示上下文操作",
+  "Open a project to configure Twig.": "请打开项目以配置 Twig。",
+  "Twig native intelligence": "Twig 原生代码分析",
+  "Template roots and namespaces come from Symfony configuration and statically resolved Twig loaders.": "模板根目录和命名空间来自 Symfony 配置及静态解析的 Twig 加载器。",
+  "The environment override selects which source configuration is used for completion and navigation. It does not change or run the application.": "环境覆盖设置用于选择代码补全和导航所使用的源配置，不会修改或运行应用程序。",
+  "Environment override": "覆盖环境",
+  "Automatic from project configuration": "根据项目配置自动选择",
+  "Leave empty to follow captured APP_ENV values. Conflicting environment configurations remain unresolved when no environment is known.": "留空以使用捕获的 APP_ENV 值。如果环境未知，存在冲突的环境配置将保持未解析状态。",
+  "Save the open Twig settings document before using this page.": "使用此页面前，请保存已打开的 Twig 设置文档。",
+  "Save Twig settings": "保存 Twig 设置",
+  "Reload Twig settings": "重新加载 Twig 设置",
+  "Project configuration": "项目配置",
+  "Open Twig settings file": "打开 Twig 设置文件",
+  "Twig code style…": "Twig 代码风格…",
+  "Twig settings saved.": "Twig 设置已保存。",
+  "Unreachable project declaration": "不可达的项目声明"
 }

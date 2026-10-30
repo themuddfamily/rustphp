@@ -3012,5 +3012,20 @@
   "Go to super method": "Go to super method",
   "Go to implementations": "Go to implementations",
   "Open code review comment": "Open code review comment",
-  "Show context actions": "Show context actions"
+  "Show context actions": "Show context actions",
+  "Open a project to configure Twig.": "Open a project to configure Twig.",
+  "Twig native intelligence": "Twig native intelligence",
+  "Template roots and namespaces come from Symfony configuration and statically resolved Twig loaders.": "Template roots and namespaces come from Symfony configuration and statically resolved Twig loaders.",
+  "The environment override selects which source configuration is used for completion and navigation. It does not change or run the application.": "The environment override selects which source configuration is used for completion and navigation. It does not change or run the application.",
+  "Environment override": "Environment override",
+  "Automatic from project configuration": "Automatic from project configuration",
+  "Leave empty to follow captured APP_ENV values. Conflicting environment configurations remain unresolved when no environment is known.": "Leave empty to follow captured APP_ENV values. Conflicting environment configurations remain unresolved when no environment is known.",
+  "Save the open Twig settings document before using this page.": "Save the open Twig settings document before using this page.",
+  "Save Twig settings": "Save Twig settings",
+  "Reload Twig settings": "Reload Twig settings",
+  "Project configuration": "Project configuration",
+  "Open Twig settings file": "Open Twig settings file",
+  "Twig code style…": "Twig code style…",
+  "Twig settings saved.": "Twig settings saved.",
+  "Unreachable project declaration": "Unreachable project declaration"
 }

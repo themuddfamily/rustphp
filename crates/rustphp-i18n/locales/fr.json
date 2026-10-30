@@ -3026,5 +3026,20 @@
   "Go to super method": "Aller à la super-méthode",
   "Go to implementations": "Aller aux implémentations",
   "Open code review comment": "Ouvrir le commentaire de revue de code",
-  "Show context actions": "Afficher les actions contextuelles"
+  "Show context actions": "Afficher les actions contextuelles",
+  "Open a project to configure Twig.": "Ouvrez un projet pour configurer Twig.",
+  "Twig native intelligence": "Analyse de code native pour Twig",
+  "Template roots and namespaces come from Symfony configuration and statically resolved Twig loaders.": "Les répertoires racines et les espaces de noms des modèles proviennent de la configuration Symfony et des chargeurs Twig résolus statiquement.",
+  "The environment override selects which source configuration is used for completion and navigation. It does not change or run the application.": "Le remplacement de l’environnement sélectionne la configuration source utilisée pour la complétion et la navigation. Il ne modifie pas et n’exécute pas l’application.",
+  "Environment override": "Remplacer l’environnement",
+  "Automatic from project configuration": "Automatique depuis la configuration du projet",
+  "Leave empty to follow captured APP_ENV values. Conflicting environment configurations remain unresolved when no environment is known.": "Laissez vide pour utiliser les valeurs APP_ENV capturées. Les configurations d’environnement contradictoires restent non résolues si aucun environnement n’est connu.",
+  "Save the open Twig settings document before using this page.": "Enregistrez le document de paramètres Twig ouvert avant d’utiliser cette page.",
+  "Save Twig settings": "Enregistrer les paramètres Twig",
+  "Reload Twig settings": "Recharger les paramètres Twig",
+  "Project configuration": "Configuration du projet",
+  "Open Twig settings file": "Ouvrir le fichier de paramètres Twig",
+  "Twig code style…": "Style de code Twig…",
+  "Twig settings saved.": "Paramètres Twig enregistrés.",
+  "Unreachable project declaration": "Déclaration de projet inaccessible"
 }
