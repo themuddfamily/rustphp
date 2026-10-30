@@ -72,7 +72,8 @@ pub(super) fn poll(app: &mut IdeApp, ctx: &egui::Context) {
     let policy =
         Policy::from_settings(&app.settings.inspections.profiles, root.as_deref(), false).ok();
     let active = root.as_ref().is_some_and(|root| {
-        analysis::enabled(policy.as_ref(), root)
+        !app.settings.power_save_mode
+            && analysis::enabled(policy.as_ref(), root)
             && app
                 .tabs
                 .iter()
@@ -269,6 +270,20 @@ mod tests {
         app.project = None;
         poll(&mut app, &ctx);
         assert!(diagnostics(root, manifest).is_empty());
+    }
+    #[test]
+    fn power_save_retires_dependency_inventory_and_cached_findings() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::write(root.join("composer.json"), "{}").unwrap();
+        let mut app = app(root, "{}");
+        let ctx = egui::Context::default();
+        poll(&mut app, &ctx);
+        put(root, "{}");
+        app.settings.power_save_mode = true;
+        poll(&mut app, &ctx);
+        assert!(app.composer_ui.unused.job.is_none());
+        assert!(diagnostics(root, "{}").is_empty());
     }
     #[test]
     fn complete_background_inventory_publishes_manifest_diagnostics() {
