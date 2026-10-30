@@ -2873,5 +2873,6 @@
   "Container ID:": "コンテナー ID:",
   "Docker daemon endpoint:": "Docker デーモンのエンドポイント:",
   "Workspace folder in container:": "コンテナー内の作業フォルダー:",
-  "full immutable 64-character ID": "変更されない完全な 64 文字の ID"
+  "full immutable 64-character ID": "変更されない完全な 64 文字の ID",
+  "No running PHP services with proven workspace mappings found.": "作業フォルダーのマッピングを確認できる実行中の PHP サービスが見つかりません。"
 }

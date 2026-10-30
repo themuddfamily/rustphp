@@ -2873,5 +2873,6 @@
   "Container ID:": "컨테이너 ID:",
   "Docker daemon endpoint:": "Docker 데몬 엔드포인트:",
   "Workspace folder in container:": "컨테이너 내 작업 폴더:",
-  "full immutable 64-character ID": "변경되지 않는 전체 64자 ID"
+  "full immutable 64-character ID": "변경되지 않는 전체 64자 ID",
+  "No running PHP services with proven workspace mappings found.": "작업 폴더 매핑이 확인된 실행 중인 PHP 서비스를 찾을 수 없습니다."
 }

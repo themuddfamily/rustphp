@@ -2873,5 +2873,6 @@
   "Container ID:": "容器 ID：",
   "Docker daemon endpoint:": "Docker 守护进程端点：",
   "Workspace folder in container:": "容器内的工作区文件夹：",
-  "full immutable 64-character ID": "完整且不可变的 64 字符 ID"
+  "full immutable 64-character ID": "完整且不可变的 64 字符 ID",
+  "No running PHP services with proven workspace mappings found.": "未找到具有已验证工作区映射的运行中 PHP 服务。"
 }

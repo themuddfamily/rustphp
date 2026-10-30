@@ -234,7 +234,8 @@
       "Container ID:",
       "Docker daemon endpoint:",
       "Workspace folder in container:",
-      "full immutable 64-character ID"
+      "full immutable 64-character ID",
+      "No running PHP services with proven workspace mappings found."
     ]
   },
   "additional_keys": [

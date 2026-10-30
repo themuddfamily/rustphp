@@ -2887,5 +2887,6 @@
   "Container ID:": "Container-ID:",
   "Docker daemon endpoint:": "Endpunkt des Docker-Daemons:",
   "Workspace folder in container:": "Arbeitsverzeichnis im Container:",
-  "full immutable 64-character ID": "vollständige unveränderliche ID mit 64 Zeichen"
+  "full immutable 64-character ID": "vollständige unveränderliche ID mit 64 Zeichen",
+  "No running PHP services with proven workspace mappings found.": "Keine laufenden PHP-Dienste mit nachgewiesenen Arbeitsverzeichnis-Zuordnungen gefunden."
 }

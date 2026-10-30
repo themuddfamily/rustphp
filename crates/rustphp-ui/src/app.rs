@@ -14122,6 +14122,7 @@ impl eframe::App for IdeApp {
         self.debug_log_settings_ui(&ctx);
         self.frame_count += 1;
         self.poll_php_servers(&ctx);
+        self.poll_php_dev_environment_imports();
         self.poll_php_quality();
         self.poll_php_web_validation();
         self.poll_php_commit();
