@@ -1141,7 +1141,10 @@ define('APP_ROOT', __DIR__);
             (age.ty.clone(), age.visibility, age.readonly),
             (PhpType::Int, Visibility::Private, true)
         );
-        assert_eq!(user.constant("ROLE").unwrap().ty, PhpType::String);
+        assert_eq!(
+            user.constant("ROLE").unwrap().ty,
+            PhpType::StringLiteral("user".into())
+        );
         assert_eq!(user.constant("LIMIT").unwrap().ty, PhpType::Int);
         assert_eq!(
             user.method("posts").unwrap().return_type.to_string(),
