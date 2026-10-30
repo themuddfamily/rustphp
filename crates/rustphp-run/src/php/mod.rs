@@ -9,6 +9,7 @@
 pub mod configured_server;
 pub mod console_filters;
 pub mod debug_connection;
+pub mod doctrine_migrations;
 pub mod framework_console;
 pub mod imports;
 pub mod interpreter;

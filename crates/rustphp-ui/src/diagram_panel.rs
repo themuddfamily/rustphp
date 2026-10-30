@@ -31,6 +31,7 @@ pub enum DiagramEvent {
 #[derive(Default)]
 pub struct DiagramPanel {
     workspace: workspace::Workspace,
+    source_capture_revision: u64,
     pub title: String,
     pub classes: Vec<DiagramClass>,
     pub show_members: bool,
@@ -51,10 +52,7 @@ pub struct DiagramPanel {
 
 impl DiagramPanel {
     pub fn set(&mut self, title: String, classes: Vec<DiagramClass>) {
-        if let Some(job) = &self.workspace.job {
-            job.cancelled
-                .store(true, std::sync::atomic::Ordering::Release);
-        }
+        self.begin_source_capture();
         self.workspace.issues.clear();
         self.workspace.relations.clear();
         self.workspace.er_source = None;
@@ -456,9 +454,7 @@ impl DiagramPanel {
                 (rects.get(&relation.source), rects.get(&relation.target))
             {
                 let color = match relation.kind {
-                    #[cfg(feature = "python")]
                     models::Kind::ManyToMany => theme.accent,
-                    #[cfg(feature = "python")]
                     models::Kind::OneToOne => Color32::LIGHT_GREEN,
                     _ => theme.text_dim,
                 };
