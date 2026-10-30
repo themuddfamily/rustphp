@@ -2850,7 +2850,7 @@ impl IdeApp {
             let mut st: TextStyle = self.scheme.style(tag);
             ui.label(egui::RichText::new(tag_label(tag)).strong());
             let mut changed = false;
-            ui.horizontal(|ui| {
+            ui.add_enabled_ui(!rustphp_highlight::php_background_only(tag), |ui| {
                 let mut has_fg = st.fg.is_some();
                 if ui.checkbox(&mut has_fg, "Foreground").changed() {
                     st.fg = if has_fg {
@@ -2886,9 +2886,11 @@ impl IdeApp {
                     }
                 }
             });
-            changed |= ui.checkbox(&mut st.bold, "Bold").changed();
-            changed |= ui.checkbox(&mut st.italic, "Italic").changed();
-            changed |= ui.checkbox(&mut st.underline, "Underline").changed();
+            ui.add_enabled_ui(!rustphp_highlight::php_background_only(tag), |ui| {
+                changed |= ui.checkbox(&mut st.bold, "Bold").changed();
+                changed |= ui.checkbox(&mut st.italic, "Italic").changed();
+                changed |= ui.checkbox(&mut st.underline, "Underline").changed();
+            });
             if changed {
                 self.scheme.inherits.remove(&tag);
                 self.scheme.styles.insert(tag, st);

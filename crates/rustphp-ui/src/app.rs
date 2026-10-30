@@ -3552,41 +3552,18 @@ impl IdeApp {
         }
     }
 
-    /// Re-scans the project's Python files for HTTP routes (Flask/FastAPI/Django;
-    /// none in the PHP-only build).
+    /// Re-scans detected PHP frameworks, or the optional Python route providers.
     fn scan_endpoints(&mut self) {
         if self.symfony_endpoints() || self.cms_endpoints() {
             return;
         }
-        if !crate::PYTHON {
-            #[cfg(feature = "python")]
-            {
-                self.endpoints_panel.endpoints = self.laravel_endpoints();
-                self.endpoints_panel.files_scanned = self.laravel_route_files();
-            }
-            #[cfg(not(feature = "python"))]
-            {
-                let routes = self
-                    .project
-                    .as_ref()
-                    .map(|project| {
-                        rustphp_semantic::php::laravel::routes::project_routes(&project.root)
-                    })
-                    .unwrap_or_default();
-                self.endpoints_panel.files_scanned = routes
-                    .iter()
-                    .map(|route| &route.file)
-                    .collect::<std::collections::HashSet<_>>()
-                    .len();
-                self.endpoints_panel.endpoints = routes
-                    .into_iter()
-                    .map(crate::endpoints_panel::Endpoint::from)
-                    .collect();
-            }
+        if !crate::PYTHON || self.laravel_project().is_some() {
+            self.endpoints_panel.endpoints = self.laravel_endpoints();
+            self.endpoints_panel.files_scanned = self.laravel_route_files();
             self.endpoints_panel.scanned = true;
-            #[cfg(feature = "python")]
             return;
         }
+
         #[cfg(feature = "python")]
         {
             let files: Vec<PathBuf> = self
@@ -11246,20 +11223,16 @@ impl IdeApp {
                         }
                         EndpointsEvent::Navigate(p, line) => self.goto_file_line(&p, line),
                         EndpointsEvent::GenerateRequest(e) => {
-                            #[cfg(feature = "python")]
-                            let req = rustphp_semantic::endpoints::http_request(
+                            let req = match rustphp_semantic::endpoint_model::checked_http_request(
                                 &e,
                                 crate::endpoints_panel::base_url(e.framework),
-                            );
-                            #[cfg(not(feature = "python"))]
-                            let req = format!(
-                                "### {} {}\n{} {}/{}\n\n",
-                                e.handler,
-                                e.path,
-                                e.methods.first().map(String::as_str).unwrap_or("GET"),
-                                crate::endpoints_panel::base_url(e.framework).trim_end_matches('/'),
-                                e.path.trim_start_matches('/'),
-                            );
+                            ) {
+                                Ok(request) => request,
+                                Err(error) => {
+                                    self.set_status(error);
+                                    continue;
+                                }
+                            };
                             let path = Settings::config_dir()
                                 .join("scratches")
                                 .join("generated-requests.http");
@@ -11323,11 +11296,16 @@ impl IdeApp {
                             }
                         }
                         EndpointsEvent::OpenInBrowser(e) => {
-                            let url = format!(
-                                "{}{}",
+                            let url = match rustphp_semantic::endpoint_model::browser_url(
+                                &e,
                                 crate::endpoints_panel::base_url(e.framework),
-                                e.path
-                            );
+                            ) {
+                                Ok(url) => url,
+                                Err(error) => {
+                                    self.set_status(error);
+                                    continue;
+                                }
+                            };
                             let opener = if cfg!(target_os = "macos") {
                                 "open"
                             } else if cfg!(windows) {
@@ -11343,11 +11321,16 @@ impl IdeApp {
                             }
                         }
                         EndpointsEvent::CopyUrl(e) => {
-                            let url = format!(
-                                "{}{}",
+                            let url = match rustphp_semantic::endpoint_model::request_url(
+                                &e,
                                 crate::endpoints_panel::base_url(e.framework),
-                                e.path
-                            );
+                            ) {
+                                Ok(url) => url,
+                                Err(error) => {
+                                    self.set_status(error);
+                                    continue;
+                                }
+                            };
                             ui.ctx().copy_text(url.clone());
                             self.set_status(format!("Copied {url}"));
                         }

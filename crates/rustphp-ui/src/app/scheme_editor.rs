@@ -270,12 +270,7 @@ fn external_key_tag(key: &str) -> Option<HighlightTag> {
         .iter()
         .find(|(name, _)| *name == key)
         .map(|(_, tag)| *tag)
-        .or_else(|| {
-            rustphp_highlight::PHP_ATTRIBUTE_KEYS
-                .iter()
-                .find(|(name, _, _)| *name == key)
-                .map(|(_, tag, _)| *tag)
-        })
+        .or_else(|| rustphp_highlight::php_attribute_tag(key))
 }
 fn hex(value: &str) -> Result<Rgb, String> {
     if value.is_empty() || value.len() > 6 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {

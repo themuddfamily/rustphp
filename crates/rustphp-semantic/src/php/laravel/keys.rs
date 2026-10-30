@@ -39,6 +39,17 @@ pub struct LaravelIndex {
 impl LaravelIndex {
     /// Reads the application at `root`.
     pub fn build(root: &Path) -> LaravelIndex {
+        Self::build_with_route_options(
+            root,
+            &BTreeMap::new(),
+            &routes::AttributeRouteOptions::default(),
+        )
+    }
+    pub fn build_with_route_options(
+        root: &Path,
+        overlays: &BTreeMap<PathBuf, std::sync::Arc<str>>,
+        options: &routes::AttributeRouteOptions,
+    ) -> LaravelIndex {
         let mut keys = Vec::new();
         keys.extend(config_keys(root));
         keys.extend(env_keys(root));
@@ -46,7 +57,7 @@ impl LaravelIndex {
         keys.extend(translation_keys(root));
         keys.extend(inertia_keys(root));
         keys.extend(livewire_keys(root));
-        let routes = routes::project_routes(root);
+        let routes = routes::project_routes_with_options(root, overlays, options);
         for route in &routes {
             if let Some(name) = &route.name {
                 keys.push(LaravelKey {
@@ -85,6 +96,26 @@ impl LaravelIndex {
             keys,
             routes,
             container,
+        }
+    }
+
+    pub fn refresh_route_sources(
+        &mut self,
+        overlays: &BTreeMap<PathBuf, std::sync::Arc<str>>,
+        options: &routes::AttributeRouteOptions,
+    ) {
+        self.routes = routes::project_routes_with_options(&self.root, overlays, options);
+        self.keys.retain(|key| key.kind != KeyKind::Route);
+        for route in &self.routes {
+            if let Some(name) = &route.name {
+                self.keys.push(LaravelKey {
+                    kind: KeyKind::Route,
+                    key: name.clone(),
+                    file: route.file.clone(),
+                    range: route.range,
+                    detail: format!("{} /{}", route.methods.join("|"), route.uri),
+                });
+            }
         }
     }
 

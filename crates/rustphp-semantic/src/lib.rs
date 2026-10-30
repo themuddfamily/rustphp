@@ -29,6 +29,7 @@ pub mod doc_blocks;
 pub mod docstrings;
 #[cfg(feature = "python")]
 pub mod edit_helpers;
+pub mod endpoint_model;
 #[cfg(feature = "python")]
 pub mod endpoints;
 #[cfg(feature = "python")]

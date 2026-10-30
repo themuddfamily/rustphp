@@ -97,19 +97,28 @@ pub fn tokens(
             T::PhpClass | T::PhpInterface => (1, 0),
             T::PhpFunction => (2, 3),
             T::PhpFunctionCall => (2, 0),
-            T::PhpMethodCall => (3, 0),
+            T::PhpMethodCall
+            | T::PhpProtectedMethodCall
+            | T::PhpPrivateMethodCall
+            | T::PhpMagicMemberAccess => (3, 0),
             T::PhpStaticMethodCall => (3, 1 << 6),
             T::PhpParameter | T::PhpNamedArgument => (4, 0),
             T::PhpVar | T::PhpVarVar => (5, 0),
             T::PhpThis => (5, 1 << 4),
             T::PhpPredefined => (5, 1 << 4),
             T::PhpConstant => (5, 1 << 2),
-            T::PhpField => (6, 0),
+            T::PhpField | T::PhpProtectedField | T::PhpPrivateField => (6, 0),
             T::PhpStaticField => (6, 1 << 6),
             T::PhpAttribute => (7, 0),
-            T::PhpPrimitiveType | T::PhpDocIdentifier => (1, 0),
+            T::PhpPrimitiveType | T::PhpAliasReference => (1, 0),
+            T::PhpDocIdentifier | T::PhpDocTemplateParameter => (1, 1 << 3),
+            T::PhpDocParameter | T::PhpDocVar => (4, 1 << 3),
+            T::PhpDocProperty => (6, 1 << 3),
+            T::PhpDocMethod => (3, 1 << 3),
+            T::PhpGotoLabel => (5, 0),
+            T::PhpDqlPlaceholder => (4, 0),
             T::PhpComment => (9, 0),
-            T::PhpDocComment | T::PhpDocTag => (9, 1 << 3),
+            T::PhpDocComment | T::PhpDocTag | T::PhpDocMarkup => (9, 1 << 3),
             T::PhpString
             | T::PhpHeredocContent
             | T::PhpHeredocId
