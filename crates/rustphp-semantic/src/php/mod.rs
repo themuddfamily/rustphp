@@ -7,6 +7,7 @@
 pub mod anonymous;
 pub mod blade;
 pub mod blade_symbols;
+pub mod call_hierarchy;
 pub mod cms;
 pub mod completion;
 pub mod create_guard;
