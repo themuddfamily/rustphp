@@ -56,6 +56,8 @@ class QualityRecipes(unittest.TestCase):
             command = recipe.STAGES[stage]
             self.assertEqual(command[command.index('--manifest-path') + 1], 'qa/Cargo.toml')
         self.assertNotIn('--ignored', recipe.STAGES['qa'])
+        qa_command = recipe.STAGES['qa']
+        self.assertIn('--no-fail-fast', qa_command[:qa_command.index('--')])
         self.assertIn('--test-threads=2', recipe.STAGES['qa'])
         self.assertIn('--ignored', recipe.STAGES['corpus'])
         self.assertIn('--test-threads=1', recipe.STAGES['corpus'])

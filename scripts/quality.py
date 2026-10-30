@@ -18,7 +18,7 @@ STAGES = {
     "unit": ["cargo", "test", "--locked", "--workspace", "--no-fail-fast", "--", "--test-threads=2"],
     "docs": ["cargo", "test", "--locked", "--workspace", "--doc", "--", "--test-threads=2"],
     "build": ["cargo", "build", "--locked", "-p", "rustphp", "--bin", "rustphp"],
-    "qa": ["cargo", "test", "--locked", "--manifest-path", "qa/Cargo.toml", "--", "--test-threads=2"],
+    "qa": ["cargo", "test", "--locked", "--manifest-path", "qa/Cargo.toml", "--no-fail-fast", "--", "--test-threads=2"],
     "oracle-valid": ["cargo", "test", "--locked", "-p", "rustphp-syntax", "--test", "corpus", "corpus_stdlib_parses_without_errors", "--", "--ignored", "--test-threads=1"],
     "oracle-mutation": ["cargo", "test", "--locked", "-p", "rustphp-syntax", "--test", "corpus", "corpus_mutated_sources_never_panic", "--", "--ignored", "--test-threads=1"],
     "corpus": ["cargo", "test", "--locked", "--manifest-path", "qa/Cargo.toml", "--test", "parser_sources", "--", "--ignored", "--test-threads=1"],
