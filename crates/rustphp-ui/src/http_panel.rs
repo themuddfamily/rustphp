@@ -662,6 +662,15 @@ impl HttpPanel {
                         events.push(HttpEvent::OpenBrowser(request.url.clone()));
                     }
                 }
+                if let Some(url) = response.symfony_profiler_url() {
+                    if ui
+                        .button(crate::i18n::tr_static("Open Symfony Profiler"))
+                        .on_hover_text(&url)
+                        .clicked()
+                    {
+                        events.push(HttpEvent::OpenBrowser(url));
+                    }
+                }
                 ui.checkbox(&mut self.show_diff, "Diff with previous");
             });
             if self.show_headers {

@@ -2917,5 +2917,6 @@
   "Format configured outer data language": "구성된 외부 데이터 언어 서식 지정",
   "Reindent existing markup and template block lines (changes rendered whitespace)": "기존 마크업 및 템플릿 블록 줄 다시 들여쓰기(렌더링되는 공백이 변경됨)",
   "Outer data indent": "외부 데이터 들여쓰기",
-  "Preserve mode keeps rendered text whitespace. Raw, verbatim and trim-marker regions always stay protected.": "보존 모드는 렌더링되는 텍스트의 공백을 유지합니다. raw, verbatim 및 공백 제거 표시 영역은 항상 보호됩니다."
+  "Preserve mode keeps rendered text whitespace. Raw, verbatim and trim-marker regions always stay protected.": "보존 모드는 렌더링되는 텍스트의 공백을 유지합니다. raw, verbatim 및 공백 제거 표시 영역은 항상 보호됩니다.",
+  "Open Symfony Profiler": "Symfony 프로파일러 열기"
 }
