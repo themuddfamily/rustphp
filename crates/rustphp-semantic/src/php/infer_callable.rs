@@ -40,6 +40,7 @@ impl Analyzer<'_> {
                         });
                         // A reference may change between definition and invocation.
                         let ty = if by_ref {
+                            env.expose(name.clone());
                             env.insert(name.clone(), PhpType::Mixed);
                             PhpType::Mixed
                         } else {
@@ -243,8 +244,10 @@ impl Analyzer<'_> {
                 };
                 if parameter.is_some_and(|p| p.by_ref) {
                     if let Some(value) = argument.value() {
-                        if let Some(name) = var_name(value.syntax()) {
-                            env.insert(name, PhpType::Mixed);
+                        if let Some(place) = references::place(value.syntax()) {
+                            env.invalidate_place(&place);
+                        } else {
+                            env.unknown_binding();
                         }
                     }
                 }

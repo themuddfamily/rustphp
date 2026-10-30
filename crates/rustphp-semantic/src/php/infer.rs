@@ -55,13 +55,17 @@ mod symbols;
 pub use symbols::SymbolEffects;
 
 /// Variable (and `$var->prop` path) types.
-pub type Env = FxHashMap<String, PhpType>;
+#[path = "infer_references.rs"]
+mod references;
+pub use references::Env;
 
 /// What the walk of one body found.
 #[derive(Clone, Debug, Default)]
 pub struct BodyTypes {
     /// The type of each evaluated expression node, by range and kind.
     pub exprs: FxHashMap<(TextRange, u16), PhpType>,
+    /// Actual pre-access receivers, independent of assignment postconditions.
+    pub offset_receivers: FxHashMap<TextRange, PhpType>,
     /// The types of `return` statements.
     pub returns: Vec<PhpType>,
     /// The environment at the end of each statement (for completion of
@@ -166,6 +170,7 @@ pub fn merge(envs: impl IntoIterator<Item = Option<Env>>) -> Option<Env> {
         // types it has where it is defined.
         out.insert(k.clone(), PhpType::union(types));
     }
+    out.merge_references(&envs);
     Some(out)
 }
 
@@ -389,8 +394,18 @@ impl<'a> Analyzer<'a> {
                     self.record_type((v.text_range(), parent.kind().raw()), ty.clone());
                 }
             }
-            env.insert(name, ty);
+            if p.by_ref() {
+                env.expose(name.clone());
+            }
+            env.declare(name, ty);
         }
+        let referenced: Vec<_> = func
+            .params()
+            .filter(|param| param.by_ref())
+            .filter_map(|param| param.name())
+            .take(64)
+            .collect();
+        env.possible_aliases(&referenced);
         if let Some(class) = &self.class {
             if !self.this_disabled {
                 env.insert("this".into(), class.self_type());
@@ -460,11 +475,7 @@ impl<'a> Analyzer<'a> {
         let result = result.map(|mut env| {
             self.apply_doc_vars(node, &mut env);
             if self.symbol_aliases {
-                for (name, ty) in env.iter_mut() {
-                    if name != "this" {
-                        *ty = PhpType::Mixed;
-                    }
-                }
+                env.invalidate_where(|name| name != "this");
             }
             env
         });
@@ -597,7 +608,9 @@ impl<'a> Analyzer<'a> {
             N::GlobalStmt => {
                 for e in exprs(node) {
                     if let Some(name) = var_name(&e) {
-                        env.insert(name, PhpType::Mixed);
+                        env.unknown_binding();
+                        env.expose(name.clone());
+                        env.declare(name, PhpType::Mixed);
                     }
                 }
                 Some(env)
@@ -634,6 +647,14 @@ impl<'a> Analyzer<'a> {
                                     self.cached_expressions.remove(&key);
                                 }
                                 return None;
+                            }
+                            if let Some(place) = references::place(&e) {
+                                env.unset_place(&place);
+                                if place.root == "GLOBALS" {
+                                    env.unknown_binding();
+                                }
+                            } else if kind(&e) == Some(N::VariableVariable) {
+                                env.unknown_binding();
                             }
                             if !self.unset_array(&e, &mut env) {
                                 if let Some(key) = place_key(&e) {
@@ -1245,6 +1266,12 @@ impl<'a> Analyzer<'a> {
                 if base == PhpType::Never {
                     return PhpType::Never;
                 }
+                let range = node.text_range();
+                let captured = self.out.offset_receivers.get(&range).cloned().map_or_else(
+                    || base.clone(),
+                    |prior| PhpType::union([prior, base.clone()]),
+                );
+                self.out.offset_receivers.insert(range, captured);
                 let key = if let Some(index) = parts.get(1) {
                     let ty = self.expr(index, env);
                     if ty == PhpType::Never {
@@ -1277,6 +1304,7 @@ impl<'a> Analyzer<'a> {
                         return t.clone();
                     }
                 }
+                env.invalidate_exposed();
                 let ty = match member.as_ref().filter(|m| kind(m) == Some(N::Identifier)) {
                     Some(m) => {
                         let name = m.text().to_string();
@@ -1419,6 +1447,7 @@ impl<'a> Analyzer<'a> {
                 if arg_types.contains(&PhpType::Never) {
                     return PhpType::Never;
                 }
+                env.invalidate_exposed();
                 let ty = match member.as_ref().filter(|m| kind(m) == Some(N::Identifier)) {
                     Some(m) => {
                         let name = m.text().to_string();
@@ -1429,9 +1458,21 @@ impl<'a> Analyzer<'a> {
                         if let Some(member) =
                             self.db.member(&receiver, MemberKind::Method, name.trim())
                         {
+                            env.invalidate_exposed();
+                            if let Some(method) = &member.method {
+                                env.invalidate_contained_references(node);
+                                self.invalidate_argument_references(node, &method.params, env);
+                            }
                             if self.declared_no_return(&member.location, &called) {
                                 return PhpType::Never;
                             }
+                        }
+                        if self
+                            .db
+                            .member(&receiver, MemberKind::Method, name.trim())
+                            .is_none()
+                        {
+                            self.invalidate_unknown_arguments(node, env);
                         }
                         match self
                             .db
@@ -1450,7 +1491,10 @@ impl<'a> Analyzer<'a> {
                             None => self.call_member(&receiver, name.trim(), &arg_types, node, env),
                         }
                     }
-                    None => PhpType::Mixed,
+                    None => {
+                        self.invalidate_unknown_arguments(node, env);
+                        PhpType::Mixed
+                    }
                 };
                 if k == N::NullsafeMethodCall && obj_ty.is_nullable() && ty.is_known() {
                     PhpType::nullable(ty)
@@ -1489,9 +1533,21 @@ impl<'a> Analyzer<'a> {
                         if let Some(member) =
                             self.db.member(&class_ty, MemberKind::Method, name.trim())
                         {
+                            env.invalidate_exposed();
+                            if let Some(method) = &member.method {
+                                env.invalidate_contained_references(node);
+                                self.invalidate_argument_references(node, &method.params, env);
+                            }
                             if self.declared_no_return(&member.location, &called) {
                                 return PhpType::Never;
                             }
+                        }
+                        if self
+                            .db
+                            .member(&class_ty, MemberKind::Method, name.trim())
+                            .is_none()
+                        {
+                            self.invalidate_unknown_arguments(node, env);
                         }
                         match self
                             .db
@@ -1510,7 +1566,10 @@ impl<'a> Analyzer<'a> {
                             None => self.call_member(&class_ty, name.trim(), &arg_types, node, env),
                         }
                     }
-                    None => PhpType::Mixed,
+                    None => {
+                        self.invalidate_unknown_arguments(node, env);
+                        PhpType::Mixed
+                    }
                 }
             }
             N::NewExpr => {
@@ -1522,6 +1581,7 @@ impl<'a> Analyzer<'a> {
                     if arguments.contains(&PhpType::Never) {
                         return PhpType::Never;
                     }
+                    self.invalidate_unknown_arguments(&anon, env);
                     return anon
                         .children()
                         .find(|child| kind(child) == Some(N::ExtendsClause))
@@ -1550,13 +1610,24 @@ impl<'a> Analyzer<'a> {
                 if self.arg_types(node, env).contains(&PhpType::Never) {
                     return PhpType::Never;
                 }
+                env.invalidate_exposed();
                 if let Some(constructor) = self.db.member(&ty, MemberKind::Method, "__construct") {
+                    if let Some(method) = &constructor.method {
+                        env.invalidate_contained_references(node);
+                        self.invalidate_argument_references(node, &method.params, env);
+                    }
                     if self.declared_no_return(
                         &constructor.location,
                         &super::meta::Called::Method(ty.clone(), "__construct".into()),
                     ) {
                         return PhpType::Never;
                     }
+                } else if ty
+                    .class_names()
+                    .iter()
+                    .any(|name| self.db.class(name).is_none())
+                {
+                    self.invalidate_unknown_arguments(node, env);
                 }
                 ty
             }
@@ -1692,6 +1763,9 @@ impl<'a> Analyzer<'a> {
                 if self.arg_types(node, env).contains(&PhpType::Never) {
                     return PhpType::Never;
                 }
+                if matches!(k, N::IncludeExpr | N::EvalExpr) {
+                    env.unknown_binding();
+                }
                 PhpType::Mixed
             }
             N::PrintExpr => {
@@ -1711,6 +1785,14 @@ impl<'a> Analyzer<'a> {
         let mut facts = super::types::ArrayFacts::empty();
         for item in node.children().filter(|c| kind(c) == Some(N::ArrayItem)) {
             let parts = exprs(&item);
+            if tok(&item, T::AmpersandFollowedByVarOrVararg)
+                || tok(&item, T::AmpersandNotFollowedByVarOrVararg)
+            {
+                env.unknown_binding();
+                if let Some(name) = parts.last().and_then(var_name) {
+                    env.expose(name);
+                }
+            }
             if tok(&item, T::DoubleArrow) && parts.len() == 2 {
                 let key = self.expr(&parts[0], env);
                 if key == PhpType::Never {
@@ -1964,6 +2046,49 @@ impl<'a> Analyzer<'a> {
             }
             return PhpType::Never;
         }
+        if ast::AssignExpr::cast(node.clone()).is_some_and(|assignment| assignment.by_ref()) {
+            match (
+                self.reference_place(target, env),
+                self.reference_place(value, env),
+            ) {
+                (Some(left), Some(right)) => {
+                    env.bind(left, right);
+                }
+                _ => {
+                    env.unknown_binding();
+                    if let Some(name) = var_name(target) {
+                        env.declare(name, PhpType::Mixed);
+                    }
+                }
+            }
+            for key in cache {
+                self.cached_expressions.remove(&key);
+            }
+            let ty = references::place(target)
+                .map(|place| env.reference_value(&place))
+                .unwrap_or(PhpType::Mixed);
+            self.record_type((target.text_range(), target.kind().raw()), ty.clone());
+            self.record_type((value.text_range(), value.kind().raw()), ty.clone());
+            return references::place(target)
+                .map(|place| env.reference_value(&place))
+                .unwrap_or(PhpType::Mixed);
+        }
+        if op == Some(T::Eq) {
+            if let (Some(target_place), Some(source_place)) =
+                (references::place(target), references::place(value))
+            {
+                if env.same_cell(&target_place, &source_place) {
+                    for key in cache {
+                        self.cached_expressions.remove(&key);
+                    }
+                    self.record_type((target.text_range(), target.kind().raw()), value_ty.clone());
+                    return value_ty;
+                }
+                if !env.nested_references(&source_place).is_empty() {
+                    env.unknown_binding();
+                }
+            }
+        }
         let ty = match op {
             Some(T::Eq) | None => value_ty,
             Some(T::ConcatEqual) => PhpType::String,
@@ -2027,10 +2152,18 @@ impl<'a> Analyzer<'a> {
             Some(N::Variable) => {
                 if let Some(name) = var_name(target) {
                     self.record_type(range_kind, ty.clone());
-                    env.insert(name, ty);
+                    env.replace(name, ty);
                 }
             }
             Some(N::ArrayDimFetch) => {
+                if let Some(place) = references::place(target) {
+                    if place.root == "GLOBALS" {
+                        env.unknown_binding();
+                    }
+                    env.write_place(&place, ty.clone());
+                    self.record_type(range_kind, ty);
+                    return true;
+                }
                 let parts = exprs(target);
                 if let Some(base) = parts.first() {
                     if let Some(key) = place_key(base) {
@@ -2091,6 +2224,11 @@ impl<'a> Analyzer<'a> {
             Some(N::ArrayExpr | N::ListExpr) => {
                 for item in target.children().filter(|c| kind(c) == Some(N::ArrayItem)) {
                     let parts = exprs(&item);
+                    if tok(&item, T::AmpersandFollowedByVarOrVararg)
+                        || tok(&item, T::AmpersandNotFollowedByVarOrVararg)
+                    {
+                        env.unknown_binding();
+                    }
                     let keyed = tok(&item, T::DoubleArrow);
                     let (key, value) = if keyed {
                         (
@@ -2123,6 +2261,12 @@ impl<'a> Analyzer<'a> {
                 }
             }
             _ => {
+                if matches!(
+                    kind(target),
+                    Some(N::VariableVariable | N::StaticPropertyFetch)
+                ) {
+                    env.unknown_binding();
+                }
                 let mut scratch = env.clone();
                 if self.expr(target, &mut scratch) == PhpType::Never {
                     return false;
@@ -2143,7 +2287,9 @@ impl<'a> Analyzer<'a> {
                     // By-reference arguments (`preg_match($p, $s, $m)`)
                     // define variables.
                     if let Some(name) = var_name(&e) {
-                        env.entry(name).or_insert(PhpType::Mixed);
+                        if !env.contains_key(&name) {
+                            env.insert(name, PhpType::Mixed);
+                        }
                     }
                     let ty = self.expr(&e, env);
                     let terminal = ty == PhpType::Never;
@@ -2175,14 +2321,19 @@ impl<'a> Analyzer<'a> {
         if arg_types.contains(&PhpType::Never) {
             return PhpType::Never;
         }
+        env.invalidate_exposed();
         if let Some(ty) = callable {
             return match &ty {
                 PhpType::CallableSignature(_) | PhpType::Union(_) => {
+                    env.invalidate_contained_references(node);
                     self.invalidate_callable_references(&ty, node, env);
                     self.invoke_callable(&ty, node, &arg_types)
                 }
                 PhpType::Named { .. } => self.call_member(&ty, "__invoke", &arg_types, node, env),
-                _ => PhpType::Mixed,
+                _ => {
+                    self.invalidate_unknown_arguments(node, env);
+                    PhpType::Mixed
+                }
             };
         }
         let text = name_text(&callee);
@@ -2203,6 +2354,7 @@ impl<'a> Analyzer<'a> {
         }
         let literal = first_arg_literal(node);
         let Some(func) = self.db.first_function(&candidates) else {
+            self.invalidate_unknown_arguments(node, env);
             // Functions the extensions know without a declaration.
             return candidates
                 .iter()
@@ -2216,6 +2368,7 @@ impl<'a> Analyzer<'a> {
                 })
                 .unwrap_or(PhpType::Mixed);
         };
+        env.invalidate_contained_references(node);
         self.invalidate_argument_references(node, &func.params, env);
         if self.declared_no_return(
             &func.location,
@@ -2315,13 +2468,16 @@ impl<'a> Analyzer<'a> {
             self.invalidate_callable_references(receiver, call, env);
             return self.invoke_callable(receiver, call, args);
         }
+        env.invalidate_exposed();
         let Some(member) = self.db.member(receiver, MemberKind::Method, name) else {
+            self.invalidate_unknown_arguments(call, env);
             // `__call` / `__callStatic` answer unknown methods.
             return PhpType::Mixed;
         };
         let Some(method) = &member.method else {
             return member.ty;
         };
+        env.invalidate_contained_references(call);
         self.invalidate_argument_references(call, &method.params, env);
         if self.declared_no_return(
             &method.location,

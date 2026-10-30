@@ -59,9 +59,7 @@ fn coalesce(edges: Vec<Edge>) -> Vec<Edge> {
 }
 
 pub(super) fn widen(mut env: Env) -> Env {
-    for ty in env.values_mut() {
-        *ty = PhpType::Mixed;
-    }
+    env.invalidate_where(|_| true);
     env
 }
 
@@ -69,11 +67,7 @@ pub(super) fn widen(mut env: Env) -> Env {
 /// the variable always has the type of the branch where it was assigned.
 pub(super) fn join(a: Env, b: Env) -> Env {
     let mut merged = merge([Some(a.clone()), Some(b.clone())]).unwrap_or_default();
-    for (key, ty) in merged.iter_mut() {
-        if !a.contains_key(key) || !b.contains_key(key) {
-            *ty = PhpType::Mixed;
-        }
-    }
+    merged.invalidate_where(|key| !a.contains_key(key) || !b.contains_key(key));
     merged
 }
 
@@ -434,7 +428,21 @@ impl Analyzer<'_> {
                         }
                     }
                     if let Some(target) = expressions.get(if keyed { 2 } else { 1 }) {
-                        if !self.assign_to(target, value.clone(), &mut entry) {
+                        let by_reference = tok(node, T::AmpersandFollowedByVarOrVararg)
+                            || tok(node, T::AmpersandNotFollowedByVarOrVararg);
+                        if by_reference {
+                            match (
+                                references::place(target),
+                                expressions.first().and_then(references::place),
+                            ) {
+                                (Some(left), Some(mut source)) => {
+                                    source.keys.push(references::ReferenceKey::Any);
+                                    entry.bind(left.clone(), source);
+                                    entry.write_place(&left, value.clone());
+                                }
+                                _ => entry.unknown_binding(),
+                            }
+                        } else if !self.assign_to(target, value.clone(), &mut entry) {
                             return merge(exits);
                         }
                     }

@@ -270,7 +270,7 @@ impl Analyzer<'_> {
         if unknown || fields.is_none() {
             effects.dynamic_writes = unknown || mode != Some(6);
             if unknown || mode != Some(1) {
-                for (name, ty) in env.iter_mut() {
+                env.invalidate_where(|name| {
                     let targeted = if !unknown && matches!(mode, Some(3 | 5)) {
                         prefix
                             .as_ref()
@@ -278,10 +278,8 @@ impl Analyzer<'_> {
                     } else {
                         true
                     };
-                    if targeted {
-                        *ty = PhpType::Mixed;
-                    }
-                }
+                    targeted
+                });
             }
         } else {
             let mode = mode.unwrap();
@@ -323,9 +321,7 @@ impl Analyzer<'_> {
         }
         if flags.is_none_or(|f| f & 256 != 0) {
             self.symbol_aliases = true;
-            for ty in env.values_mut() {
-                *ty = PhpType::Mixed;
-            }
+            env.unknown_binding();
         }
         self.record_symbol_effects(node.text_range(), effects);
         Some(PhpType::Int)
