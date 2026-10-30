@@ -95,6 +95,7 @@ mod laravel_ui;
 mod php_config_ui;
 mod php_orm_ui;
 mod php_profiler_ui;
+mod template_format_ui;
 mod template_php_ui;
 pub(crate) use composer_ui::{composer_json_diagnostics, composer_unused_revision};
 #[cfg(test)]
@@ -5185,6 +5186,9 @@ impl IdeApp {
 
     /// Ctrl+Alt+L: PEP 8 / Black-style reformat of the selection or the whole file.
     fn reformat_code(&mut self) {
+        if self.template_reformat_active(true) {
+            return;
+        }
         self.reconcile_document_markers();
         let Some(index) = self.active.filter(|&i| i < self.tabs.len()) else {
             return;
