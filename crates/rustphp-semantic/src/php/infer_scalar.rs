@@ -98,7 +98,7 @@ impl Analyzer<'_> {
     }
 }
 
-pub(super) fn integer_arithmetic(a: &PhpType, b: &PhpType, operator: T) -> Option<PhpType> {
+pub(in crate::php) fn integer_arithmetic(a: &PhpType, b: &PhpType, operator: T) -> Option<PhpType> {
     let (min_a, max_a) = a.integer_bounds()?;
     let (min_b, max_b) = b.integer_bounds()?;
     let (min_a, max_a) = (
