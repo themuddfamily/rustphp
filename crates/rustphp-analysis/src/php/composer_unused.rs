@@ -1,9 +1,9 @@
 //! Opt-in, evidence-only project-wide Composer usage inspection. No project
 //! code is executed. Missing, unstable or bounded-out inventories yield None,
 //! never a successful empty usage set that could label dependencies unused.
-use super::{is_platform, object_span};
+use super::{dependency_ranges, is_platform};
 use crate::inspections::{infrastructure::Policy, Problem};
-use rustphp_core::{CancellationToken, Diagnostic, Severity, TextRange, TextSize};
+use rustphp_core::{CancellationToken, Diagnostic, Severity};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -637,7 +637,7 @@ pub fn inspect(snapshot: &Snapshot, token: &CancellationToken) -> Option<Vec<Pro
     let json: Value = serde_json::from_str(&snapshot.manifest).ok()?;
     let mut out = Vec::new();
     for section in ["require", "require-dev"] {
-        let Some((start, end)) = object_span(&snapshot.manifest, section) else {
+        let Some(ranges) = dependency_ranges(&snapshot.manifest, section) else {
             continue;
         };
         for name in names(json.get(section)) {
@@ -654,11 +654,8 @@ pub fn inspect(snapshot: &Snapshot, token: &CancellationToken) -> Option<Vec<Pro
             if owners.is_empty() || owners.iter().any(|i| used.contains(i)) {
                 continue;
             }
-            let offset = snapshot.manifest[start..end]
-                .to_ascii_lowercase()
-                .find(&format!("\"{name}\""))?
-                + start;
-            out.push(Problem { diagnostic: Diagnostic::new(TextRange::at(TextSize::from(offset as u32), TextSize::from((name.len() + 2) as u32)), Severity::WeakWarning, ID, format!("No statically found usages of '{name}' in the complete project snapshot; dynamic or framework usage may still require this dependency")), fixes: Vec::new() });
+            let &range = ranges.get(&name)?;
+            out.push(Problem { diagnostic: Diagnostic::new(range, Severity::WeakWarning, ID, format!("No statically found usages of '{name}' in the complete project snapshot; dynamic or framework usage may still require this dependency")), fixes: Vec::new() });
         }
     }
     token.check().ok()?;

@@ -390,3 +390,73 @@ fn published_vendor_resource_links_retain_owner_without_hiding_unrelated_package
     assert_eq!(findings.len(), 1);
     assert!(findings[0].diagnostic.message.contains("acme/unused"));
 }
+
+#[test]
+fn unused_ranges_resolve_only_root_sections_and_preserve_escaped_key_spelling() {
+    let mut fixture = Fixture::new(vec![package("acme/lib", "Acme\\")], &["acme/lib"]);
+    fixture.manifest =
+        r#"{"extra":{"require":{"different/pkg":"*"}},"\u0072equire":{"\u0061cme\/lib":"*"}}"#
+            .into();
+    std::fs::write(fixture.root().join("composer.json"), &fixture.manifest).unwrap();
+    let findings = fixture.findings(&BTreeMap::new()).unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(
+        &fixture.manifest[findings[0].diagnostic.range],
+        r#""\u0061cme\/lib""#
+    );
+    assert_eq!(
+        serde_json::from_str::<String>(&fixture.manifest[findings[0].diagnostic.range]).unwrap(),
+        "acme/lib"
+    );
+    assert!(
+        usize::from(findings[0].diagnostic.range.start())
+            > fixture.manifest.find(r#""\u0072equire""#).unwrap()
+    );
+    assert!(findings[0].fixes.is_empty());
+}
+
+#[test]
+fn shared_manifest_checks_use_root_dependency_keys_not_nested_or_value_strings() {
+    let fixture = Fixture::new(Vec::new(), &[]);
+    let manifest = r#"{"extra":{"require":{"acme/lib":"nested"}},"\u0072equire":{"\u0061cme\/lib":"*"},"require-dev":{"other/pkg":"*"}}"#;
+    let findings = super::super::inspect_composer_json(fixture.root(), manifest);
+    assert_eq!(findings.len(), 2);
+    let dependency = findings
+        .iter()
+        .find(|p| p.diagnostic.message.contains("acme/lib"))
+        .unwrap();
+    assert_eq!(
+        &manifest[dependency.diagnostic.range],
+        r#""\u0061cme\/lib""#
+    );
+    assert!(
+        usize::from(dependency.diagnostic.range.start())
+            > manifest.find(r#""\u0072equire""#).unwrap()
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.root().join("composer.json")).unwrap(),
+        fixture.manifest
+    );
+    let source = r#"{"extra":{"require":{"acme/lib":"*"}},"require":{"acme/lib":"*"}}"#;
+    let ranges = super::super::dependency_ranges(source, "require").unwrap();
+    assert_eq!(
+        usize::from(ranges["acme/lib"].start()),
+        source.rfind("\"acme/lib\"").unwrap()
+    );
+}
+
+#[test]
+fn root_span_mapping_handles_duplicate_decoded_keys_and_bounded_nesting() {
+    let manifest =
+        r#"{"require":{"old/pkg":"*"},"\u0072equire":{"a\/b":"value mentions \"a/b\""}}"#;
+    let ranges = super::super::dependency_ranges(manifest, "require").unwrap();
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(&manifest[ranges["a/b"]], r#""a\/b""#);
+    assert!(!ranges.contains_key("old/pkg"));
+    let nested = format!(
+        "{{\"extra\":{}0{},\"require\":{{\"acme/lib\":\"*\"}}}}",
+        "[".repeat(65),
+        "]".repeat(65)
+    );
+    assert!(super::super::dependency_ranges(&nested, "require").is_none());
+}

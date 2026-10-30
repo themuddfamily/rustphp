@@ -7,7 +7,7 @@
 //! package-name and version-constraint validation lives in
 //! `rustphp_packages::composer::editing::validate`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rustphp_core::{Diagnostic, Severity, TextRange, TextSize};
@@ -258,49 +258,153 @@ impl Cx<'_> {
     }
 }
 
-/// The `"key": { … }` object span of a top-level key in JSON text (the braces' range).
-fn object_span(text: &str, key: &str) -> Option<(usize, usize)> {
-    let needle = format!("\"{key}\"");
-    let mut from = 0;
-    while let Some(i) = text[from..].find(&needle) {
-        let at = from + i + needle.len();
-        let rest = text[at..].trim_start();
-        if let Some(rest) = rest.strip_prefix(':') {
-            let rest_trim = rest.trim_start();
-            if rest_trim.starts_with('{') {
-                let open = text.len() - rest_trim.len();
-                let mut depth = 0;
-                let mut in_string = false;
-                let mut escaped = false;
-                for (j, c) in text[open..].char_indices() {
-                    if in_string {
-                        if escaped {
-                            escaped = false;
-                        } else if c == '\\' {
-                            escaped = true;
-                        } else if c == '"' {
-                            in_string = false;
-                        }
-                        continue;
-                    }
-                    match c {
-                        '"' => in_string = true,
-                        '{' => depth += 1,
-                        '}' => {
-                            depth -= 1;
-                            if depth == 0 {
-                                return Some((open, open + j + 1));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                return None;
+/// Exact quoted dependency-key ranges in a decoded top-level section. This
+/// deliberately does not search nested objects or infer ranges from decoded
+/// string lengths: JSON escapes can change both spellings and byte lengths.
+fn dependency_ranges(text: &str, section: &str) -> Option<BTreeMap<String, TextRange>> {
+    if text.len() > 2 * 1024 * 1024
+        || !serde_json::from_str::<serde_json::Value>(text)
+            .ok()?
+            .is_object()
+    {
+        return None;
+    }
+    struct Cursor<'a> {
+        text: &'a str,
+        at: usize,
+    }
+    impl Cursor<'_> {
+        fn whitespace(&mut self) {
+            while self
+                .text
+                .as_bytes()
+                .get(self.at)
+                .is_some_and(u8::is_ascii_whitespace)
+            {
+                self.at += 1;
             }
         }
-        from = at;
+        fn eat(&mut self, byte: u8) -> Option<()> {
+            self.whitespace();
+            if self.text.as_bytes().get(self.at) != Some(&byte) {
+                return None;
+            }
+            self.at += 1;
+            Some(())
+        }
+        fn string(&mut self) -> Option<(String, TextRange)> {
+            self.whitespace();
+            let start = self.at;
+            self.eat(b'"')?;
+            loop {
+                match *self.text.as_bytes().get(self.at)? {
+                    b'\\' => self.at += 2,
+                    b'"' => {
+                        self.at += 1;
+                        let value = serde_json::from_str(&self.text[start..self.at]).ok()?;
+                        return Some((
+                            value,
+                            TextRange::new(
+                                TextSize::from(start as u32),
+                                TextSize::from(self.at as u32),
+                            ),
+                        ));
+                    }
+                    _ => self.at += 1,
+                }
+            }
+        }
+        fn value(&mut self) -> Option<()> {
+            self.whitespace();
+            match *self.text.as_bytes().get(self.at)? {
+                b'"' => {
+                    self.string()?;
+                }
+                b'{' | b'[' => {
+                    let mut closers = Vec::new();
+                    loop {
+                        match *self.text.as_bytes().get(self.at)? {
+                            b'"' => {
+                                self.string()?;
+                                continue;
+                            }
+                            b'{' => closers.push(b'}'),
+                            b'[' => closers.push(b']'),
+                            b'}' | b']' => {
+                                if closers.pop()? != self.text.as_bytes()[self.at] {
+                                    return None;
+                                }
+                                if closers.is_empty() {
+                                    self.at += 1;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        if closers.len() > 64 {
+                            return None;
+                        }
+                        self.at += 1;
+                    }
+                }
+                _ => {
+                    let start = self.at;
+                    while self.text.as_bytes().get(self.at).is_some_and(|b| {
+                        !b.is_ascii_whitespace() && !matches!(*b, b',' | b'}' | b']')
+                    }) {
+                        self.at += 1;
+                    }
+                    if start == self.at {
+                        return None;
+                    }
+                }
+            }
+            Some(())
+        }
+        fn dependencies(&mut self) -> Option<BTreeMap<String, TextRange>> {
+            self.eat(b'{')?;
+            let mut keys = BTreeMap::new();
+            loop {
+                self.whitespace();
+                if self.text.as_bytes().get(self.at) == Some(&b'}') {
+                    self.at += 1;
+                    return Some(keys);
+                }
+                let (key, range) = self.string()?;
+                self.eat(b':')?;
+                self.value()?;
+                keys.insert(key.to_ascii_lowercase(), range);
+                self.whitespace();
+                if self.text.as_bytes().get(self.at) != Some(&b'}') {
+                    self.eat(b',')?;
+                }
+            }
+        }
     }
-    None
+    let mut cursor = Cursor { text, at: 0 };
+    cursor.eat(b'{')?;
+    let mut found = None;
+    loop {
+        cursor.whitespace();
+        if cursor.text.as_bytes().get(cursor.at) == Some(&b'}') {
+            return found;
+        }
+        let (key, _) = cursor.string()?;
+        cursor.eat(b':')?;
+        cursor.whitespace();
+        if key == section && cursor.text.as_bytes().get(cursor.at) == Some(&b'{') {
+            found = Some(cursor.dependencies()?);
+        } else {
+            if key == section {
+                found = None;
+            }
+            cursor.value()?;
+        }
+        cursor.whitespace();
+        if cursor.text.as_bytes().get(cursor.at) != Some(&b'}') {
+            cursor.eat(b',')?;
+        }
+    }
 }
 
 fn is_platform(name: &str) -> bool {
@@ -331,7 +435,7 @@ pub fn inspect_composer_json(root: &Path, text: &str) -> Vec<Problem> {
         .collect();
     let vendor_exists = facts.vendor_dir.is_dir();
     for section in ["require", "require-dev"] {
-        let Some((start, end)) = object_span(text, section) else {
+        let Some(ranges) = dependency_ranges(text, section) else {
             continue;
         };
         let names = if section == "require" {
@@ -345,17 +449,9 @@ pub fn inspect_composer_json(root: &Path, text: &str) -> Vec<Problem> {
             if is_platform(name) {
                 continue;
             }
-            let Some(rel) = text[start..end]
-                .to_ascii_lowercase()
-                .find(&format!("\"{name}\""))
-            else {
+            let Some(&range) = ranges.get(name) else {
                 continue;
             };
-            let at = start + rel;
-            let range = TextRange::at(
-                TextSize::from(at as u32),
-                TextSize::from(name.len() as u32 + 2),
-            );
             if !locked.contains(name) {
                 out.push(Problem {
                     diagnostic: Diagnostic::new(
