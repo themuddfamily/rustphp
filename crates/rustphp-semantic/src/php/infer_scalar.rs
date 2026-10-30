@@ -7,12 +7,12 @@ impl Analyzer<'_> {
         operator: T,
         env: &Env,
     ) -> Option<(Env, Env)> {
-        let (place, other, flipped) = if place_key(a).is_some() {
+        let (place, other, flipped) = if self.variable_place_key(a, env).is_some() {
             (a, b, false)
         } else {
             (b, a, true)
         };
-        let key = place_key(place)?;
+        let key = self.variable_place_key(place, env)?;
         let literal = ast::Expr::cast(other.clone())
             .map(|expression| super::super::model::literal_type(&expression))?;
         let current = self.place_type(place, &key, env);
@@ -87,8 +87,13 @@ impl Analyzer<'_> {
         };
         let mut positive = env.clone();
         let mut negative = env.clone();
-        positive.insert(key.clone(), yes);
-        negative.insert(key, no);
+        positive.refine(key.clone(), yes);
+        negative.refine(key.clone(), no);
+        if operator == T::IsIdentical {
+            positive.set_definition(key, DefinitionState::Defined);
+        } else if operator == T::IsNotIdentical {
+            negative.set_definition(key, DefinitionState::Defined);
+        }
         Some((positive, negative))
     }
 }

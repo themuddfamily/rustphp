@@ -27,6 +27,9 @@ pub struct Env {
     may: BTreeSet<(ReferencePlace, ReferencePlace)>,
     exposed: BTreeSet<String>,
     unknown: bool,
+    definitions: FxHashMap<String, DefinitionState>,
+    unknown_symbols: bool,
+    preserve_definitions: bool,
 }
 impl Deref for Env {
     type Target = FxHashMap<String, PhpType>;
@@ -36,10 +39,11 @@ impl Deref for Env {
 }
 impl FromIterator<(String, PhpType)> for Env {
     fn from_iter<T: IntoIterator<Item = (String, PhpType)>>(items: T) -> Self {
-        Self {
-            values: items.into_iter().collect(),
-            ..Default::default()
+        let mut env = Self::default();
+        for (name, ty) in items {
+            env.insert(name, ty);
         }
+        env
     }
 }
 impl IntoIterator for Env {
@@ -64,6 +68,51 @@ fn pair(a: ReferencePlace, b: ReferencePlace) -> (ReferencePlace, ReferencePlace
     }
 }
 impl Env {
+    pub fn definition(&self, name: &str) -> DefinitionState {
+        self.definitions
+            .get(name)
+            .copied()
+            .unwrap_or(if self.unknown_symbols {
+                DefinitionState::Unknown
+            } else {
+                DefinitionState::Undefined
+            })
+    }
+    pub fn set_definition(&mut self, name: String, state: DefinitionState) {
+        self.definitions.insert(name, state);
+    }
+    pub fn refine(&mut self, name: String, ty: PhpType) -> Option<PhpType> {
+        let old = self.preserve_definitions;
+        self.preserve_definitions = true;
+        let result = self.insert(name, ty);
+        self.preserve_definitions = old;
+        result
+    }
+    pub fn unknown_symbols(&mut self, can_unset: bool) {
+        self.unknown_symbols = true;
+        for (name, definition) in &mut self.definitions {
+            if name != "this" && (can_unset || *definition != DefinitionState::Defined) {
+                *definition = DefinitionState::Unknown;
+            }
+        }
+        self.invalidate_where(|name| name != "this");
+    }
+    pub fn merge_definitions(&mut self, envs: &[Env]) {
+        let names = envs
+            .iter()
+            .flat_map(|env| env.definitions.keys().chain(env.values.keys()))
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        self.unknown_symbols = envs.iter().any(|env| env.unknown_symbols);
+        self.definitions.clear();
+        for name in names {
+            let mut states = envs.iter().map(|env| env.definition(&name));
+            if let Some(first) = states.next() {
+                self.definitions
+                    .insert(name, states.fold(first, DefinitionState::join));
+            }
+        }
+    }
     fn related(&self, place: &ReferencePlace, definite: bool) -> BTreeSet<ReferencePlace> {
         let mut found = BTreeSet::from([place.clone()]);
         let edges = if definite { &self.must } else { &self.may };
@@ -171,6 +220,10 @@ impl Env {
             .unwrap_or(PhpType::Null);
         self.values
             .insert(place.root.clone(), write(current, &place.keys, ty));
+        if !self.preserve_definitions {
+            self.definitions
+                .insert(place.root.clone(), DefinitionState::Defined);
+        }
     }
     fn propagate(&mut self, place: &ReferencePlace, ty: PhpType) {
         let must = self.related(place, true);
@@ -184,7 +237,14 @@ impl Env {
         }
         for alias in may.difference(&must) {
             let old = self.read(alias);
+            let definition = self.definition(&alias.root);
             self.set(alias, PhpType::union([old, ty.clone()]));
+            if !self.preserve_definitions {
+                self.definitions.insert(
+                    alias.root.clone(),
+                    definition.join(DefinitionState::Defined),
+                );
+            }
         }
         for alias in must {
             self.set(&alias, ty.clone());
@@ -293,6 +353,8 @@ impl Env {
         self.materialize();
         self.detach_address(&ReferencePlace::local(name.into()));
         self.exposed.remove(name);
+        self.definitions
+            .insert(name.into(), DefinitionState::Undefined);
         self.values.remove(name)
     }
     pub(super) fn unset_place(&mut self, place: &ReferencePlace) {
@@ -320,15 +382,11 @@ impl Env {
             self.unknown_binding();
             return;
         }
-        let ty = if right.keys.is_empty() && !self.values.contains_key(&right.root) {
-            self.values.insert(right.root.clone(), PhpType::Null);
-            PhpType::Null
-        } else {
-            if !self.values.contains_key(&right.root) {
-                PhpType::Null
-            } else {
-                self.read(&right)
-            }
+        let ty = match self.definition(&right.root) {
+            DefinitionState::Undefined => PhpType::Null,
+            DefinitionState::MaybeUndefined => PhpType::nullable(self.read(&right)),
+            DefinitionState::Unknown => PhpType::Mixed,
+            DefinitionState::Defined => self.read(&right),
         };
         if left == right {
             self.set(&right, ty);
@@ -352,10 +410,16 @@ impl Env {
         self.set(&left, ty);
         self.check_budget();
     }
+    pub(super) fn refine_place(&mut self, place: &ReferencePlace, ty: PhpType) {
+        let old = self.preserve_definitions;
+        self.preserve_definitions = true;
+        self.write_place(place, ty);
+        self.preserve_definitions = old;
+    }
     pub(super) fn invalidate_place(&mut self, place: &ReferencePlace) {
         // A callee may replace the referenced cell and thereby detach any
         // nested slots. A wide value is safe on both normal and throw paths.
-        self.write_place(place, PhpType::Mixed);
+        self.refine_place(place, PhpType::Mixed);
     }
     pub fn expose(&mut self, name: String) {
         self.exposed.insert(name);
@@ -373,7 +437,7 @@ impl Env {
             .cloned()
             .collect();
         for name in names {
-            self.insert(name, PhpType::Mixed);
+            self.refine(name, PhpType::Mixed);
         }
     }
     pub fn invalidate_exposed(&mut self) {
@@ -381,7 +445,7 @@ impl Env {
             self.invalidate_where(|name| name != "this");
         }
         for name in self.exposed.clone() {
-            self.insert(name, PhpType::Mixed);
+            self.refine(name, PhpType::Mixed);
         }
     }
     pub(super) fn same_cell(&self, a: &ReferencePlace, b: &ReferencePlace) -> bool {
@@ -489,10 +553,8 @@ impl Analyzer<'_> {
     pub(super) fn invalidate_unknown_arguments(&self, call: &PhpSyntaxNode, env: &mut Env) {
         env.invalidate_exposed();
         for argument in call_args(call) {
-            if let Some(place) = place(&argument) {
-                if place.root == "GLOBALS" {
-                    env.unknown_binding();
-                } else {
+            if let Some(places) = self.variable_places(&argument, env) {
+                for place in places {
                     env.invalidate_place(&place);
                 }
             } else if matches!(
@@ -507,27 +569,6 @@ impl Analyzer<'_> {
                 env.unknown_binding();
             }
         }
-    }
-    pub(super) fn reference_place(
-        &self,
-        node: &PhpSyntaxNode,
-        _env: &Env,
-    ) -> Option<ReferencePlace> {
-        // An object handle may have been copied to another variable. Nominal
-        // property metadata does not prove cell identity across those handles.
-        // Keep property/magic references in the explicit unknown-alias path.
-        let mut current = node.clone();
-        for _ in 0..16 {
-            match kind(&current) {
-                Some(N::ArrayDimFetch | N::ParenExpr) => current = current.first_child()?,
-                Some(N::Variable) => {
-                    let place = place(node)?;
-                    return (place.root != "GLOBALS").then_some(place);
-                }
-                _ => return None,
-            }
-        }
-        None
     }
 }
 

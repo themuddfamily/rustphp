@@ -38,11 +38,28 @@ impl Analyzer<'_> {
                                 )
                             )
                         });
-                        // A reference may change between definition and invocation.
+                        let definition = env.definition(&name);
+                        self.variable_event(
+                            capture.syntax(),
+                            name.clone(),
+                            if by_ref {
+                                VariableAccessKind::Reference
+                            } else {
+                                VariableAccessKind::Read
+                            },
+                            definition,
+                        );
+                        // Capturing an absent cell by reference creates null in
+                        // the enclosing scope; by-value capture reads it now.
                         let ty = if by_ref {
+                            env.bind(
+                                references::ReferencePlace::local(name.clone()),
+                                references::ReferencePlace::local(name.clone()),
+                            );
                             env.expose(name.clone());
-                            env.insert(name.clone(), PhpType::Mixed);
-                            PhpType::Mixed
+                            env.get(&name).cloned().unwrap_or(PhpType::Mixed)
+                        } else if definition == DefinitionState::Undefined {
+                            PhpType::Null
                         } else {
                             env.get(&name).cloned().unwrap_or(PhpType::Mixed)
                         };
@@ -246,8 +263,10 @@ impl Analyzer<'_> {
                 };
                 if parameter.is_some_and(|p| p.by_ref) {
                     if let Some(value) = argument.value() {
-                        if let Some(place) = references::place(value.syntax()) {
-                            env.invalidate_place(&place);
+                        if let Some(places) = self.variable_places(value.syntax(), env) {
+                            for place in places {
+                                env.invalidate_place(&place);
+                            }
                         } else {
                             env.unknown_binding();
                         }

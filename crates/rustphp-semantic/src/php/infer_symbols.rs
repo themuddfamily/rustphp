@@ -12,7 +12,7 @@ pub struct SymbolEffects {
 
 const LIMIT: usize = 256;
 
-fn runtime(path: &std::path::Path) -> bool {
+pub(super) fn runtime(path: &std::path::Path) -> bool {
     path.components().any(|p| {
         p.as_os_str().to_str().is_some_and(|name| {
             name == "stubs" || name == "rustphp-stubs" || name.starts_with("rustphp-stubs-")
@@ -155,7 +155,13 @@ impl Analyzer<'_> {
         if !candidates.iter().any(|name| {
             matches!(
                 name.trim_start_matches('\\').to_ascii_lowercase().as_str(),
-                "compact" | "extract"
+                "compact"
+                    | "extract"
+                    | "parse_str"
+                    | "mb_parse_str"
+                    | "get_defined_vars"
+                    | "func_get_args"
+                    | "func_get_arg"
             )
         }) {
             return None;
@@ -166,10 +172,18 @@ impl Analyzer<'_> {
             .map(|f| f.fqn.as_str())
             .or_else(|| candidates.last().map(String::as_str))?;
         let name = resolved.trim_start_matches('\\').to_ascii_lowercase();
-        if !matches!(name.as_str(), "compact" | "extract")
-            || selected
-                .as_ref()
-                .is_some_and(|f| !runtime(&f.location.path))
+        if !matches!(
+            name.as_str(),
+            "compact"
+                | "extract"
+                | "parse_str"
+                | "mb_parse_str"
+                | "get_defined_vars"
+                | "func_get_args"
+                | "func_get_arg"
+        ) || selected
+            .as_ref()
+            .is_some_and(|f| !runtime(&f.location.path))
         {
             return None;
         }
@@ -179,6 +193,32 @@ impl Analyzer<'_> {
         }
         let args = list.args().collect::<Vec<_>>();
         let mut effects = SymbolEffects::default();
+        if matches!(name.as_str(), "parse_str" | "mb_parse_str") {
+            if args.len() < 2 {
+                env.unknown_symbols(false);
+                effects.dynamic_writes = true;
+                self.record_symbol_effects(node.text_range(), effects);
+            }
+            return Some(PhpType::Void);
+        }
+        if matches!(
+            name.as_str(),
+            "get_defined_vars" | "func_get_args" | "func_get_arg"
+        ) {
+            effects.reads = env
+                .keys()
+                .filter(|name| !name.contains("->"))
+                .map(|name| (name.clone(), node.text_range()))
+                .collect();
+            effects.dynamic_reads = true;
+            self.record_symbol_effects(node.text_range(), effects);
+            return Some(match name.as_str() {
+                "func_get_arg" => PhpType::Mixed,
+                "func_get_args" => PhpType::array(PhpType::Int, PhpType::Mixed),
+                _ => PhpType::array(PhpType::String, PhpType::Mixed),
+            });
+        }
+
         if name == "compact" {
             let mut budget = LIMIT;
             for arg in &args {
@@ -192,6 +232,22 @@ impl Analyzer<'_> {
                             &self.out,
                         )
                     });
+            }
+            for (name, range) in &effects.reads {
+                let accesses = self.out.variable_accesses.entry(*range).or_default();
+                let state = env.definition(name);
+                if let Some(old) = accesses
+                    .iter_mut()
+                    .find(|access| access.name == *name && access.kind == VariableAccessKind::Read)
+                {
+                    old.definition = old.definition.join(state);
+                } else {
+                    accesses.push(VariableAccess {
+                        name: name.clone(),
+                        kind: VariableAccessKind::Read,
+                        definition: state,
+                    });
+                }
             }
             let mut fields: Vec<(String, PhpType, bool)> = Vec::new();
             for (name, _) in &effects.reads {
@@ -269,6 +325,9 @@ impl Analyzer<'_> {
         });
         if unknown || fields.is_none() {
             effects.dynamic_writes = unknown || mode != Some(6);
+            if effects.dynamic_writes {
+                env.unknown_symbols(false);
+            }
             if unknown || mode != Some(1) {
                 env.invalidate_where(|name| {
                     let targeted = if !unknown && matches!(mode, Some(3 | 5)) {
@@ -316,7 +375,11 @@ impl Analyzer<'_> {
                     ty
                 };
                 effects.writes.push(name.clone());
-                env.insert(name, ty);
+                let before = env.definition(&name);
+                env.insert(name.clone(), ty);
+                if optional {
+                    env.set_definition(name, before.join(DefinitionState::Defined));
+                }
             }
         }
         if flags.is_none_or(|f| f & 256 != 0) {

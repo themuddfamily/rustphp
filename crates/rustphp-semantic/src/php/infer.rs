@@ -58,6 +58,9 @@ pub use symbols::SymbolEffects;
 #[path = "infer_references.rs"]
 mod references;
 pub use references::Env;
+#[path = "infer_variables.rs"]
+mod variables;
+pub use variables::{finite_variable_names, DefinitionState, VariableAccess, VariableAccessKind};
 
 /// What the walk of one body found.
 #[derive(Clone, Debug, Default)]
@@ -73,6 +76,7 @@ pub struct BodyTypes {
     pub scopes: Vec<(TextRange, Env)>,
     /// Indirect local reads/writes from resolved native compact()/extract().
     pub symbol_calls: FxHashMap<TextRange, SymbolEffects>,
+    pub variable_accesses: FxHashMap<TextRange, Vec<VariableAccess>>,
 }
 
 impl BodyTypes {
@@ -171,6 +175,7 @@ pub fn merge(envs: impl IntoIterator<Item = Option<Env>>) -> Option<Env> {
         out.insert(k.clone(), PhpType::union(types));
     }
     out.merge_references(&envs);
+    out.merge_definitions(&envs);
     Some(out)
 }
 
@@ -517,7 +522,7 @@ impl<'a> Analyzer<'a> {
                     .and_then(|t| var_name(&t))
             });
             if let Some(name) = name {
-                env.insert(name, ty);
+                env.refine(name, ty);
             }
         }
     }
@@ -613,6 +618,12 @@ impl<'a> Analyzer<'a> {
                         env.unknown_binding();
                         env.expose(name.clone());
                         env.declare(name, PhpType::Mixed);
+                    } else if kind(&e) == Some(N::VariableVariable) {
+                        for expression in exprs(&e) {
+                            self.expr(&expression, &mut env);
+                        }
+                        self.write_indirect(&e, &PhpType::Mixed, &mut env);
+                        env.unknown_binding();
                     }
                 }
                 Some(env)
@@ -656,10 +667,18 @@ impl<'a> Analyzer<'a> {
                                     env.unknown_binding();
                                 }
                             } else if kind(&e) == Some(N::VariableVariable) {
-                                env.unknown_binding();
+                                self.unset_indirect(&e, &mut env);
                             }
-                            if !self.unset_array(&e, &mut env) {
+                            if kind(&e) == Some(N::VariableVariable) {
+                                // The prepared name expression already ran exactly once.
+                            } else if !self.unset_array(&e, &mut env) {
                                 if let Some(key) = place_key(&e) {
+                                    self.variable_event(
+                                        &e,
+                                        key.clone(),
+                                        VariableAccessKind::Unset,
+                                        env.definition(&key),
+                                    );
                                     env.remove(&key);
                                 } else if self.expr(&e, &mut env) == PhpType::Never {
                                     for key in cache {
@@ -701,34 +720,70 @@ impl<'a> Analyzer<'a> {
         if !self.eval_flow(&cond, &mut env) {
             return None;
         }
-        let (t_env, f_env) = self.narrow(&cond, env);
+        let ty = self.out.type_of(&cond).cloned().unwrap_or(PhpType::Mixed);
+        let (yes, no) = self.narrow(&cond, env);
         let then = node
             .children()
             .find(|c| ast::Stmt::can_cast(c.kind()) || kind(c) == Some(N::AltBlock));
-        let mut outs = vec![then
-            .as_ref()
-            .map_or(Some(t_env.clone()), |b| self.body(b, t_env))];
-        let mut cur = f_env;
+        let mut exits = Vec::new();
+        if ty.truthy() != PhpType::Never {
+            exits.push(
+                then.as_ref()
+                    .map_or(Some(yes.clone()), |body| self.body(body, yes)),
+            );
+        } else if let Some(body) = &then {
+            self.unreachable_variable_body(body, yes);
+        }
+        let mut pending = (ty.falsey() != PhpType::Never).then_some(no);
         for clause in node.children().filter(|c| kind(c) == Some(N::ElseIfClause)) {
-            let Some(c) = exprs(&clause).into_iter().next() else {
+            let Some(mut entry) = pending.take() else {
+                if let Some(body) = Self::body_child(&clause) {
+                    self.unreachable_variable_body(&body, Env::default());
+                }
                 continue;
             };
-            if !self.eval_flow(&c, &mut cur) {
-                return merge(outs);
+            let Some(condition) = exprs(&clause).into_iter().next() else {
+                pending = Some(entry);
+                continue;
+            };
+            if !self.eval_flow(&condition, &mut entry) {
+                break;
             }
-            let (t, f) = self.narrow(&c, cur);
-            let b = Self::body_child(&clause);
-            outs.push(b.as_ref().map_or(Some(t.clone()), |b| self.body(b, t)));
-            cur = f;
-        }
-        match node.children().find(|c| kind(c) == Some(N::ElseClause)) {
-            Some(clause) => {
-                let b = Self::body_child(&clause);
-                outs.push(b.as_ref().map_or(Some(cur.clone()), |b| self.body(b, cur)));
+            let ty = self
+                .out
+                .type_of(&condition)
+                .cloned()
+                .unwrap_or(PhpType::Mixed);
+            let (yes, no) = self.narrow(&condition, entry);
+            let body = Self::body_child(&clause);
+            if ty.truthy() != PhpType::Never {
+                exits.push(
+                    body.as_ref()
+                        .map_or(Some(yes.clone()), |body| self.body(body, yes)),
+                );
+            } else if let Some(body) = &body {
+                self.unreachable_variable_body(body, yes);
             }
-            None => outs.push(Some(cur)),
+            pending = (ty.falsey() != PhpType::Never).then_some(no);
         }
-        merge(outs)
+        if let Some(entry) = pending {
+            if let Some(clause) = node.children().find(|c| kind(c) == Some(N::ElseClause)) {
+                let body = Self::body_child(&clause);
+                exits.push(
+                    body.as_ref()
+                        .map_or(Some(entry.clone()), |body| self.body(body, entry)),
+                );
+            } else {
+                exits.push(Some(entry));
+            }
+        } else if let Some(body) = node
+            .children()
+            .find(|clause| kind(clause) == Some(N::ElseClause))
+            .and_then(|clause| Self::body_child(&clause))
+        {
+            self.unreachable_variable_body(&body, Env::default());
+        }
+        merge(exits)
     }
 
     // ----- narrowing ---------------------------------------------------------------------
@@ -793,12 +848,12 @@ impl<'a> Analyzer<'a> {
                     ) => {
                         let negate = matches!(op, T::IsNotIdentical | T::IsNotEqual);
                         let strict = matches!(op, T::IsIdentical | T::IsNotIdentical);
-                        let (place, other) = if place_key(a).is_some() {
+                        let (place, other) = if self.variable_place_key(a, &env).is_some() {
                             (a, b)
                         } else {
                             (b, a)
                         };
-                        let Some(key) = place_key(place) else {
+                        let Some(key) = self.variable_place_key(place, &env) else {
                             return (env.clone(), env);
                         };
                         let literal = const_literal(other);
@@ -829,8 +884,13 @@ impl<'a> Analyzer<'a> {
                         let current = self.place_type(place, &key, &env);
                         let mut t_env = env.clone();
                         let mut f_env = env;
-                        t_env.insert(key.clone(), yes(&current));
-                        f_env.insert(key, no(&current));
+                        t_env.refine(key.clone(), yes(&current));
+                        f_env.refine(key.clone(), no(&current));
+                        if literal.as_deref() == Some("null") {
+                            f_env.set_definition(key, DefinitionState::Defined);
+                        } else if strict {
+                            t_env.set_definition(key, DefinitionState::Defined);
+                        }
                         if negate {
                             (f_env, t_env)
                         } else {
@@ -845,7 +905,7 @@ impl<'a> Analyzer<'a> {
                 let (Some(subject), Some(class)) = (c.next(), c.next()) else {
                     return (env.clone(), env);
                 };
-                let Some(key) = place_key(&subject) else {
+                let Some(key) = self.variable_place_key(&subject, &env) else {
                     return (env.clone(), env);
                 };
                 let target = match kind(&class) {
@@ -878,7 +938,7 @@ impl<'a> Analyzer<'a> {
                     })
                     .cloned()
                     .collect();
-                t_env.insert(
+                t_env.refine(
                     key.clone(),
                     if kept.is_empty() {
                         target.clone()
@@ -886,8 +946,9 @@ impl<'a> Analyzer<'a> {
                         PhpType::union(kept)
                     },
                 );
+                t_env.set_definition(key.clone(), DefinitionState::Defined);
                 if current.is_known() {
-                    f_env.insert(
+                    f_env.refine(
                         key,
                         current.without(|m| matches!(m, PhpType::Named { fqn, .. } | PhpType::EnumCase{fqn,..} if self.db.is_subclass(fqn, &target_name)) || m.callable_signature().is_some_and(|s|s.is_closure&&target_name.eq_ignore_ascii_case("Closure"))),
                     );
@@ -899,10 +960,12 @@ impl<'a> Analyzer<'a> {
                 if let Some(args) = cond.children().find(|c| kind(c) == Some(N::ArgList)) {
                     for a in args.children() {
                         if let Some(e) = exprs(&a).into_iter().next() {
-                            if let Some(key) = place_key(&e) {
+                            if let Some(key) = self.variable_place_key(&e, &env) {
                                 let current = self.place_type(&e, &key, &env);
-                                t_env.insert(key, current.without_null());
+                                t_env.refine(key.clone(), current.without_null());
+                                t_env.set_definition(key, DefinitionState::Defined);
                             }
+                            self.require_present_root(&e, &mut t_env);
                         }
                     }
                 }
@@ -917,11 +980,13 @@ impl<'a> Analyzer<'a> {
                     .and_then(|l| l.children().next())
                     .and_then(|a| exprs(&a).into_iter().next())
                 {
-                    if let Some(key) = place_key(&e) {
+                    if let Some(key) = self.variable_place_key(&e, &env) {
                         let current = self.place_type(&e, &key, &env);
-                        t_env.insert(key.clone(), current.falsey());
-                        f_env.insert(key, current.truthy());
+                        t_env.refine(key.clone(), current.falsey());
+                        f_env.refine(key.clone(), current.truthy());
+                        f_env.set_definition(key, DefinitionState::Defined);
                     }
+                    self.require_present_root(&e, &mut f_env);
                 }
                 (t_env, f_env)
             }
@@ -933,9 +998,19 @@ impl<'a> Analyzer<'a> {
                 let Some(subject) = args.first() else {
                     return (env.clone(), env);
                 };
-                let Some(key) = place_key(subject) else {
+                let Some(key) = self.variable_place_key(subject, &env) else {
                     return (env.clone(), env);
                 };
+                let candidates = self
+                    .names
+                    .resolve_function_or_constant(&name, NameRole::Function);
+                if self
+                    .db
+                    .first_function(&candidates)
+                    .is_some_and(|function| !symbols::runtime(&function.location.path))
+                {
+                    return (env.clone(), env);
+                }
                 let lower = name.trim_start_matches('\\').to_ascii_lowercase();
                 let matcher: fn(&PhpType) -> bool = match lower.as_str() {
                     "is_null" => |t| matches!(t, PhpType::Null),
@@ -989,7 +1064,7 @@ impl<'a> Analyzer<'a> {
                     .collect();
                 let mut t_env = env.clone();
                 let mut f_env = env;
-                t_env.insert(
+                t_env.refine(
                     key.clone(),
                     if kept.is_empty() {
                         fallback
@@ -998,7 +1073,12 @@ impl<'a> Analyzer<'a> {
                     },
                 );
                 if current.is_known() {
-                    f_env.insert(key, current.without(matcher));
+                    f_env.refine(key.clone(), current.without(matcher));
+                }
+                if lower == "is_null" {
+                    f_env.set_definition(key, DefinitionState::Defined);
+                } else {
+                    t_env.set_definition(key, DefinitionState::Defined);
                 }
                 (t_env, f_env)
             }
@@ -1009,20 +1089,21 @@ impl<'a> Analyzer<'a> {
                     Some(key) => {
                         let current = env.get(&key).cloned().unwrap_or(PhpType::Mixed);
                         let mut t_env = env.clone();
-                        t_env.insert(key, current.truthy());
+                        t_env.refine(key, current.truthy());
                         (t_env, env)
                     }
                     None => (env.clone(), env),
                 }
             }
-            _ => match place_key(cond) {
+            _ => match self.variable_place_key(cond, &env) {
                 // Truthiness of `$x` / `$x->p`.
                 Some(key) => {
                     let current = self.place_type(cond, &key, &env);
                     let mut t_env = env.clone();
-                    t_env.insert(key.clone(), current.truthy());
+                    t_env.refine(key.clone(), current.truthy());
+                    t_env.set_definition(key.clone(), DefinitionState::Defined);
                     let mut f_env = env;
-                    f_env.insert(key, current.falsey());
+                    f_env.refine(key, current.falsey());
                     (t_env, f_env)
                 }
                 None => (env.clone(), env),
@@ -1048,7 +1129,7 @@ impl<'a> Analyzer<'a> {
             return cached.clone();
         }
         if self.expression_serial >= 65536 {
-            *env = flow::widen(std::mem::take(env));
+            env.unknown_symbols(true);
             return PhpType::Mixed;
         }
         self.expression_serial += 1;
@@ -1058,6 +1139,7 @@ impl<'a> Analyzer<'a> {
         self.operation_envs.remove(&key);
         self.depth += 1;
         let ty = if self.depth > 400 {
+            env.unknown_symbols(true);
             PhpType::Mixed
         } else {
             self.expr_inner(node, env)
@@ -1102,7 +1184,7 @@ impl<'a> Analyzer<'a> {
         };
         if let Some(name) = var_name(node) {
             if env.get(&name).is_some_and(PhpType::contains_dependent) {
-                env.insert(name, ty.clone());
+                env.refine(name, ty.clone());
             }
         }
         self.evaluated.insert(key, (serial, ty.clone()));
@@ -1145,11 +1227,12 @@ impl<'a> Analyzer<'a> {
                 let Some(name) = var_name(node) else {
                     return PhpType::Mixed;
                 };
+                let binding_type = self.read_variable(node, &name, env);
                 if self.symbol_aliases && name != "this" {
                     return PhpType::Mixed;
                 }
-                if let Some(t) = env.get(&name) {
-                    return t.clone();
+                if env.contains_key(&name) || binding_type == PhpType::Null {
+                    return binding_type;
                 }
                 if name == "this" {
                     if self.this_disabled {
@@ -1165,14 +1248,7 @@ impl<'a> Analyzer<'a> {
                 }
                 PhpType::Mixed
             }
-            N::VariableVariable => {
-                for p in &parts {
-                    if self.expr(p, env) == PhpType::Never {
-                        return PhpType::Never;
-                    }
-                }
-                PhpType::Mixed
-            }
+            N::VariableVariable => self.read_indirect_variable(node, env),
             N::ParenExpr => {
                 let Some(inner) = parts.first() else {
                     return PhpType::Mixed;
@@ -1780,6 +1856,7 @@ impl<'a> Analyzer<'a> {
                     return PhpType::Never;
                 }
                 if matches!(k, N::IncludeExpr | N::EvalExpr) {
+                    env.unknown_symbols(true);
                     env.unknown_binding();
                 }
                 PhpType::Mixed
@@ -2063,18 +2140,41 @@ impl<'a> Analyzer<'a> {
             return PhpType::Never;
         }
         if ast::AssignExpr::cast(node.clone()).is_some_and(|assignment| assignment.by_ref()) {
-            match (
-                self.reference_place(target, env),
-                self.reference_place(value, env),
+            if let (Some(lefts), Some(rights)) = (
+                self.variable_places(target, env),
+                self.variable_places(value, env),
             ) {
-                (Some(left), Some(right)) => {
-                    env.bind(left, right);
+                for left in &lefts {
+                    self.variable_event(
+                        target,
+                        left.root.clone(),
+                        VariableAccessKind::Write,
+                        env.definition(&left.root),
+                    );
                 }
-                _ => {
-                    env.unknown_binding();
-                    if let Some(name) = var_name(target) {
-                        env.declare(name, PhpType::Mixed);
+                if lefts.len().saturating_mul(rights.len()) <= 256 {
+                    let before = env.clone();
+                    let mut branches = Vec::new();
+                    for left in lefts {
+                        for right in &rights {
+                            let mut branch = before.clone();
+                            branch.bind(left.clone(), right.clone());
+                            branches.push(Some(branch));
+                        }
                     }
+                    if let Some(joined) = merge(branches) {
+                        *env = joined;
+                    }
+                } else {
+                    env.unknown_symbols(false);
+                    env.unknown_binding();
+                }
+            } else {
+                env.unknown_binding();
+                if kind(target) == Some(N::VariableVariable) {
+                    self.write_indirect(target, &PhpType::Mixed, env);
+                } else if let Some(name) = var_name(target) {
+                    env.declare(name, PhpType::Mixed);
                 }
             }
             for key in cache {
@@ -2151,6 +2251,9 @@ impl<'a> Analyzer<'a> {
     }
 
     fn target_type(&mut self, target: &PhpSyntaxNode, env: &mut Env) -> PhpType {
+        if let Some(name) = var_name(target) {
+            return self.read_variable(target, &name, env);
+        }
         match place_key(target).and_then(|k| env.get(&k).cloned()) {
             Some(t) => t,
             None => {
@@ -2167,11 +2270,41 @@ impl<'a> Analyzer<'a> {
         match kind(target) {
             Some(N::Variable) => {
                 if let Some(name) = var_name(target) {
+                    self.variable_event(
+                        target,
+                        name.clone(),
+                        VariableAccessKind::Write,
+                        env.definition(&name),
+                    );
                     self.record_type(range_kind, ty.clone());
                     env.replace(name, ty);
                 }
             }
+            Some(N::VariableVariable) => {
+                self.record_type(range_kind, ty.clone());
+                return self.write_indirect(target, &ty, env);
+            }
             Some(N::ArrayDimFetch) => {
+                if let Some(places) = self.variable_places(target, env) {
+                    let before = env.clone();
+                    let mut branches = Vec::new();
+                    for place in places {
+                        self.variable_event(
+                            target,
+                            place.root.clone(),
+                            VariableAccessKind::Write,
+                            before.definition(&place.root),
+                        );
+                        let mut branch = before.clone();
+                        branch.write_place(&place, ty.clone());
+                        branches.push(Some(branch));
+                    }
+                    if let Some(joined) = merge(branches) {
+                        *env = joined;
+                    }
+                    self.record_type(range_kind, ty);
+                    return true;
+                }
                 if let Some(place) = references::place(target) {
                     if place.root == "GLOBALS" {
                         env.unknown_binding();
@@ -2300,14 +2433,29 @@ impl<'a> Analyzer<'a> {
         for a in list.children().filter(|c| kind(c) == Some(N::Arg)) {
             match exprs(&a).into_iter().next() {
                 Some(e) => {
-                    // By-reference arguments (`preg_match($p, $s, $m)`)
-                    // define variables.
-                    if let Some(name) = var_name(&e) {
-                        if !env.contains_key(&name) {
-                            env.insert(name, PhpType::Mixed);
+                    let reference = self.argument_is_reference(node, &a);
+                    let ty = if reference {
+                        let mut cache = Vec::new();
+                        if !self.prepare_target(&e, env, &mut cache) {
+                            PhpType::Never
+                        } else {
+                            self.materialize_reference(&e, env);
+                            let ty = if let Some(places) = self.variable_places(&e, env) {
+                                PhpType::union(
+                                    places.iter().map(|place| env.reference_value(place)),
+                                )
+                            } else {
+                                self.expr(&e, env)
+                            };
+                            self.record_type((e.text_range(), e.kind().raw()), ty.clone());
+                            for key in cache {
+                                self.cached_expressions.remove(&key);
+                            }
+                            ty
                         }
-                    }
-                    let ty = self.expr(&e, env);
+                    } else {
+                        self.expr(&e, env)
+                    };
                     let terminal = ty == PhpType::Never;
                     out.push(ty);
                     if terminal {
@@ -2694,10 +2842,6 @@ impl OrIfNever for PhpType {
             self
         }
     }
-}
-
-fn is_true_literal(n: &PhpSyntaxNode) -> bool {
-    const_literal(n).as_deref() == Some("true")
 }
 
 /// `true`/`false`/`null` written as a constant.

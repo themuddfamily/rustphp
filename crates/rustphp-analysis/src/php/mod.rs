@@ -31,6 +31,7 @@ mod smells;
 mod style;
 mod type_check;
 pub mod unwrap;
+mod variable_definitions;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -336,7 +337,7 @@ impl<'a> Cx<'a> {
         }
         let names = self.names(&unit).as_ref().clone();
         let class = self.enclosing_class(&unit);
-        let mut analyzer = Analyzer::new(self.db, names, class);
+        let mut analyzer = Analyzer::at_path(self.db, names, class, self.path);
         match &func {
             Some(f) => {
                 analyzer.function(f, Env::default());
@@ -1456,50 +1457,34 @@ impl<'a> Cx<'a> {
 
     /// Undefined, unused local and unused parameter/`use` variables of one function scope.
     fn variables(&mut self, node: &PhpSyntaxNode, func: &FunctionLike, body: &PhpSyntaxNode) {
-        // Skip scopes whose variables are not all visible syntactically.
-        let mut dynamic = false;
+        self.variable_definition_problems(node, body);
         let types = self.types(node);
         let mut indirect_reads = Vec::new();
-        let mut indirect_writes = HashSet::new();
+        let mut indirect_assigned = Vec::new();
         let mut dynamic_reads = false;
-        let mut dynamic_writes = false;
         for n in own_descendants(body) {
             match kind(&n) {
-                Some(N::VariableVariable | N::IncludeExpr | N::EvalExpr) => dynamic = true,
-                Some(N::FuncCall) => {
+                Some(N::IncludeExpr | N::EvalExpr) => {
+                    dynamic_reads = true;
+                }
+                Some(N::FuncCall | N::VariableVariable) => {
                     if let Some(effects) = types.symbol_calls.get(&n.text_range()) {
                         indirect_reads.extend(effects.reads.iter().cloned());
-                        indirect_writes.extend(effects.writes.iter().cloned());
+                        if kind(&n) == Some(N::VariableVariable) {
+                            indirect_assigned.extend(
+                                effects
+                                    .writes
+                                    .iter()
+                                    .cloned()
+                                    .map(|name| (name, n.text_range())),
+                            );
+                        }
                         dynamic_reads |= effects.dynamic_reads;
-                        dynamic_writes |= effects.dynamic_writes;
-                    }
-                    let name = ast::FuncCall::cast(n.clone())
-                        .and_then(|c| c.name())
-                        .map(|n| {
-                            name_text(n.syntax())
-                                .trim_start_matches('\\')
-                                .to_ascii_lowercase()
-                        });
-                    if matches!(
-                        name.as_deref(),
-                        Some(
-                            "get_defined_vars"
-                                | "func_get_args"
-                                | "func_get_arg"
-                                | "parse_str"
-                                | "mb_parse_str"
-                        )
-                    ) {
-                        dynamic = true;
                     }
                 }
                 _ => {}
             }
         }
-        if dynamic {
-            return;
-        }
-        let mut defined: HashSet<String> = indirect_writes;
         let mut params: Vec<(String, TextRange, bool)> = Vec::new();
         for param in func.params() {
             if let Some(name) = param.name() {
@@ -1511,12 +1496,7 @@ impl<'a> Cx<'a> {
                     param.syntax().text_range(),
                     promoted || param.by_ref(),
                 ));
-                defined.insert(name);
             }
-        }
-        if matches!(func, FunctionLike::PropertyHook(_)) {
-            // `set` hooks receive an implicit `$value`.
-            defined.insert("value".to_string());
         }
         let mut uses: Vec<(String, TextRange, bool)> = Vec::new();
         if let FunctionLike::Closure(c) = func {
@@ -1533,35 +1513,14 @@ impl<'a> Cx<'a> {
                 {
                     let name = v.text().trim_start_matches('$').to_string();
                     uses.push((name.clone(), v.text_range(), by_ref));
-                    defined.insert(name);
                 }
             }
         }
         // Definitions and reads.
         let mut reads: Vec<(String, TextRange)> = indirect_reads;
-        let mut assigned: Vec<(String, TextRange)> = Vec::new();
+        let mut assigned: Vec<(String, TextRange)> = indirect_assigned;
         for n in own_descendants(body) {
             match kind(&n) {
-                Some(N::CatchClause | N::GlobalStmt | N::StaticVarStmt | N::StaticVar) => {
-                    for t in n
-                        .descendants_with_tokens()
-                        .filter_map(|e| e.into_token())
-                        .filter(|t| t.kind() == T::Variable)
-                    {
-                        defined.insert(t.text().trim_start_matches('$').to_string());
-                    }
-                }
-                Some(N::ArrowFunction) => {
-                    // Arrow functions read the enclosing scope; their own
-                    // parameters are local to them.
-                    if let Some(f) = FunctionLike::cast(n.clone()) {
-                        for p in f.params() {
-                            if let Some(name) = p.name() {
-                                defined.insert(name);
-                            }
-                        }
-                    }
-                }
                 Some(N::Closure) => {
                     if let Some(c) = ast::Closure::cast(n.clone()) {
                         for u in c.uses() {
@@ -1572,18 +1531,6 @@ impl<'a> Cx<'a> {
                                 .find(|t| t.kind() == T::Variable)
                             {
                                 let name = v.text().trim_start_matches('$').to_string();
-                                // `use (&$x)` may create the variable.
-                                if ast::significant_tokens(u.syntax()).any(|t| {
-                                    matches!(
-                                        t.kind().token(),
-                                        Some(
-                                            T::AmpersandFollowedByVarOrVararg
-                                                | T::AmpersandNotFollowedByVarOrVararg
-                                        )
-                                    )
-                                }) {
-                                    defined.insert(name.clone());
-                                }
                                 reads.push((name, v.text_range()));
                             }
                         }
@@ -1609,10 +1556,8 @@ impl<'a> Cx<'a> {
                             if simple {
                                 assigned.push((name.clone(), n.text_range()));
                             }
-                            defined.insert(name);
                         }
                         Role::DefinedAndRead => {
-                            defined.insert(name.clone());
                             reads.push((name, n.text_range()));
                         }
                         Role::Read => reads.push((name, n.text_range())),
@@ -1625,37 +1570,8 @@ impl<'a> Cx<'a> {
                 _ => {}
             }
         }
-        const SUPERGLOBALS: &[&str] = &[
-            "GLOBALS",
-            "_SERVER",
-            "_GET",
-            "_POST",
-            "_FILES",
-            "_COOKIE",
-            "_SESSION",
-            "_REQUEST",
-            "_ENV",
-            "http_response_header",
-            "argc",
-            "argv",
-            "php_errormsg",
-        ];
-        let mut reported = HashSet::new();
-        for (name, range) in &reads {
-            if dynamic_writes
-                || range.is_empty()
-                || defined.contains(name)
-                || SUPERGLOBALS.contains(&name.as_str())
-                || !reported.insert(name.clone())
-            {
-                continue;
-            }
-            self.problem(
-                UNDEFINED_VARIABLE,
-                *range,
-                format!("Undefined variable '${name}'"),
-            );
-        }
+        // Definedness diagnostics were emitted from source-order CFG facts,
+        // independently of the syntactic read inventory used by unused checks.
         // Dynamic compact() may read any existing local; retain ordinary
         // undefined-read diagnostics but avoid speculative unused reports.
         if dynamic_reads {

@@ -33,24 +33,45 @@ impl Analyzer<'_> {
         let Some(base) = parts.first() else {
             return false;
         };
-        let Some(place) = place_key(base) else {
+        let Some(places) = self.variable_places(base, env) else {
             return false;
         };
-        let key = parts.get(1).map(|k| self.expr(k, env));
-        if let Some(current) = env.get(&place).cloned() {
-            let updated = PhpType::union(current.members().into_iter().map(|t| {
-                t.collection_view()
-                    .map_or_else(|| t.clone(), |facts| facts.unset(key.as_ref()).into_type())
-            }));
-            if key
-                .as_ref()
-                .and_then(super::super::types::array_key)
-                .is_none()
-            {
-                env.collection_mutation(place, updated);
-            } else {
-                env.insert(place, updated);
+        let key = parts.get(1).map(|part| self.expr(part, env));
+        let before = env.clone();
+        let mut branches = Vec::new();
+        for place in places {
+            let mut branch = before.clone();
+            let mut removed = place.clone();
+            removed.keys.push(
+                key.as_ref()
+                    .and_then(super::super::types::array_key)
+                    .map(references::ReferenceKey::Literal)
+                    .unwrap_or(references::ReferenceKey::Any),
+            );
+            branch.unset_place(&removed);
+            if branch.definition(&place.root) != DefinitionState::Undefined {
+                let current = branch.reference_value(&place);
+                let updated = PhpType::union(current.members().into_iter().map(|ty| {
+                    ty.collection_view()
+                        .map_or_else(|| ty.clone(), |facts| facts.unset(key.as_ref()).into_type())
+                }));
+                if key
+                    .as_ref()
+                    .and_then(super::super::types::array_key)
+                    .is_none()
+                    && place.keys.is_empty()
+                {
+                    let definition = branch.definition(&place.root);
+                    branch.collection_mutation(place.root.clone(), updated);
+                    branch.set_definition(place.root, definition);
+                } else {
+                    branch.refine_place(&place, updated);
+                }
             }
+            branches.push(Some(branch));
+        }
+        if let Some(joined) = merge(branches) {
+            *env = joined;
         }
         true
     }
@@ -418,8 +439,8 @@ impl Analyzer<'_> {
                 }
             }
             let (mut t, mut f) = (env.clone(), env.clone());
-            t.insert(key.clone(), PhpType::union(yes));
-            f.insert(key, PhpType::union(no));
+            t.refine(key.clone(), PhpType::union(yes));
+            f.refine(key, PhpType::union(no));
             return Some((t, f));
         }
         if kind(cond) != Some(N::BinaryExpr) {
@@ -443,8 +464,8 @@ impl Analyzer<'_> {
                     return None;
                 }
                 let (mut yes, mut no) = (env.clone(), env.clone());
-                yes.insert(key.clone(), current.restrict_count(0, Some(0)));
-                no.insert(key, current.restrict_count(1, None));
+                yes.refine(key.clone(), current.restrict_count(0, Some(0)));
+                no.refine(key, current.restrict_count(1, None));
                 return Some(if op == T::IsNotIdentical {
                     (no, yes)
                 } else {
@@ -522,8 +543,8 @@ impl Analyzer<'_> {
             _ => return None,
         };
         let (mut t, mut f) = (env.clone(), env.clone());
-        t.insert(key.clone(), yes);
-        f.insert(key, no);
+        t.refine(key.clone(), yes);
+        f.refine(key, no);
         Some((t, f))
     }
 }
@@ -582,6 +603,11 @@ impl Analyzer<'_> {
                 .or_else(|| params.last().filter(|p| p.variadic));
             if parameter.is_some_and(|p| p.by_ref) {
                 if let Some(value) = arg.value() {
+                    if let Some(places) = self.variable_places(value.syntax(), env) {
+                        for place in places {
+                            env.invalidate_place(&place);
+                        }
+                    }
                     let mut target = value.syntax().clone();
                     while kind(&target) == Some(N::ArrayDimFetch) {
                         let Some(base) = target.first_child() else {
@@ -594,7 +620,7 @@ impl Analyzer<'_> {
                         // postcondition. A ref callee can coerce or rebind.
                         let prefix = format!("{key}->");
                         env.invalidate_where(|name| name.starts_with(&prefix));
-                        env.insert(key, PhpType::Mixed);
+                        env.refine(key, PhpType::Mixed);
                     }
                 }
             }
