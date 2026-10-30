@@ -2141,10 +2141,16 @@ impl<'a> Analyzer<'a> {
         let candidates = self
             .names
             .resolve_function_or_constant(&text, NameRole::Function);
+        // Builtin summaries describe successful completion. Their normal-only
+        // symbol/array writes must not become definite facts in a handler.
+        // Arguments have already run, so retain their effects on both paths.
+        let before_builtin = (self.unwind_depth > 0).then(|| env.clone());
         if let Some(ty) = self.array_call(node, &candidates, &arg_types, env) {
+            self.builtin_exception_env(node, &candidates, before_builtin, env);
             return ty;
         }
         if let Some(ty) = self.symbol_call(node, &candidates, &arg_types, env) {
+            self.builtin_exception_env(node, &candidates, before_builtin, env);
             return ty;
         }
         let literal = first_arg_literal(node);

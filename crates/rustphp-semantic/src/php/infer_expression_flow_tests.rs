@@ -9,7 +9,14 @@ fn db(source: &str) -> PhpDb {
     files.insert("/p/expressions.php", source);
     PhpDb::new(Arc::new(files))
 }
-fn expression(source: &str, mut env: Env) -> (PhpType, Env, Vec<Edge>, BodyTypes) {
+fn expression(source: &str, env: Env) -> (PhpType, Env, Vec<Edge>, BodyTypes) {
+    expression_context(source, env, false)
+}
+fn expression_context(
+    source: &str,
+    mut env: Env,
+    unwind: bool,
+) -> (PhpType, Env, Vec<Edge>, BodyTypes) {
     let db = db(source);
     let root = db
         .parse(Path::new("/p/expressions.php"))
@@ -26,6 +33,7 @@ fn expression(source: &str, mut env: Env) -> (PhpType, Env, Vec<Edge>, BodyTypes
         NameContext::at(&root, expression.text_range().start()),
         None,
     );
+    analyzer.unwind_depth = usize::from(unwind);
     let ty = analyzer.expr(&expression, &mut env);
     (ty, env, analyzer.abrupt, analyzer.out)
 }
@@ -288,4 +296,26 @@ fn coalesce_abrupt_rhs_narrows_continuing_values_without_defining_missing_locals
     }
     let (_, env, _, _) = expression("<?php $_SERVER ?? ($fallback=1);", Env::default());
     assert!(!env.contains_key("fallback"));
+}
+
+#[test]
+fn builtin_exception_path_preserves_argument_effects_without_definite_success_writes() {
+    let (_, normal, edges, _) = expression_context(
+        "<?php extract(['x'=>($argument=7)]);",
+        Env::from_iter([("x".into(), PhpType::String)]),
+        true,
+    );
+    assert_eq!(normal.get("x"), Some(&PhpType::IntLiteral(7)));
+    let call = edges.last().expect("potential call exception");
+    assert_eq!(call.env.get("argument"), Some(&PhpType::IntLiteral(7)));
+    assert_eq!(
+        call.env.get("x"),
+        Some(&PhpType::union([PhpType::String, PhpType::IntLiteral(7)]))
+    );
+    let (_, _, edges, _) =
+        expression_context("<?php extract(['introduced'=>7]);", Env::default(), true);
+    assert_eq!(
+        edges.last().unwrap().env.get("introduced"),
+        Some(&PhpType::Mixed)
+    );
 }
