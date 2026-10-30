@@ -327,7 +327,13 @@ impl Analyzer<'_> {
             (true, _) | (false, None) => {
                 effects.dynamic_writes = unknown || mode != Some(6);
                 if effects.dynamic_writes {
-                    env.unknown_symbols(false);
+                    if !unknown && mode == Some(1) {
+                        // EXTR_SKIP can introduce names, but cannot overwrite
+                        // any already-existing cell or its reference aliases.
+                        env.unknown_symbol_definitions(false);
+                    } else {
+                        env.unknown_symbols(false);
+                    }
                 }
                 if unknown || mode != Some(1) {
                     env.invalidate_where(|name| {
@@ -538,7 +544,7 @@ mod tests {
                 TextSize::new(text.find("$result;}").unwrap() as u32)
             )
             .unwrap(),
-            PhpType::Shape(vec![("x".into(), PhpType::Int, false)])
+            PhpType::Shape(vec![("x".into(), PhpType::IntLiteral(1), false)])
         );
     }
 
@@ -568,7 +574,7 @@ mod tests {
                 "<?php function f() { $callback=compact(...); return $callback; }",
                 "$callback;"
             ),
-            PhpType::Callable
+            PhpType::named("Closure")
         );
     }
 }

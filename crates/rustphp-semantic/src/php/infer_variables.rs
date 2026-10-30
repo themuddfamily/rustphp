@@ -430,7 +430,13 @@ impl Analyzer<'_> {
                         })
                         .and_then(|ty| super::super::types::array_key(&ty))
                         .map(references::ReferenceKey::Literal)
-                        .unwrap_or(references::ReferenceKey::Any);
+                        .unwrap_or_else(|| {
+                            if parts.len() == 1 {
+                                references::ReferenceKey::Append
+                            } else {
+                                references::ReferenceKey::Any
+                            }
+                        });
                     for place in &mut places {
                         place.keys.push(key.clone());
                     }
@@ -534,14 +540,14 @@ impl Analyzer<'_> {
                 .and_then(|member| member.method)
                 .is_some_and(|method| select(&model_params(&method.params)));
         }
-        let parts = exprs(call);
-        let Some(receiver) = parts.first() else {
+        // Named callees/class receivers are Name nodes, not Expr nodes.
+        let Some(receiver) = call.first_child() else {
             return false;
         };
-        if kind(call) == Some(N::FuncCall) && kind(receiver) == Some(N::Name) {
+        if kind(call) == Some(N::FuncCall) && kind(&receiver) == Some(N::Name) {
             let candidates = self
                 .names
-                .resolve_function_or_constant(&name_text(receiver), NameRole::Function);
+                .resolve_function_or_constant(&name_text(&receiver), NameRole::Function);
             if let Some(function) = self.db.first_function(&candidates) {
                 return select(&model_params(&function.params));
             }
@@ -561,11 +567,11 @@ impl Analyzer<'_> {
                 _ => false,
             };
         }
-        let receiver_type = if kind(receiver) == Some(N::Name) {
-            self.class_name_type(receiver)
+        let receiver_type = if kind(&receiver) == Some(N::Name) {
+            self.class_name_type(&receiver)
         } else {
             self.out
-                .type_of(receiver)
+                .type_of(&receiver)
                 .cloned()
                 .unwrap_or(PhpType::Mixed)
         };

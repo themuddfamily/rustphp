@@ -19,7 +19,7 @@ fn state(source: &str, name: &str) -> DefinitionState {
         .variable_accesses
         .iter()
         .find(|(range, _)| range.start() == offset)
-        .unwrap()
+        .unwrap_or_else(|| panic!("missing variable access after marker: {source}"))
         .1
         .iter()
         .find(|access| access.name == name && access.kind == VariableAccessKind::Read)
@@ -364,4 +364,24 @@ fn concrete_collection_and_switch_paths_preserve_zero_vs_positive_iterations() {
             "{body}"
         );
     }
+}
+
+#[test]
+fn named_reference_outputs_keep_definedness_and_append_keeps_nested_facts() {
+    let source = "<?php function output(&$value){} function subject(){output(value:$missing);/*read*/$missing;}";
+    assert_eq!(state(source, "missing"), DefinitionState::Defined);
+    let source = "<?php function subject(){$name='data';$$name=['items'=>[]];$$name['items'][]=7;/*read*/$data;}";
+    let (types, offset) = facts(source);
+    let ty = types
+        .exprs
+        .iter()
+        .find(|((range, _), _)| range.start() == offset)
+        .unwrap()
+        .1;
+    let nested = ty.element(Some("items"));
+    let facts = nested
+        .collection_view()
+        .expect("append retains nested collection");
+    assert_eq!((facts.min_len, facts.max_len), (1, Some(1)));
+    assert_eq!(facts.array.element(Some("0")), PhpType::IntLiteral(7));
 }
