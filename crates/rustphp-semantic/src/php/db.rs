@@ -465,6 +465,24 @@ pub trait PhpExtension: Send + Sync {
     ) -> Option<PhpType> {
         None
     }
+    /// Call-site refinement with the original argument facts. The default
+    /// preserves the base-type argument contract of existing extensions.
+    fn call_type_at(
+        &self,
+        db: &PhpDb,
+        callee: &Callee,
+        literal: Option<&str>,
+        args: &[PhpType],
+        _call: &PhpSyntaxNode,
+    ) -> Option<PhpType> {
+        let base_args: Vec<_> = args.iter().map(PhpType::base_type).collect();
+        self.call_type(db, callee, literal, &base_args)
+    }
+    /// Methods supplied by a particular generic/refined receiver. Native
+    /// declarations take precedence over these additional members.
+    fn receiver_methods(&self, _db: &PhpDb, _receiver: &PhpType) -> Vec<MemberRef> {
+        Vec::new()
+    }
     /// Changes when the extension's knowledge changes (drops cached
     /// augmentations).
     fn stamp(&self) -> u64 {
@@ -481,6 +499,16 @@ thread_local! {
     /// Classes being augmented on this thread (their own lookups see the
     /// plain declaration).
     static AUGMENTING: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static METHOD_RECEIVERS: std::cell::RefCell<Vec<PhpType>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct ReceiverMethodsGuard;
+impl Drop for ReceiverMethodsGuard {
+    fn drop(&mut self) {
+        METHOD_RECEIVERS.with(|stack| {
+            stack.borrow_mut().pop();
+        });
+    }
 }
 
 /// A cached augmented class: (declaration identity, extension stamp, class).
@@ -543,6 +571,19 @@ impl PhpDb {
         extensions
             .iter()
             .find_map(|e| e.call_type(self, callee, literal, &base_args))
+    }
+
+    pub fn extension_call_type_at(
+        &self,
+        callee: &Callee,
+        literal: Option<&str>,
+        args: &[PhpType],
+        call: &PhpSyntaxNode,
+    ) -> Option<PhpType> {
+        let extensions = self.extensions.read().clone();
+        extensions
+            .iter()
+            .find_map(|e| e.call_type_at(self, callee, literal, args, call))
     }
 
     pub fn source(&self) -> &Arc<dyn PhpSource> {
@@ -1053,6 +1094,30 @@ impl PhpDb {
                     .any(|previous| previous.name.eq_ignore_ascii_case(&member.name))
                 {
                     out.push(member);
+                }
+            }
+        }
+        let entered = METHOD_RECEIVERS.with(|stack| {
+            let mut stack = stack.borrow_mut();
+            if stack.len() >= 16 || stack.contains(ty) {
+                false
+            } else {
+                stack.push(ty.clone());
+                true
+            }
+        });
+        if entered {
+            let _guard = ReceiverMethodsGuard;
+            let extensions = self.extensions.read().clone();
+            for extension in extensions {
+                for member in extension.receiver_methods(self, ty).into_iter().take(4096) {
+                    if member.kind == MemberKind::Method
+                        && !out
+                            .iter()
+                            .any(|previous| previous.name.eq_ignore_ascii_case(&member.name))
+                    {
+                        out.push(member);
+                    }
                 }
             }
         }

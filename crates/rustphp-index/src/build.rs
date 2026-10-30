@@ -16,6 +16,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 #[cfg(feature = "python")]
 use crate::extract::extract;
+#[cfg(feature = "python")]
 use crate::extract::FileSymbols;
 use crate::hash::ContentHash;
 use crate::index::{
@@ -338,7 +339,9 @@ pub fn now_unix() -> u64 {
 
 enum Payload {
     Old(u32),
+    #[cfg(feature = "python")]
     Shared(usize, u32),
+    #[cfg(feature = "python")]
     Fresh(FileSymbols),
     /// Recorded without symbols: an extension module or a file too large to parse.
     Bare {
@@ -350,12 +353,17 @@ enum Payload {
 enum How {
     Unchanged,
     Rehashed,
+    #[cfg(feature = "python")]
     Reused,
+    #[cfg(feature = "python")]
     Shared,
+    #[cfg(feature = "python")]
     Parsed,
+    #[cfg(feature = "python")]
     Extension,
     Bare,
     Skipped,
+    #[cfg(feature = "python")]
     EncodingError(String),
 }
 
@@ -487,12 +495,17 @@ pub fn refresh(
         match &o.how {
             How::Unchanged => stats.unchanged += 1,
             How::Rehashed => stats.rehashed += 1,
+            #[cfg(feature = "python")]
             How::Reused => stats.reused += 1,
+            #[cfg(feature = "python")]
             How::Shared => stats.from_shared += 1,
+            #[cfg(feature = "python")]
             How::Parsed => stats.parsed += 1,
+            #[cfg(feature = "python")]
             How::Extension => stats.extensions += 1,
             How::Bare => stats.large += 1,
             How::Skipped => stats.skipped += 1,
+            #[cfg(feature = "python")]
             How::EncodingError(error) => {
                 stats.skipped += 1;
                 stats
@@ -546,7 +559,9 @@ pub fn refresh(
         };
         match &o.payload {
             Payload::Old(j) => b.add_copy(&st, old.expect("old index"), *j),
+            #[cfg(feature = "python")]
             Payload::Shared(k, j) => b.add_copy(&st, &shared[*k], *j),
+            #[cfg(feature = "python")]
             Payload::Fresh(fs) => b.add_file(&st, Some(fs), false),
             Payload::Bare { extension } => b.add_file(&st, None, *extension),
             Payload::Skip => {}
