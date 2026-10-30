@@ -27,6 +27,7 @@ pub mod profile;
 pub mod quit_coordinator;
 pub mod report;
 pub mod style;
+pub mod template_format;
 pub mod test;
 pub mod window_admission;
 pub mod window_registry;
