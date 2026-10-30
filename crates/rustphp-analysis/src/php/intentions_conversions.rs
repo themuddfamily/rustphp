@@ -354,7 +354,7 @@ pub(super) fn closed_dispatch(cx: &mut Cx<'_>, call: &PhpSyntaxNode) -> bool {
             {
                 return cx.callee(call).is_some();
             }
-            if receiver.text().to_string() != "$this" {
+            if receiver.text() != "$this" {
                 return false;
             }
             let Some(callee) = cx.callee(call) else {
@@ -648,8 +648,7 @@ fn array_variable(cx: &mut Cx<'_>, base: &PhpSyntaxNode, at: &PhpSyntaxNode) -> 
         f.params().any(|p| {
             p.variable().is_some_and(|t| t.text() == variable)
                 && !p.by_ref()
-                && p.ty()
-                    .is_some_and(|t| t.syntax().text().to_string() == "array")
+                && p.ty().is_some_and(|t| t.syntax().text() == "array")
         })
     });
     for use_node in owner.descendants().filter(|n| {

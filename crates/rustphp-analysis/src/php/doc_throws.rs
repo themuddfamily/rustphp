@@ -418,7 +418,8 @@ impl Graph<'_> {
                     false,
                     false,
                 )
-            } else if let Some(call) = ast::MethodCall::cast(node.clone()) {
+            } else {
+                let call = ast::MethodCall::cast(node.clone())?;
                 let object = call.object()?;
                 let name = call.name()?.name();
                 let fqn = if object.syntax().text() == "$this" {
@@ -433,8 +434,6 @@ impl Graph<'_> {
                     fqn
                 };
                 (self.class(cx, &fqn)?, name, false, false, false)
-            } else {
-                return None;
             };
         if !matches!(receiver.kind, ClassKind::Class | ClassKind::Enum) {
             return None;
