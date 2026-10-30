@@ -24,6 +24,11 @@ use super::{kind, name_text, Cx, N};
 #[path = "doc_tests.rs"]
 mod tests;
 
+#[path = "doc_signature.rs"]
+mod signature;
+#[cfg(test)]
+#[path = "doc_signature_tests.rs"]
+mod signature_tests;
 #[path = "doc_throws.rs"]
 mod throws;
 pub(super) use throws::Cache as ThrowsCache;
@@ -150,6 +155,7 @@ impl Cx<'_> {
         match kind(node) {
             Some(N::FunctionDecl | N::MethodDecl) => {
                 self.doc_params(node);
+                self.doc_signature(node);
                 self.missing_doc(node);
                 self.unhandled_exceptions(node);
             }
@@ -551,8 +557,22 @@ fn param_variable(line: &str) -> Option<usize> {
         i += 1;
     }
     let mut depth = 0i32;
+    let mut quote = None;
+    let mut escaped = false;
     while i < bytes.len() {
+        if let Some(delimiter) = quote {
+            if escaped {
+                escaped = false;
+            } else if bytes[i] == b'\\' {
+                escaped = true;
+            } else if bytes[i] == delimiter {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
         match bytes[i] {
+            b'\'' | b'"' => quote = Some(bytes[i]),
             b'(' | b'<' | b'{' | b'[' => depth += 1,
             b')' | b'>' | b'}' | b']' => depth -= 1,
             b'$' if depth <= 0 => return Some(i),
