@@ -703,3 +703,24 @@ impl Analyzer<'_> {
 #[cfg(test)]
 #[path = "infer_expression_flow_tests.rs"]
 mod tests;
+
+impl Analyzer<'_> {
+    pub(super) fn builtin_exception_env(
+        &mut self,
+        call: &PhpSyntaxNode,
+        candidates: &[String],
+        before: Option<Env>,
+        normal: &Env,
+    ) {
+        let Some(mut before) = before else {
+            return;
+        };
+        // A by-reference callee may have changed its inputs before throwing;
+        // successful builtin summaries cannot prove those exceptional values.
+        if let Some(function) = self.db.first_function(candidates) {
+            self.invalidate_argument_references(call, &function.params, &mut before);
+        }
+        self.operation_envs
+            .insert(key(call), Some(flow::join(before, normal.clone())));
+    }
+}
