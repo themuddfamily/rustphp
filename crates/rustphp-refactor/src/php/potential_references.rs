@@ -449,8 +449,7 @@ pub fn potential_references(
                     });
                 }
                 if *member_kind == MemberKind::Method && kind(&node) == Some(N::Literal) {
-                    if let Some(hit) =
-                        callable_string(ws, path, &root, &node, name, family, &mut queries)
+                    if let Some(hit) = callable_string(ws, path, &node, name, family, &mut queries)
                     {
                         candidates += 1;
                         out.occurrences.push(hit);
@@ -511,7 +510,6 @@ pub fn potential_references(
 fn callable_string(
     ws: &PhpWorkspace,
     path: &Path,
-    root: &PhpSyntaxNode,
     node: &PhpSyntaxNode,
     name: &str,
     family: &BTreeSet<String>,

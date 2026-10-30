@@ -120,7 +120,7 @@ impl Property {
     }
     fn operation(&self, name: &str) -> Option<bool> {
         if let Some(hook) = self.hooks.iter().find(|h| hook_name(h) == name) {
-            return Some(hook_body(h));
+            return Some(hook_body(hook));
         }
         match self.virtual_()? {
             true => Some(false),

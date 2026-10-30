@@ -380,7 +380,7 @@ impl Cx<'_> {
 fn inline_duplicate(statement: &PhpSyntaxNode, tag: &Tag, baseline: &BodyTypes) -> bool {
     // A simple independent RHS establishes this type even without the tag.
     if let Some(assign) = statement.children().find_map(ast::AssignExpr::cast) {
-        if assign.op().is_some_and(|op| op.kind() == T::Equal) && !assign.by_ref() {
+        if assign.op().is_some_and(|op| op.kind() == T::Eq) && !assign.by_ref() {
             if let (Some(target), Some(value)) = (
                 assign
                     .target()
