@@ -212,6 +212,7 @@ impl Cx<'_> {
             DocOptions {
                 native_types: true,
                 throws: false,
+                ..DocOptions::default()
             },
         );
         let synchronized = planned

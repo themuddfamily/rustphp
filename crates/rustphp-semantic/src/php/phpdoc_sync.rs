@@ -467,7 +467,9 @@ pub(super) fn update_signature(
         .flat_map(|n| n.children())
         .filter_map(rustphp_syntax::php::ast::Param::cast)
         .filter_map(|p| {
-            let mut native = p.ty().map(|ty| ty.syntax().text().to_string());
+            let mut native = p
+                .ty()
+                .map(|ty| options.declared_type(&ty.syntax().text().to_string(), &names));
             if p.default().is_some_and(|value| {
                 value
                     .syntax()
@@ -494,9 +496,9 @@ pub(super) fn update_signature(
         .children()
         .find(|n| kind(n) == Some(N::ReturnType))
         .and_then(|rt| rt.children().next())
-        .map(|ty| ty.text().to_string());
+        .map(|ty| options.declared_type(&ty.text().to_string(), &names));
     let native_var = (kind(decl) == Some(N::PropertyDecl))
-        .then(|| type_node(decl).map(|ty| ty.text().to_string()))
+        .then(|| type_node(decl).map(|ty| options.declared_type(&ty.text().to_string(), &names)))
         .flatten();
     let existing = blocks(doc);
     let mut synchronized = Vec::new();
@@ -673,6 +675,7 @@ mod tests {
             DocOptions {
                 native_types: include,
                 throws: false,
+                ..DocOptions::default()
             },
         );
         if let Some((range, text)) = change {
