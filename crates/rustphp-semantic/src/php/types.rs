@@ -1768,7 +1768,7 @@ impl<'a> DocParser<'_, 'a> {
     fn shape(&mut self) -> Option<PhpType> {
         self.eat('{');
         let mut fields = Vec::new();
-        let mut index = 0usize;
+        let mut index = Some(0i64);
         let mut tail = None;
         loop {
             if self.eat('}') {
@@ -1806,12 +1806,18 @@ impl<'a> DocParser<'_, 'a> {
                 }
             }
             let t = self.union()?;
-            let name = if keyed {
-                key.unwrap_or_else(|| index.to_string())
-            } else {
-                index.to_string()
-            };
-            index += 1;
+            let name = if keyed { key? } else { index?.to_string() };
+            // Only canonical integer keys advance the next positional key.
+            // Named fields and lower explicit indices do not consume slots.
+            if let Some(numeric) = name
+                .parse::<i64>()
+                .ok()
+                .filter(|value| value.to_string() == name)
+            {
+                if index.is_some_and(|next| numeric >= next) {
+                    index = numeric.checked_add(1);
+                }
+            }
             fields.push((name, t, optional));
             if self.eat('}') {
                 break;
@@ -1892,6 +1898,29 @@ mod tests {
                 member: "BAR_*".into(),
             })
         );
+    }
+
+    #[test]
+    fn shape_positional_indices_follow_numeric_keys_only() {
+        for (source, keys) in [
+            ("array{string,Foo,foo:Bar,Baz}", vec!["0", "1", "foo", "2"]),
+            ("array{4:string,label:int,bool}", vec!["4", "label", "5"]),
+            ("array{4:string,1:int,bool}", vec!["4", "1", "5"]),
+            ("array{'04':string,bool}", vec!["04", "0"]),
+        ] {
+            let PhpType::Shape(fields) = parse_doc_type_str(source, &Ns).unwrap() else {
+                panic!("expected shape for {source}");
+            };
+            assert_eq!(
+                fields
+                    .iter()
+                    .map(|(key, _, _)| key.as_str())
+                    .collect::<Vec<_>>(),
+                keys,
+                "{source}"
+            );
+        }
+        assert!(parse_doc_type_str("array{9223372036854775807:int,string}", &Ns).is_none());
     }
 
     #[test]
