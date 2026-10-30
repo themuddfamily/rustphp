@@ -101,7 +101,13 @@ impl Prepared {
         self.by_path.remove(path).unwrap_or_default()
     }
     pub(super) fn paths(&self) -> Vec<PathBuf> {
-        self.by_path.keys().cloned().collect()
+        self.captured
+            .snapshot
+            .files
+            .iter()
+            .filter(|file| file.origin == graph::Origin::Project)
+            .map(|file| file.path.clone())
+            .collect()
     }
     pub(super) fn validate(
         &self,
