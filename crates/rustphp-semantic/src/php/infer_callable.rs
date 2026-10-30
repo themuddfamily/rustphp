@@ -141,14 +141,21 @@ impl Analyzer<'_> {
         if let Some(receiver) = node.first_child() {
             match kind(node) {
                 Some(N::MethodCall) => {
-                    self.expr(&receiver, env);
+                    if self.expr(&receiver, env) == PhpType::Never {
+                        return PhpType::Never;
+                    }
                 }
                 Some(N::StaticCall) => {
-                    self.class_part(&receiver, env);
+                    if self.class_part(&receiver, env) == PhpType::Never {
+                        return PhpType::Never;
+                    }
                 }
                 Some(N::NullsafeMethodCall) => return PhpType::Mixed, // illegal PHP first-class nullsafe syntax
                 Some(N::FuncCall) if kind(&receiver) != Some(N::Name) => {
                     let value = self.expr(&receiver, env);
+                    if value == PhpType::Never {
+                        return PhpType::Never;
+                    }
                     if let PhpType::CallableSignature(mut signature) = value {
                         signature.is_closure = true;
                         return PhpType::CallableSignature(signature);

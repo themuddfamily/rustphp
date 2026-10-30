@@ -83,69 +83,6 @@ impl Analyzer<'_> {
             (yes, no)
         })
     }
-    pub(super) fn enum_match(
-        &mut self,
-        node: &PhpSyntaxNode,
-        subject: &PhpSyntaxNode,
-        ty: &PhpType,
-        env: &Env,
-    ) -> Option<PhpType> {
-        if !ty.members().iter().all(|member| {
-            member.enum_identity().is_some()
-                || matches!(member,PhpType::Named{fqn,..}if self.db.enum_cases(fqn).is_some())
-        }) {
-            return None;
-        }
-        let expression = ast::MatchExpr::cast(node.clone())?;
-        if expression.arms().take(257).count() > 256 {
-            return None;
-        }
-        let place = place_key(subject);
-        let mut remaining = ty.clone();
-        let mut types = Vec::new();
-        let mut default = None;
-        for arm in expression.arms().take(256) {
-            let parts = arm.exprs();
-            let Some(body) = parts.last() else {
-                continue;
-            };
-            if arm.is_default() {
-                default = Some(body.syntax().clone());
-                continue;
-            }
-            let mut candidates = Vec::new();
-            let mut scratch = env.clone();
-            for condition in parts.iter().take(parts.len().saturating_sub(1)) {
-                let condition = self.expr(condition.syntax(), &mut scratch);
-                if condition.enum_identity().is_some() {
-                    candidates.push(self.enum_intersect(&remaining, &condition));
-                    remaining = self.enum_exclude(&remaining, &condition);
-                } else {
-                    candidates.push(remaining.clone());
-                }
-            }
-            let branch = PhpType::union(candidates);
-            let mut branch_env = env.clone();
-            if let Some(place) = &place {
-                branch_env.insert(place.clone(), branch.clone());
-            }
-            let body = self.expr(body.syntax(), &mut branch_env);
-            if branch != PhpType::Never {
-                types.push(body);
-            }
-        }
-        if let Some(default) = default {
-            let mut branch_env = env.clone();
-            if let Some(place) = place {
-                branch_env.insert(place, remaining.clone());
-            }
-            let body = self.expr(&default, &mut branch_env);
-            if remaining != PhpType::Never {
-                types.push(body);
-            }
-        }
-        Some(PhpType::union(types))
-    }
 }
 pub(super) fn enum_compare(a: &PhpType, b: &PhpType, operator: T) -> Option<PhpType> {
     if !matches!(
