@@ -11,7 +11,7 @@ fn plan(
 ) -> Result<(PhpRefactoring, BTreeMap<PathBuf, String>), String> {
     let source = MemorySource::new();
     for (path, text) in files {
-        source.insert(*path, *text);
+        source.insert(*path, text);
     }
     let db = PhpDb::new(Arc::new(source));
     let paths: Vec<_> = files.iter().map(|(p, _)| PathBuf::from(p)).collect();

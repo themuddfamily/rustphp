@@ -15,7 +15,7 @@ impl Fixture {
         let source = MemorySource::new();
         let mut texts = BTreeMap::new();
         for (path, text) in files {
-            source.insert(*path, *text);
+            source.insert(*path, text);
             texts.insert(PathBuf::from(path), text.to_string());
         }
         Self {
