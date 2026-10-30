@@ -397,3 +397,56 @@ fn named_reference_outputs_keep_definedness_and_append_keeps_nested_facts() {
     assert_eq!((facts.min_len, facts.max_len), (1, Some(1)));
     assert_eq!(facts.array.element(Some("0")), PhpType::IntLiteral(7));
 }
+
+#[test]
+fn implicit_setter_input_is_defined_from_native_property_contract() {
+    for (source, name, expected, definition) in [
+        (
+            "<?php class C{public string $label{set{/*read*/$value;}}}",
+            "value",
+            PhpType::String,
+            DefinitionState::Defined,
+        ),
+        (
+            "<?php class C{public $label='initial'{set{/*read*/$value;}}}",
+            "value",
+            PhpType::Mixed,
+            DefinitionState::Defined,
+        ),
+        (
+            "<?php class C{public string $label{set(int $input){/*read*/$input;}}}",
+            "input",
+            PhpType::Int,
+            DefinitionState::Defined,
+        ),
+        (
+            "<?php class C{public string $label{get{/*read*/$value;}}}",
+            "value",
+            PhpType::Mixed,
+            DefinitionState::Undefined,
+        ),
+        (
+            "<?php class C{public self $label{set{/*read*/$value;}}}",
+            "value",
+            PhpType::named("C"),
+            DefinitionState::Defined,
+        ),
+        (
+            "<?php $c=new class{public string $label{set{/*read*/$value;}}};",
+            "value",
+            PhpType::String,
+            DefinitionState::Defined,
+        ),
+    ] {
+        assert_eq!(state(source, name), definition, "{source}");
+        let (types, offset) = facts(source);
+        assert!(
+            types
+                .exprs
+                .iter()
+                .any(|((range, _), ty)| range.start() == offset && *ty == expected),
+            "{source}: {:?}",
+            types.exprs
+        );
+    }
+}
