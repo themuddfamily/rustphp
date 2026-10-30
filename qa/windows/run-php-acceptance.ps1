@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $rows = New-Object System.Collections.Generic.List[object]
 $commands = New-Object System.Collections.Generic.List[object]
 $work = Join-Path ([IO.Path]::GetTempPath()) ('rustphp-php-' + [guid]::NewGuid().ToString('N'))
-$envNames = @('RUSTPHP_CONFIG_DIR', 'RUSTPHP_SYSTEM_DIR', 'RUSTPHP_LOG_DIR', 'RUSTPHP_TRUST_ALL')
+$envNames = @('RUSTPHP_CONFIG_DIR', 'RUSTPHP_SYSTEM_DIR', 'RUSTPHP_LOG_DIR', 'RUSTPHP_TRUST_ALL', 'CARGO_BUILD_JOBS', 'RAYON_NUM_THREADS', 'RUST_TEST_THREADS', 'RUSTPHP_BACKGROUND_THREADS')
 $oldEnvironment = @{}
 function Check([bool]$ok, [string]$name) {
     $rows.Add([pscustomobject]@{ name = $name; pass = $ok })
@@ -65,6 +65,10 @@ try {
     $env:RUSTPHP_CONFIG_DIR = Join-Path $work 'config'
     $env:RUSTPHP_SYSTEM_DIR = Join-Path $work 'system'
     $env:RUSTPHP_LOG_DIR = Join-Path $work 'logs'
+    $env:CARGO_BUILD_JOBS = '2'
+    $env:RAYON_NUM_THREADS = '2'
+    $env:RUST_TEST_THREADS = '2'
+    $env:RUSTPHP_BACKGROUND_THREADS = '2'
     Remove-Item Env:RUSTPHP_TRUST_ALL -ErrorAction SilentlyContinue
     # Validate the exact staged pack, including DLLs and scripts, before running.
     foreach ($line in Get-Content -LiteralPath (Join-Path $PSScriptRoot 'SHA256SUMS')) {
