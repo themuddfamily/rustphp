@@ -31,6 +31,9 @@ mod intersections;
 mod dependent;
 #[path = "db_generics.rs"]
 mod generics;
+#[path = "db_namespaces.rs"]
+mod namespaces;
+pub use namespaces::NamespaceFiles;
 
 /// Where declarations live and what files contain.
 pub trait PhpSource: Send + Sync {
@@ -44,6 +47,12 @@ pub trait PhpSource: Send + Sync {
     fn class_files(&self, fqn: &str) -> Vec<PathBuf>;
     fn function_files(&self, fqn: &str) -> Vec<PathBuf>;
     fn constant_files(&self, fqn: &str) -> Vec<PathBuf>;
+    /// Namespace/descendant evidence, if known. Only complete inventories
+    /// prove absence; custom sources default to unknown.
+    fn namespace_files(&self, _namespace: &str) -> Option<NamespaceFiles> {
+        None
+    }
+
     /// The text of a file.
     fn read(&self, path: &Path) -> Option<Arc<str>>;
     /// Whether [`PhpSource::read`] reads the file system (texts are then
@@ -75,6 +84,9 @@ pub struct WithoutMeta(pub Arc<dyn PhpSource>);
 impl PhpSource for WithoutMeta {
     fn origin(&self, path: &Path) -> Option<SymbolScope> {
         self.0.origin(path)
+    }
+    fn namespace_files(&self, namespace: &str) -> Option<NamespaceFiles> {
+        self.0.namespace_files(namespace)
     }
     fn class_files(&self, fqn: &str) -> Vec<PathBuf> {
         self.0.class_files(fqn)
@@ -158,6 +170,7 @@ fn first_matches(name: &str, first: &str) -> bool {
 /// Files held in memory, indexed by parsing them.
 #[derive(Default)]
 pub struct MemorySource {
+    namespaces: RwLock<namespaces::Inventory>,
     files: RwLock<FxHashMap<PathBuf, Arc<str>>>,
     classes: RwLock<FxHashMap<String, Vec<PathBuf>>>,
     functions: RwLock<FxHashMap<String, Vec<PathBuf>>>,
@@ -200,6 +213,10 @@ impl MemorySource {
                 .or_default()
                 .push(path.clone());
         }
+        self.namespaces.write().replace(
+            path.clone(),
+            namespaces::Facts::from_root(&parse.syntax_node(), parse.errors().is_empty()),
+        );
         self.files.write().insert(path, Arc::from(text));
     }
 
@@ -230,6 +247,9 @@ impl MemorySource {
 }
 
 impl PhpSource for MemorySource {
+    fn namespace_files(&self, namespace: &str) -> Option<NamespaceFiles> {
+        Some(self.namespaces.read().files(namespace))
+    }
     fn class_files(&self, fqn: &str) -> Vec<PathBuf> {
         self.classes
             .read()
@@ -556,6 +576,7 @@ type Augmented = (usize, u64, Arc<ClassInfo>);
 pub struct PhpDb {
     source: Arc<dyn PhpSource>,
     overlay: RwLock<FxHashMap<PathBuf, Arc<str>>>,
+    overlay_namespaces: RwLock<namespaces::Inventory>,
     models: RwLock<FxHashMap<PathBuf, (u64, Arc<FileModel>)>>,
     parses: RwLock<FxHashMap<PathBuf, (u64, PhpParse)>>,
     /// File texts of disk-backed sources by (modification time, length).
@@ -582,6 +603,7 @@ impl PhpDb {
         PhpDb {
             source,
             overlay: RwLock::new(FxHashMap::default()),
+            overlay_namespaces: RwLock::new(namespaces::Inventory::default()),
             models: RwLock::new(FxHashMap::default()),
             parses: RwLock::new(FxHashMap::default()),
             disk: RwLock::new(FxHashMap::default()),
@@ -710,11 +732,25 @@ impl PhpDb {
 
     /// Uses `text` for `path` instead of the source (an open editor buffer).
     pub fn set_overlay(&self, path: impl Into<PathBuf>, text: &str) {
-        self.overlay.write().insert(path.into(), Arc::from(text));
+        let path = path.into();
+        if self
+            .overlay
+            .read()
+            .get(&path)
+            .is_some_and(|old| old.as_ref() == text)
+        {
+            return;
+        }
+        let facts = namespaces::Facts::parse(text);
+        let mut namespaces = self.overlay_namespaces.write();
+        self.overlay.write().insert(path.clone(), Arc::from(text));
+        namespaces.replace(path, facts);
     }
 
     pub fn remove_overlay(&self, path: &Path) {
+        let mut namespaces = self.overlay_namespaces.write();
         self.overlay.write().remove(path);
+        namespaces.remove(path);
     }
 
     pub fn text(&self, path: &Path) -> Option<Arc<str>> {
@@ -1511,6 +1547,19 @@ pub struct IndexSource {
 }
 
 impl PhpSource for IndexSource {
+    fn namespace_files(&self, namespace: &str) -> Option<NamespaceFiles> {
+        Some(NamespaceFiles {
+            files: self
+                .index
+                .php_index()
+                .namespace_files(namespace, &self.filter)
+                .iter()
+                .map(|file| file.path.clone())
+                .collect(),
+            complete: true,
+        })
+    }
+
     fn origin(&self, path: &Path) -> Option<SymbolScope> {
         use rustphp_index::php::PhpOrigin;
         self.index
