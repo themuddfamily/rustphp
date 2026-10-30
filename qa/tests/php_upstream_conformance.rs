@@ -130,6 +130,7 @@ fn complete_pinned_manifest_matches_native_type_queries() {
         );
     }
     let mut checked = 0;
+    let mut failures = Vec::new();
     for fixture in FIXTURES {
         let selected: Vec<_> = cases.iter().filter(|c| c.fixture == fixture.name).collect();
         assert!(!selected.is_empty(), "unlisted fixture {}", fixture.name);
@@ -164,11 +165,13 @@ fn complete_pinned_manifest_matches_native_type_queries() {
             }
         } else {
             let parsed = rustphp_syntax::php::parse(&source);
-            assert!(
-                parsed.errors().is_empty(),
-                "invalid upstream excerpt {}",
-                fixture.name
-            );
+            if !parsed.errors().is_empty() {
+                failures.push(format!(
+                    "{}: invalid upstream excerpt: {:?}",
+                    fixture.name,
+                    parsed.errors()
+                ));
+            }
             for call in parsed
                 .syntax_node()
                 .descendants()
@@ -203,46 +206,73 @@ fn complete_pinned_manifest_matches_native_type_queries() {
             .collect();
         declared.sort();
         upstream.sort();
-        assert_eq!(
-            declared, upstream,
-            "every retained upstream assertion must appear exactly once: {}",
-            fixture.name
-        );
+        if declared != upstream {
+            failures.push(format!(
+                "{}: every retained upstream assertion must appear exactly once; declared {declared:?}, retained {upstream:?}",
+                fixture.name
+            ));
+        }
         let path = format!("/quality-upstream/{}", fixture.name);
         let memory = MemorySource::new();
         memory.insert(Path::new(&path), &source);
         // Analysis-only signature for the upstream assertion function, not executed.
         memory.insert("/quality-upstream/assertType.php","<?php namespace PHPStan\\Testing; function assertType(string $expected,mixed $value):void {}");
         let db = PhpDb::new(Arc::new(memory));
-        assert!(
-            db.parse(Path::new(&path)).unwrap().errors().is_empty(),
-            "invalid probe source"
-        );
+        let parse_errors = match db.parse(Path::new(&path)) {
+            Some(parsed) if parsed.errors().is_empty() => None,
+            Some(parsed) => Some(format!("invalid probe source: {:?}", parsed.errors())),
+            None => Some("probe source unavailable".to_owned()),
+        };
         for case in selected {
-            let offset = *offsets.get(case.query).expect("manifest probe missing");
-            let actual = type_at(&db, Path::new(&path), TextSize::new(offset as u32))
-                .unwrap_or_else(|| panic!("{}: native query returned no type", case.id));
-            let expected = parse_doc_type_str(case.expected, &NameContext::default())
-                .unwrap_or_else(|| panic!("{}: unsupported expected-type syntax", case.id));
+            checked += 1;
+            if let Some(error) = &parse_errors {
+                failures.push(format!("{} ({ROOT}{}): {error}", case.id, fixture.name));
+                continue;
+            }
+            let Some(offset) = offsets.get(case.query) else {
+                failures.push(format!("{}: manifest probe missing", case.id));
+                continue;
+            };
+            let actual = type_at(&db, Path::new(&path), TextSize::new(*offset as u32));
+            let expected = parse_doc_type_str(case.expected, &NameContext::default());
+            let (actual, expected) = match (actual, expected) {
+                (Some(actual), Some(expected)) => (actual, expected),
+                (actual, expected) => {
+                    if actual.is_none() {
+                        failures.push(format!("{}: native query returned no type", case.id));
+                    }
+                    if expected.is_none() {
+                        failures.push(format!(
+                            "{}: unsupported expected-type syntax {}",
+                            case.id, case.expected
+                        ));
+                    }
+                    continue;
+                }
+            };
             let actual = match case.comparison {
                 "exact" => representation(&actual),
                 "scalar-widen" if case.project == "psalm" => scalar_id(&actual),
                 other => panic!("unapproved comparison mode {other}"),
             };
-            assert_eq!(
-                actual,
-                representation(&expected),
-                "{} ({ROOT}{}) upstream expected {}",
-                case.id,
-                fixture.name,
-                case.expected
-            );
-            checked += 1;
+            let expected = representation(&expected);
+            if actual != expected {
+                failures.push(format!(
+                    "{} ({ROOT}{}) upstream expected {}: expected {expected:?}, actual {actual:?}",
+                    case.id, fixture.name, case.expected
+                ));
+            }
         }
     }
     assert_eq!(
         checked,
         cases.len(),
         "no ignored/unavailable/failed selected cases may disappear"
+    );
+    assert!(
+        failures.is_empty(),
+        "{} conformance failure(s) after attempting all {checked} mandatory cases:\n{}",
+        failures.len(),
+        failures.join("\n")
     );
 }
