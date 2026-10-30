@@ -10,7 +10,7 @@ mod closure_conversion;
 pub use closure_conversion::closure_to_method;
 #[path = "other_encapsulate.rs"]
 mod encapsulate;
-pub use encapsulate::{EncapsulateFieldOptions, encapsulate_field};
+pub use encapsulate::{encapsulate_field, EncapsulateFieldOptions};
 
 #[path = "other_interface.rs"]
 mod interface_context;
@@ -19,18 +19,18 @@ pub use interface_context::ExtractTypeOptions;
 use std::path::Path;
 
 use rustphp_core::{TextRange, TextSize};
-use rustphp_semantic::php::MemberKind;
 use rustphp_semantic::php::names::NameContext;
+use rustphp_semantic::php::MemberKind;
 use rustphp_syntax::php::query::significant_token_at;
 use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T};
 
 use super::members::{class_node, dedent, insert_member, member_at, member_name, member_text};
-use super::occurrences::{OccurrenceKind, Search, Symbol, call_sites, occurrences, symbol_at};
+use super::occurrences::{call_sites, occurrences, symbol_at, OccurrenceKind, Search, Symbol};
 use super::syntax::{
     child_token, decl_name, enclosing_class, indent_at, indent_unit, kind, scope_of, sig_tokens,
     statement_deletion, tkind, trimmed_range,
 };
-use super::{EditSet, FileOp, PhpRefactoring, PhpWorkspace, is_identifier, is_reserved_class_name};
+use super::{is_identifier, is_reserved_class_name, EditSet, FileOp, PhpRefactoring, PhpWorkspace};
 
 fn class_fqn(root: &PhpSyntaxNode, class: &PhpSyntaxNode) -> Option<String> {
     let name = decl_name(class)?;
@@ -581,6 +581,9 @@ pub fn copy_class(
     new_name: &str,
     target_namespace: Option<&str>,
 ) -> Result<PhpRefactoring, String> {
+    if super::occurrences::anonymous_at(ws, path, offset) {
+        return Err("Anonymous classes cannot be copied as named declarations".into());
+    }
     if !is_identifier(new_name) || is_reserved_class_name(new_name) {
         return Err(format!("'{new_name}' is not a valid class name"));
     }

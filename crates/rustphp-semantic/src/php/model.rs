@@ -182,6 +182,8 @@ pub struct ConstInfo {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FileModel {
     pub classes: Vec<Arc<ClassInfo>>,
+    /// Physical declarations, deliberately absent from global symbol indexes.
+    pub anonymous_classes: Vec<Arc<ClassInfo>>,
     pub functions: Vec<Arc<FunctionInfo>>,
     pub constants: Vec<ConstInfo>,
     /// Source-declared function/method template bounds and defaults. Kept by
@@ -348,8 +350,36 @@ fn location(path: &Path, node: Option<&PhpSyntaxNode>, fallback: &PhpSyntaxNode)
 /// Builds the model of a parsed file.
 pub fn build(path: &Path, root: &PhpSyntaxNode) -> FileModel {
     let mut model = FileModel::default();
+    let revision = super::anonymous::revision(&root.text().to_string());
     for node in root.descendants() {
         match node.kind().node() {
+            Some(N::AnonymousClass) => {
+                let names = NameContext::at(root, node.text_range().start());
+                let Some(identity) =
+                    super::anonymous::AnonymousClassId::new(path, node.text_range(), revision)
+                else {
+                    continue;
+                };
+                let location = Location {
+                    path: path.into(),
+                    range: node
+                        .children_with_tokens()
+                        .filter_map(|e| e.into_token())
+                        .find(|t| t.kind().token() == Some(T::Class))
+                        .map_or(node.text_range(), |t| t.text_range()),
+                };
+                if let Some(info) = class_info_node(
+                    path,
+                    &node,
+                    &names,
+                    ClassKind::Class,
+                    identity.key().into(),
+                    "anonymous class".into(),
+                    location,
+                ) {
+                    model.anonymous_classes.push(Arc::new(info));
+                }
+            }
             Some(N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl) => {
                 if let Some(class) = ClassLike::cast(node.clone()) {
                     let names = NameContext::at(root, node.text_range().start());
@@ -583,10 +613,7 @@ fn trait_adaptations(
 }
 
 fn class_info(path: &Path, class: &ClassLike, names: &NameContext) -> Option<ClassInfo> {
-    let node = class.syntax();
     let ident = class.name()?;
-    let names = with_templates(names, node);
-    let doc = doc_of(node, &names);
     let kind = match class {
         ClassLike::ClassDecl(_) => ClassKind::Class,
         ClassLike::InterfaceDecl(_) => ClassKind::Interface,
@@ -598,19 +625,52 @@ fn class_info(path: &Path, class: &ClassLike, names: &NameContext) -> Option<Cla
     } else {
         format!("{}\\{}", names.namespace, ident.name())
     };
-    let resolve = |n: &ast::Name| names.resolve_class_name(&n.text_name());
-    let extends: Vec<String> = class.extends().iter().map(resolve).collect();
-    let (parent, mut interfaces) = match kind {
-        ClassKind::Interface => (None, extends),
-        _ => (extends.into_iter().next(), Vec::new()),
+    class_info_node(
+        path,
+        class.syntax(),
+        names,
+        kind,
+        fqn,
+        ident.name(),
+        location(path, Some(ident.syntax()), class.syntax()),
+    )
+}
+fn class_info_node(
+    path: &Path,
+    node: &PhpSyntaxNode,
+    names: &NameContext,
+    kind: ClassKind,
+    fqn: String,
+    name: String,
+    symbol_location: Location,
+) -> Option<ClassInfo> {
+    let names = with_templates(names, node);
+    let doc = doc_of(node, &names);
+    let clause = |kind| {
+        node.children()
+            .find(|n| n.kind().node() == Some(kind))
+            .into_iter()
+            .flat_map(|n| {
+                n.descendants()
+                    .filter_map(ast::Name::cast)
+                    .collect::<Vec<_>>()
+            })
+            .map(|n| names.resolve_class_name(&n.text_name()))
+            .collect::<Vec<_>>()
     };
-    interfaces.extend(class.implements().iter().map(resolve));
-    let mods = class.modifiers();
+    let extends = clause(N::ExtendsClause);
+    let (parent, mut interfaces) = if kind == ClassKind::Interface {
+        (None, extends)
+    } else {
+        (extends.into_iter().next(), Vec::new())
+    };
+    interfaces.extend(clause(N::ImplementsClause));
+    let mods = node.children().find_map(ModifierList::cast);
     let mut info = ClassInfo {
         fqn: fqn.clone(),
-        name: ident.name(),
+        name,
         kind,
-        location: location(path, Some(ident.syntax()), node),
+        location: symbol_location,
         is_abstract: has(mods.as_ref(), Modifier::Abstract),
         is_final: has(mods.as_ref(), Modifier::Final),
         is_readonly: has(mods.as_ref(), Modifier::Readonly),
@@ -718,7 +778,12 @@ fn class_info(path: &Path, class: &ClassLike, names: &NameContext) -> Option<Cla
             });
         }
     }
-    for member in class.members() {
+    for member in node
+        .children()
+        .find_map(ast::MemberList::cast)
+        .into_iter()
+        .flat_map(|list| list.members().collect::<Vec<_>>())
+    {
         match member {
             Member::MethodDecl(m) => {
                 let mnode = m.syntax().clone();
@@ -888,7 +953,20 @@ impl ClassInfo {
         self.constants.iter().find(|c| c.name == name)
     }
     /// The class's own type with its templates as arguments.
+    pub fn anonymous_id(&self) -> Option<super::anonymous::AnonymousClassId> {
+        super::anonymous::AnonymousClassId::from_key(&self.fqn)
+    }
+    pub fn display_name(&self) -> &str {
+        if self.anonymous_id().is_some() {
+            "anonymous class"
+        } else {
+            &self.fqn
+        }
+    }
     pub fn self_type(&self) -> PhpType {
+        if let Some(identity) = self.anonymous_id() {
+            return PhpType::AnonymousClass(identity);
+        }
         PhpType::Named {
             fqn: self.fqn.clone(),
             args: self

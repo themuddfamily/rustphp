@@ -794,6 +794,9 @@ impl PhpDb {
     /// the members extensions add.
     pub fn class(&self, fqn: &str) -> Option<Arc<ClassInfo>> {
         let base = self.declared_class(fqn)?;
+        if base.anonymous_id().is_some() {
+            return Some(base);
+        }
         let extensions = self.extensions.read().clone();
         if extensions.is_empty() {
             return Some(base);
@@ -830,7 +833,35 @@ impl PhpDb {
     }
 
     /// The class `fqn` as declared (no extension members).
+    pub fn anonymous_class(
+        &self,
+        identity: &super::anonymous::AnonymousClassId,
+    ) -> Option<Arc<ClassInfo>> {
+        self.file_model(identity.path())?
+            .anonymous_classes
+            .iter()
+            .find(|class| class.fqn == identity.key())
+            .cloned()
+    }
+    pub fn anonymous_type_at(
+        &self,
+        path: &Path,
+        range: rustphp_core::TextRange,
+    ) -> Option<PhpType> {
+        self.file_model(path)?
+            .anonymous_classes
+            .iter()
+            .find_map(|class| {
+                class
+                    .anonymous_id()
+                    .filter(|id| id.range() == range)
+                    .map(PhpType::AnonymousClass)
+            })
+    }
     pub fn declared_class(&self, fqn: &str) -> Option<Arc<ClassInfo>> {
+        if let Some(identity) = super::anonymous::AnonymousClassId::from_key(fqn) {
+            return self.anonymous_class(&identity);
+        }
         let fqn = fqn.trim_start_matches('\\');
         for path in self.source.class_files(fqn) {
             if let Some(model) = self.file_model(&path) {
@@ -986,7 +1017,11 @@ impl PhpDb {
         let mut out: Vec<(Arc<ClassInfo>, Bindings)> = Vec::new();
         let mut mixins: Vec<PhpType> = Vec::new();
         for member in intersections::components(ty) {
-            if let PhpType::EnumCase { fqn, .. } = member {
+            if let PhpType::AnonymousClass(identity) = member {
+                if self.anonymous_class(identity).is_some() {
+                    self.walk(identity.key(), &[], &mut out, &mut mixins, 0);
+                }
+            } else if let PhpType::EnumCase { fqn, .. } = member {
                 self.walk(fqn, &[], &mut out, &mut mixins, 0);
             } else if let PhpType::Named { fqn, args } = member {
                 self.walk(fqn, args, &mut out, &mut mixins, 0);
@@ -1067,7 +1102,17 @@ impl PhpDb {
             return Vec::new();
         }
         path.push(class.fqn.clone());
-        let resolve = |t: &PhpType| t.substitute(receiver, bindings);
+        let lexical = if matches!(receiver, Some(PhpType::AnonymousClass(_))) {
+            path.iter()
+                .rev()
+                .filter_map(|name| self.class(name))
+                .find(|info| info.kind != ClassKind::Trait)
+                .map(|info| info.self_type())
+                .unwrap_or_else(|| class.self_type())
+        } else {
+            class.self_type()
+        };
+        let resolve = |t: &PhpType| resolve_anonymous_self(t, receiver, bindings, &lexical);
         let mut out: Vec<MemberRef> = class
             .methods
             .iter()
@@ -1245,8 +1290,14 @@ impl PhpDb {
         }
         let mut out = self.resolved_methods(ty);
         let receiver = receiver_type(ty);
+        let mut lexical = None;
         for (class, bindings) in self.hierarchy(ty) {
-            let resolve = |t: &PhpType| t.substitute(receiver.as_ref(), &bindings);
+            if class.kind != ClassKind::Trait {
+                lexical = Some(class.self_type());
+            }
+            let lexical = lexical.clone().unwrap_or_else(|| class.self_type());
+            let resolve =
+                |t: &PhpType| resolve_anonymous_self(t, receiver.as_ref(), &bindings, &lexical);
             for p in &class.properties {
                 if out
                     .iter()
@@ -1331,8 +1382,14 @@ impl PhpDb {
                 .find(|m| m.name.eq_ignore_ascii_case(name));
         }
         let receiver = receiver_type(ty);
+        let mut lexical = None;
         for (class, bindings) in self.hierarchy(ty) {
-            let resolve = |t: &PhpType| t.substitute(receiver.as_ref(), &bindings);
+            if class.kind != ClassKind::Trait {
+                lexical = Some(class.self_type());
+            }
+            let lexical = lexical.clone().unwrap_or_else(|| class.self_type());
+            let resolve =
+                |t: &PhpType| resolve_anonymous_self(t, receiver.as_ref(), &bindings, &lexical);
             match kind {
                 MemberKind::Method => unreachable!("methods are resolved above"),
                 MemberKind::Property => {
@@ -1377,6 +1434,19 @@ impl PhpDb {
     }
 }
 
+fn resolve_anonymous_self(
+    ty: &PhpType,
+    receiver: Option<&PhpType>,
+    bindings: &Bindings,
+    lexical: &PhpType,
+) -> PhpType {
+    if matches!(receiver, Some(PhpType::AnonymousClass(_))) {
+        super::types::replace_type(ty, &PhpType::SelfType, lexical).substitute(receiver, bindings)
+    } else {
+        ty.substitute(receiver, bindings)
+    }
+}
+
 /// `m` with its parameter and return types resolved for the receiver.
 fn resolve_method(m: &MethodInfo, resolve: &impl Fn(&PhpType) -> PhpType) -> MethodInfo {
     let mut m = m.clone();
@@ -1410,7 +1480,7 @@ fn receiver_type(ty: &PhpType) -> Option<PhpType> {
         .into_iter()
         .filter_map(|t| match t {
             PhpType::EnumCase { fqn, .. } => Some(PhpType::named(fqn)),
-            PhpType::Named { .. } => Some(t.clone()),
+            PhpType::AnonymousClass(_) | PhpType::Named { .. } => Some(t.clone()),
             PhpType::CallableSignature(signature) if signature.is_closure => {
                 Some(PhpType::named("Closure"))
             }

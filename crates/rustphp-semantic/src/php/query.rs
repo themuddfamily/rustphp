@@ -68,12 +68,32 @@ pub struct Unit {
     pub names: NameContext,
 }
 
-/// The class declaration containing `node`, from the file's model.
-fn enclosing_class(db: &PhpDb, path: &Path, node: &PhpSyntaxNode) -> Option<Arc<ClassInfo>> {
-    let class = node.ancestors().find_map(ClassLike::cast)?;
+/// The lexical class containing `node`, including physical anonymous bodies.
+/// Anonymous constructor arguments execute in the enclosing scope and therefore
+/// do not acquire the anonymous body's class context. This performs no inference.
+pub fn enclosing_class(db: &PhpDb, path: &Path, node: &PhpSyntaxNode) -> Option<Arc<ClassInfo>> {
+    let enclosing = node.ancestors().find(|candidate| {
+        if candidate.kind().node() == Some(N::AnonymousClass) {
+            return candidate
+                .children()
+                .find(|child| child.kind().node() == Some(N::MemberList))
+                .is_some_and(|body| body.text_range().contains_range(node.text_range()));
+        }
+        matches!(
+            candidate.kind().node(),
+            Some(N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl)
+        )
+    })?;
+    if enclosing.kind().node() == Some(N::AnonymousClass) {
+        let ty = db.anonymous_type_at(path, enclosing.text_range())?;
+        if let PhpType::AnonymousClass(identity) = ty {
+            return db.anonymous_class(&identity);
+        }
+        return None;
+    }
+    let class = ClassLike::cast(enclosing)?;
     let name_range = class.name()?.syntax().text_range();
-    let model = db.file_model(path)?;
-    model
+    db.file_model(path)?
         .classes
         .iter()
         .find(|c| c.location.range == name_range)
@@ -90,6 +110,13 @@ pub fn unit_at(db: &PhpDb, path: &Path, root: &PhpSyntaxNode, offset: TextSize) 
     // The outermost named function-like (closures are walked inside it).
     let func = anchor
         .ancestors()
+        .take_while(|node| {
+            node.kind().node() != Some(N::AnonymousClass)
+                || !node
+                    .children()
+                    .find(|child| child.kind().node() == Some(N::MemberList))
+                    .is_some_and(|body| body.text_range().contains_range(anchor.text_range()))
+        })
         .filter_map(FunctionLike::cast)
         .filter(|f| {
             matches!(
@@ -205,10 +232,23 @@ pub fn resolve_at(db: &PhpDb, path: &Path, offset: TextSize) -> Option<Resolved>
     }
     let node = token.parent()?;
     let names = NameContext::at(&root, node.text_range().start());
-    let class_of = |db: &PhpDb, fqn: String| Resolved::Class {
-        class: db.class(&fqn),
-        fqn,
+    let class_of = |db: &PhpDb, fqn: String| {
+        let class = db.class(&fqn);
+        let fqn = class
+            .as_ref()
+            .filter(|class| class.anonymous_id().is_some())
+            .map_or(fqn, |class| class.display_name().to_string());
+        Resolved::Class { class, fqn }
     };
+    if token.kind().token() == Some(T::Class) && node.kind().node() == Some(N::AnonymousClass) {
+        if let PhpType::AnonymousClass(identity) = db.anonymous_type_at(path, node.text_range())? {
+            let class = db.anonymous_class(&identity)?;
+            return Some(Resolved::Class {
+                fqn: class.display_name().into(),
+                class: Some(class),
+            });
+        }
+    }
     match node.kind().node()? {
         N::Name => {
             let text = name_text(&node);
@@ -281,6 +321,13 @@ pub fn resolve_at(db: &PhpDb, path: &Path, offset: TextSize) -> Option<Resolved>
                     let class = parent.first_child()?;
                     let ty = static_class_type(db, path, &root, &class, offset, &names)?;
                     if parent.kind() == N::ClassConstFetch && ident.eq_ignore_ascii_case("class") {
+                        if let PhpType::AnonymousClass(identity) = &ty {
+                            let class = db.anonymous_class(identity)?;
+                            return Some(Resolved::Class {
+                                fqn: class.display_name().into(),
+                                class: Some(class),
+                            });
+                        }
                         let fqn = ty.class_names().first()?.to_string();
                         return Some(class_of(db, fqn));
                     }

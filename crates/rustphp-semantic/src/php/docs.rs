@@ -34,7 +34,10 @@ pub fn doc_comment_at(db: &PhpDb, location: &Location) -> Option<String> {
     let parse = db.parse(&location.path)?;
     let root = parse.syntax_node();
     let token = significant_token_at(&root, location.range.start())?;
-    let decl = token.parent_ancestors().find(is_declaration)?;
+    let decl = token.parent_ancestors().find(|node| {
+        is_declaration(node)
+            || node.kind().node() == Some(rustphp_syntax::php::PhpNodeKind::AnonymousClass)
+    })?;
     doc_comment(&decl).map(|d| d.text().to_string())
 }
 
@@ -57,13 +60,15 @@ fn class_signature(c: &ClassInfo, names: &NameContext) -> String {
     if c.is_readonly {
         s.push_str("readonly ");
     }
-    s.push_str(match c.kind {
-        ClassKind::Class => "class",
-        ClassKind::Interface => "interface",
-        ClassKind::Trait => "trait",
-        ClassKind::Enum => "enum",
-    });
-    s.push(' ');
+    if c.anonymous_id().is_none() {
+        s.push_str(match c.kind {
+            ClassKind::Class => "class",
+            ClassKind::Interface => "interface",
+            ClassKind::Trait => "trait",
+            ClassKind::Enum => "enum",
+        });
+        s.push(' ');
+    }
     s.push_str(&c.name);
     if let Some(b) = &c.backing {
         s.push_str(": ");
@@ -733,11 +738,18 @@ pub fn documentation(db: &PhpDb, path: &Path, offset: TextSize) -> Option<PhpDoc
         Resolved::Member(m) => (
             member_signature(m, &names),
             member_doc(db, m),
-            m.class.fqn.clone(),
+            m.class.display_name().to_string(),
             Some(m.location.clone()),
         ),
         Resolved::Variable { name, ty } => (
-            format!("${name}: {}", short_type(ty, &names)),
+            format!(
+                "${name}: {}",
+                if matches!(ty, PhpType::AnonymousClass(_)) {
+                    "anonymous class".into()
+                } else {
+                    short_type(ty, &names)
+                }
+            ),
             None,
             String::new(),
             None,

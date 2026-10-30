@@ -84,7 +84,7 @@ pub(crate) fn static_receiver(unit: &Unit, receiver: &PhpSyntaxNode) -> Option<P
 
 fn constructor(db: &PhpDb, fqn: &str) -> Option<Callee> {
     let class = db.class(fqn)?;
-    let ty = PhpType::named(class.fqn.clone());
+    let ty = class.self_type();
     let ctor = db.member(&ty, MemberKind::Method, "__construct");
     let (params, location, description, deprecated, throws) = match ctor.and_then(|m| m.method) {
         Some(m) => (
@@ -189,7 +189,22 @@ fn callee_of_raw(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Option<Callee
                 throws: method.throws.clone(),
             })
         }
-        N::NewExpr | N::Attribute => {
+        N::NewExpr | N::AnonymousClass | N::Attribute => {
+            if call.kind().node() == Some(N::AnonymousClass)
+                || call
+                    .children()
+                    .any(|n| n.kind().node() == Some(N::AnonymousClass))
+            {
+                let expression = if call.kind().node() == Some(N::AnonymousClass) {
+                    call.parent()?
+                } else {
+                    call.clone()
+                };
+                if let Some(PhpType::AnonymousClass(identity)) = unit.types.type_of(&expression) {
+                    return constructor(db, identity.key());
+                }
+                return None;
+            }
             let text = first_name_text(call)?;
             let fqn = class_of_name(&text, &unit.names, unit.class.as_ref())?;
             constructor(db, &fqn)

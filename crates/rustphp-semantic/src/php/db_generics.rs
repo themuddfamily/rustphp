@@ -113,6 +113,36 @@ fn relation(
             relation(db, v, t, depth + 1, budget)
         });
     }
+    if let P::AnonymousClass(id) = value {
+        if db.anonymous_class(id).is_none() {
+            return None;
+        }
+        return relation(
+            db,
+            &P::Named {
+                fqn: id.key().into(),
+                args: Vec::new(),
+            },
+            target,
+            depth + 1,
+            budget,
+        );
+    }
+    if let P::AnonymousClass(id) = target {
+        if db.anonymous_class(id).is_none() {
+            return None;
+        }
+        return relation(
+            db,
+            value,
+            &P::Named {
+                fqn: id.key().into(),
+                args: Vec::new(),
+            },
+            depth + 1,
+            budget,
+        );
+    }
     match (value, target) {
         (
             P::Named { fqn, args },

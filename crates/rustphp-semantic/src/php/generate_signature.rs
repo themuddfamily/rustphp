@@ -250,6 +250,14 @@ pub fn native_method_signature(
     _target: &NameContext,
     php_version: (u8, u8),
 ) -> Result<NativeMethodSignature, String> {
+    if db
+        .class(owner)
+        .is_some_and(|class| class.anonymous_id().is_some())
+    {
+        return Err(
+            "Anonymous class signatures cannot be relocated using a runtime class name".into(),
+        );
+    }
     let parse = db
         .parse(&method.location.path)
         .ok_or("Method source is unavailable")?;

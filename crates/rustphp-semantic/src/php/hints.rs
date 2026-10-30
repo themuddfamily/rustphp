@@ -308,6 +308,42 @@ pub fn copy_reference(db: &PhpDb, path: &Path, offset: TextSize) -> Option<Strin
     let parse = db.parse(path)?;
     let root = parse.syntax_node();
     let token = significant_token_at(&root, offset)?;
+    if let Some(resolved) = resolve_at(db, path, offset) {
+        match &resolved {
+            Resolved::Member(member) if member.class.anonymous_id().is_some() => return None,
+            Resolved::Class {
+                class: Some(class), ..
+            } if class.anonymous_id().is_some() => return None,
+            _ => {
+                if let Some(reference) = reference_of(&resolved) {
+                    return Some(reference);
+                }
+            }
+        }
+    }
+    let anonymous_scope = token
+        .parent_ancestors()
+        .find_map(|node| {
+            if kind(&node) == Some(N::AnonymousClass) {
+                if node
+                    .children()
+                    .find(|child| kind(child) == Some(N::MemberList))
+                    .is_some_and(|body| body.text_range().contains_range(token.text_range()))
+                {
+                    return Some(true);
+                }
+                return None;
+            }
+            matches!(
+                kind(&node),
+                Some(N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl)
+            )
+            .then_some(false)
+        })
+        .unwrap_or(false);
+    if anonymous_scope {
+        return None;
+    }
     // A declaration's name (or a member's) at the caret, else the enclosing one.
     for node in token.parent_ancestors() {
         if let Some(r) = declaration_reference(db, path, &node, &token) {
@@ -319,14 +355,27 @@ pub fn copy_reference(db: &PhpDb, path: &Path, offset: TextSize) -> Option<Strin
 
 fn reference_of(r: &Resolved) -> Option<String> {
     Some(match r {
-        Resolved::Class { fqn, .. } => format!("\\{fqn}"),
+        Resolved::Class { fqn, class } => {
+            if class
+                .as_ref()
+                .is_some_and(|class| class.anonymous_id().is_some())
+            {
+                return None;
+            }
+            format!("\\{fqn}")
+        }
         Resolved::Function { fqn, .. } => format!("\\{fqn}()"),
         Resolved::Constant { fqn, .. } => format!("\\{fqn}"),
-        Resolved::Member(m) => match m.kind {
-            super::db::MemberKind::Method => format!("\\{}::{}()", m.class.fqn, m.name),
-            super::db::MemberKind::Property => format!("\\{}::${}", m.class.fqn, m.name),
-            _ => format!("\\{}::{}", m.class.fqn, m.name),
-        },
+        Resolved::Member(m) => {
+            if m.class.anonymous_id().is_some() {
+                return None;
+            }
+            match m.kind {
+                super::db::MemberKind::Method => format!("\\{}::{}()", m.class.fqn, m.name),
+                super::db::MemberKind::Property => format!("\\{}::${}", m.class.fqn, m.name),
+                _ => format!("\\{}::{}", m.class.fqn, m.name),
+            }
+        }
         Resolved::Variable { .. } => return None,
     })
 }

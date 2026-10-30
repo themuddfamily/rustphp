@@ -43,6 +43,9 @@ pub fn move_class(
     offset: TextSize,
     target_namespace: &str,
 ) -> Result<PhpRefactoring, String> {
+    if super::occurrences::anonymous_at(ws, path, offset) {
+        return Err("Anonymous classes have no namespace or class name to move".into());
+    }
     let target_ns = target_namespace.trim().trim_matches('\\').to_string();
     if !target_ns.is_empty() && !is_namespace_name(&target_ns) {
         return Err(format!("'{target_namespace}' is not a valid namespace"));
