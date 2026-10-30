@@ -388,13 +388,6 @@ impl ProjectTree {
             v
         };
         ProjectModel {
-            #[cfg(feature = "python")]
-            frameworks: self.project_configuration.frameworks.clone(),
-            #[cfg(not(feature = "python"))]
-            python_frameworks: self.project_configuration.python_frameworks.clone(),
-            sdk: self.project_configuration.sdk.clone(),
-            language_level: self.project_configuration.language_level,
-            modules: self.project_configuration.modules.clone(),
             content_roots: self.content_roots.clone(),
             source_roots: list(&self.source_roots),
             test_roots: list(&self.test_roots),
@@ -402,8 +395,9 @@ impl ProjectTree {
             template_dirs: list(&self.template_dirs),
             namespace_packages: list(&self.namespace_packages),
             excluded: list(&self.excluded),
-            package_prefixes: self.project_configuration.package_prefixes.clone(),
-            library_roots: self.project_configuration.library_roots.clone(),
+            // Dependency features can be unified independently of the UI's
+            // feature flags. Preserve its model through the stable clone API.
+            ..self.project_configuration.clone()
         }
     }
 
@@ -2574,14 +2568,17 @@ mod tests {
     fn php_tree_model_retains_opaque_python_framework_policy() {
         let root = PathBuf::from("/php-project");
         let mut tree = ProjectTree::new(root);
-        let model = ProjectModel {
-            python_frameworks: Some(serde_json::json!({"django": true, "flask_app": "app"})),
-            template_dirs: vec!["views".into()],
-            ..Default::default()
-        };
+        let model: ProjectModel = serde_json::from_value(serde_json::json!({
+            "frameworks": {"django": true, "flask_app": "app"},
+            "template_dirs": ["views"]
+        }))
+        .unwrap();
         tree.set_model(&model);
         let rebuilt = tree.model();
-        assert_eq!(rebuilt.python_frameworks, model.python_frameworks);
+        assert_eq!(
+            serde_json::to_value(&rebuilt).unwrap()["frameworks"],
+            serde_json::to_value(&model).unwrap()["frameworks"]
+        );
         assert_eq!(rebuilt.template_dirs, model.template_dirs);
     }
 

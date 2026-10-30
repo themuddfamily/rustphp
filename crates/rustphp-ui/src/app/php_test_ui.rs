@@ -1388,8 +1388,8 @@ mod tests {
         for selected in ["Fixture PHP A", "Fixture PHP B", ""] {
             app.php_tests.settings = Some((root.to_path_buf(), settings.clone()));
             app.php_tests.settings_interpreter = selected.into();
-            let _ = ctx.run(Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| app.page_php_test_frameworks(ui));
+            let _ = ctx.run_ui(Default::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| app.page_php_test_frameworks(ui));
             });
             assert_eq!(app.php_tests.settings.as_ref().unwrap().1, settings);
         }
