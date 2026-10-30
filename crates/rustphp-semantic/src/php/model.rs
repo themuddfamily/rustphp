@@ -905,7 +905,11 @@ fn class_info_node(
                 });
             }
             Member::TraitUse(u) => {
-                let use_traits: Vec<_> = u.traits().iter().map(resolve).collect();
+                let use_traits: Vec<_> = u
+                    .traits()
+                    .iter()
+                    .map(|name| names.resolve_class_name(&name.text_name()))
+                    .collect();
                 trait_adaptations(&u, &names, &use_traits, &mut info);
                 info.traits.extend(use_traits);
             }

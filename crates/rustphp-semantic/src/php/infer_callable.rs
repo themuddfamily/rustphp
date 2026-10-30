@@ -188,6 +188,7 @@ impl Analyzer<'_> {
                     model
                         .classes
                         .iter()
+                        .chain(&model.anonymous_classes)
                         .find(|class| {
                             class
                                 .methods
@@ -196,10 +197,11 @@ impl Analyzer<'_> {
                         })
                         .cloned()
                 });
-                let fixed = kind(node) == Some(N::FuncCall)
-                    && node
-                        .first_child()
-                        .is_some_and(|n| kind(&n) == Some(N::Name))
+                let fixed = matches!(receiver.as_ref(), Some(PhpType::AnonymousClass(_)))
+                    || kind(node) == Some(N::FuncCall)
+                        && node
+                            .first_child()
+                            .is_some_and(|n| kind(&n) == Some(N::Name))
                     || owner.as_ref().is_some_and(|class| {
                         class.is_final
                             || class.methods.iter().any(|method| {
@@ -211,7 +213,7 @@ impl Analyzer<'_> {
                     });
                 if fixed {
                     signature.return_type =
-                        Box::new(self.inferred_function_return(location, owner));
+                        Box::new(self.inferred_function_return(location, owner, receiver.as_ref()));
                 }
             }
         }
