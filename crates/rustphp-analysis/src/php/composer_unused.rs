@@ -40,6 +40,8 @@ struct Stamp {
     len: u64,
     modified: SystemTime,
     directory: bool,
+    #[cfg(unix)]
+    identity: (u64, u64),
 }
 fn stamp(path: &Path) -> Option<Stamp> {
     let meta = std::fs::symlink_metadata(path).ok()?;
@@ -50,8 +52,48 @@ fn stamp(path: &Path) -> Option<Stamp> {
         len: meta.len(),
         modified: meta.modified().ok()?,
         directory: meta.is_dir(),
+        #[cfg(unix)]
+        identity: {
+            use std::os::unix::fs::MetadataExt;
+            (meta.dev(), meta.ino())
+        },
     })
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LinkStamp {
+    len: u64,
+    modified: SystemTime,
+    payload: PathBuf,
+    resolved: PathBuf,
+    target: Stamp,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+fn link_stamp(path: &Path, root: &Path) -> Option<LinkStamp> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_symlink() {
+        return None;
+    }
+    let payload = std::fs::read_link(path).ok()?;
+    let resolved = path.canonicalize().ok()?;
+    if !resolved.starts_with(root) {
+        return None;
+    }
+    let target = stamp(&resolved)?;
+    Some(LinkStamp {
+        len: meta.len(),
+        modified: meta.modified().ok()?,
+        payload,
+        resolved,
+        target,
+        #[cfg(unix)]
+        identity: {
+            use std::os::unix::fs::MetadataExt;
+            (meta.dev(), meta.ino())
+        },
+    })
+}
+
 fn names(value: Option<&Value>) -> Vec<String> {
     value
         .and_then(Value::as_object)
@@ -290,11 +332,24 @@ pub fn snapshot(
     {
         return None;
     }
+    let canonical_root = root.canonicalize().ok()?;
+    let canonical_vendor = vendor.canonicalize().ok()?;
+    let logical_vendor = vendor
+        .strip_prefix(root)
+        .ok()
+        .map(|relative| canonical_root.join(relative));
+    let canonical_manifest = manifest_path.canonicalize().ok()?;
+    let mut links = BTreeMap::new();
     let mut paths = BTreeSet::new();
-    let mut directories = vec![root.to_path_buf()];
+    let mut php_paths = BTreeSet::new();
+    let mut directories = vec![canonical_root.clone()];
+    let mut seen_directories = BTreeSet::new();
     let mut visited = 0;
     while let Some(directory) = directories.pop() {
         reader.active()?;
+        if !seen_directories.insert(directory.clone()) {
+            continue;
+        }
         reader
             .stamps
             .insert(directory.clone(), Some(stamp(&directory)?));
@@ -304,9 +359,9 @@ pub fn snapshot(
             if visited > MAX_FILES {
                 return None;
             }
-            let entry = entry.ok()?;
-            let path = entry.path();
-            if path == vendor
+            let path = entry.ok()?.path();
+            if path == canonical_vendor
+                || logical_vendor.as_deref() == Some(path.as_path())
                 || path.file_name().is_some_and(|n| {
                     matches!(n.to_str(), Some(".git" | ".rustphp" | "node_modules"))
                 })
@@ -314,32 +369,134 @@ pub fn snapshot(
                 continue;
             }
             let meta = std::fs::symlink_metadata(&path).ok()?;
-            if meta.file_type().is_symlink() {
+            let target = if meta.file_type().is_symlink() {
+                let captured = link_stamp(&path, &canonical_root)?;
+                let resolved = captured.resolved.clone();
+                // Do not turn excluded library/metadata trees into project use
+                // evidence through another spelling of their paths.
+                if resolved
+                    .strip_prefix(&canonical_root)
+                    .ok()?
+                    .components()
+                    .any(|c| {
+                        matches!(
+                            c.as_os_str().to_str(),
+                            Some(".git" | ".rustphp" | "node_modules")
+                        )
+                    })
+                {
+                    return None;
+                }
+                if link_stamp(&path, &canonical_root).as_ref() != Some(&captured) {
+                    return None;
+                }
+                links.insert(path.clone(), captured);
+                if let Ok(relative) = resolved.strip_prefix(&canonical_vendor) {
+                    // A published asset/bootstrap link is positive evidence of
+                    // its installed package, not a reason to scan library code
+                    // as project source or suppress unrelated package findings.
+                    let parts: Vec<_> = relative
+                        .components()
+                        .take(2)
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                        .collect();
+                    let owner = (parts.len() == 2).then(|| parts.join("/").to_ascii_lowercase());
+                    if let Some(package) = packages
+                        .iter_mut()
+                        .find(|p| Some(&p.name) == owner.as_ref())
+                    {
+                        package.implicit = true;
+                    } else {
+                        for package in &mut packages {
+                            package.implicit = true;
+                        }
+                    }
+                    continue;
+                }
+                resolved
+            } else {
+                path.clone()
+            };
+            let metadata = std::fs::metadata(&target).ok()?;
+            if metadata.is_dir() {
+                directories.push(target);
+            } else if !metadata.is_file() {
                 return None;
-            }
-            if meta.is_dir() {
-                directories.push(path);
-            } else if !meta.is_file() {
-                return None;
-            } else if is_usage_path(&path) && path != manifest_path {
-                paths.insert(path);
+            } else if (is_usage_path(&path) || is_usage_path(&target))
+                && target != canonical_manifest
+            {
+                if rustphp_syntax::php::is_php_file(&path.to_string_lossy())
+                    || rustphp_syntax::php::is_php_file(&target.to_string_lossy())
+                {
+                    php_paths.insert(target.clone());
+                }
+                paths.insert(target);
             }
         }
     }
-    for path in overlays.keys().filter(|p| {
-        p.starts_with(root) && !p.starts_with(&vendor) && is_usage_path(p) && **p != manifest_path
+    // Canonicalize overlays too: editing a source through an internal directory
+    // alias must replace its disk text. Conflicting alias editors are incomplete
+    // evidence, never an arbitrary last-writer choice.
+    let mut source_overlays = BTreeMap::new();
+    let mut overlay_bytes = 0;
+    for (path, text) in overlays.iter().filter(|(path, _)| {
+        path.starts_with(root) && !path.starts_with(&vendor) && **path != manifest_path
     }) {
-        paths.insert(path.clone());
+        reader.active()?;
+        overlay_bytes += text.len();
+        if text.len() > MAX_FILE || overlay_bytes > MAX_BYTES || source_overlays.len() >= MAX_FILES
+        {
+            return None;
+        }
+        let target = match path.canonicalize() {
+            Ok(target) => target,
+            Err(_) => {
+                if path
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+                {
+                    return None;
+                }
+                // New files below an existing linked directory remain supported.
+                let mut ancestor = path.parent()?;
+                while !ancestor.exists() {
+                    ancestor = ancestor.parent()?;
+                }
+                ancestor
+                    .canonicalize()
+                    .ok()?
+                    .join(path.strip_prefix(ancestor).ok()?)
+            }
+        };
+        if !target.starts_with(&canonical_root) || target.starts_with(&canonical_vendor) {
+            return None;
+        }
+        if !is_usage_path(path) && !paths.contains(&target) {
+            continue;
+        }
+        if target == canonical_manifest && text != &manifest {
+            return None;
+        }
+
+        if let Some(previous) = source_overlays.insert(target.clone(), text.clone()) {
+            if previous != *text {
+                return None;
+            }
+        }
+        if rustphp_syntax::php::is_php_file(&path.to_string_lossy()) {
+            php_paths.insert(target.clone());
+        }
+        if target != canonical_manifest {
+            paths.insert(target);
+        }
     }
     if paths.len() > MAX_FILES {
         return None;
     }
     let mut texts = Vec::new();
     for path in paths {
-        let text = reader.read(&path, overlays)?;
-        if rustphp_syntax::php::is_php_file(&path.to_string_lossy())
-            && !rustphp_syntax::php::parse(&text).ok()
-        {
+        let text = reader.read(&path, &source_overlays)?;
+        if php_paths.contains(&path) && !rustphp_syntax::php::parse(&text).ok() {
             return None;
         }
         texts.push(text);
@@ -352,6 +509,17 @@ pub fn snapshot(
         }
     }
     reader.active()?;
+    if root.canonicalize().ok().as_ref() != Some(&canonical_root)
+        || vendor.canonicalize().ok().as_ref() != Some(&canonical_vendor)
+    {
+        return None;
+    }
+    if links
+        .iter()
+        .any(|(path, before)| link_stamp(path, &canonical_root).as_ref() != Some(before))
+    {
+        return None;
+    }
     if install_paths.iter().any(|path| !path.is_dir()) {
         return None;
     }

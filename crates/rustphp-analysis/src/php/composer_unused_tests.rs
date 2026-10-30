@@ -278,3 +278,115 @@ fn manifest_scope_and_highlighting_levels_disable_async_eligibility() {
     );
     assert!(!enabled(Some(&policy), root));
 }
+
+#[cfg(unix)]
+#[test]
+fn internal_storage_directory_links_and_cycles_do_not_suppress_unused_findings() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new(vec![package("acme/unused", "Unused\\")], &["acme/unused"]);
+    std::fs::create_dir_all(fixture.root().join("storage/app/public")).unwrap();
+    std::fs::create_dir(fixture.root().join("public")).unwrap();
+    symlink(
+        "../storage/app/public",
+        fixture.root().join("public/storage"),
+    )
+    .unwrap();
+    // A proven directory cycle is visited once, not followed recursively.
+    symlink("../../..", fixture.root().join("storage/app/public/back")).unwrap();
+    let findings = fixture.findings(&BTreeMap::new()).unwrap();
+    assert_eq!(findings.len(), 1);
+    assert!(findings[0].diagnostic.message.contains("acme/unused"));
+}
+
+#[cfg(unix)]
+#[test]
+fn source_alias_extensions_and_alias_editor_overlays_are_canonicalized() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new(vec![package("acme/lib", "Acme\\")], &["acme/lib"]);
+    let backing = fixture.root().join("backing.data");
+    std::fs::write(&backing, "<?php new \\Acme\\Thing();").unwrap();
+    let alias = fixture.root().join("source.php");
+    symlink("backing.data", &alias).unwrap();
+    assert!(fixture.findings(&BTreeMap::new()).unwrap().is_empty());
+    let overlay = BTreeMap::from([(alias.clone(), "<?php echo 'no use';".into())]);
+    assert_eq!(fixture.findings(&overlay).unwrap().len(), 1);
+    let conflicting = BTreeMap::from([
+        (alias.clone(), "<?php echo 'first';".into()),
+        (backing.clone(), "<?php echo 'different';".into()),
+    ]);
+    assert!(fixture.findings(&conflicting).is_none());
+    let invalid = BTreeMap::from([(alias, "<?php class {".into())]);
+    assert!(fixture.findings(&invalid).is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn internal_resource_file_links_are_stamped_without_reading_resource_bytes() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new(vec![package("acme/unused", "Unused\\")], &["acme/unused"]);
+    let resource = fixture.root().join("resource.bin");
+    std::fs::write(&resource, vec![0xff; MAX_FILE + 1]).unwrap();
+    symlink("resource.bin", fixture.root().join("logo.png")).unwrap();
+    assert_eq!(fixture.findings(&BTreeMap::new()).unwrap().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn external_broken_and_retargeted_links_are_not_proven_complete_inventory() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new(vec![package("acme/unused", "Unused\\")], &["acme/unused"]);
+    let external = tempfile::tempdir().unwrap();
+    std::fs::write(
+        external.path().join("source.php"),
+        "<?php new \\Unused\\Thing();",
+    )
+    .unwrap();
+    let alias = fixture.root().join("source.php");
+    symlink(external.path().join("source.php"), &alias).unwrap();
+    assert!(fixture.findings(&BTreeMap::new()).is_none());
+    std::fs::remove_file(&alias).unwrap();
+    symlink("missing.php", &alias).unwrap();
+    assert!(fixture.findings(&BTreeMap::new()).is_none());
+    std::fs::remove_file(&alias).unwrap();
+    let one = fixture.root().join("one.php");
+    let two = fixture.root().join("two.php");
+    std::fs::write(&one, "<?php echo 1;").unwrap();
+    std::fs::write(&two, "<?php echo 2;").unwrap();
+    symlink("one.php", &alias).unwrap();
+    let before = link_stamp(&alias, fixture.root()).unwrap();
+    std::fs::remove_file(&alias).unwrap();
+    symlink("two.php", &alias).unwrap();
+    assert_ne!(link_stamp(&alias, fixture.root()).as_ref(), Some(&before));
+    // A target replacement also changes the retained identity, even when the
+    // link itself has not moved or changed its payload.
+    let before = link_stamp(&alias, fixture.root()).unwrap();
+    std::fs::remove_file(&two).unwrap();
+    std::fs::write(&two, "<?php echo 3;").unwrap();
+    assert_ne!(link_stamp(&alias, fixture.root()).as_ref(), Some(&before));
+}
+
+#[cfg(unix)]
+#[test]
+fn published_vendor_resource_links_retain_owner_without_hiding_unrelated_packages() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new(
+        vec![
+            package("acme/assets", "Assets\\"),
+            package("acme/unused", "Unused\\"),
+        ],
+        &["acme/assets", "acme/unused"],
+    );
+    std::fs::write(
+        fixture.root().join("vendor/acme/assets/logo.png"),
+        [0xff, 0x00],
+    )
+    .unwrap();
+    symlink(
+        "vendor/acme/assets/logo.png",
+        fixture.root().join("logo.png"),
+    )
+    .unwrap();
+    let findings = fixture.findings(&BTreeMap::new()).unwrap();
+    assert_eq!(findings.len(), 1);
+    assert!(findings[0].diagnostic.message.contains("acme/unused"));
+}
