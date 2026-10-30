@@ -93,7 +93,16 @@ impl DependentType {
     pub fn reduce(&self) -> Option<PhpType> {
         use PhpType as P;
         match self {
-            Self::KeyOf(P::Collection(facts)) => Some(facts.iteration().0),
+            Self::KeyOf(P::Collection(facts)) => {
+                let key = facts.iteration().0;
+                // An untyped open tail admits every legal PHP array key,
+                // not arbitrary values from mixed (objects, arrays, null).
+                Some(if key.is_mixed() {
+                    P::union([P::Int, P::String])
+                } else {
+                    key
+                })
+            }
             Self::ValueOf(P::Collection(facts)) => Some(facts.iteration().1),
             Self::Offset {
                 container: P::Collection(facts),
