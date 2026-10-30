@@ -3027,5 +3027,6 @@
   "Open Twig settings file": "Open Twig settings file",
   "Twig code style…": "Twig code style…",
   "Twig settings saved.": "Twig settings saved.",
-  "Unreachable project declaration": "Unreachable project declaration"
+  "Unreachable project declaration": "Unreachable project declaration",
+  "Python formatting is unavailable in this build": "Python formatting is unavailable in this build"
 }

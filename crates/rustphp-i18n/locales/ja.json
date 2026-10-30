@@ -3013,5 +3013,6 @@
   "Open Twig settings file": "Twig 設定ファイルを開く",
   "Twig code style…": "Twig コードスタイル…",
   "Twig settings saved.": "Twig 設定を保存しました。",
-  "Unreachable project declaration": "到達不能なプロジェクト宣言"
+  "Unreachable project declaration": "到達不能なプロジェクト宣言",
+  "Python formatting is unavailable in this build": "このビルドでは Python の整形は利用できません"
 }

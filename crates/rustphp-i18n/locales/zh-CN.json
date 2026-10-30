@@ -3013,5 +3013,6 @@
   "Open Twig settings file": "打开 Twig 设置文件",
   "Twig code style…": "Twig 代码风格…",
   "Twig settings saved.": "Twig 设置已保存。",
-  "Unreachable project declaration": "不可达的项目声明"
+  "Unreachable project declaration": "不可达的项目声明",
+  "Python formatting is unavailable in this build": "此构建不支持 Python 格式化"
 }
