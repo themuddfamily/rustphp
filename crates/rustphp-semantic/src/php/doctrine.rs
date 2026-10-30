@@ -6,6 +6,8 @@
 //! `EntityManager::find()`; field names for `findBy([...])` keys and
 //! QueryBuilder/DQL `alias.field` completion.
 
+pub mod dql;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -554,6 +556,40 @@ impl Doctrine {
             .iter()
             .find(|e| e.class.eq_ignore_ascii_case(&class.fqn))
             .cloned()
+    }
+
+    /// Bounded mapped entity candidates; no disk walk or project execution.
+    pub fn entity_names(&self, db: &PhpDb, prefix: &str) -> Vec<String> {
+        let prefix = prefix.trim_start_matches('\\');
+        let mut names: Vec<_> = self.xml.values().map(|e| e.class.clone()).collect();
+        for symbol in db.source().symbols("", 2048) {
+            if symbol
+                .fqn
+                .to_ascii_lowercase()
+                .starts_with(&prefix.to_ascii_lowercase())
+                && self.entity(db, &symbol.fqn).is_some()
+            {
+                names.push(symbol.fqn);
+            }
+        }
+        names.retain(|n| {
+            n.to_ascii_lowercase()
+                .starts_with(&prefix.to_ascii_lowercase())
+        });
+        names.sort();
+        names.dedup();
+        names.truncate(256);
+        names
+    }
+    /// Only ORM managers expose DQL createQuery (DBAL SQL is a different language).
+    pub fn is_query_manager(db: &PhpDb, receiver: &PhpType) -> bool {
+        let classes = receiver.class_names();
+        !classes.is_empty()
+            && classes.iter().all(|class| {
+                [ENTITY_MANAGER, "Doctrine\\ORM\\EntityManager"]
+                    .iter()
+                    .any(|base| class.eq_ignore_ascii_case(base) || db.is_subclass(class, base))
+            })
     }
 
     /// The entity a repository type manages: its `T` (generics through the
