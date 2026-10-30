@@ -150,3 +150,14 @@ pub(super) fn float_arithmetic(a: &PhpType, b: &PhpType, operator: T) -> Option<
     };
     super::super::types::float_operation(a, op, b)
 }
+
+pub(super) fn increment_type(value: &PhpType, decrement: bool) -> PhpType {
+    let one = PhpType::IntLiteral(1);
+    let operator = if decrement { T::Minus } else { T::Plus };
+    if let Some(result) = float_arithmetic(value, &one, operator)
+        .or_else(|| integer_arithmetic(value, &one, operator))
+    {
+        return result;
+    }
+    value.base_type()
+}

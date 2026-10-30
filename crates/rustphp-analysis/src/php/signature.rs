@@ -47,8 +47,6 @@ pub(super) struct Meta {
     pub removed: Option<(u8, u8)>,
     /// `@deprecated` / `#[Deprecated]` (with `since`, when given).
     pub deprecated: Option<Option<(u8, u8)>>,
-    /// `#[Deprecated(replacement: "…")]` / `#[\Deprecated(message: …)]` hint.
-    pub replacement: Option<String>,
     pub reason: Option<String>,
     /// `@internal`.
     pub internal: bool,

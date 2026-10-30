@@ -1335,9 +1335,19 @@ impl<'a> Analyzer<'a> {
                 let operand = parts.first().map_or(PhpType::Mixed, |p| self.expr(p, env));
                 match op {
                     Some(T::Bang) => PhpType::Bool,
+                    Some(T::Inc | T::Dec) => {
+                        let updated =
+                            scalar_inference::increment_type(&operand, op == Some(T::Dec));
+                        if let Some(target) = parts.first() {
+                            self.assign_to(target, updated.clone(), env);
+                        }
+                        updated
+                    }
                     Some(T::Tilde) => PhpType::Int,
                     Some(T::Minus) => {
-                        if operand.integer_bounds().is_some() {
+                        if operand.integer_bounds().is_some()
+                            || matches!(operand, PhpType::FloatLiteral(_))
+                        {
                             operand.negate_integer()
                         } else {
                             numeric(&operand)
@@ -1353,7 +1363,28 @@ impl<'a> Analyzer<'a> {
                     _ => operand,
                 }
             }
-            N::PostfixExpr => parts.first().map_or(PhpType::Mixed, |p| self.expr(p, env)),
+            N::PostfixExpr => {
+                let Some(target) = parts.first() else {
+                    return PhpType::Mixed;
+                };
+                let operand = self.expr(target, env);
+                let operator = node
+                    .children_with_tokens()
+                    .filter_map(|child| child.into_token())
+                    .find_map(|token| match token.kind().token() {
+                        Some(T::Inc) => Some(false),
+                        Some(T::Dec) => Some(true),
+                        _ => None,
+                    });
+                if let Some(decrement) = operator {
+                    self.assign_to(
+                        target,
+                        scalar_inference::increment_type(&operand, decrement),
+                        env,
+                    );
+                }
+                operand
+            }
             N::CastExpr => {
                 if let Some(p) = parts.first() {
                     self.expr(p, env);
@@ -1560,14 +1591,28 @@ impl<'a> Analyzer<'a> {
             }
             Some(T::PlusEqual | T::MinusEqual | T::MulEqual | T::PowEqual) => {
                 let current = self.target_type(target, env);
-                if op == Some(T::PlusEqual) {
+                let numeric_operator = match op {
+                    Some(T::PlusEqual) => T::Plus,
+                    Some(T::MinusEqual) => T::Minus,
+                    Some(T::MulEqual) => T::Star,
+                    _ => T::Pow,
+                };
+                if let Some(result) =
+                    scalar_inference::float_arithmetic(&current, &value_ty, numeric_operator)
+                {
+                    result
+                } else if op == Some(T::PlusEqual) {
                     super::types::array_union(&current, &value_ty)
                         .unwrap_or_else(|| arithmetic(&current, &value_ty))
                 } else {
                     arithmetic(&current, &value_ty)
                 }
             }
-            Some(T::DivEqual) => PhpType::union([PhpType::Int, PhpType::Float]),
+            Some(T::DivEqual) => {
+                let current = self.target_type(target, env);
+                scalar_inference::float_arithmetic(&current, &value_ty, T::Slash)
+                    .unwrap_or_else(|| PhpType::union([PhpType::Int, PhpType::Float]))
+            }
             Some(_) => PhpType::Int,
         };
         self.assign_to(target, ty.clone(), env);

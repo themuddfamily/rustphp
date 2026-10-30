@@ -50,6 +50,23 @@ fn actual_literal_arithmetic_and_strict_comparison_reach_native_inference() {
     assert_eq!(inferred(code, "$same;"), P::True);
     assert_eq!(inferred(code, "$different;"), P::False);
 }
+
+#[test]
+fn unary_compound_and_increment_writes_update_values_with_correct_expression_results() {
+    let code="<?php $value=-1.5; $negative=$value; $value+=4.0; $before=$value++; $observed=$before; $after=++$value; $prefix=$after; $value-=1.5; $final=$value;";
+    assert_eq!(inferred(code, "$value;"), literal(-1.5));
+    assert_eq!(inferred(code, "$before;"), literal(2.5));
+    assert_eq!(inferred(code, "$after;"), literal(4.5));
+    // The last occurrence is selected separately from the initial observation.
+    let at = code.rfind("$value;").unwrap();
+    let source = MemorySource::new();
+    source.insert("/p/floats.php", code);
+    let db = PhpDb::new(Arc::new(source));
+    assert_eq!(
+        type_at(&db, Path::new("/p/floats.php"), TextSize::new(at as u32)).unwrap(),
+        literal(3.0)
+    );
+}
 #[test]
 fn signed_zero_facts_survive_arithmetic_but_compare_as_php_values() {
     let code = "<?php $zero=-0.0*2.0; $a=$zero; $equal=(-0.0===0.0); $b=$equal;";
