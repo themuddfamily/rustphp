@@ -22,6 +22,7 @@ struct Tag {
     ty: PhpType,
     name: Option<String>,
     variadic: bool,
+    by_ref: bool,
 }
 struct Line {
     body: String,
@@ -92,6 +93,7 @@ fn tag(body: &str, names: &NameContext) -> Option<Tag> {
         let (ty, used) = parse_doc_type(rest, names)?;
         (ty, rest[used..].trim())
     };
+    let by_ref = tail.starts_with('&') || tail.starts_with("...&");
     let variadic = tail.starts_with("...") || tail.starts_with("&...");
     let tail = tail.strip_prefix('&').unwrap_or(tail);
     let tail = tail.strip_prefix("...").unwrap_or(tail);
@@ -106,11 +108,15 @@ fn tag(body: &str, names: &NameContext) -> Option<Tag> {
     } else {
         return None;
     };
+    if kind == Kind::Return && name.is_some() {
+        return None;
+    }
     Some(Tag {
         kind,
         ty,
         name,
         variadic,
+        by_ref,
     })
 }
 
@@ -150,6 +156,7 @@ fn native_duplicate(node: &PhpSyntaxNode, tag: &Tag, names: &NameContext) -> boo
         match tag.kind {
             Kind::Param => function.params().any(|p| {
                 p.name().as_ref() == tag.name.as_ref()
+                    && (!tag.by_ref || p.by_ref())
                     && tag.variadic == p.is_variadic()
                     && p.ty().is_some_and(|native| {
                         let mut ty = rustphp_semantic::php::model::declared_type(&native, names);
@@ -175,6 +182,7 @@ fn native_duplicate(node: &PhpSyntaxNode, tag: &Tag, names: &NameContext) -> boo
         }
     } else if let Some(property) = ast::PropertyDecl::cast(node.clone()) {
         tag.kind == Kind::Var
+            && !tag.by_ref
             && tag
                 .name
                 .as_ref()
@@ -328,7 +336,7 @@ impl Cx<'_> {
                 .iter()
                 .filter(|line| {
                     let Some(tag) = tag(&line.body, &names)
-                        .filter(|tag| tag.kind == Kind::Var && !tag.variadic)
+                        .filter(|tag| tag.kind == Kind::Var && !tag.variadic && !tag.by_ref)
                     else {
                         return false;
                     };

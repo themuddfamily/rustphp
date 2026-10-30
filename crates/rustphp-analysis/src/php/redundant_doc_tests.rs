@@ -111,3 +111,11 @@ fn closure_annotation_baselines_use_the_containing_function_and_keep_capture_fac
     assert_eq!(run(code).len(), 1);
     assert!(run("<?php function target($value) { $fn = function() use ($value) { /** @var int $value */ echo $value; }; }").is_empty());
 }
+
+#[test]
+fn invalid_return_variable_and_conflicting_reference_metadata_are_retained() {
+    assert!(
+        run("<?php /** @return int $result */ function target(): int { return 1; }").is_empty()
+    );
+    assert!(run("<?php /** @param int &$value */ function target(int $value) {}").is_empty());
+}
