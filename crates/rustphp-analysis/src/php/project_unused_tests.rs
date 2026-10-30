@@ -28,6 +28,7 @@ fn snapshot(code: &str) -> Snapshot {
         external_references: Vec::new(),
         include_paths: Vec::new(),
         path_aliases: Vec::new(),
+        archive_aliases: Vec::new(),
         limits: Limits::default(),
     }
 }
@@ -316,5 +317,98 @@ fn include_metadata_is_bounded_and_must_be_absolute() {
     assert_eq!(
         inspect_snapshot_detailed(&input, &CancellationToken::new()).unwrap_err(),
         UnavailableReason::Budget
+    );
+}
+
+fn with_archive() -> Snapshot {
+    let mut input = snapshot("<?php include 'phar://tool/src/bootstrap.php'; function liveInApp() {} function deadOutside() {}");
+    let archive = path("/project/tool.phar");
+    input.archive_aliases = vec![
+        (archive.to_string_lossy().into_owned(), archive.clone()),
+        ("tool".into(), archive.clone()),
+    ];
+    input.files.push(SourceFile {
+        path: archive.clone(),
+        text: Arc::from("<?php Phar::mapPhar('tool'); __HALT_COMPILER();"),
+        origin: Origin::Dependency,
+    });
+    input.files.push(SourceFile {
+        path: rustphp_index::php::phar::phar_url(&archive, "src/bootstrap.php").into(),
+        text: Arc::from("<?php require __DIR__ . '/../keep.php';"),
+        origin: Origin::Dependency,
+    });
+    input.files.push(SourceFile {
+        path: rustphp_index::php::phar::phar_url(&archive, "keep.php").into(),
+        text: Arc::from("<?php liveInApp();"),
+        origin: Origin::Dependency,
+    });
+    input
+}
+#[test]
+fn frozen_phar_aliases_and_member_magic_directories_keep_real_callers() {
+    names(&with_archive(), &["deadOutside"]);
+    let mut input = with_archive();
+    input.files[0].text = Arc::from("<?php include 'phar://tool/.phar/stub.php'; function liveInApp() {} function deadOutside() {}");
+    names(&input, &["deadOutside"]);
+}
+#[test]
+fn frozen_physical_aliases_rewrite_the_archive_component_without_live_files() {
+    let mut input = with_archive();
+    let logical = path("/project/logical.phar");
+    input
+        .path_aliases
+        .push((logical.clone(), path("/project/tool.phar")));
+    let uri = rustphp_index::php::phar::phar_url(&logical, "src/bootstrap.php")
+        .replace('\\', "\\\\")
+        .replace('\'', "\\'");
+    input.files[0].text = Arc::from(format!(
+        "<?php include '{uri}'; function liveInApp() {{}} function deadOutside() {{}}"
+    ));
+    names(&input, &["deadOutside"]);
+}
+#[test]
+fn unknown_or_escaping_phar_inputs_never_establish_absence_proofs() {
+    for target in [
+        "phar://unregistered/src/bootstrap.php",
+        "phar://tool/../../outside.php",
+    ] {
+        let mut input = with_archive();
+        input.files[0].text = Arc::from(format!(
+            "<?php include '{target}'; function liveInApp() {{}} function deadOutside() {{}}"
+        ));
+        assert_eq!(
+            inspect_snapshot_detailed(&input, &CancellationToken::new()).unwrap_err(),
+            UnavailableReason::DynamicExposure
+        );
+    }
+    let mut input = with_archive();
+    input.archive_aliases.clear();
+    assert_eq!(
+        inspect_snapshot_detailed(&input, &CancellationToken::new()).unwrap_err(),
+        UnavailableReason::InvalidSnapshot
+    );
+    let mut input = with_archive();
+    let other = path("/project/other.phar");
+    input
+        .archive_aliases
+        .push((other.to_string_lossy().into_owned(), other.clone()));
+    input.archive_aliases.push(("tool".into(), other));
+    assert_eq!(
+        inspect_snapshot_detailed(&input, &CancellationToken::new()).unwrap_err(),
+        UnavailableReason::InvalidSnapshot
+    );
+}
+#[test]
+fn a_phar_loader_is_a_single_physical_source_not_a_duplicate_virtual_member() {
+    let mut input = with_archive();
+    input.files.push(SourceFile {
+        path: rustphp_index::php::phar::phar_url(&path("/project/tool.phar"), ".phar/stub.php")
+            .into(),
+        text: Arc::from("<?php"),
+        origin: Origin::Dependency,
+    });
+    assert_eq!(
+        inspect_snapshot_detailed(&input, &CancellationToken::new()).unwrap_err(),
+        UnavailableReason::InvalidSnapshot
     );
 }

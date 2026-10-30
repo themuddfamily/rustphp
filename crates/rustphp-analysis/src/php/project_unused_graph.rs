@@ -34,6 +34,7 @@ pub(super) struct Graph<'a> {
     roots: HashSet<usize>,
     opaque: HashSet<usize>,
     source_paths: HashSet<PathBuf>,
+    paths: super::paths::Rules<'a>,
     relative_includes: HashSet<usize>,
     include_mutators: HashSet<usize>,
     exposures: HashMap<String, usize>,
@@ -52,6 +53,7 @@ impl<'a> Graph<'a> {
             class_members: Vec::new(),
             roots: HashSet::new(),
             opaque: HashSet::new(),
+            paths: super::paths::Rules::new(snapshot).expect("validated source identities"),
             source_paths: snapshot
                 .files
                 .iter()
@@ -435,7 +437,7 @@ impl<'a> Graph<'a> {
                     let mut found = false;
                     if let Some(value) = value {
                         let path = PathBuf::from(&value);
-                        if path.is_absolute() {
+                        if path.is_absolute() || value.starts_with("phar://") {
                             found = self.captured_path(path)?;
                         } else if !value.is_empty()
                             && !value.contains('\0')
@@ -749,7 +751,7 @@ impl<'a> Graph<'a> {
         Some(())
     }
     fn captured_path(&mut self, path: PathBuf) -> Option<bool> {
-        let Some(path) = normalize_include_path(&path) else {
+        let Some(path) = self.paths.normalize(&path) else {
             return Some(false);
         };
         let mut pending = VecDeque::from([path]);
@@ -768,11 +770,9 @@ impl<'a> Graph<'a> {
             for alias in 0..self.snapshot.path_aliases.len() {
                 self.tick()?;
                 let (from, to) = &self.snapshot.path_aliases[alias];
-                if let Ok(rest) = path.strip_prefix(from) {
-                    if let Some(resolved) = normalize_include_path(&to.join(rest)) {
-                        if !seen.contains(&resolved) {
-                            pending.push_back(resolved);
-                        }
+                if let Some(resolved) = self.paths.rewrite(&path, from, to) {
+                    if !seen.contains(&resolved) {
+                        pending.push_back(resolved);
                     }
                 }
             }
@@ -894,24 +894,6 @@ fn include_value(node: &PhpSyntaxNode, file: &std::path::Path, depth: usize) -> 
         rustphp_semantic::php::PhpType::StringLiteral(text) => Some(text),
         _ => None,
     }
-}
-fn normalize_include_path(path: &std::path::Path) -> Option<PathBuf> {
-    if !path.is_absolute() {
-        return None;
-    }
-    let mut clean = PathBuf::new();
-    for component in path.components() {
-        match component {
-            std::path::Component::ParentDir => {
-                if !clean.pop() {
-                    return None;
-                }
-            }
-            std::path::Component::CurDir => {}
-            part => clean.push(part.as_os_str()),
-        }
-    }
-    Some(clean)
 }
 fn include_context_mutator(call: &ast::FuncCall, root: &PhpSyntaxNode) -> bool {
     let Some(name) = call.name() else {
