@@ -293,7 +293,6 @@ impl IdeApp {
     pub(super) fn injection_dialog(&mut self, ctx: &egui::Context) {
         let current = std::mem::take(&mut self.injection_ui);
         let mut keep = None;
-        #[cfg(feature = "python")]
         let mut chosen = None;
         let mut apply = None;
         let mut preview_fragment = false;
