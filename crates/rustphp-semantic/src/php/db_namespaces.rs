@@ -37,10 +37,6 @@ impl Facts {
         }
         Self { prefixes, complete }
     }
-    pub(super) fn parse(text: &str) -> Self {
-        let parsed = parse(text);
-        Self::from_root(&parsed.syntax_node(), parsed.errors().is_empty())
-    }
 }
 #[derive(Default)]
 pub(super) struct Inventory {
