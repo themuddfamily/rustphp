@@ -1113,7 +1113,7 @@ define('APP_ROOT', __DIR__);
         assert!(user.property("email").unwrap().read_only);
         assert_eq!(
             user.property("posts").unwrap().ty.to_string(),
-            "array<int, \\App\\Models\\Post>"
+            "list<\\App\\Models\\Post>"
         );
         assert_eq!(user.property("name").unwrap().ty.to_string(), "string|null");
         assert!(user.property("count").unwrap().is_static);
