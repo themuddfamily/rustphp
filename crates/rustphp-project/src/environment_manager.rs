@@ -2,10 +2,9 @@
 use crate::Interpreter;
 use rustphp_core::CancellationToken;
 use serde::{Deserialize, Serialize};
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::path::{Path, PathBuf};
+#[cfg(feature = "python")]
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Manager {
@@ -81,6 +80,7 @@ pub struct Plan {
     pub interpreter: PathBuf,
     pub locate: Option<CommandPlan>,
 }
+#[cfg(feature = "python")]
 fn command(program: &Path, args: Vec<String>) -> CommandPlan {
     CommandPlan {
         program: program.into(),
@@ -96,6 +96,7 @@ pub fn environment_python(location: &Path) -> PathBuf {
     }
 }
 /// Pure planning makes exact argv, import/sync opt-ins and paths reviewable.
+#[cfg(feature = "python")]
 pub fn plan(request: &Request) -> Result<Plan, String> {
     if !request.root.is_absolute() {
         return Err("Project directory must be absolute".into());
@@ -218,12 +219,14 @@ pub fn plan(request: &Request) -> Result<Plan, String> {
             if request.install {
                 let mut install = command(
                     exe,
-                    vec![if request.root.join("Pipfile.lock").is_file() {
-                        "sync"
-                    } else {
-                        "install"
-                    }
-                    .into()],
+                    vec![
+                        if request.root.join("Pipfile.lock").is_file() {
+                            "sync"
+                        } else {
+                            "install"
+                        }
+                        .into(),
+                    ],
                 );
                 install
                     .env
@@ -307,6 +310,7 @@ pub fn plan(request: &Request) -> Result<Plan, String> {
 }
 /// A failed manager step reports the tool's own diagnostic (its last stderr
 /// lines, else stdout) so the dialog shows e.g. Conda's "PackagesNotFound".
+#[cfg(feature = "python")]
 fn failure_message(
     program: &Path,
     status: std::process::ExitStatus,
@@ -346,6 +350,7 @@ pub struct Task {
     rx: crossbeam_channel::Receiver<Event>,
 }
 impl Task {
+    #[cfg(feature = "python")]
     pub fn start(request: Request, trusted: bool) -> Result<Self, String> {
         if !trusted {
             return Err("Trust the project before configuring an environment".into());
@@ -539,6 +544,7 @@ impl Registry {
             });
         }
     }
+    #[cfg(feature = "python")]
     pub fn apply_paths(&self, interpreter: &mut Interpreter) {
         if let Some(entry) = self
             .entries
@@ -557,6 +563,7 @@ impl Registry {
     }
 }
 /// Choose a manifest without executing tools or importing project code.
+#[cfg(feature = "python")]
 pub fn suggested_manager(root: &Path) -> Option<(Manager, &'static str)> {
     [
         ("environment.yml", Manager::Conda),
@@ -571,7 +578,7 @@ pub fn suggested_manager(root: &Path) -> Option<(Manager, &'static str)> {
     .map(|(file, manager)| (manager, file))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     fn request(root: &Path, manager: Manager) -> Request {
@@ -605,9 +612,11 @@ mod tests {
             p.commands[0].args.last().unwrap(),
             "/project space/custom env"
         );
-        assert!(p.commands[0]
-            .args
-            .contains(&"--system-site-packages".into()));
+        assert!(
+            p.commands[0]
+                .args
+                .contains(&"--system-site-packages".into())
+        );
     }
     #[cfg(unix)]
     #[test]
@@ -696,5 +705,54 @@ mod tests {
         let mut refreshed = interpreter;
         loaded.apply_paths(&mut refreshed);
         assert_eq!(refreshed.sys_path, vec![PathBuf::from("/custom")]);
+    }
+}
+
+#[cfg(not(feature = "python"))]
+pub fn plan(_: &Request) -> Result<Plan, String> {
+    Err("Python environment management requires Python support in this build".into())
+}
+#[cfg(not(feature = "python"))]
+impl Task {
+    pub fn start(_: Request, _: bool) -> Result<Self, String> {
+        Err("Python environment management requires Python support in this build".into())
+    }
+}
+#[cfg(not(feature = "python"))]
+impl Registry {
+    pub fn apply_paths(&self, _: &mut Interpreter) {}
+}
+#[cfg(not(feature = "python"))]
+pub fn suggested_manager(_: &Path) -> Option<(Manager, &'static str)> {
+    None
+}
+#[cfg(all(test, not(feature = "python")))]
+mod feature_off_tests {
+    use super::*;
+    #[test]
+    fn every_manager_refuses_before_planning_or_starting_a_worker() {
+        for manager in Manager::ALL {
+            let request = Request {
+                root: "/missing/project".into(),
+                manager,
+                existing: false,
+                executable: "/must-not-execute".into(),
+                base: "/missing/python".into(),
+                location: "/must-not-create".into(),
+                python_version: "3.12".into(),
+                inherit_site_packages: true,
+                install: true,
+            };
+            assert!(
+                plan(&request)
+                    .unwrap_err()
+                    .contains("requires Python support")
+            );
+            match Task::start(request, true) {
+                Err(error) => assert!(error.contains("requires Python support")),
+                Ok(_) => panic!("native PHP build started an environment worker"),
+            }
+        }
+        assert_eq!(suggested_manager(Path::new(".")), None);
     }
 }
