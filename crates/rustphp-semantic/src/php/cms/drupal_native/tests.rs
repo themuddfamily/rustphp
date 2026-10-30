@@ -90,7 +90,7 @@ fn hints(db: &PhpDb, path: &str, name: &str) -> crate::php::FunctionContext {
         .find(|n| {
             matches!(n.kind().node(), Some(N::FunctionDecl | N::MethodDecl))
                 && n.children()
-                    .any(|c| c.kind().node() == Some(N::Identifier) && c.text().to_string() == name)
+                    .any(|c| c.kind().node() == Some(N::Identifier) && c.text() == name)
         })
         .unwrap();
     db.extension_function_context(path, &function)

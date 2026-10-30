@@ -449,8 +449,14 @@ fn canonical_literal_external_roots_are_discovered_from_yaml_and_php() {
         environment: Some("dev"),
         cancellation: None,
     });
-    assert_eq!(loader.roots("YamlExternal").unwrap(), [external.clone()]);
-    assert_eq!(loader.roots("PhpExternal").unwrap(), [external.clone()]);
+    assert_eq!(
+        loader.roots("YamlExternal").unwrap(),
+        std::slice::from_ref(&external)
+    );
+    assert_eq!(
+        loader.roots("PhpExternal").unwrap(),
+        std::slice::from_ref(&external)
+    );
     let templates = vec![(external.join("home.twig"), "shared".into())];
     assert!(loader
         .resolve("@YamlExternal/home.twig", &templates)
