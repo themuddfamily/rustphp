@@ -2,6 +2,7 @@
 //! shared mutable semantic DB or filesystem access from the glyph paint path.
 use super::php_magento_ui::{self, Link, Marker};
 use super::*;
+use crate::a11y::DialogWindow;
 use crate::php_index::PhpIndexBuild;
 use rustphp_core::{ProgressReporter, TaskError, TaskHandle, TaskManager};
 use rustphp_semantic::php::cms::{magento::di, CmsSettings};
@@ -623,7 +624,7 @@ impl IdeApp {
             .id(egui::Id::new("magento_di_gutter"))
             .collapsible(false)
             .open(&mut open)
-            .show(ctx, |ui| {
+            .show_modeless(ctx, |ui| {
                 ui.label(crate::i18n::tr_static(
                     "Static DI declarations; runtime interception is not inferred",
                 ));

@@ -1,5 +1,6 @@
 //! Trusted, explicitly requested import of proven running dev containers.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustphp_project::php::dev_environment_runtime::{self as runtime, Candidate, DockerInspector};
 use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Default)]
@@ -223,7 +224,8 @@ impl IdeApp {
                         )
                         .changed();
                 }
-            });
+            })
+            .combo_named(tr_static("Choose a running PHP service"));
         if changed {
             self.orm_ui.dev_import.user = self
                 .orm_ui

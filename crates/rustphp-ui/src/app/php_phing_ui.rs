@@ -1,5 +1,6 @@
 //! Phing browser/editor references and explicit selected-interpreter builds.
 use super::*;
+use crate::a11y::DialogWindow;
 use crate::i18n::tr_static;
 use rustphp_core::{TaskError, TaskHandle, TaskManager};
 use rustphp_run::php::phing::{self, BuildModel, Overlays, Properties, Settings as PhingSettings};
@@ -206,7 +207,7 @@ impl IdeApp {
         egui::Window::new(tr_static("Phing Build"))
             .open(&mut opened)
             .default_width(740.0)
-            .show(ctx, |ui| {
+            .show_modeless(ctx, |ui| {
                 ui.label(tr_static(
                     "Static build model; tasks run only after an explicit Run action.",
                 ));

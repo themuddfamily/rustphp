@@ -757,7 +757,7 @@ impl IdeApp {
             });
             ui.horizontal(|ui| {
                 use rustphp_project::php::model::DebuggerKind as Kind;
-                ui.label(tr_static("Debugger engine:"));
+                let debugger_label = ui.label(tr_static("Debugger engine:"));
                 let before = interpreter.debugger_kind;
                 egui::ComboBox::from_id_salt("php_debugger_engine")
                     .selected_text(match before {
@@ -779,7 +779,8 @@ impl IdeApp {
                         ] {
                             ui.selectable_value(&mut interpreter.debugger_kind, Some(kind), label);
                         }
-                    });
+                    })
+                    .combo_labelled(&debugger_label);
                 changed |= before != interpreter.debugger_kind;
             });
             ui.horizontal(|ui| {
@@ -1555,7 +1556,7 @@ impl IdeApp {
                         for interpreter in &page.interpreters.interpreters {
                             ui.selectable_value(&mut page.validation_target, interpreter.name.clone(), &interpreter.name);
                         }
-                    });
+                    }).combo_named(tr_static("Validation interpreter"));
                 let interpreter = page.interpreters.find(&page.validation_target).cloned();
                 if let Some(PhpInterpreter { target: PhpTarget::Ssh(ssh), .. }) = &interpreter {
                     if let Some(server) = ssh.deployment_server.as_deref().and_then(|name| {

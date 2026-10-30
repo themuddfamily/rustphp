@@ -1,5 +1,6 @@
 //! Recorded producer metrics for profiles that may not contain function times.
 use super::*;
+use crate::a11y::AccessibleCombo;
 
 impl ProfilerPanel {
     pub(super) fn metric_stats_ui(
@@ -23,7 +24,7 @@ impl ProfilerPanel {
             self.metric_key = report.metrics.first().map(|m| m.key.clone());
         }
         ui.horizontal(|ui| {
-            ui.label(crate::i18n::tr_static("Recorded metric"));
+            let metric_label = ui.label(crate::i18n::tr_static("Recorded metric"));
             egui::ComboBox::from_id_salt("profile_metric")
                 .selected_text(
                     self.metric_key
@@ -45,7 +46,8 @@ impl ProfilerPanel {
                             format!("{} ({})", metric.key, metric.unit),
                         );
                     }
-                });
+                })
+                .combo_labelled(&metric_label);
             if self.metric_key.is_some() {
                 if ui
                     .selectable_value(
@@ -174,7 +176,7 @@ impl ProfilerPanel {
             self.metric_key = common.first().map(|metric| metric.key.clone());
         }
         ui.horizontal(|ui| {
-            ui.label(crate::i18n::tr_static("Recorded metric"));
+            let metric_label = ui.label(crate::i18n::tr_static("Recorded metric"));
             egui::ComboBox::from_id_salt("profile_compare_metric")
                 .selected_text(self.metric_key.as_deref().unwrap_or_default())
                 .show_ui(ui, |ui| {
@@ -185,7 +187,8 @@ impl ProfilerPanel {
                             format!("{} ({})", metric.key, metric.unit),
                         );
                     }
-                });
+                })
+                .combo_labelled(&metric_label);
         });
         let Some(key) = self.metric_key.as_deref() else {
             return false;

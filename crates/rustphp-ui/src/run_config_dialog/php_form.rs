@@ -392,7 +392,7 @@ pub(super) fn fields(
 /// Keep manual selection available for dynamic configurations without claiming
 /// it was discovered. Blank always delegates defaults to Behat itself.
 fn behat_choice(ui: &mut egui::Ui, label: &str, selected: &mut String, choices: &[String]) -> bool {
-    ui.label(crate::i18n::tr(label));
+    let accessible_label = ui.label(crate::i18n::tr(label));
     let mut changed = false;
     ui.horizontal(|ui| {
         changed |= ui
@@ -409,7 +409,8 @@ fn behat_choice(ui: &mut egui::Ui, label: &str, selected: &mut String, choices: 
                         .selectable_value(selected, choice.clone(), choice)
                         .changed();
                 }
-            });
+            })
+            .combo_labelled(&accessible_label);
     });
     ui.end_row();
     changed

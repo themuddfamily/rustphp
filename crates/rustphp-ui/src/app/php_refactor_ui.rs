@@ -8,6 +8,7 @@
 //! refactoring preview or applies them as one undoable change. Native is the
 //! default PHP engine; the language server keeps its own panel.
 use super::*;
+use crate::a11y::AccessibleCombo;
 use rustphp_refactor::php::{
     self as php_refactor, change_signature::ParamSpec, extract::FieldInit, rename::RenameOptions,
     PhpRefactoring, PhpWorkspace, Psr4Root,
@@ -933,14 +934,14 @@ impl IdeApp {
                         ui.label(crate::i18n::tr_static("Setter name (empty: automatic):"));
                         ui.text_edit_singleline(&mut st.params);
                         ui.horizontal(|ui| {
-                            ui.label(crate::i18n::tr_static("Property visibility:"));
+                            let visibility_label = ui.label(crate::i18n::tr_static("Property visibility:"));
                             egui::ComboBox::from_id_salt("php_encapsulation_visibility")
                                 .selected_text(if st.return_type.is_empty() { "private" } else { &st.return_type })
                                 .show_ui(ui, |ui| {
                                     for value in ["private", "protected", "public"] {
                                         ui.selectable_value(&mut st.return_type, value.to_string(), value);
                                     }
-                                });
+                                }).combo_labelled(&visibility_label);
                         });
                     }
                     PhpRefactorKind::CopyClass => {
