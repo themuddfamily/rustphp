@@ -556,7 +556,7 @@ fn reindex_integer_keys(mut facts: ArrayFacts) -> ArrayFacts {
 }
 
 impl Analyzer<'_> {
-    pub(super) fn invalidate_array_references(
+    pub(super) fn invalidate_argument_references(
         &self,
         call: &PhpSyntaxNode,
         params: &[super::super::model::ParamInfo],
@@ -574,13 +574,23 @@ impl Analyzer<'_> {
                 .or_else(|| params.last().filter(|p| p.variadic));
             if parameter.is_some_and(|p| p.by_ref) {
                 if let Some(value) = arg.value() {
-                    if let Some(key) = place_key(value.syntax()) {
-                        if env
-                            .get(&key)
-                            .is_some_and(|ty| ty.collection_view().is_some())
-                        {
-                            env.insert(key, PhpType::mixed_array());
+                    let mut target = value.syntax().clone();
+                    while kind(&target) == Some(N::ArrayDimFetch) {
+                        let Some(base) = target.first_child() else {
+                            break;
+                        };
+                        target = base;
+                    }
+                    if let Some(key) = place_key(&target) {
+                        // Input declarations describe entry, not a proven
+                        // postcondition. A ref callee can coerce or rebind.
+                        let prefix = format!("{key}->");
+                        for (name, ty) in env.iter_mut() {
+                            if name.starts_with(&prefix) {
+                                *ty = PhpType::Mixed;
+                            }
                         }
+                        env.insert(key, PhpType::Mixed);
                     }
                 }
             }

@@ -188,13 +188,38 @@ impl PhpDb {
         call: &PhpSyntaxNode,
         args: &[PhpType],
     ) -> DependentContext {
+        let native = self.dependent_native_parameters(origin, params);
+        self.dependent_call_context_with_native(
+            origin,
+            receiver,
+            params,
+            templates,
+            &native,
+            &[],
+            call,
+            args,
+        )
+    }
+    pub(crate) fn dependent_call_context_with_native(
+        &self,
+        origin: Option<&Location>,
+        receiver: Option<&PhpType>,
+        params: &[ParamInfo],
+        templates: &[String],
+        native: &[Option<PhpType>],
+        defaults: &[Option<PhpType>],
+        call: &PhpSyntaxNode,
+        args: &[PhpType],
+    ) -> DependentContext {
         let mut context = self.dependent_context(origin, receiver);
+        let strict = crate::php::call_coercion::strict_call(call);
+        let mut converted_args = args.to_vec();
         let mut values: Vec<Option<PhpType>> = vec![None; params.len()];
         let mut variadic: Vec<Vec<(String, PhpType, bool)>> = vec![Vec::new(); params.len()];
         let mut position = 0;
         let mut spread = false;
         if let Some(list) = call.children().find_map(ast::ArgList::cast) {
-            for (argument, value) in list.args().zip(args) {
+            for (arg_index, (argument, value)) in list.args().zip(args).enumerate() {
                 if argument.is_spread() {
                     spread = true;
                     continue;
@@ -215,6 +240,21 @@ impl PhpDb {
                     index
                 };
                 if let Some(index) = index {
+                    let documented = if params[index].variadic {
+                        match &params[index].ty {
+                            PhpType::Array { value, .. } => value.as_ref(),
+                            t => t,
+                        }
+                    } else {
+                        &params[index].ty
+                    };
+                    let value = crate::php::call_coercion::argument(
+                        value,
+                        native.get(index).and_then(Option::as_ref),
+                        documented,
+                        strict,
+                    );
+                    converted_args[arg_index] = value.clone();
                     if params[index].variadic {
                         let key = name.unwrap_or_else(|| variadic[index].len().to_string());
                         variadic[index].push((key, value.clone(), false));
@@ -230,6 +270,7 @@ impl PhpDb {
                     .map(|parse| NameContext::at(&parse.syntax_node(), origin.range.start()))
             })
             .unwrap_or_default();
+        let supplied = values.iter().map(Option::is_some).collect::<Vec<_>>();
         for (index, param) in params.iter().enumerate() {
             let value = if param.variadic {
                 if spread {
@@ -241,6 +282,8 @@ impl PhpDb {
                 value
             } else if spread {
                 PhpType::Mixed
+            } else if let Some(Some(default)) = defaults.get(index) {
+                default.clone()
             } else if let Some(default) = &param.default {
                 let source = format!("<?php {default};");
                 let parse = rustphp_syntax::php::parse(&source);
@@ -262,10 +305,50 @@ impl PhpDb {
             } else {
                 PhpType::Mixed
             };
+            let value = if !param.variadic && !supplied[index] && !spread {
+                // An integer default on native float is converted even in a
+                // strict caller; invalid scalar defaults are never invented.
+                crate::php::call_coercion::argument(
+                    &value,
+                    native.get(index).and_then(Option::as_ref),
+                    &param.ty,
+                    true,
+                )
+            } else {
+                value
+            };
             context.parameters.push((param.name.clone(), value));
         }
-        context.bindings =
-            crate::php::infer::template_calls::call_bindings(templates, params, call, args);
+        context.bindings = crate::php::infer::template_calls::call_bindings(
+            templates,
+            params,
+            call,
+            &converted_args,
+        );
+        if !spread {
+            for (index, param) in params.iter().enumerate() {
+                if !supplied[index]
+                    && !param.variadic
+                    && (param.default.is_some() || defaults.get(index).is_some_and(Option::is_some))
+                {
+                    if let Some((_, value)) = context
+                        .parameters
+                        .iter()
+                        .find(|(name, _)| *name == param.name)
+                    {
+                        for (name, ty) in crate::php::infer::bind_templates(
+                            templates,
+                            std::iter::once(&param.ty),
+                            std::slice::from_ref(value),
+                        ) {
+                            if !context.bindings.iter().any(|(bound, _)| *bound == name) {
+                                context.bindings.push((name, ty));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let declarations = origin
             .map(|origin| self.call_template_declarations(origin, receiver))
             .unwrap_or_default();

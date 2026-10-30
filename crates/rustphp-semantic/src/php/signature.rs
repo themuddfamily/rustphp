@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use rustphp_core::TextSize;
+use rustphp_syntax::php::ast::{ArgList, PhpAstNode};
 use rustphp_syntax::php::query::significant_token_at;
 use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T};
 
@@ -199,7 +200,6 @@ fn callee_of_raw(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Option<Callee
 
 /// Resolve dependent return/parameter types against this actual invocation.
 pub fn callee_of(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Option<Callee> {
-    use rustphp_syntax::php::ast::{ArgList, PhpAstNode};
     let mut callee = callee_of_raw(db, unit, call)?;
     let receiver = call
         .first_child()
@@ -270,7 +270,6 @@ pub fn callee_of(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Option<Callee
 /// `@method` overload, a parent's different signature): Parameter Info
 /// overloads. Functions and constructors have one.
 pub fn overloads_of(db: &PhpDb, unit: &Unit, call: &PhpSyntaxNode) -> Vec<Callee> {
-    use rustphp_syntax::php::ast::{ArgList, PhpAstNode};
     let args = call
         .children()
         .find_map(ArgList::cast)
@@ -842,7 +841,6 @@ pub fn callable_call_context(
     call: &PhpSyntaxNode,
     args: &[PhpType],
 ) -> super::types::DependentContext {
-    use rustphp_syntax::php::ast::{ArgList, PhpAstNode};
     let params = callable_parameters(signature);
     let mut templates = signature
         .templates
@@ -854,43 +852,16 @@ pub fn callable_call_context(
         super::infer::callable::collect_templates(&parameter.ty, &mut templates);
     }
 
-    let mut context = db.dependent_call_context(None, None, &params, &templates, call, args);
-    let mut supplied = std::collections::HashSet::new();
-    let mut uncertain = false;
-    let mut position = 0;
-    if let Some(list) = call.children().find_map(ArgList::cast) {
-        for argument in list.args() {
-            if argument.is_spread() {
-                uncertain = true;
-                continue;
-            }
-            let index = if let Some(name) = argument.name() {
-                params.iter().position(|p| p.name == name.name())
-            } else {
-                let index = position;
-                position += 1;
-                Some(index)
-            };
-            if let Some(index) = index {
-                supplied.insert(index);
-            }
-        }
-    }
-    if !uncertain {
-        for (index, value) in signature.defaults.iter().enumerate() {
-            if !supplied.contains(&index) {
-                if let (Some(value), Some(param)) = (value, signature.params.get(index)) {
-                    if let Some((_, actual)) = context
-                        .parameters
-                        .iter_mut()
-                        .find(|(name, _)| param.name.as_deref() == Some(name))
-                    {
-                        *actual = value.clone();
-                    }
-                }
-            }
-        }
-    }
+    let mut context = db.dependent_call_context_with_native(
+        None,
+        None,
+        &params,
+        &templates,
+        &signature.native_params,
+        &signature.defaults,
+        call,
+        args,
+    );
     let mut symbolic = context.clone();
     symbolic.preserve_unbound = true;
     let declarations = signature
@@ -1002,6 +973,7 @@ pub fn callable_contract(
         return_type: Box::new(callee.return_type.clone()),
         is_closure,
         by_ref,
+        native_params: db.dependent_native_parameters(callee.location.as_ref(), &callee.params),
         defaults: db.dependent_parameter_defaults(
             callee.location.as_ref(),
             receiver,

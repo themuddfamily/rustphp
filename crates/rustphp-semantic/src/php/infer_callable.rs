@@ -104,6 +104,7 @@ impl Analyzer<'_> {
         self.symbol_aliases = saved_aliases;
         self.out.returns = saved_returns;
         let signature = PhpType::CallableSignature(Box::new(CallableSignature {
+            native_params: super::super::call_coercion::native_parameters(&function, &names),
             params,
             return_type: Box::new(return_type),
             is_closure: true,
@@ -270,12 +271,13 @@ impl Analyzer<'_> {
         call: &PhpSyntaxNode,
         env: &mut Env,
         params: &[ParamInfo],
-        templates: &[String],
+        bindings: &[(String, PhpType)],
         args: &mut [PhpType],
     ) {
-        let inferred = template_calls::call_bindings(templates, params, call, args)
-            .into_iter()
-            .filter(|(_, t)| t.is_known())
+        let inferred = bindings
+            .iter()
+            .filter(|(_, ty)| ty.is_known())
+            .cloned()
             .collect::<Vec<_>>();
         let Some(list) = call.children().find_map(ast::ArgList::cast) else {
             return;

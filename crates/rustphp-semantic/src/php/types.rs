@@ -42,6 +42,9 @@ pub struct CallableSignature {
     pub by_ref: bool,
     pub templates: Vec<super::phpdoc::TemplateDeclaration>,
     pub defaults: Vec<Option<PhpType>>,
+    /// Native declarations, aligned with params. None is unknown/PHPDoc-only;
+    /// Some(mixed) proves an untyped parameter. Effective docs never replace these.
+    pub native_params: Vec<Option<PhpType>>,
 }
 impl CallableSignature {
     pub fn map_types(&self, map: impl Fn(&PhpType) -> PhpType) -> Self {
@@ -1699,6 +1702,7 @@ impl<'a> DocParser<'_, 'a> {
             by_ref: false,
             templates: Vec::new(),
             defaults: Vec::new(),
+            native_params: Vec::new(),
         })))
     }
 

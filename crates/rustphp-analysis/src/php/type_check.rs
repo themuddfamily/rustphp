@@ -143,7 +143,9 @@ impl Cx<'_> {
                     ast::LiteralKind::Int => {
                         rustphp_semantic::php::model::literal_type(&ast::Expr::Literal(lit.clone()))
                     }
-                    ast::LiteralKind::Float => PhpType::Float,
+                    ast::LiteralKind::Float => {
+                        rustphp_semantic::php::model::literal_type(&ast::Expr::Literal(lit.clone()))
+                    }
                     ast::LiteralKind::String => {
                         rustphp_semantic::php::model::literal_type(&ast::Expr::Literal(lit.clone()))
                     }
@@ -159,7 +161,8 @@ impl Cx<'_> {
                     .to_ascii_lowercase();
                 match text.as_str() {
                     "null" => PhpType::Null,
-                    "true" | "false" => PhpType::Bool,
+                    "true" => PhpType::True,
+                    "false" => PhpType::False,
                     _ => return None,
                 }
             }
@@ -529,7 +532,13 @@ impl Cx<'_> {
             } else {
                 target
             };
-            if self.accepts(&ty, &target, strict) == Some(false) {
+            let checked = param
+                .ty
+                .as_ref()
+                .map(|native| self.db.coerce_native_argument(&ty, native, &target, node))
+                .filter(|value| !value.is_mixed())
+                .unwrap_or_else(|| ty.clone());
+            if self.accepts(&checked, &target, strict) == Some(false) {
                 self.problem(
                     ARGUMENT_TYPE,
                     value.syntax().text_range(),

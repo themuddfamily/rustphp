@@ -26,3 +26,24 @@ fn private_self_maps_work_inside_declaring_methods_without_leaking_external_priv
     let code="<?php class Catalog { private const MAP=['id'=>1]; /** @param key-of<self::MAP> $key */ public function get(string $key){} } /** @param key-of<Catalog::MAP> $key */ function external(string $key){} $catalog=new Catalog(); $catalog->get('id'); $catalog->get('missing'); external('unproven');";
     assert_eq!(errors(code), ["'missing'"]);
 }
+
+#[test]
+fn parameter_conditioned_contract_observes_native_float_coercion_without_changing_actual_value() {
+    let code="<?php declare(strict_types=1); /** @param ($x is 1.0 ? positive-int : negative-int) $number */ function accept(float $x,int $number){} accept(1,2); accept(1,-2); accept(number:-3,x:1); /** @param ($x is 1.0 ? positive-int : negative-int) $number */ function unioned(int|float $x,int $number){} unioned(1,-2); unioned(1,2);";
+    assert_eq!(errors(code), ["-2", "-3", "2"]);
+}
+
+#[test]
+fn float_argument_refinements_compare_converted_weak_values_but_diagnose_invalid_or_strict_inputs()
+{
+    let code="<?php /** @param 1.0 $x */ function one(float $x){} one('1'); one(true); one(false); one('not numeric'); one(1.0); one(2.0);";
+    assert_eq!(errors(code), ["false", "'not numeric'", "2.0"]);
+    let strict="<?php declare(strict_types=1); /** @param 1.0 $x */ function one(float $x){} one(1); one('1'); one(true); one(1.0);";
+    assert_eq!(errors(strict), ["'1'", "true"]);
+}
+
+#[test]
+fn constructor_dependent_argument_contract_uses_native_input_conversion() {
+    let code="<?php declare(strict_types=1);class C{/** @param ($x is 1.0 ? positive-int : negative-int) $n */public function __construct(float $x,int $n){}}new C(1,2);new C(n:-2,x:1);";
+    assert_eq!(errors(code), ["-2"]);
+}
