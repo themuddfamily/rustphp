@@ -3068,5 +3068,15 @@
   "Unresolved receiver": "未解析的接收对象",
   "Ambiguous receiver": "有歧义的接收对象",
   "Unresolved callable": "未解析的可调用对象",
-  "Dynamic method name": "动态方法名"
+  "Dynamic method name": "动态方法名",
+  "Generated Eloquent model helper files (one project-relative path per line)": "生成的 Eloquent 模型辅助文件（每行一个相对于项目的路径）",
+  "Generated model helpers add documentation to real models; they never replace model source": "生成的模型辅助文件为实际模型补充文档，绝不会替换模型源代码",
+  "Related Symbol requires a current PHP index and captured source": "相关符号需要最新的 PHP 索引和已捕获的源代码",
+  "Finding PHP related symbols…": "正在查找 PHP 相关符号…",
+  "Related sources changed; invoke Go to Related Symbol again": "相关源代码已更改；请重新执行“转到相关符号”",
+  "Related Symbol results are partial": "相关符号结果不完整",
+  "Related Symbols": "相关符号",
+  "Render site": "渲染调用位置",
+  "Template reference": "模板引用",
+  "Migration": "迁移"
 }

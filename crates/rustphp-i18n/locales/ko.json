@@ -3068,5 +3068,15 @@
   "Unresolved receiver": "해석되지 않은 수신 객체",
   "Ambiguous receiver": "모호한 수신 객체",
   "Unresolved callable": "해석되지 않은 호출 가능 항목",
-  "Dynamic method name": "동적 메서드 이름"
+  "Dynamic method name": "동적 메서드 이름",
+  "Generated Eloquent model helper files (one project-relative path per line)": "생성된 Eloquent 모델 헬퍼 파일(프로젝트 기준 상대 경로를 줄마다 하나씩)",
+  "Generated model helpers add documentation to real models; they never replace model source": "생성된 모델 헬퍼는 실제 모델에 문서를 추가하며 모델 소스 코드를 대체하지 않습니다",
+  "Related Symbol requires a current PHP index and captured source": "관련 심볼에는 최신 PHP 인덱스와 캡처한 소스가 필요합니다",
+  "Finding PHP related symbols…": "PHP 관련 심볼 검색 중…",
+  "Related sources changed; invoke Go to Related Symbol again": "관련 소스가 변경되었습니다. ‘관련 심볼로 이동’을 다시 실행하세요",
+  "Related Symbol results are partial": "관련 심볼 결과가 일부만 표시됩니다",
+  "Related Symbols": "관련 심볼",
+  "Render site": "렌더링 호출 위치",
+  "Template reference": "템플릿 참조",
+  "Migration": "마이그레이션"
 }

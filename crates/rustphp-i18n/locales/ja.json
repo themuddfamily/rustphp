@@ -3068,5 +3068,15 @@
   "Unresolved receiver": "未解決のレシーバー",
   "Ambiguous receiver": "曖昧なレシーバー",
   "Unresolved callable": "未解決の callable",
-  "Dynamic method name": "動的なメソッド名"
+  "Dynamic method name": "動的なメソッド名",
+  "Generated Eloquent model helper files (one project-relative path per line)": "生成された Eloquent モデルヘルパーファイル（プロジェクト相対パスを1行に1つ）",
+  "Generated model helpers add documentation to real models; they never replace model source": "生成されたモデルヘルパーは実際のモデルにドキュメントを追加します。モデルのソースコードは置き換えません",
+  "Related Symbol requires a current PHP index and captured source": "関連シンボルには最新の PHP インデックスとキャプチャしたソースが必要です",
+  "Finding PHP related symbols…": "PHP の関連シンボルを検索中…",
+  "Related sources changed; invoke Go to Related Symbol again": "関連ソースが変更されました。「関連シンボルへ移動」を再実行してください",
+  "Related Symbol results are partial": "関連シンボルの結果は一部のみです",
+  "Related Symbols": "関連シンボル",
+  "Render site": "レンダリング呼び出し箇所",
+  "Template reference": "テンプレート参照",
+  "Migration": "マイグレーション"
 }

@@ -3082,5 +3082,15 @@
   "Unresolved receiver": "Nicht aufgelöster Empfänger",
   "Ambiguous receiver": "Mehrdeutiger Empfänger",
   "Unresolved callable": "Nicht aufgelöster Callable",
-  "Dynamic method name": "Dynamischer Methodenname"
+  "Dynamic method name": "Dynamischer Methodenname",
+  "Generated Eloquent model helper files (one project-relative path per line)": "Generierte Eloquent-Modell-Hilfsdateien (ein projektbezogener Pfad pro Zeile)",
+  "Generated model helpers add documentation to real models; they never replace model source": "Generierte Modell-Hilfsdateien ergänzen die Dokumentation echter Modelle; sie ersetzen niemals deren Quellcode",
+  "Related Symbol requires a current PHP index and captured source": "Zugehörige Symbole erfordern einen aktuellen PHP-Index und erfassten Quellcode",
+  "Finding PHP related symbols…": "Zugehörige PHP-Symbole werden gesucht…",
+  "Related sources changed; invoke Go to Related Symbol again": "Die zugehörigen Quelldateien wurden geändert; führen Sie „Zum zugehörigen Symbol wechseln“ erneut aus",
+  "Related Symbol results are partial": "Die Ergebnisse für zugehörige Symbole sind unvollständig",
+  "Related Symbols": "Zugehörige Symbole",
+  "Render site": "Render-Aufruf",
+  "Template reference": "Vorlagenreferenz",
+  "Migration": "Migration"
 }

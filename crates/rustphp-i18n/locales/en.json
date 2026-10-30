@@ -3082,5 +3082,15 @@
   "Unresolved receiver": "Unresolved receiver",
   "Ambiguous receiver": "Ambiguous receiver",
   "Unresolved callable": "Unresolved callable",
-  "Dynamic method name": "Dynamic method name"
+  "Dynamic method name": "Dynamic method name",
+  "Generated Eloquent model helper files (one project-relative path per line)": "Generated Eloquent model helper files (one project-relative path per line)",
+  "Generated model helpers add documentation to real models; they never replace model source": "Generated model helpers add documentation to real models; they never replace model source",
+  "Related Symbol requires a current PHP index and captured source": "Related Symbol requires a current PHP index and captured source",
+  "Finding PHP related symbols…": "Finding PHP related symbols…",
+  "Related sources changed; invoke Go to Related Symbol again": "Related sources changed; invoke Go to Related Symbol again",
+  "Related Symbol results are partial": "Related Symbol results are partial",
+  "Related Symbols": "Related Symbols",
+  "Render site": "Render site",
+  "Template reference": "Template reference",
+  "Migration": "Migration"
 }
