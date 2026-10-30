@@ -954,6 +954,14 @@ mod container_semantic_snapshot_tests {
     fn container_overlay_and_disable_replace_the_cached_native_extension() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join("config")).unwrap();
+        std::fs::create_dir_all(root.path().join("src")).unwrap();
+        for name in ["MailA", "MailB"] {
+            std::fs::write(
+                root.path().join(format!("src/{name}.php")),
+                format!("<?php namespace App; class {name} {{}}"),
+            )
+            .unwrap();
+        }
         let config = root.path().join("config/services.yaml");
         let text = "services:\n  mailer:\n    class: App\\MailA\n";
         std::fs::write(&config, text).unwrap();
