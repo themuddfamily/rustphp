@@ -260,3 +260,52 @@ mod tests {
         assert!(app.inplace_rename.is_none());
     }
 }
+
+#[cfg(test)]
+mod service_binding_guard_tests {
+    use super::*;
+    #[test]
+    fn binding_name_rename_rejects_stale_host_before_checked_apply() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("view.blade.php");
+        let host = "@inject('user','App\\User') {{ $user }}";
+        std::fs::write(&path, host).unwrap();
+        std::fs::write(
+            dir.path().join("User.php"),
+            "<?php namespace App;class User{}",
+        )
+        .unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(dir.path());
+        settings.php_language_server.engine = rustphp_settings::php_language_server::Engine::Native;
+        settings.php_language_server.automatic = false;
+        let mut app = IdeApp::new(settings, Some(dir.path().into()));
+        app.open_file(&path);
+        let i = app.active.unwrap();
+        app.tabs[i]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(
+                (host.find("user'").unwrap() + 1) as u32,
+            ))]);
+        assert!(app.php_refactor_action(Action::Rename));
+        let Dialog::PhpRefactor(mut state) = std::mem::replace(&mut app.dialog, Dialog::None)
+        else {
+            panic!("binding dialog")
+        };
+        state.name = "account".into();
+        let (plan, inputs) = app.php_plan_checked(&state).unwrap();
+        assert_eq!(inputs[&path].as_deref(), Some(host));
+        app.tabs[i].state.apply_text_edits(
+            vec![(
+                TextRange::empty(TextSize::new(host.len() as u32)),
+                " stale".into(),
+            )],
+            "edit",
+        );
+        assert!(app.php_plan_checked(&state).is_err());
+        assert!(!app
+            .apply_file_ops_atomically_with_inputs(plan.ops, "Rename", &inputs)
+            .is_empty());
+        assert!(app.tabs[i].state.doc.text().contains("@inject('user'"));
+    }
+}
