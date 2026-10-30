@@ -7,7 +7,7 @@ use crate::php::{
     types::{self, PhpType},
 };
 use rustphp_core::TextSize;
-use std::{path::Path, sync::Arc};
+use std::{collections::BTreeSet, path::Path, sync::Arc};
 fn parse(text: &str) -> PhpType {
     types::parse_doc_type_str(text, &NameContext::default()).unwrap()
 }
@@ -85,7 +85,10 @@ fn live_literal_inference_and_overlays_retain_real_values() {
         inferred(&db, code, "$joined;"),
         PhpType::StringLiteral("ab".into())
     );
-    assert_eq!(inferred(&db, code, "$float;"), PhpType::Float);
+    assert_eq!(
+        inferred(&db, code, "$float;"),
+        PhpType::FloatLiteral(types::FloatValue::new(1.25).unwrap())
+    );
     let changed = code.replacen("number=42", "number=43", 1);
     db.set_overlay("/p/main.php", changed.as_str());
     assert_eq!(inferred(&db, &changed, "$number;"), PhpType::IntLiteral(43));
@@ -104,7 +107,14 @@ fn relational_equality_and_truthiness_guards_refine_live_parameters() {
         ("$falsey;", parse("''|'0'")),
         ("$zero;", PhpType::StringLiteral("0".into())),
     ] {
-        assert_eq!(inferred(&db, code, needle), expected, "{needle}");
+        let actual = inferred(&db, code, needle);
+        // Union insertion order is not part of truthiness. Compare exact
+        // alternatives without widening literal strings or integer intervals.
+        assert_eq!(
+            actual.members().into_iter().collect::<BTreeSet<_>>(),
+            expected.members().into_iter().collect::<BTreeSet<_>>(),
+            "{needle}"
+        );
     }
 }
 #[test]
@@ -177,7 +187,18 @@ fn scalar_constraints_reach_shape_callable_and_generic_compatibility() {
     assert_eq!(inferred(&db, code, "$literal;"), PhpType::IntLiteral(42));
     assert_eq!(
         inferred(&db, code, "$shape;"),
-        PhpType::Shape(vec![("count".into(), PhpType::IntLiteral(3), false)])
+        PhpType::Collection(Box::new(types::ArrayFacts {
+            array: Box::new(PhpType::Shape(vec![(
+                "count".into(),
+                PhpType::IntLiteral(3),
+                false,
+            )])),
+            tail: None,
+            min_len: 1,
+            max_len: Some(1),
+            list: types::ArrayListness::NotList,
+            next_index: types::ArrayNextIndex::Exact(0),
+        }))
     );
 }
 #[test]

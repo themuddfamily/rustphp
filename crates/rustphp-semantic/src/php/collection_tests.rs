@@ -14,15 +14,16 @@ fn inferred(code: &str, needle: &str) -> P {
     let source = MemorySource::new();
     source.insert("/p/main.php", code);
     let db = PhpDb::new(Arc::new(source));
-    type_at(
-        &db,
-        Path::new("/p/main.php"),
-        TextSize::new(code.find(needle).unwrap() as u32),
-    )
-    .unwrap()
+    // Probe the intended final read, inside its variable token rather than
+    // at a boundary or an earlier matching return/argument occurrence.
+    let offset = code.rfind(needle).expect("query needle") + 1;
+    type_at(&db, Path::new("/p/main.php"), TextSize::new(offset as u32))
+        .unwrap_or_else(|| panic!("no expression type at {needle:?}, byte {offset}"))
 }
 fn facts(code: &str, needle: &str) -> ArrayFacts {
-    inferred(code, needle).collection_view().unwrap()
+    let ty = inferred(code, needle);
+    ty.collection_view()
+        .unwrap_or_else(|| panic!("expected collection at {needle:?}, got {ty:?}"))
 }
 #[test]
 fn declarations_retain_cardinality_order_open_tails_and_native_projection() {
@@ -192,4 +193,14 @@ fn slice_splice_array_union_and_nested_writes_reach_live_states() {
         .collection_view()
         .unwrap();
     assert_eq!((nested.min_len, nested.list), (1, L::List));
+}
+
+#[test]
+fn collection_probe_uses_final_read_instead_of_earlier_matching_return() {
+    let code = "<?php function earlier(int $a){return $a;}$a=[1,2];$a;";
+    let array = facts(code, "$a;");
+    assert_eq!(
+        (array.min_len, array.max_len, array.list),
+        (2, Some(2), L::List)
+    );
 }
