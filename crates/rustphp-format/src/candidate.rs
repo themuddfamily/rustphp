@@ -10,7 +10,9 @@
 //! Project trust must be checked by the caller before selecting an external tool.
 use crate::{FormatError, FormatOptions};
 use rustphp_core::cancel::CancellationToken;
-use rustphp_syntax::{TextRange, TextSize};
+use rustphp_syntax::TextRange;
+#[cfg(feature = "python")]
+use rustphp_syntax::TextSize;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -60,6 +62,8 @@ pub struct FormatCandidate {
 }
 #[derive(Debug, thiserror::Error)]
 pub enum CandidateError {
+    #[error("Python formatting is unavailable in this build")]
+    PythonUnavailable,
     #[error(transparent)]
     Builtin(#[from] FormatError),
     #[error(transparent)]
@@ -87,6 +91,7 @@ pub enum CandidateError {
     },
 }
 
+#[cfg(feature = "python")]
 pub fn format_candidate(
     text: &str,
     formatter: Formatter<'_>,
@@ -239,6 +244,7 @@ fn ready(pipe: &impl std::os::fd::AsRawFd, write: bool, stop: &AtomicBool) -> io
     Ok(false)
 }
 
+#[cfg(feature = "python")]
 fn run(
     text: &str,
     config: &ExternalFormatter<'_>,
@@ -742,6 +748,7 @@ mod platform {
 }
 
 /// Fixed stdin protocol: no formatter is allowed to edit the on-disk source.
+#[cfg(feature = "python")]
 pub fn formatter_arguments(
     tool: &str,
     filename: Option<&Path>,
@@ -821,9 +828,9 @@ mod ownership_tests {
     use super::*;
     #[test]
     fn exited_leader_remains_unreaped_until_owned_group_cleanup() {
-        let mut command = Command::new("python3");
+        let mut command = Command::new("sh");
         command
-            .args(["-c", "raise SystemExit(7)"])
+            .args(["-c", "exit 7"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -875,4 +882,26 @@ mod lease_tests {
         drop(replacement);
         assert!(LIMITER.acquire().is_ok());
     }
+}
+
+/// Compatibility boundary for shared formatting requests. Reject before
+/// inspecting a Python executable or allocating any owned process resources.
+#[cfg(not(feature = "python"))]
+pub fn format_candidate(
+    _text: &str,
+    _formatter: Formatter<'_>,
+    token: &CancellationToken,
+) -> Result<FormatCandidate, CandidateError> {
+    if token.is_cancelled() {
+        Err(CandidateError::Cancelled)
+    } else {
+        Err(CandidateError::PythonUnavailable)
+    }
+}
+#[cfg(not(feature = "python"))]
+pub fn formatter_arguments(
+    _tool: &str,
+    _filename: Option<&Path>,
+) -> Result<Vec<String>, CandidateError> {
+    Err(CandidateError::PythonUnavailable)
 }

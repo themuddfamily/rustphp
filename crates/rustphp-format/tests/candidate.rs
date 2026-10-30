@@ -42,7 +42,7 @@ fn builtin_failure_or_precancel_produces_no_candidate() {
     ));
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "python"))]
 mod process {
     use super::*;
     use rustphp_format::candidate::{CandidateError, ExternalFormatter, FormatterLimits};
@@ -311,6 +311,7 @@ mod process {
     }
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn five_stdin_protocols_and_quoted_arguments_never_use_a_shell() {
     use rustphp_format::candidate::{formatter_arguments, parse_arguments};

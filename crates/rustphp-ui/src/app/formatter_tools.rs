@@ -1,12 +1,16 @@
 //! External formatters always consume an immutable stdin snapshot. They never
 //! receive an on-disk input filename to rewrite; publication checks ownership.
 use super::*;
+#[cfg(feature = "python")]
 use rustphp_core::{TaskHandle, TaskManager};
+#[cfg(feature = "python")]
 use rustphp_format::candidate::{
     external_command_output, formatter_arguments, parse_arguments, FormatterLimits,
 };
+#[cfg(feature = "python")]
 use std::process::Command;
 
+#[cfg(feature = "python")]
 pub(super) struct Job {
     tab: egui::Id,
     document: rustphp_text::DocumentId,
@@ -22,6 +26,7 @@ pub(super) struct Job {
     handle: TaskHandle<String>,
 }
 
+#[cfg(feature = "python")]
 impl Drop for Job {
     fn drop(&mut self) {
         self.handle.cancel();
@@ -110,6 +115,7 @@ impl IdeApp {
                 )
             })
     }
+    #[cfg(feature = "python")]
     pub(super) fn external_formatter_command(
         &self,
         index: usize,
@@ -122,6 +128,7 @@ impl IdeApp {
             diagnostics,
         )
     }
+    #[cfg(feature = "python")]
     pub(super) fn external_formatter_command_for_path(
         &self,
         path: Option<&Path>,
@@ -198,6 +205,7 @@ impl IdeApp {
         }
         Ok(command)
     }
+    #[cfg(feature = "python")]
     pub(super) fn start_external_formatter(&mut self, tool: &str, diagnostics: bool) {
         let Some(index) = self.active.filter(|&i| i < self.tabs.len()) else {
             return;
@@ -328,6 +336,7 @@ impl IdeApp {
         });
         self.set_status(format!("Running {tool}; cancel in Background Tasks"));
     }
+    #[cfg(feature = "python")]
     pub(super) fn poll_external_formatter(&mut self) {
         let project_safe_mode = self.project_safe_mode();
         let stale = self.bg.external_formatter.as_ref().is_some_and(|job| {
@@ -442,6 +451,7 @@ impl IdeApp {
     }
 }
 
+#[cfg(feature = "python")]
 fn validate_arguments(arguments: &[String]) -> anyhow::Result<()> {
     let values = [
         "--line-length",
@@ -517,6 +527,7 @@ fn validate_arguments(arguments: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "python")]
 fn ruff_diagnostics(json: &str, source: &str) -> anyhow::Result<Vec<rustphp_core::Diagnostic>> {
     let values: Vec<serde_json::Value> = serde_json::from_str(json)?;
     if values.len() > 4096 {
@@ -591,6 +602,7 @@ mod tests {
             Some(root),
         ));
     }
+    #[cfg(feature = "python")]
     #[test]
     fn masks_quoted_options_and_ruff_unicode_coordinates_preserve_protocol() {
         assert!(matches_masks("*.py; *.pyi", Path::new("src/α.pyi"), None));
@@ -927,5 +939,48 @@ mod tests {
         app.safe_mode = true;
         app.start_external_formatter("black", false);
         assert!(app.bg.external_formatter.is_none());
+    }
+}
+
+/// Shared background state retains its optional job slot, but the disabled
+/// feature has no constructible job and links no Python formatter lifecycle.
+#[cfg(not(feature = "python"))]
+pub(super) type Job = std::convert::Infallible;
+#[cfg(not(feature = "python"))]
+impl IdeApp {
+    pub(super) fn start_external_formatter(&mut self, _tool: &str, _diagnostics: bool) {
+        self.set_status(crate::i18n::tr_static(
+            "Python formatting is unavailable in this build",
+        ));
+    }
+    pub(super) fn poll_external_formatter(&mut self) {
+        debug_assert!(self.bg.external_formatter.is_none());
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod disabled_python_formatter_tests {
+    use super::*;
+    #[test]
+    fn explicit_python_formatter_commands_cannot_register_workers_or_mutate_php_buffers() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("example.php");
+        let source = "<?php $value=1;";
+        std::fs::write(&path, source).unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.open_file(&path);
+        let index = app.active.unwrap();
+        let document = app.tabs[index].state.doc.identity();
+        let version = app.tabs[index].state.doc.version();
+        for tool in ["black", "ruff", "isort", "autopep8", "yapf"] {
+            app.start_external_formatter(tool, false);
+            app.start_external_formatter(tool, true);
+            app.poll_external_formatter();
+            assert!(app.bg.external_formatter.is_none());
+            assert_eq!(app.tabs[index].state.doc.identity(), document);
+            assert_eq!(app.tabs[index].state.doc.version(), version);
+            assert_eq!(app.tabs[index].state.doc.text(), source);
+        }
+        assert_eq!(std::fs::read_to_string(path).unwrap(), source);
     }
 }
