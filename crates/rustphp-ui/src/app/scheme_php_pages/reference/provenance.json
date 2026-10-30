@@ -1,0 +1,107 @@
+{
+  "build": "PS-263.7307.117",
+  "version": "rustphp 2026.3 RC",
+  "locale": "bundled English default (no language pack)",
+  "retrieved_utc": "2026-10-30T15:10:05.243005+00:00",
+  "release_query": "https://data.services.rustphp.com/products/releases?code=PS&latest=true&type=release,eap,rc",
+  "download_url": "https://download.rustphp.com/webide/rustphp-263.7307.117.win.zip",
+  "archive_bytes": 1203736418,
+  "official_archive_checksum": {
+    "url": "https://download.rustphp.com/webide/rustphp-263.7307.117.win.zip.sha256",
+    "text": "1836fff625ee6c23709e204498be6a9d64edb64c481cb59aed334556beabf901 *rustphp-263.7307.117.win.zip",
+    "note": "Official checksum text retained; full1.2GBarchive not downloaded or independently hashed."
+  },
+  "bundled_plugins": {
+    "PHP": "263.7307.117",
+    "Twig": "263.7307.117",
+    "Blade": "263.7307.117"
+  },
+  "components": [
+    {
+      "archive_path": "build.txt",
+      "sha256": "a6d59af181aeb040f18a178c0aa22e956f3fe041cb36eeab4c4882648f02cc92",
+      "bytes": 15
+    },
+    {
+      "archive_path": "product-info.json",
+      "sha256": "9bd1d52d788341b18293e59894f816040808dfb8d707e97c7637df83d503e0f2",
+      "bytes": 435733
+    },
+    {
+      "archive_path": "lib/intellij.platform.analysis.impl.jar",
+      "sha256": "35a619fd593b769ef8eecebe54550ecd09c15e8542952b64571ffb8ac3d04eb6",
+      "bytes": 5633719
+    },
+    {
+      "archive_path": "lib/intellij.platform.analysis.jar",
+      "sha256": "01574684da398238a91ce01f3cb8210758a7716057861cd4822d6d57cf551384",
+      "bytes": 2731975
+    },
+    {
+      "archive_path": "plugins/php-impl/lib/php.jar",
+      "sha256": "05a05dc7739cbc9ec6976ec33d729d2bf6ae2cd2d06f005ed162aba7c4da0d5c",
+      "bytes": 659521
+    },
+    {
+      "archive_path": "plugins/php-impl/lib/intellij.php.frontback.impl.jar",
+      "sha256": "b3456df5e9318eccb1a22f45172510260496ea6bf402739bec84e2f7b6c4e266",
+      "bytes": 3357510
+    },
+    {
+      "archive_path": "plugins/blade/lib/blade.jar",
+      "sha256": "3313a72b90ca03ac4060349e2df91a30ae9102eae3bcc3ca67eed12a5f894b01",
+      "bytes": 874133
+    },
+    {
+      "archive_path": "plugins/twig/lib/twig.jar",
+      "sha256": "0494c40cb933c7eee3a0c5b4819985989f357b79d199c5c3116bcef77b4bdc68",
+      "bytes": 446751
+    }
+  ],
+  "inputs": {
+    "php-combined.markup.php": {
+      "sha256": "3db49007c6c43eac69909800f5e76c38c54395f8b702a3e56bb507af696bc74c",
+      "utf8_bytes": 2973
+    },
+    "php-combined.plain.php": {
+      "sha256": "c49cdc69f39178075800823b79a9c8c29be7c25997ddf42a159bf2c8f8d8ceb8",
+      "utf8_bytes": 1561
+    },
+    "twig.demo.twig": {
+      "sha256": "894fa3185b67ca338382c8f36c07c34ba9e5061bf736937d9b1ea1c2fee5e05f",
+      "utf8_bytes": 283
+    },
+    "blade.demo.blade.php": {
+      "sha256": "4b6a87a071bb6523895ca1be36660f7c038ea3e04b4c86b24be54b4aedd89a19",
+      "utf8_bytes": 149
+    },
+    "php-marker-map.json": {
+      "sha256": "e02e0b63e261e7f07cfe997219a7b49d1e6885aba9f07d5d948a1e4830b98784",
+      "utf8_bytes": 3507
+    },
+    "attribute-descriptors.json": {
+      "sha256": "21a130668427714efdac56c8c63fd597848db2b258ff13f2fe6cc2e658167f69",
+      "utf8_bytes": 17725
+    }
+  },
+  "phpdoc": "uses same combined PHP sample; no separate color-page registration",
+  "rainbow": {
+    "stop_count": 5,
+    "interpolated_between": 4,
+    "temp_count": 21,
+    "rendered_tokens": 22,
+    "midpoint_duplicate": "Color#3",
+    "helper_class_sha256": "798489d017b08277d9805ea323bafd743dc475e6cc1a72c288b50afb7f36f4d0",
+    "color_generator_class_sha256": "8a398193efec3f99f56e0676f7140f87bf620c2b0f8deee483767ed16af106d4",
+    "analysis_bundle_sha256": "31a9cae9b675f6f9ae44213da08a009efc2340dac56d2832149b9f75cda11cc5"
+  },
+  "descriptor_counts": {
+    "PHP": 54,
+    "Twig": 9,
+    "Blade": 6
+  },
+  "marker_strip": "Only exact opening/closing names in php-marker-map.json removed; HTML a/p and PHP open tag retained.",
+  "extraction": "Static data extraction and independent text substitution; no JVM/plugin/GUI execution.",
+  "content_scope": "Short functional color-settings example data, English attribute descriptors and provenance only; no product binaries or decompiled implementation.",
+  "palette_scope": "Exact reference text and canonical attribute identities. Preview RGB values come from the selected RustPHP scheme; dynamic rainbow colors are not claimed as rustphp palette-output parity."
+}
