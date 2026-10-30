@@ -251,23 +251,30 @@ def inputs(manifests):
                 yield manifest, row
 
 
-def source_record(manifest, row):
+def source_record(manifest, row, packagist_root=None):
+    if "kind" in row:
+        require(row["kind"] in ("php", "license"), "unsupported Packagist input kind")
+        require(not any(key in row for key in ("root", "status", "output")), "ambiguous Packagist schema")
+        base = packagist_root if packagist_root is not None else manifest.parent
+        require(base.is_absolute() and base.is_dir(), "Packagist source root must be an existing absolute directory")
+        return (base / safe_relative(row["path"]), row["size"], row["sha256"],
+                "license" if row["kind"] == "license" else None)
     if row.get("status") in ("omitted_external_file", "omitted_no_file_section"):
         # Keep the PHPT omission and verify the retained original, not external PHP.
         source = manifest.parent / "original-phpt" / safe_relative(row["phpt"])
-        return source, row["original_bytes"], row["original_sha256"], True
+        return source, row["original_bytes"], row["original_sha256"], row["status"]
     if "output" in row:
         require(row.get("status") in ("retained", "extracted"), "unsupported membership status")
         return (manifest.parent / safe_relative(row["output"]),
                 row.get("source_bytes", row.get("bytes")),
-                row.get("source_sha256", row.get("sha256")), False)
+                row.get("source_sha256", row.get("sha256")), None)
     require("status" not in row, "unsupported membership omission/status")
     root = Path(row["root"])
     require(root.is_absolute(), "existing source root must be absolute")
-    return root / safe_relative(row["path"]), row["size"], row["sha256"], False
+    return root / safe_relative(row["path"]), row["size"], row["sha256"], None
 
 
-def admit(manifests, output, tools):
+def admit(manifests, output, tools, packagist_root=None):
     """Consume each membership row once; tools can be faked in source fixtures."""
     output.mkdir(mode=0o700)  # Never reuse or clear another run's artifacts.
     staging = output / "snapshots"
@@ -347,7 +354,7 @@ def admit(manifests, output, tools):
         for index, (manifest, original) in enumerate(inputs(manifests), 1):
             row = {"id": index, "manifest": str(manifest), "membership": original}
             try:
-                source, size, expected, omission = source_record(manifest, original)
+                source, size, expected, non_source = source_record(manifest, original, packagist_root)
                 require(isinstance(size, int) and 0 <= size <= 16 * 1024 * 1024, "invalid/oversize recorded byte count")
                 require(isinstance(expected, str) and HEX.fullmatch(expected), "missing input SHA-256")
                 total += size
@@ -357,8 +364,8 @@ def admit(manifests, output, tools):
                 row.update(source=str(source), bytes=len(data), sha256=digest(data))
                 if len(data) != size or row["sha256"] != expected:
                     row["outcome"] = "hash_mismatch"
-                elif omission:
-                    row["outcome"] = original["status"]
+                elif non_source:
+                    row["outcome"] = non_source
                 elif len(data) > MAX_FILE:
                     row["outcome"] = "oversize"
                 else:
@@ -391,6 +398,7 @@ def admit(manifests, output, tools):
         summary = {"format": "rustphp-php-admission-v1", "complete": not failures,
                    "oracle": tools.identity, "counts": dict(counts), "rows": rows_written,
                    "input_bytes": total, "batches": admitted, "lint_outcomes": dict(lint_counts),
+                   "packagist_root": str(packagist_root) if packagist_root is not None else None,
                    "policy": "nikic acceptance admits exact UTF8 snapshots; PHP lint is an independent cross-check, never proof that newer-version source is invalid"}
         (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     return summary
@@ -402,6 +410,8 @@ def main():
     parser.add_argument("--php", type=Path, required=True)
     parser.add_argument("--autoload", type=Path, required=True)
     parser.add_argument("--extension", action="append", default=[])
+    parser.add_argument("--packagist-root", type=Path,
+                        help="explicit common source base for nested Packagist batch manifests; default: manifest parent")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     require(len(args.manifest) <= 64, "at most 64 explicit manifests per run")
@@ -416,7 +426,7 @@ def main():
             "output must be nested under an existing RustPHP temporary root")
     manifests = [p.absolute() for p in args.manifest]
     tools = Tools(args.php.absolute(), args.autoload.absolute(), args.extension, output.parent)
-    summary = admit(manifests, output, tools)
+    summary = admit(manifests, output, tools, args.packagist_root.absolute() if args.packagist_root else None)
     print(json.dumps(summary, indent=2))
     return 0 if summary["complete"] and summary["batches"] else 1
 
