@@ -868,16 +868,87 @@ pub fn sql_runtime(
     }
     let mut sql = text.clone();
     let mut labels = std::collections::BTreeMap::new();
-    for (index, (range, label)) in replacements.into_iter().enumerate().rev() {
-        let name = format!("php_value_{}", index + 1);
+    // Reading the same simple local variable again does not change its value.
+    // Any complex expression is a barrier: it may mutate locals or invoke user
+    // code, so no value identity is inferred across it (or for its own group).
+    let mut stable = std::collections::BTreeMap::new();
+    let mut named = Vec::new();
+    let mut next = 1;
+    for (range, label) in replacements {
+        let contained: Vec<_> = runtime
+            .holes
+            .iter()
+            .filter(|(hole, _)| range.start <= hole.start && hole.end <= range.end)
+            .collect();
+        let simple = contained
+            .iter()
+            .all(|(_, expression)| simple_local_read(expression));
+        let key = format!(
+            "{:?}",
+            (
+                &text[range.clone()],
+                contained
+                    .iter()
+                    .map(|(hole, expression)| (hole.start - range.start, expression.as_str()))
+                    .collect::<Vec<_>>()
+            )
+        );
+        if !simple {
+            stable.clear();
+        }
+        let name = if simple {
+            stable.get(&key).cloned()
+        } else {
+            None
+        }
+        .unwrap_or_else(|| {
+            let name = format!("php_value_{next}");
+            next += 1;
+            if simple {
+                stable.insert(key, name.clone());
+            }
+            name
+        });
         if text.contains(&name) {
             return Err("PHP runtime parameter name conflicts with SQL text".into());
         }
-        sql.replace_range(range, &format!(":{name}"));
         labels.insert(format!(":{name}"), label.clone());
-        labels.insert(name, label);
+        labels.insert(name.clone(), label);
+        named.push((range, name));
+    }
+    for (range, name) in named.into_iter().rev() {
+        sql.replace_range(range, &format!(":{name}"));
     }
     Ok((sql, labels))
+}
+
+fn simple_local_read(expression: &str) -> bool {
+    let expression = expression
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .unwrap_or(expression);
+    let Some(name) = expression.strip_prefix('$') else {
+        return false;
+    };
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && !matches!(
+            name,
+            "GLOBALS"
+                | "this"
+                | "_SERVER"
+                | "_GET"
+                | "_POST"
+                | "_FILES"
+                | "_COOKIE"
+                | "_SESSION"
+                | "_REQUEST"
+                | "_ENV"
+        )
 }
 
 /// Encodes `text` back into the host literal's content (`None` when it
@@ -1158,5 +1229,43 @@ impostor('ordinary string');
         let raw = "  SELECT 1";
         injection.content = TextRange::new(0.into(), TextSize::from(raw.len() as u32));
         assert!(decode_runtime(raw, &injection).is_err());
+    }
+    #[test]
+    fn repeated_local_values_share_prompts_until_a_complex_expression() {
+        let raw = "SELECT * FROM t WHERE a=$id OR b=$id OR c='pre $name' OR d='pre $name'";
+        let injection =
+            runtime_fixture(raw, LiteralKind::Double, &["$id", "$id", "$name", "$name"]);
+        let (sql, labels) = sql_runtime(raw, &injection).unwrap();
+        assert_eq!(sql, "SELECT * FROM t WHERE a=:php_value_1 OR b=:php_value_1 OR c=:php_value_2 OR d=:php_value_2");
+        assert_eq!(labels["php_value_1"], "$id");
+        assert_eq!(labels["php_value_2"], "'pre $name'");
+
+        let raw = "SELECT * FROM t WHERE a=$id OR b={$object->mutate()} OR c=$id OR d=$id OR e={$object->mutate()}";
+        let injection = runtime_fixture(
+            raw,
+            LiteralKind::Double,
+            &[
+                "$id",
+                "{$object->mutate()}",
+                "$id",
+                "$id",
+                "{$object->mutate()}",
+            ],
+        );
+        let (sql, _) = sql_runtime(raw, &injection).unwrap();
+        assert_eq!(sql, "SELECT * FROM t WHERE a=:php_value_1 OR b=:php_value_2 OR c=:php_value_3 OR d=:php_value_3 OR e=:php_value_4");
+
+        let raw =
+            "SELECT * FROM t WHERE a='pre $id' OR b='pre {$object->mutate()} $id' OR c='pre $id'";
+        let injection = runtime_fixture(
+            raw,
+            LiteralKind::Double,
+            &["$id", "{$object->mutate()}", "$id", "$id"],
+        );
+        let (sql, _) = sql_runtime(raw, &injection).unwrap();
+        assert_eq!(
+            sql,
+            "SELECT * FROM t WHERE a=:php_value_1 OR b=:php_value_2 OR c=:php_value_3"
+        );
     }
 }
