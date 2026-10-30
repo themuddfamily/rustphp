@@ -120,9 +120,7 @@ fn relation(
         });
     }
     if let P::AnonymousClass(id) = value {
-        if db.anonymous_class(id).is_none() {
-            return None;
-        }
+        db.anonymous_class(id)?;
         return relation(
             db,
             &P::Named {
@@ -135,9 +133,7 @@ fn relation(
         );
     }
     if let P::AnonymousClass(id) = target {
-        if db.anonymous_class(id).is_none() {
-            return None;
-        }
+        db.anonymous_class(id)?;
         return relation(
             db,
             value,
