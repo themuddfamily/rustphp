@@ -161,7 +161,7 @@ fn unknown_case_spelling_and_overlay_changes_do_not_create_false_identity() {
     );
     db.set_overlay(
         "/p/lib.php",
-        LIB.replace(
+        &LIB.replace(
             "case Closed='closed';",
             "case Closed='closed';case Missing='new';",
         ),

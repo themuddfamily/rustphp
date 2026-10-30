@@ -200,7 +200,7 @@ fn indexed_constants_enum_values_privacy_cycles_and_overlay_changes_are_live() {
         inferred(&db, code, "$late;"),
         PhpType::string_literal("final".into())
     );
-    db.set_overlay("/p/lib.php", LIB.replacen("'id'=>1", "'code'=>9", 1));
+    db.set_overlay("/p/lib.php", &LIB.replacen("'id'=>1", "'code'=>9", 1));
     assert_eq!(
         inferred(&db, code, "$keys;"),
         PhpType::union([

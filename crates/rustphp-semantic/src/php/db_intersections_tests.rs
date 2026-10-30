@@ -80,7 +80,7 @@ fn labels(source: &str, proof: Option<bool>) -> Vec<String> {
     )
     .items
     .into_iter()
-    .map(|item| item.label)
+    .map(|item| item.label.to_string())
     .collect()
 }
 #[test]

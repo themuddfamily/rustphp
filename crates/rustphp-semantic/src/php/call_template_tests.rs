@@ -279,7 +279,7 @@ fn overlay_updates_invalidate_default_metadata() {
     );
     db.set_overlay(
         "/p/lib.php",
-        LIB.replacen("T of Base = Leaf", "T of Base = Other", 1),
+        &LIB.replacen("T of Base = Leaf", "T of Base = Other", 1),
     );
     assert_eq!(
         inferred(&db, code, "$result;"),
