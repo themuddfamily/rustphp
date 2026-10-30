@@ -259,6 +259,7 @@ fn abstract_property_covariance_and_contravariance_are_checked_from_native_types
     assert!(!has("<?php class Base{}class Child extends Base{}interface I{public Base $x{get;}}class C implements I{public Child $x;}",PROPERTY_HOOK));
     assert!(has("<?php class Base{}class Child extends Base{}interface I{public Child $x{get;}}class C implements I{public Base $x;}",PROPERTY_HOOK));
     assert!(!has("<?php class Base{}class Child extends Base{}interface I{public Child $x{set;}}class C implements I{public Base $x;}",PROPERTY_HOOK));
+    assert!(has("<?php class Base{}class Child extends Base{}interface I{public Base $x{set;}}class C implements I{public Child $x;}",PROPERTY_HOOK));
 }
 #[test]
 fn missing_hierarchy_keeps_unknown_contracts_suppressed() {
