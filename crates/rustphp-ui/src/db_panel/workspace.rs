@@ -862,6 +862,14 @@ impl DbPanel {
         path: Option<&Path>,
         sql: String,
     ) -> Result<(), String> {
+        self.open_scoped_sql_labeled(path, sql, std::collections::BTreeMap::new())
+    }
+    pub(crate) fn open_scoped_sql_labeled(
+        &mut self,
+        path: Option<&Path>,
+        sql: String,
+        labels: std::collections::BTreeMap<String, String>,
+    ) -> Result<(), String> {
         if !self.workspace.admitted {
             return Err("Trust the project before executing database requests".into());
         }
@@ -895,7 +903,8 @@ impl DbPanel {
             configuration,
             console.owner.id,
         )?;
-        if let Some(pending) = pending {
+        if let Some(mut pending) = pending {
+            pending.set_labels(labels);
             self.workspace.pending_query = Some(pending);
             self.workspace.last_error.clear();
         } else {
