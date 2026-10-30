@@ -2,14 +2,15 @@
   "schema": 1,
   "state": "source authored; all execution deferred",
   "resource_policy": {
-    "affinity_cores": "--cores (default 10, the shared PC's current cap)",
-    "cargo_jobs": "--cores",
-    "rayon_workers": "--cores",
-    "rust_test_threads": "--cores",
-    "background_analysis_workers": "--workers (default cores-1)",
+    "affinity_cores": "--cores default 2, accepted 1..2 only",
+    "cargo_jobs": "--cores, maximum 2; existing shared Cargo flock for million build",
+    "rayon_workers": "--cores maximum 2 (million measured pool uses --workers maximum 2)",
+    "rust_test_threads": "--cores maximum 2; million exact ignored test uses 1 test thread",
+    "background_analysis_workers": "--workers 1..2, at most --cores; default max(1, cores-1)",
     "minimum_nice": 10,
     "target": "existing shared CARGO_TARGET_DIR",
-    "temporary": "existing isolated nested TMPDIR"
+    "temporary": "existing isolated nested TMPDIR",
+    "cargo_lock": "RUSTPHP_CARGO_LOCK existing shared file, default /tmp/rustpy-work/cargo.lock"
   },
   "native_stages": [
     "native10k --renderer software --profile both --seconds 90",
@@ -51,19 +52,21 @@
       "consumer": "superseded scheduler request ID through actual cancelled worker return; request-only timing forbidden"
     },
     "cache": {
-      "source_gate": "results_are_cached_by_content_and_invalidated_by_other_changes; cached_payload_limit_counts_nested_fixes_and_preserves_recent_small_results",
-      "consumer": "existing analysis cache plus analysis_cache_hit native events"
+      "source_gate": "php_million_line_project_preserves_native_diagnostics_and_bounded_retention",
+      "consumer": "native PhpDb parse-cache allocation eviction, full diagnostic retention/reinspection, raw source allocation bounds/release; no invented GUI cache-hit event"
     },
     "million_line_analysis": {
       "driver": "million",
+      "language": "php",
+      "test_target": "php_million_line_project",
       "minimum_lines": 1000000,
-      "minimum_nonblank_python_lines": 900000,
-      "consumer": "existing ignored 128-file project diagnostic/cache/identity assertions; no single giant file surrogate",
-      "build": "release test binary built outside the memory watchdog (or --test-binary); only the binary runs under it"
+      "minimum_nonblank_php_lines": 900000,
+      "consumer": "ignored 512-file native PHP parser, cold/warm ParserScanner index, parallel native inspection/serial equality, exact UTF8 diagnostic ranges and cache/source retention assertions; structured PHP evidence required",
+      "build": "release --no-default-features native test binary built under shared flock outside the memory watchdog (or explicit --test-binary); only exact test binary runs under it"
     },
     "parallel_analysis": {
-      "source_gate": "parallel_project_inspection_matches_file_by_file_inspection",
-      "boundary": "roadmap asks for parallel analysis across cores without a core count; measured at --cores (default 10) with cores-1 workers; a 2-core run leaves one worker and is diagnostic only"
+      "source_gate": "php_million_line_project_preserves_native_diagnostics_and_bounded_retention",
+      "boundary": "native parallel results equal serial inspection for every PHP file; final --cores 2 --workers 2 measures two workers, both within shared-PC limits; one-worker evidence does not establish multi-core scaling"
     },
     "power_save": {
       "consumer": "real action toggles, mode transitions and absence of analysis_start while active, then resume"

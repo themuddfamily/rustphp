@@ -6,7 +6,7 @@ Examples (FINAL GATE ONLY, not feature implementation):
   python3 qa/performance/driver.py native10k --profile both --binary ./target/debug/rustphp --release-binary ./target/release/rustphp --output "$TMPDIR/perf-10k" --execute
   python3 qa/performance/driver.py memory100k --binary ./target/debug/rustphp --output "$TMPDIR/perf-100k" --seconds 110 --execute
   python3 qa/performance/driver.py largefile --binary ./target/debug/rustphp --output "$TMPDIR/perf-large" --execute
-  python3 qa/performance/driver.py million --output "$TMPDIR/perf-million" --seconds 300 --execute
+  python3 qa/performance/driver.py million --output "$TMPDIR/perf-million" --seconds 300 --cores 2 --workers 2 --execute
 Native GUI execution is ONLY through scripts/smoke.sh and its private Xvfb;
 inherited real DISPLAY is removed. smoke.sh launches ./target/<profile>/rustphp
 (RUSTPHP_SMOKE_PROFILE) with a forced software renderer; --profile both measures
@@ -14,7 +14,7 @@ the debug and release builds and labels the release result as the one the
 roadmap latency targets apply to. Hardware acceptance is unavailable here.
 The capture waits for the whole input script (RUSTPHP_SMOKE_AWAIT_SCRIPT) up to
 --seconds; script steps that never ran are reported as "not reached" (fail).
---cores is the CPU-affinity cap (default 10, the shared PC's current cap) and
+--cores is the CPU-affinity cap (default/max 2, the shared PC policy) and
 --workers the background analysis worker count (default cores-1, the IDE's
 own policy of reserving one core for the UI thread).
 Million builds its release test binary first, outside the memory watchdog
@@ -24,12 +24,12 @@ Evidence/failures are retained; no build or installation is implicit in native
 stages.
 """
 import argparse
+import math
 import hashlib
 import json
 import os
 from pathlib import Path
 import signal
-import re
 import subprocess
 import sys
 import time
@@ -39,9 +39,11 @@ ROOT = Path(__file__).resolve().parents[2]
 SMOKE = ROOT / "scripts/smoke.sh"
 # The roadmap latency/memory targets describe what users run: a release build.
 ROADMAP_TARGET_PROFILE = "release"
-# Default CPU cap: the shared PC's current build/test cap (raised from 2).
-DEFAULT_CORES = 10
-MILLION_TEST = "million_line_parallel_project_analysis_retains_all_diagnostics_with_a_small_disk_cache"
+# Shared-PC policy: every child inherits affinity/niceness and at most 2 workers.
+DEFAULT_CORES = 2
+MILLION_TARGET = "php_million_line_project"
+MILLION_TEST = "php_million_line_project_preserves_native_diagnostics_and_bounded_retention"
+MILLION_MARKER = "RUSTPHP_PHP_MILLION "
 
 
 def smoke_binary(profile):
@@ -60,11 +62,11 @@ def native_contract(seconds, renderer):
 
 def worker_plan(cores, workers=None):
     """Explicit CPU cap and background analysis workers (default cores-1)."""
-    if cores < 1:
-        raise ValueError("--cores must be at least 1")
+    if not 1 <= cores <= 2:
+        raise ValueError("--cores must be 1..2 under the shared-PC policy")
     workers = max(1, cores-1) if workers is None else workers
-    if workers < 1:
-        raise ValueError("--workers must be at least 1")
+    if not 1 <= workers <= min(cores, 2):
+        raise ValueError("--workers must be 1..2 and cannot exceed --cores")
     return cores, workers
 
 
@@ -97,6 +99,7 @@ def smoke_command(project, active, script, output):
 
 
 def controls(output, cores=2, workers=1):
+    cores, workers = worker_plan(cores, workers)
     if sys.platform != "linux" or not hasattr(os, "sched_setaffinity"):
         raise ValueError("unavailable: Linux affinity + /proc driver; native Windows/macOS evidence must use native resource/job/RSS controls")
     target = Path(os.environ.get("CARGO_TARGET_DIR", ""))
@@ -151,6 +154,18 @@ def input_commands(stage, scale=1.0):
     return commands, [c.split(" ",1)[1] for c in commands if c.startswith("mark ")]
 
 
+def native_module(number):
+    return (f"<?php\nnamespace Perf\\Package{number//100};\n"
+            f"final class Module{number} {{ public function compute(int $value): int {{ return $value + {number}; }} }}\n")
+
+
+def active_document(stage):
+    if stage == "largefile":
+        return "<?php\n" + "$value = 1234567890123456789012345678901234567890;\n" * 120_000
+    # Exactly 5,000 physical native PHP lines including the opening tag.
+    return "<?php\n" + "".join(f"$value_{i:04} = {i};\n" for i in range(4998)) + "$result = $value_4997;\n"
+
+
 def prepare(output, stage, scale=1.0):
     """Bounded workload creation is an explicit part of --execute only."""
     project = output / "project"
@@ -160,20 +175,16 @@ def prepare(output, stage, scale=1.0):
     for number in range(count):
         directory = project / f"package_{number//100:04}"
         directory.mkdir(exist_ok=True)
-        source = f"def compute_{number}(value: int) -> int:\n    return value + {number}\n"
-        (directory/f"module_{number:06}.py").write_text(source)
+        source = native_module(number)
+        (directory/f"module_{number:06}.php").write_text(source)
         digest.update(source.encode())
-    active = project / "active.py"
-    if stage == "largefile":
-        text = "value = 1234567890123456789012345678901234567890\n" * 120_000
-    else:
-        # Real 5k-line document; no million-line single-file surrogate.
-        text = "".join(f"value_{i:04} = {i}\n" for i in range(5000)) + "result = value"
+    active = project / "active.php"
+    text = active_document(stage)
     active.write_text(text)
     script = output / "input.txt"
     commands, marks = input_commands(stage, scale)
     script.write_text("\n".join(commands)+"\n")
-    inventory = dict(project_files=count+1, active_lines=len(text.splitlines()), active_bytes=len(text.encode()), generated_content_sha256=digest.hexdigest())
+    inventory = dict(language="php", project_files=count+1, active_lines=len(text.splitlines()), active_bytes=len(text.encode()), generated_content_sha256=digest.hexdigest())
     (output/"inventory.json").write_text(json.dumps(inventory,indent=2))
     return project, active, script, inventory, marks
 
@@ -240,7 +251,7 @@ def terminate(process):
         process.wait(timeout=5)
 
 
-def test_executable(messages, test="million_line_project"):
+def test_executable(messages, test=MILLION_TARGET):
     """The test binary path from `cargo test --no-run --message-format=json`."""
     found = None
     for line in messages:
@@ -254,13 +265,22 @@ def test_executable(messages, test="million_line_project"):
     return Path(found)
 
 
+def million_build_command(lock):
+    return ["flock", "--exclusive", str(lock), "cargo", "test", "--locked", "--release",
+            "-p", "rustphp-analysis", "--no-default-features", "--test", MILLION_TARGET,
+            "--no-run", "--message-format=json"]
+
+
 def build_million(output, env):
     """Compiles the release test binary outside the memory watchdog.
 
     rustc easily exceeds the 1 GB whole-tree safety limit, which is a limit
     on the measured workload, not on its build.
     """
-    command = ["cargo","test","--locked","--release","-p","rustphp-analysis","--test","million_line_project","--no-run","--message-format=json"]
+    lock = Path(env.get("RUSTPHP_CARGO_LOCK", "/tmp/rustpy-work/cargo.lock"))
+    if not lock.is_file():
+        raise ValueError("set RUSTPHP_CARGO_LOCK to the existing centrally shared Cargo lock")
+    command = million_build_command(lock)
     with (output/"build.jsonl").open("wb") as stdout, (output/"build.log").open("wb") as stderr:
         built = subprocess.run(command,cwd=ROOT,env=env,stdout=stdout,stderr=stderr)
     if built.returncode != 0:
@@ -269,15 +289,39 @@ def build_million(output, env):
 
 
 def million_result(raw, returncode, metadata):
-    # The real Rust workload asserts >=1M lines, diagnostic completeness,
-    # cache limits and stable IDs. Preserve raw output; no substitute test.
-    measured = re.search(r"(\d+) lines \((\d+) nonblank Python lines\) / 128 files", raw)
-    complete = measured is not None and int(measured[1]) >= 1_000_000 and int(measured[2]) >= 900_000 and "1 passed; 0 failed" in raw
+    # Only structured native PHP evidence emitted after every Rust assertion
+    # succeeds can close this stage. The inherited Python summary is not proof.
+    measurements = []
+    for line in raw.splitlines():
+        if line.startswith(MILLION_MARKER):
+            try: measurements.append(json.loads(line[len(MILLION_MARKER):]))
+            except ValueError: measurements.append(None)
+    measured = measurements[0] if len(measurements) == 1 and isinstance(measurements[0], dict) else {}
+    def count(key, minimum=0):
+        value = measured.get(key)
+        return type(value) is int and value >= minimum
+    files = measured.get("files")
+    phases = measured.get("phase_ms", {})
+    valid_phases = isinstance(phases, dict) and all(
+        type(phases.get(key)) in (float, int) and math.isfinite(phases[key]) and phases[key] >= 0
+        for key in ("generation", "parser", "index", "warm_index", "inspection", "reinspect"))
+    complete = (measured.get("schema") == 1 and measured.get("language") == "php"
+                and count("lines", 1_000_000) and count("nonblank_code_lines", 900_000)
+                and count("files", 258) and count("symbols", 1) and count("source_bytes", 1)
+                and all(measured.get(k) == files for k in ("index_scanned", "index_reused", "diagnostic_files", "anchor_diagnostics"))
+                and count("retained_source_files", 1) and measured["retained_source_files"] <= files
+                and count("retained_source_bytes", 1) and measured["retained_source_bytes"] <= measured["source_bytes"]
+                and measured.get("parse_cache_eviction_proven") is True
+                and measured.get("all_sources_released") is True
+                and measured.get("parallel_serial_equivalent") is True
+                and measured.get("analysis_workers") == metadata["workers"] and valid_phases
+                and "1 passed; 0 failed" in raw)
     ok = complete and returncode == 0 and not metadata["timed_out"] and not metadata.get("memory_limit_exceeded")
-    return dict(status="pass" if ok else "fail", observed_lines=int(measured[1]) if measured else None,
+    return dict(status="pass" if ok else "fail", language="php", measurements=measured,
+                observed_lines=measured.get("lines"),
                 cores=len(metadata["cpus"]), workers=metadata["workers"], limit_seconds=metadata["limit_seconds"],
                 elapsed_seconds=metadata.get("elapsed_seconds"),
-                boundary="existing million-line test; native latency/memory require separate stages")
+                boundary="native PHP project parser/index/parallel inspection and retention; editor latency/RSS require separate stages")
 
 
 def combined_result(results):
@@ -317,6 +361,8 @@ def base_metadata(args, env, cpus, workers):
 def run_million(args, output, env, cpus, workers):
     metadata = base_metadata(args, env, cpus, workers)
     metadata["limit_seconds"] = args.seconds
+    metadata["language"] = "php"
+    metadata["test_target"] = MILLION_TARGET
     if args.test_binary is not None:
         if not args.test_binary.is_file():
             raise ValueError("--test-binary does not exist")
@@ -415,10 +461,10 @@ def supervise(command, output, env, metadata, seconds, memory_limit, project=Non
                     terminate(process)
                     break
                 if native and elapsed > 8 and not sentinel_written:
-                    sentinel = project/"external-watcher-sentinel.py"
+                    sentinel = project/"external-watcher-sentinel.php"
                     metadata["watcher_path"] = str(sentinel)
                     metadata["watcher_write_epoch_ns"] = time.time_ns()
-                    sentinel.write_text("external_change = True\n")
+                    sentinel.write_text("<?php $external_change = true;\n")
                     sentinel_written = True
                 if elapsed > seconds:
                     metadata["timed_out"] = True
@@ -443,7 +489,7 @@ def main():
     parser.add_argument("--cores",type=int,default=DEFAULT_CORES,help="CPU affinity cap for the driver and everything it starts")
     parser.add_argument("--workers",type=int,help="background analysis workers (RUSTPHP_BACKGROUND_THREADS); default cores-1")
     parser.add_argument("--memory-limit-bytes",type=int,default=1_000_000_000,help="whole-process-tree safety watchdog")
-    parser.add_argument("--test-binary",type=Path,help="million: prebuilt million_line_project test binary (skips the build)")
+    parser.add_argument("--test-binary",type=Path,help="million: prebuilt native php_million_line_project test binary (skips the build)")
     parser.add_argument("--step-scale",type=float,default=1.0,help="multiplies every wait in the native input script")
     parser.add_argument("--capture-after",type=float,help="minimum seconds before the native capture (default min(seconds-20, 90))")
     parser.add_argument("--trace-max-rows",type=int,default=1_000_000)
@@ -464,7 +510,7 @@ def main():
     except ValueError as error: parser.error(str(error))
     if not args.execute:
         print(json.dumps(dict(stage=args.stage, output=str(args.output), renderer=args.renderer, profile=args.profile,
-                              roadmap_target_profile=ROADMAP_TARGET_PROFILE, seconds=args.seconds, cores=cores, workers=workers,
+                              roadmap_target_profile=ROADMAP_TARGET_PROFILE, language="php", million_target=MILLION_TARGET if args.stage == "million" else None, seconds=args.seconds, cores=cores, workers=workers,
                               execution="deferred; add --execute only during final verification",
                               limits=f"{cores} cores, nice>=10, Cargo/Rayon/test {cores}, {workers} background workers, existing shared target and nested TMPDIR",
                               evidence=["run.json","inventory.json (native)","trace.jsonl (native)","acceptance.json","stdout.log","stderr.log","build.jsonl/build.log (million)","final.png (native)"]),indent=2))
