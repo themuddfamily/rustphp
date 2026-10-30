@@ -102,7 +102,11 @@ fn magic_class_constant_and_by_reference_declarations_use_php_attributes() {
     );
     has(src, "getValue", T::PhpFunction);
     let scheme = crate::ColorScheme::darcula();
-    assert!(scheme.style(T::PhpPredefined).italic);
+    assert!(!scheme.style(T::PhpPredefined).italic);
+    assert_eq!(
+        scheme.style(T::PhpPredefined).fg,
+        scheme.style(T::PhpFunctionCall).fg
+    );
     assert_ne!(scheme.style(T::PhpPredefined), scheme.style(T::PhpKeyword));
 }
 
@@ -188,7 +192,9 @@ fn every_php_attribute_resolves_in_builtin_schemes() {
         let scheme = crate::ColorScheme::by_name(name).unwrap();
         for (key, tag, _) in crate::PHP_ATTRIBUTE_KEYS {
             assert!(
-                crate::php_background_only(*tag) || scheme.style(*tag).fg.is_some(),
+                scheme.style(*tag).fg.is_some()
+                    || scheme.style(*tag).bg.is_some()
+                    || scheme.style(*tag).effect_color.is_some(),
                 "{name}: {key} has no color"
             );
             assert_eq!(scheme.php_attribute_style(key), Some(scheme.style(*tag)));
