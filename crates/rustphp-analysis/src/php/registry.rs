@@ -197,7 +197,7 @@ pub static PHP_REGISTRY: &[Inspection] = &[
     php!("PhpImmutablePropertyWriteInspection", "Write to immutable property", "PHP|Control flow and probable bugs", Warning,
         "<p>Reports an assignment to a property marked with rustphp <code>#[Immutable]</code> outside the declaring class's constructor. Explicit write-scope options are not inferred.</p>"),
     php!("PhpUnusedDeclarationInspection", "Unreachable project declaration", "PHP|Unused code", WeakWarning,
-        "<p>Reports declarations unreachable from project entry points using a complete immutable workspace snapshot. Controllers, commands, tests, public APIs, explicit entries and configuration references are preserved. Incomplete or dynamic exposure suppresses findings. Opt-in; no automatic deletion.</p>"),
+        "<p>Reports declarations unreachable from project entry points using a complete immutable workspace snapshot. Controllers, commands, tests, public APIs, explicit entries and configuration references are preserved. Incomplete or dynamic exposure suppresses findings. Opt-in batch inspection; no automatic deletion. Project entry points and exposure rules live in <code>.rustphp/unused-code.json</code>. Public API is preserved by default; closed-world application analysis requires an explicit reviewed exposure contract.</p>"),
     php!("PhpUnusedAliasInspection", "Unused import", "PHP|Unused code", WeakWarning,
         "<p>Reports a <code>use</code> import whose name the file does not use (code, PHPDoc or attributes). Quick-fix: remove the import.</p>"),
     php!("PhpUnusedPrivateMethodInspection", "Unused private method", "PHP|Unused code", WeakWarning,
