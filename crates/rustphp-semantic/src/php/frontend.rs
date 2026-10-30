@@ -4,6 +4,9 @@
 //! `webpack.mix.js`) and `asset()` path resolution and completion; Inertia
 //! page names (`Inertia::render()`, `inertia()`, `Route::inertia()`);
 //! Alpine.js attributes; and Tailwind CSS class names in `class="…"`.
+mod assets;
+pub use assets::{asset_problems, asset_query_at, candidates_for_query, resolve_query, AssetQuery};
+
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -57,12 +60,20 @@ fn string_call(text: &str, offset: usize) -> Option<(String, Option<String>, usi
 
 /// The asset reference at `offset` (PHP or Blade).
 pub fn asset_at(text: &str, offset: usize) -> Option<AssetRef> {
+    if !text.is_char_boundary(offset) {
+        return None;
+    }
     let (name, receiver, arg, range) = string_call(text, offset)?;
+    if offset < range.start || offset > range.end {
+        return None;
+    }
     let receiver = receiver.as_deref().map(|r| r.trim_start_matches('\\'));
     let kind = match (name.as_str(), receiver, arg) {
         // `@vite(...)` (Blade) / `Vite::asset()` / `Vite::content()`.
-        ("vite", None, _) => AssetKind::Vite,
-        ("asset" | "content", Some(r), 0) if r.ends_with("Vite") => AssetKind::Vite,
+        ("vite", None, 0) => AssetKind::Vite,
+        ("asset" | "content", Some(r), 0) if r.rsplit('\\').next() == Some("Vite") => {
+            AssetKind::Vite
+        }
         ("mix", None, 0) => AssetKind::Mix,
         ("asset" | "secure_asset", None, 0) => AssetKind::Public,
         ("render", Some(r), 0) if r.ends_with("Inertia") => AssetKind::InertiaPage,
@@ -97,6 +108,9 @@ fn mix_sources(root: &Path) -> Vec<(String, String)> {
     let Ok(text) = std::fs::read_to_string(root.join("webpack.mix.js")) else {
         return Vec::new();
     };
+    mix_sources_text(&text)
+}
+fn mix_sources_text(text: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for call in [
         ".js(",
@@ -114,7 +128,18 @@ fn mix_sources(root: &Path) -> Vec<(String, String)> {
             let args = &args[..args.find(')').unwrap_or(args.len())];
             let strings: Vec<String> = args
                 .split(',')
-                .map(|a| a.trim().trim_matches(['\'', '"', '`']).to_string())
+                .map(str::trim)
+                .map(|argument| {
+                    let quote = argument.chars().next()?;
+                    (matches!(quote, '\'' | '"' | '`')
+                        && argument.len() >= 2
+                        && argument.ends_with(quote)
+                        && !argument.contains("${"))
+                    .then(|| argument[1..argument.len() - 1].to_owned())
+                })
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default()
+                .into_iter()
                 .filter(|a| !a.is_empty())
                 .collect();
             let [source, output, ..] = strings.as_slice() else {
@@ -344,27 +369,47 @@ pub fn js_alias_target(root: &Path, path: &Path, text: &str, offset: usize) -> O
 }
 
 fn walk(dir: &Path, base: &Path, exts: &[&str], out: &mut Vec<String>) {
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if path.is_dir() {
-            if !name.starts_with('.') && name != "node_modules" && name != "vendor" {
-                walk(&path, base, exts, out);
-            }
-        } else if exts.is_empty()
-            || path
-                .extension()
-                .is_some_and(|e| exts.iter().any(|x| e.eq_ignore_ascii_case(x)))
-        {
-            if let Ok(rel) = path.strip_prefix(base) {
-                out.push(rel.to_string_lossy().replace('\\', "/"));
-            }
-        }
-        if out.len() > 5000 {
+    fn visit(
+        dir: &Path,
+        base: &Path,
+        exts: &[&str],
+        out: &mut Vec<String>,
+        budget: &mut usize,
+        depth: usize,
+    ) {
+        if depth > 32 || *budget == 0 || out.len() >= 5000 {
             return;
         }
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if *budget == 0 || out.len() >= 5000 {
+                return;
+            }
+            *budget -= 1;
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if kind.is_dir() {
+                if !name.starts_with('.') && name != "node_modules" && name != "vendor" {
+                    visit(&path, base, exts, out, budget, depth + 1);
+                }
+            } else if exts.is_empty()
+                || path
+                    .extension()
+                    .is_some_and(|e| exts.iter().any(|x| e.eq_ignore_ascii_case(x)))
+            {
+                if let Ok(rel) = path.strip_prefix(base) {
+                    out.push(rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
     }
+    visit(dir, base, exts, out, &mut 20_000, 0);
 }
 
 /// Completion candidates for an asset kind.

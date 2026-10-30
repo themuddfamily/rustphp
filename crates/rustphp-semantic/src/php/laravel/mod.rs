@@ -13,6 +13,7 @@ pub mod keys;
 pub mod meta;
 pub mod routes;
 pub mod settings;
+pub mod validation;
 
 use std::path::{Path, PathBuf};
 
