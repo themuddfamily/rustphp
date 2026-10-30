@@ -1,7 +1,6 @@
 //! PHP Type Hierarchy (Ctrl+H, incl. interfaces and traits), Method
 //! Hierarchy, implementation/override gutter icons and class diagrams, all
-//! from the project's PHP index (Call Hierarchy stays with the language
-//! server until the semantic model lands).
+//! from the project's PHP index and frozen physical semantic call graph.
 
 use super::*;
 use crate::diagram_panel::DiagramClass;
@@ -101,6 +100,15 @@ fn node(item: &HierarchyItem) -> HierarchyNode {
     }
 }
 
+pub(super) struct PhpCallHierarchySnapshot {
+    graph: Arc<rustphp_semantic::php::call_hierarchy::Graph>,
+    root: Option<PathBuf>,
+    generation: u64,
+    trusted: bool,
+    buffers: Vec<(PathBuf, u64)>,
+    tree_epoch: u64,
+}
+
 impl IdeApp {
     /// The current text of `path` (an open editor, else the file).
     fn php_text(&self, path: &Path) -> Option<String> {
@@ -138,7 +146,7 @@ impl IdeApp {
         offset: u32,
     ) -> bool {
         if matches!(kind, HierarchyKind::Callers | HierarchyKind::Callees) {
-            return false;
+            return self.php_call_hierarchy_at(kind, path, offset);
         }
         let Some(build) = self.php_index.current() else {
             self.set_status("The PHP index is being built; try again when indexing finishes");
@@ -199,6 +207,200 @@ impl IdeApp {
         self.hierarchy_panel.origin =
             Some((path.to_path_buf(), TextRange::empty(TextSize::new(offset))));
         self.bottom = Some(BottomTool::Hierarchy);
+        true
+    }
+
+    fn php_call_buffers(&self) -> Vec<(PathBuf, u64)> {
+        self.tabs
+            .iter()
+            .filter(|tab| tab.state.language == Language::Php)
+            .filter_map(|tab| Some((tab.state.path.clone()?, tab.state.doc.version())))
+            .collect()
+    }
+    fn php_call_graph(&mut self, path: &Path) -> rustphp_semantic::php::call_hierarchy::Graph {
+        use rustphp_semantic::php::call_hierarchy::{Graph, Limits};
+        let limits = Limits::default();
+        let mut paths = vec![path.to_path_buf()];
+        for tab in &self.tabs {
+            if tab.state.language == Language::Php
+                && !tab.state.is_large_file()
+                && usize::from(tab.state.doc.len()) <= limits.file_bytes
+            {
+                if let Some(path) = &tab.state.path {
+                    paths.push(path.clone());
+                }
+            }
+        }
+        let mut skipped = false;
+        if let Some(build) = self.php_index.current() {
+            let mut indexed: Vec<_> = build
+                .index
+                .files()
+                .iter()
+                .filter(|file| !matches!(file.origin, rustphp_index::php::PhpOrigin::Stub(_)))
+                .collect();
+            indexed.sort_by_key(|file| file.path.clone());
+            for file in indexed {
+                if file.size <= limits.file_bytes as u64 {
+                    paths.push(file.path.clone())
+                } else {
+                    skipped = true;
+                }
+            }
+        }
+        let db = self.php_db();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut graph = Graph::capture(&db, &paths, limits, || {
+            std::time::Instant::now() >= deadline
+        });
+        graph.incomplete |= skipped;
+        graph
+    }
+
+    fn php_call_children(
+        &self,
+        graph: &rustphp_semantic::php::call_hierarchy::Graph,
+        target: &rustphp_semantic::php::model::Location,
+        kind: HierarchyKind,
+        origin: &Path,
+    ) -> Vec<HierarchyNode> {
+        use crate::hierarchy_panel::HierarchyScope;
+        use rustphp_semantic::php::call_hierarchy::Direction;
+        let direction = if kind == HierarchyKind::Callers {
+            Direction::Callers
+        } else {
+            Direction::Callees
+        };
+        graph
+            .adjacent(target, direction)
+            .into_iter()
+            .filter(|(callable, _)| match self.hierarchy_panel.scope {
+                HierarchyScope::Project => true,
+                HierarchyScope::Directory => callable.location.path.parent() == origin.parent(),
+                HierarchyScope::File => callable.location.path == origin,
+            })
+            .map(|(callable, sites)| HierarchyNode {
+                name: callable.name.clone(),
+                path: callable.location.path.clone(),
+                range: callable.location.range,
+                detail: format!("{} · {}", sites.len(), callable.location.path.display()),
+                children: Vec::new(),
+            })
+            .collect()
+    }
+
+    fn php_call_hierarchy_at(&mut self, kind: HierarchyKind, path: &Path, offset: u32) -> bool {
+        let graph = Arc::new(self.php_call_graph(path));
+        let Some(target) = graph.target_at(path, TextSize::new(offset)) else {
+            self.set_status(if graph.incomplete {
+                crate::i18n::tr_static(
+                    "Native PHP call hierarchy is partial; query limits were reached",
+                )
+            } else {
+                crate::i18n::tr_static("Place the caret on a function, method or closure")
+            });
+            return true;
+        };
+        let children = self.php_call_children(&graph, &target.location, kind, path);
+        let root = HierarchyNode {
+            name: target.name.clone(),
+            path: target.location.path.clone(),
+            range: target.location.range,
+            detail: target.location.path.display().to_string(),
+            children,
+        };
+        self.hierarchy_panel.set(
+            kind,
+            format!("{} of {}", kind.title(), target.name),
+            vec![root],
+        );
+        self.hierarchy_panel.origin =
+            Some((path.to_path_buf(), TextRange::empty(TextSize::new(offset))));
+        self.hierarchy_panel
+            .expanded_calls
+            .insert((target.location.path.clone(), target.location.range));
+        self.hierarchy_panel.message = Some(
+            if graph.incomplete {
+                crate::i18n::tr_static(
+                    "Native PHP call hierarchy is partial; query limits were reached",
+                )
+            } else {
+                crate::i18n::tr_static("Dynamic or unresolved calls are omitted")
+            }
+            .into(),
+        );
+        self.php_call_hierarchy = Some(PhpCallHierarchySnapshot {
+            graph: graph.clone(),
+            root: self.project.as_ref().map(|p| p.root.clone()),
+            generation: self.php_index.generation(),
+            trusted: !self.project_safe_mode(),
+            buffers: self.php_call_buffers(),
+            tree_epoch: self.hierarchy_panel.tree_epoch(),
+        });
+        self.bottom = Some(BottomTool::Hierarchy);
+        true
+    }
+
+    /// Shared hierarchy consumer hook, called before Python/external fallback.
+    pub(super) fn php_expand_call_node(
+        &mut self,
+        path: &Path,
+        range: TextRange,
+        kind: HierarchyKind,
+    ) -> bool {
+        if Language::from_path(path) != Language::Php
+            || !matches!(kind, HierarchyKind::Callers | HierarchyKind::Callees)
+        {
+            return false;
+        }
+        let db = self.php_db();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let valid = self.php_call_hierarchy.as_ref().is_some_and(|snapshot| {
+            snapshot.root == self.project.as_ref().map(|p| p.root.clone())
+                && snapshot.generation == self.php_index.generation()
+                && snapshot.trusted == !self.project_safe_mode()
+                && snapshot.buffers == self.php_call_buffers()
+                && snapshot.tree_epoch == self.hierarchy_panel.tree_epoch()
+                && snapshot
+                    .graph
+                    .matches_current(&db, || std::time::Instant::now() >= deadline)
+        });
+        if !valid {
+            self.hierarchy_panel
+                .set_children(&path.to_path_buf(), range, Vec::new());
+            self.hierarchy_panel.message = Some(
+                crate::i18n::tr_static("PHP sources changed; refresh the call hierarchy").into(),
+            );
+            return true;
+        }
+        let graph = self.php_call_hierarchy.as_ref().unwrap().graph.clone();
+        // Expansion requires the exact previously displayed physical identity,
+        // never an enclosing/re-resolved callable after an unsaved edit.
+        let Some(target) = graph
+            .callables
+            .iter()
+            .find(|c| c.location.path == path && c.location.range == range)
+        else {
+            self.hierarchy_panel.message =
+                Some("Hierarchy: nothing found at this symbol (is it indexed?)".into());
+            return true;
+        };
+        let origin = self
+            .hierarchy_panel
+            .origin
+            .as_ref()
+            .map_or(path, |(path, _)| path.as_path());
+        let children = self.php_call_children(&graph, &target.location, kind, origin);
+        self.hierarchy_panel
+            .set_children(&path.to_path_buf(), range, children);
+        if graph.incomplete {
+            self.hierarchy_panel.message = Some(
+                crate::i18n::tr_static(
+                    "Native PHP call hierarchy is partial; query limits were reached",
+                )
+                .into(),
+            );
+        }
         true
     }
 
@@ -656,5 +858,47 @@ mod tests {
             .method_hierarchy(&index, &filter, "App\\Square", "area")
             .unwrap();
         assert_eq!(node(&method).name, "Shape::area()");
+    }
+    #[test]
+    fn native_call_panel_routes_both_kinds_and_refuses_changed_source_expansion() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("calls.php");
+        let text = "<?php function tail(){} function leaf(){tail();} function caller(){leaf();}";
+        std::fs::write(&path, text).unwrap();
+        let mut settings = Settings::default();
+        settings.php_language_server.automatic = false;
+        settings.php_language_server.engine = rustphp_settings::php_language_server::Engine::Native;
+        let mut app = IdeApp::new(settings, None);
+        app.open_file(&path);
+        assert!(app.php_hierarchy_at(
+            HierarchyKind::Callers,
+            &path,
+            text.find("leaf()").unwrap() as u32
+        ));
+        assert_eq!(app.hierarchy_panel.roots[0].name, "leaf()");
+        assert_eq!(app.hierarchy_panel.roots[0].children[0].name, "caller()");
+        assert!(app.php_hierarchy_at(
+            HierarchyKind::Callees,
+            &path,
+            text.find("caller()").unwrap() as u32
+        ));
+        let leaf = app.hierarchy_panel.roots[0].children[0].clone();
+        assert_eq!(leaf.name, "leaf()");
+        assert!(app.php_expand_call_node(&leaf.path, leaf.range, HierarchyKind::Callees));
+        assert_eq!(
+            app.hierarchy_panel.roots[0].children[0].children[0].name,
+            "tail()"
+        );
+        let active = app.active.unwrap();
+        app.tabs[active].state.doc =
+            rustphp_text::Document::new(&text.replace("tail();", "leaf();"));
+        assert!(app.php_expand_call_node(&leaf.path, leaf.range, HierarchyKind::Callees));
+        assert!(app.hierarchy_panel.roots[0].children[0].children.is_empty());
+        assert_eq!(
+            app.hierarchy_panel.message.as_deref(),
+            Some(crate::i18n::tr_static(
+                "PHP sources changed; refresh the call hierarchy"
+            ))
+        );
     }
 }
