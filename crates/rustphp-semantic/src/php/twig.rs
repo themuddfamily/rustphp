@@ -33,6 +33,19 @@ pub struct TwigProject<'a> {
     pub loader: Option<&'a loader::TwigLoader>,
     pub cancellation: Option<&'a CancellationToken>,
 }
+/// A statically proven native render/Template producer and physical template.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenderSite {
+    pub caller: Location,
+    pub scope: TextRange,
+    pub evidence: TextRange,
+    pub template: PathBuf,
+}
+/// Uses exactly the same receiver, alias, named-argument and Template attribute
+/// proof as native Twig context inference, including empty context arrays.
+pub fn render_sites(project: &TwigProject<'_>) -> Vec<RenderSite> {
+    php::render_data(project).1
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct TwigSymbol {
     pub name: String,

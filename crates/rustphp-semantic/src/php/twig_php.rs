@@ -44,7 +44,9 @@ fn expression_type(
 }
 fn receiver_matches(p: &TwigProject<'_>, ty: &PhpType, base: &str) -> bool {
     match ty {
-        PhpType::Named { fqn, .. } => fqn.eq_ignore_ascii_case(base) || p.db.is_subclass(fqn, base),
+        PhpType::Named { fqn, .. } if p.db.class_declaration_files(fqn).len() <= 1 => {
+            fqn.eq_ignore_ascii_case(base) || p.db.is_subclass(fqn, base)
+        }
         _ => false,
     }
 }
@@ -117,17 +119,21 @@ fn context_array(
 /// Merge render sites by intersection: a context key absent from one caller is
 /// not promised, and a dynamic context contributes no promised keys.
 pub(super) fn render_contexts(p: &TwigProject<'_>) -> BTreeMap<PathBuf, Context> {
+    render_data(p).0
+}
+pub(super) fn render_data(p: &TwigProject<'_>) -> (BTreeMap<PathBuf, Context>, Vec<RenderSite>) {
+    let mut evidence = Vec::new();
     let mut sites: BTreeMap<PathBuf, Vec<Context>> = BTreeMap::new();
     let mut budget = 16 * 1024 * 1024usize;
     for path in p.php_files.iter().take(2048) {
         if p.cancelled() {
-            return BTreeMap::new();
+            return (BTreeMap::new(), Vec::new());
         }
         let Some(text) = p.db.text(path) else {
             continue;
         };
         if text.len() > 2 * 1024 * 1024
-            || !text.contains("render") && !text.contains("stream") && !text.contains("Template(")
+            || !text.contains("render") && !text.contains("stream") && !text.contains("#[")
         {
             continue;
         }
@@ -141,7 +147,7 @@ pub(super) fn render_contexts(p: &TwigProject<'_>) -> BTreeMap<PathBuf, Context>
         let root = parse.syntax_node();
         for node in root.descendants() {
             if p.cancelled() {
-                return BTreeMap::new();
+                return (BTreeMap::new(), Vec::new());
             }
             if let Some(call) = ast::MethodCall::cast(node.clone()) {
                 let Some(name) = call.name().map(|n| n.syntax().text().to_string()) else {
@@ -182,6 +188,7 @@ pub(super) fn render_contexts(p: &TwigProject<'_>) -> BTreeMap<PathBuf, Context>
                 let Some((target, _)) = p.template(&template, path) else {
                     continue;
                 };
+                evidence.push(render_site(path, &node, target));
                 sites.entry(target.clone()).or_default().push(
                     args.get(1)
                         .map(|v| context_array(p, path, &root, v.syntax()))
@@ -195,15 +202,18 @@ pub(super) fn render_contexts(p: &TwigProject<'_>) -> BTreeMap<PathBuf, Context>
                 };
                 let _ = method;
                 let matching = node
-                    .descendants()
+                    .children()
+                    .filter(|n| n.kind() == N::AttributeGroup)
+                    .flat_map(|group| group.children().collect::<Vec<_>>())
                     .filter(|n| n.kind() == N::Attribute)
                     .find_map(|attr| {
                         let Some(name) = attr.children().find(|n| n.kind() == N::Name) else {
                             return None;
                         };
                         if NameContext::at(&root, name.text_range().start())
-                            .resolve_class_name(&name.text().to_string())
-                            != "Symfony\\Bridge\\Twig\\Attribute\\Template"
+                            .resolve_class_name(&crate::php::names::compact_text(&name))
+                            .eq_ignore_ascii_case("Symfony\\Bridge\\Twig\\Attribute\\Template")
+                            == false
                         {
                             return None;
                         }
@@ -217,6 +227,7 @@ pub(super) fn render_contexts(p: &TwigProject<'_>) -> BTreeMap<PathBuf, Context>
                             .and_then(|name| p.template(&name, path).map(|(file, _)| file.clone()))
                     });
                 if let Some(target) = matching {
+                    evidence.push(render_site(path, &node, &target));
                     for ret in node.descendants().filter(|n| n.kind() == N::ReturnStmt) {
                         if ret.ancestors().find(|n| n.kind() == N::MethodDecl).as_ref()
                             != Some(&node)
@@ -236,7 +247,7 @@ pub(super) fn render_contexts(p: &TwigProject<'_>) -> BTreeMap<PathBuf, Context>
             }
         }
     }
-    sites
+    let contexts = sites
         .into_iter()
         .map(|(path, mut sites)| {
             let mut result = sites.pop().unwrap_or_default();
@@ -254,7 +265,26 @@ pub(super) fn render_contexts(p: &TwigProject<'_>) -> BTreeMap<PathBuf, Context>
             }
             (path, result)
         })
-        .collect()
+        .collect();
+    (contexts, evidence)
+}
+
+fn render_site(path: &Path, node: &PhpSyntaxNode, template: &Path) -> RenderSite {
+    let owner = node.ancestors().find_map(ast::FunctionLike::cast);
+    let caller = owner
+        .as_ref()
+        .and_then(|f| f.name())
+        .map(|name| name.syntax().text_range())
+        .unwrap_or(node.text_range());
+    RenderSite {
+        caller: Location {
+            path: path.into(),
+            range: caller,
+        },
+        scope: owner.map_or(node.text_range(), |f| f.syntax().text_range()),
+        evidence: node.text_range(),
+        template: template.into(),
+    }
 }
 
 fn callable(
