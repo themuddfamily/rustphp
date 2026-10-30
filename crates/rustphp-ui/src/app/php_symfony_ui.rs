@@ -332,7 +332,14 @@ impl IdeApp {
             .map(|(label, detail)| CompletionItem {
                 insert: context::insertion(&path, &text, &reference.range, &label),
                 label: label.into(),
-                detail,
+                detail: match reference.kind {
+                    context::RefKind::Class => crate::i18n::tr_static("Service class").into(),
+                    context::RefKind::Tag => crate::i18n::tr_static("Service tag").into(),
+                    context::RefKind::InjectionTarget => {
+                        crate::i18n::tr_static("Autowiring target").into()
+                    }
+                    _ => detail,
+                },
                 kind: CompletionKind::Variable,
                 caret_offset: None,
                 priority: 0,
