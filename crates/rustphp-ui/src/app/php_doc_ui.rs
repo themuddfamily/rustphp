@@ -734,12 +734,15 @@ mod tests {
 
     #[test]
     fn phpdoc_generation_uses_file_style_including_editorconfig() {
-        let code = "<?php namespace Demo; function target(): void {}";
+        let code = "<?php
+namespace Demo;
+function target(): void {}";
         let (mut app, dir) = php_app(code);
         app.settings.code_style.php.set("PHPDOC_USE_FQCN", "true");
         assert!(app.php_doc_options(0).use_fqcn);
         assert!(!app.php_doc_options(0).generate_return_void);
         std::fs::write(dir.path().join(".editorconfig"), "root = true\n[*.php]\nij_php_phpdoc_use_fqcn = false\nij_php_phpdoc_generate_return_void = true\n").unwrap();
+        rustphp_settings::editorconfig::invalidate_cache();
         let options = app.php_doc_options(0);
         assert!(!options.use_fqcn);
         assert!(options.generate_return_void);
