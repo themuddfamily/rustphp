@@ -27,6 +27,14 @@ pub const BUILDER: &str = "Illuminate\\Database\\Eloquent\\Builder";
 pub const COLLECTION: &str = "Illuminate\\Database\\Eloquent\\Collection";
 pub const CARBON: &str = "Illuminate\\Support\\Carbon";
 const RELATION: &str = "Illuminate\\Database\\Eloquent\\Relations\\Relation";
+#[path = "eloquent_schema.rs"]
+mod cached;
+#[path = "eloquent_factory.rs"]
+mod factories;
+#[path = "eloquent_query.rs"]
+mod query;
+pub use cached::{CachedColumn, CachedSchema, CachedTable};
+
 const ATTRIBUTE: &str = "Illuminate\\Database\\Eloquent\\Casts\\Attribute";
 
 /// A column of a table, from a migration.
@@ -383,6 +391,11 @@ impl Schema {
 #[derive(Clone, Debug, Default)]
 struct ModelSource {
     table: Option<String>,
+    table_declared: bool,
+    table_dynamic: bool,
+    connection: Option<String>,
+    connection_declared: bool,
+    connection_dynamic: bool,
     casts: Vec<(String, String)>,
     /// Relation method → (related class, relation kind) from
     /// `$this->hasMany(Post::class)`.
@@ -394,7 +407,8 @@ fn model_source(src: &str, class_name: &str) -> ModelSource {
     let imports = Imports::of(&t);
     let mut out = ModelSource::default();
     // The class body.
-    let Some(class_at) = (0..t.len()).find(|&i| t.is(i, T::Class) && t.text(i + 1) == class_name)
+    let Some(class_at) = (0..t.len())
+        .find(|&i| (t.is(i, T::Class) || t.is(i, T::Trait)) && t.text(i + 1) == class_name)
     else {
         return out;
     };
@@ -419,7 +433,15 @@ fn model_source(src: &str, class_name: &str) -> ModelSource {
     let mut i = open + 1;
     while i < close {
         if t.is(i, T::Variable) && t.text(i) == "$table" && t.is(i + 1, T::Eq) {
+            out.table_declared = true;
             out.table = t.string(i + 2).map(|(s, _)| s);
+            out.table_dynamic = out.table.is_none() && !t.text(i + 2).eq_ignore_ascii_case("null");
+        }
+        if t.is(i, T::Variable) && t.text(i) == "$connection" && t.is(i + 1, T::Eq) {
+            out.connection_declared = true;
+            out.connection = t.string(i + 2).map(|(s, _)| s);
+            out.connection_dynamic =
+                out.connection.is_none() && !t.text(i + 2).eq_ignore_ascii_case("null");
         }
         if t.is(i, T::Variable) && t.text(i) == "$casts" && t.is(i + 1, T::Eq) {
             out.casts.extend(cast_entries(&t, i + 2, &imports));
@@ -702,6 +724,8 @@ fn magic_property(name: &str, ty: PhpType, location: Location, read_only: bool) 
 pub struct Eloquent {
     root: PathBuf,
     schema: RwLock<(Option<Instant>, u64, Arc<Schema>)>,
+    cached_schema: RwLock<Option<Arc<CachedSchema>>>,
+    schema_generation: std::sync::atomic::AtomicU64,
 }
 
 impl Eloquent {
@@ -709,6 +733,8 @@ impl Eloquent {
         Eloquent {
             root: root.to_path_buf(),
             schema: RwLock::new((None, 0, Arc::new(Schema::default()))),
+            cached_schema: RwLock::new(None),
+            schema_generation: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -769,6 +795,9 @@ impl Eloquent {
             .map(|src| model_source(&src, &class.name))
             .unwrap_or_default();
         let table = source.table.unwrap_or_else(|| default_table(&class.name));
+        if let Some(columns) = self.cached_columns(db, class) {
+            return (table, columns);
+        }
         let columns = self
             .schema()
             .tables
@@ -799,6 +828,7 @@ impl Eloquent {
         let has_property =
             |out: &ClassInfo, name: &str| out.properties.iter().any(|p| p.name == name);
         let has_method = |out: &ClassInfo, name: &str| out.method(name).is_some();
+        let mut inferred_storage = std::collections::BTreeSet::new();
         // Columns, with casts applied.
         for column in &columns {
             if has_property(&out, &column.name) {
@@ -813,6 +843,7 @@ impl Eloquent {
             } else {
                 ty
             };
+            inferred_storage.insert(column.name.clone());
             out.properties.push(magic_property(
                 &column.name,
                 ty,
@@ -826,6 +857,7 @@ impl Eloquent {
         // Casts of attributes without a migration column.
         for (name, cast) in &source.casts {
             if !has_property(&out, name) {
+                inferred_storage.insert(name.clone());
                 out.properties.push(magic_property(
                     name,
                     cast_type(cast),
@@ -842,6 +874,9 @@ impl Eloquent {
             // `getFullNameAttribute()` → `full_name`.
             if lower.starts_with("get") && lower.ends_with("attribute") && m.name.len() > 12 {
                 let name = snake(&m.name[3..m.name.len() - 9]);
+                if inferred_storage.contains(&name) {
+                    out.properties.retain(|property| property.name != name);
+                }
                 if !has_property(&out, &name) {
                     out.properties.push(magic_property(
                         &name,
@@ -862,6 +897,9 @@ impl Eloquent {
                     PhpType::Named { args, .. } if !args.is_empty() => args[0].clone(),
                     _ => PhpType::Mixed,
                 };
+                if inferred_storage.contains(&name) {
+                    out.properties.retain(|property| property.name != name);
+                }
                 if !has_property(&out, &name) {
                     out.properties
                         .push(magic_property(&name, ty, m.location.clone(), false));
@@ -899,7 +937,12 @@ impl Eloquent {
                 continue;
             }
             // `scopeActive($query, …)` → `active(…)` on the model.
-            if lower.starts_with("scope") && m.name.len() > 5 {
+            if lower.starts_with("scope")
+                && m.name.len() > 5
+                && !m.is_static
+                && m.visibility != Visibility::Private
+                && !m.magic
+            {
                 let mut name = m.name[5..].to_string();
                 if let Some(first) = name.get(..1) {
                     name = first.to_lowercase() + &name[1..];
@@ -928,6 +971,21 @@ impl Eloquent {
                     vec![param("value", PhpType::Mixed, false)],
                     &class.location,
                     "Dynamic where clause",
+                ));
+            }
+        }
+        if !has_method(&out, "factory") {
+            if let Some(factory) = self.factory_for_model(db, &class.self_type()) {
+                out.methods.push(magic_method(
+                    "factory",
+                    factory,
+                    true,
+                    vec![
+                        param("count", PhpType::Mixed, true),
+                        param("state", PhpType::mixed_array(), true),
+                    ],
+                    &class.location,
+                    "Eloquent model factory",
                 ));
             }
         }
@@ -988,45 +1046,165 @@ fn dir_stamp(dir: &Path) -> u64 {
 
 impl PhpExtension for Eloquent {
     fn augment_class(&self, db: &PhpDb, class: &ClassInfo) -> Option<ClassInfo> {
-        Self::is_model(db, class).then(|| self.augment(db, class))
+        if Self::is_model(db, class) {
+            Some(self.augment(db, class))
+        } else {
+            self.augment_factory(db, class)
+        }
     }
 
-    /// Calls on `Builder<User>` (and relations of a model): the forwarded
-    /// methods' types with `static` bound to the model (the framework's
-    /// trait generics are not always followed).
+    fn receiver_methods(&self, db: &PhpDb, receiver: &PhpType) -> Vec<crate::php::db::MemberRef> {
+        if let Some(model) = self.builder_model(db, receiver) {
+            let mut methods = self.scopes(db, receiver, &model);
+            let Some((fqn, _)) = query::named_type(receiver) else {
+                return methods;
+            };
+            let Some(owner) = db.declared_class(fqn) else {
+                return methods;
+            };
+            for class in model.class_names() {
+                for column in self.column_names(db, class) {
+                    let name = format!("where{}", studly(&column.name));
+                    if !methods
+                        .iter()
+                        .any(|method| method.name.eq_ignore_ascii_case(&name))
+                    {
+                        methods.push(query::member(
+                            owner.clone(),
+                            magic_method(
+                                &name,
+                                receiver.clone(),
+                                false,
+                                vec![param("value", PhpType::Mixed, false)],
+                                &Location {
+                                    path: column.file,
+                                    range: column.range,
+                                },
+                                "Dynamic Eloquent where",
+                            ),
+                        ));
+                    }
+                }
+            }
+            return methods;
+        }
+        let factory = self.factory_methods(db, receiver);
+        if !factory.is_empty() {
+            return factory;
+        }
+        self.collection_methods(db, receiver)
+    }
     fn call_type(
         &self,
         db: &PhpDb,
         callee: &Callee,
-        _literal: Option<&str>,
-        _args: &[PhpType],
+        literal: Option<&str>,
+        args: &[PhpType],
+    ) -> Option<PhpType> {
+        self.call(db, callee, literal, args, None)
+    }
+    fn call_type_at(
+        &self,
+        db: &PhpDb,
+        callee: &Callee,
+        literal: Option<&str>,
+        args: &[PhpType],
+        call: &rustphp_syntax::php::PhpSyntaxNode,
+    ) -> Option<PhpType> {
+        self.call(db, callee, literal, args, Some(call))
+    }
+
+    fn stamp(&self) -> u64 {
+        if self.cached_schema.read().is_none() {
+            let _ = self.schema();
+        }
+        self.schema.read().1.wrapping_add(
+            self.schema_generation
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .rotate_left(17),
+        )
+    }
+}
+
+impl Eloquent {
+    fn call(
+        &self,
+        db: &PhpDb,
+        callee: &Callee,
+        literal: Option<&str>,
+        args: &[PhpType],
+        call: Option<&rustphp_syntax::php::PhpSyntaxNode>,
     ) -> Option<PhpType> {
         let Callee::Method { receiver, name } = callee else {
             return None;
         };
-        let PhpType::Named { fqn, args } = receiver.without_null() else {
-            return None;
-        };
-        if !(fqn.eq_ignore_ascii_case(BUILDER) || db.is_subclass(&fqn, BUILDER)) {
+        let receiver = receiver.without_null();
+        if query::native_override(db, &receiver, name) {
             return None;
         }
-        let model = args.first()?.class_names().first()?.to_string();
-        if !db.is_subclass(&model, MODEL) {
+        if let Some(ty) = self.factory_call(db, &receiver, name, args, call) {
+            return Some(ty);
+        }
+        if let Some(ty) = self.collection_call(db, &receiver, name, literal, args) {
+            return Some(ty);
+        }
+        if let Some(ty) = self.query_call(db, &receiver, name, literal, args, call) {
+            return Some(ty);
+        }
+        let (fqn, _) = query::named_type(&receiver)?;
+        let class = db.declared_class(fqn)?;
+        if !Self::is_model(db, &class) {
             return None;
         }
-        let model_ty = PhpType::named(model);
-        let (_, ty) = forwarded_methods()
-            .into_iter()
-            .find(|(m, _)| m.eq_ignore_ascii_case(name))?;
-        let builder = PhpType::Named {
-            fqn: fqn.clone(),
-            args: vec![model_ty.clone()],
+        let relation = match name.to_ascii_lowercase().as_str() {
+            "hasone" => Some("HasOne"),
+            "hasmany" => Some("HasMany"),
+            "belongsto" => Some("BelongsTo"),
+            "belongstomany" => Some("BelongsToMany"),
+            "hasonethrough" => Some("HasOneThrough"),
+            "hasmanythrough" => Some("HasManyThrough"),
+            "morphone" => Some("MorphOne"),
+            "morphmany" => Some("MorphMany"),
+            "morphtomany" | "morphedbymany" => Some("MorphToMany"),
+            _ => None,
         };
-        Some(bind_static(&ty, &model_ty, &builder))
-    }
-
-    fn stamp(&self) -> u64 {
-        self.schema.read().1
+        if let Some(relation) = relation {
+            if call.is_none_or(|node| {
+                node.kind().node() != Some(rustphp_syntax::php::PhpNodeKind::StaticCall)
+            }) {
+                if let Some(PhpType::ClassString(Some(related))) = args.first() {
+                    if !related.class_names().is_empty()
+                        && related
+                            .class_names()
+                            .iter()
+                            .all(|name| db.is_subclass(name, MODEL))
+                    {
+                        let relation =
+                            format!("Illuminate\\Database\\Eloquent\\Relations\\{relation}");
+                        if let Some(class) = db
+                            .class(&relation)
+                            .filter(|class| db.is_subclass(&class.fqn, RELATION))
+                        {
+                            let values = class
+                                .templates
+                                .iter()
+                                .enumerate()
+                                .map(|(index, _)| {
+                                    if index == 0 {
+                                        (**related).clone()
+                                    } else {
+                                        PhpType::named(fqn)
+                                    }
+                                })
+                                .collect();
+                            return Some(query::generic(&relation, values));
+                        }
+                    }
+                }
+            }
+        }
+        let builder = query::generic(BUILDER, vec![PhpType::named(fqn)]);
+        self.query_call(db, &builder, name, literal, args, call)
     }
 }
 
@@ -1385,3 +1563,7 @@ mod real_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "eloquent_tests.rs"]
+mod completion_tests;
