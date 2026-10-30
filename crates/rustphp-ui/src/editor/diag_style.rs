@@ -260,3 +260,32 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod rustphp_deprecation_tests {
+    use super::*;
+    #[test]
+    fn resolved_attribute_diagnostics_drive_native_strikeout_and_hover_messages() {
+        use rustphp_semantic::php::{MemorySource, PhpDb};
+        use std::{path::Path, sync::Arc};
+        let source = MemorySource::new();
+        source.insert(
+            "/project/api.php",
+            "<?php #[\\rustphp\\rustphp\\Deprecated(reason:'Use modern')]function legacy(){}",
+        );
+        let text = "<?php legacy();";
+        source.insert("/project/use.php", text);
+        let db = PhpDb::new(Arc::new(source));
+        let problems = rustphp_analysis::php::inspect(&db, Path::new("/project/use.php"));
+        let diagnostic = problems
+            .iter()
+            .find(|p| p.diagnostic.code == "PhpDeprecationInspection")
+            .unwrap()
+            .diagnostic
+            .clone();
+        assert_eq!(look(&diagnostic), Look::StrikeOut);
+        assert!(messages_at(&[diagnostic.clone()], diagnostic.range.start())
+            .iter()
+            .any(|s| s.contains("Use modern")));
+    }
+}

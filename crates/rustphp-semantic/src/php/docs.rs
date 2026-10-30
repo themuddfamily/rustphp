@@ -785,6 +785,12 @@ pub fn documentation(db: &PhpDb, path: &Path, offset: TextSize) -> Option<PhpDoc
         .filter(|o| !o.is_empty())
         .collect::<Vec<_>>()
         .join(" · ");
+    if let Some(metadata) = location
+        .as_ref()
+        .and_then(|location| super::deprecation::declaration(db, location))
+    {
+        contents.push_str(&metadata.documentation());
+    }
     Some(PhpDocumentation { contents, origin })
 }
 
