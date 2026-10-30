@@ -27,7 +27,7 @@ mod tests;
 
 use rustphp_core::{TextRange, TextSize};
 use rustphp_settings::php_style::PhpStyle;
-use rustphp_syntax::php::{parse, PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T};
+use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T, parse};
 use rustphp_syntax::rowan::NodeOrToken;
 
 pub use arrange::rearrange_php;
@@ -162,7 +162,9 @@ fn php_format_edits_inner(
     let mut doc_changed = false;
     let wanted = |r: TextRange| match range {
         None => true,
-        Some(range) => r.end() >= range.start() && r.start() <= range.end(),
+        // A gap ending at the start can supply the selected token's indent;
+        // a gap starting at the exclusive end belongs to the next statement.
+        Some(range) => r.end() >= range.start() && r.start() < range.end(),
     };
     for i in 0..layout.len() {
         let gap = layout.item_gap(i);

@@ -19,5 +19,4 @@
 23_multiline_args  blank line before a top-level function
 24_list_global     space after ',' in global/unset/[] lists; @PSR12 keeps it as written
 25_union_types     blank line before a class
-26_goto_labels     braces added around the 'if' body (control_structure_braces, not whitespace)
 28_echo_print      space after ',' in echo; @PSR12 keeps it as written

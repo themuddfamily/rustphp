@@ -100,11 +100,11 @@ fn direct_case_breaks_align_with_labels_but_nested_breaks_keep_body_indent() {
 
 #[test]
 fn namespace_and_case_options_preserve_protection_ranges_tabs_and_crlf() {
-    let source = "<?php\nnamespace Named {\n// @formatter:off\nclass Protected {   }\n// @formatter:on\nclass C {\npublic function f($v) {\nswitch ($v) {\ncase 1:\nbreak;\n}\n}\n}\n}\n";
+    let source = "<?php\nnamespace Named {\n// @formatter:off\nclass Preserved {   }\n// @formatter:on\nclass C {\npublic function f($v) {\nswitch ($v) {\ncase 1:\nbreak;\n}\n}\n}\n}\n";
     let mut configured = style(false, false);
     assert!(configured.set("USE_TAB_CHARACTER", "true"));
     let out = stable(source, &configured);
-    assert!(out.contains("class Protected {   }"));
+    assert!(out.contains("class Preserved {   }"));
     assert!(out.contains("\n\tpublic function f"), "{out:?}");
     let crlf = stable(&source.replace('\n', "\r\n"), &configured);
     assert!(!crlf.replace("\r\n", "").contains('\n'));
