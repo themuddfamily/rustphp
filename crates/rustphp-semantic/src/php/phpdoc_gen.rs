@@ -60,6 +60,37 @@ impl DocOptions {
         }
     }
 
+    // Generated contracts describe accepted values, not the incidental literal
+    // used as an initializer. Authored/native contracts use render_type directly.
+    fn render_inferred_type(self, ty: &PhpType, names: &NameContext) -> String {
+        fn declaration_type(ty: &PhpType, depth: usize) -> PhpType {
+            if depth >= 64 {
+                return PhpType::Mixed;
+            }
+            let next = |ty: &PhpType| declaration_type(ty, depth + 1);
+            match ty {
+                PhpType::IntLiteral(_) => PhpType::Int,
+                PhpType::FloatLiteral(_) => PhpType::Float,
+                PhpType::StringLiteral(_) => PhpType::String,
+                PhpType::True | PhpType::False => PhpType::Bool,
+                PhpType::Union(types) => PhpType::union(types.iter().map(next)),
+                PhpType::Array { key, value } => PhpType::Array {
+                    key: Box::new(next(key)),
+                    value: Box::new(next(value)),
+                },
+                PhpType::Collection(facts) => PhpType::Collection(Box::new(facts.map_types(next))),
+                PhpType::Shape(fields) => PhpType::Shape(
+                    fields
+                        .iter()
+                        .map(|(name, ty, optional)| (name.clone(), next(ty), *optional))
+                        .collect(),
+                ),
+                _ => ty.clone(),
+            }
+        }
+        self.render_type(&declaration_type(ty, 0), names)
+    }
+
     fn declared_type(self, text: &str, names: &NameContext) -> String {
         if self.use_fqcn {
             if let Some(ty) = super::types::parse_doc_type_str(text, names) {
@@ -172,7 +203,7 @@ fn tags_for(
                     .filter(|t| t.is_known() && *t != PhpType::Null);
                 let ty = declared.unwrap_or_else(|| {
                     if let Some(d) = &default {
-                        return options.render_type(d, &names);
+                        return options.render_inferred_type(d, &names);
                     }
                     // The type the body sees.
                     unit.types
@@ -181,7 +212,10 @@ fn tags_for(
                         .find(|((r, _), _)| *r == var.text_range())
                         .map(|(_, t)| t.clone())
                         .filter(|t| t.is_known())
-                        .map_or_else(|| "mixed".to_string(), |t| options.render_type(&t, &names))
+                        .map_or_else(
+                            || "mixed".to_string(),
+                            |t| options.render_inferred_type(&t, &names),
+                        )
                 });
                 lines.push(format!(
                     "@param {ty} {}{}",
@@ -210,7 +244,7 @@ fn tags_for(
                         let ty = if unit.types.returns.is_empty() {
                             "void".to_string()
                         } else if ty.is_known() {
-                            options.render_type(&ty, &names)
+                            options.render_inferred_type(&ty, &names)
                         } else {
                             "mixed".to_string()
                         };
@@ -246,7 +280,10 @@ fn tags_for(
                             .map(|e| super::model::literal_type(&e))
                     })
                     .filter(|t| t.is_known())
-                    .map_or_else(|| "mixed".to_string(), |t| options.render_type(&t, &names))
+                    .map_or_else(
+                        || "mixed".to_string(),
+                        |t| options.render_inferred_type(&t, &names),
+                    )
             });
             vec![format!("@var {ty}")]
         }
@@ -711,7 +748,10 @@ mod tests {
             &code[range],
             "/**\n * Loads it.\n *\n * @param int $old gone\n * @param Repo $repo the repo\n */"
         );
-        assert_eq!(doc, "/**\n * Loads it.\n *\n * @param Repo $repo the repo\n * @param int $id\n * @return User\n * @throws NotFound\n */");
+        assert_eq!(
+            doc,
+            "/**\n * Loads it.\n *\n * @param Repo $repo the repo\n * @param int $id\n * @return User\n * @throws NotFound\n */"
+        );
         let fresh = "<?php\nfunction f($a) { return 1; }\n";
         db.set_overlay("/p/main.php", fresh);
         let (r, doc) =
@@ -735,7 +775,7 @@ mod unchecked_policy_tests {
             "/runtime/Exceptions.php",
             "<?php class Exception {} class RuntimeException extends Exception {}",
         );
-        let text = "<?php\nnamespace App;\nclass Unchecked extends \\Exception {}\nclass Child extends Unchecked {}\nclass Checked extends \\Exception {}\n/** @throws Child */\nfunction leaf() {}\nfunction generate() { leaf(); throw new Checked(); throw new \\RuntimeException(); }\nfunction caught() { try { leaf(); } catch (Unchecked $e) {} }\n";
+        let text = "<?php\nnamespace App;\nclass Unchecked extends \\Exception {}\nclass Child extends Unchecked {}\nclass Checked extends \\Exception {}\n/** @throws Child */\nfunction leaf() {}\nfunction generate(bool $runtime) { leaf(); if ($runtime) { throw new \\RuntimeException(); } throw new Checked(); }\nfunction caught() { try { leaf(); } catch (Unchecked $e) {} }\n";
         let path = Path::new("/project/main.php");
         source.insert(path, text);
         let db = PhpDb::new(source);
@@ -789,10 +829,12 @@ mod unchecked_policy_tests {
         );
         let db = PhpDb::new(source);
         let at = TextSize::from(16);
-        assert!(doc_tags(&db, path, at, DocOptions::default())
-            .unwrap()
-            .iter()
-            .any(|t| t.contains("RuntimeException")));
+        assert!(
+            doc_tags(&db, path, at, DocOptions::default())
+                .unwrap()
+                .iter()
+                .any(|t| t.contains("RuntimeException"))
+        );
         let defaults = super::super::exceptions::DEFAULT_UNCHECKED
             .iter()
             .map(|c| c.to_string())
@@ -824,6 +866,34 @@ mod generation_style_tests {
             options,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn generated_scalar_defaults_are_declarations_without_changing_literal_inference() {
+        let code =
+            "<?php function target($number = 1, $text = 'fixed', $flag = true, $ratio = 1.5) {}";
+        assert_eq!(
+            tags(code, DocOptions::default()),
+            vec![
+                "@param int $number",
+                "@param string $text",
+                "@param bool $flag",
+                "@param float $ratio"
+            ]
+        );
+        let root = rustphp_syntax::php::parse(code).syntax_node();
+        let names = NameContext::at(&root, TextSize::new(0));
+        let literal = PhpType::IntLiteral(1);
+        assert_eq!(
+            DocOptions::default().render_inferred_type(&literal, &names),
+            "int"
+        );
+        assert_eq!(literal, PhpType::IntLiteral(1));
+        assert_eq!(
+            DocOptions::default().render_type(&literal, &names),
+            "1",
+            "authored literal contracts remain precise"
+        );
     }
 
     #[test]
@@ -892,31 +962,35 @@ mod generation_style_tests {
             ),
             vec!["@return null"]
         );
-        assert!(tags(
-            "<?php function target(): void {}",
-            DocOptions {
-                native_types: false,
-                generate_return_void: true,
-                ..DocOptions::default()
-            }
-        )
-        .is_empty());
+        assert!(
+            tags(
+                "<?php function target(): void {}",
+                DocOptions {
+                    native_types: false,
+                    generate_return_void: true,
+                    ..DocOptions::default()
+                }
+            )
+            .is_empty()
+        );
         let code = "<?php class Example { function __construct() {} }";
         let source = Arc::new(MemorySource::new());
         let path = Path::new("/project/style.php");
         source.insert(path, code);
         let db = PhpDb::new(source);
-        assert!(doc_tags(
-            &db,
-            path,
-            TextSize::new(code.find("__construct").unwrap() as u32),
-            DocOptions {
-                generate_return_void: true,
-                ..DocOptions::default()
-            }
-        )
-        .unwrap()
-        .is_empty());
+        assert!(
+            doc_tags(
+                &db,
+                path,
+                TextSize::new(code.find("__construct").unwrap() as u32),
+                DocOptions {
+                    generate_return_void: true,
+                    ..DocOptions::default()
+                }
+            )
+            .unwrap()
+            .is_empty()
+        );
     }
 
     #[test]
