@@ -7,6 +7,49 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Runtime-FQN declaration exports contain named declarations only. Anonymous
+/// members remain queryable by physical symbol locations, never synthetic names.
+pub(super) fn exported_declarations(
+    db: &PhpDb,
+    path: &Path,
+    text: &str,
+) -> Option<Vec<PhpDeclaration>> {
+    let model = db.file_model(path)?;
+    let mut named = std::collections::HashMap::new();
+    for class in &model.classes {
+        let kind = match class.kind {
+            rustphp_semantic::php::model::ClassKind::Class => "class",
+            rustphp_semantic::php::model::ClassKind::Interface => "interface",
+            rustphp_semantic::php::model::ClassKind::Trait => "trait",
+            rustphp_semantic::php::model::ClassKind::Enum => "enum",
+        };
+        named.insert(class.location.range, (kind, class.fqn.clone()));
+        for method in &class.methods {
+            named.insert(
+                method.location.range,
+                ("method", format!("{}::{}", class.fqn, method.name)),
+            );
+        }
+    }
+    for function in &model.functions {
+        named.insert(function.location.range, ("function", function.fqn.clone()));
+    }
+    Some(
+        rustphp_semantic::php::usages::declarations(text)
+            .into_iter()
+            .filter_map(|declaration| {
+                let (kind, fqn) = named.get(&declaration.range)?;
+                Some(PhpDeclaration {
+                    kind: (*kind).into(),
+                    fqn: fqn.clone(),
+                    start: usize::from(declaration.declaration.start()),
+                    end: usize::from(declaration.declaration.end()),
+                })
+            })
+            .collect(),
+    )
+}
+
 const MAX_DOCUMENT: usize = 128 * 1024;
 const MAX_SOURCE: usize = 512 * 1024;
 const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
@@ -246,7 +289,11 @@ impl Host {
                     }
                     .into(),
                     name: m.name,
-                    class: m.class.fqn.clone(),
+                    class: if m.class.anonymous_id().is_some() {
+                        String::new()
+                    } else {
+                        m.class.fqn.clone()
+                    },
                     ty: m.ty.to_string(),
                     is_static: m.is_static,
                     visibility: format!("{:?}", m.visibility).to_ascii_lowercase(),
@@ -320,13 +367,22 @@ impl Host {
             },
             PhpQueryKind::SymbolAt { offset } => {
                 let symbol =
-                    resolve_at(&self.db, &self.path, self.offset(*offset)?).map(|symbol| {
+                    resolve_at(&self.db, &self.path, self.offset(*offset)?).and_then(|symbol| {
                         let location = symbol.location().map(|location| PhpLocation {
                             path: location.path.display().to_string(),
                             range: span(location.range),
                         });
                         let (kind, name) = match symbol {
-                            Resolved::Class { fqn, .. } => ("class", fqn),
+                            Resolved::Class { fqn, .. } => {
+                                if self
+                                    .db
+                                    .class(&fqn)
+                                    .is_some_and(|class| class.anonymous_id().is_some())
+                                {
+                                    return None;
+                                }
+                                ("class", fqn)
+                            }
                             Resolved::Function { fqn, .. } => ("function", fqn),
                             Resolved::Constant { fqn, .. } => ("constant", fqn),
                             Resolved::Variable { name, .. } => ("variable", format!("${name}")),
@@ -337,14 +393,18 @@ impl Host {
                                     MemberKind::Constant => "class_constant",
                                     MemberKind::EnumCase => "enum_case",
                                 },
-                                format!("{}::{}", member.class.fqn, member.name),
+                                if member.class.anonymous_id().is_some() {
+                                    member.name.clone()
+                                } else {
+                                    format!("{}::{}", member.class.fqn, member.name)
+                                },
                             ),
                         };
-                        PhpSymbol {
+                        Some(PhpSymbol {
                             kind: kind.into(),
                             name,
                             location,
-                        }
+                        })
                     });
                 PhpQueryValue::Symbol { symbol }
             }
@@ -371,51 +431,9 @@ impl Host {
                 member_items(Some(PhpType::named(class)), *limit)
             }
             PhpQueryKind::Declarations { limit } => {
-                let model = self
-                    .db
-                    .file_model(&self.path)
+                let declarations = exported_declarations(&self.db, &self.path, &self.text)
                     .ok_or("Captured PHP declarations are unavailable")?;
-                let (declarations, truncated) = bounded(
-                    rustphp_semantic::php::usages::declarations(&self.text),
-                    *limit,
-                );
-                let items = declarations
-                    .into_iter()
-                    .map(|declaration| {
-                        let mut kind = "function";
-                        let mut fqn = declaration.name.clone();
-                        for class in &model.classes {
-                            if class.location.range == declaration.range {
-                                kind = match class.kind {
-                                    rustphp_semantic::php::model::ClassKind::Class => "class",
-                                    rustphp_semantic::php::model::ClassKind::Interface => {
-                                        "interface"
-                                    }
-                                    rustphp_semantic::php::model::ClassKind::Trait => "trait",
-                                    rustphp_semantic::php::model::ClassKind::Enum => "enum",
-                                };
-                                fqn = class.fqn.clone();
-                            }
-                            for method in &class.methods {
-                                if method.location.range == declaration.range {
-                                    kind = "method";
-                                    fqn = format!("{}::{}", class.fqn, method.name);
-                                }
-                            }
-                        }
-                        for function in &model.functions {
-                            if function.location.range == declaration.range {
-                                fqn = function.fqn.clone();
-                            }
-                        }
-                        PhpDeclaration {
-                            kind: kind.into(),
-                            fqn,
-                            start: usize::from(declaration.declaration.start()),
-                            end: usize::from(declaration.declaration.end()),
-                        }
-                    })
-                    .collect();
+                let (items, truncated) = bounded(declarations, *limit);
                 PhpQueryValue::Declarations { items, truncated }
             }
             PhpQueryKind::References { offset, limit } => {
@@ -616,5 +634,62 @@ mod tests {
             }])
             .is_err());
         assert_eq!(host.db.text(&host.path).unwrap().as_ref(), code);
+    }
+    #[test]
+    fn anonymous_query_members_keep_physical_symbols_and_omit_runtime_class_exports() {
+        let code = "<?php namespace App; class Outer { public function make() { return new class { public function run(): int { return 7; } }; } } $object = (new Outer)->make(); $object->run();";
+        let host = host(code);
+        let object = code.rfind("$object->").unwrap() + 2;
+        let member = code.rfind("->run").unwrap() + 3;
+        let results = host
+            .query_batch(&[
+                PhpQuery {
+                    id: 1,
+                    query: PhpQueryKind::MembersAt {
+                        offset: object,
+                        limit: 20,
+                    },
+                },
+                PhpQuery {
+                    id: 2,
+                    query: PhpQueryKind::SymbolAt { offset: member },
+                },
+                PhpQuery {
+                    id: 3,
+                    query: PhpQueryKind::Declarations { limit: 20 },
+                },
+            ])
+            .unwrap();
+        let Some(PhpQueryValue::Members { items, .. }) = &results[0].value else {
+            panic!("{:?}", results[0]);
+        };
+        let run = items.iter().find(|item| item.name == "run").unwrap();
+        assert!(run.class.is_empty());
+        assert_eq!(run.ty, "int");
+        let Some(PhpQueryValue::Symbol {
+            symbol: Some(symbol),
+        }) = &results[1].value
+        else {
+            panic!("{:?}", results[1]);
+        };
+        assert_eq!(symbol.name, "run");
+        let location = symbol.location.as_ref().unwrap();
+        assert_eq!(location.path, "/project/main.php");
+        assert_eq!(
+            location.range.start,
+            code.find("function run").unwrap() + "function ".len()
+        );
+        let Some(PhpQueryValue::Declarations { items, .. }) = &results[2].value else {
+            panic!("{:?}", results[2]);
+        };
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.fqn.as_str())
+                .collect::<Vec<_>>(),
+            ["App\\Outer", "App\\Outer::make"]
+        );
+        let encoded = serde_json::to_string(&results).unwrap();
+        assert!(!encoded.contains("anonymous:"), "{encoded}");
     }
 }

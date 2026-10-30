@@ -78,6 +78,8 @@ pub struct PhpLocation {
 #[serde(deny_unknown_fields)]
 pub struct PhpSymbol {
     pub kind: String,
+    /// Qualified name when available; anonymous members use their local name
+    /// and physical location without inventing a runtime class name.
     pub name: String,
     pub location: Option<PhpLocation>,
 }
@@ -92,6 +94,7 @@ pub struct PhpVariable {
 pub struct PhpMember {
     pub kind: String,
     pub name: String,
+    /// Runtime class FQN; empty for an anonymous physical receiver.
     pub class: String,
     pub ty: String,
     pub is_static: bool,

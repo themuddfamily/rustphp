@@ -10,6 +10,46 @@ use super::*;
 use rustphp_semantic::php::{resolve_at, type_at, MemberKind, PhpDb, PhpType};
 use rustphp_syntax::php::{PhpNodeKind as N, PhpTokenKind as T};
 
+fn type_declaration_locations(
+    db: &PhpDb,
+    ty: &PhpType,
+) -> Vec<rustphp_semantic::php::model::Location> {
+    let ty = ty.without_null();
+    let names = ty.class_names();
+    db.hierarchy(&ty)
+        .into_iter()
+        .filter(|(class, _)| {
+            class.anonymous_id().is_some()
+                || names
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(&class.fqn))
+        })
+        .map(|(class, _)| class.location.clone())
+        .collect()
+}
+fn super_class_at(
+    db: &PhpDb,
+    path: &Path,
+    node: &rustphp_syntax::php::PhpSyntaxNode,
+) -> Option<Arc<rustphp_semantic::php::model::ClassInfo>> {
+    // The declaration header is a navigation target; constructor arguments
+    // retain the enclosing lexical class, just as native inference does.
+    if let Some(header) = node.ancestors().find(|candidate| {
+        candidate.kind().node() == Some(N::AnonymousClass)
+            && !candidate.children().any(|child| {
+                matches!(child.kind().node(), Some(N::ArgList | N::MemberList))
+                    && child.text_range().contains_range(node.text_range())
+            })
+    }) {
+        if let PhpType::AnonymousClass(identity) =
+            db.anonymous_type_at(path, header.text_range())?
+        {
+            return db.anonymous_class(&identity);
+        }
+    }
+    rustphp_semantic::php::query::enclosing_class(db, path, node)
+}
+
 /// The declaration a string literal names: a class, `Class::method`, or a
 /// method of a callable array's object.
 pub(super) fn string_target(
@@ -500,12 +540,7 @@ impl IdeApp {
             self.set_status("Cannot find type declaration");
             return true;
         };
-        let locations: Vec<_> = ty
-            .without_null()
-            .class_names()
-            .iter()
-            .filter_map(|fqn| db.class(fqn).map(|c| c.location.clone()))
-            .collect();
+        let locations = type_declaration_locations(&db, &ty);
         match locations.first() {
             Some(location) => self.navigate_to(&location.path, location.range),
             None => self.set_status("Cannot find type declaration"),
@@ -528,37 +563,27 @@ impl IdeApp {
         let Some(token) = rustphp_syntax::php::query::significant_token_at(&root, offset) else {
             return false;
         };
-        let Some(model) = db.file_model(&path) else {
+        let Some(anchor) = token.parent() else {
             return false;
         };
-        let method = token
-            .parent_ancestors()
-            .find(|a| a.kind().node() == Some(N::MethodDecl));
-        let class_node = token.parent_ancestors().find(|a| {
-            matches!(
-                a.kind().node(),
-                Some(N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl)
-            )
-        });
-        let Some(class_node) = class_node else {
+        let Some(class) = super_class_at(&db, &path, &anchor) else {
             self.set_status("No super method found");
             return true;
         };
-        let Some(class) = model
-            .classes
-            .iter()
-            .find(|c| class_node.text_range().contains_range(c.location.range))
-            .cloned()
-        else {
-            return false;
-        };
+        let method = token
+            .parent_ancestors()
+            .find(|node| node.kind().node() == Some(N::MethodDecl))
+            .filter(|method| {
+                rustphp_semantic::php::query::enclosing_class(&db, &path, method)
+                    .is_some_and(|owner| owner.fqn == class.fqn)
+            });
         let target = match method.and_then(|m| {
             m.children()
                 .find(|c| c.kind().node() == Some(N::Identifier))
                 .map(|n| n.text().to_string().trim().to_string())
         }) {
             Some(name) => db
-                .hierarchy(&PhpType::named(class.fqn.clone()))
+                .hierarchy(&class.self_type())
                 .into_iter()
                 .filter(|(c, _)| c.fqn != class.fqn)
                 .find_map(|(c, _)| {
@@ -1183,5 +1208,40 @@ mod tests {
                 model.find("function save").unwrap() + "function ".len()
             )
         );
+    }
+    #[test]
+    fn anonymous_type_and_super_navigation_preserve_physical_and_lexical_scopes() {
+        let db = PhpDb::new(Arc::new(rustphp_semantic::php::MemorySource::new()));
+        let path = Path::new("/project/anonymous.php");
+        let code = "<?php class Base { public function run(): int { return 1; } } class Outer { public function seed(): int { return 1; } public function make() { return new class($this->seed()) extends Base { public function run(): int { return 2; } }; } } $made = (new Outer)->make(); $made;";
+        db.set_overlay(path, code);
+        let root = db.parse(path).unwrap().syntax_node();
+        let declaration = root
+            .descendants()
+            .find(|node| node.kind().node() == Some(N::AnonymousClass))
+            .unwrap();
+        let header = super_class_at(&db, path, &declaration).unwrap();
+        assert!(header.anonymous_id().is_some());
+        assert_eq!(header.parent.as_deref(), Some("Base"));
+        let argument = rustphp_syntax::php::query::significant_token_at(
+            &root,
+            TextSize::new((code.find("$this->seed").unwrap() + 8) as u32),
+        )
+        .unwrap()
+        .parent()
+        .unwrap();
+        assert_eq!(super_class_at(&db, path, &argument).unwrap().fqn, "Outer");
+        let ty = type_at(
+            &db,
+            path,
+            TextSize::new((code.rfind("$made;").unwrap() + 2) as u32),
+        )
+        .unwrap();
+        let locations = type_declaration_locations(&db, &ty);
+        assert_eq!(locations.len(), 1);
+        assert_eq!(locations[0].path, path);
+        assert!(declaration.text_range().contains_range(locations[0].range));
+        let named = type_declaration_locations(&db, &PhpType::named("Outer"));
+        assert_eq!(named, vec![db.class("Outer").unwrap().location.clone()]);
     }
 }

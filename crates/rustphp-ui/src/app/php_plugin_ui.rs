@@ -7,7 +7,7 @@
 mod queries;
 
 use super::*;
-use rustphp_plugins::runtime::{PhpContext, PhpDeclaration};
+use rustphp_plugins::runtime::PhpContext;
 use rustphp_plugins::PhpCompletionDecl;
 use rustphp_semantic::php::query::{resolve_at, type_at, Resolved};
 use rustphp_semantic::php::structural;
@@ -195,23 +195,11 @@ pub(super) fn php_context(
                 .and_then(|i| i.first_token())
                 .map(|t| t.text().to_string())
         };
-        let qualify = |name: String| {
-            if names.namespace.is_empty() {
-                name
-            } else {
-                format!("{}\\{name}", names.namespace)
-            }
-        };
         context.class = token
-            .parent_ancestors()
-            .find(|a| {
-                matches!(
-                    a.kind().node(),
-                    Some(N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl)
-                )
-            })
-            .and_then(|c| name_of(&c))
-            .map(qualify);
+            .parent()
+            .and_then(|node| rustphp_semantic::php::query::enclosing_class(db, path, &node))
+            .filter(|class| class.anonymous_id().is_none())
+            .map(|class| class.fqn.clone());
         context.function = token
             .parent_ancestors()
             .find(|a| matches!(a.kind().node(), Some(N::MethodDecl | N::FunctionDecl)))
@@ -219,38 +207,34 @@ pub(super) fn php_context(
     }
     if let Some(r) = resolve_at(db, path, offset) {
         let (kind, symbol) = match &r {
-            Resolved::Class { fqn, .. } => ("class", fqn.clone()),
-            Resolved::Function { fqn, .. } => ("function", fqn.clone()),
-            Resolved::Constant { fqn, .. } => ("constant", fqn.clone()),
+            Resolved::Class { fqn, .. } => (
+                "class",
+                (!db.class(fqn)
+                    .is_some_and(|class| class.anonymous_id().is_some()))
+                .then(|| fqn.clone()),
+            ),
+            Resolved::Function { fqn, .. } => ("function", Some(fqn.clone())),
+            Resolved::Constant { fqn, .. } => ("constant", Some(fqn.clone())),
             Resolved::Member(m) => (
                 match m.kind {
                     rustphp_semantic::php::MemberKind::Method => "method",
                     rustphp_semantic::php::MemberKind::Property => "property",
                     _ => "class_constant",
                 },
-                format!("{}::{}", m.class.fqn, m.name),
+                m.class
+                    .anonymous_id()
+                    .is_none()
+                    .then(|| format!("{}::{}", m.class.fqn, m.name)),
             ),
-            Resolved::Variable { name, .. } => ("variable", format!("${name}")),
+            Resolved::Variable { name, .. } => ("variable", Some(format!("${name}"))),
         };
         context.symbol_kind = Some(kind.into());
-        context.symbol = Some(symbol);
+        context.symbol = symbol;
     }
     context.type_at = type_at(db, path, offset)
         .filter(|t| t.is_known())
         .map(|t| t.to_string());
-    for d in rustphp_semantic::php::usages::declarations(text) {
-        let kind = match d.kind {
-            rustphp_semantic::php::usages::DeclKind::Class => "class",
-            rustphp_semantic::php::usages::DeclKind::Method => "method",
-            rustphp_semantic::php::usages::DeclKind::Function => "function",
-        };
-        context.declarations.push(PhpDeclaration {
-            kind: kind.into(),
-            fqn: d.name,
-            start: usize::from(d.declaration.start()),
-            end: usize::from(d.declaration.end()),
-        });
-    }
+    context.declarations = queries::exported_declarations(db, path, text).unwrap_or_default();
     context
 }
 
@@ -318,5 +302,40 @@ mod tests {
         assert_eq!(context.declarations.len(), 2);
         let json = serde_json::to_value(&context).unwrap();
         assert_eq!(json["symbol"], "App\\User::save");
+    }
+    #[test]
+    fn anonymous_plugin_context_preserves_outer_arguments_without_exporting_fake_fqns() {
+        let db =
+            rustphp_semantic::php::PhpDb::new(Arc::new(rustphp_semantic::php::MemorySource::new()));
+        let path = Path::new("/project/anonymous.php");
+        let code = "<?php namespace App; class Outer { public function seed(): int { return 1; } public function make() { return new class($this->seed()) { public function run(): int { return 2; } public function check() { return $this->run(); } }; } }";
+        db.set_overlay(path, code);
+        let outer = php_context(
+            &db,
+            path,
+            code,
+            TextSize::new((code.find("$this->seed").unwrap() + 8) as u32),
+        );
+        assert_eq!(outer.class.as_deref(), Some("App\\Outer"));
+        assert_eq!(outer.symbol.as_deref(), Some("App\\Outer::seed"));
+        let inner = php_context(
+            &db,
+            path,
+            code,
+            TextSize::new((code.find("$this->run").unwrap() + 8) as u32),
+        );
+        assert_eq!(inner.class, None);
+        assert_eq!(inner.symbol_kind.as_deref(), Some("method"));
+        assert_eq!(inner.symbol, None);
+        assert!(inner
+            .declarations
+            .iter()
+            .all(|item| item.fqn.starts_with("App\\Outer")));
+        assert!(!inner
+            .declarations
+            .iter()
+            .any(|item| item.fqn.ends_with("::run") || item.fqn.ends_with("::check")));
+        let encoded = serde_json::to_string(&inner).unwrap();
+        assert!(!encoded.contains("anonymous:"), "{encoded}");
     }
 }
