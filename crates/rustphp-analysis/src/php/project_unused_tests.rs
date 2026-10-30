@@ -19,6 +19,8 @@ fn snapshot(code: &str) -> Snapshot {
             ..Default::default()
         },
         external_references: Vec::new(),
+        include_paths: Vec::new(),
+        path_aliases: Vec::new(),
         limits: Limits::default(),
     }
 }
@@ -183,4 +185,129 @@ fn public_api_is_preserved_by_default_and_namespace_exposure_patterns_are_explic
     input.policy.closed_world = true;
     input.policy.externally_exposed.push("App\\*".into());
     names(&input, &["Internal\\dead"]);
+}
+
+#[test]
+fn configured_and_caller_include_candidates_use_only_frozen_sources() {
+    for roots in [vec![PathBuf::from("/library")], Vec::new()] {
+        let target = if roots.is_empty() {
+            "/project/bootstrap.php"
+        } else {
+            "/library/bootstrap.php"
+        };
+        let mut input = snapshot("<?php include 'bootstrap.php'; function liveFromLibrary() {} function deadProject() {}");
+        input.include_paths = roots;
+        input
+            .files
+            .push(file(target, "<?php liveFromLibrary();", Origin::Dependency));
+        names(&input, &["deadProject"]);
+    }
+    let input = snapshot("<?php include 'not-captured.php'; function deadProject() {}");
+    assert_eq!(
+        inspect_snapshot_detailed(&input, &CancellationToken::new()).unwrap_err(),
+        UnavailableReason::DynamicExposure
+    );
+}
+
+#[test]
+fn explicit_relative_includes_never_invent_a_current_working_directory() {
+    for expression in ["'./bootstrap.php'", "'../bootstrap.php'"] {
+        let mut input = snapshot(&format!(
+            "<?php include {expression}; function deadProject() {{}}"
+        ));
+        input.include_paths = vec!["/project".into(), "/library".into()];
+        input
+            .files
+            .push(file("/project/bootstrap.php", "<?php", Origin::Dependency));
+        input
+            .files
+            .push(file("/library/bootstrap.php", "<?php", Origin::Dependency));
+        assert_eq!(
+            inspect_snapshot_detailed(&input, &CancellationToken::new()).unwrap_err(),
+            UnavailableReason::DynamicExposure
+        );
+    }
+}
+
+#[test]
+fn frozen_prefix_aliases_resolve_magic_directory_includes_without_disk_access() {
+    let mut input = snapshot("<?php include __DIR__ . '/lib/bootstrap.php'; function liveFromLibrary() {} function deadProject() {}");
+    input.path_aliases = vec![
+        ("/project/lib".into(), "/stage/lib".into()),
+        ("/stage/lib".into(), "/external/lib".into()),
+    ];
+    input.files.push(file(
+        "/external/lib/bootstrap.php",
+        "<?php liveFromLibrary();",
+        Origin::Dependency,
+    ));
+    names(&input, &["deadProject"]);
+    // A path component boundary, rather than a string prefix, owns an alias.
+    input.path_aliases[0].0 = "/project/li".into();
+    assert_eq!(
+        inspect_snapshot_detailed(&input, &CancellationToken::new()).unwrap_err(),
+        UnavailableReason::DynamicExposure
+    );
+    input.path_aliases = vec![
+        ("/project/lib".into(), "/stage/lib".into()),
+        ("/stage/lib".into(), "/project/lib".into()),
+    ];
+    assert_eq!(
+        inspect_snapshot_detailed(&input, &CancellationToken::new()).unwrap_err(),
+        UnavailableReason::DynamicExposure
+    );
+}
+
+#[test]
+fn reachable_search_mutations_withhold_relative_include_absence_proofs() {
+    for mutation in [
+        "chdir('/outside');",
+        "set_include_path('/outside');",
+        "restore_include_path();",
+        "ini_set('include_path', '/outside');",
+        "ini_set($key, '/outside');",
+        "use function chdir as move_dir; move_dir('/outside');",
+        "$callback();",
+    ] {
+        let mut input = snapshot(&format!(
+            "<?php {mutation} include 'bootstrap.php'; function deadProject() {{}}"
+        ));
+        input.include_paths.push("/library".into());
+        input
+            .files
+            .push(file("/library/bootstrap.php", "<?php", Origin::Dependency));
+        assert_eq!(
+            inspect_snapshot_detailed(&input, &CancellationToken::new()).unwrap_err(),
+            UnavailableReason::DynamicExposure,
+            "{mutation}"
+        );
+    }
+    let mut input = snapshot("<?php ini_set('memory_limit', '128M'); include 'bootstrap.php'; function deadMutation() { chdir('/outside'); }");
+    input.include_paths.push("/library".into());
+    input
+        .files
+        .push(file("/library/bootstrap.php", "<?php", Origin::Dependency));
+    names(&input, &["deadMutation"]);
+}
+
+#[test]
+fn include_metadata_is_bounded_and_must_be_absolute() {
+    let mut input = snapshot("<?php function deadProject() {}");
+    input.include_paths = vec!["relative-library".into()];
+    assert_eq!(
+        inspect_snapshot_detailed(&input, &CancellationToken::new()).unwrap_err(),
+        UnavailableReason::InvalidSnapshot
+    );
+    input.include_paths.clear();
+    input.path_aliases = vec![("/project/lib".into(), "relative-target".into())];
+    assert_eq!(
+        inspect_snapshot_detailed(&input, &CancellationToken::new()).unwrap_err(),
+        UnavailableReason::InvalidSnapshot
+    );
+    input.path_aliases.clear();
+    input.include_paths = vec!["/library".into(); 257];
+    assert_eq!(
+        inspect_snapshot_detailed(&input, &CancellationToken::new()).unwrap_err(),
+        UnavailableReason::Budget
+    );
 }

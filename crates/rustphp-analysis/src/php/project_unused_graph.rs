@@ -33,6 +33,9 @@ pub(super) struct Graph<'a> {
     class_members: Vec<Vec<usize>>,
     roots: HashSet<usize>,
     opaque: HashSet<usize>,
+    source_paths: HashSet<PathBuf>,
+    relative_includes: HashSet<usize>,
+    include_mutators: HashSet<usize>,
     exposures: HashMap<String, usize>,
     steps: usize,
     segments: Vec<Vec<(TextRange, usize)>>,
@@ -49,6 +52,13 @@ impl<'a> Graph<'a> {
             class_members: Vec::new(),
             roots: HashSet::new(),
             opaque: HashSet::new(),
+            source_paths: snapshot
+                .files
+                .iter()
+                .map(|file| file.path.clone())
+                .collect(),
+            relative_includes: HashSet::new(),
+            include_mutators: HashSet::new(),
             exposures: HashMap::new(),
             steps: 0,
             segments: Vec::new(),
@@ -418,13 +428,40 @@ impl<'a> Graph<'a> {
                 self.tick()?;
                 let owner = self.owner(file, node.text_range()).unwrap_or(top);
                 if node.kind().node() == Some(N::IncludeExpr) {
-                    let target = node
+                    let value = node
                         .children()
                         .find_map(ast::Expr::cast)
-                        .and_then(|expr| include_target(expr.syntax(), &input.path, 0));
-                    if target.is_none_or(|target| {
-                        !self.snapshot.files.iter().any(|file| file.path == target)
-                    }) {
+                        .and_then(|expr| include_value(expr.syntax(), &input.path, 0));
+                    let mut found = false;
+                    if let Some(value) = value {
+                        let path = PathBuf::from(&value);
+                        if path.is_absolute() {
+                            found = self.captured_path(path)?;
+                        } else if !value.is_empty()
+                            && !value.contains('\0')
+                            && !value.contains("://")
+                        {
+                            self.relative_includes.insert(owner);
+                            // Explicit ./../ paths bypass include_path and need
+                            // a proven runtime CWD, which this snapshot does not
+                            // invent. Bare paths union every declared candidate.
+                            if !value.starts_with("./")
+                                && !value.starts_with("../")
+                                && !value.starts_with(".\\")
+                                && !value.starts_with("..\\")
+                            {
+                                let mut roots = self.snapshot.include_paths.clone();
+                                if let Some(parent) = input.path.parent() {
+                                    roots.push(parent.into());
+                                }
+                                for directory in roots {
+                                    self.tick()?;
+                                    found |= self.captured_path(directory.join(&path))?;
+                                }
+                            }
+                        }
+                    }
+                    if !found {
                         self.opaque.insert(owner);
                     }
                 }
@@ -472,6 +509,9 @@ impl<'a> Graph<'a> {
                     }
                 }
                 if let Some(call) = ast::FuncCall::cast(node.clone()) {
+                    if call.name().is_none() || include_context_mutator(&call, &root) {
+                        self.include_mutators.insert(owner);
+                    }
                     if call.name().is_none() {
                         self.expose(owner, None, 0)?;
                         if let Some(scope) = self.class_scope(owner) {
@@ -708,6 +748,37 @@ impl<'a> Graph<'a> {
         }
         Some(())
     }
+    fn captured_path(&mut self, path: PathBuf) -> Option<bool> {
+        let Some(path) = normalize_include_path(&path) else {
+            return Some(false);
+        };
+        let mut pending = VecDeque::from([path]);
+        let mut seen = HashSet::new();
+        let mut found = false;
+        while let Some(path) = pending.pop_front() {
+            self.tick()?;
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            if seen.len() > 4096 {
+                self.failure = UnavailableReason::Budget;
+                return None;
+            }
+            found |= self.source_paths.contains(&path);
+            for alias in 0..self.snapshot.path_aliases.len() {
+                self.tick()?;
+                let (from, to) = &self.snapshot.path_aliases[alias];
+                if let Ok(rest) = path.strip_prefix(from) {
+                    if let Some(resolved) = normalize_include_path(&to.join(rest)) {
+                        if !seen.contains(&resolved) {
+                            pending.push_back(resolved);
+                        }
+                    }
+                }
+            }
+        }
+        Some(found)
+    }
     fn owner(&self, file: usize, range: TextRange) -> Option<usize> {
         let segments = self.segments.get(file)?;
         let position = segments.partition_point(|(span, _)| span.start() <= range.start());
@@ -727,6 +798,18 @@ impl<'a> Graph<'a> {
                 return None;
             }
             queue.extend(self.edges[index].iter().copied());
+        }
+        if self
+            .relative_includes
+            .iter()
+            .any(|owner| reachable.contains(owner))
+            && self
+                .include_mutators
+                .iter()
+                .any(|owner| reachable.contains(owner))
+        {
+            self.failure = UnavailableReason::DynamicExposure;
+            return None;
         }
         let mut problems = Vec::new();
         for (index, decl) in self.declarations.iter().enumerate() {
@@ -781,41 +864,38 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn include_target(node: &PhpSyntaxNode, file: &std::path::Path, depth: usize) -> Option<PathBuf> {
+// PHP include semantics: https://www.php.net/manual/en/function.include.php
+// Explicit ./../ bypass include_path. No filesystem calls are permitted here.
+fn include_value(node: &PhpSyntaxNode, file: &std::path::Path, depth: usize) -> Option<String> {
     if depth > 16 {
         return None;
     }
-    fn value(node: &PhpSyntaxNode, file: &std::path::Path, depth: usize) -> Option<String> {
-        if depth > 16 {
+    match node.text().to_string().trim() {
+        "__DIR__" => return file.parent().map(|p| p.to_string_lossy().into_owned()),
+        "__FILE__" => return Some(file.to_string_lossy().into_owned()),
+        _ => {}
+    }
+    if let Some(binary) = ast::BinaryExpr::cast(node.clone()) {
+        if binary.op()?.text() != "." {
             return None;
         }
-        match node.text().to_string().trim() {
-            "__DIR__" => return file.parent().map(|p| p.to_string_lossy().into_owned()),
-            "__FILE__" => return Some(file.to_string_lossy().into_owned()),
-            _ => {}
-        }
-        if let Some(binary) = ast::BinaryExpr::cast(node.clone()) {
-            if binary.op()?.text() != "." {
-                return None;
-            }
-            let mut left = value(binary.lhs()?.syntax(), file, depth + 1)?;
-            left.push_str(&value(binary.rhs()?.syntax(), file, depth + 1)?);
-            return (left.len() <= 4096).then_some(left);
-        }
-        if node.kind().node() == Some(N::ParenExpr) {
-            return value(
-                node.children().find_map(ast::Expr::cast)?.syntax(),
-                file,
-                depth + 1,
-            );
-        }
-        let expr = ast::Expr::cast(node.clone())?;
-        match rustphp_semantic::php::model::literal_type(&expr) {
-            rustphp_semantic::php::PhpType::StringLiteral(text) => Some(text),
-            _ => None,
-        }
+        let mut left = include_value(binary.lhs()?.syntax(), file, depth + 1)?;
+        left.push_str(&include_value(binary.rhs()?.syntax(), file, depth + 1)?);
+        return (left.len() <= 4096).then_some(left);
     }
-    let path = PathBuf::from(value(node, file, depth)?);
+    if node.kind().node() == Some(N::ParenExpr) {
+        return include_value(
+            node.children().find_map(ast::Expr::cast)?.syntax(),
+            file,
+            depth + 1,
+        );
+    }
+    match rustphp_semantic::php::model::literal_type(&ast::Expr::cast(node.clone())?) {
+        rustphp_semantic::php::PhpType::StringLiteral(text) => Some(text),
+        _ => None,
+    }
+}
+fn normalize_include_path(path: &std::path::Path) -> Option<PathBuf> {
     if !path.is_absolute() {
         return None;
     }
@@ -832,4 +912,34 @@ fn include_target(node: &PhpSyntaxNode, file: &std::path::Path, depth: usize) ->
         }
     }
     Some(clean)
+}
+fn include_context_mutator(call: &ast::FuncCall, root: &PhpSyntaxNode) -> bool {
+    let Some(name) = call.name() else {
+        return false;
+    };
+    let names =
+        rustphp_semantic::php::names::NameContext::at(root, name.syntax().text_range().start())
+            .resolve_function_or_constant(
+                &name.text(),
+                rustphp_semantic::php::names::NameRole::Function,
+            );
+    for name in names {
+        match name.trim_start_matches('\\').to_ascii_lowercase().as_str() {
+            "chdir" | "chroot" | "set_include_path" | "restore_include_path" => return true,
+            "ini_set" | "ini_alter" | "ini_restore" => {
+                let key = call
+                    .args()
+                    .and_then(|args| args.args().next())
+                    .and_then(|arg| arg.value());
+                return key.is_none_or(|key| {
+                    match rustphp_semantic::php::model::literal_type(&key) {
+                        rustphp_semantic::php::PhpType::StringLiteral(key) => key == "include_path",
+                        _ => true,
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+    false
 }
