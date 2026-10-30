@@ -2525,8 +2525,24 @@ impl<'a> Analyzer<'a> {
             // These native predicates take values without changing the caller's
             // bindings. Their contracts remain available without runtime stubs.
             if candidates.last().is_some_and(|name| {
+                let name = name.trim_start_matches('\\').to_ascii_lowercase();
+                if name == "is_callable" {
+                    // callable_name is an output cell; unpacking may supply it.
+                    return node
+                        .children()
+                        .find_map(ast::ArgList::cast)
+                        .is_some_and(|list| {
+                            list.args().enumerate().all(|(index, argument)| {
+                                !argument.is_spread()
+                                    && match argument.name() {
+                                        Some(name) => name.name() != "callable_name",
+                                        None => index < 2,
+                                    }
+                            })
+                        });
+                }
                 matches!(
-                    name.trim_start_matches('\\').to_ascii_lowercase().as_str(),
+                    name.as_str(),
                     "is_null"
                         | "is_string"
                         | "is_int"
@@ -2538,7 +2554,6 @@ impl<'a> Analyzer<'a> {
                         | "is_array"
                         | "is_object"
                         | "is_numeric"
-                        | "is_callable"
                         | "is_iterable"
                         | "is_resource"
                 )

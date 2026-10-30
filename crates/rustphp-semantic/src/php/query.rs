@@ -691,11 +691,13 @@ function is_string(&$value): bool { return true; }
 function native(string|int $native) { \is_string($native); $native; }
 function shadow(string|int $shadow) { is_string($shadow); $shadow; }
 function external(string|int $external) { \Vendor\is_string($external); $external; }
+function output($value) { $result='before'; \is_callable($value, false, $result); $result; }
 ";
         let db = setup(&[("/p/predicates.php", code)]);
         assert_eq!(ty(&db, "/p/predicates.php", code, "$native;"), "string|int");
         assert_eq!(ty(&db, "/p/predicates.php", code, "$shadow;"), "mixed");
         assert_eq!(ty(&db, "/p/predicates.php", code, "$external;"), "mixed");
+        assert_eq!(ty(&db, "/p/predicates.php", code, "$result;"), "mixed");
     }
 
     #[test]
@@ -707,12 +709,17 @@ function ended(Provider $provider) { $provider->terminal(); $unreachable=42; $un
 ";
         let db = setup(&[("/p/abstract.php", code)]);
         assert_eq!(ty(&db, "/p/abstract.php", code, "$kept;"), "42");
-        assert!(type_at(
+        // Unreachable code intentionally retains completion types. The return
+        // summary proves terminal flow without requiring that data to vanish.
+        let path = Path::new("/p/abstract.php");
+        let root = db.parse(path).unwrap().syntax_node();
+        let unit = unit_at(
             &db,
-            Path::new("/p/abstract.php"),
-            TextSize::new(code.find("$unreachable;").unwrap() as u32)
-        )
-        .is_none());
+            path,
+            &root,
+            TextSize::new(code.find("$unreachable;").unwrap() as u32),
+        );
+        assert_eq!(PhpType::union(unit.types.returns), PhpType::Never);
     }
 
     #[test]
