@@ -4,13 +4,13 @@ from pathlib import Path
 import unittest
 from unittest.mock import MagicMock
 import json
-from driver import (ROADMAP_TARGET_PROFILE, SMOKE, combined_result, descendants, input_commands, measured_binary, million_result,
+from driver import (DEFAULT_CORES, MILLION_MARKER, MILLION_TARGET, native_module, active_document, million_build_command, ROADMAP_TARGET_PROFILE, SMOKE, combined_result, descendants, input_commands, measured_binary, million_result,
                     native_contract, process_tree_rss, smoke_binary, smoke_command, smoke_environment, test_executable, worker_plan)
 
 
 class SmokeRouteContracts(unittest.TestCase):
     def test_only_unchanged_wrapper_is_the_native_entrypoint(self):
-        command = smoke_command(Path('/fixture'),Path('/fixture/a.py'),Path('/evidence/input'),Path('/evidence'))
+        command = smoke_command(Path('/fixture'),Path('/fixture/a.php'),Path('/evidence/input'),Path('/evidence'))
         self.assertTrue(command[0].endswith('/scripts/smoke.sh'))
         self.assertNotIn('rustphp',command[1:])
         self.assertIn('--input-script',command)
@@ -43,10 +43,11 @@ class SmokeRouteContracts(unittest.TestCase):
         self.assertTrue(str(smoke_binary('release')).endswith('target/release/rustphp'))
 
     def test_worker_count_and_core_cap_are_explicit(self):
-        self.assertEqual(worker_plan(10),(10,9))
-        self.assertEqual(worker_plan(1),(1,1))
-        self.assertEqual(worker_plan(10,10),(10,10))
-        for cores,workers in ((0,None),(4,0)):
+        self.assertEqual(DEFAULT_CORES, 2)
+        self.assertEqual(worker_plan(2), (2,1))
+        self.assertEqual(worker_plan(1), (1,1))
+        self.assertEqual(worker_plan(2,2), (2,2))
+        for cores,workers in ((0,None),(3,None),(10,10),(2,3),(2,0),(1,2)):
             with self.assertRaises(ValueError): worker_plan(cores,workers)
 
     def test_script_steps_are_marked_and_waits_scale(self):
@@ -68,18 +69,52 @@ class SmokeRouteContracts(unittest.TestCase):
     def test_million_runs_the_built_test_executable_not_cargo(self):
         messages = [json.dumps(dict(reason='compiler-artifact',target=dict(name='rustphp_analysis',kind=['lib']),executable=None)),
                     'not json',
-                    json.dumps(dict(reason='compiler-artifact',target=dict(name='million_line_project',kind=['test']),executable='/t/release/deps/million_line_project-abc')),
+                    json.dumps(dict(reason='compiler-artifact',target=dict(name=MILLION_TARGET,kind=['test']),executable='/t/release/deps/php_million_line_project-abc')),
                     json.dumps(dict(reason='build-finished',success=True))]
-        self.assertEqual(str(test_executable(messages)),'/t/release/deps/million_line_project-abc')
+        self.assertEqual(str(test_executable(messages)),'/t/release/deps/php_million_line_project-abc')
         with self.assertRaises(ValueError): test_executable(messages[:2])
 
-    def test_million_result_requires_complete_output_within_limits(self):
-        raw = '1000064 lines (900032 nonblank Python lines) / 128 files: 12s\ntest result: ok. 1 passed; 0 failed'
-        metadata = dict(timed_out=False,cpus=list(range(10)),workers=9,limit_seconds=300)
+    def test_million_build_is_native_php_opt_out_and_uses_the_shared_lock(self):
+        command = million_build_command(Path('/shared/cargo.lock'))
+        self.assertEqual(command[:4], ['flock','--exclusive','/shared/cargo.lock','cargo'])
+        self.assertIn('--no-default-features',command)
+        self.assertIn('--release',command)
+        self.assertEqual(command[command.index('--test')+1], 'php_million_line_project')
+
+    def test_native_generators_are_php_and_real_five_thousand_line_input(self):
+        source = native_module(42)
+        self.assertTrue(source.startswith('<?php\n'))
+        self.assertIn('final class Module42', source)
+        self.assertIn('compute(int $value): int', source)
+        self.assertNotIn('def compute_',source)
+        # Pure bounded text fixture; never creates the 10k/100k/million project.
+        active = active_document('native10k')
+        self.assertEqual(len(active.splitlines()), 5000)
+        self.assertTrue(active.startswith('<?php\n'))
+        self.assertTrue(active.endswith('$result = $value_4997;\n'))
+
+    def test_million_result_requires_complete_native_metrics_within_limits(self):
+        measured = dict(schema=1, language='php',files=512,lines=1_200_000,nonblank_code_lines=1_100_000,
+                        source_bytes=40_000_000,index_scanned=512,index_reused=512,symbols=30_000,
+                        diagnostic_files=512,anchor_diagnostics=512,retained_source_files=512,
+                        retained_source_bytes=40_000_000,parse_cache_eviction_proven=True,
+                        all_sources_released=True,parallel_serial_equivalent=True,analysis_workers=2,
+                        phase_ms={key:12.0 for key in ('generation','parser','index','warm_index','inspection','reinspect')})
+        raw = MILLION_MARKER + json.dumps(measured) + '\ntest result: ok. 1 passed; 0 failed'
+        metadata = dict(timed_out=False,cpus=[0,1],workers=2,limit_seconds=300)
         self.assertEqual(million_result(raw,0,metadata)['status'],'pass')
         self.assertEqual(million_result(raw,0,dict(metadata,timed_out=True))['status'],'fail')
         self.assertEqual(million_result(raw,0,dict(metadata,memory_limit_exceeded=True))['status'],'fail')
-        self.assertEqual(million_result('1 passed; 0 failed',0,metadata)['status'],'fail')
+        for key,bad in [('language','python'),('lines',999999),('nonblank_code_lines',899999),
+                        ('anchor_diagnostics',511),('index_reused',0),('all_sources_released',False),
+                        ('parse_cache_eviction_proven',False),('parallel_serial_equivalent',False),
+                        ('analysis_workers',10),('phase_ms',{})]:
+            invalid = MILLION_MARKER + json.dumps(dict(measured, **{key:bad})) + '\n1 passed; 0 failed'
+            self.assertEqual(million_result(invalid,0,metadata)['status'],'fail',key)
+        for invalid in ['1 passed; 0 failed',
+                        '1000064 lines (900032 nonblank Python lines) / 128 files: 12s\n1 passed; 0 failed',
+                        raw + '\n' + MILLION_MARKER + json.dumps(measured)]:
+            self.assertEqual(million_result(invalid,0,metadata)['status'],'fail')
 
     def test_both_profiles_are_reported_and_release_carries_the_roadmap_target(self):
         self.assertEqual(ROADMAP_TARGET_PROFILE,'release')
