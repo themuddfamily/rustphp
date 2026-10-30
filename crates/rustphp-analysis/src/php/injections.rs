@@ -640,7 +640,22 @@ pub fn decode_runtime(source: &str, injection: &PhpInjection) -> Result<RuntimeF
     let mut holes = Vec::new();
     let mut i = 0;
     let mut line_start = true;
-    let mut indent_style = None;
+    let closing = source
+        .get(usize::from(injection.content.end())..usize::from(injection.literal.end()))
+        .unwrap_or("")
+        .trim_start_matches(['\r', '\n']);
+    let closing_indent: String = closing
+        .chars()
+        .take_while(|c| matches!(c, ' ' | '\t'))
+        .collect();
+    if closing_indent.contains(' ') && closing_indent.contains('\t') {
+        return Err("Mixed PHP heredoc indentation".into());
+    }
+    let mut indent_style = if injection.heredoc_indent > 0 {
+        closing_indent.as_bytes().first().copied()
+    } else {
+        None
+    };
     let mut ranges = injection.interpolations.iter().peekable();
     while i < raw.len() {
         if line_start && injection.heredoc_indent > 0 {
