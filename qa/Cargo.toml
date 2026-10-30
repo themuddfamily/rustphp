@@ -5,10 +5,16 @@ edition = "2021"
 publish = false
 # Kept separate so normal IDE builds do not pull benchmark/fuzzer tooling.
 [workspace]
+[features]
+default = []
+python = ["rustphp-syntax/python", "rustphp-semantic/python", "rustphp-format/python", "rustphp-analysis/python"]
 [dependencies]
-rustphp-syntax = { path = "../crates/rustphp-syntax" }
-rustphp-semantic = { path = "../crates/rustphp-semantic" }
-rustphp-format = { path = "../crates/rustphp-format" }
+rustphp-syntax = { path = "../crates/rustphp-syntax", default-features = false }
+rustphp-semantic = { path = "../crates/rustphp-semantic", default-features = false }
+rustphp-format = { path = "../crates/rustphp-format", default-features = false }
+rustphp-core = { path = "../crates/rustphp-core" }
+rustphp-settings = { path = "../crates/rustphp-settings" }
+rustphp-analysis = { path = "../crates/rustphp-analysis", default-features = false }
 [dev-dependencies]
 criterion = "0.5"
 [[bench]]

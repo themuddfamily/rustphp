@@ -21,13 +21,38 @@ Rustup automatic toolchain installation is disabled; provision reviewed dependen
 nightly/cargo-fuzz, cargo-deny and its advisory database explicitly before execution.
 The deny gate disables advisory fetching. Missing tools/data are failures, not skips.
 
-Each declared valid-source corpus root must contribute a regular `.py`/`.pyi`
-file; directories, symlinks and FIFOs are not source files. Oracle roots must
-contribute `.py` files and require an explicit available `RUSTPHP_CORPUS_PYTHON`.
-Fuzzing writes its first/output corpus and crash artifacts in the isolated gate
-directory; tracked repository seeds are secondary read-only inputs. Successful
-formatting is checked for syntax, program/comment preservation and idempotence.
-These are authored contracts, not measured conformance or execution evidence.
+The independent QA workspace has `default = []`: syntax, semantics, formatter and
+inspection dependencies disable their inherited Python defaults. Its default tests
+exercise `rustphp_syntax::php`, `rustphp_semantic::php`, native PHP inspections and
+`rustphp_format::php`. Original sources live in `tests/fixtures/php/`; authored
+inspection output is in `tests/goldens/`. The subset covers native declared and
+nullable types, inherited constructors, physical anonymous-class members, an
+inspection diagnostic/overlay golden, parser losslessness, formatting structure,
+comments and idempotence. It is not upstream PHP, PHPStan or Psalm conformance.
+
+Declared valid-source roots must each contribute a regular `.php`, `.phtml` or
+`.inc` file. The ignored parser corpus gate rejects symlinks/nonregular inputs,
+non-UTF-8 sources, files over 2 MiB, roots deeper than 32 levels, more than 4096
+files, and batches over 64 MiB. Exceeding a bound fails rather than silently proving
+a subset. Set `RUSTPHP_VALID_CORPUS_DIRS` explicitly; no corpus is downloaded and no
+PHP source/interpreter is executed.
+
+The default fuzz target is `php`, with original valid/unfinished PHP seeds in
+`fuzz/corpus/php`. It checks lossless parsing and successful-format syntax and
+idempotence, plus the public program/comment fingerprint for pure PHP. Mixed HTML
+uses the formatter's checked HTML-fragment contract, not an independent raw-HTML
+byte oracle. Fuzz output and crash artifacts go to the isolated gate directory;
+tracked seeds are secondary read-only inputs. Criterion defaults to native PHP
+lexer/parser/formatter sources of 10, 100 and 1000 distinct functions.
+
+Inherited `python_*` Rust tests and the Python fuzz target remain behind
+`--features python`. `scripts/quality.py --python` explicitly selects them:
+`corpus --python` uses `RUSTPHP_PYTHON_VALID_CORPUS_DIRS`; `fuzz --python` selects the
+Python target; `bench --python` adds the inherited Python benchmarks. Existing
+`oracle-valid` / `oracle-mutation` are Python-only and refuse to plan or run without
+`--python`, declared `RUSTPHP_CORPUS_DIRS` and an available explicit
+`RUSTPHP_CORPUS_PYTHON`. They do not serve as a PHP oracle. All these contracts are
+authored source; execution and lockfile refresh remain centrally deferred.
 
 ## UI snapshots
 
@@ -43,7 +68,7 @@ Machine paths (the temporary fixture project) are replaced by `$PROJECT`, and
 status widgets fed by background jobs or the host (interpreter, Git, indexing,
 memory, updates) are hidden. Surfaces live in `crates/rustphp-ui/src/app/ui_snapshot_tests.rs`:
 status bar and project view on a fixture project, the editor with highlighted
-Python, the Settings › Editor › Code Folding page and the Go to Line dialog.
+PHP (plus a Python-feature-only snapshot), the Settings › Editor › Code Folding page and the Go to Line dialog.
 
     cargo test -p rustphp-ui ui_snapshot                       # compare / create missing
     RUSTPHP_UPDATE_SNAPSHOTS=1 cargo test -p rustphp-ui ui_snapshot   # rewrite goldens
@@ -75,6 +100,6 @@ interactive widgets. Results land in `$TMPDIR/orca-*/` (`report.json`,
 screenshot per step). Needs `orca at-spi2-core speech-dispatcher
 speech-dispatcher-espeak-ng python3-gi gir1.2-atspi-2.0 xvfb xdotool` (openbox optional).
 
-    TMPDIR=/tmp/rustphp-work/tmp qa/accessibility/orca_acceptance.sh
+    TMPDIR=/tmp/rustpy-work/tmp qa/accessibility/orca_acceptance.sh
 
 NVDA (Windows) and VoiceOver (macOS) are not covered.

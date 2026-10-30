@@ -6,12 +6,23 @@ publish = false
 [package.metadata]
 cargo-fuzz = true
 [workspace]
+[features]
+default = []
+python = ["rustphp-syntax/python", "rustphp-format/python"]
 [dependencies]
 libfuzzer-sys = "0.4"
-rustphp-syntax = { path = "../../crates/rustphp-syntax" }
-rustphp-format = { path = "../../crates/rustphp-format" }
+rustphp-syntax = { path = "../../crates/rustphp-syntax", default-features = false }
+rustphp-format = { path = "../../crates/rustphp-format", default-features = false }
+rustphp-settings = { path = "../../crates/rustphp-settings" }
+[[bin]]
+name = "php"
+path = "fuzz_targets/php.rs"
+test = false
+doc = false
+bench = false
 [[bin]]
 name = "python"
+required-features = ["python"]
 path = "fuzz_targets/python.rs"
 test = false
 doc = false

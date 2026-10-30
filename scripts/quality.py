@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Print final gates by default; execute one explicit gate with Linux CPU caps.
+"""Print native PHP final gates by default; execute one explicit capped gate.
 No dependency installation, downloads, GUI startup or publication is implicit.
+Inherited Python harnesses and interpreter oracles require explicit --python.
 """
 import argparse
 import os
@@ -23,20 +24,43 @@ STAGES = {
     "corpus": ["cargo", "test", "--locked", "--manifest-path", "qa/Cargo.toml", "--test", "parser_sources", "--", "--ignored", "--test-threads=1"],
     "deny": ["cargo", "deny", "--frozen", "--config", "qa/deny.toml", "check"],
     "bench": ["cargo", "bench", "--locked", "--manifest-path", "qa/Cargo.toml", "--bench", "editor_pipeline"],
-    "fuzz": ["cargo", "+nightly", "fuzz", "run", "--fuzz-dir", "qa/fuzz", "python", "--", "-max_total_time=60", "-max_len=65536", "-rss_limit_mb=2048", "-jobs=1", "-workers=1"],
+    "fuzz": ["cargo", "+nightly", "fuzz", "run", "--fuzz-dir", "qa/fuzz", "php", "--", "-max_total_time=60", "-max_len=65536", "-rss_limit_mb=2048", "-jobs=1", "-workers=1"],
 }
+PHP_EXTENSIONS = (".php", ".phtml", ".inc")
+PYTHON_EXTENSIONS = (".py", ".pyi")
+
+
+def stage_command(stage, python=False):
+    """Pure command plan; Python is never selected by inherited environment."""
+    if stage.startswith("oracle-") and not python:
+        raise ValueError("Python oracle gates require explicit --python")
+    if python and stage not in ("qa", "corpus", "bench", "fuzz", "oracle-valid", "oracle-mutation"):
+        raise ValueError("--python applies to qa, corpus, bench, fuzz and oracle gates")
+    command = list(STAGES[stage])
+    if python:
+        if stage == "corpus":
+            command[command.index("parser_sources")] = "python_parser_sources"
+        elif stage == "fuzz":
+            command[command.index("qa/fuzz") + 1] = "python"
+        at = command.index("--") if "--" in command else len(command)
+        command[at:at] = ["--features", "python"]
+    return command
 
 
 def allocated_temporary(value):
     path = Path(value).resolve()
     # Only an existing nested directory under one already allocated RustPHP root
     # qualifies. /tmp itself, a top-level root and the user's profile fail closed.
-    if not path.is_dir() or not any(parent.parent == Path("/tmp") and "rustphp" in parent.name.lower() for parent in path.parents):
+    if not path.is_dir() or not any(
+        parent.parent == Path("/tmp")
+        and ("rustphp" in parent.name.lower() or parent.name == "rustpy-work")
+        for parent in path.parents
+    ):
         raise ValueError("TMPDIR must already exist inside an existing top-level RustPHP temporary root, not /tmp or a user profile")
     return path
 
 
-def admitted_corpus(value, extensions=(".py", ".pyi")):
+def admitted_corpus(value, extensions=PHP_EXTENSIONS):
     if not value:
         raise ValueError("explicit nonempty corpus roots required")
     roots = value.split(os.pathsep)
@@ -75,7 +99,7 @@ def gate_environment(environment, gate_directory):
     return env
 
 
-def fuzz_arguments(command, gate_directory):
+def fuzz_arguments(command, gate_directory, python=False):
     corpus = gate_directory/"fuzz-corpus"
     corpus.mkdir()
     artifacts = gate_directory/"fuzz-artifacts"
@@ -84,7 +108,8 @@ def fuzz_arguments(command, gate_directory):
     # read-only input. Never grow or minimize the repository seed directory.
     command = list(command)
     at = command.index("--") + 1
-    command[at:at] = [str(corpus), str(ROOT/"qa/fuzz/corpus/python")]
+    seeds = "python" if python else "php"
+    command[at:at] = [str(corpus), str(ROOT/"qa/fuzz/corpus"/seeds)]
     command.append("-artifact_prefix=" + str(artifacts) + os.sep)
     return command
 
@@ -92,9 +117,13 @@ def fuzz_arguments(command, gate_directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", choices=STAGES)
+    parser.add_argument("--python", action="store_true", help="opt in to inherited Python QA, corpus, fuzz, benchmark or interpreter-oracle harnesses")
     parser.add_argument("--execute", action="store_true", help="execute the selected final gate; otherwise print only")
     args = parser.parse_args()
-    command = list(STAGES[args.stage])
+    try:
+        command = stage_command(args.stage, args.python)
+    except ValueError as error:
+        parser.error(str(error))
     print(shlex.join(command), flush=True)
     if not args.execute:
         return 0
@@ -109,14 +138,16 @@ def main():
     try:
         temporary = allocated_temporary(temporary)
         if args.stage == "corpus":
-            admitted_corpus(os.environ.get("RUSTPHP_VALID_CORPUS_DIRS"))
+            variable = "RUSTPHP_PYTHON_VALID_CORPUS_DIRS" if args.python else "RUSTPHP_VALID_CORPUS_DIRS"
+            admitted_corpus(os.environ.get(variable), PYTHON_EXTENSIONS if args.python else PHP_EXTENSIONS)
         if args.stage.startswith("oracle-"):
             admitted_corpus(os.environ.get("RUSTPHP_CORPUS_DIRS"), (".py",))
             python = os.environ.get("RUSTPHP_CORPUS_PYTHON")
             if not python or shutil.which(python) is None:
                 raise ValueError("set RUSTPHP_CORPUS_PYTHON to an existing explicitly provisioned interpreter")
         if args.stage == "fuzz":
-            admitted_corpus(str(ROOT/"qa/fuzz/corpus/python"))
+            seeds = "python" if args.python else "php"
+            admitted_corpus(str(ROOT/"qa/fuzz/corpus"/seeds), PYTHON_EXTENSIONS if args.python else PHP_EXTENSIONS)
     except ValueError as error:
         parser.error(str(error))
     cpus = sorted(os.sched_getaffinity(0))[:2]
@@ -128,7 +159,7 @@ def main():
     gate_directory = Path(tempfile.mkdtemp(prefix="quality-" + args.stage + "-",dir=temporary))
     environment = gate_environment(os.environ,gate_directory)
     if args.stage == "fuzz":
-        command = fuzz_arguments(command,gate_directory)
+        command = fuzz_arguments(command,gate_directory,args.python)
     print("isolated outputs: " + str(gate_directory),flush=True)
     print(shlex.join(command),flush=True)
     os.chdir(ROOT)
