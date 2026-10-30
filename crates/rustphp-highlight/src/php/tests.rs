@@ -225,17 +225,13 @@ fn garbage_never_panics() {
 #[test]
 fn phpdoc_scopes_keep_prose_comments_and_color_magic_method_type_slots() {
     let src="<?php\n/**\n * Résumé user@example.com.\n * @return User Plain description words\n * @method static Result build(User $user, ?Options $options = null) More prose\n * @param array{\n *   id: int, child: object{name:string}\n * } $rows Description\n * See {@link Vendor\\Thing::run()}\n */";
-    for ty in [
-        "User",
-        "Result",
-        "?Options",
-        "$user",
-        "$options",
-        "$rows",
-        "Vendor\\Thing::run()",
-    ] {
+    for ty in ["User", "Result", "?Options", "Vendor\\Thing::run()"] {
         has(src, ty, T::PhpDocIdentifier);
     }
+    for parameter in ["$user", "$options", "$rows"] {
+        has(src, parameter, T::PhpDocParameter);
+    }
+    has(src, "build", T::PhpDocMethod);
     let got = tags(src);
     assert!(got
         .iter()
