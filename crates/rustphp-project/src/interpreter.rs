@@ -1451,7 +1451,13 @@ mod probe_timeout_tests {
             .into_owned();
         let home = temp.path().join("home");
         let found = candidate_paths_in(None, &home, &|key| (key == "PATH").then(|| path.clone()));
+        #[cfg(feature = "python")]
         assert!(found.iter().any(|(p, _)| p == &real), "{found:?}");
+        #[cfg(not(feature = "python"))]
+        assert!(
+            found.is_empty(),
+            "Python candidate discovery is disabled: {found:?}"
+        );
         assert!(!found.iter().any(|(p, _)| p == &alias), "{found:?}");
         assert!(is_foreign_app_execution_alias(&alias));
         assert!(!is_foreign_app_execution_alias(&real));
