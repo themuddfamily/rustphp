@@ -161,6 +161,10 @@ impl IdeApp {
         self.gutter_actions.request = Some(request);
     }
     pub(super) fn gutter_actions_intent(&mut self, index: usize, intent: Intent) {
+        if intent.kind == Kind::MagentoDi {
+            self.magento_gutter_intent(index, intent.offset);
+            return;
+        }
         if let Kind::ReviewComment(id) = intent.kind {
             self.open_github_review_comment(index, id);
             return;
@@ -218,7 +222,7 @@ impl IdeApp {
                         .set_carets(vec![crate::editor::Caret::at(intent.offset)]);
                     self.open_intentions();
                 }
-                Kind::ReviewComment(_) => unreachable!(),
+                Kind::ReviewComment(_) | Kind::MagentoDi => unreachable!(),
             }
             #[cfg(feature = "python")]
             return;
@@ -266,7 +270,7 @@ impl IdeApp {
         }
         let tab = &self.tabs[index];
         let locations = match intent.kind {
-            Kind::ReviewComment(_) => return,
+            Kind::ReviewComment(_) | Kind::MagentoDi => return,
             Kind::QuickFix => {
                 if !analysis_jobs::current_quick_fixes(&tab.state)
                     .iter()
@@ -329,15 +333,31 @@ impl super::IdeApp {
                     && *version == state.doc.version()
             })
             .map(|(_, markers)| markers.as_slice());
-        let markers = php
+        let mut markers: Vec<crate::editor::view::GutterMarker> = php
             .unwrap_or_else(|| self.gutter_actions.markers_for(state))
             .iter()
             .map(|m| crate::editor::view::GutterMarker {
                 offset: m.offset,
                 has_super: !m.supers.is_empty(),
                 has_implementations: !m.implementations.is_empty(),
+                has_magento: false,
             })
             .collect();
+        if state.language == Language::Php {
+            for offset in self.magento_gutter.offsets_for(state) {
+                if let Some(marker) = markers.iter_mut().find(|m| m.offset == offset) {
+                    marker.has_magento = true;
+                } else {
+                    markers.push(crate::editor::view::GutterMarker {
+                        offset,
+                        has_super: false,
+                        has_implementations: false,
+                        has_magento: true,
+                    });
+                }
+            }
+            markers.sort_by_key(|m| m.offset);
+        }
         let mut fixes = super::gutter_actions::quick_fix_offsets(
             &state.doc,
             &super::analysis_jobs::current_quick_fixes(state),

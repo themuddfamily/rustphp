@@ -80,6 +80,7 @@ fn marker(offset: TextSize) -> GutterMarker {
         offset,
         has_super: true,
         has_implementations: true,
+        has_magento: false,
     }
 }
 
@@ -268,4 +269,50 @@ fn gutter_press_owns_drag_and_release_after_pointer_leaves_the_lane() {
     assert!(!events
         .iter()
         .any(|e| matches!(e, ViewEvent::GutterIntent(_))));
+}
+
+#[test]
+fn magento_lane_emits_only_di_intent_beside_breakpoint_run_and_hierarchy_controls() {
+    let ctx = context();
+    let mut state = EditorState::from_text("<?php class Target {}\n", Language::Php);
+    let mut view = EditorView::new(egui::Id::new("magento-gutter-actions"));
+    let mut marker = marker(TextSize::new(0));
+    marker.has_magento = true;
+    let markers = [marker];
+    let (shapes, _) = frame(&ctx, &mut state, &mut view, &markers, vec![], 0.0);
+    let rect = glyph(&shapes, "◆")[0];
+    assert!(rect.left() > glyph(&shapes, "↓")[0].right());
+    let before = state.carets.clone();
+    let source = state.doc.text();
+    let pos = rect.center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        &markers,
+        vec![egui::Event::PointerMoved(pos), button(true)],
+        0.1,
+    );
+    let (_, events) = frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        &markers,
+        vec![button(false)],
+        0.2,
+    );
+    assert!(events.iter().any(|e| matches!(e, ViewEvent::GutterIntent(i) if i.kind == super::super::gutter_actions::Kind::MagentoDi)));
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        ViewEvent::GutterClick(_) | ViewEvent::GutterRun(_) | ViewEvent::GutterContext(_)
+    )));
+    assert_eq!(state.carets, before);
+    assert_eq!(state.doc.text(), source);
+    assert!(!state.doc.can_undo());
 }

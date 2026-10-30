@@ -329,6 +329,7 @@ pub struct GutterMarker {
     pub offset: TextSize,
     pub has_super: bool,
     pub has_implementations: bool,
+    pub has_magento: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -715,7 +716,9 @@ pub fn show(
     } else {
         0.0
     };
-    let actions_w = if !view.review_comments.is_empty() {
+    let actions_w = if cfg.gutter_markers.iter().any(|m| m.has_magento) {
+        90.0
+    } else if !view.review_comments.is_empty() {
         72.0
     } else if cfg.gutter_markers.is_empty() && cfg.gutter_quick_fixes.is_empty() {
         0.0
@@ -1852,17 +1855,19 @@ pub fn show(
             }
             if !rendered_doc {
                 let marker = cfg.gutter_markers.iter().find(|m| m.offset <= state.doc.len() && state.doc.line_of(m.offset) == line);
+                let magento = cfg.gutter_markers.iter().find(|m| m.has_magento && m.offset <= state.doc.len() && state.doc.line_of(m.offset) == line);
                 // One offset per line in line order (`quick_fix_offsets`): a binary search per painted line.
                 let line_start = state.doc.line_range(line).start();
                 let quick = cfg.gutter_quick_fixes.get(cfg.gutter_quick_fixes.partition_point(|offset| *offset < line_start)).copied().filter(|offset| *offset <= state.doc.len() && state.doc.line_of(*offset) == line);
                 let review=view.review_comments.iter().find(|marker|marker.document==state.doc.identity()&&marker.version==state.doc.version()&&marker.offset<=state.doc.len()&&state.doc.line_of(marker.offset)==line);
                 for (lane, offset, kind) in [
                     (3,review.map(|marker|marker.offset),super::gutter_actions::Kind::ReviewComment(review.map(|marker|marker.id).unwrap_or_default())),
+                    (4, magento.map(|m|m.offset), super::gutter_actions::Kind::MagentoDi),
                     (0, quick, super::gutter_actions::Kind::QuickFix),
                     (1, marker.filter(|m| m.has_super).map(|m| m.offset), super::gutter_actions::Kind::Super),
                     (2, marker.filter(|m| m.has_implementations).map(|m| m.offset), super::gutter_actions::Kind::Implementations),
                 ] {
-                    let name=match lane{0=>"quickfix",1=>"super",2=>"implementations",_=>"review"};
+                    let name=match lane{0=>"quickfix",1=>"super",2=>"implementations",4=>"magento_di",_=>"review"};
                     if let Some(offset) = offset.filter(|_|super::preferences::gutter_visible(cfg.settings,name)) {
                         let rect = Rect::from_center_size(Pos2::new(gutter_rect.left() + annotation_w + color_preview_w + 9.0 + lane as f32 * 18.0, y), Vec2::new(16.0, line_h));
                         if ui.rect_contains_pointer(rect.intersect(ui.clip_rect()))
