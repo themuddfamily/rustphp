@@ -18,6 +18,8 @@ pub(crate) struct Symfony {
     model: Option<(PathBuf, SymfonyProject, std::time::Instant)>,
     job: Option<(PathBuf, u64, TaskHandle<SymfonyProject>)>,
     source_key: u64,
+    /// Container snapshot installed in the current native semantic database.
+    semantic_stamp: Option<(PathBuf, u64)>,
     /// `(document, version)` whose references were inspected.
     inspected: Option<(rustphp_text::DocumentId, u64)>,
     /// The "Run Symfony Command…" popup: filter, arguments.
@@ -35,6 +37,37 @@ fn is_symfony_document(path: &Path) -> bool {
 }
 
 impl IdeApp {
+    /// Refresh static sources before consulting the native database cache.
+    /// A missing/stale/disabled snapshot also removes the previous extension.
+    pub(super) fn sync_symfony_semantic_snapshot(&mut self) {
+        let stamp = self.symfony_project().and_then(|project| {
+            self.project
+                .as_ref()
+                .map(|owner| (owner.root.clone(), project.container.stamp))
+        });
+        if self.symfony.semantic_stamp != stamp {
+            self.symfony.semantic_stamp = stamp;
+            self.php_native.reset();
+        }
+    }
+
+    pub(super) fn symfony_semantic_extension(
+        &mut self,
+    ) -> Option<std::sync::Arc<dyn rustphp_semantic::php::PhpExtension>> {
+        self.sync_symfony_semantic_snapshot();
+        let (owner, stamp) = self.symfony.semantic_stamp.as_ref()?;
+        let (root, project, _) = self.symfony.model.as_ref()?;
+        if root != owner || project.container.stamp != *stamp {
+            return None;
+        }
+        Some(std::sync::Arc::new(
+            rustphp_semantic::php::symfony_di::SymfonyDi::new(
+                project.container.type_bindings(),
+                *stamp,
+            ),
+        ))
+    }
+
     fn symfony_settings(&mut self) -> Option<(PathBuf, SymfonySettings)> {
         let root = self.project.as_ref().map(|p| p.root.clone())?;
         if self
@@ -850,5 +883,75 @@ mod routing_snapshot_tests {
             .model
             .as_ref()
             .is_some_and(|(_, _, _)| app.symfony.source_key != changed_key));
+    }
+}
+
+#[cfg(test)]
+mod container_semantic_snapshot_tests {
+    use super::*;
+    use rustphp_semantic::php::{Callee, PhpType};
+
+    fn capture(app: &mut IdeApp, root: &Path, settings: &SymfonySettings) {
+        if let Some((_, _, job)) = app.symfony.job.take() {
+            job.cancel();
+        }
+        let (key, overlays) = app.symfony_source_snapshot(root, settings);
+        let project =
+            symfony::load_with_overlays(root, settings, Path::new("/php-must-not-run"), &overlays);
+        app.symfony.source_key = key;
+        app.symfony.model = Some((root.into(), project, std::time::Instant::now()));
+    }
+
+    fn lookup(db: &rustphp_semantic::php::PhpDb) -> Option<PhpType> {
+        db.extension_call_type(
+            &Callee::Method {
+                receiver: &PhpType::named("Psr\\Container\\ContainerInterface"),
+                name: "get",
+            },
+            Some("mailer"),
+            &[],
+        )
+    }
+
+    #[test]
+    fn container_overlay_and_disable_replace_the_cached_native_extension() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("config")).unwrap();
+        let config = root.path().join("config/services.yaml");
+        let text = "services:\n  mailer:\n    class: App\\MailA\n";
+        std::fs::write(&config, text).unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(root.path());
+        app.open_file(&config);
+        let config_tab = app.active.unwrap();
+        let settings = SymfonySettings {
+            enabled: Some(true),
+            use_console: false,
+            ..Default::default()
+        };
+        app.symfony.settings = Some((root.path().into(), settings.clone()));
+        capture(&mut app, root.path(), &settings);
+        let first = app.php_db();
+        assert_eq!(lookup(&first), Some(PhpType::named("App\\MailA")));
+        assert!(std::sync::Arc::ptr_eq(&first, &app.php_db()));
+
+        app.tabs[config_tab].state.apply_text_edits(
+            vec![(
+                TextRange::new(TextSize::new(0), TextSize::new(text.len() as u32)),
+                text.replace("MailA", "MailB"),
+            )],
+            "container overlay",
+        );
+        let pending = app.php_db();
+        assert!(!std::sync::Arc::ptr_eq(&first, &pending));
+        assert_eq!(lookup(&pending), None);
+        capture(&mut app, root.path(), &settings);
+        let changed = app.php_db();
+        assert_eq!(lookup(&changed), Some(PhpType::named("App\\MailB")));
+        let mut disabled = settings;
+        disabled.enabled = Some(false);
+        app.symfony.settings = Some((root.path().into(), disabled));
+        let without = app.php_db();
+        assert!(!std::sync::Arc::ptr_eq(&changed, &without));
+        assert_eq!(lookup(&without), None);
     }
 }

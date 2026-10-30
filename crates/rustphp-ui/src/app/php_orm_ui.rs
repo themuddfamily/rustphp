@@ -60,6 +60,9 @@ impl IdeApp {
         if let Some(m) = &self.orm_ui.meta {
             out.push(m.clone());
         }
+        if let Some(container) = self.symfony_semantic_extension() {
+            out.push(container);
+        }
         out
     }
 

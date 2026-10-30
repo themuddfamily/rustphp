@@ -80,6 +80,7 @@ impl IdeApp {
     /// The database for the current index, with the open PHP editors'
     /// unsaved text over the files on disk.
     pub(super) fn php_db(&mut self) -> Arc<PhpDb> {
+        self.sync_symfony_semantic_snapshot();
         // The trust state is part of the key: an untrusted project's
         // `.rustphp.meta.php` does not reach code insight.
         let trusted = !self.project_safe_mode();
