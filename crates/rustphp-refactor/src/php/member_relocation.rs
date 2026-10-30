@@ -65,16 +65,22 @@ fn selector(node: &PhpSyntaxNode) -> Option<rustphp_syntax::php::PhpSyntaxToken>
     sig_tokens(node).find(|token| token.text_range().start() >= separator.text_range().end())
 }
 
+/// Lexical source and destination class contexts for one member transfer.
+pub(super) struct RelocationClasses<'a> {
+    pub source: &'a str,
+    pub target: &'a str,
+}
+
 pub(super) fn relocate(
     ws: &PhpWorkspace,
     path: &Path,
     text: &str,
     member: &PhpSyntaxNode,
-    source: &str,
-    target: &str,
+    classes: RelocationClasses<'_>,
     names: &[String],
     body: bool,
 ) -> Result<String, String> {
+    let RelocationClasses { source, target } = classes;
     let source_info = ws.db.class(source).ok_or("Source class disappeared")?;
     let target_info = ws.db.class(target).ok_or("Target class disappeared")?;
     let root = ws

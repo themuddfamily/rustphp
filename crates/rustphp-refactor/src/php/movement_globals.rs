@@ -118,7 +118,7 @@ pub fn move_global_symbol_checked(
         return Err("Fix source syntax errors before moving a declaration".into());
     }
     let root = parse.syntax_node();
-    if root.text().to_string() != text.as_ref() {
+    if root.text() != text.as_ref() {
         return Err("The source changed while planning the move".into());
     }
     let mut baselines = BTreeMap::new();
@@ -288,8 +288,7 @@ pub fn move_global_symbol_checked(
         &source,
         &root,
         span,
-        old,
-        &new,
+        (old, &new),
         function,
         &mut moved_edits,
     )?;
@@ -510,8 +509,7 @@ pub fn move_global_symbol_checked(
     let mut warnings = vec!["Dynamic names and manual include/bootstrap paths require review; ordinary string text is unchanged".into()];
     register_composer(
         project,
-        &source,
-        target_file,
+        (&source, target_file),
         &mut edits,
         &mut baselines,
         &mut warnings,
@@ -794,11 +792,11 @@ fn rebind_docs(
     path: &Path,
     root: &PhpSyntaxNode,
     span: TextRange,
-    old: &str,
-    new: &str,
+    renamed: (&str, &str),
     function: bool,
     edits: &mut Vec<(TextRange, String)>,
 ) -> Result<(), String> {
+    let (old, new) = renamed;
     for token in root
         .descendants_with_tokens()
         .filter_map(|e| e.into_token())
@@ -904,10 +902,7 @@ fn rebind_docs(
             if tag == "see" && (doc[start..end].contains("://") || doc[start..end].contains('.')) {
                 continue;
             }
-            if doc[end..]
-                .trim_start()
-                .starts_with(|c| matches!(c, ':' | '|' | '&'))
-            {
+            if doc[end..].trim_start().starts_with([':', '|', '&']) {
                 return Err(
                     "Normalize spaced PHPDoc type operators before moving this declaration".into(),
                 );
@@ -1026,14 +1021,14 @@ fn inert_file(root: &PhpSyntaxNode) -> bool {
 
 fn register_composer(
     project: Option<&Path>,
-    source: &Path,
-    target: &Path,
+    files: (&Path, &Path),
     edits: &mut EditSet,
     baselines: &mut BTreeMap<PathBuf, Option<String>>,
     warnings: &mut Vec<String>,
     function: bool,
     inert: bool,
 ) -> Result<(), String> {
+    let (source, target) = files;
     let Some(project) = project else {
         warnings.push("No owning Composer project was found; register the destination in the project bootstrap".into());
         return Ok(());
