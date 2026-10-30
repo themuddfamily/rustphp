@@ -19,7 +19,7 @@ use rustphp_syntax::{
     },
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     path::{Path, PathBuf},
 };
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,7 +223,7 @@ fn view<'a>(p: &'a Project<'_>, name: &str) -> Option<&'a PathBuf> {
         }
         root = root.join("vendor").join(ns)
     }
-    let base = root.join(name.replace('.', '/'));
+    let base = root.join(name.replace('.', "/"));
     for suffix in [".blade.php", ".php", "/index.blade.php"] {
         let candidate = PathBuf::from(format!("{}{suffix}", base.display()));
         if let Some((path, _)) = p.templates.iter().find(|(path, _)| path == &candidate) {
