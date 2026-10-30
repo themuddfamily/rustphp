@@ -3171,5 +3171,6 @@
   "Filters, functions, tests//Filter": "Filters, functions, tests//Filter",
   "Filters, functions, tests//Function": "Filters, functions, tests//Function",
   "Filters, functions, tests//Test": "Filters, functions, tests//Test",
-  "Connection": "Connection"
+  "Connection": "Connection",
+  "PHPDoc": "PHPDoc"
 }
