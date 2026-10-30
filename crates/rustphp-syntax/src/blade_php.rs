@@ -36,10 +36,10 @@ impl Projection {
         let shift = TextSize::new(php.len() as u32);
         self.text.insert_str(6, php);
         for segment in &mut self.segments {
-            segment.php = segment.php + shift;
+            segment.php += shift;
         }
         for binding in &mut self.service_bindings {
-            binding.php = binding.php + shift;
+            binding.php += shift;
         }
         true
     }

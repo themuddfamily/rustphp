@@ -327,15 +327,21 @@ pub fn scopes(text: &str) -> Vec<Scope> {
     // Multiline type scopes must not recolor the comment's leading stars.
     let mut split = Vec::new();
     for scope in out {
-        let mut start = usize::from(scope.range.start());
+        let start = usize::from(scope.range.start());
         let end = usize::from(scope.range.end());
-        for at in start..end {
-            if normalized[at] != text.as_bytes()[at] {
-                emit(&mut split, start, at, scope.kind);
-                start = at + 1;
+        let mut part_start = start;
+        for (offset, (normalized_byte, original_byte)) in normalized[start..end]
+            .iter()
+            .zip(&text.as_bytes()[start..end])
+            .enumerate()
+        {
+            if normalized_byte != original_byte {
+                let at = start + offset;
+                emit(&mut split, part_start, at, scope.kind);
+                part_start = at + 1;
             }
         }
-        emit(&mut split, start, end, scope.kind);
+        emit(&mut split, part_start, end, scope.kind);
     }
     let mut out = split;
     out.sort_by_key(|s| (s.range.start(), std::cmp::Reverse(s.range.len())));
