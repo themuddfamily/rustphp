@@ -1,4 +1,4 @@
-//! Source-authoritative Python string injections. App owns intentions/fragment UI.
+//! Source-authoritative PHP/Python string injections. App owns intentions/fragment UI.
 use super::state::EditorState;
 use rustphp_core::{TextRange, TextSize};
 use rustphp_highlight::{HighlightTag, Span};
@@ -69,17 +69,25 @@ pub(crate) struct Injection {
     /// PHP host literals: their shape, interpolations and escapes.
     pub php: Option<std::sync::Arc<rustphp_analysis::php::injections::PhpInjection>>,
 }
-#[cfg(feature = "python")]
+pub(crate) const PHP_LANGUAGES: &[Language] = &[
+    Language::Sql,
+    Language::Regex,
+    Language::Html,
+    Language::JavaScript,
+    Language::Css,
+    Language::Json,
+    Language::Xml,
+    Language::XPath,
+];
 #[derive(Clone, Debug)]
 pub(crate) struct Temporary {
     path: Option<std::path::PathBuf>,
     document: DocumentId,
     version: u64,
+    host: super::state::Language,
     injection: Injection,
 }
-#[cfg(feature = "python")]
 impl Temporary {
-    #[cfg(feature = "python")]
     pub fn injection(&self) -> &Injection {
         &self.injection
     }
@@ -97,14 +105,45 @@ impl Temporary {
             path: state.path.clone(),
             document: state.doc.identity(),
             version: state.doc.version(),
+            host: state.language,
             injection,
         })
     }
-    #[cfg(feature = "python")]
+    pub fn php(state: &EditorState, caret: TextSize, language: Language) -> Result<Self, String> {
+        if !PHP_LANGUAGES.contains(&language) {
+            return Err(crate::i18n::tr_static("Choose a supported PHP injection language").into());
+        }
+        let source = state.doc.text();
+        if source.len() > MAX_SOURCE {
+            return Err(crate::i18n::tr_static("Injected host source is too large").into());
+        }
+        let php = rustphp_analysis::php::injections::target(&source, caret, language.name())
+            .ok_or(crate::i18n::tr_static(
+                "Caret must be inside a complete PHP string or heredoc",
+            ))?;
+        if usize::from(php.content.len()) > MAX_FRAGMENT {
+            return Err("Injected fragment is too large".into());
+        }
+        let injection = Injection {
+            literal: php.literal,
+            content: php.content,
+            language,
+            verbose: php.verbose,
+            php: Some(std::sync::Arc::new(php)),
+        };
+        Ok(Self {
+            path: state.path.clone(),
+            document: state.doc.identity(),
+            version: state.doc.version(),
+            host: state.language,
+            injection,
+        })
+    }
     pub fn current(&self, state: &EditorState) -> bool {
         self.document == state.doc.identity()
             && self.version == state.doc.version()
             && self.path == state.path
+            && self.host == state.language
     }
 }
 #[cfg(feature = "python")]
@@ -316,15 +355,24 @@ pub(crate) fn discover_php(
     preferences: &rustphp_settings::editor_pages::Preferences,
     path: Option<&std::path::Path>,
 ) -> Vec<Injection> {
+    discover_php_with_context(source, preferences, path, &Default::default())
+}
+pub(crate) fn discover_php_with_context(
+    source: &str,
+    preferences: &rustphp_settings::editor_pages::Preferences,
+    path: Option<&std::path::Path>,
+    facts: &rustphp_analysis::php::injections::ParameterLanguages,
+) -> Vec<Injection> {
     if source.len() > MAX_SOURCE || !preferences.injections_enabled {
         return vec![];
     }
     let parse = rustphp_syntax::php::parse(source);
-    rustphp_analysis::php::injections::discover(
+    rustphp_analysis::php::injections::discover_with_context(
         source,
         &parse.syntax_node(),
         &preferences.injection_rules,
         path,
+        facts,
     )
     .into_iter()
     .filter(|i| usize::from(i.content.len()) <= MAX_FRAGMENT)
@@ -618,18 +666,15 @@ impl Fragment {
     pub fn open(state: &EditorState, injection: Injection) -> Result<Self, String> {
         if let Some(php) = injection.php.clone() {
             let source = state.doc.text();
-            let current = discover_php(&source, &state.preferences, state.path.as_deref());
-            if !current
-                .iter()
-                .any(|i| i.literal == injection.literal && i.content == injection.content)
-            {
+            let current = state.php_contextual_injections();
+            if !current.iter().any(|i| i == &injection) {
                 return Err("Stale injected range".into());
             }
             let original = source
                 .get(usize::from(injection.literal.start())..usize::from(injection.literal.end()))
                 .ok_or("Stale injected range")?
                 .to_owned();
-            let text = rustphp_analysis::php::injections::decode(&source, &php);
+            let text = rustphp_analysis::php::injections::decode_runtime(&source, &php)?.text;
             return Ok(Self {
                 path: state.path.clone(),
                 document: state.doc.identity(),
