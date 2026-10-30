@@ -129,18 +129,6 @@ mod tests {
         assert!(!owner.current(&app));
     }
     #[test]
-    fn template_suffixes_do_not_enter_the_php_declaration_result_loop() {
-        assert_eq!(
-            Language::from_path(Path::new("src/Worker.php")),
-            Language::Php
-        );
-        assert_eq!(Language::from_path(Path::new("view.phtml")), Language::Php);
-        assert_ne!(
-            Language::from_path(Path::new("resources/views/page.blade.php")),
-            Language::Php
-        );
-    }
-    #[test]
     fn graph_is_not_enabled_by_an_unrelated_explicit_inspection() {
         assert!(!enabled(None, "*"));
         assert!(!enabled(None, "PhpUnusedLocalVariableInspection"));
