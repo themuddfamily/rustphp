@@ -447,7 +447,11 @@ pub fn unknown_references(
         .filter(|r| !r.name.is_empty() && !r.name.contains(['$', '{', '~']))
         .filter_map(|r| {
             let known = match r.kind {
-                RefKind::Route => project.route(&r.name).is_some() || project.routes.is_empty(),
+                RefKind::Route => {
+                    project.route_incomplete
+                        || project.route(&r.name).is_some()
+                        || project.routes.is_empty()
+                }
                 RefKind::Service => {
                     project.service(&r.name).is_some() || project.services.is_empty()
                 }

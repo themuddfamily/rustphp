@@ -16,7 +16,8 @@ const STALE: std::time::Duration = std::time::Duration::from_secs(120);
 pub(crate) struct Symfony {
     /// The model of a project root and when it was loaded.
     model: Option<(PathBuf, SymfonyProject, std::time::Instant)>,
-    job: Option<(PathBuf, TaskHandle<SymfonyProject>)>,
+    job: Option<(PathBuf, u64, TaskHandle<SymfonyProject>)>,
+    source_key: u64,
     /// `(document, version)` whose references were inspected.
     inspected: Option<(rustphp_text::DocumentId, u64)>,
     /// The "Run Symfony Command…" popup: filter, arguments.
@@ -28,7 +29,9 @@ fn is_symfony_document(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     rustphp_run::php::is_php_script(path)
         || name.ends_with(".twig")
-        || path.extension().is_some_and(|e| e == "yaml" || e == "yml")
+        || path
+            .extension()
+            .is_some_and(|e| e == "yaml" || e == "yml" || e == "xml")
 }
 
 impl IdeApp {
@@ -45,44 +48,114 @@ impl IdeApp {
         self.symfony.settings.clone()
     }
 
-    /// The Symfony model of the open project (`None` when it is not a
-    /// Symfony application, or the first load is still running).
+    fn symfony_source_snapshot(
+        &self,
+        root: &Path,
+        settings: &SymfonySettings,
+    ) -> (u64, Vec<(PathBuf, String)>) {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        root.hash(&mut hash);
+        self.project_safe_mode().hash(&mut hash);
+        serde_json::to_string(settings)
+            .unwrap_or_default()
+            .hash(&mut hash);
+        let mut overlays: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|tab| !tab.state.is_large_file())
+            .filter_map(|tab| {
+                let path = tab.state.path.as_ref()?;
+                // An explicitly imported route file may be outside the project.
+                // The backend admits overlays only within declared static targets.
+                if !is_symfony_document(path) {
+                    return None;
+                }
+                path.hash(&mut hash);
+                tab.state.doc.identity().hash(&mut hash);
+                tab.state.doc.version().hash(&mut hash);
+                Some((path.clone(), tab.state.doc.text()))
+            })
+            .collect();
+        overlays.sort_by(|a, b| a.0.cmp(&b.0));
+        (hash.finish(), overlays)
+    }
+    fn start_symfony_refresh(&mut self, root: PathBuf, settings: SymfonySettings, runtime: bool) {
+        if self.project_safe_mode() {
+            return;
+        }
+        let (key, overlays) = self.symfony_source_snapshot(&root, &settings);
+        if let Some((_, _, handle)) = self.symfony.job.take() {
+            handle.cancel();
+        }
+        let mut settings = settings;
+        // Project code runs only after an explicit runtime refresh click.
+        settings.use_console &= runtime;
+        let owner = root.clone();
+        let handle = TaskManager::global()
+            .task("Loading the Symfony application")
+            .spawn(move |progress| {
+                if progress.token().is_cancelled() {
+                    return Err(TaskError::Cancelled);
+                }
+                let project =
+                    symfony::load_with_overlays(&owner, &settings, Path::new("php"), &overlays);
+                if progress.token().is_cancelled() {
+                    return Err(TaskError::Cancelled);
+                }
+                Ok(project)
+            });
+        self.symfony.job = Some((root, key, handle));
+    }
+    /// One shared source snapshot feeds routes in completion, navigation,
+    /// unknown-reference inspections and Endpoints. No automatic console execution.
     pub(super) fn symfony_project(&mut self) -> Option<SymfonyProject> {
         let (root, settings) = self.symfony_settings()?;
         if !symfony::enabled(&root, &settings) || self.project_safe_mode() {
             return None;
         }
-        let fresh = self
-            .symfony
-            .model
-            .as_ref()
-            .is_some_and(|(owner, _, at)| owner == &root && at.elapsed() < STALE);
-        if !fresh && self.symfony.job.is_none() {
-            let php = PathBuf::from("php");
-            let owner = root.clone();
-            let handle = TaskManager::global()
-                .task("Loading the Symfony application")
-                .spawn(move |_| Ok(symfony::load(&owner, &settings, &php)));
-            self.symfony.job = Some((root.clone(), handle));
+        let (key, _) = self.symfony_source_snapshot(&root, &settings);
+        let fresh = self.symfony.model.as_ref().is_some_and(|(owner, _, at)| {
+            owner == &root && self.symfony.source_key == key && at.elapsed() < STALE
+        });
+        if !fresh
+            && self
+                .symfony
+                .job
+                .as_ref()
+                .is_none_or(|(owner, pending, _)| owner != &root || *pending != key)
+        {
+            self.start_symfony_refresh(root.clone(), settings, false);
         }
         self.symfony
             .model
             .as_ref()
-            .filter(|(owner, _, _)| owner == &root)
+            .filter(|(owner, _, _)| owner == &root && self.symfony.source_key == key)
             .map(|(_, project, _)| project.clone())
     }
 
     /// Per frame: a finished load, and the unknown-reference inspection of the active editor.
     pub(super) fn poll_symfony(&mut self) {
-        if let Some((root, handle)) = &mut self.symfony.job {
+        if let Some((root, source_key, handle)) = &mut self.symfony.job {
             if let Some(result) = handle.try_result() {
                 let root = root.clone();
+                let source_key = *source_key;
                 self.symfony.job = None;
+                let current = self.symfony_settings().map(|(owner, settings)| {
+                    (
+                        owner.clone(),
+                        self.symfony_source_snapshot(&owner, &settings).0,
+                    )
+                });
+                if current != Some((root.clone(), source_key)) {
+                    return;
+                }
                 match result {
                     Ok(project) => {
                         if let Some(error) = project.errors.first() {
                             log::warn!("Symfony: {error}");
                         }
+                        self.symfony.source_key = source_key;
                         self.symfony.model = Some((root, project, std::time::Instant::now()));
                         self.symfony.inspected = None;
                     }
@@ -106,12 +179,12 @@ impl IdeApp {
             self.tabs[index].state.doc.identity(),
             self.tabs[index].state.doc.version(),
         );
-        if self.symfony.inspected == Some(key) {
-            return;
-        }
         let Some(project) = self.symfony_project() else {
             return;
         };
+        if self.symfony.inspected == Some(key) {
+            return;
+        }
         self.symfony.inspected = Some(key);
         let templates = self
             .symfony_settings()
@@ -468,6 +541,40 @@ impl IdeApp {
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
+                ui.label(crate::i18n::tr_static("Routing environment"));
+                ui.text_edit_singleline(&mut settings.route_environment);
+                ui.end_row();
+                ui.label(crate::i18n::tr_static("Routing entrypoints"));
+                let mut entrypoints = settings.route_entrypoints.join("\n");
+                if ui.text_edit_multiline(&mut entrypoints).changed() {
+                    settings.route_entrypoints = entrypoints
+                        .lines()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                }
+                ui.end_row();
+                ui.label(crate::i18n::tr_static("Bundle import roots"));
+                let mut roots = settings
+                    .route_import_roots
+                    .iter()
+                    .map(|(name, path)| format!("{name}={path}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if ui.text_edit_multiline(&mut roots).changed() {
+                    settings.route_import_roots = roots
+                        .lines()
+                        .filter_map(|line| {
+                            let (name, path) = line.split_once('=')?;
+                            Some((
+                                name.trim().trim_start_matches('@').to_string(),
+                                path.trim().to_string(),
+                            ))
+                        })
+                        .collect();
+                }
+                ui.end_row();
                 ui.label(crate::i18n::tr_static("Console"));
                 ui.add(
                     egui::TextEdit::singleline(&mut settings.console)
@@ -518,6 +625,14 @@ impl IdeApp {
                 ui.label(crate::i18n::tr_static("Loading the application…"));
             }
             None => {}
+        }
+        if ui
+            .button(crate::i18n::tr_static("Refresh Symfony runtime metadata"))
+            .clicked()
+        {
+            if let Some((root, settings)) = self.symfony_settings() {
+                self.start_symfony_refresh(root, settings, true);
+            }
         }
         if ui
             .button(crate::i18n::tr_static("Reload the application model"))
@@ -601,5 +716,89 @@ mod tests {
         assert!(endpoint.file.is_file());
         assert_eq!(endpoint.params[0].name, "slug");
         assert_eq!(endpoint.line, 18);
+    }
+}
+
+#[cfg(test)]
+mod routing_snapshot_tests {
+    use super::*;
+    #[test]
+    fn xml_overlay_snapshot_feeds_completion_navigation_endpoints_and_invalidates_model() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("config")).unwrap();
+        std::fs::create_dir_all(root.path().join("src")).unwrap();
+        let config = root.path().join("config/routes.xml");
+        let xml="<routes>\n<route id=\"xml_route\" path=\"/xml/{id}\" methods=\"GET|HEAD\"/>\n</routes>";
+        std::fs::write(&config, xml).unwrap();
+        let caller = root.path().join("src/caller.php");
+        let code = "<?php $this->generateUrl('xml_route');";
+        std::fs::write(&caller, code).unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(root.path());
+        app.open_file(&config);
+        let config_tab = app.active.unwrap();
+        app.open_file(&caller);
+        let caller_tab = app.active.unwrap();
+        let settings = SymfonySettings {
+            enabled: Some(true),
+            use_console: false,
+            ..Default::default()
+        };
+        app.symfony.settings = Some((root.path().into(), settings.clone()));
+        let (key, overlays) = app.symfony_source_snapshot(root.path(), &settings);
+        let project = symfony::load_with_overlays(
+            root.path(),
+            &settings,
+            Path::new("/php-must-not-run"),
+            &overlays,
+        );
+        app.symfony.source_key = key;
+        app.symfony.model = Some((root.path().into(), project, std::time::Instant::now()));
+        let caret = code.find("xml_route").unwrap() + 3;
+        app.tabs[caller_tab]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(caret as u32))]);
+        assert!(app.open_symfony_completion(true));
+        assert!(app
+            .completion
+            .items
+            .iter()
+            .any(|item| item.label.to_string() == "xml_route"));
+        assert!(app.symfony_endpoints());
+        let endpoint = app
+            .endpoints_panel
+            .endpoints
+            .iter()
+            .find(|e| e.path == "/xml/{id}")
+            .unwrap();
+        assert_eq!(endpoint.methods, ["GET", "HEAD"]);
+        assert_eq!(endpoint.file, config);
+        assert_eq!(endpoint.params[0].name, "id");
+        assert!(app.symfony_navigation(TextSize::new(caret as u32)));
+        assert_eq!(
+            app.tabs[app.active.unwrap()].state.path.as_ref(),
+            Some(&config)
+        );
+        let changed = xml.replace("/xml/", "/unsaved/");
+        app.tabs[config_tab].state.apply_text_edits(
+            vec![(
+                TextRange::new(TextSize::new(0), TextSize::new(xml.len() as u32)),
+                changed,
+            )],
+            "fixture overlay",
+        );
+        let (changed_key, overlays) = app.symfony_source_snapshot(root.path(), &settings);
+        assert_ne!(key, changed_key);
+        let changed = symfony::load_with_overlays(
+            root.path(),
+            &settings,
+            Path::new("/php-must-not-run"),
+            &overlays,
+        );
+        assert_eq!(changed.route("xml_route").unwrap().path, "/unsaved/{id}");
+        assert!(app
+            .symfony
+            .model
+            .as_ref()
+            .is_some_and(|(_, _, _)| app.symfony.source_key != changed_key));
     }
 }

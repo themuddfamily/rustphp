@@ -4,6 +4,7 @@
 //! and the completion/navigation contexts in PHP, YAML and Twig-related code.
 pub mod context;
 pub mod extras;
+pub mod route_config;
 pub mod scan;
 
 use std::collections::BTreeMap;
@@ -25,6 +26,12 @@ pub struct SymfonySettings {
     pub templates: String,
     /// Run `bin/console` for routes and commands (else sources only).
     pub use_console: bool,
+    /// Source loader environment (default dev); never executes the Kernel.
+    pub route_environment: String,
+    /// Additional static entry files/directories/globs, relative or absolute.
+    pub route_entrypoints: Vec<String>,
+    /// Explicit @BundleAlias roots, relative to the project root or absolute.
+    pub route_import_roots: BTreeMap<String, String>,
 }
 
 impl Default for SymfonySettings {
@@ -35,6 +42,9 @@ impl Default for SymfonySettings {
             container_xml: String::new(),
             templates: String::new(),
             use_console: true,
+            route_environment: "dev".into(),
+            route_entrypoints: Vec::new(),
+            route_import_roots: BTreeMap::new(),
         }
     }
 }
@@ -162,6 +172,8 @@ pub struct Command {
 #[serde(default)]
 pub struct SymfonyProject {
     pub routes: Vec<Route>,
+    /// Dynamic/unavailable imports make absence unprovable in source mode.
+    pub route_incomplete: bool,
     pub services: Vec<Service>,
     pub parameters: BTreeMap<String, String>,
     pub commands: Vec<Command>,
@@ -209,7 +221,14 @@ pub fn console(
         .args(args)
         .arg("--no-interaction")
         .current_dir(root)
-        .env("APP_ENV", "dev")
+        .env(
+            "APP_ENV",
+            if settings.route_environment.is_empty() {
+                "dev"
+            } else {
+                &settings.route_environment
+            },
+        )
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|error| format!("Cannot run {}: {error}", php.display()))?;
@@ -282,8 +301,22 @@ pub fn commands_from_list_json(json: &str) -> Vec<Command> {
 /// enabled) and the sources, merged (sources add locations and anything the
 /// console does not know yet).
 pub fn load(root: &Path, settings: &SymfonySettings, php: &Path) -> SymfonyProject {
+    load_with_overlays(root, settings, php, &[])
+}
+/// Editor source snapshots include unsaved PHP, XML and YAML configuration.
+/// Callers must set use_console=false for automatic refreshes.
+pub fn load_with_overlays(
+    root: &Path,
+    settings: &SymfonySettings,
+    php: &Path,
+    overlays: &[(PathBuf, String)],
+) -> SymfonyProject {
     let mut project = SymfonyProject::default();
-    let sources = scan::scan_sources(root);
+    let mut sources = scan::scan_auxiliary_sources(root);
+    let inventory = route_config::load(root, settings, overlays);
+    sources.routes = inventory.routes;
+    project.route_incomplete = inventory.incomplete;
+    project.errors.extend(inventory.errors);
     // Services and parameters from the compiled container.
     if let Some(xml) = settings.container_path(root) {
         match std::fs::read_to_string(&xml) {
@@ -297,7 +330,10 @@ pub fn load(root: &Path, settings: &SymfonySettings, php: &Path) -> SymfonyProje
     }
     if settings.use_console {
         match console(php, root, settings, &["debug:router", "--format=json"]) {
-            Ok(json) => project.routes = routes_from_router_json(&json),
+            Ok(json) => {
+                project.routes = routes_from_router_json(&json);
+                project.route_incomplete = false;
+            }
             Err(error) => project.errors.push(error),
         }
         match console(php, root, settings, &["list", "--format=json"]) {
