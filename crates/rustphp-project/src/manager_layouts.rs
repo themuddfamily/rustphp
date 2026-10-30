@@ -12,6 +12,7 @@ use crate::Interpreter;
 /// non-venv base interpreter recorded in `.pdm-python`.
 pub const PDM_PEP582_KIND: &str = "pdm PEP 582";
 
+#[cfg(feature = "python")]
 fn read_toml(path: &Path) -> Option<toml::Value> {
     toml::from_str::<toml::Table>(&std::fs::read_to_string(path).ok()?)
         .ok()
@@ -38,6 +39,7 @@ pub fn normalize_project_name(name: &str) -> String {
 }
 
 /// `[project] name` of `root/pyproject.toml`, normalised.
+#[cfg(feature = "python")]
 pub fn project_name(root: &Path) -> Option<String> {
     read_toml(&root.join("pyproject.toml"))?
         .get("project")?
@@ -47,6 +49,7 @@ pub fn project_name(root: &Path) -> Option<String> {
         .filter(|n| !n.is_empty())
 }
 
+#[cfg(feature = "python")]
 fn is_venv_python(python: &Path) -> bool {
     python
         .parent()
@@ -57,6 +60,7 @@ fn is_venv_python(python: &Path) -> bool {
 /// The interpreter PDM selected for `root` (`.pdm-python`) with its kind:
 /// [`PDM_PEP582_KIND`] when the project has `__pypackages__` and the
 /// interpreter is not a virtual environment, otherwise `pdm venv`.
+#[cfg(feature = "python")]
 pub fn pdm_selected_python(root: &Path) -> Option<(PathBuf, &'static str)> {
     let text = std::fs::read_to_string(root.join(".pdm-python")).ok()?;
     let path = PathBuf::from(text.trim());
@@ -78,6 +82,7 @@ pub fn pdm_selected_python(root: &Path) -> Option<(PathBuf, &'static str)> {
 
 /// `root/__pypackages__/<X.Y>/lib` for `version`; without a version, the
 /// version of the cached `.pdm-python` probe, else the only version present.
+#[cfg(feature = "python")]
 pub fn pdm_pep582_library(root: &Path, version: Option<(u32, u32)>) -> Option<PathBuf> {
     let packages = root.join("__pypackages__");
     if !packages.is_dir() {
@@ -108,6 +113,7 @@ pub fn pdm_pep582_library(root: &Path, version: Option<(u32, u32)>) -> Option<Pa
 /// Adds the project's PEP 582 library to a probed interpreter's `sys.path`
 /// (before its site-packages) when it is the project's `.pdm-python` base
 /// interpreter; other interpreters are returned unchanged.
+#[cfg(feature = "python")]
 pub fn with_project_packages(mut interpreter: Interpreter, root: &Path) -> Interpreter {
     let Some((python, kind)) = pdm_selected_python(root) else {
         return interpreter;
@@ -142,6 +148,7 @@ pub fn with_project_packages(mut interpreter: Interpreter, root: &Path) -> Inter
 }
 
 /// Hatch's `config.toml`: `HATCH_CONFIG`, else the platform config directory.
+#[cfg(feature = "python")]
 fn hatch_config_file(home: &Path, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
     if let Some(path) = env("HATCH_CONFIG").filter(|p| !p.is_empty()) {
         return path.into();
@@ -160,6 +167,7 @@ fn hatch_config_file(home: &Path, env: &dyn Fn(&str) -> Option<String>) -> PathB
     dir.join("hatch/config.toml")
 }
 
+#[cfg(feature = "python")]
 fn expand_home(path: &str, home: &Path) -> PathBuf {
     match path.strip_prefix("~/").or(path.strip_prefix("~\\")) {
         Some(rest) => home.join(rest),
@@ -180,6 +188,7 @@ pub struct HatchStore {
 /// Hatch virtual-environment stores: `dirs.env.virtual` from the config
 /// (relative paths resolve against the project), then the data directory's
 /// `env/virtual` (`HATCH_DATA_DIR`, config `dirs.data`, platform default).
+#[cfg(feature = "python")]
 pub fn hatch_stores(
     project: Option<&Path>,
     home: &Path,
@@ -238,6 +247,7 @@ pub fn hatch_stores(
 /// Explicit environment paths of the project's Hatch environments:
 /// `[tool.hatch.envs.<name>] path` in `pyproject.toml` and `[envs.<name>] path`
 /// in `hatch.toml`, resolved against the project.
+#[cfg(feature = "python")]
 pub fn hatch_explicit_env_paths(project: &Path) -> Vec<PathBuf> {
     let mut tables = Vec::new();
     if let Some(v) = read_toml(&project.join("pyproject.toml")) {
@@ -279,6 +289,7 @@ pub fn hatch_explicit_env_paths(project: &Path) -> Vec<PathBuf> {
 }
 
 /// Whether `project` uses Hatch (a `[tool.hatch` table or `hatch.toml`).
+#[cfg(feature = "python")]
 pub fn is_hatch_project(project: &Path) -> bool {
     project.join("hatch.toml").is_file()
         || std::fs::read_to_string(project.join("pyproject.toml"))
@@ -288,6 +299,7 @@ pub fn is_hatch_project(project: &Path) -> bool {
 /// Hatch environment directories split into the project's own and the rest.
 /// The project's per-project folder matches its normalised `[project] name`
 /// (or, failing that, its directory name).
+#[cfg(feature = "python")]
 pub fn hatch_env_dirs(
     project: Option<&Path>,
     home: &Path,
@@ -341,6 +353,7 @@ pub fn hatch_env_dirs(
     (mine, others)
 }
 
+#[cfg(feature = "python")]
 fn sorted_dirs(dir: &Path) -> Vec<PathBuf> {
     let mut paths: Vec<_> = std::fs::read_dir(dir)
         .into_iter()
@@ -354,7 +367,7 @@ fn sorted_dirs(dir: &Path) -> Vec<PathBuf> {
     paths
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
 
@@ -420,9 +433,11 @@ mod tests {
             std::fs::copy(&config, xdg.join("hatch/config.toml")).unwrap();
             let env =
                 |key: &str| (key == "XDG_CONFIG_HOME").then(|| xdg.to_string_lossy().into_owned());
-            assert!(hatch_env_dirs(Some(&project), &home, &env)
-                .0
-                .contains(&mine_default));
+            assert!(
+                hatch_env_dirs(Some(&project), &home, &env)
+                    .0
+                    .contains(&mine_default)
+            );
         }
         // The candidate list labels the project's envs `hatch venv`.
         let found = crate::interpreter::candidate_paths_in(Some(&project), &home, &|key: &str| {
@@ -467,9 +482,11 @@ mod tests {
             vec![project.join(".hatch/rel-proj")]
         );
         // Without a project a relative store has no anchor.
-        assert!(hatch_stores(None, &home, &env)
-            .iter()
-            .all(|s| s.dir.is_absolute() && !s.dir.ends_with(".hatch")));
+        assert!(
+            hatch_stores(None, &home, &env)
+                .iter()
+                .all(|s| s.dir.is_absolute() && !s.dir.ends_with(".hatch"))
+        );
     }
 
     #[test]
@@ -520,5 +537,68 @@ mod tests {
         let model = crate::ProjectModel::default();
         let pp = crate::env::pythonpath_for(&project, &model, false, false, None).unwrap();
         assert_eq!(PathBuf::from(pp), lib);
+    }
+}
+
+// Keep shared discovery call sites source-compatible without reading Python
+// configuration, walking environment stores, or consulting environment callbacks.
+#[cfg(not(feature = "python"))]
+pub fn project_name(_: &Path) -> Option<String> {
+    None
+}
+#[cfg(not(feature = "python"))]
+pub fn pdm_selected_python(_: &Path) -> Option<(PathBuf, &'static str)> {
+    None
+}
+#[cfg(not(feature = "python"))]
+pub fn pdm_pep582_library(_: &Path, _: Option<(u32, u32)>) -> Option<PathBuf> {
+    None
+}
+#[cfg(not(feature = "python"))]
+pub fn with_project_packages(interpreter: Interpreter, _: &Path) -> Interpreter {
+    interpreter
+}
+#[cfg(not(feature = "python"))]
+pub fn hatch_stores(
+    _: Option<&Path>,
+    _: &Path,
+    _: &dyn Fn(&str) -> Option<String>,
+) -> Vec<HatchStore> {
+    Vec::new()
+}
+#[cfg(not(feature = "python"))]
+pub fn hatch_explicit_env_paths(_: &Path) -> Vec<PathBuf> {
+    Vec::new()
+}
+#[cfg(not(feature = "python"))]
+pub fn is_hatch_project(_: &Path) -> bool {
+    false
+}
+#[cfg(not(feature = "python"))]
+pub fn hatch_env_dirs(
+    _: Option<&Path>,
+    _: &Path,
+    _: &dyn Fn(&str) -> Option<String>,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    (Vec::new(), Vec::new())
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod feature_off_tests {
+    use super::*;
+    #[test]
+    fn discovery_never_consults_environment_callbacks() {
+        let project = Path::new(".");
+        let env = |_: &str| -> Option<String> { panic!("Python discovery callback") };
+        assert!(hatch_stores(Some(project), project, &env).is_empty());
+        assert_eq!(
+            hatch_env_dirs(Some(project), project, &env),
+            (vec![], vec![])
+        );
+        assert!(hatch_explicit_env_paths(project).is_empty());
+        assert!(!is_hatch_project(project));
+        assert_eq!(project_name(project), None);
+        assert_eq!(pdm_selected_python(project), None);
+        assert_eq!(pdm_pep582_library(project, Some((3, 12))), None);
     }
 }

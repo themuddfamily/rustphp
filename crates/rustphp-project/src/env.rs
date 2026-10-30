@@ -3,7 +3,9 @@
 //! Inherited values are explicit inputs: the caller reads its process environment
 //! and retains responsibility for run-configuration overrides.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(feature = "python")]
+use std::path::PathBuf;
 
 use crate::{Interpreter, ProjectModel};
 
@@ -11,6 +13,7 @@ use crate::{Interpreter, ProjectModel};
 /// `__pypackages__` library, then inherited `PYTHONPATH`. Content roots retain their model order; source and test roots
 /// are sorted together. Values are displayed and joined without deduplication,
 /// normalization or splitting the inherited value.
+#[cfg(feature = "python")]
 pub fn pythonpath_for(
     root: &Path,
     model: &ProjectModel,
@@ -98,6 +101,7 @@ pub fn terminal_env(
 /// Environment that activates the selected interpreter's virtualenv in new shells.
 /// The interpreter directory is prepended even when inherited `PATH` is empty.
 /// Non-virtualenv interpreters and a missing selection produce no overrides.
+#[cfg(feature = "python")]
 pub fn venv_env(interpreter: Option<&Interpreter>, inherited_path: &str) -> Vec<(String, String)> {
     let mut env = Vec::new();
     if let Some(i) = interpreter {
@@ -148,7 +152,7 @@ pub fn venv_env(interpreter: Option<&Interpreter>, inherited_path: &str) -> Vec<
     env
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod manager_environment_tests {
     use super::*;
     #[test]
@@ -163,13 +167,62 @@ mod manager_environment_tests {
             kind: "Conda".into(),
         };
         let environment = terminal_env(true, Some(&interpreter), "/existing/bin");
-        assert!(environment
-            .iter()
-            .any(|(key, value)| key == "CONDA_PREFIX" && value == "/envs/base"));
-        assert!(environment
-            .iter()
-            .any(|(key, value)| key == "PATH" && value.ends_with("/existing/bin")));
+        assert!(
+            environment
+                .iter()
+                .any(|(key, value)| key == "CONDA_PREFIX" && value == "/envs/base")
+        );
+        assert!(
+            environment
+                .iter()
+                .any(|(key, value)| key == "PATH" && value.ends_with("/existing/bin"))
+        );
         assert!(!environment.iter().any(|(key, _)| key == "VIRTUAL_ENV"));
         assert!(terminal_env(false, Some(&interpreter), "/existing/bin").is_empty());
+    }
+}
+
+/// Python import-path construction is unavailable in native PHP builds.
+#[cfg(not(feature = "python"))]
+pub fn pythonpath_for(
+    _: &Path,
+    _: &ProjectModel,
+    _: bool,
+    _: bool,
+    _: Option<&str>,
+) -> Option<String> {
+    None
+}
+/// Native PHP builds never activate Python/Conda environments.
+#[cfg(not(feature = "python"))]
+pub fn venv_env(_: Option<&Interpreter>, _: &str) -> Vec<(String, String)> {
+    Vec::new()
+}
+#[cfg(all(test, not(feature = "python")))]
+mod feature_off_tests {
+    use super::*;
+    #[test]
+    fn python_paths_and_terminal_activation_are_inert() {
+        let interpreter = Interpreter {
+            path: "/env/bin/python".into(),
+            prefix: "/env".into(),
+            kind: "Conda".into(),
+            is_venv: true,
+            version: "3.12".into(),
+            sys_path: Vec::new(),
+            platform: "linux".into(),
+        };
+        assert_eq!(
+            pythonpath_for(
+                Path::new("."),
+                &ProjectModel::default(),
+                true,
+                true,
+                Some("/inherited")
+            ),
+            None
+        );
+        assert!(venv_env(Some(&interpreter), "/bin").is_empty());
+        assert!(terminal_env(true, Some(&interpreter), "/bin").is_empty());
     }
 }
