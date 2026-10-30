@@ -132,10 +132,10 @@ mod tests {
         let pool = background_pool().expect("a pool");
         assert_eq!(
             pool.current_num_threads(),
-            std::thread::available_parallelism()
-                .map_or(2, |n| n.get())
-                .saturating_sub(1)
-                .max(1)
+            background_threads(
+                std::env::var("RUSTPHP_BACKGROUND_THREADS").ok().as_deref(),
+                std::thread::available_parallelism().map_or(2, |n| n.get()),
+            )
         );
         // Parallel work inside runs on the pool's named threads.
         let names: Vec<String> = in_background_pool(|| {
