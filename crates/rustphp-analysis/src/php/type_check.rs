@@ -5,10 +5,10 @@
 //! methods (parameter contravariance, return covariance, required
 //! parameters, static-ness).
 //!
-//! Only native (declared) types are contracts here; values are judged by
-//! their inferred types, `null` members of a value's type are ignored
-//! unless the value is exactly `null` (narrowing is not tracked
-//! everywhere), and nothing is reported when either side is vague.
+//! Native declarations and compatible PHPDoc refinements are contracts.
+//! Every proven member of an input union must fit its target; nullable
+//! members remain visible unless current flow has proved them absent.
+//! Vague values retain the existing conservative diagnostic suppression.
 
 #[path = "offset_access.rs"]
 mod offset_access;
@@ -266,7 +266,7 @@ impl Cx<'_> {
                 let param = func
                     .params()
                     .find(|p| p.name().as_deref() == Some(name.as_str()))?;
-                if param.by_ref() || param.is_variadic() {
+                if param.is_variadic() {
                     return None;
                 }
                 let ty = param.ty();
@@ -350,7 +350,7 @@ impl Cx<'_> {
                     return Some(refined);
                 }
                 let declared = declared?;
-                if param.default().is_some_and(|d| {
+                let declared = if param.default().is_some_and(|d| {
                     d.syntax()
                         .text()
                         .to_string()
@@ -360,6 +360,17 @@ impl Cx<'_> {
                     PhpType::nullable(declared)
                 } else {
                     declared
+                };
+                // A nullable declaration must not reintroduce null after a
+                // guard. Only use live facts that are a proven native subtype;
+                // mixed/unresolved facts never assert a narrowing.
+                let flow = self.type_of(node).filter(|flow| {
+                    flow.is_known() && self.assignable(flow, &declared, true) == Some(true)
+                });
+                if param.by_ref() {
+                    flow?
+                } else {
+                    flow.unwrap_or(declared)
                 }
             }
             N::PropertyFetch => {
@@ -388,8 +399,14 @@ impl Cx<'_> {
                 } else {
                     native?
                 };
-                // Typed properties may be uninitialised/unset; a nullable
-                // declared type keeps its null member.
+                // Keep nullable declarations unless the actual read has a
+                // proven narrower flow type (for example inside a null guard).
+                let ty = self
+                    .type_of(node)
+                    .filter(|flow| {
+                        flow.is_known() && self.assignable(flow, &ty, true) == Some(true)
+                    })
+                    .unwrap_or(ty);
                 match ty {
                     PhpType::SelfType => PhpType::named(member.class.fqn.clone()),
                     other => other,
@@ -413,27 +430,11 @@ impl Cx<'_> {
         Some(ty)
     }
 
-    /// Whether a value of type `value` may be accepted where `target` is
-    /// declared: lenient over the value's union members (a mismatch needs
-    /// every member to mismatch; `null` alone counts only for a plain `null`).
+    /// Input compatibility is a subset relation: every possible value member
+    /// must fit at least one target member. Share the relation used for native,
+    /// generic, collection and callable compatibility rather than dropping null.
     fn accepts(&self, value: &PhpType, target: &PhpType, strict: bool) -> Option<bool> {
-        let members = value.members();
-        if members.len() == 1 {
-            return self.assignable(value, target, strict);
-        }
-        let mut all_false = true;
-        for m in members.iter().filter(|m| !matches!(m, PhpType::Null)) {
-            match self.assignable(m, target, strict) {
-                Some(true) => return Some(true),
-                Some(false) => {}
-                None => all_false = false,
-            }
-        }
-        if all_false {
-            Some(false)
-        } else {
-            None
-        }
+        self.assignable(value, target, strict)
     }
 
     pub(super) fn type_checks(&mut self, node: &PhpSyntaxNode) {
@@ -510,16 +511,17 @@ impl Cx<'_> {
             self.db
                 .dependent_call_context_at(&callee.location, receiver.as_ref(), node, &actual);
         let strict = strict_types(&self.root);
+        let Some(arguments) = checked_arguments(&args) else {
+            return;
+        };
         let mut position = 0usize;
-        for arg in args.args() {
-            if arg.is_spread() {
-                return;
-            }
-            let param = match arg.name() {
-                Some(name) => {
-                    let name = name.name();
-                    sig.params.iter().find(|p| p.name == name)
-                }
+        for arg in arguments {
+            let param = match arg.name {
+                Some(name) => sig
+                    .params
+                    .iter()
+                    .find(|p| p.name == name)
+                    .or_else(|| sig.params.last().filter(|p| p.variadic)),
                 None => {
                     let p = sig
                         .params
@@ -530,16 +532,23 @@ impl Cx<'_> {
                 }
             };
             let Some(param) = param else { continue };
-            let (Some(target), Some(value)) = (
-                param.refinement.clone().or_else(|| param.ty.clone()),
-                arg.value(),
-            ) else {
+            let Some(target) = param.refinement.clone().or_else(|| param.ty.clone()) else {
                 continue;
             };
-            if param.by_ref {
+            let value = arg.value;
+            // The existing dependent context binds the original ArgList. Do
+            // not claim dependent contracts from a newly flattened pack until
+            // that context can prove the same expansion.
+            if target.contains_dependent() && args.args().any(|a| a.is_spread()) {
                 continue;
             }
-            let Some(ty) = self.value_type(value.syntax()) else {
+            // Internal by-reference parameters can be output-only; their
+            // stub input type is not proof of a required entry value. Native
+            // user declarations, however, check references on call entry too.
+            if param.by_ref && sig.in_stubs {
+                continue;
+            }
+            let Some(ty) = self.value_type(&value) else {
                 continue;
             };
             let target = self.db.evaluate_dependent_type(&target, &context);
@@ -557,7 +566,7 @@ impl Cx<'_> {
             if self.accepts(&checked, &target, strict) == Some(false) {
                 self.problem(
                     ARGUMENT_TYPE,
-                    value.syntax().text_range(),
+                    value.text_range(),
                     format!(
                         "Expected parameter of type '{}', '{}' provided",
                         show(&target),
@@ -1000,3 +1009,122 @@ mod float_contract_tests;
 #[cfg(test)]
 #[path = "enum_case_contract_tests.rs"]
 mod enum_case_contract_tests;
+
+struct CheckedArgument {
+    name: Option<String>,
+    value: PhpSyntaxNode,
+}
+
+/// A dynamic pack can change all subsequent binding positions. Expand only
+/// bounded literal arrays with proven PHP keys; preserve insertion order and
+/// duplicate-key replacement. No inferred iterable shape is assumed exact.
+fn checked_arguments(args: &ast::ArgList) -> Option<Vec<CheckedArgument>> {
+    let mut result = Vec::new();
+    let mut named = std::collections::BTreeSet::new();
+    let mut saw_named = false;
+    for arg in args.args() {
+        let value = arg.value()?;
+        let items = if arg.is_spread() {
+            let Some(pack) = literal_pack(value.syntax(), 0) else {
+                break;
+            };
+            pack.into_iter()
+                .map(|(key, value)| CheckedArgument {
+                    name: match key {
+                        PackKey::Integer(_) => None,
+                        PackKey::Name(name) => Some(name),
+                    },
+                    value,
+                })
+                .collect()
+        } else {
+            vec![CheckedArgument {
+                name: arg.name().map(|name| name.name()),
+                value: value.syntax().clone(),
+            }]
+        };
+        for argument in items {
+            if let Some(name) = &argument.name {
+                if !named.insert(name.clone()) {
+                    return None;
+                }
+                saw_named = true;
+            } else if saw_named {
+                return None;
+            }
+            result.push(argument);
+            if result.len() > 256 {
+                return None;
+            }
+        }
+    }
+    Some(result)
+}
+#[derive(PartialEq, Eq)]
+enum PackKey {
+    Integer(i64),
+    Name(String),
+}
+fn literal_pack(node: &PhpSyntaxNode, depth: usize) -> Option<Vec<(PackKey, PhpSyntaxNode)>> {
+    if depth > 8 {
+        return None;
+    }
+    if kind(node) == Some(N::ParenExpr) {
+        return literal_pack(&node.first_child()?, depth + 1);
+    }
+    let array = ast::ArrayExpr::cast(node.clone())?;
+    let mut items: Vec<(PackKey, PhpSyntaxNode)> = Vec::new();
+    let mut next = 0i64;
+    for item in array.items() {
+        let value = item.value()?;
+        let values = if item.is_spread() {
+            literal_pack(value.syntax(), depth + 1)?
+                .into_iter()
+                .map(|(key, value)| {
+                    (
+                        match key {
+                            PackKey::Integer(_) => None,
+                            name => Some(name),
+                        },
+                        value,
+                    )
+                })
+                .collect()
+        } else {
+            let key = match item.key() {
+                None => None,
+                Some(expr) => Some(match rustphp_semantic::php::model::literal_type(&expr) {
+                    PhpType::IntLiteral(value) if value >= 0 => PackKey::Integer(value),
+                    PhpType::StringLiteral(value) => {
+                        match value.parse::<i64>().ok().filter(|n| n.to_string() == value) {
+                            Some(value) if value >= 0 => PackKey::Integer(value),
+                            Some(_) => return None, // negative auto-index semantics vary by PHP version
+                            None => PackKey::Name(value),
+                        }
+                    }
+                    _ => return None,
+                }),
+            };
+            vec![(key, value.syntax().clone())]
+        };
+        for (key, value) in values {
+            let key = key.unwrap_or(PackKey::Integer(next));
+            if let PackKey::Integer(index) = &key {
+                next = next.max(index.checked_add(1)?);
+            }
+            if let Some(existing) = items.iter_mut().find(|(existing, _)| existing == &key) {
+                existing.1 = value;
+            } else {
+                items.push((key, value));
+            }
+            if items.len() > 256 {
+                return None;
+            }
+        }
+    }
+    Some(items)
+}
+
+#[cfg(test)]
+#[path = "nullable_contract_tests.rs"]
+mod nullable_contract_tests;
