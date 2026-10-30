@@ -179,3 +179,14 @@ fn scoped_paths_do_not_escape_or_expand_ambiguous_configuration() {
         Path::new("/p/Modules/Shop/Tests/HomeTest.php")
     ));
 }
+
+#[test]
+fn scoped_configuration_chain_hooks_keep_their_declared_receiver() {
+    let code="<?php pest()->extend(Tests\\TestCase::class)->in('Elsewhere')->beforeEach(function(){ $this->get('/'); });";
+    let db = database(code, "<?php");
+    // The hook is bound to the chain's selected tests, not HomeTest.php.
+    assert_eq!(
+        context(&db, "function()").unwrap().this_type,
+        Some(PhpType::named("Tests\\TestCase"))
+    );
+}

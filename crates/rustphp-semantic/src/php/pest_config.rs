@@ -189,6 +189,20 @@ pub(super) fn context(db: &PhpDb, project: &Path, path: &Path) -> Option<PhpType
             selected.extend(binding.classes);
         }
     }
+    selected_type(db, selected)
+}
+pub(super) fn chain_context(
+    db: &PhpDb,
+    root: &PhpSyntaxNode,
+    node: &PhpSyntaxNode,
+) -> Option<PhpType> {
+    let binding = chain(db, root, node)?;
+    if binding.dynamic {
+        return None;
+    }
+    selected_type(db, binding.classes)
+}
+fn selected_type(db: &PhpDb, selected: Vec<String>) -> Option<PhpType> {
     let mut base = None;
     let mut traits = Vec::new();
     for name in selected {

@@ -80,7 +80,7 @@ impl PhpExtension for Pest {
             })
         });
         let method_hook = position == 0
-            && ast::MethodCall::cast(call).is_some_and(|c| {
+            && ast::MethodCall::cast(call.clone()).is_some_and(|c| {
                 matches!(
                     c.name().map(|n| n.text().to_ascii_lowercase()).as_deref(),
                     Some("beforeeach" | "aftereach")
@@ -89,7 +89,11 @@ impl PhpExtension for Pest {
         if !allowed && !method_hook {
             return None;
         }
-        let ty = config::context(db, &self.root, path)?;
+        let ty = if method_hook {
+            config::chain_context(db, &root, &call)?
+        } else {
+            config::context(db, &self.root, path)?
+        };
         Some(FunctionContext {
             this_type: Some(ty),
             parameters: dataset_parameters(db, &root, function),
