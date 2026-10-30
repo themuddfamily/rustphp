@@ -55,6 +55,7 @@ pub(super) struct DatabaseWorkspace {
     pub scope_path: String,
     pub script_path: String,
     pub parameters: BTreeMap<String, String>,
+    pub(super) pending_query: Option<super::query_parameters::PendingQuery>,
     pub param_name: String,
     pub url_text: String,
     pub param_value: String,
@@ -143,6 +144,7 @@ impl DatabaseWorkspace {
             return;
         }
         self.native.project_changed();
+        self.pending_query = None;
         for mut owner in self.owners.drain(..) {
             owner.owner.stop();
             self.retired.push(owner);
@@ -370,6 +372,9 @@ impl DatabaseWorkspace {
             return;
         }
         self.last_error.clear();
+        if matches!(&request, Request::Query { .. } | Request::Explain(_)) {
+            self.pending_query = None;
+        }
         if matches!(&request, Request::Submit(_)) && self.change_owner != self.active {
             self.last_error = "Pending changes belong to another captured console".into();
             return;
@@ -466,6 +471,7 @@ impl DbPanel {
         self.workspace.admitted = allowed;
         if !allowed {
             self.workspace.native.stop_all();
+            self.workspace.pending_query = None;
         }
     }
     pub(crate) fn poll_database(&mut self) {
@@ -533,6 +539,7 @@ impl DbPanel {
     }
     pub(crate) fn stop_all_database(&mut self) {
         self.workspace.native.stop_all();
+        self.workspace.pending_query = None;
         for c in self
             .workspace
             .owners
@@ -821,6 +828,7 @@ impl DbPanel {
             w.pending_ui(ui);
             w.design_ui(ui);
         }
+        w.query_parameters_ui(ui);
         if !w.last_error.is_empty() {
             ui.colored_label(egui::Color32::LIGHT_RED, &w.last_error);
         }
@@ -854,6 +862,9 @@ impl DbPanel {
         path: Option<&Path>,
         sql: String,
     ) -> Result<(), String> {
+        if !self.workspace.admitted {
+            return Err("Trust the project before executing database requests".into());
+        }
         let source = path
             .and_then(|p| self.workspace.model.scope(p))
             .map(|s| s.source)
@@ -878,7 +889,18 @@ impl DbPanel {
         console.sql = sql.clone();
         self.show_console = true;
         self.workspace.table = None;
-        self.workspace.execute(sql);
+        self.workspace.pending_query = None;
+        let pending = super::query_parameters::PendingQuery::capture(
+            sql.clone(),
+            configuration,
+            console.owner.id,
+        )?;
+        if let Some(pending) = pending {
+            self.workspace.pending_query = Some(pending);
+            self.workspace.last_error.clear();
+        } else {
+            self.workspace.execute(sql);
+        }
         if self.workspace.last_error.is_empty() {
             Ok(())
         } else {

@@ -4,6 +4,8 @@ use anyhow::{bail, Result};
 use std::collections::BTreeMap;
 #[path = "laravel_config.rs"]
 mod laravel_config;
+#[path = "query_parameters.rs"]
+pub mod query_parameters;
 /// Substitute user parameters only outside quoted strings, identifiers and comments.
 /// Values are explicit SQL literals, never identifiers or statement fragments.
 pub fn bind_user_parameters(
