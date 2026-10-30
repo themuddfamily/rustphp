@@ -1,0 +1,18 @@
+{
+  "definitions": {
+    "legacy.mailer": {
+      "class": "App\\RuntimeMailer",
+      "public": false,
+      "synthetic": false,
+      "lazy": false,
+      "shared": true,
+      "abstract": false,
+      "autowire": false,
+      "autoconfigure": false,
+      "file": null,
+      "tags": []
+    }
+  },
+  "aliases": [],
+  "services": []
+}

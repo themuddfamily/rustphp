@@ -126,6 +126,37 @@ impl IdeApp {
             return;
         }
         let (key, overlays) = self.symfony_source_snapshot(&root, &settings);
+        let previous = runtime
+            .then(|| {
+                self.symfony
+                    .model
+                    .as_ref()
+                    .filter(|(owner, _, _)| owner == &root && self.symfony.source_key == key)
+                    .and_then(|(_, project, _)| project.runtime_container.clone())
+            })
+            .flatten();
+        let mut editor_inputs = symfony::container_json::EditorInputs::default();
+        if runtime {
+            for tab in &self.tabs {
+                if let Some(path) = tab
+                    .state
+                    .path
+                    .as_ref()
+                    .filter(|path| is_symfony_document(path))
+                {
+                    editor_inputs.dirty |= tab.state.doc.is_modified();
+                    if !tab.state.is_large_file() {
+                        match tab.state.doc.to_bytes() {
+                            Ok(bytes) => {
+                                editor_inputs.record(path, &bytes, tab.state.doc.is_modified())
+                            }
+                            Err(_) => editor_inputs.dirty = true,
+                        }
+                    }
+                }
+            }
+        }
+
         if let Some((_, _, handle)) = self.symfony.job.take() {
             handle.cancel();
         }
@@ -135,8 +166,8 @@ impl IdeApp {
         let mut launches = Vec::new();
         if runtime {
             let registry = self.php_registry();
-            for args in [["debug:router", "--format=json"], ["list", "--format=json"]] {
-                match symfony::runtime::prepare(&root, &settings, &args, &registry) {
+            for args in symfony::runtime::refresh_commands() {
+                match symfony::runtime::prepare(&root, &settings, args, &registry) {
                     Ok(launch) => launches.push(launch),
                     Err(error) => {
                         self.set_status(format!("Symfony: {error}"));
@@ -153,12 +184,19 @@ impl IdeApp {
                     return Err(TaskError::Cancelled);
                 }
                 let mut launches = launches.into_iter();
-                let project = symfony::load_with_console(&owner, &settings, &overlays, |_args| {
-                    let launch = launches
-                        .next()
-                        .ok_or("No captured Symfony runtime launch")?;
-                    symfony::runtime::capture(launch, &owner, progress.token())
-                });
+                let project = symfony::load_with_console_and_container(
+                    &owner,
+                    &settings,
+                    &overlays,
+                    previous,
+                    Some(editor_inputs),
+                    |_args| {
+                        let launch = launches
+                            .next()
+                            .ok_or("No captured Symfony runtime launch")?;
+                        symfony::runtime::capture(launch, &owner, progress.token())
+                    },
+                );
                 if progress.token().is_cancelled() {
                     return Err(TaskError::Cancelled);
                 }

@@ -1,0 +1,21 @@
+{
+  "definitions": {
+    ".service_locator.demo": {
+      "class": "Symfony\\Component\\DependencyInjection\\ServiceLocator",
+      "public": false,
+      "synthetic": false,
+      "lazy": false,
+      "shared": true,
+      "abstract": false,
+      "autowire": false,
+      "autoconfigure": false,
+      "deprecated": false,
+      "arguments": {"$factories": {"mailer": {"type": "service", "id": "mailer"}}},
+      "file": null,
+      "tags": [{"name": "container.service_locator", "parameters": []}],
+      "usages": []
+    }
+  },
+  "aliases": {".mailer_alias": {"service": "private.mailer", "public": false}},
+  "services": []
+}

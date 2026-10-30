@@ -2,6 +2,7 @@
 //! services, parameters and console commands of the application (from the
 //! compiled container XML dump, `bin/console` JSON output and the sources),
 //! and the completion/navigation contexts in PHP, YAML and Twig-related code.
+pub mod container_json;
 pub mod context;
 pub mod extras;
 pub mod route_config;
@@ -192,6 +193,9 @@ pub struct SymfonyProject {
     /// Dynamic/unavailable imports make absence unprovable in source mode.
     pub route_incomplete: bool,
     pub container: service_config::ContainerModel,
+    /// Ephemeral runtime evidence: never deserialize it as a fresh capture.
+    #[serde(skip)]
+    pub runtime_container: Option<std::sync::Arc<container_json::Snapshot>>,
     pub services: Vec<Service>,
     pub parameters: BTreeMap<String, String>,
     pub commands: Vec<Command>,
@@ -318,6 +322,16 @@ pub fn load_with_console(
     root: &Path,
     settings: &SymfonySettings,
     overlays: &[(PathBuf, String)],
+    run_console: impl FnMut(&[&str]) -> Result<String, String>,
+) -> SymfonyProject {
+    load_with_console_and_container(root, settings, overlays, None, None, run_console)
+}
+pub fn load_with_console_and_container(
+    root: &Path,
+    settings: &SymfonySettings,
+    overlays: &[(PathBuf, String)],
+    previous: Option<std::sync::Arc<container_json::Snapshot>>,
+    editors: Option<container_json::EditorInputs>,
     mut run_console: impl FnMut(&[&str]) -> Result<String, String>,
 ) -> SymfonyProject {
     let mut project = SymfonyProject::default();
@@ -337,6 +351,8 @@ pub fn load_with_console(
             Err(error) => project.errors.push(format!("{}: {error}", xml.display())),
         }
     }
+    let compiled_services = project.services.clone();
+    let compiled_parameters = project.parameters.clone();
     project.container = service_config::load_with_compiled(
         root,
         settings,
@@ -358,6 +374,16 @@ pub fn load_with_console(
         })
         .collect();
     if settings.use_console {
+        let mut expected = project.container.input_stamps.clone();
+        if let Some(editors) = &editors {
+            for (path, stamp) in &editors.stamps {
+                if expected.contains_key(path) {
+                    expected.insert(path.clone(), *stamp);
+                }
+            }
+        }
+        let before = container_json::DiskInputs::capture(root, settings, &expected);
+        let pending = before.pending(&expected) || editors.as_ref().is_some_and(|e| e.dirty);
         match run_console(&["debug:router", "--format=json"]).and_then(|json| {
             let value: serde_json::Value = serde_json::from_str(&json)
                 .map_err(|error| format!("Invalid Symfony router JSON: {error}"))?;
@@ -386,6 +412,74 @@ pub fn load_with_console(
             Ok(json) => project.commands = commands_from_list_json(&json),
             Err(error) => project.errors.push(error),
         }
+        let previous_inputs_match = previous
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.disk_inputs == before.stamps);
+        let mut runtime = previous
+            .as_ref()
+            .map(|snapshot| snapshot.as_ref().clone())
+            .unwrap_or_default();
+        runtime.previous_inputs_match = previous_inputs_match;
+        runtime.normal_valid = false;
+        runtime.hidden_valid = false;
+        runtime.parameters_valid = false;
+        for (args, hidden) in [
+            (container_json::SERVICES, Some(false)),
+            (container_json::HIDDEN, Some(true)),
+            (container_json::PARAMETERS, None),
+        ] {
+            let result = run_console(args).and_then(|json| match hidden {
+                Some(hidden) => runtime.merge_services(&json, hidden),
+                None => runtime.merge_parameters(&json),
+            });
+            if let Err(error) = result {
+                project.errors.push(format!("{}: {error}", args.join(" ")));
+            }
+        }
+        let after = container_json::DiskInputs::capture(root, settings, &expected);
+        runtime.pending_overlays = pending;
+        runtime.inputs_stable = before.complete && after.complete && before.stamps == after.stamps;
+        if runtime.normal_valid && runtime.hidden_valid && runtime.parameters_valid {
+            if runtime.inputs_stable {
+                runtime.disk_inputs = after.stamps.clone();
+            } else {
+                runtime.disk_inputs.clear();
+            }
+        }
+        if runtime.pending_overlays {
+            project.errors.push("Symfony runtime container describes saved files; unsaved editor definitions take precedence and runtime typing is not authoritative".into());
+        }
+        if !runtime.inputs_stable {
+            project.errors.push("Symfony source inputs changed during runtime refresh; container typing is not authoritative".into());
+        }
+        project.container = service_config::load_with_runtime(
+            root,
+            settings,
+            overlays,
+            &compiled_services,
+            &compiled_parameters,
+            Some(&runtime),
+        );
+        sources.services = project.container.services();
+        sources.parameters = project
+            .container
+            .parameters
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.clone(),
+                    match runtime.raw_parameters.get(name).filter(|_| {
+                        runtime.saved_file_precedence()
+                            || !project.container.parameter_locations.contains_key(name)
+                    }) {
+                        Some(serde_json::Value::String(value)) => value.clone(),
+                        Some(value) => value.to_string(),
+                        None => container_json::parameter_text(value),
+                    },
+                )
+            })
+            .collect();
+        project.runtime_container = Some(std::sync::Arc::new(runtime));
     }
     // Sources: route/command/service definitions and their locations.
     for route in sources.routes {

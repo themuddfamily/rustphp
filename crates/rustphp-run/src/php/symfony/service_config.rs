@@ -91,6 +91,7 @@ pub struct Definition {
     pub known_class: bool,
     pub provided: BTreeSet<String>,
     pub compiled: bool,
+    pub runtime: bool,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Point {
@@ -144,6 +145,7 @@ pub struct ContainerModel {
     pub incomplete: bool,
     pub errors: Vec<String>,
     pub stamp: u64,
+    pub input_stamps: BTreeMap<PathBuf, u64>,
     pub removed: BTreeSet<String>,
 }
 impl ContainerModel {
@@ -270,7 +272,7 @@ impl ContainerModel {
                 }
                 continue;
             }
-            if definition.autoconfigure {
+            if definition.autoconfigure && !definition.runtime {
                 if let Some((target, priority)) = &class.decoration {
                     if !definition.provided.contains("decorates") {
                         let d = self.definitions.get_mut(id).unwrap();
@@ -383,7 +385,9 @@ impl ContainerModel {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         for (id, d) in definitions {
-            if d.abstract_ || d.excluded || !d.service.alias.is_empty() {
+            // Runtime descriptors omit setter-call arguments and older versions
+            // omit constructor arguments. Absence is not a missing-DI proof.
+            if d.runtime || d.abstract_ || d.excluded || !d.service.alias.is_empty() {
                 continue;
             }
             let points = self.points(&d.service.class);
@@ -687,6 +691,16 @@ pub fn load_with_compiled(
     compiled: &[Service],
     parameters: &BTreeMap<String, String>,
 ) -> ContainerModel {
+    load_with_runtime(root, settings, overlays, compiled, parameters, None)
+}
+pub fn load_with_runtime(
+    root: &Path,
+    settings: &SymfonySettings,
+    overlays: &[(PathBuf, String)],
+    compiled: &[Service],
+    parameters: &BTreeMap<String, String>,
+    runtime: Option<&super::container_json::Snapshot>,
+) -> ContainerModel {
     let aliases = if settings.service_import_roots.is_empty() {
         &settings.route_import_roots
     } else {
@@ -705,6 +719,14 @@ pub fn load_with_compiled(
             .iter()
             .map(|(name, value)| (name.clone(), ConfigValue::Literal(value.clone()))),
     );
+    if let Some(runtime) = runtime.filter(|snapshot| !snapshot.saved_file_precedence()) {
+        for (id, d) in &runtime.definitions {
+            let mut d = d.clone();
+            d.known_class = false;
+            loader.model.definitions.insert(id.clone(), d);
+        }
+        loader.model.parameters.extend(runtime.parameters.clone());
+    }
     loader.model.classes = classes::scan(loader.sources.files());
     let root = loader.sources.root().to_path_buf();
     let env = loader.sources.environment().to_string();
@@ -735,7 +757,35 @@ pub fn load_with_compiled(
     }
     let more = classes::scan(loader.sources.files());
     loader.model.classes.extend(more);
+    if let Some(runtime) = runtime.filter(|snapshot| snapshot.saved_file_precedence()) {
+        for (id, d) in &runtime.definitions {
+            let mut d = d.clone();
+            d.known_class &= runtime.authoritative();
+            if let Some(old) = loader.model.definitions.get(id) {
+                d.service.location = old.service.location.clone();
+            }
+            loader.model.removed.remove(id);
+            loader.model.definitions.insert(id.clone(), d);
+        }
+        loader.model.parameters.extend(runtime.parameters.clone());
+    }
     loader.model.finish(&env);
+    if runtime.is_some_and(|r| {
+        r.pending_overlays || !r.inputs_stable || (!r.authoritative() && !r.definitions.is_empty())
+    }) {
+        loader.model.incomplete = true;
+    }
+    loader.model.input_stamps = loader
+        .sources
+        .files()
+        .iter()
+        .map(|(path, text)| {
+            (
+                path.clone(),
+                super::container_json::fingerprint(text.as_bytes()),
+            )
+        })
+        .collect();
     let (incomplete, errors) = loader.sources.problems();
     loader.model.incomplete |= incomplete;
     loader.model.errors.extend(errors);

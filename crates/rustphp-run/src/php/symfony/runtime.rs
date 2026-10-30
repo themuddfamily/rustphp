@@ -11,6 +11,17 @@ use std::{
 const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 const TIME_LIMIT: Duration = Duration::from_secs(30);
 
+/// One ordered plan shared by the explicit UI refresh and parser seam.
+pub fn refresh_commands() -> [&'static [&'static str]; 5] {
+    [
+        &["debug:router", "--format=json"],
+        &["list", "--format=json"],
+        super::container_json::SERVICES,
+        super::container_json::HIDDEN,
+        super::container_json::PARAMETERS,
+    ]
+}
+
 pub fn configuration(
     root: &Path,
     settings: &SymfonySettings,
