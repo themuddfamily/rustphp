@@ -694,13 +694,13 @@ fn process(
         } else {
             How::Rehashed
         };
-        return Outcome {
+        Outcome {
             size,
             mtime_ns: mtime,
             hash,
             payload: Payload::Bare { extension: false },
             how,
-        };
+        }
     }
     #[cfg(feature = "python")]
     {

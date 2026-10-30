@@ -198,7 +198,7 @@ fn signature_record(record: &[u8], parts: &[&[u8]]) -> Result<PharSignature, Pha
         2 => ("SHA-1", 20),
         3 => ("SHA-256", 32),
         4 => ("SHA-512", 64),
-        0x10 | 0x11 | 0x12 => return Ok(PharSignature::Unchecked("OpenSSL")),
+        0x10..=0x12 => return Ok(PharSignature::Unchecked("OpenSSL")),
         _ => return Ok(PharSignature::Unchecked("unknown")),
     };
     if len != expected {
