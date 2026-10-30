@@ -1,5 +1,4 @@
 16:14 PhpThisInStaticContextInspection: '$this' cannot be used in a static method
-16:21 PhpUndefinedFieldInspection: Property 'value' not found in 'Flow'
 21:13 PhpAssignmentInConditionInspection: Assignment in condition; did you mean '=='?
 24:16 PhpLooseComparisonInspection: Loose comparison '=='; consider '===' [fix: Replace with '===']
 27:14 PhpDivisionByZeroInspection: Division by zero

@@ -4,6 +4,7 @@
 10:21 PhpPsrNamingConventionInspection: Method name 'Snake_Case' should be in camelCase (PSR-1)
 12:17 PhpLongArraySyntaxInspection: Traditional 'array()' syntax: use '[]' [fix: Convert to short array syntax]
 12:29 PhpLongArraySyntaxInspection: Traditional 'array()' syntax: use '[]' [fix: Convert to short array syntax]
+13:13 PhpIncompatibleComparisonInspection: Values of types null and list{0: 1, 1: 2, 2: list{0: 3}} cannot be equal with '==='
 13:13 PhpYodaConditionInspection: Yoda condition: put the constant on the right [fix: Flip the comparison]
 15:10 PhpUnnecessarySemicolonInspection: Unnecessary semicolon [fix: Remove the semicolon]
 27:1 PhpClosingTagAtEndOfFileInspection: Closing tag '?>' at the end of a PHP-only file: trailing output may leak [fix: Remove the closing tag]

@@ -61,7 +61,7 @@ final class Collection implements ArrayAccess, Countable, IteratorAggregate
         return new ArrayIterator($this->items);
     }
 
-    /** @return static */
+    /** Map values while retaining the concrete collection class. */
     public function map(callable $fn): static
     {
         $out = [];
