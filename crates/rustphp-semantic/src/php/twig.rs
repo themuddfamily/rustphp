@@ -255,7 +255,7 @@ fn attributes(project: &TwigProject<'_>, ty: &PhpType, explicit: Option<&str>) -
         }
         return all;
     }
-    if let Some(fields) = ty.shape_fields().or_else(|| {
+    if let Some(fields) = ty.shape_fields().or({
         if let PhpType::ObjectShape(fields) = ty {
             Some(fields.as_slice())
         } else {

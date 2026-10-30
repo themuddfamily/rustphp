@@ -392,19 +392,36 @@ fn config_file(
         return;
     }
 
-    config_section(p, input, doc, doc.root, environment, state, seen, depth);
+    config_section(
+        p,
+        input,
+        ConfigSection {
+            doc,
+            node: doc.root,
+        },
+        environment,
+        state,
+        seen,
+        depth,
+    );
     seen.remove(&input.path);
 }
+/// A YAML section and its owning document must always travel together.
+struct ConfigSection<'a> {
+    doc: &'a Document,
+    node: usize,
+}
+
 fn config_section(
     p: &LoaderProject<'_>,
     input: &ConfigInput,
-    doc: &Document,
-    section: usize,
+    section: ConfigSection<'_>,
     environment: Option<&str>,
     state: &mut Symfony,
     seen: &mut BTreeSet<PathBuf>,
     depth: usize,
 ) {
+    let ConfigSection { doc, node: section } = section;
     // Imports precede local config. Only captured YAML imports are
     // inspected; executable PHP/XML/import expressions remain unknown.
     if let Some(imports) = field(doc, section, "imports") {
@@ -462,8 +479,7 @@ fn config_section(
                 config_section(
                     p,
                     input,
-                    doc,
-                    branch,
+                    ConfigSection { doc, node: branch },
                     Some(environment),
                     state,
                     seen,

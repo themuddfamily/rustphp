@@ -12,9 +12,7 @@ fn args(list: Option<ast::ArgList>, names: &[&str]) -> Option<Vec<ast::Expr>> {
             return None;
         }
         let slot = if let Some(name) = arg.name() {
-            names
-                .iter()
-                .position(|n| *n == name.syntax().text().to_string())?
+            names.iter().position(|n| name.syntax().text() == *n)?
         } else {
             let slot = next;
             next += 1;
@@ -102,7 +100,7 @@ fn namespace_arg(args: &[ast::Expr], position: usize) -> Option<String> {
         return Some("__main__".into());
     };
     if let Some(fetch) = ast::ClassConstFetch::cast(expr.syntax().clone()) {
-        if fetch.name()?.syntax().text().to_string() == "MAIN_NAMESPACE" {
+        if fetch.name()?.syntax().text() == "MAIN_NAMESPACE" {
             let class = fetch.class()?;
             let root = class.ancestors().last()?;
             if NameContext::at(&root, class.text_range().start())
