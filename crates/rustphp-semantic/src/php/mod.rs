@@ -58,3 +58,6 @@ mod call_coercion_tests;
 mod enum_case_tests;
 #[path = "enum_types.rs"]
 mod enum_types;
+
+/// Proven framework Related Symbol relationships.
+pub mod related;

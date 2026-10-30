@@ -164,6 +164,22 @@ impl IdeApp {
         }
     }
     pub(super) fn go_to_related_symbol(&mut self) {
+        if self.php_related_symbol() {
+            return;
+        }
+        if self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .is_some_and(|tab| {
+                matches!(
+                    tab.state.language,
+                    Language::Php | Language::Blade | Language::Twig
+                )
+            })
+        {
+            self.go_to_test();
+            return;
+        }
         if self.framework_template_related() {
             return;
         }
