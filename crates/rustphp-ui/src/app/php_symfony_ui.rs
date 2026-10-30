@@ -59,7 +59,7 @@ impl IdeApp {
         self.project_safe_mode().hash(&mut hash);
         let registry = self.php_registry();
         registry.project.hash(&mut hash);
-        serde_json::to_string(&registry.interpreters)
+        serde_json::to_string(&registry.interpreters.interpreters)
             .unwrap_or_default()
             .hash(&mut hash);
         // PATH participates when the selected runtime resolves a native executable.
