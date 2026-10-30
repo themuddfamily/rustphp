@@ -15,6 +15,8 @@ use std::{
 };
 #[path = "project_unused_graph.rs"]
 mod graph;
+#[path = "project_unused_paths.rs"]
+mod paths;
 #[cfg(test)]
 #[path = "project_unused_tests.rs"]
 mod tests;
@@ -85,6 +87,9 @@ pub struct Snapshot {
     /// Proven logical-to-canonical directory/file prefix aliases. Resolution
     /// uses only these captured mappings, never the live filesystem.
     pub path_aliases: Vec<(PathBuf, PathBuf)>,
+    /// Frozen Phar identities: every archive has a physical-path marker plus
+    /// any declared runtime alias. Targets are canonical physical archives.
+    pub archive_aliases: Vec<(String, PathBuf)>,
     pub limits: Limits,
 }
 #[derive(Clone, Debug)]
@@ -157,6 +162,7 @@ pub fn inspect_snapshot_detailed(
             return Err(UnavailableReason::InvalidSnapshot);
         }
     }
+    let path_rules = paths::Rules::new(snapshot)?;
     let source = MemorySource::new();
     let mut paths = HashSet::new();
     for file in &snapshot.files {
@@ -166,7 +172,7 @@ pub fn inspect_snapshot_detailed(
         if file.text.len() > snapshot.limits.max_file_bytes {
             return Err(UnavailableReason::Budget);
         }
-        if !file.path.is_absolute()
+        if !path_rules.source_identity(&file.path)
             || !paths.insert(file.path.clone())
             || file
                 .path
