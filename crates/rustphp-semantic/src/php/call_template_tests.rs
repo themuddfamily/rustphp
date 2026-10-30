@@ -152,6 +152,7 @@ fn inferred(db: &PhpDb, code: &str, needle: &str) -> PhpType {
         TextSize::new(code.find(needle).unwrap() as u32),
     )
     .unwrap()
+    .base_type()
 }
 #[test]
 fn function_defaults_bounds_and_actual_arguments_are_distinct() {

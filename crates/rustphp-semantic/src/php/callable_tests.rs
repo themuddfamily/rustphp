@@ -58,7 +58,9 @@ fn ty(db: &PhpDb, code: &str, needle: &str) -> PhpType {
     .unwrap()
 }
 fn parse(text: &str) -> PhpType {
-    types::parse_doc_type_str(text, &NameContext::default()).unwrap()
+    types::parse_doc_type_str(text, &NameContext::default())
+        .unwrap()
+        .base_type()
 }
 #[test]
 fn phpdoc_preserves_nested_named_optional_variadic_reference_and_return_contracts() {

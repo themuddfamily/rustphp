@@ -218,6 +218,15 @@ fn known_hierarchy(db: &PhpDb, name: &str) -> bool {
 }
 fn compatible(db: &PhpDb, doc: &PhpType, native: &PhpType, depth: usize) -> Relation {
     use PhpType as P;
+    if let Some(relation) = super::super::types::scalar_compatible(doc, native) {
+        return if relation {
+            Relation::Yes
+        } else if super::super::types::scalar_disjoint(doc, native) == Some(true) {
+            Relation::No
+        } else {
+            Relation::Unknown
+        };
+    }
     if depth > 32 {
         return Relation::Unknown;
     }

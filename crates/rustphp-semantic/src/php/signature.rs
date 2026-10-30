@@ -383,7 +383,24 @@ pub fn short_type(ty: &PhpType, names: &NameContext) -> String {
     let text = ty.to_string();
     let mut out = String::with_capacity(text.len());
     let mut chars = text.char_indices().peekable();
+    let mut quote = None;
     while let Some((i, c)) = chars.next() {
+        if let Some(delimiter) = quote {
+            out.push(c);
+            if c == '\\' {
+                if let Some((_, next)) = chars.next() {
+                    out.push(next)
+                }
+            } else if c == delimiter {
+                quote = None;
+            }
+            continue;
+        }
+        if matches!(c, '\'' | '"') {
+            quote = Some(c);
+            out.push(c);
+            continue;
+        }
         if c != '\\' {
             out.push(c);
             continue;

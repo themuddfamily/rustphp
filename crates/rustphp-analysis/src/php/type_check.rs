@@ -140,9 +140,13 @@ impl Cx<'_> {
             N::Literal => {
                 let lit = ast::Literal::cast(node.clone())?;
                 match lit.kind()? {
-                    ast::LiteralKind::Int => PhpType::Int,
+                    ast::LiteralKind::Int => {
+                        rustphp_semantic::php::model::literal_type(&ast::Expr::Literal(lit.clone()))
+                    }
                     ast::LiteralKind::Float => PhpType::Float,
-                    ast::LiteralKind::String => PhpType::String,
+                    ast::LiteralKind::String => {
+                        rustphp_semantic::php::model::literal_type(&ast::Expr::Literal(lit.clone()))
+                    }
                     ast::LiteralKind::MagicConstant => return None,
                 }
             }
@@ -175,7 +179,20 @@ impl Cx<'_> {
                     _ => return None,
                 }
             }
+            N::PrefixExpr => {
+                let expression = ast::PrefixExpr::cast(node.clone())?;
+                let value = expression.operand()?;
+                let operand = self.value_type(value.syntax())?;
+                match expression.op()?.kind().token()? {
+                    T::Minus => operand.negate_integer(),
+                    T::Plus => operand,
+                    _ => return None,
+                }
+            }
             N::BinaryExpr => {
+                if let Some(refined) = self.type_of(node).filter(PhpType::has_scalar_refinements) {
+                    return Some(refined);
+                }
                 let op = ast::BinaryExpr::cast(node.clone())?.op()?;
                 if op.kind().token() == Some(T::Dot) {
                     PhpType::String
@@ -294,6 +311,12 @@ impl Cx<'_> {
                 }
                 let names = self.names(node);
                 let declared = declared_type(&ty, &names);
+                if let Some(refined) = self.type_of(node).filter(|ty| {
+                    ty.has_scalar_refinements()
+                        && self.db.template_default_compatible(ty, &declared)
+                }) {
+                    return Some(refined);
+                }
                 if param.default().is_some_and(|d| {
                     d.syntax()
                         .text()
@@ -437,7 +460,10 @@ impl Cx<'_> {
                 }
             };
             let Some(param) = param else { continue };
-            let (Some(target), Some(value)) = (param.ty.clone(), arg.value()) else {
+            let (Some(target), Some(value)) = (
+                param.refinement.clone().or_else(|| param.ty.clone()),
+                arg.value(),
+            ) else {
                 continue;
             };
             if param.by_ref {
@@ -850,3 +876,7 @@ impl Cx<'_> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "scalar_contract_tests.rs"]
+mod scalar_contract_tests;

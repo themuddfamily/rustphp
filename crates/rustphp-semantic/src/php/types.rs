@@ -1,13 +1,16 @@
 //! PHP types (roadmap "Type system"): declared types, PHPDoc types and the
 //! inferred types of expressions share one representation.
 //!
-//! Advanced PHPDoc forms are kept where they matter for inference and member
-//! lookup (generic class types, `array<K, V>` / `list<T>`, shapes,
-//! `class-string<T>`, templates) and folded to their base type otherwise
-//! (`positive-int` → `int`, `non-empty-string` → `string`, literal types →
-//! their base type, `int<0, max>` → `int`).
+//! PHPDoc integer/string literals, integer intervals, non-empty/non-falsy
+//! strings, generic containers, shapes and callable signatures retain their
+//! constraints. Float literals and other qualifier families (`numeric-string`,
+//! `literal-string`, case refinements, integer masks) currently retain base types.
 
 use std::fmt;
+
+#[path = "types_scalar.rs"]
+mod scalar;
+pub use scalar::{decode_string, parse_integer, scalar_compatible, scalar_disjoint};
 
 /// One parameter of a PHPDoc or inferred callable signature.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -54,8 +57,16 @@ pub enum PhpType {
     True,
     False,
     Int,
+    IntLiteral(i64),
+    IntRange {
+        min: Option<i64>,
+        max: Option<i64>,
+    },
     Float,
     String,
+    StringLiteral(String),
+    NonEmptyString,
+    NonFalsyString,
     /// `array<K, V>` (`list<T>` has an `int` key); `array` is
     /// `array<mixed, mixed>`.
     Array {
@@ -145,6 +156,51 @@ impl PhpType {
         if out.contains(&PhpType::Mixed) {
             return PhpType::Mixed;
         }
+        scalar::merge_ranges(&mut out);
+        if out.contains(&PhpType::Int) {
+            out.retain(|t| !matches!(t, PhpType::IntLiteral(_) | PhpType::IntRange { .. }));
+        }
+        if out.contains(&PhpType::String) {
+            out.retain(|t| {
+                !matches!(
+                    t,
+                    PhpType::StringLiteral(_) | PhpType::NonEmptyString | PhpType::NonFalsyString
+                )
+            });
+        } else if out.contains(&PhpType::NonEmptyString) {
+            out.retain(|t| {
+                !matches!(t, PhpType::NonFalsyString)
+                    && !matches!(t,PhpType::StringLiteral(v) if !v.is_empty())
+            });
+        } else if out.contains(&PhpType::NonFalsyString) {
+            out.retain(|t| !matches!(t,PhpType::StringLiteral(v) if !v.is_empty()&&v!="0"));
+        }
+        let intervals: Vec<_> = out
+            .iter()
+            .filter_map(|t| {
+                if matches!(t, PhpType::IntRange { .. }) {
+                    t.integer_bounds()
+                } else {
+                    None
+                }
+            })
+            .collect();
+        out.retain(|t|!matches!(t,PhpType::IntLiteral(v) if intervals.iter().any(|(min,max)|min.is_none_or(|min|*v>=min)&&max.is_none_or(|max|*v<=max))));
+        if out.len() > 64
+            && out.iter().any(|t| {
+                matches!(
+                    t,
+                    PhpType::IntLiteral(_) | PhpType::IntRange { .. } | PhpType::StringLiteral(_)
+                )
+            })
+        {
+            let widened = out.into_iter().map(|ty| match ty {
+                PhpType::IntLiteral(_) | PhpType::IntRange { .. } => PhpType::Int,
+                PhpType::StringLiteral(_) => PhpType::String,
+                t => t,
+            });
+            return Self::union(widened);
+        }
         if out.contains(&PhpType::Bool) {
             out.retain(|t| !matches!(t, PhpType::True | PhpType::False));
         } else if out.contains(&PhpType::True) && out.contains(&PhpType::False) {
@@ -201,7 +257,7 @@ impl PhpType {
 
     /// Without `null` and `false` (a truthy check).
     pub fn truthy(&self) -> PhpType {
-        self.without(|t| matches!(t, PhpType::Null | PhpType::False | PhpType::Void))
+        self.refined_truthy()
     }
 
     /// The class names this type can stand for (for member lookup).
@@ -676,8 +732,18 @@ impl fmt::Display for PhpType {
             PhpType::True => f.write_str("true"),
             PhpType::False => f.write_str("false"),
             PhpType::Int => f.write_str("int"),
+            PhpType::IntLiteral(value) => write!(f, "{value}"),
+            PhpType::IntRange { min, max } => write!(
+                f,
+                "int<{}, {}>",
+                min.map_or_else(|| "min".into(), |v| v.to_string()),
+                max.map_or_else(|| "max".into(), |v| v.to_string())
+            ),
             PhpType::Float => f.write_str("float"),
             PhpType::String => f.write_str("string"),
+            PhpType::StringLiteral(value) => f.write_str(&scalar::display_string(value)),
+            PhpType::NonEmptyString => f.write_str("non-empty-string"),
+            PhpType::NonFalsyString => f.write_str("non-falsy-string"),
             PhpType::Array { key, value } => {
                 if key.is_mixed() && value.is_mixed() {
                     f.write_str("array")
@@ -697,7 +763,21 @@ impl fmt::Display for PhpType {
                     if i > 0 {
                         f.write_str(", ")?;
                     }
-                    write!(f, "{k}{}: {t}", if *optional { "?" } else { "" })?;
+                    let numeric = k
+                        .parse::<i64>()
+                        .is_ok_and(|number| number.to_string() == *k);
+                    let identifier = k
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_alphabetic() || c == '_' || !c.is_ascii())
+                        && k.chars()
+                            .all(|c| c.is_alphanumeric() || c == '_' || !c.is_ascii());
+                    let key = if numeric || identifier {
+                        k.clone()
+                    } else {
+                        scalar::display_string(k)
+                    };
+                    write!(f, "{key}{}: {t}", if *optional { "?" } else { "" })?;
                 }
                 f.write_str("}")
             }
@@ -780,23 +860,23 @@ pub fn keyword_type(name: &str) -> Option<PhpType> {
         "bool" | "boolean" => PhpType::Bool,
         "true" => PhpType::True,
         "false" => PhpType::False,
-        "int" | "integer" | "positive-int" | "negative-int" | "non-positive-int"
-        | "non-negative-int" | "non-zero-int" | "int-mask" | "int-mask-of" => PhpType::Int,
+        "int" | "integer" | "int-mask" | "int-mask-of" => PhpType::Int,
+        "positive-int" => PhpType::integer_range(Some(1), None),
+        "negative-int" => PhpType::integer_range(None, Some(-1)),
+        "non-positive-int" => PhpType::integer_range(None, Some(0)),
+        "non-negative-int" => PhpType::integer_range(Some(0), None),
+        "non-zero-int" => PhpType::union([
+            PhpType::integer_range(None, Some(-1)),
+            PhpType::integer_range(Some(1), None),
+        ]),
+        "non-empty-string" | "non-empty-lowercase-string" | "non-empty-literal-string" => {
+            PhpType::NonEmptyString
+        }
+        "non-falsy-string" | "truthy-string" => PhpType::NonFalsyString,
         "float" | "double" => PhpType::Float,
-        "string"
-        | "non-empty-string"
-        | "numeric-string"
-        | "literal-string"
-        | "non-falsy-string"
-        | "truthy-string"
-        | "lowercase-string"
-        | "uppercase-string"
-        | "callable-string"
-        | "trait-string"
-        | "interface-string"
-        | "enum-string"
-        | "non-empty-lowercase-string"
-        | "non-empty-literal-string" => PhpType::String,
+        "string" | "numeric-string" | "literal-string" | "lowercase-string"
+        | "uppercase-string" | "callable-string" | "trait-string" | "interface-string"
+        | "enum-string" => PhpType::String,
         "scalar" => PhpType::union([PhpType::Int, PhpType::Float, PhpType::String, PhpType::Bool]),
         "numeric" | "number" => PhpType::union([PhpType::Int, PhpType::Float]),
         "array-key" => PhpType::union([PhpType::Int, PhpType::String]),
@@ -826,7 +906,7 @@ enum Tok<'a> {
     Punct(char),
     Arrow,
     Ellipsis,
-    Str,
+    Str(&'a str),
     Num(&'a str),
     Var(&'a str),
 }
@@ -846,6 +926,7 @@ fn lex(text: &str) -> Vec<Tok<'_>> {
             out.push(Tok::Arrow);
             i += 2;
         } else if c == b'\'' || c == b'"' {
+            let start = i;
             let q = c;
             i += 1;
             while i < b.len() && b[i] != q {
@@ -854,8 +935,8 @@ fn lex(text: &str) -> Vec<Tok<'_>> {
                 }
                 i += 1;
             }
-            i += 1;
-            out.push(Tok::Str);
+            i = (i + 1).min(b.len());
+            out.push(Tok::Str(&text[start..i]));
         } else if c.is_ascii_digit() || (c == b'-' && b.get(i + 1).is_some_and(u8::is_ascii_digit))
         {
             i += 1;
@@ -1099,8 +1180,19 @@ impl<'a> DocParser<'_, 'a> {
                 self.eat(')');
                 Some(t)
             }
-            Tok::Str => Some(PhpType::String),
-            Tok::Num(_) => Some(PhpType::Int),
+            Tok::Str(value) => {
+                Some(decode_string(value).map_or(PhpType::String, PhpType::string_literal))
+            }
+            Tok::Num(value) => Some(parse_integer(value).map_or_else(
+                || {
+                    if value.contains('.') || value.contains('e') || value.contains('E') {
+                        PhpType::Float
+                    } else {
+                        PhpType::Int
+                    }
+                },
+                PhpType::IntLiteral,
+            )),
             Tok::Var("$this") => Some(PhpType::Static),
             Tok::Name(name) => self.named(name),
             _ => None,
@@ -1170,8 +1262,26 @@ impl<'a> DocParser<'_, 'a> {
                 return self.callable(lower.contains("closure"));
             }
             "int" if self.peek() == Some(Tok::Punct('<')) => {
-                self.args_lenient();
-                return Some(PhpType::Int);
+                self.eat('<');
+                let min = match self.peek()? {
+                    Tok::Name("min") => None,
+                    Tok::Num(value) => Some(parse_integer(value)?),
+                    _ => return None,
+                };
+                self.pos += 1;
+                if !self.eat(',') {
+                    return None;
+                }
+                let max = match self.peek()? {
+                    Tok::Name("max") => None,
+                    Tok::Num(value) => Some(parse_integer(value)?),
+                    _ => return None,
+                };
+                self.pos += 1;
+                if !self.eat('>') || min.zip(max).is_some_and(|(a, b)| a > b) {
+                    return None;
+                }
+                return Some(PhpType::integer_range(min, max));
             }
             "key-of" | "value-of" | "int-mask-of" | "int-mask" | "properties-of" => {
                 self.args_lenient();
@@ -1315,7 +1425,7 @@ impl<'a> DocParser<'_, 'a> {
             let key = match self.peek() {
                 Some(Tok::Name(n)) => Some(n.to_string()),
                 Some(Tok::Num(n)) => Some(n.to_string()),
-                Some(Tok::Str) => Some(String::new()),
+                Some(Tok::Str(value)) => decode_string(value),
                 _ => None,
             };
             let mut keyed = false;
@@ -1331,8 +1441,7 @@ impl<'a> DocParser<'_, 'a> {
             }
             let t = self.union()?;
             let name = if keyed {
-                key.filter(|k| !k.is_empty())
-                    .unwrap_or_else(|| index.to_string())
+                key.unwrap_or_else(|| index.to_string())
             } else {
                 index.to_string()
             };
@@ -1384,13 +1493,13 @@ mod tests {
             "array{id: int, name?: string, 0: bool}"
         );
         assert_eq!(t("class-string<T>"), "class-string<T>");
-        assert_eq!(t("int<0, max>|positive-int"), "int");
-        assert_eq!(t("non-empty-string"), "string");
+        assert_eq!(t("int<0, max>|positive-int"), "int<0, max>");
+        assert_eq!(t("non-empty-string"), "non-empty-string");
         assert_eq!(t("callable(int): string"), "callable(int): string");
         assert_eq!(t("Closure(T): void"), "\\Closure(T): void");
         assert_eq!(t("static|$this"), "static");
         assert_eq!(t("true|false"), "bool");
-        assert_eq!(t("'a'|'b'"), "string");
+        assert_eq!(t("'a'|'b'"), "'a'|'b'");
         assert_eq!(t("($x is int ? A : B)"), "mixed");
         assert_eq!(
             t("Countable&Traversable"),
@@ -1644,3 +1753,7 @@ pub fn callable_compatible(
         None
     }
 }
+
+#[cfg(test)]
+#[path = "scalar_tests.rs"]
+mod scalar_tests;
