@@ -141,7 +141,6 @@ impl IdeApp {
                         "Reformat Code",
                     );
                     self.reconcile_document_markers();
-                    self.sync_analysis_now();
                     self.editor_format_notification("Code reformatted");
                 }
             }
