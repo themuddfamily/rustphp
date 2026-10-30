@@ -1111,7 +1111,11 @@ impl Evaluation<'_> {
                 });
                 expression
                     .op()
-                    .and_then(|op| crate::php::types::float_operation(&left, op.text(), &right))
+                    .and_then(|op| {
+                        crate::php::types::float_operation(&left, op.text(), &right).or_else(|| {
+                            crate::php::infer::integer_arithmetic(&left, &right, op.kind().token()?)
+                        })
+                    })
                     .unwrap_or_else(|| {
                         ast::Expr::cast(node.clone())
                             .map_or(PhpType::Mixed, |e| model::literal_type(&e))

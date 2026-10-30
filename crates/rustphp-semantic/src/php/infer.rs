@@ -27,6 +27,7 @@ pub(crate) mod callable;
 mod enums;
 #[path = "infer_scalar.rs"]
 mod scalar_inference;
+pub(super) use scalar_inference::integer_arithmetic;
 #[path = "infer_templates.rs"]
 pub(crate) mod template_calls;
 

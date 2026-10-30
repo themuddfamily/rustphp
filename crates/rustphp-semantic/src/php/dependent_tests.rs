@@ -329,3 +329,25 @@ fn expression_reads_and_compatibility_evaluate_retained_variable_annotations() {
         &expected
     ));
 }
+
+#[test]
+fn constant_integer_arithmetic_reuses_bounded_scalar_folding() {
+    for (expression, expected) in [
+        ("1+1", PhpType::IntLiteral(2)),
+        ("(7-3)*2", PhpType::IntLiteral(8)),
+        ("-3+2", PhpType::IntLiteral(-1)),
+        ("9223372036854775807+1", PhpType::Float),
+        ("UNKNOWN_INPUT+1", PhpType::Mixed),
+    ] {
+        let code =
+            format!("<?php namespace Fixture; class Arithmetic{{const VALUE={expression};}}");
+        let db = database(&code);
+        let class = db.class("Fixture\\Arithmetic").unwrap();
+        let constant = class.constants.iter().find(|c| c.name == "VALUE").unwrap();
+        assert_eq!(
+            db.evaluate_constant_value(&constant.location, Some(&class.fqn)),
+            expected,
+            "{expression}"
+        );
+    }
+}
