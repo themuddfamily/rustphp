@@ -30,7 +30,8 @@ impl PackagistBranchAlias {
         let Some(alias) = numeric_branch_alias(&self.alias) else {
             return false;
         };
-        valid_alias(&source, &alias) && constraint.matches_provider_alias(&source, &alias)
+        valid_alias(&source, &self.branch, &self.alias)
+            && constraint.matches_provider_alias(&source, &alias)
     }
 }
 
@@ -42,22 +43,31 @@ fn valid_identity(url: &str, reference: &str) -> bool {
         && reference.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn valid_alias(source: &ComposerVersion, numeric: &ComposerVersion) -> bool {
+/// Compare written numeric prefixes, not normalized wildcard sentinels:
+/// ComposerVersion replaces wildcard components with 9999999 for ordering,
+/// which is also a legitimate explicitly written numeric component.
+fn valid_alias(source: &ComposerVersion, branch: &str, alias: &str) -> bool {
     if source.branch.is_some() {
         return true;
     }
-    let prefix: Vec<_> = source
-        .parts
-        .iter()
-        .take_while(|part| **part != u64::MAX)
-        .copied()
-        .collect();
-    let target: Vec<_> = numeric
-        .parts
-        .iter()
-        .take_while(|part| **part != u64::MAX)
-        .copied()
-        .collect();
+    fn prefix(version: &str) -> Option<Vec<u64>> {
+        let lower = version.trim().to_ascii_lowercase();
+        let lower = lower.split('+').next()?;
+        let head = lower
+            .strip_suffix("-dev")
+            .or_else(|| lower.strip_suffix(".dev"))?;
+        let head = head
+            .strip_suffix(".x")
+            .or_else(|| head.strip_suffix(".*"))?;
+        let head = head.strip_prefix('v').unwrap_or(head);
+        head.split('.')
+            .map(str::parse)
+            .collect::<Result<_, _>>()
+            .ok()
+    }
+    let (Some(prefix), Some(target)) = (prefix(branch), prefix(alias)) else {
+        return false;
+    };
     prefix.len() < 4 && target.len() > prefix.len() && target.starts_with(&prefix)
 }
 
@@ -76,8 +86,8 @@ pub(super) fn branch_alias(
         .get("branch-alias")?
         .get(version)?
         .as_str()?;
-    let numeric = numeric_branch_alias(alias)?;
-    if !valid_alias(&source, &numeric) {
+    numeric_branch_alias(alias)?;
+    if !valid_alias(&source, version, alias) {
         return None;
     }
     let repository = entry.get("source")?;
@@ -247,6 +257,33 @@ mod tests {
             .len(),
             1
         );
+    }
+
+    #[test]
+    fn comparable_alias_prefixes_do_not_confuse_literal_numbers_with_wildcards() {
+        for (branch, alias, expected) in [
+            ("2.x-dev", "2.1.x-dev", true),
+            ("2.1.x-dev", "2.1.3.x-dev", true),
+            ("2.*-dev", "2.1.x-dev", true),
+            ("v2.X-dev", "2.1.x-dev", true),
+            ("2.9999999.x-dev", "2.9999999.1.x-dev", true),
+            ("2.9999999.x-dev", "2.1.x-dev", false),
+            ("2.1.x-dev", "2.1.x-dev", false),
+            ("2.1.x-dev", "2.x-dev", false),
+            ("2.x-dev", "3.1.x-dev", false),
+            ("2.1.0-dev", "2.1.1.x-dev", false),
+        ] {
+            let parsed = parse_p2(
+                &document(vec![entry(branch, alias)], false),
+                "vendor/library",
+            )
+            .unwrap();
+            assert_eq!(
+                !parsed.branch_aliases.is_empty(),
+                expected,
+                "{branch} => {alias}"
+            );
+        }
     }
 
     #[test]
