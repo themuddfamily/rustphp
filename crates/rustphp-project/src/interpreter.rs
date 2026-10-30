@@ -51,6 +51,7 @@ impl Interpreter {
     }
 
     /// Site-packages and other library directories (for module resolution).
+    #[cfg(feature = "python")]
     pub fn search_paths(&self) -> Vec<PathBuf> {
         self.sys_path
             .iter()
@@ -58,8 +59,15 @@ impl Interpreter {
             .cloned()
             .collect()
     }
+
+    /// Python library discovery is unavailable; do not stat recorded sys.path.
+    #[cfg(not(feature = "python"))]
+    pub fn search_paths(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
 }
 
+#[cfg(feature = "python")]
 pub const PROBE: &str = r#"import sys, json, platform, struct, sysconfig
 print(json.dumps({"version": "%d.%d.%d" % sys.version_info[:3], "full_version": sys.version, "prefix": sys.prefix, "base_prefix": getattr(sys, "base_prefix", sys.prefix), "path": [p for p in sys.path if p], "platform": sys.platform, "architecture": platform.machine(), "bits": struct.calcsize("P") * 8, "sysconfig": sysconfig.get_paths()}))"#;
 
@@ -89,6 +97,7 @@ impl InvalidInterpreter {
 }
 
 /// Decode the same introspection payload for local and admitted remote probes.
+#[cfg(feature = "python")]
 pub fn decode_metadata(
     path: &Path,
     kind: &str,
@@ -207,6 +216,7 @@ pub(crate) fn probe_detailed_with_timeout(
 }
 
 // Metadata is retained separately to preserve the stable Interpreter wire format.
+#[cfg(feature = "python")]
 fn metadata_cache() -> &'static std::sync::Mutex<
     std::collections::BTreeMap<PathBuf, Result<InterpreterMetadata, InvalidInterpreter>>,
 > {
@@ -217,6 +227,7 @@ fn metadata_cache() -> &'static std::sync::Mutex<
     > = std::sync::OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
+#[cfg(feature = "python")]
 pub fn cached_probe(path: &Path) -> Option<Result<InterpreterMetadata, InvalidInterpreter>> {
     metadata_cache().lock().ok()?.get(path).cloned()
 }
@@ -238,6 +249,7 @@ pub fn candidate_paths(project_root: Option<&Path>) -> Vec<(PathBuf, String)> {
 /// `.venv`/`venv`/`env`/`.env` nor a `python` found there through `PATH` or
 /// `VIRTUAL_ENV`. Probing runs the binary, so this keeps safe mode from
 /// executing a file committed to the repository.
+#[cfg(feature = "python")]
 pub fn candidate_paths_with(
     project_root: Option<&Path>,
     include_project_envs: bool,
@@ -260,6 +272,7 @@ pub fn candidate_paths_with(
     out
 }
 
+#[cfg(feature = "python")]
 fn all_candidates(project_root: Option<&Path>, allow_tools: bool) -> Vec<(PathBuf, String)> {
     let home = dirs::home_dir().unwrap_or_default();
     let mut out = project_tool_envs(project_root);
@@ -275,6 +288,7 @@ fn all_candidates(project_root: Option<&Path>, allow_tools: bool) -> Vec<(PathBu
     dedup_candidates(out)
 }
 
+#[cfg(feature = "python")]
 fn bin_exe() -> (&'static str, &'static str) {
     if cfg!(windows) {
         ("Scripts", "python.exe")
@@ -285,6 +299,7 @@ fn bin_exe() -> (&'static str, &'static str) {
 
 /// `pyproject.toml` / `Pipfile` based environments of the project itself,
 /// asked from the tools (`poetry env info --path`, `pipenv --venv`, `hatch env find`).
+#[cfg(feature = "python")]
 fn project_tool_envs(project_root: Option<&Path>) -> Vec<(PathBuf, String)> {
     let mut out = Vec::new();
     let Some(root) = project_root else { return out };
@@ -336,6 +351,7 @@ fn project_tool_envs(project_root: Option<&Path>) -> Vec<(PathBuf, String)> {
     out
 }
 
+#[cfg(feature = "python")]
 fn run_in_dir_with_timeout(
     path: &Path,
     args: &[&str],
@@ -348,6 +364,7 @@ fn run_in_dir_with_timeout(
 }
 
 /// Normalized project name as Poetry/Pipenv put it in env directory names.
+#[cfg(feature = "python")]
 fn env_name_prefix(project_root: &Path) -> String {
     let name = project_root
         .file_name()
@@ -359,6 +376,7 @@ fn env_name_prefix(project_root: &Path) -> String {
 }
 
 /// Pure part of the discovery (testable with a fake home and environment).
+#[cfg(feature = "python")]
 pub fn candidate_paths_in(
     project_root: Option<&Path>,
     home: &Path,
@@ -538,6 +556,7 @@ pub fn candidate_paths_in(
 }
 
 /// The conda prefix owning `python` (`<prefix>/bin/python` with `conda-meta`).
+#[cfg(feature = "python")]
 fn conda_prefix_of(python: &Path) -> Option<PathBuf> {
     let dir = python.parent()?;
     let prefix = if cfg!(windows) { dir } else { dir.parent()? };
@@ -551,6 +570,7 @@ fn conda_prefix_of(python: &Path) -> Option<PathBuf> {
 /// running a tool: `CONDA_EXE`, `CONDA_PYTHON_EXE`, `MAMBA_EXE`,
 /// `MAMBA_ROOT_PREFIX`, `CONDA_ROOT` and `conda`/`mamba` executables on PATH
 /// (`<root>/bin/conda` or `<root>/condabin/conda`).
+#[cfg(feature = "python")]
 fn conda_roots(env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
     let mut tools: Vec<PathBuf> = ["CONDA_EXE", "CONDA_PYTHON_EXE", "MAMBA_EXE"]
         .iter()
@@ -597,6 +617,7 @@ fn conda_roots(env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
 
 /// Conda env directories outside an installation root: `~/.conda/envs` and
 /// the `CONDA_ENVS_PATH`/`CONDA_ENVS_DIRS` lists.
+#[cfg(feature = "python")]
 fn conda_envs_dirs(home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for key in ["CONDA_ENVS_PATH", "CONDA_ENVS_DIRS"] {
@@ -617,6 +638,7 @@ fn conda_envs_dirs(home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<Pat
 
 /// Collapses symlinked duplicates of base interpreters, but never merges two
 /// virtual environments (their `python` links to the same base interpreter).
+#[cfg(feature = "python")]
 fn dedup_candidates(mut out: Vec<(PathBuf, String)>) -> Vec<(PathBuf, String)> {
     let mut seen: Vec<PathBuf> = Vec::new();
     out.retain(|(p, kind)| {
@@ -794,12 +816,15 @@ mod tests {
     fn untrusted_project_envs_are_not_candidates() {
         let root = fake_project("untrusted");
         let trusted = candidate_paths_with(Some(&root), true);
+        #[cfg(feature = "python")]
         assert!(
             trusted
                 .iter()
                 .any(|(p, kind)| p.starts_with(&root) && kind == "project venv"),
             "{trusted:?}"
         );
+        #[cfg(not(feature = "python"))]
+        assert!(trusted.is_empty());
         let untrusted = candidate_paths_with(Some(&root), false);
         assert!(
             untrusted.iter().all(|(p, _)| !p.starts_with(&root)),
@@ -887,7 +912,7 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&root);
     }
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "python"))]
     #[test]
     fn finds_conda_installs_outside_home_from_path_activation_and_envs_dirs() {
         let dir = tempfile::tempdir().unwrap();
@@ -986,6 +1011,7 @@ mod tests {
     }
 }
 
+#[cfg(feature = "python")]
 fn sorted_children(dir: &Path) -> Vec<PathBuf> {
     let mut paths: Vec<_> = std::fs::read_dir(dir)
         .into_iter()
@@ -997,6 +1023,7 @@ fn sorted_children(dir: &Path) -> Vec<PathBuf> {
     paths.sort();
     paths
 }
+#[cfg(feature = "python")]
 fn python_files(dir: &Path) -> Vec<PathBuf> {
     sorted_children(dir)
         .into_iter()
@@ -1012,6 +1039,7 @@ fn python_files(dir: &Path) -> Vec<PathBuf> {
         })
         .collect()
 }
+#[cfg(feature = "python")]
 fn additional_local_candidates(
     project: Option<&Path>,
     home: &Path,
@@ -1139,6 +1167,7 @@ fn additional_local_candidates(
 }
 
 /// Pure parsers make platform discovery testable without platform tools.
+#[cfg(feature = "python")]
 pub fn windows_launcher_paths(output: &str) -> Vec<PathBuf> {
     output
         .lines()
@@ -1149,6 +1178,7 @@ pub fn windows_launcher_paths(output: &str) -> Vec<PathBuf> {
         })
         .collect()
 }
+#[cfg(feature = "python")]
 pub fn windows_registry_paths(output: &str) -> Vec<PathBuf> {
     output
         .lines()
@@ -1169,6 +1199,7 @@ pub fn windows_registry_paths(output: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+#[cfg(feature = "python")]
 fn platform_tool_candidates() -> Vec<(PathBuf, String)> {
     if !cfg!(windows) {
         return Vec::new();
@@ -1205,7 +1236,7 @@ fn platform_tool_candidates() -> Vec<(PathBuf, String)> {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod discovery_provider_tests {
     use super::*;
     #[test]
@@ -1290,6 +1321,7 @@ mod discovery_provider_tests {
 /// Shared bounded background discovery. Project/window owners hold only their
 /// result receiver, so replacing or closing a project cannot apply stale results.
 /// Rapid rediscovery requests cannot create an unbounded number of probe threads.
+#[cfg(feature = "python")]
 pub fn discovery_receiver(
     root: Option<PathBuf>,
     trusted: bool,
@@ -1423,5 +1455,114 @@ mod probe_timeout_tests {
         assert!(!found.iter().any(|(p, _)| p == &alias), "{found:?}");
         assert!(is_foreign_app_execution_alias(&alias));
         assert!(!is_foreign_app_execution_alias(&real));
+    }
+}
+
+/// No introspection source is embedded in a PHP-only build.
+#[cfg(not(feature = "python"))]
+pub const PROBE: &str = "";
+
+#[cfg(not(feature = "python"))]
+pub fn decode_metadata(
+    _path: &Path,
+    _kind: &str,
+    _output: &[u8],
+) -> Result<InterpreterMetadata, String> {
+    Err("Python interpreter support is disabled".into())
+}
+
+#[cfg(not(feature = "python"))]
+pub fn cached_probe(_path: &Path) -> Option<Result<InterpreterMetadata, InvalidInterpreter>> {
+    None
+}
+
+/// Compatibility query: no home/PATH lookup, directory scan or tool launch.
+#[cfg(not(feature = "python"))]
+pub fn candidate_paths_with(
+    _project_root: Option<&Path>,
+    _include_project_envs: bool,
+) -> Vec<(PathBuf, String)> {
+    Vec::new()
+}
+
+#[cfg(not(feature = "python"))]
+pub fn candidate_paths_in(
+    _project_root: Option<&Path>,
+    _home: &Path,
+    _env: &dyn Fn(&str) -> Option<String>,
+) -> Vec<(PathBuf, String)> {
+    Vec::new()
+}
+
+#[cfg(not(feature = "python"))]
+pub fn windows_launcher_paths(_output: &str) -> Vec<PathBuf> {
+    Vec::new()
+}
+
+#[cfg(not(feature = "python"))]
+pub fn windows_registry_paths(_output: &str) -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// Complete without starting discovery workers or retaining a process-wide queue.
+#[cfg(not(feature = "python"))]
+pub fn discovery_receiver(
+    _root: Option<PathBuf>,
+    _trusted: bool,
+    _preferred: Option<PathBuf>,
+) -> crossbeam_channel::Receiver<Vec<Interpreter>> {
+    let (sender, receiver) = crossbeam_channel::bounded(1);
+    let _ = sender.send(Vec::new());
+    receiver
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod disabled_candidate_tests {
+    use super::*;
+    #[test]
+    fn candidate_queries_do_not_consult_environment_or_filesystem_layouts() {
+        let project = tempfile::tempdir().unwrap();
+        let python = project.path().join(".venv/bin/python");
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, "fixture marker; must not be discovered").unwrap();
+        let environment = |_key: &str| -> Option<String> {
+            panic!("Python-off discovery must not read environment providers")
+        };
+        assert!(candidate_paths_in(Some(project.path()), project.path(), &environment).is_empty());
+        assert!(candidate_paths_in(None, Path::new("/missing/home"), &environment).is_empty());
+        assert!(candidate_paths(Some(project.path())).is_empty());
+        let dto = Interpreter {
+            path: python.clone(),
+            version: "3.13.0".into(),
+            prefix: project.path().into(),
+            sys_path: vec![project.path().into()],
+            is_venv: true,
+            platform: "fixture".into(),
+            kind: "fixture".into(),
+        };
+        assert!(dto.search_paths().is_empty());
+        assert_eq!(dto.major_minor(), (3, 13));
+        assert_eq!(dto.path, python);
+        for trusted in [true, false] {
+            assert!(candidate_paths_with(Some(project.path()), trusted).is_empty());
+        }
+        assert!(windows_launcher_paths(" -V:3.13 C:\\Python313\\python.exe").is_empty());
+        assert!(windows_registry_paths("(Default) REG_SZ C:\\Python313").is_empty());
+    }
+    #[test]
+    fn disabled_discovery_reply_is_immediate_and_metadata_is_explicitly_unavailable() {
+        let receiver = discovery_receiver(
+            Some(PathBuf::from("/missing/project")),
+            true,
+            Some(PathBuf::from("python")),
+        );
+        assert!(receiver.try_recv().unwrap().is_empty());
+        assert!(receiver.try_recv().is_err());
+        assert!(cached_probe(Path::new("python")).is_none());
+        assert_eq!(
+            decode_metadata(Path::new("python"), "system", b"not-json").unwrap_err(),
+            "Python interpreter support is disabled"
+        );
+        assert_eq!(PROBE, "");
     }
 }
