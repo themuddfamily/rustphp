@@ -3062,5 +3062,9 @@
   "Caret must be inside a complete supported string or heredoc": "Die Einfügemarke muss sich innerhalb einer vollständigen unterstützten Zeichenfolge oder eines Heredoc befinden",
   "Language injection requires a PHP or Python string": "Die Sprachinjektion erfordert eine PHP- oder Python-Zeichenfolge",
   "Language injection requires a PHP string": "Die Sprachinjektion erfordert eine PHP-Zeichenfolge",
-  "PHP language injection context": "Kontext der PHP-Sprachinjektion"
+  "PHP language injection context": "Kontext der PHP-Sprachinjektion",
+  "Place the caret on a function, method or closure": "Platzieren Sie die Einfügemarke auf einer Funktion, Methode oder Closure",
+  "Native PHP call hierarchy is partial; query limits were reached": "Die native PHP-Aufrufhierarchie ist unvollständig; die Abfragelimits wurden erreicht",
+  "Dynamic or unresolved calls are omitted": "Dynamische oder nicht aufgelöste Aufrufe werden ausgelassen",
+  "PHP sources changed; refresh the call hierarchy": "PHP-Quelldateien wurden geändert; aktualisieren Sie die Aufrufhierarchie"
 }

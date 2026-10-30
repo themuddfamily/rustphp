@@ -3076,5 +3076,9 @@
   "Caret must be inside a complete supported string or heredoc": "El cursor debe estar dentro de una cadena o heredoc completos y admitidos",
   "Language injection requires a PHP or Python string": "La inyección de lenguaje requiere una cadena PHP o Python",
   "Language injection requires a PHP string": "La inyección de lenguaje requiere una cadena PHP",
-  "PHP language injection context": "Contexto de inyección de lenguaje en PHP"
+  "PHP language injection context": "Contexto de inyección de lenguaje en PHP",
+  "Place the caret on a function, method or closure": "Coloque el cursor en una función, método o cierre",
+  "Native PHP call hierarchy is partial; query limits were reached": "La jerarquía de llamadas nativa de PHP es parcial; se alcanzaron los límites de consulta",
+  "Dynamic or unresolved calls are omitted": "Se omiten las llamadas dinámicas o sin resolver",
+  "PHP sources changed; refresh the call hierarchy": "Las fuentes PHP han cambiado; actualice la jerarquía de llamadas"
 }
