@@ -108,8 +108,8 @@ impl Env {
         for name in names {
             let mut states = envs.iter().map(|env| env.definition(&name));
             if let Some(first) = states.next() {
-                self.definitions
-                    .insert(name, states.fold(first, DefinitionState::join));
+                let joined = states.fold(first, DefinitionState::join);
+                self.definitions.insert(name, joined);
             }
         }
     }

@@ -504,7 +504,9 @@ fn typed_relation(method: &super::model::MethodInfo) -> Option<(Kind, String)> {
     };
     let name = fqn.strip_prefix("Illuminate\\Database\\Eloquent\\Relations\\")?;
     let kind = Kind::of(name)?;
-    let PhpType::Named { fqn, .. } = args.first()?;
+    let PhpType::Named { fqn, .. } = args.first()? else {
+        return None;
+    };
     Some((kind, fqn.clone()))
 }
 fn key(
