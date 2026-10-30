@@ -2952,5 +2952,8 @@
   "Service entrypoints": "Points d’entrée des services",
   "Service import roots": "Racines d’importation des services",
   "Laravel custom validation rule": "Règle de validation Laravel personnalisée",
-  "Laravel validation rule": "Règle de validation Laravel"
+  "Laravel validation rule": "Règle de validation Laravel",
+  "Service class": "Classe de service",
+  "Service tag": "Étiquette de service",
+  "Autowiring target": "Cible d’autocâblage"
 }

@@ -2924,5 +2924,8 @@
   "Service entrypoints": "服务入口",
   "Service import roots": "服务导入根目录",
   "Laravel custom validation rule": "Laravel 自定义验证规则",
-  "Laravel validation rule": "Laravel 验证规则"
+  "Laravel validation rule": "Laravel 验证规则",
+  "Service class": "服务类",
+  "Service tag": "服务标签",
+  "Autowiring target": "自动装配目标"
 }

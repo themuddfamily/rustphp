@@ -2938,5 +2938,8 @@
   "Service entrypoints": "Service entrypoints",
   "Service import roots": "Service import roots",
   "Laravel custom validation rule": "Laravel custom validation rule",
-  "Laravel validation rule": "Laravel validation rule"
+  "Laravel validation rule": "Laravel validation rule",
+  "Service class": "Service class",
+  "Service tag": "Service tag",
+  "Autowiring target": "Autowiring target"
 }

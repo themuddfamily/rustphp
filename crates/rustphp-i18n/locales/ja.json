@@ -2924,5 +2924,8 @@
   "Service entrypoints": "サービスのエントリーポイント",
   "Service import roots": "サービスのインポートルート",
   "Laravel custom validation rule": "Laravel カスタムバリデーションルール",
-  "Laravel validation rule": "Laravel バリデーションルール"
+  "Laravel validation rule": "Laravel バリデーションルール",
+  "Service class": "サービスクラス",
+  "Service tag": "サービスタグ",
+  "Autowiring target": "自動配線の対象"
 }
