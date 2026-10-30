@@ -165,6 +165,7 @@ impl IdeApp {
                 match event {
                     Err(error) => {
                         self.code_vision.note_rescan();
+                        self.magento_gutter.note_rescan();
                         log::warn!("file watcher: {error}");
                         rescan = true;
                     }
@@ -197,6 +198,7 @@ impl IdeApp {
                             _ => None,
                         };
                         self.code_vision.note_fs_event(&event);
+                        self.magento_gutter.note_fs_event(&event);
                         rescan |= event.need_rescan();
                         self.fs_dirty_since = Some(now);
                         self.project_index.note_project_file(&event.paths);
@@ -268,6 +270,7 @@ impl IdeApp {
         }
         if rescan {
             self.code_vision.note_rescan();
+            self.magento_gutter.note_rescan();
             self.reload_analysis_from_disk();
             self.queue_open_file_reconciliation();
             self.refresh_project_files();

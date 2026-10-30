@@ -301,9 +301,12 @@ mod php_file_sync_ui;
 mod php_format_ui;
 mod php_inspections_ui;
 mod php_livewire_ui;
+mod php_magento_gutter;
+mod php_magento_ui;
 mod php_native_ui;
 mod php_navigation_ui;
 mod php_new_class_ui;
+mod php_phing_ui;
 mod php_plugin_ui;
 mod php_project_ui;
 mod php_quality_ui;
@@ -1325,6 +1328,8 @@ pub struct IdeApp {
     symfony: php_symfony_ui::Symfony,
     doctrine_diagram: php_doctrine_diagram_ui::DoctrineDiagramUi,
     doctrine_migrations: php_doctrine_migrations_ui::State,
+    phing: php_phing_ui::State,
+    magento_gutter: php_magento_gutter::State,
     cms: php_cms_ui::Cms,
     frontend: frontend_ui::Frontend,
     /// PHPUnit / Pest: pending coverage import, Create Test dialog, settings page.
@@ -1645,6 +1650,8 @@ impl IdeApp {
             php_inspections: Default::default(),
             doctrine_diagram: Default::default(),
             doctrine_migrations: Default::default(),
+            phing: Default::default(),
+            magento_gutter: Default::default(),
             php_console_tab: None,
             php_data_source_choices: None,
             phar_info: None,
@@ -3745,6 +3752,9 @@ impl IdeApp {
     }
 
     fn go_to_declaration(&mut self, offset: TextSize) {
+        if self.phing_navigation(offset) {
+            return;
+        }
         if self.start_dotenv_references(php_config_ui::DotenvAction::Declaration, offset) {
             return;
         }
@@ -3818,6 +3828,9 @@ impl IdeApp {
     fn open_completion(&mut self, explicit: bool) {
         crate::performance_trace::completion_requested();
         if self.open_remote_completion(explicit) {
+            return;
+        }
+        if self.open_phing_completion(explicit) {
             return;
         }
         // SQL injected into a PHP string: data source objects and keywords.
@@ -8073,6 +8086,7 @@ impl IdeApp {
             }
             SymfonyConsole => self.open_symfony_console(),
             DoctrineMigrations => self.open_doctrine_migrations(),
+            PhingBuild => self.open_phing(),
             PhpConsole => self.open_php_console(),
             ExecuteInPhpConsole => self.execute_in_php_console(),
             ImportPhpDataSources => self.import_php_data_sources(),
@@ -9295,7 +9309,7 @@ impl IdeApp {
                     ui.separator();
                     if ui.button(crate::i18n::tr_static("Import Ruff diagnostics")).clicked() { self.start_external_formatter("ruff", true); ui.close(); }
                 }); }
-                for a in [Action::ToggleTerminal, Action::OpenEditorTerminal, Action::SendSelectionToTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunDatabaseSql, Action::DatabaseResolutionScope, Action::RunHttpRequest, Action::SymfonyConsole, Action::DoctrineMigrations, Action::FrameworkConsole, Action::DrupalImplementHook, Action::PhpConsole, Action::ExecuteInPhpConsole, Action::ImportPhpDataSources] {
+                for a in [Action::ToggleTerminal, Action::OpenEditorTerminal, Action::SendSelectionToTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunDatabaseSql, Action::DatabaseResolutionScope, Action::RunHttpRequest, Action::SymfonyConsole, Action::DoctrineMigrations, Action::PhingBuild, Action::FrameworkConsole, Action::DrupalImplementHook, Action::PhpConsole, Action::ExecuteInPhpConsole, Action::ImportPhpDataSources] {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
@@ -13976,6 +13990,7 @@ impl eframe::App for IdeApp {
         self.code_vision_tick(&mut code_vision, &ctx);
         self.code_vision = code_vision;
         self.gutter_actions_tick(&ctx);
+        self.magento_gutter_tick(&ctx);
         self.collaboration_tick(&ctx);
         self.collaboration_ui(&ctx);
         self.ai_inline_ui(&ctx);
@@ -14147,6 +14162,7 @@ impl eframe::App for IdeApp {
         self.poll_symfony();
         self.poll_doctrine_entity_diagram();
         self.doctrine_migrations_ui(&ctx);
+        self.phing_ui(&ctx);
         self.symfony_console_ui(&ctx);
         self.poll_cms();
         self.poll_frontend();

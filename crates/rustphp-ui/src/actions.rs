@@ -442,6 +442,7 @@ actions! {
     RunHttpRequest => ("HttpClient.RunRequest", "Run HTTP Request at Caret", []),
     SymfonyConsole => ("Symfony.RunCommand", "Run Symfony Command…", []),
     DoctrineMigrations => ("Doctrine.Migrations", "Doctrine Migrations", []),
+    PhingBuild => ("Phing.Build", "Phing Build", []),
     FrameworkConsole => ("Frameworks.RunCommand", "Run WP-CLI / Drush / Magento Command…", []),
     DrupalImplementHook => ("Drupal.ImplementHook", "Implement Drupal Hook…", []),
     ToggleServicesView => ("ActivateServicesToolWindow", "Services", ["Alt+Num8"]),
