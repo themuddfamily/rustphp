@@ -300,6 +300,7 @@ mod php_eloquent_schema_ui;
 mod php_file_sync_ui;
 mod php_format_ui;
 mod php_inspections_ui;
+mod php_livewire_ui;
 mod php_native_ui;
 mod php_navigation_ui;
 mod php_new_class_ui;

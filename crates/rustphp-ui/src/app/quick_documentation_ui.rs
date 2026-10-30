@@ -181,6 +181,28 @@ pub(super) fn documentation_options(ui: &mut egui::Ui, enabled: &mut bool, delay
 }
 impl IdeApp {
     fn documentation_entry(&mut self, i: usize, offset: TextSize) -> Option<Entry> {
+        if self.tabs.get(i)?.state.language == Language::Blade {
+            if let Some(symbol) = self.livewire_symbol_at(i, offset) {
+                let path = self.tabs[i].state.path.clone()?;
+                return Some(Entry {
+                    info: HoverInfo {
+                        signature: symbol.detail,
+                        docstring: (!symbol.documentation.is_empty())
+                            .then_some(symbol.documentation),
+                        origin: Some("Livewire / PHP".into()),
+                        kind: None,
+                    },
+                    external: None,
+                    path: path.clone(),
+                    offset,
+                    context: path,
+                    context_text: self.tabs[i].state.doc.text().into(),
+                    problems: vec![],
+                    peps: vec![],
+                    doc_owner: None,
+                });
+            }
+        }
         if self.tabs.get(i)?.state.language == Language::Twig {
             let symbol = self.twig_symbol_at(i, offset)?;
             let path = self.tabs[i].state.path.clone()?;
