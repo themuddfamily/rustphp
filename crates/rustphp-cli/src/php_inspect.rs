@@ -17,6 +17,10 @@ use rustphp_core::{Diagnostic, Severity, TextRange, TextSize};
 use rustphp_semantic::php::PhpDb;
 use serde::{Deserialize, Serialize};
 
+// Bump when native inspection behavior changes without a package-version bump.
+// Legacy caches must not hide newly implemented native rules on unchanged files.
+const INSPECTION_CACHE_SCHEMA: &str = "php-native-inspections-2026-10-30";
+
 /// The PHP side of an inspection run.
 pub struct PhpInspector {
     pub project: ProjectIndex,
@@ -125,7 +129,8 @@ impl PhpInspector {
         let cache = cache_dir.map(|dir| ResultCache {
             dir: dir.join("inspect-results"),
             context: format!(
-                "{}:{:016x}:{}:{}",
+                "{}:{}:{:016x}:{}:{}",
+                INSPECTION_CACHE_SCHEMA,
                 env!("CARGO_PKG_VERSION"),
                 index.declarations_fingerprint(),
                 profile_key,
@@ -363,6 +368,33 @@ mod tests {
         assert_eq!(
             describe("PhpUndefinedClassInspection").unwrap().1,
             "PHP|Undefined symbols"
+        );
+    }
+
+    #[test]
+    fn namespace_only_dependency_changes_invalidate_unchanged_file_results() {
+        let project = tempfile::tempdir().unwrap();
+        let cache = project.path().join(".cache");
+        let source = project.path().join("main.php");
+        let declarations = project.path().join("namespaces.php");
+        let code = "<?php use Missing\\Thing; function target() {}";
+        std::fs::write(&source, code).unwrap();
+        std::fs::write(&declarations, "<?php namespace Existing;").unwrap();
+        let first = PhpInspector::new(project.path(), Some(&cache), None, "namespace-cache");
+        assert!(first
+            .diagnostics(&source, code)
+            .iter()
+            .any(|d| d.code == "PhpUndefinedNamespaceInspection"));
+        // Main source and profile stay identical; the other file has no symbols.
+        std::fs::write(&declarations, "<?php namespace Missing;").unwrap();
+        let next = PhpInspector::new(project.path(), Some(&cache), None, "namespace-cache");
+        assert!(!next
+            .diagnostics(&source, code)
+            .iter()
+            .any(|d| d.code == "PhpUndefinedNamespaceInspection"));
+        assert_ne!(
+            first.project.declarations_fingerprint(),
+            next.project.declarations_fingerprint()
         );
     }
 

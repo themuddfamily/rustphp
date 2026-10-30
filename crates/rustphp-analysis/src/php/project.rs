@@ -230,6 +230,7 @@ impl ProjectIndex {
         let mut hasher = rustc_hash::FxHasher::default();
         for file in self.index.files() {
             file.path.hash(&mut hasher);
+            file.namespaces.hash(&mut hasher);
             for symbol in &file.symbols {
                 symbol.fqn.hash(&mut hasher);
                 symbol.extends.hash(&mut hasher);
