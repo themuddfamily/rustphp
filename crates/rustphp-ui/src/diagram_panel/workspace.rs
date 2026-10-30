@@ -91,13 +91,21 @@ impl Drop for Job {
     }
 }
 impl DiagramPanel {
+    pub(crate) fn begin_source_capture(&mut self) -> u64 {
+        self.source_capture_revision = self.source_capture_revision.wrapping_add(1);
+        self.cancel_capture();
+        self.source_capture_revision
+    }
+
+    pub(crate) fn source_capture_current(&self, owner: u64) -> bool {
+        self.source_capture_revision == owner
+    }
+
     pub(crate) fn project_context(&mut self, root: &Path) {
         if self.workspace.root.as_deref() == Some(root) {
             return;
         }
-        if let Some(job) = &self.workspace.job {
-            job.cancelled.store(true, Ordering::Release);
-        }
+        self.begin_source_capture();
         self.classes.clear();
         self.workspace.relations.clear();
         self.workspace.fingerprints.clear();
@@ -140,6 +148,7 @@ impl DiagramPanel {
                 vec!["Wait for or cancel the current captured model job before refreshing".into()];
             return;
         }
+        self.begin_source_capture();
         self.workspace.issues.clear();
         let (cancelled, receiver, thread) = {
             let token = Arc::new(AtomicBool::new(false));
@@ -270,6 +279,25 @@ impl DiagramPanel {
             thread,
         });
     }
+    pub(crate) fn set_entity_capture(
+        &mut self,
+        title: String,
+        classes: Vec<DiagramClass>,
+        relations: Vec<models::Relation>,
+        issues: Vec<String>,
+        sources: std::collections::BTreeMap<PathBuf, String>,
+    ) {
+        self.set(title, classes);
+        self.workspace.relations = relations;
+        self.workspace.issues = issues;
+        self.workspace.fingerprints = sources
+            .into_iter()
+            .map(|(path, text)| (path, fingerprint(&text)))
+            .collect();
+        self.apply_layout();
+        self.restore_positions();
+    }
+
     pub(crate) fn set_er(&mut self, source: String, objects: Vec<rustphp_db::workspace::Object>) {
         let (classes, relations, issues) = models::er(&source, &objects);
         self.set("Database ER — captured introspection".into(), classes);
@@ -342,6 +370,7 @@ impl DiagramPanel {
                 ("UML from active file", 0),
                 ("Django project models", 1),
                 ("ER from selected database", 2),
+                ("Doctrine Entity Diagram", 3),
             ]
             .into_iter()
             .filter(|(_, request)| *request != 1 || cfg!(feature = "python"))

@@ -4,11 +4,8 @@ use std::{collections::HashMap, path::PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     ForeignKey,
-    #[cfg(feature = "python")]
     OneToOne,
-    #[cfg(feature = "python")]
     ManyToMany,
-    #[cfg(feature = "python")]
     Association,
 }
 #[derive(Clone, Debug)]
@@ -94,9 +91,7 @@ pub fn django(facts: &[ModelFact]) -> (Vec<DiagramClass>, Vec<Relation>, Vec<Str
                         .unwrap_or_default()
                 ),
                 cardinality: match link.kind {
-                    #[cfg(feature = "python")]
                     Kind::ManyToMany => "* ↔ *".into(),
-                    #[cfg(feature = "python")]
                     Kind::OneToOne => if link.nullable {
                         "0..1 ↔ 1"
                     } else {

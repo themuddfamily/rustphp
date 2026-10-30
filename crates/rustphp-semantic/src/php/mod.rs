@@ -13,6 +13,7 @@ pub mod db;
 pub mod deprecation;
 pub mod docs;
 pub mod doctrine;
+pub mod doctrine_diagram;
 pub mod editing;
 pub mod exceptions;
 pub mod frontend;

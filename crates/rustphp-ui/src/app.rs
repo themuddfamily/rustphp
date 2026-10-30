@@ -292,7 +292,10 @@ mod php_debug_browser_ui;
 mod php_debug_ui;
 mod php_doc_ui;
 mod php_docs;
+mod php_doctrine_diagram_ui;
+mod php_doctrine_migrations_ui;
 mod php_editor_ui;
+mod php_eloquent_schema_ui;
 mod php_file_sync_ui;
 mod php_format_ui;
 mod php_inspections_ui;
@@ -1318,6 +1321,8 @@ pub struct IdeApp {
     php_preview: Option<rustphp_run::php::PreviewServer>,
     /// Symfony: the application model, the command popup.
     symfony: php_symfony_ui::Symfony,
+    doctrine_diagram: php_doctrine_diagram_ui::DoctrineDiagramUi,
+    doctrine_migrations: php_doctrine_migrations_ui::State,
     cms: php_cms_ui::Cms,
     frontend: frontend_ui::Frontend,
     /// PHPUnit / Pest: pending coverage import, Create Test dialog, settings page.
@@ -1636,6 +1641,8 @@ impl IdeApp {
             symbol_indexes: Default::default(),
             php_index: Default::default(),
             php_inspections: Default::default(),
+            doctrine_diagram: Default::default(),
+            doctrine_migrations: Default::default(),
             php_console_tab: None,
             php_data_source_choices: None,
             phar_info: None,
@@ -8032,6 +8039,7 @@ impl IdeApp {
             ToggleEndpointsView => self.toggle_bottom(BottomTool::Endpoints),
             ShowUmlDiagram => self.show_diagram(),
             ShowDjangoDiagram => self.django_model_diagram(),
+            ShowDoctrineDiagram => self.show_doctrine_entity_diagram(),
             ShowErDiagram => self.database_er_diagram(),
             UpdateCopyright => self.update_copyright(),
             CopyFile => {
@@ -8062,6 +8070,7 @@ impl IdeApp {
                 }
             }
             SymfonyConsole => self.open_symfony_console(),
+            DoctrineMigrations => self.open_doctrine_migrations(),
             PhpConsole => self.open_php_console(),
             ExecuteInPhpConsole => self.execute_in_php_console(),
             ImportPhpDataSources => self.import_php_data_sources(),
@@ -9194,7 +9203,7 @@ impl IdeApp {
             ui.menu_button("Navigate", |ui| {
                 if crate::custom_menus::render(ui,"main.navigate",|ui,a|item(ui,&mut pending,a)){return;}
                 ui.checkbox(&mut self.settings.editor.prefer_source_navigation,"Prefer source declarations over stubs");
-                for a in [Action::JumpToNavigationBar, Action::SearchEverywhere, Action::FindAction, Action::GoToClass, Action::GoToFile, Action::GoToSymbol, Action::GoToLine, Action::GoToDeclaration, Action::GoToSourceOrStub, Action::GotoImplementation, Action::GoToTypeDeclaration, Action::GoToTest, Action::GoToRelatedSymbol, Action::FileStructure, Action::RecentFiles, Action::RecentLocations, Action::RecentlyChangedFiles, Action::RecentlyEditedFiles, Action::LastEditLocation, Action::Switcher, Action::NavigateBack, Action::NavigateForward, Action::NextError, Action::PreviousError, Action::ShowErrorDescription, Action::NextTab, Action::PreviousTab, Action::SelectIn, Action::JumpToSource, Action::OpenInRightSplit, Action::GotoSuperMethod, Action::TypeHierarchy, Action::MethodHierarchy, Action::CallHierarchy, Action::ShowUmlDiagram,Action::ShowDjangoDiagram,Action::ShowErDiagram] {
+                for a in [Action::JumpToNavigationBar, Action::SearchEverywhere, Action::FindAction, Action::GoToClass, Action::GoToFile, Action::GoToSymbol, Action::GoToLine, Action::GoToDeclaration, Action::GoToSourceOrStub, Action::GotoImplementation, Action::GoToTypeDeclaration, Action::GoToTest, Action::GoToRelatedSymbol, Action::FileStructure, Action::RecentFiles, Action::RecentLocations, Action::RecentlyChangedFiles, Action::RecentlyEditedFiles, Action::LastEditLocation, Action::Switcher, Action::NavigateBack, Action::NavigateForward, Action::NextError, Action::PreviousError, Action::ShowErrorDescription, Action::NextTab, Action::PreviousTab, Action::SelectIn, Action::JumpToSource, Action::OpenInRightSplit, Action::GotoSuperMethod, Action::TypeHierarchy, Action::MethodHierarchy, Action::CallHierarchy, Action::ShowUmlDiagram,Action::ShowDjangoDiagram,Action::ShowDoctrineDiagram,Action::ShowErDiagram] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -9284,7 +9293,7 @@ impl IdeApp {
                     ui.separator();
                     if ui.button(crate::i18n::tr_static("Import Ruff diagnostics")).clicked() { self.start_external_formatter("ruff", true); ui.close(); }
                 }); }
-                for a in [Action::ToggleTerminal, Action::OpenEditorTerminal, Action::SendSelectionToTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunDatabaseSql, Action::DatabaseResolutionScope, Action::RunHttpRequest, Action::SymfonyConsole, Action::FrameworkConsole, Action::DrupalImplementHook, Action::PhpConsole, Action::ExecuteInPhpConsole, Action::ImportPhpDataSources] {
+                for a in [Action::ToggleTerminal, Action::OpenEditorTerminal, Action::SendSelectionToTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunDatabaseSql, Action::DatabaseResolutionScope, Action::RunHttpRequest, Action::SymfonyConsole, Action::DoctrineMigrations, Action::FrameworkConsole, Action::DrupalImplementHook, Action::PhpConsole, Action::ExecuteInPhpConsole, Action::ImportPhpDataSources] {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
@@ -14134,6 +14143,8 @@ impl eframe::App for IdeApp {
         self.poll_php_commit();
         self.cancel_stale_symfony_refresh();
         self.poll_symfony();
+        self.poll_doctrine_entity_diagram();
+        self.doctrine_migrations_ui(&ctx);
         self.symfony_console_ui(&ctx);
         self.poll_cms();
         self.poll_frontend();
