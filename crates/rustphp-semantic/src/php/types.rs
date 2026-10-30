@@ -1882,7 +1882,15 @@ mod tests {
             t("Countable&Traversable"),
             "\\App\\Countable&\\App\\Traversable"
         );
-        assert_eq!(t("Foo::BAR_*"), "mixed");
+        let wildcard = parse_doc_type_str("Foo::BAR_*", &Ns).unwrap();
+        assert_eq!(wildcard.to_string(), "\\App\\Foo::BAR_*");
+        assert_eq!(
+            wildcard,
+            PhpType::dependent(DependentType::ClassConstant {
+                class: PhpType::named("App\\Foo"),
+                member: "BAR_*".into(),
+            })
+        );
     }
 
     #[test]
