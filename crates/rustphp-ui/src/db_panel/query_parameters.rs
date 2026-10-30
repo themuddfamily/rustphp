@@ -14,8 +14,12 @@ pub(super) struct PendingQuery {
     parameters: QueryParameters,
     values: BTreeMap<String, String>,
     questions: BTreeSet<usize>,
+    labels: BTreeMap<String, String>,
 }
 impl PendingQuery {
+    pub(super) fn set_labels(&mut self, labels: BTreeMap<String, String>) {
+        self.labels = labels;
+    }
     pub(super) fn capture(sql: String, source: Source, owner: u64) -> Result<Option<Self>, String> {
         let questions = !matches!(source.dialect, Dialect::Postgres | Dialect::Redshift);
         let parameters =
@@ -35,6 +39,7 @@ impl PendingQuery {
             parameters,
             values,
             questions: BTreeSet::new(),
+            labels: BTreeMap::new(),
         }))
     }
     fn matches(&self, admitted: bool, source: &Source, owner: u64, sql: &str) -> bool {
@@ -128,7 +133,7 @@ impl DatabaseWorkspace {
             ));
             for name in pending.parameters.names.clone() {
                 ui.horizontal(|ui| {
-                    ui.label(&name);
+                    ui.label(pending.labels.get(&name).unwrap_or(&name));
                     if let Some(value) = pending.values.get_mut(&name) {
                         ui.text_edit_singleline(value);
                     }
