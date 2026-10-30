@@ -16,10 +16,9 @@ fn remote(name: &str) -> PhpInterpreter {
 }
 
 fn settings(selected: Option<&str>) -> PhpProjectSettings {
-    PhpProjectSettings {
-        interpreter: selected.map(str::to_owned),
-        ..Default::default()
-    }
+    let mut settings = PhpProjectSettings::default();
+    settings.interpreter = selected.map(str::to_owned);
+    settings
 }
 
 #[test]

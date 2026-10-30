@@ -125,10 +125,8 @@ impl IdeApp {
                 open = Some(file)
             }
         }
-        if path.exists() {
-            if ui.button(tr_static("Open Twig settings file")).clicked() {
-                open = Some(path.clone());
-            }
+        if path.exists() && ui.button(tr_static("Open Twig settings file")).clicked() {
+            open = Some(path.clone());
         }
         if ui.button(tr_static("Twig code style…")).clicked() {
             self.settings_ui.code_style.language = "Twig".into();

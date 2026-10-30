@@ -27,9 +27,7 @@ pub(in crate::app) fn mapped_problems(session: &Session, problems: Vec<Problem>)
                             crate::app::php_navigation_ui::variable_definition(&node, &name)
                         })
                     });
-                if local.is_none() {
-                    return None;
-                }
+                local?;
             }
             if range.is_empty()
                 && !session

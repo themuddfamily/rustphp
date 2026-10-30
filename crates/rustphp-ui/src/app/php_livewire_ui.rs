@@ -103,7 +103,7 @@ impl IdeApp {
             let text = overlays
                 .remove(path)
                 .or_else(|| db.text(path).map(|s| s.to_string()));
-            let Some(text) = text else { return None };
+            let text = text?;
             bytes += text.len();
             if text.len() > 2 * 1024 * 1024 || bytes > 16 * 1024 * 1024 {
                 return None;
