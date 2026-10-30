@@ -44,6 +44,8 @@ use super::names::{NameContext, NameRole};
 use super::phpdoc;
 use super::types::PhpType;
 
+#[path = "infer_expression_flow.rs"]
+mod expression_flow;
 #[path = "infer_flow.rs"]
 mod flow;
 use flow::{Edge, Outcome};
@@ -86,6 +88,13 @@ pub struct Analyzer<'a> {
     pub infer_calls: u32,
     symbol_aliases: bool,
     abrupt: Vec<Edge>,
+    expression_serial: u64,
+    ambiguous_depth: u8,
+    completed_abrupt: std::collections::HashSet<(TextRange, u16)>,
+    evaluated: FxHashMap<(TextRange, u16), (u64, PhpType)>,
+    cached_expressions: FxHashMap<(TextRange, u16), PhpType>,
+    chain_states: FxHashMap<(TextRange, u16), expression_flow::ChainState>,
+    operation_envs: FxHashMap<(TextRange, u16), Option<Env>>,
     flow_steps: usize,
     unwind_depth: usize,
     flow_scopes: FxHashMap<TextRange, usize>,
@@ -169,6 +178,13 @@ impl<'a> Analyzer<'a> {
             infer_calls: 2,
             symbol_aliases: false,
             abrupt: Vec::new(),
+            expression_serial: 0,
+            ambiguous_depth: 0,
+            completed_abrupt: Default::default(),
+            evaluated: FxHashMap::default(),
+            cached_expressions: FxHashMap::default(),
+            chain_states: FxHashMap::default(),
+            operation_envs: FxHashMap::default(),
             flow_steps: 0,
             unwind_depth: 0,
             flow_scopes: FxHashMap::default(),
@@ -457,7 +473,9 @@ impl<'a> Analyzer<'a> {
                     && call_name(&e).is_some_and(|n| n.eq_ignore_ascii_case("assert"))
                 {
                     let t = self.expr(&e, &mut env);
-                    let _ = t;
+                    if t == PhpType::Never {
+                        return None;
+                    }
                     if let Some(cond) = call_args(&e).into_iter().next() {
                         let (truthy, _) = self.narrow(&cond, env);
                         return Some(truthy);
@@ -466,10 +484,6 @@ impl<'a> Analyzer<'a> {
                 }
                 let t = self.expr(&e, &mut env);
                 if t == PhpType::Never {
-                    self.abrupt.push(Edge {
-                        outcome: self.expression_outcome(Some(&e)),
-                        env,
-                    });
                     None
                 } else {
                     Some(env)
@@ -488,12 +502,12 @@ impl<'a> Analyzer<'a> {
                     Some(e) => self.expr(&e, &mut env),
                     None => PhpType::Void,
                 };
-                let outcome = if t == PhpType::Never {
-                    self.expression_outcome(exprs(node).first())
-                } else {
-                    Outcome::Return(t)
-                };
-                self.abrupt.push(Edge { outcome, env });
+                if t != PhpType::Never {
+                    self.abrupt.push(Edge {
+                        outcome: Outcome::Return(t),
+                        env,
+                    });
+                }
                 None
             }
             N::Block | N::AltBlock => self.flow_statements(node, Some(env), None),
@@ -549,6 +563,9 @@ impl<'a> Analyzer<'a> {
                         .into_iter()
                         .next()
                         .map_or(PhpType::Mixed, |d| self.expr(&d, &mut env));
+                    if ty == PhpType::Never {
+                        return None;
+                    }
                     if let Some(t) = ast::significant_tokens(&v).find(|t| t.kind() == T::Variable) {
                         // A static keeps values across calls: its type is
                         // only a hint.
@@ -566,13 +583,25 @@ impl<'a> Analyzer<'a> {
                 if let Some(args) = node.children().find(|c| kind(c) == Some(N::ArgList)) {
                     for a in args.children() {
                         if let Some(e) = exprs(&a).into_iter().next() {
-                            if self.unset_array(&e, &mut env) {
-                                continue;
+                            let mut cache = Vec::new();
+                            if !self.prepare_target(&e, &mut env, &mut cache) {
+                                for key in cache {
+                                    self.cached_expressions.remove(&key);
+                                }
+                                return None;
                             }
-                            if let Some(key) = place_key(&e) {
-                                env.remove(&key);
-                            } else {
-                                self.expr(&e, &mut env);
+                            if !self.unset_array(&e, &mut env) {
+                                if let Some(key) = place_key(&e) {
+                                    env.remove(&key);
+                                } else if self.expr(&e, &mut env) == PhpType::Never {
+                                    for key in cache {
+                                        self.cached_expressions.remove(&key);
+                                    }
+                                    return None;
+                                }
+                            }
+                            for key in cache {
+                                self.cached_expressions.remove(&key);
                             }
                         }
                     }
@@ -683,15 +712,11 @@ impl<'a> Analyzer<'a> {
                 match op {
                     Some(T::BooleanAnd | T::LogicalAnd) => {
                         let (t1, f1) = self.narrow(a, env);
-                        let mut t1 = t1;
-                        self.expr(b, &mut t1);
                         let (t2, f2) = self.narrow(b, t1);
                         (t2, merge([Some(f1), Some(f2)]).unwrap_or_default())
                     }
                     Some(T::BooleanOr | T::LogicalOr) => {
                         let (t1, f1) = self.narrow(a, env);
-                        let mut f1 = f1;
-                        self.expr(b, &mut f1);
                         let (t2, f2) = self.narrow(b, f1);
                         (merge([Some(t1), Some(t2)]).unwrap_or_default(), f2)
                     }
@@ -947,6 +972,19 @@ impl<'a> Analyzer<'a> {
 
     /// The type of an expression (recorded for queries).
     pub fn expr(&mut self, node: &PhpSyntaxNode, env: &mut Env) -> PhpType {
+        let key = (node.text_range(), node.kind().raw());
+        if let Some(cached) = self.cached_expressions.get(&key) {
+            return cached.clone();
+        }
+        if self.expression_serial >= 65536 {
+            *env = flow::widen(std::mem::take(env));
+            return PhpType::Mixed;
+        }
+        self.expression_serial += 1;
+        let serial = self.expression_serial;
+        self.completed_abrupt.remove(&key);
+        self.chain_states.remove(&key);
+        self.operation_envs.remove(&key);
         self.depth += 1;
         let ty = if self.depth > 400 {
             PhpType::Mixed
@@ -954,11 +992,29 @@ impl<'a> Analyzer<'a> {
             self.expr_inner(node, env)
         };
         self.depth -= 1;
-        if self.unwind_depth > 0 && flow::may_throw(node) {
-            self.abrupt.push(Edge {
-                outcome: Outcome::Throw(PhpType::Mixed),
-                env: env.clone(),
-            });
+        let ty = if ty == PhpType::Void
+            && matches!(
+                kind(node),
+                Some(N::FuncCall | N::MethodCall | N::NullsafeMethodCall | N::StaticCall)
+            ) {
+            PhpType::Null
+        } else {
+            ty
+        };
+        if ty == PhpType::Never {
+            self.expression_abrupt(node, env, serial);
+        } else if self.unwind_depth > 0 && flow::may_throw(node) {
+            let operation = self
+                .operation_envs
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| Some(env.clone()));
+            if let Some(env) = operation {
+                self.abrupt.push(Edge {
+                    outcome: Outcome::Throw(PhpType::Mixed),
+                    env,
+                });
+            }
         }
         let ty = if ty.contains_dependent() {
             self.db.evaluate_dependent_type(
@@ -978,11 +1034,30 @@ impl<'a> Analyzer<'a> {
                 env.insert(name, ty.clone());
             }
         }
-        self.record_type((node.text_range(), node.kind().raw()), ty.clone());
+        self.evaluated.insert(key, (serial, ty.clone()));
+        self.record_type(key, ty.clone());
         ty
     }
 
     fn expr_inner(&mut self, node: &PhpSyntaxNode, env: &mut Env) -> PhpType {
+        match kind(node) {
+            Some(
+                N::MethodCall
+                | N::NullsafeMethodCall
+                | N::PropertyFetch
+                | N::NullsafePropertyFetch
+                | N::ArrayDimFetch
+                | N::StaticCall
+                | N::StaticPropertyFetch
+                | N::ClassConstFetch,
+            ) => self.chain_expression(node, env),
+            Some(N::TernaryExpr) => self.conditional_expression(node, env),
+            Some(N::MatchExpr) => self.match_expression(node, env),
+            _ => self.expr_inner_eager(node, env),
+        }
+    }
+
+    fn expr_inner_eager(&mut self, node: &PhpSyntaxNode, env: &mut Env) -> PhpType {
         let Some(k) = kind(node) else {
             return PhpType::Mixed;
         };
@@ -1018,11 +1093,27 @@ impl<'a> Analyzer<'a> {
             }
             N::VariableVariable => {
                 for p in &parts {
-                    self.expr(p, env);
+                    if self.expr(p, env) == PhpType::Never {
+                        return PhpType::Never;
+                    }
                 }
                 PhpType::Mixed
             }
-            N::ParenExpr => parts.first().map_or(PhpType::Mixed, |p| self.expr(p, env)),
+            N::ParenExpr => {
+                let Some(inner) = parts.first() else {
+                    return PhpType::Mixed;
+                };
+                let ty = self.expr(inner, env);
+                if let Some(state) = self
+                    .chain_states
+                    .get(&(inner.text_range(), inner.kind().raw()))
+                    .cloned()
+                {
+                    self.chain_states
+                        .insert((node.text_range(), node.kind().raw()), state);
+                }
+                ty
+            }
             N::Literal => match ast::Literal::cast(node.clone()).and_then(|l| l.kind()) {
                 Some(ast::LiteralKind::Int) => {
                     super::types::parse_integer(&node.text().to_string()).map_or_else(
@@ -1053,12 +1144,26 @@ impl<'a> Analyzer<'a> {
                     .filter(|c| kind(c) == Some(N::StringInterpolation))
                 {
                     for e in exprs(&i) {
-                        self.expr(&e, env);
+                        if self.expr(&e, env) == PhpType::Never {
+                            return PhpType::Never;
+                        }
                     }
                 }
                 PhpType::String
             }
-            N::ShellExec => PhpType::union([PhpType::String, PhpType::Null, PhpType::False]),
+            N::ShellExec => {
+                for interpolation in node
+                    .children()
+                    .filter(|child| kind(child) == Some(N::StringInterpolation))
+                {
+                    for expression in exprs(&interpolation) {
+                        if self.expr(&expression, env) == PhpType::Never {
+                            return PhpType::Never;
+                        }
+                    }
+                }
+                PhpType::union([PhpType::String, PhpType::Null, PhpType::False])
+            }
             N::ConstFetch => {
                 let Some(name) = node.children().find(|c| kind(c) == Some(N::Name)) else {
                     return PhpType::Mixed;
@@ -1089,15 +1194,24 @@ impl<'a> Analyzer<'a> {
             N::ListExpr => PhpType::Mixed,
             N::ArrayDimFetch => {
                 let base = parts.first().map_or(PhpType::Mixed, |b| self.expr(b, env));
-                let key = parts.get(1).map(|d| {
-                    let ty = self.expr(d, env);
-                    super::types::array_key(&ty).or_else(|| string_literal_value(d))
-                });
+                if base == PhpType::Never {
+                    return PhpType::Never;
+                }
+                let key = if let Some(index) = parts.get(1) {
+                    let ty = self.expr(index, env);
+                    if ty == PhpType::Never {
+                        return PhpType::Never;
+                    }
+                    super::types::array_key(&ty).or_else(|| string_literal_value(index))
+                } else {
+                    None
+                };
                 match &base {
+                    PhpType::Null => PhpType::Null,
                     PhpType::Named { .. } => self
                         .method_type(&base, "offsetGet")
                         .unwrap_or(PhpType::Mixed),
-                    _ => base.element(key.flatten().as_deref()),
+                    _ => base.element(key.as_deref()),
                 }
             }
             N::PropertyFetch | N::NullsafePropertyFetch => {
@@ -1106,6 +1220,9 @@ impl<'a> Analyzer<'a> {
                     return PhpType::Mixed;
                 };
                 let obj_ty = self.expr(&obj, env);
+                if obj_ty == PhpType::Never {
+                    return PhpType::Never;
+                }
                 let member = c.next();
                 if let Some(key) = place_key(node) {
                     if let Some(t) = env.get(&key) {
@@ -1135,11 +1252,16 @@ impl<'a> Analyzer<'a> {
                     }
                     None => {
                         if let Some(m) = &member {
-                            self.expr(m, env);
+                            if self.expr(m, env) == PhpType::Never {
+                                return PhpType::Never;
+                            }
                         }
                         PhpType::Mixed
                     }
                 };
+                if obj_ty == PhpType::Null {
+                    return PhpType::Null;
+                }
                 if k == N::NullsafePropertyFetch && obj_ty.is_nullable() && ty.is_known() {
                     PhpType::nullable(ty)
                 } else {
@@ -1152,7 +1274,18 @@ impl<'a> Analyzer<'a> {
                     return PhpType::Mixed;
                 };
                 let class_ty = self.class_part(&class, env);
-                let Some(name) = c.next().and_then(|v| var_name(&v)) else {
+                if class_ty == PhpType::Never {
+                    return PhpType::Never;
+                }
+                let Some(member) = c.next() else {
+                    return PhpType::Mixed;
+                };
+                let name = if let Some(name) = var_name(&member) {
+                    name
+                } else {
+                    if self.expr(&member, env) == PhpType::Never {
+                        return PhpType::Never;
+                    }
                     return PhpType::Mixed;
                 };
                 self.db
@@ -1177,11 +1310,16 @@ impl<'a> Analyzer<'a> {
                     return PhpType::Mixed;
                 };
                 let class_ty = self.class_part(&class, env);
+                if class_ty == PhpType::Never {
+                    return PhpType::Never;
+                }
                 let Some(member) = c.next() else {
                     return PhpType::Mixed;
                 };
                 if kind(&member) != Some(N::Identifier) {
-                    self.expr(&member, env);
+                    if self.expr(&member, env) == PhpType::Never {
+                        return PhpType::Never;
+                    }
                     return PhpType::Mixed;
                 }
                 let name = member.text().to_string();
@@ -1217,8 +1355,22 @@ impl<'a> Analyzer<'a> {
                     return PhpType::Mixed;
                 };
                 let obj_ty = self.expr(&obj, env);
+                if obj_ty == PhpType::Never {
+                    return PhpType::Never;
+                }
                 let member = c.next();
+                if let Some(member) = member
+                    .as_ref()
+                    .filter(|member| kind(member) != Some(N::Identifier))
+                {
+                    if self.expr(member, env) == PhpType::Never {
+                        return PhpType::Never;
+                    }
+                }
                 let arg_types = self.arg_types(node, env);
+                if arg_types.contains(&PhpType::Never) {
+                    return PhpType::Never;
+                }
                 let ty = match member.as_ref().filter(|m| kind(m) == Some(N::Identifier)) {
                     Some(m) => {
                         let name = m.text().to_string();
@@ -1226,15 +1378,23 @@ impl<'a> Analyzer<'a> {
                         let literal = first_arg_literal(node);
                         let called =
                             super::meta::Called::Method(receiver.clone(), name.trim().into());
+                        if let Some(member) =
+                            self.db.member(&receiver, MemberKind::Method, name.trim())
+                        {
+                            if self.declared_no_return(&member.location, &called) {
+                                return PhpType::Never;
+                            }
+                        }
                         match self
                             .db
-                            .extension_call_type(
+                            .extension_call_type_at(
                                 &Callee::Method {
                                     receiver: &receiver,
                                     name: name.trim(),
                                 },
                                 literal.as_deref(),
                                 &arg_types,
+                                node,
                             )
                             .or_else(|| self.meta_override(node, called, &arg_types))
                         {
@@ -1242,12 +1402,7 @@ impl<'a> Analyzer<'a> {
                             None => self.call_member(&receiver, name.trim(), &arg_types, node, env),
                         }
                     }
-                    None => {
-                        if let Some(m) = &member {
-                            self.expr(m, env);
-                        }
-                        PhpType::Mixed
-                    }
+                    None => PhpType::Mixed,
                 };
                 if k == N::NullsafeMethodCall && obj_ty.is_nullable() && ty.is_known() {
                     PhpType::nullable(ty)
@@ -1261,23 +1416,45 @@ impl<'a> Analyzer<'a> {
                     return PhpType::Mixed;
                 };
                 let class_ty = self.class_part(&class, env);
+                if class_ty == PhpType::Never {
+                    return PhpType::Never;
+                }
                 let member = c.next();
+                if let Some(member) = member
+                    .as_ref()
+                    .filter(|member| kind(member) != Some(N::Identifier))
+                {
+                    if self.expr(member, env) == PhpType::Never {
+                        return PhpType::Never;
+                    }
+                }
                 let arg_types = self.arg_types(node, env);
+                if arg_types.contains(&PhpType::Never) {
+                    return PhpType::Never;
+                }
                 match member.as_ref().filter(|m| kind(m) == Some(N::Identifier)) {
                     Some(m) => {
                         let name = m.text().to_string();
                         let literal = first_arg_literal(node);
                         let called =
                             super::meta::Called::Method(class_ty.clone(), name.trim().into());
+                        if let Some(member) =
+                            self.db.member(&class_ty, MemberKind::Method, name.trim())
+                        {
+                            if self.declared_no_return(&member.location, &called) {
+                                return PhpType::Never;
+                            }
+                        }
                         match self
                             .db
-                            .extension_call_type(
+                            .extension_call_type_at(
                                 &Callee::Method {
                                     receiver: &class_ty,
                                     name: name.trim(),
                                 },
                                 literal.as_deref(),
                                 &arg_types,
+                                node,
                             )
                             .or_else(|| self.meta_override(node, called, &arg_types))
                         {
@@ -1289,65 +1466,86 @@ impl<'a> Analyzer<'a> {
                 }
             }
             N::NewExpr => {
-                self.arg_types(node, env);
-                if let Some(anon) = node.children().find(|c| kind(c) == Some(N::AnonymousClass)) {
-                    self.arg_types(&anon, env);
-                    // Its parent class is the best type to offer.
+                if let Some(anon) = node
+                    .children()
+                    .find(|child| kind(child) == Some(N::AnonymousClass))
+                {
+                    let arguments = self.arg_types(&anon, env);
+                    if arguments.contains(&PhpType::Never) {
+                        return PhpType::Never;
+                    }
                     return anon
                         .children()
-                        .find(|c| kind(c) == Some(N::ExtendsClause))
-                        .and_then(|e| e.descendants().find(|d| kind(d) == Some(N::Name)))
-                        .map_or(PhpType::Object, |n| {
-                            PhpType::named(self.names.resolve_class_name(&name_text(&n)))
+                        .find(|child| kind(child) == Some(N::ExtendsClause))
+                        .and_then(|clause| {
+                            clause
+                                .descendants()
+                                .find(|child| kind(child) == Some(N::Name))
+                        })
+                        .map_or(PhpType::Object, |name| {
+                            PhpType::named(self.names.resolve_class_name(&name_text(&name)))
                         });
                 }
                 let Some(class) = node.first_child() else {
                     return PhpType::Object;
                 };
-                match kind(&class) {
-                    Some(N::Name) => self.class_name_type(&class),
-                    _ => match self.expr(&class, env) {
-                        PhpType::ClassString(Some(t)) => *t,
-                        PhpType::Named { fqn, args } => PhpType::Named { fqn, args },
+                let ty = if kind(&class) == Some(N::Name) {
+                    self.class_name_type(&class)
+                } else {
+                    match self.expr(&class, env) {
+                        PhpType::Never => return PhpType::Never,
+                        PhpType::ClassString(Some(ty)) => *ty,
+                        ty @ PhpType::Named { .. } => ty,
                         _ => PhpType::Object,
-                    },
+                    }
+                };
+                if self.arg_types(node, env).contains(&PhpType::Never) {
+                    return PhpType::Never;
                 }
+                if let Some(constructor) = self.db.member(&ty, MemberKind::Method, "__construct") {
+                    if self.declared_no_return(
+                        &constructor.location,
+                        &super::meta::Called::Method(ty.clone(), "__construct".into()),
+                    ) {
+                        return PhpType::Never;
+                    }
+                }
+                ty
             }
             N::CloneExpr => parts.first().map_or(PhpType::Object, |p| self.expr(p, env)),
             N::InstanceofExpr => {
-                if let Some(p) = parts.first() {
-                    self.expr(p, env);
+                let mut children = node.children();
+                if let Some(subject) = children.next() {
+                    if self.expr(&subject, env) == PhpType::Never {
+                        return PhpType::Never;
+                    }
+                }
+                if let Some(class) = children.next() {
+                    if self.class_part(&class, env) == PhpType::Never {
+                        return PhpType::Never;
+                    }
                 }
                 PhpType::Bool
-            }
-            N::TernaryExpr => {
-                let Some(cond) = parts.first() else {
-                    return PhpType::Mixed;
-                };
-                let cond_ty = self.expr(cond, env);
-                let (mut t_env, mut f_env) = self.narrow(cond, env.clone());
-                if parts.len() == 2 {
-                    let other = self.expr(&parts[1], &mut f_env);
-                    PhpType::union([cond_ty.truthy(), other])
-                } else if parts.len() == 3 {
-                    let a = self.expr(&parts[1], &mut t_env);
-                    let b = self.expr(&parts[2], &mut f_env);
-                    PhpType::union([a, b])
-                } else {
-                    PhpType::Mixed
-                }
             }
             N::BinaryExpr => self.binary(node, &parts, env),
             N::PrefixExpr => {
                 let op = first_token(node).and_then(|t| t.kind().token());
+                let serial = self.expression_serial;
                 let operand = parts.first().map_or(PhpType::Mixed, |p| self.expr(p, env));
+                if operand == PhpType::Never {
+                    return PhpType::Never;
+                }
                 match op {
                     Some(T::Bang) => PhpType::Bool,
                     Some(T::Inc | T::Dec) => {
                         let updated =
                             scalar_inference::increment_type(&operand, op == Some(T::Dec));
                         if let Some(target) = parts.first() {
-                            self.assign_to(target, updated.clone(), env);
+                            if !self.write_evaluated(target, updated.clone(), env, serial) {
+                                self.completed_abrupt
+                                    .insert((node.text_range(), node.kind().raw()));
+                                return PhpType::Never;
+                            }
                         }
                         updated
                     }
@@ -1375,7 +1573,11 @@ impl<'a> Analyzer<'a> {
                 let Some(target) = parts.first() else {
                     return PhpType::Mixed;
                 };
+                let serial = self.expression_serial;
                 let operand = self.expr(target, env);
+                if operand == PhpType::Never {
+                    return PhpType::Never;
+                }
                 let operator = node
                     .children_with_tokens()
                     .filter_map(|child| child.into_token())
@@ -1385,17 +1587,24 @@ impl<'a> Analyzer<'a> {
                         _ => None,
                     });
                 if let Some(decrement) = operator {
-                    self.assign_to(
+                    if !self.write_evaluated(
                         target,
                         scalar_inference::increment_type(&operand, decrement),
                         env,
-                    );
+                        serial,
+                    ) {
+                        self.completed_abrupt
+                            .insert((node.text_range(), node.kind().raw()));
+                        return PhpType::Never;
+                    }
                 }
                 operand
             }
             N::CastExpr => {
                 if let Some(p) = parts.first() {
-                    self.expr(p, env);
+                    if self.expr(p, env) == PhpType::Never {
+                        return PhpType::Never;
+                    }
                 }
                 let text = first_token(node)
                     .map(|t| t.text().to_ascii_lowercase())
@@ -1415,52 +1624,37 @@ impl<'a> Analyzer<'a> {
             }
             N::AssignExpr => self.assign(node, &parts, env),
             N::Closure | N::ArrowFunction => self.closure_type(node, env, None),
-            N::MatchExpr => {
-                if let Some(subject) = parts.first() {
-                    let ty = self.expr(subject, env);
-                    if let Some(ty) = self.enum_match(node, subject, &ty, env) {
-                        return ty;
-                    }
-                }
-                let mut arms = Vec::new();
-                if let Some(list) = node.children().find(|c| kind(c) == Some(N::MatchArmList)) {
-                    for arm in list.children() {
-                        let arm_exprs = exprs(&arm);
-                        let mut arm_env = env.clone();
-                        for (i, e) in arm_exprs.iter().enumerate() {
-                            let t = self.expr(e, &mut arm_env);
-                            if i + 1 == arm_exprs.len() {
-                                arms.push(t);
-                            }
-                        }
-                    }
-                }
-                PhpType::union(arms)
-            }
             N::ThrowExpr | N::ExitExpr => {
                 for p in &parts {
-                    self.expr(p, env);
+                    if self.expr(p, env) == PhpType::Never {
+                        return PhpType::Never;
+                    }
                 }
-                self.arg_types(node, env);
+                if self.arg_types(node, env).contains(&PhpType::Never) {
+                    return PhpType::Never;
+                }
                 PhpType::Never
             }
             N::YieldExpr | N::YieldFromExpr | N::IncludeExpr | N::EvalExpr => {
                 for p in &parts {
-                    self.expr(p, env);
+                    if self.expr(p, env) == PhpType::Never {
+                        return PhpType::Never;
+                    }
                 }
-                self.arg_types(node, env);
+                if self.arg_types(node, env).contains(&PhpType::Never) {
+                    return PhpType::Never;
+                }
                 PhpType::Mixed
             }
             N::PrintExpr => {
                 for p in &parts {
-                    self.expr(p, env);
+                    if self.expr(p, env) == PhpType::Never {
+                        return PhpType::Never;
+                    }
                 }
                 PhpType::Int
             }
-            N::IssetExpr | N::EmptyExpr => {
-                self.arg_types(node, env);
-                PhpType::Bool
-            }
+            N::IssetExpr | N::EmptyExpr => self.isset_expression(node, env),
             _ => PhpType::Mixed,
         }
     }
@@ -1471,10 +1665,19 @@ impl<'a> Analyzer<'a> {
             let parts = exprs(&item);
             if tok(&item, T::DoubleArrow) && parts.len() == 2 {
                 let key = self.expr(&parts[0], env);
+                if key == PhpType::Never {
+                    return PhpType::Never;
+                }
                 let value = self.expr(&parts[1], env);
+                if value == PhpType::Never {
+                    return PhpType::Never;
+                }
                 facts = facts.write(Some(&key), value);
             } else if let Some(value) = parts.first() {
                 let value = self.expr(value, env);
+                if value == PhpType::Never {
+                    return PhpType::Never;
+                }
                 if tok(&item, T::Ellipsis) {
                     if let Some(other) = value.collection_view() {
                         facts = facts.spread(&other);
@@ -1501,19 +1704,56 @@ impl<'a> Analyzer<'a> {
         let (Some(a), Some(b)) = (parts.first(), parts.get(1)) else {
             return PhpType::Mixed;
         };
+        if let Some(
+            operator @ (T::BooleanAnd | T::LogicalAnd | T::BooleanOr | T::LogicalOr | T::Coalesce),
+        ) = op
+        {
+            return self.lazy_binary(node, a, b, operator, env);
+        }
+        if expression_flow::order_sensitive(a, b) {
+            if self.ambiguous_depth >= 2 {
+                *env = flow::widen(std::mem::take(env));
+                return PhpType::Mixed;
+            }
+            self.ambiguous_depth += 1;
+            let mut exits = Vec::new();
+            let mut results = Vec::new();
+            for reverse in [false, true] {
+                let mut branch = env.clone();
+                let (first, second) = if reverse { (b, a) } else { (a, b) };
+                let first_type = self.expr(first, &mut branch);
+                if first_type == PhpType::Never {
+                    continue;
+                }
+                let second_type = self.expr(second, &mut branch);
+                if second_type == PhpType::Never {
+                    continue;
+                }
+                let (lhs, rhs) = if reverse {
+                    (second_type, first_type)
+                } else {
+                    (first_type, second_type)
+                };
+                results.push(Self::binary_result(op, lhs, rhs));
+                exits.push(Some(branch));
+            }
+            self.ambiguous_depth -= 1;
+            if let Some(normal) = merge(exits) {
+                *env = normal;
+            }
+            return PhpType::union(results);
+        }
         let lhs = self.expr(a, env);
-        // The right side of `&&`/`||` runs where the left side is true/false.
-        let rhs = match op {
-            Some(T::BooleanAnd | T::LogicalAnd) => {
-                let (mut t, _) = self.narrow(a, env.clone());
-                self.expr(b, &mut t)
-            }
-            Some(T::BooleanOr | T::LogicalOr) => {
-                let (_, mut f) = self.narrow(a, env.clone());
-                self.expr(b, &mut f)
-            }
-            _ => self.expr(b, env),
-        };
+        if lhs == PhpType::Never {
+            return PhpType::Never;
+        }
+        let rhs = self.expr(b, env);
+        if rhs == PhpType::Never {
+            return PhpType::Never;
+        }
+        Self::binary_result(op, lhs, rhs)
+    }
+    fn binary_result(op: Option<T>, lhs: PhpType, rhs: PhpType) -> PhpType {
         if let Some(operator) = op {
             if let Some(result) = enums::enum_compare(&lhs, &rhs, operator) {
                 return result;
@@ -1569,6 +1809,45 @@ impl<'a> Analyzer<'a> {
     }
 
     fn assign(&mut self, node: &PhpSyntaxNode, parts: &[PhpSyntaxNode], env: &mut Env) -> PhpType {
+        if let (Some(target), Some(value)) = (parts.first(), parts.get(1)) {
+            let coalesce = ast::AssignExpr::cast(node.clone())
+                .and_then(|assignment| assignment.op())
+                .is_some_and(|operator| operator.kind().token() == Some(T::CoalesceEqual));
+            if !coalesce
+                && matches!(kind(target), Some(N::ArrayDimFetch | N::VariableVariable))
+                && expression_flow::order_sensitive(target, value)
+            {
+                if self.ambiguous_depth >= 2 {
+                    *env = flow::widen(std::mem::take(env));
+                    return PhpType::Mixed;
+                }
+                self.ambiguous_depth += 1;
+                let mut exits = Vec::new();
+                let mut types = Vec::new();
+                for reverse in [false, true] {
+                    let mut normal = env.clone();
+                    let ty = self.assign_ordered(node, parts, &mut normal, reverse);
+                    if ty != PhpType::Never {
+                        types.push(ty);
+                        exits.push(Some(normal));
+                    }
+                }
+                self.ambiguous_depth -= 1;
+                if let Some(normal) = merge(exits) {
+                    *env = normal;
+                }
+                return PhpType::union(types);
+            }
+        }
+        self.assign_ordered(node, parts, env, false)
+    }
+    fn assign_ordered(
+        &mut self,
+        node: &PhpSyntaxNode,
+        parts: &[PhpSyntaxNode],
+        env: &mut Env,
+        rhs_first: bool,
+    ) -> PhpType {
         let op = ast::significant_tokens(node)
             .find(|t| {
                 matches!(
@@ -1595,16 +1874,57 @@ impl<'a> Analyzer<'a> {
         let (Some(target), Some(value)) = (parts.first(), parts.get(1)) else {
             return PhpType::Mixed;
         };
-        let value_ty = self.expr(value, env);
+        if op == Some(T::CoalesceEqual) {
+            return self.coalesce_assign(node, target, value, env);
+        }
+        let mut cache = Vec::new();
+        let rhs = if rhs_first {
+            let ty = self.expr(value, env);
+            if ty == PhpType::Never {
+                return PhpType::Never;
+            }
+            Some(ty)
+        } else {
+            None
+        };
+        if !self.prepare_target(target, env, &mut cache) {
+            for key in cache {
+                self.cached_expressions.remove(&key);
+            }
+            self.completed_abrupt
+                .insert((node.text_range(), node.kind().raw()));
+            return PhpType::Never;
+        }
+        let current = if op != Some(T::Eq) && op.is_some() {
+            let ty = self.target_type(target, env);
+            if ty == PhpType::Never {
+                for key in cache {
+                    self.cached_expressions.remove(&key);
+                }
+                self.completed_abrupt
+                    .insert((node.text_range(), node.kind().raw()));
+                return PhpType::Never;
+            }
+            Some(ty)
+        } else {
+            None
+        };
+        let value_ty = rhs.unwrap_or_else(|| self.expr(value, env));
+        if value_ty == PhpType::Never {
+            for key in cache {
+                self.cached_expressions.remove(&key);
+            }
+            return PhpType::Never;
+        }
         let ty = match op {
             Some(T::Eq) | None => value_ty,
             Some(T::ConcatEqual) => PhpType::String,
             Some(T::CoalesceEqual) => {
-                let current = self.target_type(target, env);
+                let current = current.clone().unwrap_or(PhpType::Mixed);
                 PhpType::union([current.without_null(), value_ty])
             }
             Some(T::PlusEqual | T::MinusEqual | T::MulEqual | T::PowEqual) => {
-                let current = self.target_type(target, env);
+                let current = current.clone().unwrap_or(PhpType::Mixed);
                 let numeric_operator = match op {
                     Some(T::PlusEqual) => T::Plus,
                     Some(T::MinusEqual) => T::Minus,
@@ -1623,13 +1943,21 @@ impl<'a> Analyzer<'a> {
                 }
             }
             Some(T::DivEqual) => {
-                let current = self.target_type(target, env);
+                let current = current.clone().unwrap_or(PhpType::Mixed);
                 scalar_inference::float_arithmetic(&current, &value_ty, T::Slash)
                     .unwrap_or_else(|| PhpType::union([PhpType::Int, PhpType::Float]))
             }
             Some(_) => PhpType::Int,
         };
-        self.assign_to(target, ty.clone(), env);
+        let written = self.assign_to(target, ty.clone(), env);
+        for key in cache {
+            self.cached_expressions.remove(&key);
+        }
+        if !written {
+            self.completed_abrupt
+                .insert((node.text_range(), node.kind().raw()));
+            return PhpType::Never;
+        }
         ty
     }
 
@@ -1645,7 +1973,7 @@ impl<'a> Analyzer<'a> {
 
     /// Assigns `ty` to an assignment target (variables, `$a[] = …`,
     /// `$this->p = …`, destructuring).
-    fn assign_to(&mut self, target: &PhpSyntaxNode, ty: PhpType, env: &mut Env) {
+    fn assign_to(&mut self, target: &PhpSyntaxNode, ty: PhpType, env: &mut Env) -> bool {
         let range_kind = (target.text_range(), target.kind().raw());
         match kind(target) {
             Some(N::Variable) => {
@@ -1660,6 +1988,9 @@ impl<'a> Analyzer<'a> {
                     if let Some(key) = place_key(base) {
                         let current = env.get(&key).cloned().unwrap_or(PhpType::Mixed);
                         let elem_key = parts.get(1).map(|k| self.expr(k, env));
+                        if elem_key.as_ref() == Some(&PhpType::Never) {
+                            return false;
+                        }
                         let current = if matches!(current, PhpType::Null | PhpType::Mixed) {
                             super::types::ArrayFacts::empty().into_type()
                         } else {
@@ -1676,26 +2007,35 @@ impl<'a> Analyzer<'a> {
                     } else if kind(base) == Some(N::ArrayDimFetch) {
                         let current = self.target_type(base, env);
                         let elem_key = parts.get(1).map(|k| self.expr(k, env));
+                        if elem_key.as_ref() == Some(&PhpType::Never) {
+                            return false;
+                        }
                         let current = if matches!(current, PhpType::Mixed | PhpType::Null) {
                             super::types::ArrayFacts::empty().into_type()
                         } else {
                             current
                         };
                         if let Some(facts) = current.collection_view() {
-                            self.assign_to(
+                            if !self.assign_to(
                                 base,
                                 facts.write(elem_key.as_ref(), ty).into_type(),
                                 env,
-                            );
+                            ) {
+                                return false;
+                            }
                         }
                     } else {
-                        self.expr(base, env);
+                        if self.expr(base, env) == PhpType::Never {
+                            return false;
+                        }
                     }
                 }
             }
             Some(N::PropertyFetch | N::NullsafePropertyFetch) => {
                 let mut scratch = env.clone();
-                self.expr(target, &mut scratch);
+                if self.expr(target, &mut scratch) == PhpType::Never {
+                    return false;
+                }
                 if let Some(key) = place_key(target) {
                     env.insert(key, ty);
                 }
@@ -1705,21 +2045,43 @@ impl<'a> Analyzer<'a> {
                     let parts = exprs(&item);
                     let keyed = tok(&item, T::DoubleArrow);
                     let (key, value) = if keyed {
-                        (parts.first().and_then(string_literal_value), parts.get(1))
+                        (
+                            if let Some(key) = parts.first() {
+                                let ty = self.expr(key, env);
+                                if ty == PhpType::Never {
+                                    return false;
+                                }
+                                super::types::array_key(&ty).or_else(|| string_literal_value(key))
+                            } else {
+                                None
+                            },
+                            parts.get(1),
+                        )
                     } else {
                         (None, parts.first())
                     };
                     if let Some(v) = value {
                         let elem = ty.element(key.as_deref());
-                        self.assign_to(v, elem, env);
+                        let mut cache = Vec::new();
+                        let prepared = self.prepare_target(v, env, &mut cache);
+                        let written = prepared && self.assign_to(v, elem, env);
+                        for key in cache {
+                            self.cached_expressions.remove(&key);
+                        }
+                        if !written {
+                            return false;
+                        }
                     }
                 }
             }
             _ => {
                 let mut scratch = env.clone();
-                self.expr(target, &mut scratch);
+                if self.expr(target, &mut scratch) == PhpType::Never {
+                    return false;
+                }
             }
         }
+        true
     }
 
     fn arg_types(&mut self, node: &PhpSyntaxNode, env: &mut Env) -> Vec<PhpType> {
@@ -1735,7 +2097,12 @@ impl<'a> Analyzer<'a> {
                     if let Some(name) = var_name(&e) {
                         env.entry(name).or_insert(PhpType::Mixed);
                     }
-                    out.push(self.expr(&e, env));
+                    let ty = self.expr(&e, env);
+                    let terminal = ty == PhpType::Never;
+                    out.push(ty);
+                    if terminal {
+                        break;
+                    }
                 }
                 None => out.push(PhpType::Mixed),
             }
@@ -1744,19 +2111,29 @@ impl<'a> Analyzer<'a> {
     }
 
     fn func_call(&mut self, node: &PhpSyntaxNode, env: &mut Env) -> PhpType {
-        let callee = node.first_child();
-        let mut arg_types = self.arg_types(node, env);
-        let Some(callee) = callee else {
+        let Some(callee) = node.first_child() else {
             return PhpType::Mixed;
         };
-        if kind(&callee) != Some(N::Name) {
-            let t = self.expr(&callee, env);
-            return match &t {
+        let callable = if kind(&callee) != Some(N::Name) {
+            let ty = self.expr(&callee, env);
+            if ty == PhpType::Never {
+                return PhpType::Never;
+            }
+            Some(ty)
+        } else {
+            None
+        };
+        let mut arg_types = self.arg_types(node, env);
+        if arg_types.contains(&PhpType::Never) {
+            return PhpType::Never;
+        }
+        if let Some(ty) = callable {
+            return match &ty {
                 PhpType::CallableSignature(_) | PhpType::Union(_) => {
-                    self.invalidate_callable_references(&t, node, env);
-                    self.invoke_callable(&t, node, &arg_types)
+                    self.invalidate_callable_references(&ty, node, env);
+                    self.invoke_callable(&ty, node, &arg_types)
                 }
-                PhpType::Named { .. } => self.call_member(&t, "__invoke", &arg_types, node, env),
+                PhpType::Named { .. } => self.call_member(&ty, "__invoke", &arg_types, node, env),
                 _ => PhpType::Mixed,
             };
         }
@@ -1776,19 +2153,27 @@ impl<'a> Analyzer<'a> {
             return candidates
                 .iter()
                 .find_map(|c| {
-                    self.db.extension_call_type(
+                    self.db.extension_call_type_at(
                         &Callee::Function(c.trim_start_matches('\\')),
                         literal.as_deref(),
                         &arg_types,
+                        node,
                     )
                 })
                 .unwrap_or(PhpType::Mixed);
         };
         self.invalidate_argument_references(node, &func.params, env);
-        if let Some(t) = self.db.extension_call_type(
+        if self.declared_no_return(
+            &func.location,
+            &super::meta::Called::Function(func.fqn.clone()),
+        ) {
+            return PhpType::Never;
+        }
+        if let Some(t) = self.db.extension_call_type_at(
             &Callee::Function(func.fqn.trim_start_matches('\\')),
             literal.as_deref(),
             &arg_types,
+            node,
         ) {
             return t;
         }
@@ -1796,6 +2181,7 @@ impl<'a> Analyzer<'a> {
             node,
             super::meta::Called::Function(func.fqn.clone()),
             &arg_types,
+            node,
         ) {
             return ty;
         }
@@ -1884,6 +2270,12 @@ impl<'a> Analyzer<'a> {
             return member.ty;
         };
         self.invalidate_argument_references(call, &method.params, env);
+        if self.declared_no_return(
+            &method.location,
+            &super::meta::Called::Method(receiver.clone(), name.into()),
+        ) {
+            return PhpType::Never;
+        }
         let mut args = args.to_vec();
         let bindings = self
             .db
@@ -1963,7 +2355,7 @@ impl<'a> Analyzer<'a> {
             Some(N::Name) => self.class_name_type(class),
             _ => match self.expr(class, env) {
                 PhpType::ClassString(Some(t)) => *t,
-                t @ (PhpType::Named { .. } | PhpType::EnumCase { .. }) => t,
+                t @ (PhpType::Named { .. } | PhpType::EnumCase { .. } | PhpType::Never) => t,
                 _ => PhpType::Mixed,
             },
         }

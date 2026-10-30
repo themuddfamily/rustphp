@@ -212,51 +212,7 @@ impl Analyzer<'_> {
     }
 
     pub(super) fn eval_flow(&mut self, node: &PhpSyntaxNode, env: &mut Env) -> bool {
-        if self.expr(node, env) == PhpType::Never {
-            self.abrupt.push(Edge {
-                outcome: self.expression_outcome(Some(node)),
-                env: env.clone(),
-            });
-            false
-        } else {
-            true
-        }
-    }
-
-    pub(super) fn expression_outcome(&self, expression: Option<&PhpSyntaxNode>) -> Outcome {
-        let Some(mut node) = expression.cloned() else {
-            return Outcome::Throw(PhpType::Mixed);
-        };
-        for _ in 0..400 {
-            if kind(&node) == Some(N::ParenExpr) {
-                if let Some(inner) = exprs(&node).first() {
-                    node = inner.clone();
-                    continue;
-                }
-            }
-            // A return/throw operand is evaluated before the enclosing abrupt
-            // operation. In particular, a parenthesized exit skips finally.
-            if matches!(kind(&node), Some(N::AssignExpr | N::ThrowExpr)) {
-                if let Some(value) = exprs(&node).last() {
-                    if self.out.type_of(value) == Some(&PhpType::Never) {
-                        node = value.clone();
-                        continue;
-                    }
-                }
-            }
-            return match kind(&node) {
-                Some(N::ExitExpr) => Outcome::Exit,
-                Some(N::ThrowExpr) => Outcome::Throw(
-                    exprs(&node)
-                        .first()
-                        .and_then(|e| self.out.type_of(e))
-                        .cloned()
-                        .unwrap_or(PhpType::Mixed),
-                ),
-                _ => Outcome::Throw(PhpType::Mixed),
-            };
-        }
-        Outcome::Throw(PhpType::Mixed)
+        self.expr(node, env) != PhpType::Never
     }
 
     pub(super) fn flow_statements(
@@ -421,10 +377,6 @@ impl Analyzer<'_> {
             let subject = expressions.first()?;
             let ty = self.expr(subject, &mut env);
             if ty == PhpType::Never {
-                self.abrupt.push(Edge {
-                    outcome: self.expression_outcome(Some(subject)),
-                    env,
-                });
                 return None;
             }
             Some(self.iteration(&ty))
@@ -476,11 +428,15 @@ impl Analyzer<'_> {
                     let keyed = tok(node, T::DoubleArrow);
                     if keyed {
                         if let Some(target) = expressions.get(1) {
-                            self.assign_to(target, key.clone(), &mut entry);
+                            if !self.assign_to(target, key.clone(), &mut entry) {
+                                return merge(exits);
+                            }
                         }
                     }
                     if let Some(target) = expressions.get(if keyed { 2 } else { 1 }) {
-                        self.assign_to(target, value.clone(), &mut entry);
+                        if !self.assign_to(target, value.clone(), &mut entry) {
+                            return merge(exits);
+                        }
                     }
                 }
                 self.apply_doc_vars(node, &mut entry);
