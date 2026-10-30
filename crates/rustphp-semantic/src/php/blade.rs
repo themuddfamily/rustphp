@@ -29,7 +29,18 @@ impl Session {
         extensions: Vec<Arc<dyn PhpExtension>>,
         cancellation: Option<&CancellationToken>,
     ) -> Option<Self> {
-        let projection = rustphp_syntax::blade::php::project(text, cancellation)?;
+        Self::with_directives(source, path, text, overlays, extensions, &[], cancellation)
+    }
+    pub fn with_directives(
+        source: Arc<dyn PhpSource>,
+        path: &Path,
+        text: &str,
+        overlays: &[(PathBuf, String)],
+        extensions: Vec<Arc<dyn PhpExtension>>,
+        custom: &[rustphp_syntax::blade::CustomDirective],
+        cancellation: Option<&CancellationToken>,
+    ) -> Option<Self> {
+        let projection = rustphp_syntax::blade::php::project_with(text, custom, cancellation)?;
         let db = PhpDb::new(source);
         for (path, text) in overlays {
             db.set_overlay(path, text);

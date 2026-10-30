@@ -539,6 +539,7 @@ pub struct EditorState {
     /// PHP lexer / encoding diagnostics of a document version.
     pub(super) php_diagnostics_cache: Option<(u64, Vec<Diagnostic>)>,
     data_syntax: data_syntax::Cache,
+    blade_directives: Vec<rustphp_syntax::blade::CustomDirective>,
     php_ini_probe: Option<Arc<data_syntax::IniInterpreter>>,
     pub framework_inputs: std::sync::Arc<rustphp_analysis::inspections::framework_tools::Inputs>,
     pub doc: Document,
@@ -682,6 +683,7 @@ impl EditorState {
             preferences: Default::default(),
             php_diagnostics_cache: None,
             data_syntax: Default::default(),
+            blade_directives: Vec::new(),
             php_ini_probe: None,
             framework_inputs: Default::default(),
             doc,
@@ -1393,7 +1395,10 @@ impl EditorState {
                 Language::Yaml => rustphp_highlight::highlight_for("yaml", &self.doc.text()),
                 Language::Ini => rustphp_highlight::highlight_for("ini", &self.doc.text()),
                 Language::Neon => rustphp_highlight::highlight_for("neon", &self.doc.text()),
-                Language::Blade => rustphp_highlight::highlight_blade(&self.doc.text()),
+                Language::Blade => rustphp_highlight::highlight_blade_with(
+                    &self.doc.text(),
+                    &self.blade_directives,
+                ),
                 Language::Twig => rustphp_highlight::highlight_twig(&self.doc.text()),
                 Language::Smarty => {
                     rustphp_highlight::highlight_smarty(&self.doc.text(), &smarty_options())
@@ -1804,9 +1809,12 @@ impl EditorState {
                 Language::Blade | Language::Twig | Language::Smarty | Language::Latte
             ) && !self.is_large_file()
             {
-                super::template_folding::fold_regions(self.language, &doc.text(), &|off| {
-                    doc.line_of(off)
-                })
+                super::template_folding::fold_regions_with_blade(
+                    self.language,
+                    &doc.text(),
+                    &|off| doc.line_of(off),
+                    &self.blade_directives,
+                )
             } else if self.is_large_file() || !super::text_folding::supports(self.language) {
                 Vec::new()
             } else {
@@ -2240,6 +2248,20 @@ impl EditorState {
     }
 
     /// Structured data syntax has a maintained parser independent of Python analysis.
+    pub fn set_blade_directives(&mut self, custom: Vec<rustphp_syntax::blade::CustomDirective>) {
+        if self.blade_directives != custom {
+            self.blade_directives = custom;
+            self.highlight = None;
+            self.data_syntax = Default::default();
+            self.syntax = None;
+            self.fold_projection = None;
+            self.semantic_version = None;
+        }
+    }
+    pub fn blade_directives(&self) -> &[rustphp_syntax::blade::CustomDirective] {
+        &self.blade_directives
+    }
+
     pub fn has_data_syntax(&self) -> bool {
         data_syntax::supports(self.language)
     }
@@ -2320,12 +2342,13 @@ impl EditorState {
             return syntax_support::diagnostics(self.syntax());
         }
         if data_syntax::supports(self.language) {
-            let mut diagnostics = self.data_syntax.diagnostics(
+            let mut diagnostics = self.data_syntax.diagnostics_with_blade(
                 &self.doc,
                 self.language,
                 self.path.as_deref(),
                 &self.framework_inputs,
                 self.php_ini_probe.as_ref(),
+                &self.blade_directives,
             );
             if self.inspection_level == HighlightingLevel::Syntax {
                 diagnostics.retain(|d| {

@@ -12,6 +12,9 @@ use rustphp_syntax::twig::{self, TwigKind};
 
 use super::*;
 
+#[path = "template_blade_ui.rs"]
+mod blade_symbols;
+
 #[path = "template_twig_ui.rs"]
 mod twig_semantic;
 
@@ -112,7 +115,15 @@ fn string_at(
 
 /// Blade completion at `offset`.
 pub(super) fn blade_completions(text: &str, offset: usize, views: &Path) -> Option<Proposals> {
-    let tokens = blade::tokenize(text);
+    blade_completions_with(text, offset, views, &[])
+}
+fn blade_completions_with(
+    text: &str,
+    offset: usize,
+    views: &Path,
+    custom: &[blade::CustomDirective],
+) -> Option<Proposals> {
+    let tokens = blade::tokenize_with(text, custom);
     // A view name inside the arguments of @extends / @include / …
     for (index, t) in tokens.iter().enumerate() {
         if t.kind != BladeKind::DirectiveArgs || !(t.range.start < offset && offset < t.range.end) {
@@ -181,6 +192,17 @@ pub(super) fn blade_completions(text: &str, offset: usize, views: &Path) -> Opti
             )
         })
         .collect();
+    for directive in custom {
+        for name in std::iter::once(&directive.name)
+            .chain(directive.end.iter())
+            .chain(directive.branch.iter())
+        {
+            if name.starts_with(prefix) {
+                items.push((format!("@{name}"), name.clone(), "Blade directive".into()));
+            }
+        }
+    }
+    items.sort_by(|a, b| a.0.cmp(&b.0));
     items.dedup_by(|a, b| a.0 == b.0);
     Some(Proposals { start, items })
 }
@@ -333,7 +355,13 @@ impl IdeApp {
         let caret = usize::from(tab.state.primary().head());
         let language = tab.state.language;
         let proposals = match language {
-            Language::Blade => blade_completions(&text, caret, &views_dir(&path, &root)),
+            Language::Blade => self
+                .blade_slot_completion(&path, &root, &text, caret)
+                .or_else(|| {
+                    let custom =
+                        rustphp_project::php::blade::BladeSettings::load(&root).custom_directives;
+                    blade_completions_with(&text, caret, &views_dir(&path, &root), &custom)
+                }),
             _ => self.twig_semantic_completion(index, &text, caret),
         };
         let Some(proposals) = proposals else {
@@ -382,6 +410,9 @@ impl IdeApp {
         let Some(i) = self.active else { return false };
         if self.tabs[i].state.language == Language::Twig && self.twig_semantic_navigation(i, offset)
         {
+            return true;
+        }
+        if self.blade_slot_navigation(i, offset) {
             return true;
         }
         let tab = &self.tabs[i];
@@ -481,6 +512,34 @@ mod tests {
         assert_eq!(
             reference_target(Language::Twig, text, 15, &page, dir.path()),
             Some(Ok(templates.join("base.html.twig")))
+        );
+    }
+}
+
+#[cfg(test)]
+mod configured_blade_tests {
+    use super::*;
+    #[test]
+    fn saved_directive_open_close_and_branch_complete_without_php_payload_guessing() {
+        let custom = vec![blade::CustomDirective {
+            name: "approved".into(),
+            end: Some("done".into()),
+            branch: Some("otherwise".into()),
+            conditional: true,
+            ..Default::default()
+        }];
+        for (text, label) in [
+            ("@app", "@approved"),
+            ("@do", "@done"),
+            ("@oth", "@otherwise"),
+        ] {
+            let proposals =
+                blade_completions_with(text, text.len(), Path::new("/views"), &custom).unwrap();
+            assert_eq!(proposals.start, 1);
+            assert!(proposals.items.iter().any(|item| item.0 == label));
+        }
+        assert!(
+            blade_completions_with("{{-- @app --}}", 9, Path::new("/views"), &custom).is_none()
         );
     }
 }

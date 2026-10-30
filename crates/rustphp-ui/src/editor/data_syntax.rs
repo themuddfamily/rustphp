@@ -27,6 +27,7 @@ struct Key {
 }
 #[derive(Debug, Default)]
 pub(super) struct Cache {
+    blade_custom: Vec<rustphp_syntax::blade::CustomDirective>,
     value: Option<(Key, Vec<Diagnostic>)>,
     pub(super) fixes: Vec<(TextRange, Vec<rustphp_analysis::inspections::QuickFix>)>,
 }
@@ -113,6 +114,21 @@ impl Cache {
         inputs: &rustphp_analysis::inspections::framework_tools::Inputs,
         ini_interpreter: Option<&Arc<IniInterpreter>>,
     ) -> Vec<Diagnostic> {
+        self.diagnostics_with_blade(doc, language, path, inputs, ini_interpreter, &[])
+    }
+    pub(super) fn diagnostics_with_blade(
+        &mut self,
+        doc: &Document,
+        language: Language,
+        path: Option<&Path>,
+        inputs: &rustphp_analysis::inspections::framework_tools::Inputs,
+        ini_interpreter: Option<&Arc<IniInterpreter>>,
+        custom: &[rustphp_syntax::blade::CustomDirective],
+    ) -> Vec<Diagnostic> {
+        if self.blade_custom != custom {
+            self.value = None;
+            self.blade_custom = custom.to_vec();
+        }
         let key = Key {
             document: doc.identity(),
             version: doc.version(),
@@ -176,13 +192,29 @@ impl Cache {
                     rustphp_project::schema_store::request(&url, inputs.trusted);
                 }
             }
-            let mut diagnostics = parse(
-                &source,
-                language,
-                path,
-                inputs.django_template_engine,
-                key.ini_interpreter.as_deref(),
-            );
+            let mut diagnostics = if language == Language::Blade {
+                let tokens = rustphp_syntax::blade::tokenize_with(&source, custom);
+                rustphp_syntax::blade::blocks_with(&source, &tokens, custom)
+                    .1
+                    .into_iter()
+                    .take(MAX_DIAGNOSTICS + 1)
+                    .map(|problem| {
+                        Diagnostic::error(
+                            range(&source, problem.range),
+                            "blade-syntax",
+                            problem.message,
+                        )
+                    })
+                    .collect()
+            } else {
+                parse(
+                    &source,
+                    language,
+                    path,
+                    inputs.django_template_engine,
+                    key.ini_interpreter.as_deref(),
+                )
+            };
             if composer_document {
                 diagnostics.extend(crate::app::composer_json_diagnostics(
                     &source,

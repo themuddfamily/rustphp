@@ -64,11 +64,19 @@ pub fn fold_regions(
     text: &str,
     line_of: &dyn Fn(TextSize) -> usize,
 ) -> Vec<FoldRegion> {
+    fold_regions_with_blade(language, text, line_of, &[])
+}
+pub fn fold_regions_with_blade(
+    language: Language,
+    text: &str,
+    line_of: &dyn Fn(TextSize) -> usize,
+    custom: &[blade::CustomDirective],
+) -> Vec<FoldRegion> {
     let mut out = Vec::new();
     match language {
         Language::Blade => {
-            let tokens = blade::tokenize(text);
-            let (blocks, _) = blade::blocks(text, &tokens);
+            let tokens = blade::tokenize_with(text, custom);
+            let (blocks, _) = blade::blocks_with(text, &tokens, custom);
             for b in blocks {
                 // The fold starts after the directive's arguments.
                 let open_end = tokens
@@ -157,11 +165,19 @@ pub fn matching_block(
     text: &str,
     offset: usize,
 ) -> Option<(TextRange, TextRange)> {
+    matching_block_with_blade(language, text, offset, &[])
+}
+pub fn matching_block_with_blade(
+    language: Language,
+    text: &str,
+    offset: usize,
+    custom: &[blade::CustomDirective],
+) -> Option<(TextRange, TextRange)> {
     let on = |r: &std::ops::Range<usize>| r.start <= offset && offset <= r.end;
     let pair = match language {
         Language::Blade => {
-            let tokens = blade::tokenize(text);
-            let (blocks, _) = blade::blocks(text, &tokens);
+            let tokens = blade::tokenize_with(text, custom);
+            let (blocks, _) = blade::blocks_with(text, &tokens, custom);
             blocks
                 .into_iter()
                 .filter_map(|b| Some((b.open, b.close?)))
@@ -271,5 +287,26 @@ mod tests {
             blade,
             blade.find("$x").unwrap()
         ));
+    }
+}
+
+#[cfg(test)]
+mod configured_tests {
+    use super::*;
+    #[test]
+    fn custom_argumentless_blocks_fold_and_match_without_affecting_builtin_providers() {
+        let custom = vec![blade::CustomDirective {
+            name: "approved".into(),
+            end: Some("done".into()),
+            ..Default::default()
+        }];
+        let text = "@approved\ncontent\n@done";
+        let line = |offset: TextSize| text[..usize::from(offset)].matches('\n').count();
+        assert_eq!(
+            fold_regions_with_blade(Language::Blade, text, &line, &custom).len(),
+            1
+        );
+        assert!(matching_block_with_blade(Language::Blade, text, 2, &custom).is_some());
+        assert!(matching_block(Language::Blade, text, 2).is_none());
     }
 }

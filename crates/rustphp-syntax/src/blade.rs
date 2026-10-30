@@ -9,6 +9,10 @@
 //! The tokens cover the source without gaps; PHP inside echoes, arguments
 //! and blocks is left to the PHP lexer.
 
+#[path = "blade_directives.rs"]
+mod directives;
+pub use directives::{validate as validate_directives, CustomDirective};
+
 use std::ops::Range;
 
 /// What a token is.
@@ -61,6 +65,7 @@ pub const DIRECTIVES: &[&str] = &[
     "production",
     "endproduction",
     "hasSection",
+    "hasstack",
     "sectionMissing",
     "switch",
     "case",
@@ -190,6 +195,7 @@ const PAIRS: &[(&str, &[&str])] = &[
     ("session", &["endsession"]),
     ("context", &["endcontext"]),
     ("hasSection", &["endif"]),
+    ("hasstack", &["endif"]),
     ("sectionMissing", &["endif"]),
 ];
 
@@ -246,7 +252,7 @@ fn find(bytes: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
 /// Whether `@name` at `at` is a directive: not preceded by a word character
 /// (`user@example.com`), and a known directive or followed by `(` (a custom
 /// directive).
-fn directive_at(bytes: &[u8], at: usize) -> Option<usize> {
+fn directive_at(bytes: &[u8], at: usize, declared: &[CustomDirective]) -> Option<usize> {
     if at > 0 && (is_name(bytes[at - 1]) || bytes[at - 1] == b'.') {
         return None;
     }
@@ -260,11 +266,22 @@ fn directive_at(bytes: &[u8], at: usize) -> Option<usize> {
     }
     let name = std::str::from_utf8(&bytes[start..end]).ok()?;
     let custom = bytes[end..].iter().find(|b| **b != b' ').copied() == Some(b'(');
-    (DIRECTIVES.contains(&name) || name.starts_with("end") || custom).then_some(end)
+    (DIRECTIVES.contains(&name)
+        || name.starts_with("end")
+        || custom
+        || declared.iter().any(|d| {
+            d.name == name || d.end.as_deref() == Some(name) || d.branch.as_deref() == Some(name)
+        }))
+    .then_some(end)
 }
 
 /// Tokenizes a Blade template.
 pub fn tokenize(src: &str) -> Vec<BladeToken> {
+    tokenize_with(src, &[])
+}
+
+/// Lossless tokenizer with project-declared argumentless directives.
+pub fn tokenize_with(src: &str, custom: &[CustomDirective]) -> Vec<BladeToken> {
     let bytes = src.as_bytes();
     let mut out: Vec<BladeToken> = Vec::new();
     let mut text_start = 0;
@@ -348,7 +365,7 @@ pub fn tokenize(src: &str) -> Vec<BladeToken> {
             continue;
         }
         if bytes[i] == b'@' {
-            if let Some(name_end) = directive_at(bytes, i) {
+            if let Some(name_end) = directive_at(bytes, i, custom) {
                 flush(&mut out, text_start, i);
                 let name = &src[i + 1..name_end];
                 push(&mut out, BladeKind::Directive, i..name_end);
@@ -415,6 +432,14 @@ pub struct BladeProblem {
 /// Paired blocks (outer first, by opening offset) and unbalanced
 /// directives.
 pub fn blocks(src: &str, tokens: &[BladeToken]) -> (Vec<BladeBlock>, Vec<BladeProblem>) {
+    blocks_with(src, tokens, &[])
+}
+
+pub fn blocks_with(
+    src: &str,
+    tokens: &[BladeToken],
+    custom: &[CustomDirective],
+) -> (Vec<BladeBlock>, Vec<BladeProblem>) {
     let mut stack: Vec<BladeBlock> = Vec::new();
     let mut done: Vec<BladeBlock> = Vec::new();
     let mut problems = Vec::new();
@@ -442,7 +467,12 @@ pub fn blocks(src: &str, tokens: &[BladeToken]) -> (Vec<BladeBlock>, Vec<BladePr
             "php" => args.is_some(),
             _ => false,
         };
-        if !inline && PAIRS.iter().any(|(open, _)| *open == name) {
+        if !inline
+            && (PAIRS.iter().any(|(open, _)| *open == name)
+                || custom
+                    .iter()
+                    .any(|directive| directive.name == name && directive.end.is_some()))
+        {
             stack.push(BladeBlock {
                 name: name.to_string(),
                 open: t.range.clone(),
@@ -460,14 +490,33 @@ pub fn blocks(src: &str, tokens: &[BladeToken]) -> (Vec<BladeBlock>, Vec<BladePr
             });
             continue;
         }
+        if let Some(directive) = custom.iter().find(|d| d.branch.as_deref() == Some(name)) {
+            if !stack
+                .last()
+                .is_some_and(|block| block.name == directive.name)
+            {
+                problems.push(BladeProblem {
+                    range: t.range.clone(),
+                    message: format!("@{name} has no matching @{}", directive.name),
+                });
+            }
+            continue;
+        }
         let closes = |b: &BladeBlock| {
             PAIRS
                 .iter()
                 .find(|(open, _)| *open == b.name)
                 .map(|(_, closers)| closers.contains(&name))
                 .unwrap_or(name == "endempty" && b.name == "empty")
+                || custom.iter().any(|directive| {
+                    directive.name == b.name && directive.end.as_deref() == Some(name)
+                })
         };
-        let is_closer = PAIRS.iter().any(|(_, c)| c.contains(&name)) || name == "endempty";
+        let is_closer = PAIRS.iter().any(|(_, c)| c.contains(&name))
+            || name == "endempty"
+            || custom
+                .iter()
+                .any(|directive| directive.end.as_deref() == Some(name));
         if !is_closer {
             continue;
         }
@@ -780,3 +829,44 @@ mod tests {
 
 #[path = "blade_php.rs"]
 pub mod php;
+
+#[cfg(test)]
+mod configured_tests {
+    use super::*;
+    #[test]
+    fn argumentless_blocks_branches_and_escaped_text_are_lossless() {
+        let custom = vec![CustomDirective {
+            name: "approved".into(),
+            end: Some("done".into()),
+            branch: Some("otherwise".into()),
+            conditional: true,
+            ..Default::default()
+        }];
+        let text =
+            "@@approved @verbatim @approved @endverbatim @approved\nbody\n@otherwise\nother\n@done";
+        let tokens = tokenize_with(text, &custom);
+        assert_eq!(
+            tokens
+                .iter()
+                .map(|t| &text[t.range.clone()])
+                .collect::<String>(),
+            text
+        );
+        let (blocks, problems) = blocks_with(text, &tokens, &custom);
+        assert!(problems.is_empty());
+        assert_eq!(blocks.iter().filter(|b| b.name == "approved").count(), 1);
+        assert!(blocks
+            .iter()
+            .find(|b| b.name == "approved")
+            .unwrap()
+            .close
+            .is_some());
+        let text = "@otherwise @done";
+        assert_eq!(
+            blocks_with(text, &tokenize_with(text, &custom), &custom)
+                .1
+                .len(),
+            2
+        );
+    }
+}

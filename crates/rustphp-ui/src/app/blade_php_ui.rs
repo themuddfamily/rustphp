@@ -79,12 +79,16 @@ impl IdeApp {
             .collect();
         let db = self.php_db();
         let extensions = self.php_framework_extensions();
-        Session::new(
+        let custom = rustphp_project::php::blade::BladeSettings::load(&self.project_root())
+            .custom_directives;
+        self.tabs[i].state.set_blade_directives(custom.clone());
+        Session::with_directives(
             db.source().clone(),
             &path,
             &text,
             &overlays,
             extensions,
+            &custom,
             cancellation,
         )
     }
