@@ -10,6 +10,9 @@
 //! unless the value is exactly `null` (narrowing is not tracked
 //! everywhere), and nothing is reported when either side is vague.
 
+#[path = "offset_access.rs"]
+mod offset_access;
+
 use std::sync::Arc;
 
 use rustphp_semantic::php::model::{declared_type, ClassInfo, ClassKind, Location, Visibility};
@@ -440,7 +443,11 @@ impl Cx<'_> {
             ) => self.argument_types(node),
             Some(N::ReturnStmt) => self.return_type(node),
             Some(N::AssignExpr) => self.property_assignment(node),
-            Some(N::ArrayDimFetch | N::ArrayItem) => self.array_key(node),
+            Some(N::ArrayDimFetch) => {
+                self.array_key(node);
+                self.offset_access(node);
+            }
+            Some(N::ArrayItem) => self.array_key(node),
             Some(N::MethodDecl) => self.signature_compatibility(node),
             _ => {}
         }

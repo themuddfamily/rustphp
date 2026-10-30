@@ -65,6 +65,9 @@ pub const UNUSED_CLOSURE_USE: &str = "PhpUnusedClosureUseInspection";
 pub const ARGUMENT_TYPE: &str = "PhpArgumentTypeMismatchInspection";
 pub const RETURN_TYPE: &str = "PhpIncompatibleReturnTypeInspection";
 pub const PROPERTY_TYPE: &str = "PhpFieldAssignmentTypeMismatchInspection";
+pub const UNDEFINED_OFFSET: &str = "PhpUndefinedArrayOffsetInspection";
+pub const POSSIBLY_UNDEFINED_OFFSET: &str = "PhpPossiblyUndefinedArrayOffsetInspection";
+pub const STRING_OFFSET: &str = "PhpIllegalStringOffsetInspection";
 pub const ARRAY_KEY_TYPE: &str = "PhpIllegalArrayKeyTypeInspection";
 pub const SIGNATURE_MISMATCH: &str = "PhpSignatureMismatchDuringInheritanceInspection";
 pub const REDUNDANT_CAST: &str = "PhpRedundantCastInspection";
@@ -212,6 +215,12 @@ pub static PHP_REGISTRY: &[Inspection] = &[
         "<p>Reports a returned value whose type can never match the declared return type, and a value returned from a <code>void</code> function (quick-fix for <code>return null;</code>).</p>"),
     php!("PhpFieldAssignmentTypeMismatchInspection", "Property assignment type mismatch", "PHP|Type compatibility", Warning,
         "<p>Reports assigning a value to a typed property when the value's type can never match the declared property type.</p>"),
+    php!("PhpUndefinedArrayOffsetInspection", "Undefined array offset", "PHP|Type compatibility", Warning,
+        "<p>Reports reads of keys proven absent from a closed array shape or known list bounds. Quiet existence checks and offset-creating writes are excluded.</p>"),
+    php!("PhpPossiblyUndefinedArrayOffsetInspection", "Possibly undefined array offset", "PHP|Type compatibility", WeakWarning,
+        "<p>Reports optional shape offsets read without a matching existence guard. Open and unknown arrays are not assumed to have missing keys.</p>"),
+    php!("PhpIllegalStringOffsetInspection", "Illegal string offset", "PHP|Type compatibility", Warning,
+        "<p>Reports proven illegal string offset keys or operations and reads beyond a known byte length. Negative offsets respect the project's PHP language level.</p>"),
     php!("PhpIllegalArrayKeyTypeInspection", "Illegal array key type", "PHP|Type compatibility", Warning,
         "<p>Reports an array key of an array or object type; PHP keys are integers or strings.</p>"),
     php!("PhpSignatureMismatchDuringInheritanceInspection", "Incompatible signature of an overriding method", "PHP|Type compatibility", Error,
