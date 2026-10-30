@@ -13,6 +13,13 @@ enum Value {
     Unknown,
 }
 impl Value {
+    fn complete(&self) -> bool {
+        match self {
+            Self::Unknown => false,
+            Self::Map(values) => values.values().all(Self::complete),
+            _ => true,
+        }
+    }
     fn text(&self) -> Option<&str> {
         if let Self::Text(text) = self {
             Some(text)
@@ -230,21 +237,52 @@ impl Reader<'_> {
         if args.is_first_class_callable() || args.is_partial_application() {
             return Value::Unknown;
         }
-        let arguments = args.args().collect::<Vec<_>>();
-        if arguments
-            .iter()
-            .any(|arg| arg.name().is_some() || arg.is_spread())
-        {
-            return Value::Unknown;
+        let parameters: &[&str] = match name.as_str() {
+            "env" => &["key", "default"],
+            "base_path" | "database_path" | "storage_path" => &["path"],
+            _ => return Value::Unknown,
+        };
+        let mut values = vec![None; parameters.len()];
+        let mut position = 0;
+        let mut named = false;
+        for arg in args.args() {
+            if arg.is_spread() {
+                return Value::Unknown;
+            }
+            let index = if let Some(name) = arg.name() {
+                named = true;
+                let Some(index) = parameters
+                    .iter()
+                    .position(|parameter| *parameter == name.name())
+                else {
+                    return Value::Unknown;
+                };
+                index
+            } else {
+                if named {
+                    return Value::Unknown;
+                }
+                let index = position;
+                position += 1;
+                index
+            };
+            if index >= values.len() || values[index].is_some() {
+                return Value::Unknown;
+            }
+            let Some(expr) = arg.value() else {
+                return Value::Unknown;
+            };
+            let value = self.value(expr.syntax(), depth + 1);
+            if !value.complete() {
+                return Value::Unknown;
+            }
+            values[index] = Some(value);
         }
-        if name == "env" && (1..=2).contains(&arguments.len()) {
-            let Some(key) = arguments[0].value() else {
+        if name == "env" {
+            let Some(Value::Text(key)) = values[0].as_ref() else {
                 return Value::Unknown;
             };
-            let Value::Text(key) = self.value(key.syntax(), depth + 1) else {
-                return Value::Unknown;
-            };
-            if let Some(value) = self.env.get(&key) {
+            if let Some(value) = self.env.get(key) {
                 return match value.to_ascii_lowercase().as_str() {
                     "null" | "(null)" => Value::Null,
                     "empty" | "(empty)" => Value::Text(String::new()),
@@ -253,11 +291,7 @@ impl Reader<'_> {
                     _ => Value::Text(value.clone()),
                 };
             }
-            return arguments
-                .get(1)
-                .and_then(|arg| arg.value())
-                .map(|value| self.value(value.syntax(), depth + 1))
-                .unwrap_or(Value::Null);
+            return values[1].take().unwrap_or(Value::Null);
         }
         let base = match name.as_str() {
             "base_path" => self.root.to_path_buf(),
@@ -265,13 +299,7 @@ impl Reader<'_> {
             "storage_path" => self.root.join("storage"),
             _ => return Value::Unknown,
         };
-        if arguments.len() > 1 {
-            return Value::Unknown;
-        }
-        let relative = arguments
-            .first()
-            .and_then(|arg| arg.value())
-            .map(|value| self.value(value.syntax(), depth + 1));
+        let relative = values[0].take();
         match relative {
             None | Some(Value::Null) => Value::Text(base.to_string_lossy().into_owned()),
             Some(Value::Text(relative)) => Value::Text(
@@ -560,6 +588,20 @@ mod tests {
         ] {
             assert!(sources(root.path(), config, &BTreeMap::new()).is_empty());
         }
+    }
+
+    #[test]
+    fn named_known_helpers_bind_arguments_without_evaluating_opaque_defaults() {
+        let root = tempfile::tempdir().unwrap();
+        let config = "<?php return ['connections'=>['db'=>['driver'=>env(default:'sqlite',key:'DRIVER'),'database'=>database_path(path:'named.sqlite')]]];";
+        let found = sources(root.path(), config, &BTreeMap::new());
+        assert_eq!(
+            found[0].source.file,
+            root.path().join("database/named.sqlite")
+        );
+        let config = "<?php return ['connections'=>['db'=>['driver'=>env('DRIVER', project_default()),'database'=>'data']]];";
+        let env = BTreeMap::from([("DRIVER".into(), "mysql".into())]);
+        assert!(sources(root.path(), config, &env).is_empty());
     }
 
     #[test]
