@@ -1839,6 +1839,132 @@ impl PhpSource for IndexSource {
     }
 }
 
+// Defaults carry the lexical parent but the same receiver semantics used by
+// normal member lookup for self/static. Traverse containers without erasing
+// method templates that will be bound later at the call site.
+fn template_context(
+    ty: &PhpType,
+    receiver: Option<&PhpType>,
+    parent: Option<&PhpType>,
+    bindings: &[(String, PhpType)],
+) -> PhpType {
+    let sub = |t: &PhpType| template_context(t, receiver, parent, bindings);
+    match ty {
+        PhpType::Dependent(operator) => {
+            let mapped = operator.map_types(sub);
+            mapped
+                .reduce()
+                .unwrap_or_else(|| PhpType::dependent(mapped))
+        }
+        PhpType::SelfType | PhpType::Static => receiver.cloned().unwrap_or(PhpType::Mixed),
+        PhpType::Parent => parent.cloned().unwrap_or(PhpType::Mixed),
+        PhpType::Array { key, value } => PhpType::array(sub(key), sub(value)),
+        PhpType::Collection(facts) => PhpType::Collection(Box::new(facts.map_types(sub))),
+        PhpType::Iterable { key, value } => PhpType::Iterable {
+            key: Box::new(sub(key)),
+            value: Box::new(sub(value)),
+        },
+        PhpType::Named { fqn, args } => PhpType::Named {
+            fqn: fqn.clone(),
+            args: args.iter().map(sub).collect(),
+        },
+        PhpType::Shape(fields) | PhpType::ObjectShape(fields) => {
+            let fields = fields
+                .iter()
+                .map(|(name, ty, optional)| (name.clone(), sub(ty), *optional))
+                .collect();
+            if matches!(ty, PhpType::Shape(_)) {
+                PhpType::Shape(fields)
+            } else {
+                PhpType::ObjectShape(fields)
+            }
+        }
+        PhpType::ClassString(Some(inner)) => PhpType::ClassString(Some(Box::new(sub(inner)))),
+        PhpType::Union(types) => PhpType::union(types.iter().map(sub)),
+        PhpType::Intersection(types) => PhpType::Intersection(types.iter().map(sub).collect()),
+        PhpType::CallableSignature(signature) => {
+            PhpType::CallableSignature(Box::new(signature.map_types(sub)))
+        }
+        PhpType::Template(name) => bindings
+            .iter()
+            .find(|(n, _)| n == name)
+            .map_or_else(|| ty.clone(), |(_, t)| t.clone()),
+        _ => ty.clone(),
+    }
+}
+fn template_bound(db: &PhpDb, value: &PhpType, bound: &PhpType, depth: u8) -> bool {
+    use PhpType as P;
+    if matches!(value, P::Dependent(_)) || matches!(bound, P::Dependent(_)) {
+        let context = super::types::DependentContext::default();
+        let value = db.evaluate_dependent_type(value, &context);
+        let bound = db.evaluate_dependent_type(bound, &context);
+        if matches!(value, P::Dependent(_) | P::Mixed) || matches!(bound, P::Dependent(_)) {
+            return false;
+        }
+        return template_bound(db, &value, &bound, depth + 1);
+    }
+    if let Some(relation) = db.enum_case_compatible(value, bound) {
+        return relation;
+    }
+    if let Some(relation) = super::types::scalar_compatible(value, bound) {
+        return relation;
+    }
+    if depth >= 64 {
+        return false;
+    }
+    if matches!(bound, P::Mixed) || value == bound && !matches!(value, P::Named { .. }) {
+        return true;
+    }
+    if !value.is_known() {
+        return false;
+    }
+    let accepts = |v: &P, b: &P| template_bound(db, v, b, depth + 1);
+    if value.collection_view().is_some() && bound.collection_view().is_some() {
+        return super::types::collection_compatible(value, bound, |v, b| Some(accepts(v, b)))
+            == Some(true);
+    }
+    if value.collection_view().is_some() && matches!(bound, P::Iterable { .. }) {
+        return db.generic_compatible(value, bound) == Some(true);
+    }
+
+    match (value, bound) {
+        (P::Union(items), _) => items.iter().all(|v| accepts(v, bound)),
+        (_, P::Union(items)) => items.iter().any(|b| accepts(value, b)),
+        (_, P::Intersection(items)) => items.iter().all(|b| accepts(value, b)),
+        (P::Intersection(items), _) => items.iter().any(|v| accepts(v, bound)),
+        (P::Named { .. }, P::Named { .. }) => db.generic_compatible(value, bound) == Some(true),
+        (P::CallableSignature(value), P::CallableSignature(bound)) => {
+            super::types::callable_compatible(value, bound, |v, b| Some(accepts(v, b)))
+                == Some(true)
+        }
+        (P::CallableSignature(_), P::Callable) => true,
+        (P::CallableSignature(signature), P::Named { fqn, .. }) => {
+            signature.is_closure && fqn.eq_ignore_ascii_case("Closure")
+        }
+        (P::CallableSignature(signature), P::Object) => signature.is_closure,
+        (P::Named { .. } | P::ObjectShape(_), P::Object) => true,
+        (P::Named { fqn, .. }, P::Callable) => {
+            fqn.eq_ignore_ascii_case("Closure")
+                || db.member(value, MemberKind::Method, "__invoke").is_some()
+        }
+        (P::True | P::False, P::Bool) | (P::Int, P::Float) | (P::ClassString(_), P::String) => true,
+        (P::ClassString(Some(v)), P::ClassString(Some(b))) => accepts(v, b),
+        (P::ClassString(_), P::ClassString(None)) => true,
+        (
+            P::Array { key, value },
+            P::Array { key: bk, value: bv } | P::Iterable { key: bk, value: bv },
+        )
+        | (P::Iterable { key, value }, P::Iterable { key: bk, value: bv }) => {
+            accepts(key, bk) && accepts(value, bv)
+        }
+        (P::Shape(_), P::Array { key: bk, value: bv } | P::Iterable { key: bk, value: bv }) => {
+            let (key, item) = value.iteration();
+            accepts(&key, bk) && accepts(&item, bv)
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -2073,131 +2199,5 @@ class OverrideExample {
             ("/p/B.php", "<?php class B extends A {}"),
         ]);
         assert_eq!(db.hierarchy(&PhpType::named("A")).len(), 2);
-    }
-}
-
-// Defaults carry the lexical parent but the same receiver semantics used by
-// normal member lookup for self/static. Traverse containers without erasing
-// method templates that will be bound later at the call site.
-fn template_context(
-    ty: &PhpType,
-    receiver: Option<&PhpType>,
-    parent: Option<&PhpType>,
-    bindings: &[(String, PhpType)],
-) -> PhpType {
-    let sub = |t: &PhpType| template_context(t, receiver, parent, bindings);
-    match ty {
-        PhpType::Dependent(operator) => {
-            let mapped = operator.map_types(sub);
-            mapped
-                .reduce()
-                .unwrap_or_else(|| PhpType::dependent(mapped))
-        }
-        PhpType::SelfType | PhpType::Static => receiver.cloned().unwrap_or(PhpType::Mixed),
-        PhpType::Parent => parent.cloned().unwrap_or(PhpType::Mixed),
-        PhpType::Array { key, value } => PhpType::array(sub(key), sub(value)),
-        PhpType::Collection(facts) => PhpType::Collection(Box::new(facts.map_types(sub))),
-        PhpType::Iterable { key, value } => PhpType::Iterable {
-            key: Box::new(sub(key)),
-            value: Box::new(sub(value)),
-        },
-        PhpType::Named { fqn, args } => PhpType::Named {
-            fqn: fqn.clone(),
-            args: args.iter().map(sub).collect(),
-        },
-        PhpType::Shape(fields) | PhpType::ObjectShape(fields) => {
-            let fields = fields
-                .iter()
-                .map(|(name, ty, optional)| (name.clone(), sub(ty), *optional))
-                .collect();
-            if matches!(ty, PhpType::Shape(_)) {
-                PhpType::Shape(fields)
-            } else {
-                PhpType::ObjectShape(fields)
-            }
-        }
-        PhpType::ClassString(Some(inner)) => PhpType::ClassString(Some(Box::new(sub(inner)))),
-        PhpType::Union(types) => PhpType::union(types.iter().map(sub)),
-        PhpType::Intersection(types) => PhpType::Intersection(types.iter().map(sub).collect()),
-        PhpType::CallableSignature(signature) => {
-            PhpType::CallableSignature(Box::new(signature.map_types(sub)))
-        }
-        PhpType::Template(name) => bindings
-            .iter()
-            .find(|(n, _)| n == name)
-            .map_or_else(|| ty.clone(), |(_, t)| t.clone()),
-        _ => ty.clone(),
-    }
-}
-fn template_bound(db: &PhpDb, value: &PhpType, bound: &PhpType, depth: u8) -> bool {
-    use PhpType as P;
-    if matches!(value, P::Dependent(_)) || matches!(bound, P::Dependent(_)) {
-        let context = super::types::DependentContext::default();
-        let value = db.evaluate_dependent_type(value, &context);
-        let bound = db.evaluate_dependent_type(bound, &context);
-        if matches!(value, P::Dependent(_) | P::Mixed) || matches!(bound, P::Dependent(_)) {
-            return false;
-        }
-        return template_bound(db, &value, &bound, depth + 1);
-    }
-    if let Some(relation) = db.enum_case_compatible(value, bound) {
-        return relation;
-    }
-    if let Some(relation) = super::types::scalar_compatible(value, bound) {
-        return relation;
-    }
-    if depth >= 64 {
-        return false;
-    }
-    if matches!(bound, P::Mixed) || value == bound && !matches!(value, P::Named { .. }) {
-        return true;
-    }
-    if !value.is_known() {
-        return false;
-    }
-    let accepts = |v: &P, b: &P| template_bound(db, v, b, depth + 1);
-    if value.collection_view().is_some() && bound.collection_view().is_some() {
-        return super::types::collection_compatible(value, bound, |v, b| Some(accepts(v, b)))
-            == Some(true);
-    }
-    if value.collection_view().is_some() && matches!(bound, P::Iterable { .. }) {
-        return db.generic_compatible(value, bound) == Some(true);
-    }
-
-    match (value, bound) {
-        (P::Union(items), _) => items.iter().all(|v| accepts(v, bound)),
-        (_, P::Union(items)) => items.iter().any(|b| accepts(value, b)),
-        (_, P::Intersection(items)) => items.iter().all(|b| accepts(value, b)),
-        (P::Intersection(items), _) => items.iter().any(|v| accepts(v, bound)),
-        (P::Named { .. }, P::Named { .. }) => db.generic_compatible(value, bound) == Some(true),
-        (P::CallableSignature(value), P::CallableSignature(bound)) => {
-            super::types::callable_compatible(value, bound, |v, b| Some(accepts(v, b)))
-                == Some(true)
-        }
-        (P::CallableSignature(_), P::Callable) => true,
-        (P::CallableSignature(signature), P::Named { fqn, .. }) => {
-            signature.is_closure && fqn.eq_ignore_ascii_case("Closure")
-        }
-        (P::CallableSignature(signature), P::Object) => signature.is_closure,
-        (P::Named { .. } | P::ObjectShape(_), P::Object) => true,
-        (P::Named { fqn, .. }, P::Callable) => {
-            fqn.eq_ignore_ascii_case("Closure")
-                || db.member(value, MemberKind::Method, "__invoke").is_some()
-        }
-        (P::True | P::False, P::Bool) | (P::Int, P::Float) | (P::ClassString(_), P::String) => true,
-        (P::ClassString(Some(v)), P::ClassString(Some(b))) => accepts(v, b),
-        (P::ClassString(_), P::ClassString(None)) => true,
-        (
-            P::Array { key, value },
-            P::Array { key: bk, value: bv } | P::Iterable { key: bk, value: bv },
-        )
-        | (P::Iterable { key, value }, P::Iterable { key: bk, value: bv }) => {
-            accepts(key, bk) && accepts(value, bv)
-        }
-        (P::Shape(_), P::Array { key: bk, value: bv } | P::Iterable { key: bk, value: bv }) => {
-            let (key, item) = value.iteration();
-            accepts(&key, bk) && accepts(&item, bv)
-        }
-        _ => false,
     }
 }

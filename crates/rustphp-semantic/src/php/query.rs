@@ -496,6 +496,41 @@ fn doc_reference(
     }
 }
 
+/// Proven runtime callback scope at source location, independent of lexical
+/// class/type annotations. Nested nonstatic closures inherit that bound scope.
+pub fn bound_scope_at(
+    db: &PhpDb,
+    path: &Path,
+    root: &PhpSyntaxNode,
+    offset: TextSize,
+) -> Option<super::db::FunctionScope> {
+    let anchor = significant_token_at(root, offset)?.parent()?;
+    if enclosing_class(db, path, &anchor).is_some() {
+        return None;
+    }
+    for function in anchor.ancestors().filter_map(FunctionLike::cast).take(32) {
+        match &function {
+            FunctionLike::Closure(closure) if closure.is_static() => return None,
+            FunctionLike::ArrowFunction(arrow) if arrow.is_static() => return None,
+            FunctionLike::Closure(_) | FunctionLike::ArrowFunction(_) => {
+                let context = db.extension_function_context(path, function.syntax());
+                if let Some(scope) = context.bound_scope {
+                    // Preserve provider correlation; an unrelated union hint
+                    // cannot borrow another provider's generated scope.
+                    if db.valid_function_scope(&scope)
+                        && context.this_type.as_ref() == Some(&scope.receiver())
+                    {
+                        return Some(scope);
+                    }
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -724,39 +759,4 @@ class Controller {
         assert!(at("int\n", 1).is_none());
         assert!(at("@param", 2).is_none());
     }
-}
-
-/// Proven runtime callback scope at source location, independent of lexical
-/// class/type annotations. Nested nonstatic closures inherit that bound scope.
-pub fn bound_scope_at(
-    db: &PhpDb,
-    path: &Path,
-    root: &PhpSyntaxNode,
-    offset: TextSize,
-) -> Option<super::db::FunctionScope> {
-    let anchor = significant_token_at(root, offset)?.parent()?;
-    if enclosing_class(db, path, &anchor).is_some() {
-        return None;
-    }
-    for function in anchor.ancestors().filter_map(FunctionLike::cast).take(32) {
-        match &function {
-            FunctionLike::Closure(closure) if closure.is_static() => return None,
-            FunctionLike::ArrowFunction(arrow) if arrow.is_static() => return None,
-            FunctionLike::Closure(_) | FunctionLike::ArrowFunction(_) => {
-                let context = db.extension_function_context(path, function.syntax());
-                if let Some(scope) = context.bound_scope {
-                    // Preserve provider correlation; an unrelated union hint
-                    // cannot borrow another provider's generated scope.
-                    if db.valid_function_scope(&scope)
-                        && context.this_type.as_ref() == Some(&scope.receiver())
-                    {
-                        return Some(scope);
-                    }
-                    return None;
-                }
-            }
-            _ => return None,
-        }
-    }
-    None
 }
