@@ -32,7 +32,11 @@ fn context(db: &PhpDb, needle: &str) -> Option<FunctionContext> {
     let offset = text.find(needle).unwrap();
     let function = root
         .descendants()
-        .find(|n| n.text_range().start() == TextSize::new(offset as u32))
+        .find(|n| {
+            n.text_range().start() == TextSize::new(offset as u32)
+                && (ast::Closure::cast(n.clone()).is_some()
+                    || ast::ArrowFunction::cast(n.clone()).is_some())
+        })
         .unwrap();
     Pest::new(Path::new("/p")).function_context(
         db,
@@ -283,4 +287,24 @@ fn actual_pest_callback_completes_protected_and_trait_private_without_base_priva
         .items
         .iter()
         .any(|item| item.label == "baseSecret"));
+}
+
+#[test]
+fn globbed_directory_scopes_include_nested_unicode_files_without_crossing_components() {
+    let base = Path::new("/p/tests");
+    assert!(config::applies(
+        base,
+        "../Modules/*/Tests",
+        Path::new("/p/Modules/商店/Tests/Nested/HomeTest.php")
+    ));
+    assert!(!config::applies(
+        base,
+        "../Modules/*/Tests",
+        Path::new("/p/Modules/Shop/TestsOther/HomeTest.php")
+    ));
+    assert!(!config::applies(
+        base,
+        "../Modules/*/Tests",
+        Path::new("/p/Modules/Shop/Nested/Tests/HomeTest.php")
+    ));
 }

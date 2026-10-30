@@ -127,7 +127,13 @@ pub(super) fn applies(base: &Path, pattern: &str, target: &Path) -> bool {
     let p = pattern.to_string_lossy().replace('\\', "/");
     let t = target.to_string_lossy().replace('\\', "/");
     if p.contains(['*', '?']) {
+        // Pest's in() accepts directories as well as individual files. A
+        // matched directory selects its descendants, including globbed roots.
         glob(&p, &t)
+            || target
+                .ancestors()
+                .skip(1)
+                .any(|ancestor| glob(&p, &ancestor.to_string_lossy().replace('\\', "/")))
     } else {
         target == pattern || target.starts_with(pattern)
     }
