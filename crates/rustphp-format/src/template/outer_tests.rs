@@ -45,7 +45,7 @@ fn json_holes_are_atomic_values_or_string_parts_and_keys_are_retained() {
 }
 #[test]
 fn javascript_has_real_body_layout_and_preserves_asi_strings_comments_and_holes() {
-    let source="function f(){\nreturn\n{{value}};const n=1e-3;const ratio=n/2;\nconst s=`literal ${call(`nested`)}`; // keep\n}\n";
+    let source = "function f(){\nreturn\n{{value}};const n=1e-3;const ratio=n/2;\nconst s=`literal ${call(`nested`)}`; // keep\n}\n";
     let out = run(source, "javascript", true, Language::Twig, &[]);
     assert!(out.contains("\n  return\n  {{ value }};"), "{out}");
     assert!(out.contains("1e-3"));
@@ -59,7 +59,7 @@ fn javascript_has_real_body_layout_and_preserves_asi_strings_comments_and_holes(
 }
 #[test]
 fn css_formats_declarations_but_preserves_selector_and_raw_value_semantics() {
-    let source=".a .b:hover{color:{{color}};background:url(data:image/png;base64,abc);--raw:  a  + b ;padding:0  1px;}";
+    let source = ".a .b:hover{color:{{color}};background:url(data:image/png;base64,abc);--raw:  a  + b ;padding:0  1px;}";
     let out = run(source, "css", true, Language::Twig, &[]);
     assert!(out.starts_with(".a .b:hover {\n"), "{out}");
     assert!(out.contains("\n  color: {{ color }};"));
@@ -78,7 +78,7 @@ fn sql_markdown_and_plain_have_explicit_outer_policies() {
     );
     assert!(sql.contains("\nfrom ") || sql.contains("\nFROM "), "{sql}");
     assert!(sql.contains("{{ id }}"));
-    let source="paragraph  with  spaces  \n\n|a|b|\n|---|---|\n|{{value}}| text |\n\n```text\n|raw|code|\n```\n    |indented|code|\n";
+    let source = "paragraph  with  spaces  \n\n|a|b|\n|---|---|\n|{{value}}| text |\n\n```text\n|raw|code|\n```\n    |indented|code|\n";
     let md = run(source, "markdown", true, Language::Twig, &[]);
     assert!(md.contains("| a | b |"), "{md}");
     assert!(md.contains("paragraph  with  spaces  \n"));
@@ -108,7 +108,7 @@ fn markup_body_layout_is_opt_in_and_handles_standard_and_custom_blocks() {
         end: Some("endfeature".into()),
         branch: Some("otherwise".into()),
         php_arguments: false,
-        conditional: false,
+        conditional: true,
     }];
     let out = run(
         "<section>\n@feature\nContent\n@otherwise\nOther\n@endfeature\n</section>\n",
@@ -132,7 +132,7 @@ fn markup_body_layout_is_opt_in_and_handles_standard_and_custom_blocks() {
 }
 #[test]
 fn raw_trim_markers_comments_and_range_boundaries_keep_bytes() {
-    let source="<div>\n<pre>\n raw   text\n</pre>\n{% verbatim %}\n<broken\n{% endverbatim %}\n{{-value-}}\n<section>\ntext\n</section>\n</div>\n";
+    let source = "<div>\n<pre>\n raw   text\n</pre>\n{% verbatim %}\n<broken\n{% endverbatim %}\n{{-value-}}\n<section>\ntext\n</section>\n</div>\n";
     let out = run(source, "html", true, Language::Twig, &[]);
     assert!(out.contains("<pre>\n raw   text\n</pre>"));
     assert!(out.contains("{% verbatim %}\n<broken\n{% endverbatim %}"));
@@ -156,7 +156,7 @@ fn raw_trim_markers_comments_and_range_boundaries_keep_bytes() {
     let out = format(source, &options).unwrap();
     assert!(out.contains("\n  <span>text</span>\n"));
     assert!(out.ends_with("</div>\n"));
-    let protected="<div>\n<!-- @formatter:off -->\n<div   x = '1'> raw </div>\n<!-- @formatter:on -->\n</div>";
+    let protected = "<div>\n<!-- @formatter:off -->\n<div   x = '1'> raw </div>\n<!-- @formatter:on -->\n</div>";
     assert!(
         run(protected, "html", true, Language::Twig, &[]).contains("<div   x = '1'> raw </div>")
     );
