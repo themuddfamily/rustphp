@@ -21,9 +21,12 @@
 //! inside-scope project ownership remains unchanged. Lookup directories retain
 //! declared order but are candidate sets, not observed runtime search priority.
 //! The project root is appended only as a possible project-CWD candidate.
-//! Runtime php.ini paths and archive/Phar streams remain unavailable.
+//! Local php.ini/.user.ini literal absolute paths contribute library candidates;
+//! active interpreter configuration, runtime CWD and archive streams are unproven.
 #[path = "project_unused_capture_include_paths.rs"]
 mod include_paths;
+#[path = "project_unused_capture_ini.rs"]
+mod ini;
 use super::project_unused::{Authority, EntryPolicy, Limits, Origin, Snapshot, SourceFile, ID};
 use crate::inspections::infrastructure::Policy;
 use rustphp_core::CancellationToken;
@@ -984,6 +987,14 @@ pub fn capture(
         &composer,
         &mut include_roots,
     )?;
+    let mut ini_seen = BTreeSet::new();
+    for name in ["php.ini", ".user.ini"] {
+        let path = root.join(name);
+        reader.baseline(&path)?;
+        if path.is_file() || reader.overlays.contains_key(&path) {
+            ini::expand(&mut reader, &mut include_roots, &mut ini_seen, Some(&path))?;
+        }
+    }
     let vendor = composer_value
         .pointer("/config/vendor-dir")
         .map(|v| {
@@ -1109,6 +1120,13 @@ pub fn capture(
         .iter()
         .map(|p| absolute(&root, p))
         .collect::<Result<Vec<_>, _>>()?;
+    // Pin missing root configuration as well as directory membership. This is
+    // static source inventory, not discovery of the SAPI's active INI files.
+    for name in ["php.ini", ".user.ini"] {
+        reader.baseline(&root.join(name))?;
+    }
+    ini::expand(&mut reader, &mut include_roots, &mut ini_seen, None)?;
+    allowed = reader.allowed.clone();
     let mut stack = Vec::new();
     for path in scope.walk_roots() {
         stack.push(if path == scope.root {
@@ -1217,6 +1235,14 @@ pub fn capture(
                 Some(p),
                 "Nonregular project input cannot be inventoried",
             ));
+        }
+        if ini::is_ini(&p) && !ini_seen.contains(&p) {
+            let before = include_roots.len();
+            ini::expand(&mut reader, &mut include_roots, &mut ini_seen, Some(&p))?;
+            allowed = reader.allowed.clone();
+            for library in &include_roots[before..] {
+                stack.push(library.canonical.clone());
+            }
         }
         let origin = if dependency
             && !project_autoload
@@ -1382,14 +1408,14 @@ pub fn capture(
             })?;
             composer_roots(&v, path.parent().unwrap_or(&root), &allowed, &path)?;
         }
-        if matches!(name, "php.ini" | ".user.ini")
-            && text
-                .lines()
-                .any(|l| l.trim_start().starts_with("include_path"))
-        {
-            return Err(error(CaptureErrorKind::Incomplete,Some(path),"PHP ini include_path cannot be resolved without an explicit captured library scope"));
-        }
-        if let Some(roots) = require_exposure(&contract, &root, &path, &text, false)? {
+        let ini_reference_context;
+        let exposure_text = if ini::is_ini(&path) {
+            ini_reference_context = ini::reference_context(&text);
+            ini_reference_context.as_str()
+        } else {
+            &text
+        };
+        if let Some(roots) = require_exposure(&contract, &root, &path, exposure_text, false)? {
             dynamic_contracts
                 .entry(path.clone())
                 .or_default()
