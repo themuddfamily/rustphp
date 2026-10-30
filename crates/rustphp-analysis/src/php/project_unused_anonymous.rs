@@ -73,10 +73,12 @@ impl Graph<'_> {
                 file,
                 class.fqn.clone(),
                 class.location.clone(),
-                None,
-                Kind::Class,
-                false,
-                false,
+                DeclarationRole {
+                    class: None,
+                    kind: Kind::Class,
+                    api: false,
+                    entry: false,
+                },
                 root,
             )?;
             // Header arguments execute in the enclosing lexical scope. Only
@@ -125,10 +127,12 @@ impl Graph<'_> {
                     file,
                     format!("{}::{}", class.fqn, method.name),
                     method.location.clone(),
-                    Some(index),
-                    Kind::Method,
-                    method.visibility != Visibility::Private,
-                    false,
+                    DeclarationRole {
+                        class: Some(index),
+                        kind: Kind::Method,
+                        api: method.visibility != Visibility::Private,
+                        entry: false,
+                    },
                     root,
                 )?;
                 self.anonymous_annotation(member, root);
@@ -145,10 +149,12 @@ impl Graph<'_> {
                     file,
                     format!("{}::${}", class.fqn, property.name),
                     property.location.clone(),
-                    Some(index),
-                    Kind::Property,
-                    property.visibility != Visibility::Private,
-                    false,
+                    DeclarationRole {
+                        class: Some(index),
+                        kind: Kind::Property,
+                        api: property.visibility != Visibility::Private,
+                        entry: false,
+                    },
                     root,
                 )?;
                 // A promoted property has a full parameter location; owning
@@ -184,10 +190,12 @@ impl Graph<'_> {
                     file,
                     format!("{}::{}", class.fqn, constant.name),
                     constant.location.clone(),
-                    Some(index),
-                    Kind::Constant,
-                    constant.visibility != Visibility::Private,
-                    false,
+                    DeclarationRole {
+                        class: Some(index),
+                        kind: Kind::Constant,
+                        api: constant.visibility != Visibility::Private,
+                        entry: false,
+                    },
                     root,
                 )?;
                 self.anonymous_annotation(member, root);
@@ -387,9 +395,7 @@ impl Graph<'_> {
             node.text_range().start(),
         ));
         self.steps = self.steps.saturating_add(unit.types.exprs.len());
-        if self.tick().is_none() {
-            return None;
-        }
+        self.tick()?;
         if unit.types.exprs.len() > 500_000 {
             self.anonymous.unavailable.insert(key);
             return None;
