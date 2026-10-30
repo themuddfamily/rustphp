@@ -1,8 +1,8 @@
 use super::*;
 use crate::php::{model::ClassInfo, names::NameContext, query};
 use rustphp_syntax::php::{
-    ast::{self, PhpAstNode},
     PhpNodeKind as N, PhpSyntaxNode,
+    ast::{self, PhpAstNode},
 };
 
 fn literal(node: &PhpSyntaxNode) -> Option<String> {
@@ -231,9 +231,7 @@ fn render_sites(
     p: &LivewireProject<'_>,
     c: &ClassInfo,
 ) -> Option<Vec<(PathBuf, BTreeMap<String, LivewireSymbol>)>> {
-    let Some(method) = c.method("render") else {
-        return None;
-    };
+    let method = c.method("render")?;
     let result = (|| {
         let (root, node) = declaration(p, &method.location)?;
         let mut out = Vec::new();

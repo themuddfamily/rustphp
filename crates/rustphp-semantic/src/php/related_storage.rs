@@ -1,5 +1,8 @@
 //! Physical storage relationships. Migration effects are matched by proven
 //! table+connection identity, never migration/class naming conventions.
+static SCHEMA_ASSIGNMENT: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"\bschema\s*=").expect("static schema regex"));
+
 use super::*;
 use crate::php::{eloquent_diagram, laravel::eloquent::Schema};
 #[derive(Clone)]
@@ -447,11 +450,8 @@ fn entities(path: &Path, text: &str, root: &PhpSyntaxNode) -> Vec<doctrine::Enti
                 }
             }
             if !attribute_table
-                && rustphp_syntax::php::query::doc_comment(class.syntax()).is_some_and(|doc| {
-                    regex::Regex::new(r"\bschema\s*=")
-                        .unwrap()
-                        .is_match(doc.text())
-                })
+                && rustphp_syntax::php::query::doc_comment(class.syntax())
+                    .is_some_and(|doc| SCHEMA_ASSIGNMENT.is_match(doc.text()))
             {
                 e.table = None;
             }
