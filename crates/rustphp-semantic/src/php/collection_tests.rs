@@ -61,6 +61,19 @@ fn declarations_retain_cardinality_order_open_tails_and_native_projection() {
     assert_eq!(doc("list<int>").element(Some("0")), P::nullable(P::Int));
     assert_eq!(doc("non-empty-list<int>").element(Some("0")), P::Int);
 }
+
+#[test]
+fn nested_collection_display_retains_each_closing_delimiter() {
+    let code = "<?php $nested=[[1]];$nested;";
+    let value = inferred(code, "$nested;");
+    let display = value.to_string();
+    assert_eq!(display, "list{0: list{0: 1}}");
+    let reparsed = doc(&display);
+    assert_eq!(
+        reparsed.element(Some("0")).element(Some("0")),
+        P::IntLiteral(1)
+    );
+}
 #[test]
 fn literal_keys_order_duplicates_coercion_and_spreads_are_live() {
     let code="<?php $a=[10,20];$a; $b=[1=>'x',0=>'y'];$b; $c=['8'=>1,8=>2,'08'=>3];$c; $d=[...[1,2],3];$d; $e=[];$e;";

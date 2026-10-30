@@ -897,8 +897,9 @@ impl fmt::Display for PhpType {
                     };
                     let shape = facts.array.to_string();
                     let mut body = shape
-                        .trim_start_matches("array{")
-                        .trim_end_matches('}')
+                        .strip_prefix("array{")
+                        .and_then(|body| body.strip_suffix('}'))
+                        .unwrap_or(&shape)
                         .to_string();
                     if let Some((key, value)) = &facts.tail {
                         if !body.is_empty() {
