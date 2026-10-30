@@ -362,19 +362,20 @@ impl ArrayPath {
     fn prefix_of(&self, other: &Self) -> bool {
         self.root == other.root && other.keys.starts_with(&self.keys)
     }
-    fn assignment(&self, value: &str) -> String {
+    fn assignment(&self, value: &str) -> anyhow::Result<String> {
         if self.keys.is_empty() {
-            return format!("({} = ({value}))", self.root);
+            return Ok(format!("({} = ({value}))", self.root));
         }
-        // The argument evaluates the RHS once in the original frame. Only then
-        // does the closure inspect the current root/containers and perform a
-        // plain-array write. No ArrayAccess, property access or user expression
-        // is used to identify the destination.
-        let parameter = if self.root == "$__rustphp_value" {
-            "$__rustphp_assigned"
-        } else {
-            "$__rustphp_value"
-        };
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random)
+            .map_err(|error| anyhow::anyhow!("Cannot allocate Zend scratch identity: {error}"))?;
+        let suffix = random
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        Ok(self.assignment_using(value, &format!("$__rustphp_zend_value_{suffix}")))
+    }
+    fn assignment_using(&self, value: &str, scratch: &str) -> String {
         let mut current = self.root.clone();
         let mut guards = vec![format!("isset({current})")];
         for key in &self.keys {
@@ -383,7 +384,15 @@ impl ArrayPath {
             current.push_str(&format!("[{}]", key.source()));
         }
         let guard = guards.join(" && ");
-        format!("(({guard}) ? \\call_user_func(function ({parameter}) use (&{}) {{ if (!({guard})) {{ return array(false, null); }} return array(true, ({current} = {parameter})); }}, ({value})) : array(false, null))", self.root)
+        // PHP eval inherits the caller's actual variable scope. Statements,
+        // unlike a root captured in a closure before argument evaluation, look
+        // up the frame's current root binding AFTER the RHS has completed.
+        // https://www.php.net/manual/en/function.eval.php
+        // An occupied scratch is never overwritten (including null/references).
+        // Finally removes only a name proven absent before this operation.
+        // https://www.php.net/manual/en/control-structures.finally.php
+        let code = format!("if (\\array_key_exists({}, \\get_defined_vars())) {{ return array(false, null, 'Zend scratch variable is occupied; retry the operation'); }} if (!({guard})) {{ return array(false, null); }} try {{ {scratch} = ({value}); if (!({guard})) {{ return array(false, null); }} return array(true, ({current} = {scratch})); }} finally {{ unset({scratch}); }}", quoted_key(scratch.trim_start_matches('$')));
+        format!("(\\PHP_VERSION_ID >= 50500 ? eval(\\base64_decode({})) : array(false, null, 'Zend nested array writes require PHP 5.5 or newer'))", quoted_key(&super::dbgp::base64_encode(code.as_bytes())))
     }
 }
 #[derive(Clone, Debug)]
@@ -1055,7 +1064,8 @@ impl DebugBackend for ZendBackend {
         let path = path.ok_or_else(|| {
             anyhow::anyhow!("Zend Debugger writes require captured plain locals or array keys")
         })?;
-        let assigned = match self.eval_value(&path.assignment(value)) {
+        let expression = path.assignment(value)?;
+        let assigned = match self.eval_value(&expression) {
             Ok(value) => value,
             Err(error) => {
                 self.invalidate_handles();
@@ -1079,9 +1089,26 @@ impl DebugBackend for ZendBackend {
                 .iter()
                 .find(|(key, _)| *key == PhpValue::Int(1))
                 .map(|(_, value)| value.clone());
-            if parts.len() != 2 || success != Some(&PhpValue::Bool(true)) || value.is_none() {
+            if success != Some(&PhpValue::Bool(true)) {
+                let reason = parts
+                    .iter()
+                    .find(|(key, _)| *key == PhpValue::Int(2))
+                    .and_then(|(_, value)| {
+                        if let PhpValue::String(reason) = value {
+                            Some(reason.as_str())
+                        } else {
+                            None
+                        }
+                    })
+                    .filter(|reason| reason.len() <= 1024)
+                    .unwrap_or("Captured Zend array destination changed; refresh its variables");
+                let reason = reason.to_owned();
                 self.invalidate_handles();
-                anyhow::bail!("Captured Zend array destination changed; refresh its variables");
+                anyhow::bail!(reason);
+            }
+            if parts.len() != 2 || value.is_none() {
+                self.invalidate_handles();
+                anyhow::bail!("Invalid Zend array write response");
             }
             value.unwrap()
         };
@@ -1315,10 +1342,7 @@ mod tests {
                             }
                             "serialize($a + 1)" => "i:3;",
                             "serialize(($a = (3)))" => "i:3;",
-                            value
-                                if value.contains("array(true,")
-                                    && value.contains("array_key_exists") =>
-                            {
+                            value if value.contains("eval(\\base64_decode(") => {
                                 "a:2:{i:0;b:1;i:1;i:3;}"
                             }
                             value
@@ -1383,6 +1407,12 @@ mod tests {
             ZendBackend::handshake(stream, PathMapper::default()).unwrap(),
             engine,
         )
+    }
+    fn assignment_statements(expression: &str) -> String {
+        let marker = "eval(\\base64_decode('";
+        let start = expression.find(marker).unwrap() + marker.len();
+        let encoded = &expression[start..start + expression[start..].find('\'').unwrap()];
+        String::from_utf8(super::super::dbgp::base64_decode(encoded).unwrap()).unwrap()
     }
     fn scripted_fixture(
         replies: Vec<(i32, String)>,
@@ -1756,19 +1786,15 @@ mod tests {
         engine.join().unwrap();
         let expressions: Vec<_> = expressions.try_iter().collect();
         assert_eq!(expressions.len(), 5);
-        let nested_write = &expressions[1];
+        let nested_write = assignment_statements(&expressions[1]);
         assert_eq!(nested_write.matches("$count++").count(), 1);
-        let path = ArrayPath {
-            root: "$items".into(),
-            keys: vec![ArrayKey::String(key.into()), ArrayKey::Integer(-2)],
-        };
-        assert_eq!(
-            nested_write,
-            &format!("serialize({})", path.assignment("$count++"))
-        );
         assert!(nested_write.contains("\\is_array($items)"));
         assert!(nested_write.contains("\\array_key_exists(-2,"));
-        assert!(!nested_write.contains("->"));
+        assert!(!nested_write.contains("use (&$items)"));
+        assert!(
+            nested_write.find(" = ($count++);").unwrap()
+                < nested_write.rfind("\\is_array($items)").unwrap()
+        );
         assert!(expressions
             .iter()
             .all(|expression| !expression.contains("unexpected()")));
@@ -1792,8 +1818,9 @@ mod tests {
         engine.join().unwrap();
         let expressions: Vec<_> = expressions.try_iter().collect();
         assert_eq!(expressions.len(), 2);
-        assert_eq!(expressions[1].matches("change_container_once()").count(), 1);
-        assert!(expressions[1].contains("return array(false, null)"));
+        let code = assignment_statements(&expressions[1]);
+        assert_eq!(code.matches("change_container_once()").count(), 1);
+        assert!(code.contains("return array(false, null)"));
         assert!(expressions
             .iter()
             .all(|expression| !expression.contains("must_not_run")));
@@ -1821,10 +1848,11 @@ mod tests {
             root: "$items".into(),
             keys: vec![key, ArrayKey::Integer(-7)],
         };
-        let expression = path.assignment("side_effect_once()");
-        assert_eq!(expression.matches("side_effect_once()").count(), 1);
-        assert!(expression.contains("use (&$items)"));
-        assert!(expression.contains("\\array_key_exists(-7,"));
+        let expression = path.assignment("side_effect_once()").unwrap();
+        let code = assignment_statements(&expression);
+        assert_eq!(code.matches("side_effect_once()").count(), 1);
+        assert!(!code.contains("use (&$items)"));
+        assert!(code.contains("\\array_key_exists(-7,"));
     }
     #[test]
     fn zend_completion_response_is_bounded_even_if_engine_ignores_its_limit() {
@@ -1848,5 +1876,204 @@ mod tests {
         let expressions: Vec<_> = expressions.try_iter().collect();
         assert_eq!(expressions.len(), 1);
         assert!(expressions[0].contains("count($matches) >= 200"));
+    }
+    #[test]
+    fn zend_transport_uses_statement_scope_for_unset_and_rebound_array_roots() {
+        for (rhs, response, success) in [
+            (
+                "eval('unset($items); return 9;')",
+                "a:2:{i:0;b:0;i:1;N;}",
+                false,
+            ),
+            (
+                "eval('$items =& $other; return 9;')",
+                "a:2:{i:0;b:1;i:1;i:9;}",
+                true,
+            ),
+        ] {
+            let (mut backend, engine, expressions) = scripted_fixture(vec![
+                (0, "a:1:{s:5:\"items\";a:1:{s:1:\"k\";i:1;}}".into()),
+                (0, response.into()),
+            ]);
+            backend.configuration_done().unwrap();
+            wait(&mut backend);
+            let root = backend.scopes(1).unwrap()[0].reference;
+            let items = backend.variables(root).unwrap()[0].reference;
+            assert_eq!(backend.set_variable(items, "k", rhs).is_ok(), success);
+            backend.disconnect(true);
+            engine.join().unwrap();
+            let requests: Vec<_> = expressions.try_iter().collect();
+            assert_eq!(requests.len(), 2);
+            let code = assignment_statements(&requests[1]);
+            let rhs_end = code.find(&format!(" = ({rhs});")).unwrap();
+            assert!(code.rfind("\\is_array($items)").unwrap() > rhs_end);
+            assert!(!code.contains("use (&$items)"));
+            assert!(code.contains("finally { unset("));
+        }
+    }
+
+    /// Executes only this generated debugger expression, with PHP configuration
+    /// disabled and no project files. Deferred to the final verification stage.
+    #[test]
+    #[ignore = "requires real PHP CLI; deferred generated-expression semantics verification"]
+    fn generated_zend_array_assignment_looks_up_live_php_bindings_and_cleans_scratch() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let php = which::which("php").expect("PHP CLI required for this explicit external fixture");
+        let path = ArrayPath {
+            root: "$items".into(),
+            keys: vec![ArrayKey::String("k".into())],
+        };
+        let scratch = "$__rustphp_zend_fixture_value";
+        let scratch_name = scratch.trim_start_matches('$');
+        let cases = [
+            (
+                "unset",
+                "",
+                "eval('$count++; unset($items); return 9;')",
+                "",
+            ),
+            (
+                "rebind",
+                "",
+                "eval('$count++; $items =& $other; return 9;')",
+                "",
+            ),
+            (
+                "recreate",
+                "",
+                "eval('$count++; unset($items); $items = array(\"k\" => 20); return 9;')",
+                "",
+            ),
+            (
+                "scalar",
+                "$other = 42;",
+                "eval('$count++; $items =& $other; return 9;')",
+                "",
+            ),
+            (
+                "object",
+                "$other = new ZendArrayAccessProbe;",
+                "eval('$count++; $items =& $other; return 9;')",
+                "",
+            ),
+            ("missing", "unset($items['k']);", "++$count", ""),
+            (
+                "collision",
+                "$existing = array('kept' => 77); $__rustphp_zend_fixture_value =& $existing;",
+                "++$count",
+                "$existing['kept'] = 88;",
+            ),
+            (
+                "null_collision",
+                "$__rustphp_zend_fixture_value = null;",
+                "++$count",
+                "",
+            ),
+            (
+                "throw",
+                "",
+                "eval('$count++; throw new \\Exception(\"fixture\");')",
+                "",
+            ),
+        ];
+        let mut script = String::from(
+            r#"<?php
+class ZendArrayAccessProbe implements ArrayAccess {
+    public $touches = 0;
+    #[\ReturnTypeWillChange]
+    public function offsetExists($offset) { $this->touches++; return true; }
+    #[\ReturnTypeWillChange]
+    public function offsetGet($offset) { $this->touches++; return 1; }
+    #[\ReturnTypeWillChange]
+    public function offsetSet($offset, $value) { $this->touches++; }
+    #[\ReturnTypeWillChange]
+    public function offsetUnset($offset) { $this->touches++; }
+}
+"#,
+        );
+        for (name, setup, rhs, after) in cases {
+            let expression = path.assignment_using(rhs, scratch);
+            script.push_str(&format!("function zend_case_{name}() {{ $items = array('k' => 1); $original =& $items; $other = array('k' => 2); $count = 0; $caught = false; {setup} try {{ $response = {expression}; }} catch (\\Exception $error) {{ $caught = true; $response = null; }} {after} return array('result' => $response, 'items_exists' => \\array_key_exists('items', \\get_defined_vars()), 'items' => isset($items) ? $items : null, 'original' => $original, 'other' => $other, 'count' => $count, 'caught' => $caught, 'scratch_exists' => \\array_key_exists('{scratch_name}', \\get_defined_vars()), 'scratch' => isset({scratch}) ? {scratch} : null); }}\n"));
+        }
+        script.push_str("echo json_encode(array(");
+        for (name, _, _, _) in cases {
+            script.push_str(&format!("'{name}' => zend_case_{name}(),"));
+        }
+        script.push_str("));");
+        struct OwnedPhp(Option<std::process::Child>);
+        impl Drop for OwnedPhp {
+            fn drop(&mut self) {
+                if let Some(child) = &mut self.0 {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+        let mut child = OwnedPhp(Some(
+            Command::new(php)
+                .args(["-n", "-d", "display_errors=stderr"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        ));
+        child
+            .0
+            .as_mut()
+            .unwrap()
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while child.0.as_mut().unwrap().try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "generated PHP fixture timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let output = child.0.take().unwrap().wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: serde_json::Value =
+            serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+                panic!(
+                    "{error}: stdout={} stderr={}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                )
+            });
+        assert_eq!(result["unset"]["result"][0], false);
+        assert_eq!(result["unset"]["items_exists"], false);
+        assert_eq!(result["unset"]["original"]["k"], 1);
+        for name in ["rebind", "recreate"] {
+            assert_eq!(result[name]["result"], serde_json::json!([true, 9]));
+            assert_eq!(result[name]["items"]["k"], 9);
+            assert_eq!(result[name]["original"]["k"], 1);
+        }
+        assert_eq!(result["rebind"]["other"]["k"], 9);
+        assert_eq!(result["scalar"]["result"][0], false);
+        assert_eq!(result["scalar"]["items"], 42);
+        assert_eq!(result["scalar"]["original"]["k"], 1);
+        assert_eq!(result["object"]["result"][0], false);
+        assert_eq!(result["object"]["other"]["touches"], 0);
+        assert_eq!(result["missing"]["result"][0], false);
+        assert_eq!(result["missing"]["count"], 0);
+        for name in ["collision", "null_collision"] {
+            assert_eq!(result[name]["result"][0], false);
+            assert_eq!(result[name]["count"], 0);
+            assert_eq!(result[name]["scratch_exists"], true);
+        }
+        assert_eq!(result["collision"]["scratch"]["kept"], 88);
+        assert_eq!(result["null_collision"]["scratch"], serde_json::Value::Null);
+        assert_eq!(result["throw"]["caught"], true);
+        for name in ["unset", "rebind", "recreate", "scalar", "object", "throw"] {
+            assert_eq!(result[name]["count"], 1);
+            assert_eq!(result[name]["scratch_exists"], false);
+        }
     }
 }
