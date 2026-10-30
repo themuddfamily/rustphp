@@ -1,5 +1,7 @@
 //! Explicit trusted-library native skeleton producer; run only in a managed task.
-use anyhow::{ensure, Context, Result};
+#[cfg(feature = "python")]
+use anyhow::Context;
+use anyhow::{Result, ensure};
 use rustphp_core::CancellationToken;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -22,8 +24,11 @@ pub fn supervised_tool(
     portable_child::supervised(command, cancel, timeout, output_limit)
 }
 
+#[cfg(feature = "python")]
 const MAX_OUTPUT: u64 = 16 * 1024 * 1024;
+#[cfg(feature = "python")]
 const MAX_STUB: usize = 2 * 1024 * 1024;
+#[cfg(feature = "python")]
 const DEADLINE: Duration = Duration::from_secs(15);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Request {
@@ -55,7 +60,9 @@ pub struct Artifact {
 }
 #[path = "portable_child.rs"]
 mod portable_child;
+#[cfg(feature = "python")]
 use portable_child::supervised;
+#[cfg(feature = "python")]
 fn hex_sha(value: &str) -> bool {
     value.len() == 64
         && value
@@ -131,6 +138,7 @@ pub fn fingerprint_file(path: &Path, cancel: &CancellationToken) -> Result<Strin
     Ok(format!("{:x}", hash.finalize()))
 }
 /// Managed-worker entry: all expensive preparation happens off the UI thread.
+#[cfg(feature = "python")]
 pub fn prepare_and_produce(
     interpreter: &Path,
     selected_version: &str,
@@ -214,10 +222,12 @@ pub fn prepare_and_produce(
     }
     Ok(artifact)
 }
+#[cfg(feature = "python")]
 fn skeleton_cache_dir() -> PathBuf {
     rustphp_settings::Settings::system_dir().join("native-skeleton-cache")
 }
 /// Rebuild invalidates only this interpreter's generated artifacts.
+#[cfg(feature = "python")]
 pub fn clear_interpreter_cache(interpreter: &Path, cancel: &CancellationToken) -> Result<()> {
     let hash = fingerprint_file(interpreter, cancel)?;
     let Ok(entries) = fs::read_dir(skeleton_cache_dir()) else {
@@ -238,6 +248,7 @@ pub fn clear_interpreter_cache(interpreter: &Path, cancel: &CancellationToken) -
     Ok(())
 }
 
+#[cfg(feature = "python")]
 pub fn produce(request: &Request, cancel: &CancellationToken) -> Result<Artifact> {
     ensure!(
         request.explicitly_trusted,
@@ -304,7 +315,7 @@ pub fn produce(request: &Request, cancel: &CancellationToken) -> Result<Artifact
     cancel.check()?;
     Ok(artifact)
 }
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, target_os = "linux", feature = "python"))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
@@ -462,7 +473,7 @@ fn inspection_validator_keeps_nonzero_status_and_exact_output() {
     assert_eq!(err, b"err");
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod documentation_source_tests {
     use super::*;
     #[test]
@@ -499,5 +510,47 @@ mod documentation_source_tests {
         let end = body.find("\ndef ").unwrap_or(body.len());
         assert!(body[..end].contains(value["routine"].as_str().unwrap()));
         assert!(artifact.pyi.len() <= MAX_STUB);
+    }
+}
+
+/// Skeleton discovery and introspection are unavailable in native PHP builds.
+#[cfg(not(feature = "python"))]
+pub fn prepare_and_produce(
+    _: &Path,
+    _: &str,
+    _: &Path,
+    _: &str,
+    _: &Path,
+    _: &CancellationToken,
+) -> Result<Artifact> {
+    anyhow::bail!("Python native skeleton generation requires Python support in this build")
+}
+#[cfg(not(feature = "python"))]
+pub fn produce(_: &Request, _: &CancellationToken) -> Result<Artifact> {
+    anyhow::bail!("Python native skeleton generation requires Python support in this build")
+}
+#[cfg(not(feature = "python"))]
+pub fn clear_interpreter_cache(_: &Path, _: &CancellationToken) -> Result<()> {
+    anyhow::bail!("Python native skeleton caching requires Python support in this build")
+}
+#[cfg(all(test, not(feature = "python")))]
+mod feature_off_tests {
+    use super::*;
+    #[test]
+    fn preparation_refuses_before_reading_interpreter_or_creating_cache() {
+        let missing = Path::new("/missing/python-and-library");
+        let cancel = CancellationToken::new();
+        assert!(
+            prepare_and_produce(missing, "3.12", missing, "extension", missing, &cancel)
+                .unwrap_err()
+                .to_string()
+                .contains("requires Python support")
+        );
+        assert!(
+            clear_interpreter_cache(missing, &cancel)
+                .unwrap_err()
+                .to_string()
+                .contains("requires Python support")
+        );
     }
 }
