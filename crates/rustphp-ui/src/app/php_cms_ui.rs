@@ -430,7 +430,42 @@ impl IdeApp {
         self.drupal_php_navigation(&path, &text, offset)
     }
 
+    /// Captured static config using every open document, including inactive
+    /// unsaved wp-config.php. Caller imports/connects only after explicit action.
+    pub(in crate::app) fn wp_config_snapshot(
+        &mut self,
+    ) -> Option<rustphp_project::php::wordpress_config::Config> {
+        let (root, settings) = self.cms_settings()?;
+        if !settings.wordpress_enabled(&root) {
+            return None;
+        }
+        let install = settings.wordpress_install(&root)?;
+        let overlays = self
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                let path = tab.state.path.as_ref()?;
+                (path
+                    .file_name()
+                    .is_some_and(|name| name == "wp-config.php" || name == "wp-settings.php"))
+                .then(|| (path.clone(), Some(tab.state.doc.text())))
+            })
+            .collect();
+        rustphp_project::php::wordpress_config::load(&install, &overlays)
+            .ok()
+            .flatten()
+    }
+
     fn wordpress_navigation(&mut self, text: &str, offset: usize) -> bool {
+        if let Some((name, _)) = wordpress::config::reference_at(text, offset) {
+            if let Some(config) = self.wp_config_snapshot() {
+                if let Some(declaration) = config.declaration(&name) {
+                    let location = location_at(&config.path, declaration.range.clone());
+                    self.navigate_to(&location.path, location.range);
+                    return true;
+                }
+            }
+        }
         if let Some(hook) = wordpress::hook_at(text, offset) {
             let Some(index) = self.wp_hooks_live() else {
                 if self.cms.hooks_job.is_some() {
@@ -692,6 +727,35 @@ impl IdeApp {
                 })
                 .collect();
             return self.show_cms_items(i, items, hook.range.start, explicit);
+        }
+        if let Some((prefix, range)) = wordpress::config::completion_at(&text, caret) {
+            if let Some(config) = self.wp_config_snapshot() {
+                let mut names: Vec<String> = config
+                    .declarations
+                    .iter()
+                    .map(|item| item.name.clone())
+                    .collect();
+                if config.table_prefix.is_some() {
+                    names.push("$table_prefix".into());
+                }
+                names.sort();
+                names.dedup();
+                let items: Vec<CompletionItem> = names
+                    .into_iter()
+                    .filter(|name| name.starts_with(&prefix))
+                    .map(|name| CompletionItem {
+                        insert: name.clone(),
+                        label: name.into(),
+                        detail: "wp-config.php".into(),
+                        kind: CompletionKind::Variable,
+                        caret_offset: None,
+                        priority: 0,
+                    })
+                    .collect();
+                if !items.is_empty() && self.show_cms_items(i, items, range.start, explicit) {
+                    return true;
+                }
+            }
         }
         self.drupal_php_completion(i, &path, &text, caret, explicit)
     }
@@ -1346,6 +1410,18 @@ impl IdeApp {
                         .small(),
                     );
                 }
+                if ui
+                    .button(crate::i18n::tr_static("Open wp-config.php"))
+                    .clicked()
+                {
+                    if let Some(config) = self.wp_config_snapshot() {
+                        self.navigate_to(&config.path, TextRange::empty(TextSize::from(0)));
+                    } else {
+                        self.set_status(crate::i18n::tr_static(
+                            "No readable WordPress configuration found",
+                        ));
+                    }
+                }
                 ui.horizontal(|ui| {
                     if ui
                         .button(crate::i18n::tr_static("WordPress code style"))
@@ -1648,6 +1724,54 @@ mod tests {
             .iter()
             .map(|i| i.label.to_string())
             .collect()
+    }
+
+    #[test]
+    fn wordpress_config_uses_inactive_unsaved_documents_in_safe_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("wp-includes")).unwrap();
+        std::fs::write(
+            root.join("wp-includes/version.php"),
+            "<?php $wp_version = '6.8';",
+        )
+        .unwrap();
+        let config = root.join("wp-config.php");
+        let initial = "<?php define('CUSTOM_CONFIG', 'disk'); $table_prefix = 'site_';";
+        std::fs::write(&config, initial).unwrap();
+        let plugin = root.join("plugin.php");
+        let code = "<?php echo CUSTOM_CONFIG; echo $table_prefix;";
+        std::fs::write(&plugin, code).unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(root);
+        app.safe_mode = true;
+        app.open_file(&config);
+        let index = app.active.unwrap();
+        app.tabs[index].state.apply_text_edits(
+            vec![(
+                TextRange::new(TextSize::new(0), TextSize::new(initial.len() as u32)),
+                "<?php define('CUSTOM_CONFIG', 'unsaved'); $table_prefix = 'edited_';".into(),
+            )],
+            "fixture",
+        );
+        app.open_file(&plugin);
+        let snapshot = app.wp_config_snapshot().unwrap();
+        assert_eq!(snapshot.string("CUSTOM_CONFIG"), Some("unsaved"));
+        caret(&mut app, code.find("CUSTOM_CONFIG").unwrap() + 6);
+        assert!(app.open_cms_completion(true));
+        assert!(labels(&app).contains(&"CUSTOM_CONFIG".to_string()));
+        assert!(app
+            .completion
+            .items
+            .iter()
+            .all(|item| !item.detail.contains("unsaved")));
+        assert!(app.cms_navigation(TextSize::new(
+            (code.find("CUSTOM_CONFIG").unwrap() + 3) as u32
+        )));
+        assert_eq!(
+            app.tabs[app.active.unwrap()].state.path.as_deref(),
+            Some(config.as_path())
+        );
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), initial);
     }
 
     #[test]
