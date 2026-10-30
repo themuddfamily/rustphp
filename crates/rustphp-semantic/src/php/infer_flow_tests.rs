@@ -31,13 +31,31 @@ fn inferred(text: &str, needle: &str) -> PhpType {
     .unwrap()
 }
 
+// Union branch traversal order is not a semantic contract. Retain every exact
+// member and cardinality, so missing, widened or duplicate outcomes still fail.
+macro_rules! assert_union_eq {
+    ($actual:expr, $expected:expr $(,)?) => {{
+        let actual = $actual;
+        let expected = $expected;
+        let actual_members = actual.members();
+        let expected_members = expected.members();
+        assert_eq!(actual_members.len(), expected_members.len(), "{actual:?}");
+        for member in expected_members {
+            assert!(
+                actual_members.contains(&member),
+                "{actual:?}: missing {member:?}"
+            );
+        }
+    }};
+}
+
 #[test]
 fn labeled_edges_skip_dead_assignments_and_reach_a_bounded_backward_fixpoint() {
     assert_eq!(
         returns("<?php function subject() {$x=1; goto done; $x='dead'; done: return $x;}"),
         PhpType::IntLiteral(1)
     );
-    assert_eq!(returns("<?php function subject(bool $again) {$x=1; start: if($again) {$x='s'; goto start;} return $x;}"),PhpType::union([PhpType::IntLiteral(1),PhpType::StringLiteral("s".into())]));
+    assert_union_eq!(returns("<?php function subject(bool $again) {$x=1; start: if($again) {$x='s'; goto start;} return $x;}"),PhpType::union([PhpType::IntLiteral(1),PhpType::StringLiteral("s".into())]));
     assert_eq!(
         returns("<?php function subject() {again: goto again; return 1;}"),
         PhpType::Never
@@ -55,7 +73,7 @@ fn finally_replaces_or_resumes_return_values_without_reevaluating_them() {
         returns("<?php function subject() {try {return 1;} finally {return 'replacement';}}"),
         PhpType::StringLiteral("replacement".into())
     );
-    assert_eq!(returns("<?php function subject(bool $override) {try {return 1;} finally {if($override) return 'replacement';}}"),PhpType::union([PhpType::IntLiteral(1),PhpType::StringLiteral("replacement".into())]));
+    assert_union_eq!(returns("<?php function subject(bool $override) {try {return 1;} finally {if($override) return 'replacement';}}"),PhpType::union([PhpType::IntLiteral(1),PhpType::StringLiteral("replacement".into())]));
     assert_eq!(
         returns("<?php function subject() {$x=1; try {return $x;} finally {$x='later';}}"),
         PhpType::IntLiteral(1)
@@ -84,7 +102,7 @@ fn finally_environment_reaches_break_continue_and_multilevel_loop_edges() {
         returns("<?php function subject() {while(false) {return 'dead';} return 1;}"),
         PhpType::IntLiteral(1)
     );
-    assert_eq!(returns("<?php function subject($value) {switch($value) {case 1: try {break;} finally {$x='after';} default: $x=1;} return $x;}"),PhpType::union([PhpType::IntLiteral(1),PhpType::StringLiteral("after".into())]));
+    assert_union_eq!(returns("<?php function subject($value) {switch($value) {case 1: try {break;} finally {$x='after';} default: $x=1;} return $x;}"),PhpType::union([PhpType::IntLiteral(1),PhpType::StringLiteral("after".into())]));
 }
 
 #[test]
@@ -110,7 +128,7 @@ fn catch_dispatch_preserves_rethrows_and_does_not_catch_sibling_handler_failures
 #[test]
 fn repeated_finally_paths_join_expression_and_completion_types() {
     let text="<?php function subject(bool $flag) {try {if($flag) {$x=1; return $x;} else {$x='s'; return $x;}} finally {$seen=$x; /*completion*/ }}";
-    assert_eq!(
+    assert_union_eq!(
         inferred(text, "$x; /*completion*/"),
         PhpType::union([PhpType::IntLiteral(1), PhpType::StringLiteral("s".into())])
     );
@@ -119,7 +137,7 @@ fn repeated_finally_paths_join_expression_and_completion_types() {
         Path::new("/project/flow.php"),
         TextSize::new(text.find("/*completion*/").unwrap() as u32),
     );
-    assert_eq!(
+    assert_union_eq!(
         vars.into_iter().find(|(name, _)| name == "seen").unwrap().1,
         PhpType::union([PhpType::IntLiteral(1), PhpType::StringLiteral("s".into())])
     );
@@ -150,7 +168,7 @@ fn legal_entry_and_budget_exhaustion_are_distinguished() {
 
 #[test]
 fn implicit_exception_edges_use_evaluation_locals_and_stay_in_their_catch_context() {
-    assert_eq!(returns("<?php function maybe():void {} function subject() {try {$x=1; maybe(); return 0;} catch(Throwable $e) {return $x;}}"),PhpType::union([PhpType::IntLiteral(0), PhpType::IntLiteral(1)]));
+    assert_union_eq!(returns("<?php function maybe():void {} function subject() {try {$x=1; maybe(); return 0;} catch(Throwable $e) {return $x;}}"),PhpType::union([PhpType::IntLiteral(0), PhpType::IntLiteral(1)]));
     assert_eq!(returns("<?php function maybe():void {} function subject() {try {try {maybe();} catch(Throwable $e) {} return 1;} catch(Throwable $e) {return 'unreachable';}}"),PhpType::IntLiteral(1));
     assert_eq!(returns("<?php function maybe():void {} function subject() {try {$callback=fn()=>maybe(); return 1;} catch(Throwable $e) {return 'unreachable';}}"),PhpType::IntLiteral(1));
 }
@@ -169,7 +187,7 @@ fn legal_try_catch_entries_and_cross_case_gotos_keep_their_unwind_contexts() {
     assert_eq!(returns("<?php function subject() {$x=1; goto handler; try {$x=false;} catch(Throwable $e) {handler:return $x;} finally {$seen=true;}}"),PhpType::IntLiteral(1));
     assert_eq!(returns("<?php function subject() {$x=1; try {goto handler;} catch(Throwable $e) {handler:return $x;} finally {$x='later';}}"),PhpType::IntLiteral(1));
     assert_eq!(returns("<?php function subject() {$x=1; try {goto handler;} catch(Throwable $e) {handler:$x='s';} finally {$x=true;} return $x;}"),PhpType::True);
-    assert_eq!(returns("<?php function subject($value) {switch($value) {case 1: goto next; case 2:$x='s'; next:return 1; default:return false;}}"),PhpType::union([PhpType::IntLiteral(1),PhpType::False]));
+    assert_union_eq!(returns("<?php function subject($value) {switch($value) {case 1: goto next; case 2:$x='s'; next:return 1; default:return false;}}"),PhpType::union([PhpType::IntLiteral(1),PhpType::False]));
     assert_eq!(returns("<?php function subject() {try {return 1;} finally {goto outside;} outside:return 'illegal';}"),PhpType::Mixed);
     assert_eq!(
         returns(

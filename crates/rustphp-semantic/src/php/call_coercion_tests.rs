@@ -87,12 +87,16 @@ fn untyped_native_declarations_do_not_become_typed_from_phpdoc() {
         assert_eq!(inferred(code, marker), P::StringLiteral("no".into()));
     }
     let ambiguous="<?php /** @param callable(float $x):($x is 1.0 ? 'yes' : 'no') $f */ function useIt($f){$result=$f(1);$result;}";
-    assert_eq!(
-        inferred(ambiguous, "$result;"),
-        P::union([
-            P::StringLiteral("no".into()),
-            P::StringLiteral("yes".into())
-        ])
+    let actual = inferred(ambiguous, "$result;");
+    let members = actual.members();
+    assert_eq!(members.len(), 2, "{actual:?}");
+    assert!(
+        members.contains(&&P::StringLiteral("yes".into())),
+        "{actual:?}"
+    );
+    assert!(
+        members.contains(&&P::StringLiteral("no".into())),
+        "{actual:?}"
     );
 }
 #[test]
@@ -131,16 +135,16 @@ fn weak_scalar_inputs_follow_native_union_preferences_without_fabricating_invali
     assert_eq!(
         inferred(&code, "$bad;"),
         P::union([
-            P::StringLiteral("no".into()),
-            P::StringLiteral("yes".into())
+            P::StringLiteral("yes".into()),
+            P::StringLiteral("no".into())
         ])
     );
     let strict = source("$bad=f('1');$bad;", true);
     assert_eq!(
         inferred(&strict, "$bad;"),
         P::union([
-            P::StringLiteral("no".into()),
-            P::StringLiteral("yes".into())
+            P::StringLiteral("yes".into()),
+            P::StringLiteral("no".into())
         ])
     );
 }
