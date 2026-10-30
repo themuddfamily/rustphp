@@ -182,3 +182,20 @@ pub(super) fn is_library(path: &Path, roots: &[IncludeRoot]) -> bool {
         .iter()
         .any(|r| path.starts_with(&r.canonical) || path.starts_with(&r.original))
 }
+
+/// A local INI directory has already passed PHP-specific literal/path parsing.
+pub(super) fn directory(
+    reader: &mut Reader<'_>,
+    source: &Path,
+    directory: &Path,
+    roots: &mut Vec<IncludeRoot>,
+) -> Result<(), CaptureError> {
+    add(
+        reader,
+        Path::new("/"),
+        source,
+        &directory.to_string_lossy(),
+        directory,
+        roots,
+    )
+}

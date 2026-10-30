@@ -783,3 +783,242 @@ fn configured_library_symlink_aliases_map_to_captured_keys_and_pin_link_identity
         CaptureErrorKind::Stale
     );
 }
+
+#[test]
+fn local_ini_parser_preserves_quotes_comments_and_override_semantics() {
+    let path = Path::new("php.ini");
+    let root = if cfg!(windows) {
+        "C:/library"
+    } else {
+        "/library"
+    };
+    let source = format!("; include_path = $UNKNOWN\r\n[PHP]\r\ninclude_path = \"${{UNKNOWN}}\"\r\n[Other]\r\ninclude_path = \"{root}\" ; ignored tail\r\n");
+    assert_eq!(
+        ini::paths(&source, path).unwrap(),
+        vec![PathBuf::from(root)]
+    );
+    assert_eq!(
+        ini::paths("include_path = \".:\"\ninclude_path = \"\"\n", path).unwrap(),
+        Vec::<PathBuf>::new()
+    );
+    assert_eq!(
+        ini::paths("include_path = . ; comment\n", path).unwrap(),
+        Vec::<PathBuf>::new()
+    );
+    for value in [
+        "\"${LIB}\"",
+        "LIBRARY_PATH",
+        "\"/lib\" PATH_SEPARATOR \"/other\"",
+        "../library",
+        "\"phar://library.phar/src\"",
+        "\"/unterminated",
+        "\"/lib\\\"quoted\"",
+    ] {
+        assert!(
+            ini::paths(&format!("include_path = {value}"), path).is_err(),
+            "{value}"
+        );
+    }
+}
+#[test]
+fn ini_conditional_contexts_union_without_asserting_activation_or_priority() {
+    let first = if cfg!(windows) { "C:/first" } else { "/first" };
+    let second = if cfg!(windows) {
+        "C:/second"
+    } else {
+        "/second"
+    };
+    let source = format!("include_path = \"{first}\"\n[PATH=/var/www]\ninclude_path = \"${{OLD}}\"\ninclude_path = \"{second}\"\n[HOST=example.test]\ninclude_path = .\n");
+    let paths = ini::paths(&source, Path::new(".user.ini")).unwrap();
+    assert_eq!(paths, vec![PathBuf::from(first), PathBuf::from(second)]);
+}
+#[test]
+fn local_ini_libraries_preserve_project_ownership_and_capture_external_sources() {
+    let dir = tiny();
+    let library = tempfile::tempdir().unwrap();
+    write(
+        library.path(),
+        "bridge.php",
+        "<?php function external_ini_library() {}",
+    );
+    write(
+        dir.path(),
+        "lib/local.php",
+        "<?php function project_ini_library() {}",
+    );
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    write(
+        dir.path(),
+        "php.ini",
+        &format!(
+            "[PHP]\ninclude_path = \"{}{}{}\" ; local source facts\n",
+            library.path().display(),
+            separator,
+            dir.path().join("lib").display()
+        ),
+    );
+    let captured = get(dir.path());
+    assert!(captured
+        .snapshot
+        .files
+        .iter()
+        .any(|s| s.path == library.path().join("bridge.php") && s.origin == Origin::Dependency));
+    assert!(captured
+        .snapshot
+        .files
+        .iter()
+        .any(|s| s.path == dir.path().join("lib/local.php") && s.origin == Origin::Project));
+    assert!(captured
+        .snapshot
+        .include_paths
+        .contains(&library.path().to_path_buf()));
+    write(
+        library.path(),
+        "new.php",
+        "<?php function new_ini_caller() {}",
+    );
+    assert_eq!(
+        captured
+            .validate(
+                &ProjectScope::new(dir.path()),
+                &BTreeMap::new(),
+                &CancellationToken::new()
+            )
+            .unwrap_err()
+            .kind,
+        CaptureErrorKind::Stale
+    );
+}
+#[test]
+fn nested_user_ini_and_unsaved_root_ini_discover_libraries_and_pin_config() {
+    let dir = tiny();
+    let library = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    write(
+        library.path(),
+        "bridge.php",
+        "<?php function nested_ini_library() {}",
+    );
+    write(
+        other.path(),
+        "other.php",
+        "<?php function overlay_ini_library() {}",
+    );
+    write(
+        dir.path(),
+        "src/.user.ini",
+        &format!("include_path = \"{}\"", library.path().display()),
+    );
+    let path = dir.path().join("php.ini");
+    let mut overlays = BTreeMap::new();
+    overlays.insert(
+        path.clone(),
+        Arc::<str>::from(format!("include_path = \"{}\"", other.path().display())),
+    );
+    let scope = ProjectScope::new(dir.path());
+    let captured = capture(&scope, overlays.clone(), &CancellationToken::new()).unwrap();
+    assert!(captured
+        .snapshot
+        .include_paths
+        .contains(&library.path().to_path_buf()));
+    assert!(captured
+        .snapshot
+        .include_paths
+        .contains(&other.path().to_path_buf()));
+    captured
+        .validate(&scope, &overlays, &CancellationToken::new())
+        .unwrap();
+    write(dir.path(), "php.ini", "include_path = .");
+    assert_eq!(
+        captured
+            .validate(&scope, &overlays, &CancellationToken::new())
+            .unwrap_err()
+            .kind,
+        CaptureErrorKind::Stale
+    );
+    let mut changed = overlays.clone();
+    changed.insert(path, Arc::<str>::from("include_path = ."));
+    assert_eq!(
+        captured
+            .validate(&scope, &changed, &CancellationToken::new())
+            .unwrap_err()
+            .kind,
+        CaptureErrorKind::Stale
+    );
+}
+#[test]
+fn unproven_ini_paths_refuse_authority_but_static_override_is_usable() {
+    let dir = tiny();
+    for value in [
+        "${LIB}",
+        "../library",
+        "/definitely-not-a-real-rustphp-include-directory",
+    ] {
+        write(
+            dir.path(),
+            "php.ini",
+            &format!("include_path = \"{value}\""),
+        );
+        assert_eq!(
+            capture(
+                &ProjectScope::new(dir.path()),
+                BTreeMap::new(),
+                &CancellationToken::new()
+            )
+            .unwrap_err()
+            .kind,
+            CaptureErrorKind::Incomplete
+        );
+    }
+    write(
+        dir.path(),
+        "php.ini",
+        "include_path = \"${LIB}\"\ninclude_path = .",
+    );
+    assert!(get(dir.path()).snapshot.authority.complete_project_php);
+}
+#[test]
+fn missing_root_ini_creation_invalidates_capture_even_without_library_changes() {
+    let dir = tiny();
+    let captured = get(dir.path());
+    write(dir.path(), ".user.ini", "include_path = .");
+    assert_eq!(
+        captured
+            .validate(
+                &ProjectScope::new(dir.path()),
+                &BTreeMap::new(),
+                &CancellationToken::new()
+            )
+            .unwrap_err()
+            .kind,
+        CaptureErrorKind::Stale
+    );
+}
+
+#[test]
+fn local_ini_library_include_retains_its_project_callees() {
+    let dir = tiny();
+    closed(dir.path());
+    let library = tempfile::tempdir().unwrap();
+    write(dir.path(), "src/main.php", "<?php function main() { include 'bridge.php'; } function kept_by_ini_library() {} function dead_with_ini() {} main();");
+    write(library.path(), "bridge.php", "<?php kept_by_ini_library();");
+    write(
+        dir.path(),
+        "php.ini",
+        &format!("include_path = \"{}\"", library.path().display()),
+    );
+    let captured = get(dir.path());
+    let analysis = super::super::project_unused::inspect_snapshot_detailed(
+        &captured.snapshot,
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert!(analysis
+        .problems
+        .iter()
+        .any(|(_, p)| p.diagnostic.message.contains("dead_with_ini")));
+    assert!(!analysis
+        .problems
+        .iter()
+        .any(|(_, p)| p.diagnostic.message.contains("kept_by_ini_library")));
+}
