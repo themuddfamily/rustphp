@@ -508,18 +508,40 @@ pub fn inspect_files(
     php: Option<&crate::php_inspect::PhpInspector>,
     progress: impl FnMut(&Path) + Send,
 ) -> Result<Vec<Finding>, Cancelled> {
-    inspect_files_with_frozen(analysis, project, files, profile, opts, php, None, progress)
+    inspect_files_with_frozen(
+        analysis,
+        project,
+        files,
+        profile,
+        opts,
+        PhpInspectionInputs {
+            inspector: php,
+            frozen_texts: None,
+        },
+        progress,
+    )
 }
+
+/// Native inspector and its optional batch-captured source baseline. Keeping
+/// these inputs together preserves the text used for diagnostic positions.
+struct PhpInspectionInputs<'a> {
+    inspector: Option<&'a crate::php_inspect::PhpInspector>,
+    frozen_texts: Option<&'a std::collections::BTreeMap<PathBuf, Arc<str>>>,
+}
+
 fn inspect_files_with_frozen(
     analysis: &Analysis,
     project: &Path,
     files: &[PathBuf],
     profile: &Profile,
     opts: &InspectionOptions,
-    php: Option<&crate::php_inspect::PhpInspector>,
-    frozen_php: Option<&std::collections::BTreeMap<PathBuf, Arc<str>>>,
+    php_inputs: PhpInspectionInputs<'_>,
     mut progress: impl FnMut(&Path) + Send,
 ) -> Result<Vec<Finding>, Cancelled> {
+    let PhpInspectionInputs {
+        inspector: php,
+        frozen_texts: frozen_php,
+    } = php_inputs;
     let dictionary = dictionary();
     let token = CancellationToken::new();
     let errors: Mutex<Option<Cancelled>> = Mutex::new(None);
@@ -920,8 +942,10 @@ pub fn run_with(
         &files,
         &profile,
         &opts,
-        php.as_ref(),
-        unused_batch.as_ref().map(|batch| batch.texts()),
+        PhpInspectionInputs {
+            inspector: php.as_ref(),
+            frozen_texts: unused_batch.as_ref().map(|batch| batch.texts()),
+        },
         |p| {
             if verbose >= 2 {
                 if let Ok(mut lines) = progress_out.lock() {
