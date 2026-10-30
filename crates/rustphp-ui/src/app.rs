@@ -294,6 +294,7 @@ mod php_doc_ui;
 mod php_docs;
 mod php_doctrine_diagram_ui;
 mod php_doctrine_migrations_ui;
+mod php_drupal_native_ui;
 mod php_editor_ui;
 mod php_eloquent_schema_ui;
 mod php_file_sync_ui;
