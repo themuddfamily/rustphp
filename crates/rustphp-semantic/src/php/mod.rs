@@ -10,6 +10,7 @@ pub mod cms;
 pub mod completion;
 pub mod create_guard;
 pub mod db;
+pub mod deprecation;
 pub mod docs;
 pub mod doctrine;
 pub mod editing;

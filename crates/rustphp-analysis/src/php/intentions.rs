@@ -34,7 +34,7 @@ use rustphp_syntax::php::{PhpSyntaxNode, PhpSyntaxToken, PhpTokenKind as T};
 
 use super::registry::UNUSED_IMPORT;
 use super::smells::{line_indent, trimmed};
-use super::{Cx, N, Options, kind, name_text, own_descendants};
+use super::{kind, name_text, own_descendants, Cx, Options, N};
 
 #[path = "intentions_conversions.rs"]
 mod conversions;
@@ -198,6 +198,32 @@ pub fn intentions_at(
     cx.create_intentions(&start, &mut out);
     cx.declaration_intentions(&start, &token, &mut out);
     cx.conversion_intentions(&start, &token, &mut out);
+    if let Some(call) = start.ancestors().find(|n| {
+        matches!(
+            kind(n),
+            Some(N::FuncCall | N::MethodCall | N::NullsafeMethodCall | N::StaticCall)
+        )
+    }) {
+        let unit =
+            rustphp_semantic::php::query::unit_at(db, path, &root, call.text_range().start());
+        if let Some(metadata) = rustphp_semantic::php::signature::callee_of(db, &unit, &call)
+            .and_then(|c| c.location)
+            .and_then(|l| rustphp_semantic::php::deprecation::declaration(db, &l))
+        {
+            if let Some(replacement) = rustphp_semantic::php::deprecation::replacement_edit(
+                db,
+                path,
+                &call,
+                &metadata,
+                options.level(),
+            ) {
+                out.push(edit(
+                    format!("Replace deprecated call with '{}'", replacement.replacement),
+                    vec![(replacement.range, replacement.replacement)],
+                ));
+            }
+        }
+    }
     let mut seen = HashSet::new();
     out.retain(|i| seen.insert(i.title.clone()));
     out

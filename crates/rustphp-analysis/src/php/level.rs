@@ -22,6 +22,8 @@ use super::smells::trimmed;
 use super::{kind, name_text, Cx, N};
 use crate::inspections::QuickFix;
 
+#[path = "deprecation.rs"]
+mod attributes;
 #[path = "level_85.rs"]
 mod php85;
 
@@ -77,6 +79,7 @@ impl Cx<'_> {
         let range = node.text_range();
         let head = super::first_token(node).map_or(range, |t| t.text_range());
         self.php85_language_level(node);
+        self.attribute_member_deprecation(node);
         match k {
             N::MatchExpr => self.unavailable(head, "'match' expressions", (8, 0)),
             N::NullsafeMethodCall | N::NullsafePropertyFetch => {
@@ -296,6 +299,7 @@ impl Cx<'_> {
             N::FuncCall | N::MethodCall | N::NullsafeMethodCall | N::StaticCall | N::NewExpr
         ) {
             self.callee_availability(node);
+            self.attribute_parameter_deprecation(node);
         }
         if k == N::Name {
             self.class_availability(node);
@@ -562,20 +566,44 @@ impl Cx<'_> {
                 return;
             }
         }
-        let deprecated = match meta.deprecated {
-            Some(Some(since)) => since <= level,
-            Some(None) => true,
-            None => deprecated_flag && !in_stubs,
-        };
-        if deprecated && !self.inside_deprecated(range) && location.path != self.path {
-            let mut message = match meta.deprecated {
-                Some(Some(since)) => format!("'{display}' is deprecated since PHP {}", v(since)),
-                _ => format!("'{display}' is deprecated"),
-            };
-            if let Some(reason) = meta.reason.as_ref().filter(|r| !r.is_empty()) {
-                message.push_str(&format!(": {}", reason.trim_end_matches('.')));
+        let attribute = rustphp_semantic::php::deprecation::declaration(self.db, location);
+        let deprecated = attribute
+            .as_ref()
+            .map(|m| m.active_at(level))
+            .unwrap_or_else(|| match meta.deprecated {
+                Some(Some(since)) => since <= level,
+                Some(None) => true,
+                None => deprecated_flag && !in_stubs,
+            });
+        if deprecated && !self.inside_deprecated(range) {
+            let mut message = attribute
+                .as_ref()
+                .map(|m| m.message(display))
+                .unwrap_or_else(|| match meta.deprecated {
+                    Some(Some(since)) => {
+                        format!("'{display}' is deprecated since PHP {}", v(since))
+                    }
+                    _ => format!("'{display}' is deprecated"),
+                });
+            if attribute.is_none() {
+                if let Some(reason) = meta.reason.as_ref().filter(|r| !r.is_empty()) {
+                    message.push_str(&format!(": {}", reason.trim_end_matches('.')));
+                }
             }
-            let fix = call.and_then(|c| self.replacement_fix(c, meta.replacement.as_deref()));
+            let fix = call
+                .and_then(|call| {
+                    attribute.as_ref().and_then(|metadata| {
+                        rustphp_semantic::php::deprecation::replacement_edit(
+                            self.db, self.path, call, metadata, level,
+                        )
+                    })
+                })
+                .map(|edit| {
+                    (
+                        format!("Replace deprecated call with '{}'", edit.replacement),
+                        vec![(edit.range, edit.replacement)],
+                    )
+                });
             match fix {
                 Some((title, edits)) => self.fix(DEPRECATED, range, message, &title, edits),
                 None => self.problem(DEPRECATED, range, message),
@@ -595,7 +623,7 @@ impl Cx<'_> {
     }
 
     /// Deprecated code may use deprecated code.
-    fn inside_deprecated(&self, range: TextRange) -> bool {
+    pub(super) fn inside_deprecated(&self, range: TextRange) -> bool {
         let node = rustphp_syntax::php::query::covering_node(&self.root, range);
         node.ancestors()
             .filter(|a| {
@@ -613,39 +641,16 @@ impl Cx<'_> {
             .any(|a| {
                 rustphp_syntax::php::query::doc_comment(&a)
                     .is_some_and(|d| d.text().contains("@deprecated"))
+                    || rustphp_semantic::php::deprecation::on_node(
+                        self.db,
+                        &Location {
+                            path: self.path.into(),
+                            range: a.text_range(),
+                        },
+                        &self.root,
+                        &a,
+                    )
+                    .is_some_and(|m| m.active_at(self.options.level()))
             })
-    }
-
-    /// The stubs' `replacement` template applied to a call:
-    /// `%parameter0%`, `%parametersList%`, `%class%`.
-    fn replacement_fix(
-        &mut self,
-        call: &PhpSyntaxNode,
-        template: Option<&str>,
-    ) -> Option<(String, Vec<(TextRange, String)>)> {
-        let template = template?;
-        if kind(call) != Some(N::FuncCall) {
-            return None;
-        }
-        let args = call.children().find_map(ast::ArgList::cast)?;
-        let values: Vec<String> = args
-            .args()
-            .map(|a| a.value().map(|v| trimmed(v.syntax()).1))
-            .collect::<Option<Vec<_>>>()?;
-        if args.args().any(|a| a.is_spread() || a.name().is_some()) {
-            return None;
-        }
-        let mut out = template.to_string();
-        out = out.replace("%parametersList%", &values.join(", "));
-        for (i, value) in values.iter().enumerate() {
-            out = out.replace(&format!("%parameter{i}%"), value);
-        }
-        if out.contains('%') {
-            return None;
-        }
-        Some((
-            format!("Replace with '{out}'"),
-            vec![(call.text_range(), out)],
-        ))
     }
 }
