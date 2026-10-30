@@ -1,0 +1,8 @@
+{
+  "kernel.environment": "dev",
+  "mail.class": "App\\RuntimeMailer",
+  "feature.enabled": true,
+  "retries": 3,
+  "collection": [false, 2, {"type": "service", "id": "plain-data"}],
+  "_deprecations": {"old.parameter": "Since example/container 1.0: use a replacement parameter"}
+}

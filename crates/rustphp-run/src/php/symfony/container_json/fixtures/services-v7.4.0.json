@@ -1,0 +1,39 @@
+{
+  "definitions": {
+    "mailer": {
+      "class": "App\\RuntimeMailer",
+      "public": true,
+      "synthetic": false,
+      "lazy": false,
+      "shared": true,
+      "abstract": false,
+      "autowire": true,
+      "autoconfigure": true,
+      "deprecated": false,
+      "arguments": [{"type": "service", "id": "private.mailer"}, "%literal%"],
+      "file": null,
+      "factory_service": "mailer.factory",
+      "factory_method": "create",
+      "calls": ["setLogger"],
+      "tags": [{"name": "app.mailer", "parameters": {"priority": 10}}],
+      "usages": ["App\\Consumer"]
+    },
+    "private.mailer": {
+      "class": "App\\PrivateMailer",
+      "public": false,
+      "synthetic": false,
+      "lazy": true,
+      "shared": false,
+      "abstract": false,
+      "autowire": false,
+      "autoconfigure": false,
+      "deprecated": false,
+      "arguments": [],
+      "file": null,
+      "tags": [],
+      "usages": ["mailer"]
+    }
+  },
+  "aliases": {"App\\Mailer": {"service": "mailer", "public": false}},
+  "services": {"service_container": "App\\KernelContainer"}
+}

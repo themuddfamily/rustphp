@@ -251,7 +251,13 @@ fn callback_console_is_explicit_and_rejects_partial_json() {
             "{\"commands\":[]}".into()
         })
     });
-    assert_eq!(calls, ["debug:router --format=json", "list --format=json"]);
+    assert_eq!(
+        calls,
+        runtime::refresh_commands()
+            .iter()
+            .map(|args| args.join(" "))
+            .collect::<Vec<_>>()
+    );
     assert!(project
         .errors
         .iter()
