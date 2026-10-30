@@ -114,15 +114,20 @@ impl Cx<'_> {
                     .and_then(|b| b.op())
                     .is_some_and(|o| o.kind().token() == Some(T::Dot)));
         if same && certain {
+            let cast_kind = match op.kind().token() {
+                Some(T::IntCast) => "int",
+                Some(T::DoubleCast) => "float",
+                Some(T::StringCast) => "string",
+                Some(T::BoolCast) => "bool",
+                Some(T::ArrayCast) => "array",
+                _ => return,
+            };
             let (_, text) = trimmed(operand.syntax());
             let range = node.text_range();
             self.fix(
                 REDUNDANT_CAST,
                 op.text_range(),
-                format!(
-                    "Redundant cast: the value is already '{}'",
-                    super::signature::show(&ty)
-                ),
+                format!("Redundant cast: the value is already '{cast_kind}'"),
                 "Remove the cast",
                 vec![(range, text)],
             );
