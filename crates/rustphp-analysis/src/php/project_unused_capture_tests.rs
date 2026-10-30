@@ -1022,3 +1022,335 @@ fn local_ini_library_include_retains_its_project_callees() {
         .iter()
         .any(|(_, p)| p.diagnostic.message.contains("kept_by_ini_library")));
 }
+
+fn phar_file(root: &Path, name: &str, bytes: &[u8]) {
+    let path = root.join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+#[test]
+fn frozen_native_phar_uses_one_loader_and_canonical_dependency_members() {
+    let dir = tiny();
+    let bytes = rustphp_index::php::phar::tests_support::build_phar(&[
+        (
+            "src/Library.php",
+            "<?php namespace ArchiveLib; class Library {}",
+            true,
+        ),
+        ("callers.txt", "outside text <?php main();", false),
+        (
+            "config/services.json",
+            r#"{"class":"ArchiveLib\\Library"}"#,
+            false,
+        ),
+        (
+            "composer.json",
+            r#"{"autoload":{"psr-4":{"ArchiveLib\\":"src/"}}}"#,
+            false,
+        ),
+    ]);
+    phar_file(dir.path(), "tools/library.phar", &bytes);
+    let captured = get(dir.path());
+    let archive = dir.path().join("tools/library.phar");
+    assert!(captured
+        .snapshot
+        .archive_aliases
+        .contains(&("test.phar".into(), archive.clone())));
+    assert!(captured
+        .snapshot
+        .archive_aliases
+        .contains(&(archive.to_string_lossy().into_owned(), archive.clone())));
+    let loaders: Vec<_> = captured
+        .snapshot
+        .files
+        .iter()
+        .filter(|s| s.path == archive)
+        .collect();
+    assert_eq!(loaders.len(), 1);
+    assert!(loaders[0].text.contains("__HALT_COMPILER"));
+    assert_eq!(loaders[0].origin, Origin::Dependency);
+    assert!(captured.snapshot.files.iter().any(|s| s.path
+        == PathBuf::from(rustphp_index::php::phar::phar_url(
+            &archive,
+            "src/Library.php"
+        ))
+        && s.origin == Origin::Dependency));
+    assert!(captured.snapshot.files.iter().any(|s| s.path
+        == PathBuf::from(rustphp_index::php::phar::phar_url(&archive, "callers.txt"))
+        && s.text.contains("main()")));
+    assert!(!captured
+        .snapshot
+        .files
+        .iter()
+        .any(|s| s.path.to_string_lossy().ends_with("/.phar/stub.php")));
+    assert!(captured
+        .snapshot
+        .external_references
+        .iter()
+        .any(|name| name.contains("ArchiveLib")));
+    captured
+        .validate(
+            &ProjectScope::new(dir.path()),
+            &BTreeMap::new(),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    let changed = rustphp_index::php::phar::tests_support::build_phar(&[(
+        "src/New.php",
+        "<?php function changed_archive() {}",
+        false,
+    )]);
+    phar_file(dir.path(), "tools/library.phar", &changed);
+    assert_eq!(
+        captured
+            .validate(
+                &ProjectScope::new(dir.path()),
+                &BTreeMap::new(),
+                &CancellationToken::new()
+            )
+            .unwrap_err()
+            .kind,
+        CaptureErrorKind::Stale
+    );
+}
+#[test]
+fn frozen_tar_phar_control_stub_is_not_a_duplicate_php_file() {
+    let dir = tiny();
+    let bytes = rustphp_index::php::phar::tests_support::build_tar_phar(&[(
+        "src/Library.php",
+        "<?php function tar_library() {}",
+    )]);
+    phar_file(dir.path(), "library.phar.tar", &bytes);
+    let captured = get(dir.path());
+    assert_eq!(
+        captured
+            .snapshot
+            .files
+            .iter()
+            .filter(|s| s.path.to_string_lossy().contains("library.phar.tar"))
+            .count(),
+        2
+    );
+    assert!(captured.snapshot.files.iter().any(
+        |s| s.path == dir.path().join("library.phar.tar") && s.text.contains("__HALT_COMPILER")
+    ));
+    assert!(!captured
+        .snapshot
+        .files
+        .iter()
+        .any(|s| s.path.to_string_lossy().contains("signature.bin")));
+}
+#[test]
+fn corrupted_unsupported_and_nested_archives_cannot_certify_complete_capture() {
+    let dir = tiny();
+    phar_file(
+        dir.path(),
+        "invalid.phar",
+        b"<?php __HALT_COMPILER();broken",
+    );
+    assert_eq!(
+        capture(
+            &ProjectScope::new(dir.path()),
+            BTreeMap::new(),
+            &CancellationToken::new()
+        )
+        .unwrap_err()
+        .kind,
+        CaptureErrorKind::InvalidSource
+    );
+    std::fs::remove_file(dir.path().join("invalid.phar")).unwrap();
+    phar_file(dir.path(), "not-executable.zip", b"PK\x03\x04broken");
+    assert_eq!(
+        capture(
+            &ProjectScope::new(dir.path()),
+            BTreeMap::new(),
+            &CancellationToken::new()
+        )
+        .unwrap_err()
+        .kind,
+        CaptureErrorKind::InvalidSource
+    );
+    std::fs::remove_file(dir.path().join("not-executable.zip")).unwrap();
+    let nested = rustphp_index::php::phar::tests_support::build_phar(&[(
+        "nested.phar",
+        "<?php __HALT_COMPILER();",
+        false,
+    )]);
+    phar_file(dir.path(), "outer.phar", &nested);
+    assert_eq!(
+        capture(
+            &ProjectScope::new(dir.path()),
+            BTreeMap::new(),
+            &CancellationToken::new()
+        )
+        .unwrap_err()
+        .kind,
+        CaptureErrorKind::InvalidSource
+    );
+}
+#[test]
+fn conflicting_declared_archive_aliases_are_explicitly_unavailable() {
+    let dir = tiny();
+    let bytes = rustphp_index::php::phar::tests_support::build_phar(&[(
+        "lib.php",
+        "<?php function archived() {}",
+        false,
+    )]);
+    phar_file(dir.path(), "first.phar", &bytes);
+    phar_file(dir.path(), "second.phar", &bytes);
+    assert!(capture(
+        &ProjectScope::new(dir.path()),
+        BTreeMap::new(),
+        &CancellationToken::new()
+    )
+    .unwrap_err()
+    .message
+    .contains("alias"));
+}
+#[test]
+fn compressed_archive_member_budget_is_checked_before_source_publication() {
+    let dir = tiny();
+    let large = "x".repeat(Limits::default().max_file_bytes + 1);
+    let bytes = rustphp_index::php::phar::tests_support::build_phar(&[("large.txt", &large, true)]);
+    assert!(bytes.len() < Limits::default().max_file_bytes);
+    phar_file(dir.path(), "large.phar", &bytes);
+    assert!(capture(
+        &ProjectScope::new(dir.path()),
+        BTreeMap::new(),
+        &CancellationToken::new()
+    )
+    .is_err());
+}
+#[test]
+fn frozen_archive_callers_keep_project_declarations_without_reporting_library_members() {
+    let dir = tiny();
+    closed(dir.path());
+    write(dir.path(),"src/main.php","<?php function main() {} function kept_by_archive() {} function dead_next_to_archive() {} main();");
+    let bytes = rustphp_index::php::phar::tests_support::build_phar(&[(
+        "call.php",
+        "<?php function library_entry() { kept_by_archive(); }",
+        true,
+    )]);
+    phar_file(dir.path(), "library.phar", &bytes);
+    let captured = get(dir.path());
+    let result = super::super::project_unused::inspect_snapshot_detailed(
+        &captured.snapshot,
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert!(result
+        .problems
+        .iter()
+        .any(|(_, p)| p.diagnostic.message.contains("dead_next_to_archive")));
+    assert!(!result
+        .problems
+        .iter()
+        .any(|(_, p)| p.diagnostic.message.contains("kept_by_archive")));
+    assert!(result
+        .problems
+        .iter()
+        .all(|(path, _)| !path.to_string_lossy().starts_with("phar://")));
+}
+
+#[test]
+fn frozen_zip_phar_uses_the_same_loader_and_member_contract() {
+    let dir = tiny();
+    let bytes = rustphp_index::php::phar::tests_support::build_zip_phar(&[(
+        "src/Zip.php",
+        "<?php function zip_library() {}",
+    )]);
+    phar_file(dir.path(), "zip.phar.zip", &bytes);
+    let captured = get(dir.path());
+    assert_eq!(
+        captured
+            .snapshot
+            .files
+            .iter()
+            .filter(|s| s.path.to_string_lossy().contains("zip.phar.zip"))
+            .count(),
+        2
+    );
+    assert!(captured
+        .snapshot
+        .files
+        .iter()
+        .any(|s| s.path == dir.path().join("zip.phar.zip") && s.origin == Origin::Dependency));
+}
+#[test]
+fn tar_archive_and_entry_metadata_retain_names_without_becoming_php_sources() {
+    let dir = tiny();
+    let bytes = rustphp_index::php::phar::tests_support::build_tar_phar(&[
+        ("src/Lib.php", "<?php function metadata_library() {}"),
+        (".phar/.metadata.bin", r#"O:14:"ExternalApiRef":0:{}"#),
+        (
+            ".phar/.metadata/src/Lib.php/.metadata.bin",
+            r#"s:15:"entry_api_usage";"#,
+        ),
+    ]);
+    phar_file(dir.path(), "metadata.phar.tar", &bytes);
+    let captured = get(dir.path());
+    assert!(captured
+        .snapshot
+        .external_references
+        .iter()
+        .any(|r| r == "ExternalApiRef"));
+    assert!(captured
+        .snapshot
+        .external_references
+        .iter()
+        .any(|r| r == "entry_api_usage"));
+    assert!(!captured
+        .snapshot
+        .files
+        .iter()
+        .any(|s| s.path.to_string_lossy().contains(".metadata")));
+}
+#[test]
+fn archive_raw_byte_baseline_supports_artifacts_larger_than_one_php_source() {
+    let dir = tiny();
+    let payload = "filler data\n".repeat(210_000);
+    let bytes = rustphp_index::php::phar::tests_support::build_phar(&[
+        ("one.txt", &payload, false),
+        ("two.txt", &payload, false),
+    ]);
+    assert!(bytes.len() > Limits::default().max_file_bytes);
+    phar_file(dir.path(), "large-tool.phar", &bytes);
+    let captured = get(dir.path());
+    captured
+        .validate(
+            &ProjectScope::new(dir.path()),
+            &BTreeMap::new(),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    assert!(captured
+        .baselines
+        .iter()
+        .any(|b| b.path == dir.path().join("large-tool.phar")));
+}
+#[test]
+fn explicit_phar_alias_include_is_resolved_only_from_frozen_inventory() {
+    let dir = tiny();
+    closed(dir.path());
+    write(dir.path(),"src/main.php","<?php function main() { include 'phar://test.phar/call.php'; } function used_by_alias() {} function unused_with_alias() {} main();");
+    let bytes = rustphp_index::php::phar::tests_support::build_phar(&[(
+        "call.php",
+        "<?php used_by_alias();",
+        true,
+    )]);
+    phar_file(dir.path(), "tool.phar", &bytes);
+    let captured = get(dir.path());
+    let analysis = super::super::project_unused::inspect_snapshot_detailed(
+        &captured.snapshot,
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert!(!analysis
+        .problems
+        .iter()
+        .any(|(_, p)| p.diagnostic.message.contains("used_by_alias")));
+    assert!(analysis
+        .problems
+        .iter()
+        .any(|(_, p)| p.diagnostic.message.contains("unused_with_alias")));
+}

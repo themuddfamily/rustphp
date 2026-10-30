@@ -22,7 +22,12 @@
 //! declared order but are candidate sets, not observed runtime search priority.
 //! The project root is appended only as a possible project-CWD candidate.
 //! Local php.ini/.user.ini literal absolute paths contribute library candidates;
-//! active interpreter configuration, runtime CWD and archive streams are unproven.
+//! active interpreter configuration and runtime CWD remain unproven. Native,
+//! TAR and ZIP Phar libraries are frozen from captured bytes, with Dependency
+//! provenance and canonical phar:// entry paths. Arbitrary/nested archives are
+//! unavailable. Loader stubs and serialized metadata are never executed.
+#[path = "project_unused_capture_archive.rs"]
+mod archive;
 #[path = "project_unused_capture_include_paths.rs"]
 mod include_paths;
 #[path = "project_unused_capture_ini.rs"]
@@ -667,6 +672,13 @@ impl Reader<'_> {
         Ok(())
     }
     fn bytes(&mut self, path: &Path) -> Result<Vec<u8>, CaptureError> {
+        self.bytes_with_limit(path, self.limits.max_file_bytes)
+    }
+    fn bytes_with_limit(
+        &mut self,
+        path: &Path,
+        byte_limit: usize,
+    ) -> Result<Vec<u8>, CaptureError> {
         check(self.token)?;
         self.baseline(path)?;
         let before = stamp(path)?;
@@ -730,7 +742,7 @@ impl Reader<'_> {
             })?;
             let mut bytes = Vec::new();
             file.by_ref()
-                .take(self.limits.max_file_bytes as u64 + 1)
+                .take(byte_limit as u64 + 1)
                 .read_to_end(&mut bytes)
                 .map_err(|e| {
                     error(
@@ -741,7 +753,7 @@ impl Reader<'_> {
                 })?;
             bytes
         };
-        if bytes.len() > self.limits.max_file_bytes {
+        if bytes.len() > byte_limit {
             return Err(error(
                 CaptureErrorKind::Budget,
                 Some(path.into()),
@@ -764,7 +776,7 @@ impl Reader<'_> {
         }
         let disk = if overlay.is_some() {
             if before.is_some() {
-                Some(read_disk(path, self.limits.max_file_bytes)?)
+                Some(read_disk(path, byte_limit)?)
             } else {
                 None
             }
@@ -1308,33 +1320,60 @@ pub fn capture(
     let mut references = BTreeSet::new();
     let mut symbols = BTreeSet::new();
     let mut dynamic_contracts: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
-    for (path, origin) in files {
+    let mut inventory_count = files.len();
+    let mut pending: std::collections::VecDeque<_> = files.into_iter().collect();
+    let mut archive_aliases = BTreeMap::new();
+    let mut captured_archives = BTreeSet::new();
+    while let Some((path, origin)) = pending.pop_front() {
         check(cancellation)?;
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if matches!(
-            ext.as_str(),
-            "phar" | "zip" | "gz" | "tgz" | "tar" | "7z" | "bz2"
-        ) {
-            return Err(error(CaptureErrorKind::InvalidSource,Some(path),"Archive/Phar input may contain PHP callers; extract and attach its source or exclude project-wide unused analysis"));
-        }
         let bytes = if let Some(text) = reader.texts.get(&path) {
             text.as_bytes().to_vec()
+        } else if archive::candidate_path(&path) {
+            let remaining = limits.max_total_bytes.saturating_sub(reader.bytes);
+            reader.bytes_with_limit(&path, remaining)?
         } else {
             reader.bytes(&path)?
         };
-        if bytes.starts_with(b"PK\x03\x04")
-            || bytes.starts_with(b"PK\x05\x06")
-            || bytes.starts_with(b"\x1f\x8b")
+        if !archive::virtual_path(&path)
+            && !captured_archives.contains(&path)
+            && archive::candidate(&path, &bytes)
         {
-            return Err(error(
-                CaptureErrorKind::InvalidSource,
-                Some(path),
-                "Archive input may contain PHP callers and is not certified inert",
-            ));
+            let entries = archive::capture(
+                &mut reader,
+                &path,
+                bytes,
+                &mut archive_aliases,
+                &mut references,
+            )?;
+            inventory_count = inventory_count
+                .checked_add(entries.len().saturating_sub(1))
+                .ok_or_else(|| {
+                    error(
+                        CaptureErrorKind::Budget,
+                        None,
+                        "Archive inventory count overflow",
+                    )
+                })?;
+            if inventory_count > limits.max_files {
+                return Err(error(
+                    CaptureErrorKind::Budget,
+                    Some(path),
+                    "Archive entries exceed snapshot file budget",
+                ));
+            }
+            // Stub and members share the ordinary PHP/external-reference
+            // pipeline, but virtual bytes never touch the filesystem reader.
+            captured_archives.insert(path);
+            for (entry_path, text) in entries {
+                reader.texts.insert(entry_path.clone(), text);
+                pending.push_back((entry_path, Origin::Dependency));
+            }
+            continue;
         }
         let text = match std::str::from_utf8(&bytes) {
             Ok(text) => Arc::<str>::from(text),
@@ -1355,6 +1394,8 @@ pub fn capture(
             name.ends_with(".blade.php") || matches!(ext.as_str(), "twig" | "latte" | "tpl");
         let php = !template
             && (rustphp_syntax::php::is_php_file(name)
+                || captured_archives.contains(&path)
+                || (archive::virtual_path(&path) && text.contains("<?"))
                 || text
                     .trim_start()
                     .get(..5)
@@ -1398,7 +1439,10 @@ pub fn capture(
             source_files.push(SourceFile { path, text, origin });
             continue;
         }
-        if path.file_name().is_some_and(|n| n == "composer.json") {
+        // Packaged Composer manifests are inert archive data. Runtime PHP
+        // loaders are captured as source; do not resolve their JSON paths on
+        // the host filesystem or interpret them as project install settings.
+        if !archive::virtual_path(&path) && path.file_name().is_some_and(|n| n == "composer.json") {
             let v: Value = serde_json::from_str(&text).map_err(|e| {
                 error(
                     CaptureErrorKind::InvalidSource,
@@ -1409,7 +1453,7 @@ pub fn capture(
             composer_roots(&v, path.parent().unwrap_or(&root), &allowed, &path)?;
         }
         let ini_reference_context;
-        let exposure_text = if ini::is_ini(&path) {
+        let exposure_text = if ini::is_ini(&path) && !archive::virtual_path(&path) {
             ini_reference_context = ini::reference_context(&text);
             ini_reference_context.as_str()
         } else {
@@ -1496,6 +1540,7 @@ pub fn capture(
     }
     let capture = Capture {
         snapshot: Snapshot {
+            archive_aliases: archive_aliases.into_iter().collect(),
             include_paths,
             path_aliases: path_aliases.into_iter().collect(),
             revision,
@@ -1543,7 +1588,11 @@ impl Capture {
                 ));
             }
             if let Some(expected) = &baseline.disk_bytes {
-                if read_disk(&baseline.path, self.snapshot.limits.max_file_bytes)?.as_slice()
+                if read_disk(
+                    &baseline.path,
+                    self.snapshot.limits.max_file_bytes.max(expected.len()),
+                )?
+                .as_slice()
                     != expected.as_ref()
                 {
                     return Err(error(
