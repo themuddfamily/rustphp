@@ -1899,7 +1899,7 @@ mod tests {
             .insert(interpreter.name.clone(), interpreter.clone());
         page.states.insert(
             interpreter.name.clone(),
-            InterpreterState::Valid(Box::new(PhpInfo::default())),
+            InterpreterState::Valid(Box::default()),
         );
         assert!(page.probe_for(root, &interpreter).is_some());
         assert!(page.probe_for(Path::new("/other"), &interpreter).is_none());

@@ -284,8 +284,10 @@ mod rustphp_deprecation_tests {
             .diagnostic
             .clone();
         assert_eq!(look(&diagnostic), Look::StrikeOut);
-        assert!(messages_at(&[diagnostic.clone()], diagnostic.range.start())
-            .iter()
-            .any(|s| s.contains("Use modern")));
+        assert!(
+            messages_at(std::slice::from_ref(&diagnostic), diagnostic.range.start())
+                .iter()
+                .any(|s| s.contains("Use modern"))
+        );
     }
 }

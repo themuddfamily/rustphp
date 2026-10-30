@@ -1009,8 +1009,10 @@ mod tests {
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
         let file = root.join("Sample.php");
         std::fs::write(&file, SAMPLE).unwrap();
-        let mut settings = QualityToolsSettings::default();
-        settings.external_formatter = Some(QualityTool::PhpCsFixer);
+        let mut settings = QualityToolsSettings {
+            external_formatter: Some(QualityTool::PhpCsFixer),
+            ..Default::default()
+        };
         settings.tool_mut(QualityTool::PhpCsFixer).path = executable.to_string_lossy().into();
         settings.save(&root).unwrap();
         let mut app = super::super::php_run_ui::tests::app_with_project(&root);

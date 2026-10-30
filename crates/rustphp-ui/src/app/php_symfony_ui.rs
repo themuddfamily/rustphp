@@ -929,7 +929,7 @@ mod routing_snapshot_tests {
             .completion
             .items
             .iter()
-            .any(|item| item.label.to_string() == "xml_route"));
+            .any(|item| item.label == "xml_route"));
         assert!(app.symfony_endpoints());
         let endpoint = app
             .endpoints_panel

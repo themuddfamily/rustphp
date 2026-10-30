@@ -3561,6 +3561,7 @@ impl IdeApp {
             self.endpoints_panel.endpoints = self.laravel_endpoints();
             self.endpoints_panel.files_scanned = self.laravel_route_files();
             self.endpoints_panel.scanned = true;
+            #[cfg(feature = "python")]
             return;
         }
 
