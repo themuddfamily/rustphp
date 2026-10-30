@@ -286,3 +286,40 @@ fn overlay_updates_invalidate_default_metadata() {
         PhpType::named("Fixture\\Other")
     );
 }
+
+#[test]
+fn trait_use_bindings_require_physical_traits_and_preserve_class_level_bindings() {
+    let source = MemorySource::new();
+    source.insert(
+        "/p/traits.php",
+        r#"<?php namespace Fixture;
+class Value {} class Existing {}
+/** @template T */ trait Factory {/** @return T */ function create(){}}
+/** @template U */ trait Phantom {}
+class Local {/**
+ * @use Factory<Value>
+ * @use Phantom<Value>
+ */ use Factory {create as alias;}}
+/** @use Factory<Existing> */
+class Declared {/** @use Factory<Value> */ use Factory;}
+"#,
+    );
+    let db = PhpDb::new(Arc::new(source));
+    let local = db.declared_class("Fixture\\Local").unwrap();
+    assert_eq!(local.traits, ["Fixture\\Factory"]);
+    assert_eq!(
+        local.supertype_args,
+        [(
+            "Fixture\\Factory".into(),
+            vec![PhpType::named("Fixture\\Value")]
+        )]
+    );
+    let declared = db.declared_class("Fixture\\Declared").unwrap();
+    assert_eq!(
+        declared.supertype_args,
+        [(
+            "Fixture\\Factory".into(),
+            vec![PhpType::named("Fixture\\Existing")]
+        )]
+    );
+}
