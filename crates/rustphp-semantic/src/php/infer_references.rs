@@ -209,6 +209,26 @@ impl Env {
                 ReferenceKey::Append => None,
                 ReferenceKey::Any => Some(PhpType::Mixed),
             };
+            if matches!(
+                current,
+                PhpType::String
+                    | PhpType::StringLiteral(_)
+                    | PhpType::NonEmptyString
+                    | PhpType::NonFalsyString
+            ) {
+                // Offset writes never turn an existing string into an array.
+                // Invalid append/nested/key operations leave its kind intact;
+                // legal byte replacement loses exact contents and length.
+                return match key {
+                    ReferenceKey::Literal(key)
+                        if tail.is_empty() && key.trim().parse::<i64>().is_ok() =>
+                    {
+                        PhpType::String
+                    }
+                    ReferenceKey::Any if tail.is_empty() => PhpType::String,
+                    _ => current,
+                };
+            }
             let old = match key {
                 ReferenceKey::Literal(key) => current.element(Some(key)),
                 _ => PhpType::Null,

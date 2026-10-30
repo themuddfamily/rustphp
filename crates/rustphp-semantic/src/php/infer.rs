@@ -2287,6 +2287,25 @@ impl<'a> Analyzer<'a> {
                 return self.write_indirect(target, &ty, env);
             }
             Some(N::ArrayDimFetch) => {
+                // Plain writes need the same pre-access receiver facts as
+                // reads. Capture before the place update changes its contents,
+                // including every receiver in a nested offset target.
+                let mut access = target.clone();
+                while kind(&access) == Some(N::ArrayDimFetch) {
+                    let Some(base) = access.first_child() else {
+                        break;
+                    };
+                    let before = self.target_type(&base, env);
+                    self.record_type((base.text_range(), base.kind().raw()), before.clone());
+                    self.out
+                        .offset_receivers
+                        .entry(access.text_range())
+                        .and_modify(|prior| {
+                            *prior = PhpType::union([prior.clone(), before.clone()])
+                        })
+                        .or_insert(before);
+                    access = base;
+                }
                 if let Some(places) = self.variable_places(target, env) {
                     let before = env.clone();
                     let mut branches = Vec::new();

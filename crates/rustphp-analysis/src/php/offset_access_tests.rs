@@ -232,3 +232,19 @@ fn native_property_boolean_and_named_builtin_guards_keep_the_same_offset_quiet()
     let source="<?php use function array_key_exists as has;class C{/** @var array{x?:int} */public array $data;public function inspect(){if(isset($this->data['x'])===true){echo $this->data['x'];}}}/** @param array{x?:int} $a */function inspect(array $a){if(has(array:$a,key:'x')){echo $a['x'];}if(empty($a['x'])===false){echo $a['x'];}}";
     assert!(offsets(source).is_empty());
 }
+
+#[test]
+fn reference_cell_output_preserves_closed_siblings_and_missing_key_proofs() {
+    let source = "<?php function output(&$value){}$a=['kept'=>1];output($a['created']);echo $a['kept'];echo $a['created'];echo $a['missing'];";
+    assert_eq!(offsets(source), expected(UNDEFINED_OFFSET, &["'missing'"]));
+}
+
+#[test]
+fn valid_string_byte_write_does_not_become_array_and_invalid_write_retains_string_kind() {
+    let source = "<?php $s='abc';$s[0]='z';$s[0].='x';$s['bad']='x';unset($s[0]);";
+    assert_eq!(
+        offsets(source),
+        expected(STRING_OFFSET, &["0", "'bad'", "0"])
+    );
+    assert!(offsets("<?php $s='abc';$s[0]='z';echo $s[0];").is_empty());
+}
