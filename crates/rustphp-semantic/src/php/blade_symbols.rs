@@ -249,9 +249,9 @@ impl Workspace {
     pub fn capture(views: &Path, files: &BTreeMap<PathBuf, String>) -> Self {
         let resolve = |name: &str| -> Option<PathBuf> {
             let rel = if let Some((package, view)) = name.split_once("::") {
-                format!("vendor/{package}/{}", view.replace('.', '/'))
+                format!("vendor/{package}/{}", view.replace('.', "/"))
             } else {
-                name.replace('.', '/')
+                name.replace('.', "/")
             };
             if rel.is_empty()
                 || rel.starts_with('/')
