@@ -1,11 +1,11 @@
 //! Captured Eloquent entity diagrams. Only native physical models become nodes;
 //! schema/relationship literals are inspected without PHP, SQL or DB access.
 use super::{
-    PhpDb, PhpType,
     db::MemberKind,
     laravel::eloquent::{self, CachedSchema, Column, Eloquent, Schema},
     model::{ClassInfo, Location},
     names::NameContext,
+    PhpDb, PhpType,
 };
 use rustphp_core::CancellationToken;
 use rustphp_syntax::php::ast::{ArgList, PhpAstNode, PropertyItem};
@@ -984,12 +984,10 @@ mod tests {
             .unwrap();
         assert!(relation.keys.is_empty());
         assert!(!graph.nodes.iter().any(|n| n.class == "Unrelated"));
-        assert!(
-            !graph
-                .relations
-                .iter()
-                .any(|r| r.name == "wrong" || r.name == "complex" || r.source == "custom")
-        );
+        assert!(!graph
+            .relations
+            .iter()
+            .any(|r| r.name == "wrong" || r.name == "complex" || r.source == "custom"));
     }
     #[test]
     fn qualified_generic_contracts_provide_entities_but_never_guessed_body_keys() {

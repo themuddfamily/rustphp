@@ -16,7 +16,7 @@
 use crate::a11y::DialogWindow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{channel, Receiver};
 
 use egui::{Align2, RichText, Vec2};
 use rustphp_deploy::{
@@ -1570,8 +1570,8 @@ mod tests {
     use rustphp_secrets::{
         Backend as _, EncryptedFile, PasswordSettings, PasswordStorage, Safe, SafeConfig,
     };
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     const KEY: &str = "deployment/ftp://bob@ftp.example.com:21";

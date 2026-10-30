@@ -8,15 +8,15 @@
 use super::super::Toks;
 use super::{AttributeRouteOptions, Route, RouteDetails};
 use crate::php::{
-    PhpDb,
     db::MemorySource,
     model::{ClassInfo, ClassKind, Location, Visibility},
     names::{NameContext, NameRole},
+    PhpDb,
 };
 use rustphp_core::{TextRange, TextSize};
 use rustphp_syntax::php::{
-    PhpSyntaxNode, PhpTokenKind as T,
     ast::{self, PhpAstNode},
+    PhpSyntaxNode, PhpTokenKind as T,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},

@@ -189,7 +189,7 @@ fn php_class(expression: &str, source: &str) -> Option<String> {
 }
 fn php_config(text: &str, dir: &Path) -> Result<ConfiguredMigrationPaths, String> {
     use rustphp_syntax::php::ast::{self, PhpAstNode};
-    use rustphp_syntax::php::{PhpNodeKind as N, parse};
+    use rustphp_syntax::php::{parse, PhpNodeKind as N};
     let parsed = parse(text);
     if !parsed.errors().is_empty() {
         return Err("Migration PHP configuration has syntax errors".into());

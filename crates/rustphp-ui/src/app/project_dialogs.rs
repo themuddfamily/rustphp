@@ -1693,11 +1693,10 @@ mod tests {
             let target = parent.path().join("must-not-create");
             let state = captured_wizard(parent.path(), "must-not-create", kind);
             let mut app = IdeApp::new(Settings::default(), None);
-            assert!(
-                app.create_project(&target, &state)
-                    .unwrap_err()
-                    .contains("requires Python support")
-            );
+            assert!(app
+                .create_project(&target, &state)
+                .unwrap_err()
+                .contains("requires Python support"));
             assert!(!target.exists());
             assert!(app.pending_venv.is_none());
             assert!(app.project.is_none());
@@ -1719,7 +1718,7 @@ mod tests {
 #[cfg(test)]
 mod clone_tests {
     use super::{
-        ClonePrior, clone_dir_name, clone_prior, finish_abandoned_clone, remove_partial_clone,
+        clone_dir_name, clone_prior, finish_abandoned_clone, remove_partial_clone, ClonePrior,
     };
     use std::time::{Duration, Instant};
 

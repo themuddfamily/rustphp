@@ -1,6 +1,6 @@
 //! Static Doctrine entity diagrams from captured PHP/XML mappings. No entity
 //! manager, PHP interpreter, metadata factory or database is ever invoked.
-use super::{PhpDb, model::Location};
+use super::{model::Location, PhpDb};
 use rustphp_core::{CancellationToken, TextRange};
 use std::{
     collections::{BTreeMap, BTreeSet},

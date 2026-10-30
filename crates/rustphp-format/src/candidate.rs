@@ -18,9 +18,8 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{
-    Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
-    mpsc,
+    mpsc, Arc,
 };
 use std::time::{Duration, Instant};
 
@@ -175,7 +174,7 @@ impl InvocationLimiter {
 }
 impl Drop for InvocationLease {
     fn drop(&mut self) {
-        self.0.0.fetch_sub(1, Ordering::AcqRel);
+        self.0 .0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -624,16 +623,16 @@ mod platform {
         Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE},
         System::{
             Diagnostics::ToolHelp::{
-                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
-                Thread32Next,
+                CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD,
+                THREADENTRY32,
             },
-            IO::CancelSynchronousIo,
             JobObjects::{
-                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-                SetInformationJobObject, TerminateJobObject,
+                AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+                SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             },
-            Threading::{CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
+            Threading::{OpenThread, ResumeThread, CREATE_SUSPENDED, THREAD_SUSPEND_RESUME},
+            IO::CancelSynchronousIo,
         },
     };
     pub trait PipeRead: Read {}
@@ -713,7 +712,7 @@ mod platform {
             }
         }
         pub fn terminate(&self) -> io::Result<()> {
-            if unsafe { TerminateJobObject(self.0.0, 1) } == 0 {
+            if unsafe { TerminateJobObject(self.0 .0, 1) } == 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())

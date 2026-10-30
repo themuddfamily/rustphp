@@ -827,10 +827,8 @@ mod fixtures {
             remote_cache(root, "server-a", "/srv/a.py"),
             remote_cache(root, "server-b", "/srv/a.py")
         );
-        assert!(
-            remote_cache(root, "server-a", "/srv/a.py")
-                .starts_with(root.join(".rustphp/remote-edit"))
-        );
+        assert!(remote_cache(root, "server-a", "/srv/a.py")
+            .starts_with(root.join(".rustphp/remote-edit")));
     }
     #[test]
     fn local_save_events_coalesce_before_external_upload() {

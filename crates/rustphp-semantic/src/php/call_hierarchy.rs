@@ -1,11 +1,10 @@
 //! Bounded physical PHP call graphs. Documents are frozen before resolution;
 //! no runtime execution, magic methods or guessed dynamic callable identities.
 use super::{
-    PhpType,
     db::{MemberKind, MemorySource, PhpDb},
     model::Location,
     names::{NameContext, NameRole},
-    query,
+    query, PhpType,
 };
 use rustphp_core::{TextRange, TextSize};
 use rustphp_syntax::php::ast::{ArgList, PhpAstNode};
@@ -715,11 +714,9 @@ mod tests {
         let make = named(&graph, "make()");
         let children = graph.adjacent(&make.location, Direction::Callees);
         assert_eq!(children.len(), 2);
-        assert!(
-            children
-                .iter()
-                .all(|(c, _)| runs.iter().any(|run| run.location == c.location))
-        );
+        assert!(children
+            .iter()
+            .all(|(c, _)| runs.iter().any(|run| run.location == c.location)));
         assert_eq!(
             graph
                 .adjacent(&named(&graph, "helper()").location, Direction::Callers)

@@ -1,8 +1,8 @@
 use super::*;
 use crate::php::{model::ClassInfo, names::NameContext, query};
 use rustphp_syntax::php::{
-    PhpNodeKind as N, PhpSyntaxNode,
     ast::{self, PhpAstNode},
+    PhpNodeKind as N, PhpSyntaxNode,
 };
 
 fn literal(node: &PhpSyntaxNode) -> Option<String> {

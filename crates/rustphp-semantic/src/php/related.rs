@@ -8,14 +8,14 @@ use super::{
     names::{NameContext, NameRole},
     query,
     twig::{self, TwigProject},
-    types::{PhpType, decode_string},
+    types::{decode_string, PhpType},
 };
 use rustphp_core::{CancellationToken, TextRange, TextSize};
 use rustphp_syntax::{
     blade,
     php::{
-        PhpNodeKind as N, PhpSyntaxNode,
         ast::{self, PhpAstNode},
+        PhpNodeKind as N, PhpSyntaxNode,
     },
 };
 use std::{
@@ -364,7 +364,11 @@ fn laravel_render(p: &Project<'_>, graph: &mut Graph, path: &Path, root: &PhpSyn
                     chosen = view(p, &name)
                 }
             }
-            if invalid { None } else { chosen }
+            if invalid {
+                None
+            } else {
+                chosen
+            }
         } else {
             literal(value.syntax()).and_then(|name| view(p, &name))
         };

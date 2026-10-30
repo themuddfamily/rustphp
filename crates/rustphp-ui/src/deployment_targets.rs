@@ -498,10 +498,9 @@ mod native_interpreter_setup_tests {
         assert!(ui.jobs.is_empty());
         assert!(ui.root.is_none());
         assert!(ui.console_open);
-        assert!(
-            ui.log
-                .iter()
-                .any(|line| line.contains("requires Python support"))
-        );
+        assert!(ui
+            .log
+            .iter()
+            .any(|line| line.contains("requires Python support")));
     }
 }
