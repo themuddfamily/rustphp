@@ -1,6 +1,6 @@
 //! Extraction plans only; execution belongs to coordinated final verification.
 use super::super::super::{FileOp, PhpRefactoring};
-use super::super::{ExtractKind, extract_type, extract_type_with_options};
+use super::super::{extract_type, extract_type_with_options, ExtractKind};
 use super::*;
 use rustphp_semantic::php::{MemorySource, PhpDb};
 use std::path::PathBuf;
@@ -79,10 +79,9 @@ fn self_parent_imports_nullable_unions_and_defaults_keep_source_binding() {
     assert!(code.contains("work(\\App\\C $x, ?\\Vendor\\Thing $a, \\App\\Base $p, $v = \\App\\C::DEFAULT_VALUE): \\App\\C|\\Vendor\\Thing"), "{code}");
     assert!(code.contains("@param \\App\\C $x @return \\App\\Base"));
     assert!(code.contains("function late(): static;"));
-    assert!(
-        f.after(&p, "/p/C.php")
-            .contains("class C extends Base implements Contract")
-    );
+    assert!(f
+        .after(&p, "/p/C.php")
+        .contains("class C extends Base implements Contract"));
     assert!(rustphp_syntax::php::parse(&code).ok(), "{code}");
 }
 
@@ -114,29 +113,26 @@ fn defaults_with_private_constants_magic_locations_and_alias_collisions_refuse()
         "/p/C.php",
         "<?php class C { private const SECRET = 2; public function work($v = self::SECRET) {} }",
     )]);
-    assert!(
-        f.plan("class C", &[], false)
-            .unwrap_err()
-            .contains("non-public")
-    );
+    assert!(f
+        .plan("class C", &[], false)
+        .unwrap_err()
+        .contains("non-public"));
     let f = Fixture::new(&[(
         "/p/C.php",
         "<?php class C { public function work($v = __CLASS__) {} }",
     )]);
-    assert!(
-        f.plan("class C", &[], false)
-            .unwrap_err()
-            .contains("magic constant")
-    );
+    assert!(f
+        .plan("class C", &[], false)
+        .unwrap_err()
+        .contains("magic constant"));
     let f = Fixture::new(&[(
         "/p/C.php",
         "<?php use Elsewhere\\Contract; class C { public function work() {} }",
     )]);
-    assert!(
-        f.plan("class C", &[], false)
-            .unwrap_err()
-            .contains("conflicts")
-    );
+    assert!(f
+        .plan("class C", &[], false)
+        .unwrap_err()
+        .contains("conflicts"));
 }
 
 #[test]
@@ -150,10 +146,9 @@ fn constructor_promotion_is_removed_from_interface_parameters_but_retained_in_cl
     assert!(!code.contains("readonly"), "{code}");
     assert!(!code.contains("(public"));
     assert!(code.contains("int $value = 1"));
-    assert!(
-        f.after(&p, "/p/C.php")
-            .contains("public readonly int $value")
-    );
+    assert!(f
+        .after(&p, "/p/C.php")
+        .contains("public readonly int $value"));
     assert!(rustphp_syntax::php::parse(&code).ok());
 }
 
@@ -315,11 +310,10 @@ fn contextual_public_constants_preserve_their_original_class_binding() {
         "/p/C.php",
         "<?php class C { private const NAME = 'c'; public function name(): string { return self::NAME; } }",
     )]);
-    assert!(
-        f.plan("class C", &["NAME", "name"], false)
-            .unwrap_err()
-            .contains("public constants")
-    );
+    assert!(f
+        .plan("class C", &["NAME", "name"], false)
+        .unwrap_err()
+        .contains("public constants"));
 }
 
 #[test]

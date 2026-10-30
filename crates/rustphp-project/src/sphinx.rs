@@ -385,15 +385,11 @@ mod feature_off_tests {
                 && registry.roles.is_empty()
                 && registry.references.is_empty()
         );
-        assert!(
-            build_configuration(root, &preferences)
-                .unwrap_err()
-                .contains("requires Python support")
-        );
-        assert!(
-            docutils_configuration(root, root, root)
-                .unwrap_err()
-                .contains("requires Python support")
-        );
+        assert!(build_configuration(root, &preferences)
+            .unwrap_err()
+            .contains("requires Python support"));
+        assert!(docutils_configuration(root, root, root)
+            .unwrap_err()
+            .contains("requires Python support"));
     }
 }

@@ -5,14 +5,14 @@ use std::path::Path;
 use rustphp_core::{TextRange, TextSize};
 use rustphp_semantic::php::model::{ClassKind, Location, Visibility};
 use rustphp_semantic::php::names::NameContext;
-use rustphp_semantic::php::{MemberKind, PhpType, Resolved, resolve_at, type_at};
+use rustphp_semantic::php::{resolve_at, type_at, MemberKind, PhpType, Resolved};
 use rustphp_syntax::php::ast::{self, PhpAstNode};
 use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T};
 
 use super::super::syntax::{
     decl_name, enclosing_class, indent_at, kind, sig_tokens, tkind, trimmed_range,
 };
-use super::super::{EditSet, PhpWorkspace, apply_edits};
+use super::super::{apply_edits, EditSet, PhpWorkspace};
 
 #[derive(Clone, Debug, Default)]
 pub struct ExtractTypeOptions {

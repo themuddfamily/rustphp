@@ -129,8 +129,14 @@ pub(super) fn paths(source: &str, path: &Path) -> Result<Vec<PathBuf>, CaptureEr
                 return parsed.map(|_| vec![]);
             }
             final_values.insert(context.clone(), value.to_owned());
-        } else if key.trim().strip_prefix("include_path").is_some_and(|rest| rest.trim_start().starts_with('['))
-            || key.trim().trim_matches(['\'', '"']).eq_ignore_ascii_case("include_path")
+        } else if key
+            .trim()
+            .strip_prefix("include_path")
+            .is_some_and(|rest| rest.trim_start().starts_with('['))
+            || key
+                .trim()
+                .trim_matches(['\'', '"'])
+                .eq_ignore_ascii_case("include_path")
         {
             return Err(unavailable(
                 path,

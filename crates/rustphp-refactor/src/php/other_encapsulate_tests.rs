@@ -177,11 +177,10 @@ fn readonly_retains_owner_initialization_and_omits_setters() {
         ("/p/C.php", "<?php class C { public readonly int $value; }"),
         ("/p/use.php", "<?php function run(C $c) { $c->value = 3; }"),
     ]);
-    assert!(
-        f.plan("$value", &defaults())
-            .unwrap_err()
-            .contains("readonly")
-    );
+    assert!(f
+        .plan("$value", &defaults())
+        .unwrap_err()
+        .contains("readonly"));
 }
 
 #[test]
@@ -270,20 +269,18 @@ fn inherited_usages_follow_the_same_storage_and_accessor_conflicts_refuse() {
             "<?php class D extends C { public function GETVALUE() {} }",
         ),
     ]);
-    assert!(
-        f.plan("$value", &defaults())
-            .unwrap_err()
-            .contains("conflicts")
-    );
+    assert!(f
+        .plan("$value", &defaults())
+        .unwrap_err()
+        .contains("conflicts"));
     let f = Fixture::new(&[
         ("/p/C.php", "<?php class C { public $value; }"),
         ("/p/D.php", "<?php class D extends C { public $value; }"),
     ]);
-    assert!(
-        f.plan("$value", &defaults())
-            .unwrap_err()
-            .contains("redeclares")
-    );
+    assert!(f
+        .plan("$value", &defaults())
+        .unwrap_err()
+        .contains("redeclares"));
 }
 
 #[test]
@@ -295,11 +292,10 @@ fn dynamic_and_union_receivers_do_not_get_guessed() {
             "<?php function run(C $c, $key) { return $c->{$key}; }",
         ),
     ]);
-    assert!(
-        f.plan("$value", &defaults())
-            .unwrap_err()
-            .contains("dynamic")
-    );
+    assert!(f
+        .plan("$value", &defaults())
+        .unwrap_err()
+        .contains("dynamic"));
     let f = Fixture::new(&[
         ("/p/C.php", "<?php class C { public $value; }"),
         (
@@ -307,11 +303,10 @@ fn dynamic_and_union_receivers_do_not_get_guessed() {
             "<?php class D { public $value; } function run(C|D $c) { return $c->value; }",
         ),
     ]);
-    assert!(
-        f.plan("$value", &defaults())
-            .unwrap_err()
-            .contains("ambiguous")
-    );
+    assert!(f
+        .plan("$value", &defaults())
+        .unwrap_err()
+        .contains("ambiguous"));
     let f = Fixture::new(&[
         ("/p/C.php", "<?php class C { public $value; }"),
         ("/p/use.php", "<?php function run($c) { return $c->value; }"),
@@ -345,11 +340,10 @@ fn undefined_captures_scope_sensitive_mutations_and_reserved_names_refuse() {
             "<?php function run(C $c) { $c->value += $undefined; }",
         ),
     ]);
-    assert!(
-        f.plan("$value", &defaults())
-            .unwrap_err()
-            .contains("Define $undefined")
-    );
+    assert!(f
+        .plan("$value", &defaults())
+        .unwrap_err()
+        .contains("Define $undefined"));
     let f = Fixture::new(&[
         ("/p/C.php", "<?php class C { public $value; }"),
         (
@@ -357,20 +351,18 @@ fn undefined_captures_scope_sensitive_mutations_and_reserved_names_refuse() {
             "<?php function run(C $c) { $c->value += func_num_args(); }",
         ),
     ]);
-    assert!(
-        f.plan("$value", &defaults())
-            .unwrap_err()
-            .contains("scope-sensitive")
-    );
+    assert!(f
+        .plan("$value", &defaults())
+        .unwrap_err()
+        .contains("scope-sensitive"));
     let options = EncapsulateFieldOptions {
         getter_name: "updateValue".into(),
         ..defaults()
     };
-    assert!(
-        f.plan("$value", &options)
-            .unwrap_err()
-            .contains("helper names")
-    );
+    assert!(f
+        .plan("$value", &options)
+        .unwrap_err()
+        .contains("helper names"));
 }
 
 #[test]
@@ -409,11 +401,10 @@ fn asymmetric_hooks_and_inherited_storage_redeclarations_are_explicit_guards() {
             "<?php class D extends C { public static $value = 2; }",
         ),
     ]);
-    assert!(
-        f.plan("$value", &defaults())
-            .unwrap_err()
-            .contains("redeclares")
-    );
+    assert!(f
+        .plan("$value", &defaults())
+        .unwrap_err()
+        .contains("redeclares"));
     let f = Fixture::new(&[
         ("/p/C.php", "<?php class C { public $value = 1; }"),
         (
@@ -421,11 +412,10 @@ fn asymmetric_hooks_and_inherited_storage_redeclarations_are_explicit_guards() {
             "<?php trait ReadsField { public function read() { return $this->value; } } class D extends C { use ReadsField; }",
         ),
     ]);
-    assert!(
-        f.plan("$value", &defaults())
-            .unwrap_err()
-            .contains("descendant trait")
-    );
+    assert!(f
+        .plan("$value", &defaults())
+        .unwrap_err()
+        .contains("descendant trait"));
 }
 
 #[test]
@@ -454,9 +444,8 @@ fn descendant_trait_storage_redeclaration_is_not_mistaken_for_inherited_storage(
             "<?php trait HasValue { public $value = 2; } class D extends C { use HasValue; }",
         ),
     ]);
-    assert!(
-        f.plan("$value", &defaults())
-            .unwrap_err()
-            .contains("redeclares")
-    );
+    assert!(f
+        .plan("$value", &defaults())
+        .unwrap_err()
+        .contains("redeclares"));
 }

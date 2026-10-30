@@ -167,16 +167,12 @@ mod manager_environment_tests {
             kind: "Conda".into(),
         };
         let environment = terminal_env(true, Some(&interpreter), "/existing/bin");
-        assert!(
-            environment
-                .iter()
-                .any(|(key, value)| key == "CONDA_PREFIX" && value == "/envs/base")
-        );
-        assert!(
-            environment
-                .iter()
-                .any(|(key, value)| key == "PATH" && value.ends_with("/existing/bin"))
-        );
+        assert!(environment
+            .iter()
+            .any(|(key, value)| key == "CONDA_PREFIX" && value == "/envs/base"));
+        assert!(environment
+            .iter()
+            .any(|(key, value)| key == "PATH" && value.ends_with("/existing/bin")));
         assert!(!environment.iter().any(|(key, _)| key == "VIRTUAL_ENV"));
         assert!(terminal_env(false, Some(&interpreter), "/existing/bin").is_empty());
     }

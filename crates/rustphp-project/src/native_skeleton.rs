@@ -1,7 +1,7 @@
 //! Explicit trusted-library native skeleton producer; run only in a managed task.
 #[cfg(feature = "python")]
 use anyhow::Context;
-use anyhow::{Result, ensure};
+use anyhow::{ensure, Result};
 use rustphp_core::CancellationToken;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -546,11 +546,9 @@ mod feature_off_tests {
                 .to_string()
                 .contains("requires Python support")
         );
-        assert!(
-            clear_interpreter_cache(missing, &cancel)
-                .unwrap_err()
-                .to_string()
-                .contains("requires Python support")
-        );
+        assert!(clear_interpreter_cache(missing, &cancel)
+            .unwrap_err()
+            .to_string()
+            .contains("requires Python support"));
     }
 }

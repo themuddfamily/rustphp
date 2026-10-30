@@ -219,14 +219,12 @@ pub fn plan(request: &Request) -> Result<Plan, String> {
             if request.install {
                 let mut install = command(
                     exe,
-                    vec![
-                        if request.root.join("Pipfile.lock").is_file() {
-                            "sync"
-                        } else {
-                            "install"
-                        }
-                        .into(),
-                    ],
+                    vec![if request.root.join("Pipfile.lock").is_file() {
+                        "sync"
+                    } else {
+                        "install"
+                    }
+                    .into()],
                 );
                 install
                     .env
@@ -612,11 +610,9 @@ mod tests {
             p.commands[0].args.last().unwrap(),
             "/project space/custom env"
         );
-        assert!(
-            p.commands[0]
-                .args
-                .contains(&"--system-site-packages".into())
-        );
+        assert!(p.commands[0]
+            .args
+            .contains(&"--system-site-packages".into()));
     }
     #[cfg(unix)]
     #[test]
@@ -743,11 +739,9 @@ mod feature_off_tests {
                 inherit_site_packages: true,
                 install: true,
             };
-            assert!(
-                plan(&request)
-                    .unwrap_err()
-                    .contains("requires Python support")
-            );
+            assert!(plan(&request)
+                .unwrap_err()
+                .contains("requires Python support"));
             match Task::start(request, true) {
                 Err(error) => assert!(error.contains("requires Python support")),
                 Ok(_) => panic!("native PHP build started an environment worker"),

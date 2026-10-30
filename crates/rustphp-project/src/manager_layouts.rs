@@ -433,11 +433,9 @@ mod tests {
             std::fs::copy(&config, xdg.join("hatch/config.toml")).unwrap();
             let env =
                 |key: &str| (key == "XDG_CONFIG_HOME").then(|| xdg.to_string_lossy().into_owned());
-            assert!(
-                hatch_env_dirs(Some(&project), &home, &env)
-                    .0
-                    .contains(&mine_default)
-            );
+            assert!(hatch_env_dirs(Some(&project), &home, &env)
+                .0
+                .contains(&mine_default));
         }
         // The candidate list labels the project's envs `hatch venv`.
         let found = crate::interpreter::candidate_paths_in(Some(&project), &home, &|key: &str| {
@@ -482,11 +480,9 @@ mod tests {
             vec![project.join(".hatch/rel-proj")]
         );
         // Without a project a relative store has no anchor.
-        assert!(
-            hatch_stores(None, &home, &env)
-                .iter()
-                .all(|s| s.dir.is_absolute() && !s.dir.ends_with(".hatch"))
-        );
+        assert!(hatch_stores(None, &home, &env)
+            .iter()
+            .all(|s| s.dir.is_absolute() && !s.dir.ends_with(".hatch")));
     }
 
     #[test]

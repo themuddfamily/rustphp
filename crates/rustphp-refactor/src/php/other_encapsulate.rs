@@ -4,18 +4,18 @@ use std::path::{Path, PathBuf};
 
 use rustphp_core::{TextRange, TextSize};
 use rustphp_semantic::php::model::{ClassKind, Visibility};
-use rustphp_semantic::php::{MemberKind, PhpType, Resolved, resolve_at, type_at};
+use rustphp_semantic::php::{resolve_at, type_at, MemberKind, PhpType, Resolved};
 use rustphp_syntax::php::ast::{self, PhpAstNode};
 use rustphp_syntax::php::query::significant_token_at;
 use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T};
 
 use super::super::members::{class_node, insert_member, member_text};
-use super::super::occurrences::{Symbol, symbol_at};
+use super::super::occurrences::{symbol_at, Symbol};
 use super::super::syntax::{
     decl_name, enclosing_class, indent_at, kind, scope_of, sig_tokens, tkind, trimmed_range,
 };
 use super::super::{
-    EditSet, PhpRefactoring, PhpWorkspace, apply_edits, is_identifier, is_reserved_class_name,
+    apply_edits, is_identifier, is_reserved_class_name, EditSet, PhpRefactoring, PhpWorkspace,
 };
 
 #[derive(Clone, Debug)]
