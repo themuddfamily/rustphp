@@ -79,6 +79,12 @@ pub struct Snapshot {
     pub authority: Authority,
     pub policy: EntryPolicy,
     pub external_references: Vec<String>,
+    /// Proven, frozen candidate directories for bare includes. This metadata
+    /// does not assert an execution-time search priority or working directory.
+    pub include_paths: Vec<PathBuf>,
+    /// Proven logical-to-canonical directory/file prefix aliases. Resolution
+    /// uses only these captured mappings, never the live filesystem.
+    pub path_aliases: Vec<(PathBuf, PathBuf)>,
     pub limits: Limits,
 }
 #[derive(Clone, Debug)]
@@ -133,6 +139,23 @@ pub fn inspect_snapshot_detailed(
             .is_none_or(|bytes| bytes > snapshot.limits.max_total_bytes)
     {
         return Err(UnavailableReason::Budget);
+    }
+    if snapshot.include_paths.len() > 256 || snapshot.path_aliases.len() > 1024 {
+        return Err(UnavailableReason::Budget);
+    }
+    for path in snapshot.include_paths.iter().chain(
+        snapshot
+            .path_aliases
+            .iter()
+            .flat_map(|(from, to)| [from, to]),
+    ) {
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|part| matches!(part, std::path::Component::ParentDir))
+        {
+            return Err(UnavailableReason::InvalidSnapshot);
+        }
     }
     let source = MemorySource::new();
     let mut paths = HashSet::new();
