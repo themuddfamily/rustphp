@@ -8,14 +8,14 @@ use super::{
     names::{NameContext, NameRole},
     query,
     twig::{self, TwigProject},
-    types::{decode_string, PhpType},
+    types::{PhpType, decode_string},
 };
 use rustphp_core::{CancellationToken, TextRange, TextSize};
 use rustphp_syntax::{
     blade,
     php::{
-        ast::{self, PhpAstNode},
         PhpNodeKind as N, PhpSyntaxNode,
+        ast::{self, PhpAstNode},
     },
 };
 use std::{
@@ -96,30 +96,26 @@ impl Graph {
         {
             None
         } else {
-            project
-                .db
-                .parse(path)
-                .map(|parse| {
-                    let root = parse.syntax_node();
-                    root.descendants()
-                        .filter(|n| {
-                            matches!(
-                                n.kind().node(),
-                                Some(
-                                    N::MethodDecl
-                                        | N::FunctionDecl
-                                        | N::Closure
-                                        | N::ArrowFunction
-                                        | N::ClassDecl
-                                        | N::TraitDecl
-                                        | N::InterfaceDecl
-                                )
-                            ) && n.text_range().contains_inclusive(offset)
-                        })
-                        .min_by_key(|n| n.text_range().len())
-                        .map(|n| n.text_range())
-                })
-                .flatten()
+            project.db.parse(path).and_then(|parse| {
+                let root = parse.syntax_node();
+                root.descendants()
+                    .filter(|n| {
+                        matches!(
+                            n.kind().node(),
+                            Some(
+                                N::MethodDecl
+                                    | N::FunctionDecl
+                                    | N::Closure
+                                    | N::ArrowFunction
+                                    | N::ClassDecl
+                                    | N::TraitDecl
+                                    | N::InterfaceDecl
+                            )
+                        ) && n.text_range().contains_inclusive(offset)
+                    })
+                    .min_by_key(|n| n.text_range().len())
+                    .map(|n| n.text_range())
+            })
         };
         let mut out = Vec::new();
         for edge in &self.edges {
@@ -188,9 +184,7 @@ fn args(list: Option<ast::ArgList>, names: &[&str]) -> Option<Vec<Option<ast::Ex
             return None;
         }
         let slot = if let Some(name) = arg.name() {
-            names
-                .iter()
-                .position(|n| *n == name.syntax().text().to_string())?
+            names.iter().position(|n| name.syntax().text() == *n)?
         } else {
             let n = pos;
             pos += 1;
@@ -370,11 +364,7 @@ fn laravel_render(p: &Project<'_>, graph: &mut Graph, path: &Path, root: &PhpSyn
                     chosen = view(p, &name)
                 }
             }
-            if invalid {
-                None
-            } else {
-                chosen
-            }
+            if invalid { None } else { chosen }
         } else {
             literal(value.syntax()).and_then(|name| view(p, &name))
         };

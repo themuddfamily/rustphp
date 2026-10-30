@@ -8,15 +8,15 @@
 use super::super::Toks;
 use super::{AttributeRouteOptions, Route, RouteDetails};
 use crate::php::{
+    PhpDb,
     db::MemorySource,
     model::{ClassInfo, ClassKind, Location, Visibility},
     names::{NameContext, NameRole},
-    PhpDb,
 };
 use rustphp_core::{TextRange, TextSize};
 use rustphp_syntax::php::{
-    ast::{self, PhpAstNode},
     PhpSyntaxNode, PhpTokenKind as T,
+    ast::{self, PhpAstNode},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -374,7 +374,7 @@ fn provider(root: &Path, read: &mut impl FnMut(&Path) -> Option<Arc<str>>) -> Op
                 .and_then(|v| v.as_bool())
                 == Some(true) =>
         {
-            return None
+            return None;
         }
         None => BTreeMap::new(),
     };
@@ -1054,35 +1054,39 @@ fn class_groups<R: FnMut(&Path) -> Option<Arc<str>>>(
         return groups
             .into_iter()
             .map(|a| {
-                let mut g = Group::default();
-                g.prefix = arg(a, "prefix")
-                    .filter(|v| v.truthy() != Some(false))
-                    .map(Val::string)
-                    .transpose_option()?
-                    .unwrap_or_default();
-                g.as_ = arg(a, "as")
-                    .filter(|v| v.truthy() != Some(false))
-                    .map(Val::string)
-                    .transpose_option()?
-                    .unwrap_or_default();
-                g.domain = arg(a, "domain")
-                    .filter(|v| v.truthy() != Some(false))
-                    .map(Val::string)
-                    .transpose_option()?;
-                g.wheres = arg(a, "where")
-                    .filter(|v| **v != Val::Null)
-                    .map(Val::map)
-                    .transpose_option()?
-                    .unwrap_or_default();
+                let g = Group {
+                    prefix: arg(a, "prefix")
+                        .filter(|v| v.truthy() != Some(false))
+                        .map(Val::string)
+                        .transpose_option()?
+                        .unwrap_or_default(),
+                    as_: arg(a, "as")
+                        .filter(|v| v.truthy() != Some(false))
+                        .map(Val::string)
+                        .transpose_option()?
+                        .unwrap_or_default(),
+                    domain: arg(a, "domain")
+                        .filter(|v| v.truthy() != Some(false))
+                        .map(Val::string)
+                        .transpose_option()?,
+                    wheres: arg(a, "where")
+                        .filter(|v| **v != Val::Null)
+                        .map(Val::map)
+                        .transpose_option()?
+                        .unwrap_or_default(),
+                    ..Default::default()
+                };
                 Some(g)
             })
             .collect();
     }
-    let mut g = Group::default();
-    g.prefix = first(a, "Prefix")
-        .map(|a| string(a, "prefix"))
-        .transpose_option()?
-        .unwrap_or_default();
+    let mut g = Group {
+        prefix: first(a, "Prefix")
+            .map(|a| string(a, "prefix"))
+            .transpose_option()?
+            .unwrap_or_default(),
+        ..Default::default()
+    };
     let from_config = if let Some(a) = first(a, "DomainFromConfig") {
         config_key(root, &string(a, "domain")?, read)
     } else {

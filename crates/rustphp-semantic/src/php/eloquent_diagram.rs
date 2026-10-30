@@ -1,11 +1,11 @@
 //! Captured Eloquent entity diagrams. Only native physical models become nodes;
 //! schema/relationship literals are inspected without PHP, SQL or DB access.
 use super::{
+    PhpDb, PhpType,
     db::MemberKind,
     laravel::eloquent::{self, CachedSchema, Column, Eloquent, Schema},
     model::{ClassInfo, Location},
     names::NameContext,
-    PhpDb, PhpType,
 };
 use rustphp_core::CancellationToken;
 use rustphp_syntax::php::ast::{ArgList, PhpAstNode, PropertyItem};
@@ -414,7 +414,7 @@ fn parse_relation(
             {
                 return None;
             }
-            if receiver.kind() != N::Variable || receiver.text().to_string() != "$this" {
+            if receiver.kind() != N::Variable || receiver.text() != "$this" {
                 return None;
             }
             // Reuse the native Eloquent source recognizer, then tighten it to the
@@ -443,9 +443,7 @@ fn parse_relation(
                     return None;
                 }
                 let index = if let Some(name) = arg.name() {
-                    names
-                        .iter()
-                        .position(|n| *n == name.syntax().text().to_string())?
+                    names.iter().position(|n| name.syntax().text() == *n)?
                 } else {
                     let i = position;
                     position += 1;
@@ -985,10 +983,12 @@ mod tests {
             .unwrap();
         assert!(relation.keys.is_empty());
         assert!(!graph.nodes.iter().any(|n| n.class == "Unrelated"));
-        assert!(!graph
-            .relations
-            .iter()
-            .any(|r| r.name == "wrong" || r.name == "complex" || r.source == "custom"));
+        assert!(
+            !graph
+                .relations
+                .iter()
+                .any(|r| r.name == "wrong" || r.name == "complex" || r.source == "custom")
+        );
     }
     #[test]
     fn qualified_generic_contracts_provide_entities_but_never_guessed_body_keys() {
@@ -1049,7 +1049,11 @@ mod tests {
     }
     #[test]
     fn capture_limits_duplicate_models_and_cancellation_are_explicit() {
-        let graph=run("<?php use Illuminate\\Database\\Eloquent\\Model; class User extends Model{} class User extends Model{}","",None);
+        let graph = run(
+            "<?php use Illuminate\\Database\\Eloquent\\Model; class User extends Model{} class User extends Model{}",
+            "",
+            None,
+        );
         assert!(graph.nodes.is_empty());
         assert!(graph.issues.iter().any(|s| s.contains("Ambiguous")));
         let source = Arc::new(MemorySource::new());

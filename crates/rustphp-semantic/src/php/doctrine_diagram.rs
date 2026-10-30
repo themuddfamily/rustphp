@@ -1,6 +1,6 @@
 //! Static Doctrine entity diagrams from captured PHP/XML mappings. No entity
 //! manager, PHP interpreter, metadata factory or database is ever invoked.
-use super::{model::Location, PhpDb};
+use super::{PhpDb, model::Location};
 use rustphp_core::{CancellationToken, TextRange};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -279,13 +279,15 @@ pub fn capture(input: &CaptureInput<'_>) -> EntityGraph {
         })
         .collect();
     for location in locations {
-        if !graph.sources.contains_key(&location.path) {
+        if let std::collections::btree_map::Entry::Vacant(entry) =
+            graph.sources.entry(location.path.clone())
+        {
             if let Some(text) = input.db.text(&location.path) {
                 if bytes + text.len() <= input.limits.bytes.min(64 * 1024 * 1024)
                     && text.len() <= 2 * 1024 * 1024
                 {
                     bytes += text.len();
-                    graph.sources.insert(location.path, text.to_string());
+                    entry.insert(text.to_string());
                 } else {
                     graph.truncated = true;
                 }

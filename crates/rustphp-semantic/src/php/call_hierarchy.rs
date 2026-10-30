@@ -1,10 +1,11 @@
 //! Bounded physical PHP call graphs. Documents are frozen before resolution;
 //! no runtime execution, magic methods or guessed dynamic callable identities.
 use super::{
+    PhpType,
     db::{MemberKind, MemorySource, PhpDb},
     model::Location,
     names::{NameContext, NameRole},
-    query, PhpType,
+    query,
 };
 use rustphp_core::{TextRange, TextSize};
 use rustphp_syntax::php::ast::{ArgList, PhpAstNode};
@@ -418,16 +419,20 @@ impl Graph {
                     })
                     .last()
                     .map_or(root.text_range(), |n| n.text_range());
-                if !cached_units.contains_key(&unit_key) {
+                if let std::collections::hash_map::Entry::Vacant(entry) =
+                    cached_units.entry(unit_key)
+                {
                     if units >= limits.analysis_units {
                         graph.incomplete = true;
                         continue;
                     }
                     units += 1;
-                    cached_units.insert(
-                        unit_key,
-                        query::unit_at(&frozen, path, &root, call.text_range().start()),
-                    );
+                    entry.insert(query::unit_at(
+                        &frozen,
+                        path,
+                        &root,
+                        call.text_range().start(),
+                    ));
                 }
                 let unit = &cached_units[&unit_key];
                 let names = NameContext::at(&root, call.text_range().start());
@@ -619,7 +624,16 @@ mod tests {
     }
     #[test]
     fn imports_namespace_fallback_and_repeated_sites_preserve_physical_identity() {
-        let graph=capture(&[("/calls/a.php","<?php namespace A; function same(){} function fallback(){}"),("/calls/b.php","<?php namespace B; use function A\\same as chosen; function same(){} function caller(){chosen();chosen();same();\\A\\fallback();} ")]);
+        let graph = capture(&[
+            (
+                "/calls/a.php",
+                "<?php namespace A; function same(){} function fallback(){}",
+            ),
+            (
+                "/calls/b.php",
+                "<?php namespace B; use function A\\same as chosen; function same(){} function caller(){chosen();chosen();same();\\A\\fallback();} ",
+            ),
+        ]);
         let caller = named(&graph, "B\\caller()");
         assert_eq!(
             names(&graph, caller, Direction::Callees),
@@ -634,7 +648,10 @@ mod tests {
     }
     #[test]
     fn inherited_and_adapted_trait_calls_navigate_to_actual_method_bodies() {
-        let graph=capture(&[("/calls/model.php","<?php trait Worker { function work(){} } class Base {function inherited(){}} class Child extends Base {use Worker {work as renamed;} function run(){ $this->inherited();$this->renamed();parent::inherited();}} function invoke(Child $c){$c->run();}")]);
+        let graph = capture(&[(
+            "/calls/model.php",
+            "<?php trait Worker { function work(){} } class Base {function inherited(){}} class Child extends Base {use Worker {work as renamed;} function run(){ $this->inherited();$this->renamed();parent::inherited();}} function invoke(Child $c){$c->run();}",
+        )]);
         let run = named(&graph, "Child::run()");
         assert_eq!(
             names(&graph, run, Direction::Callees),
@@ -654,7 +671,10 @@ mod tests {
     }
     #[test]
     fn dynamic_unions_trait_conflicts_magic_and_first_class_captures_are_not_edges() {
-        let graph=capture(&[("/calls/dynamic.php","<?php class A {function go(){}} class B {function go(){}} class C extends A {} trait T {function conflict(){}} trait U {function conflict(){}} class Bad {use T,U;} /** @method void synthetic() */ class Magic {} function uncertain(A|B $x,Bad $b,Magic $m,$fn,$name){$x->go();$b->conflict();$m->synthetic();$fn();$x->$name();A::go(...);} function same(A|C $x){$x->go();}")]);
+        let graph = capture(&[(
+            "/calls/dynamic.php",
+            "<?php class A {function go(){}} class B {function go(){}} class C extends A {} trait T {function conflict(){}} trait U {function conflict(){}} class Bad {use T,U;} /** @method void synthetic() */ class Magic {} function uncertain(A|B $x,Bad $b,Magic $m,$fn,$name){$x->go();$b->conflict();$m->synthetic();$fn();$x->$name();A::go(...);} function same(A|C $x){$x->go();}",
+        )]);
         assert!(names(&graph, named(&graph, "uncertain()"), Direction::Callees).is_empty());
         assert_eq!(
             names(&graph, named(&graph, "same()"), Direction::Callees),
@@ -663,7 +683,10 @@ mod tests {
     }
     #[test]
     fn closure_and_arrow_bodies_keep_separate_owners_and_only_literal_invocations_resolve() {
-        let graph=capture(&[("/calls/closure.php","<?php function helper(){} function outer(){ $uninvoked=function(){helper();}; (function(){helper();})(); (fn()=>helper())();helper();}")]);
+        let graph = capture(&[(
+            "/calls/closure.php",
+            "<?php function helper(){} function outer(){ $uninvoked=function(){helper();}; (function(){helper();})(); (fn()=>helper())();helper();}",
+        )]);
         let helper = named(&graph, "helper()");
         let incoming = graph.adjacent(&helper.location, Direction::Callers);
         assert_eq!(incoming.len(), 4);
@@ -680,7 +703,7 @@ mod tests {
     }
     #[test]
     fn anonymous_classes_and_nested_methods_do_not_share_identity_or_analysis_units() {
-        let code="<?php function helper(){} function make(){ $a=new class {function run(){helper();$this->local();} function local(){}}; $b=new class {function run(){helper();}}; $a->run();$b->run(); }";
+        let code = "<?php function helper(){} function make(){ $a=new class {function run(){helper();$this->local();} function local(){}}; $b=new class {function run(){helper();}}; $a->run();$b->run(); }";
         let graph = capture(&[("/calls/anonymous.php", code)]);
         let runs: Vec<_> = graph
             .callables
@@ -692,23 +715,24 @@ mod tests {
         let make = named(&graph, "make()");
         let children = graph.adjacent(&make.location, Direction::Callees);
         assert_eq!(children.len(), 2);
-        assert!(children
-            .iter()
-            .all(|(c, _)| runs.iter().any(|run| run.location == c.location)));
+        assert!(
+            children
+                .iter()
+                .all(|(c, _)| runs.iter().any(|run| run.location == c.location))
+        );
         assert_eq!(
             graph
                 .adjacent(&named(&graph, "helper()").location, Direction::Callers)
                 .len(),
             2
         );
-        assert!(graph
-            .edges
-            .iter()
-            .any(|e| runs.iter().any(|run| run.location == e.caller)
+        assert!(graph.edges.iter().any(|e| {
+            runs.iter().any(|run| run.location == e.caller)
                 && graph
                     .callables
                     .iter()
-                    .any(|c| c.location == e.callee && c.name.ends_with("::local()"))));
+                    .any(|c| c.location == e.callee && c.name.ends_with("::local()"))
+        }));
     }
     #[test]
     fn frozen_overlays_and_exact_baselines_reject_same_range_replacements() {
@@ -790,7 +814,7 @@ mod tests {
     }
     #[test]
     fn constructor_and_literal_invocation_sites_do_not_cover_nested_callable_bodies() {
-        let code="<?php function helper(){} (function(){helper();})(); (new class {function __construct(){} function run(){helper();}})->run();";
+        let code = "<?php function helper(){} (function(){helper();})(); (new class {function __construct(){} function run(){helper();}})->run();";
         let graph = capture(&[("/calls/sites.php", code)]);
         for offset in [
             code.find("helper();").unwrap(),
