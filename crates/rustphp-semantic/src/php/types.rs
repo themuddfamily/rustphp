@@ -17,7 +17,7 @@ pub use arrays::{
 mod floating;
 #[path = "types_scalar.rs"]
 mod scalar;
-pub use floating::{float_operation, parse_float, FloatValue};
+pub use floating::{float_doc_constraint, float_operation, parse_float, FloatValue};
 pub use scalar::{decode_string, parse_integer, scalar_compatible, scalar_disjoint};
 
 #[path = "types_dependent.rs"]
@@ -1431,7 +1431,9 @@ impl<'a> DocParser<'_, 'a> {
             Tok::Num(value) => Some(parse_integer(value).map_or_else(
                 || {
                     if value.contains('.') || value.contains('e') || value.contains('E') {
-                        parse_float(value).map_or(PhpType::Float, PhpType::FloatLiteral)
+                        parse_float(value).map_or(PhpType::Float, |value| {
+                            float_doc_constraint(&PhpType::FloatLiteral(value))
+                        })
                     } else {
                         PhpType::Int
                     }

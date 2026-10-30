@@ -342,7 +342,12 @@ impl Evaluation<'_> {
                         });
                 }
                 if let DependentType::ClassConstant { class, member } = operator.as_ref() {
-                    return self.class_constant(class, member, context, depth + 1);
+                    return crate::php::types::float_doc_constraint(&self.class_constant(
+                        class,
+                        member,
+                        context,
+                        depth + 1,
+                    ));
                 }
                 if let DependentType::Opaque { .. } = operator.as_ref() {
                     return ty.clone();

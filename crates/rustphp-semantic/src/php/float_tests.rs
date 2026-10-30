@@ -78,6 +78,10 @@ fn signed_zero_facts_survive_arithmetic_but_compare_as_php_values() {
     let zeros = P::Float.falsey();
     assert_eq!(zeros.members().len(), 2);
     assert!(zeros.refined_truthy() == P::Never);
+    // A declaration permits either zero sign; it must not make arithmetic
+    // facts about an unknown caller's sign bit.
+    assert_eq!(doc("0.0"), zeros);
+    assert_eq!(doc("-0.0"), zeros);
 }
 #[test]
 fn strict_float_guards_narrow_broad_values_without_guessing_loose_coercions() {

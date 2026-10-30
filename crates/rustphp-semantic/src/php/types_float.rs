@@ -6,6 +6,20 @@
 //! and https://psalm.dev/docs/annotating_code/type_syntax/value_types/ .
 use super::PhpType;
 
+/// PHPDoc zero constrains numeric equality, not the sign bit supplied by a
+/// caller. Retain both signs in declarations, while actual expression values
+/// keep their exact arithmetic facts.
+pub fn float_doc_constraint(ty: &PhpType) -> PhpType {
+    let positive = PhpType::FloatLiteral(FloatValue::new(0.0).unwrap());
+    let negative = PhpType::FloatLiteral(FloatValue::new(-0.0).unwrap());
+    let zeros = PhpType::union([positive.clone(), negative.clone()]);
+    super::replace_type(
+        &super::replace_type(ty, &positive, &zeros),
+        &negative,
+        &zeros,
+    )
+}
+
 pub fn float_operation(left: &PhpType, operator: &str, right: &PhpType) -> Option<PhpType> {
     use PhpType as P;
     if !matches!(left, P::FloatLiteral(_)) && !matches!(right, P::FloatLiteral(_)) {

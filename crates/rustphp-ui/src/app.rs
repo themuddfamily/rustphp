@@ -14131,6 +14131,7 @@ impl eframe::App for IdeApp {
         self.poll_php_quality();
         self.poll_php_web_validation();
         self.poll_php_commit();
+        self.cancel_stale_symfony_refresh();
         self.poll_symfony();
         self.symfony_console_ui(&ctx);
         self.poll_cms();
