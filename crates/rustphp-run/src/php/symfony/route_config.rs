@@ -94,12 +94,13 @@ impl Modifier {
                     } else {
                         &route.path
                     };
+                    let empty_suffix = suffix.is_empty();
                     route.path = format!(
                         "{}/{}",
                         prefix.trim_end_matches('/'),
                         suffix.trim_start_matches('/')
                     );
-                    if suffix.is_empty() {
+                    if empty_suffix {
                         route.path = prefix.trim_end_matches('/').to_string();
                     }
                 }
