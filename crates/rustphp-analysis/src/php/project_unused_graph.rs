@@ -652,7 +652,12 @@ impl<'a> Graph<'a> {
                     }
                 }
                 if let Some(new) = ast::NewExpr::cast(node.clone()) {
-                    if new.class().and_then(ast::Name::cast).is_none() {
+                    // A physical anonymous class is not dynamic class-name
+                    // dispatch: its creation/member edges are already captured
+                    // by anonymous_creation_edges and anonymous_dispatch.
+                    if new.class().is_none_or(|class| {
+                        !matches!(class.kind().node(), Some(N::Name | N::AnonymousClass))
+                    }) {
                         self.expose(owner, None, 1)?;
                     }
                     if new.class().is_some_and(|n| {
