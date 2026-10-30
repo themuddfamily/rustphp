@@ -3066,5 +3066,21 @@
   "Place the caret on a function, method or closure": "Platzieren Sie die Einfügemarke auf einer Funktion, Methode oder Closure",
   "Native PHP call hierarchy is partial; query limits were reached": "Die native PHP-Aufrufhierarchie ist unvollständig; die Abfragelimits wurden erreicht",
   "Dynamic or unresolved calls are omitted": "Dynamische oder nicht aufgelöste Aufrufe werden ausgelassen",
-  "PHP sources changed; refresh the call hierarchy": "PHP-Quelldateien wurden geändert; aktualisieren Sie die Aufrufhierarchie"
+  "PHP sources changed; refresh the call hierarchy": "PHP-Quelldateien wurden geändert; aktualisieren Sie die Aufrufhierarchie",
+  "Eloquent Entity Diagram": "Eloquent-Entitätsdiagramm",
+  "Model": "Modell",
+  "Pivot table": "Zwischentabelle",
+  "Through model": "Zwischenmodell",
+  "Morph type": "Polymorpher Typ",
+  "Show Eloquent Entity Diagram": "Eloquent-Entitätsdiagramm anzeigen",
+  "PHPDoc type references": "PHPDoc-Typreferenzen",
+  "String and callable references": "Zeichenfolgen- und Callable-Referenzen",
+  "Potential references (unresolved / ambiguous)": "Mögliche Referenzen (nicht aufgelöst / mehrdeutig)",
+  "Potential references are candidates, not proof of symbol identity.": "Mögliche Referenzen sind Kandidaten, kein Nachweis der Symbolidentität.",
+  "Potential reference search is incomplete.": "Die Suche nach möglichen Referenzen ist unvollständig.",
+  "Potential references": "Mögliche Referenzen",
+  "Unresolved receiver": "Nicht aufgelöster Empfänger",
+  "Ambiguous receiver": "Mehrdeutiger Empfänger",
+  "Unresolved callable": "Nicht aufgelöster Callable",
+  "Dynamic method name": "Dynamischer Methodenname"
 }

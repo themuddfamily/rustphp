@@ -3052,5 +3052,21 @@
   "Place the caret on a function, method or closure": "请将插入符放在函数、方法或闭包上",
   "Native PHP call hierarchy is partial; query limits were reached": "原生 PHP 调用层次结构仅包含部分结果；已达到查询限制",
   "Dynamic or unresolved calls are omitted": "已省略动态调用或未解析的调用",
-  "PHP sources changed; refresh the call hierarchy": "PHP 源代码已更改；请刷新调用层次结构"
+  "PHP sources changed; refresh the call hierarchy": "PHP 源代码已更改；请刷新调用层次结构",
+  "Eloquent Entity Diagram": "Eloquent 实体图",
+  "Model": "模型",
+  "Pivot table": "中间表",
+  "Through model": "中间模型",
+  "Morph type": "多态类型",
+  "Show Eloquent Entity Diagram": "显示 Eloquent 实体图",
+  "PHPDoc type references": "PHPDoc 类型引用",
+  "String and callable references": "字符串和可调用对象引用",
+  "Potential references (unresolved / ambiguous)": "潜在引用（未解析或有歧义）",
+  "Potential references are candidates, not proof of symbol identity.": "潜在引用只是候选项，并不能证明符号相同。",
+  "Potential reference search is incomplete.": "潜在引用搜索不完整。",
+  "Potential references": "潜在引用",
+  "Unresolved receiver": "未解析的接收对象",
+  "Ambiguous receiver": "有歧义的接收对象",
+  "Unresolved callable": "未解析的可调用对象",
+  "Dynamic method name": "动态方法名"
 }

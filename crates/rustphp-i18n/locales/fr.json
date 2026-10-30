@@ -3080,5 +3080,21 @@
   "Place the caret on a function, method or closure": "Placez le curseur sur une fonction, une méthode ou une fermeture",
   "Native PHP call hierarchy is partial; query limits were reached": "La hiérarchie des appels PHP native est partielle ; les limites de requête ont été atteintes",
   "Dynamic or unresolved calls are omitted": "Les appels dynamiques ou non résolus sont omis",
-  "PHP sources changed; refresh the call hierarchy": "Les sources PHP ont changé ; actualisez la hiérarchie des appels"
+  "PHP sources changed; refresh the call hierarchy": "Les sources PHP ont changé ; actualisez la hiérarchie des appels",
+  "Eloquent Entity Diagram": "Diagramme des entités Eloquent",
+  "Model": "Modèle",
+  "Pivot table": "Table pivot",
+  "Through model": "Modèle intermédiaire",
+  "Morph type": "Type polymorphe",
+  "Show Eloquent Entity Diagram": "Afficher le diagramme des entités Eloquent",
+  "PHPDoc type references": "Références de types PHPDoc",
+  "String and callable references": "Références de chaînes et d’objets appelables",
+  "Potential references (unresolved / ambiguous)": "Références potentielles (non résolues ou ambiguës)",
+  "Potential references are candidates, not proof of symbol identity.": "Les références potentielles sont des candidates, pas une preuve d’identité du symbole.",
+  "Potential reference search is incomplete.": "La recherche de références potentielles est incomplète.",
+  "Potential references": "Références potentielles",
+  "Unresolved receiver": "Récepteur non résolu",
+  "Ambiguous receiver": "Récepteur ambigu",
+  "Unresolved callable": "Élément appelable non résolu",
+  "Dynamic method name": "Nom de méthode dynamique"
 }
