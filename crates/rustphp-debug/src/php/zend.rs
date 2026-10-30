@@ -10,6 +10,9 @@
 //! for PHP 8.4 here, so the client is tested against a protocol-level fake
 //! engine (`tests` below), not a real one.
 
+#[path = "zend_breakpoints.rs"]
+mod breakpoint_wire;
+
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -60,6 +63,10 @@ pub mod msg {
 pub struct Writer(Vec<u8>);
 
 impl Writer {
+    pub fn short(mut self, value: u16) -> Self {
+        self.0.extend_from_slice(&value.to_be_bytes());
+        self
+    }
     pub fn int(mut self, v: i32) -> Self {
         self.0.extend_from_slice(&v.to_be_bytes());
         self
@@ -85,6 +92,11 @@ pub struct Reader<'a>(&'a [u8]);
 impl<'a> Reader<'a> {
     pub fn new(data: &'a [u8]) -> Self {
         Reader(data)
+    }
+    pub fn short(&mut self) -> Option<u16> {
+        let (head, rest) = self.0.split_first_chunk::<2>()?;
+        self.0 = rest;
+        Some(u16::from_be_bytes(*head))
     }
     pub fn int(&mut self) -> Option<i32> {
         let (head, rest) = self.0.split_first_chunk::<4>()?;
@@ -467,6 +479,7 @@ pub struct ZendBackend {
     next_frame_base: i64,
     events: VecDeque<BackendEvent>,
     stepping: Option<Resume>,
+    pause_requested: bool,
     ended: bool,
     /// The URL / script of the session (from the session-started message).
     pub script: String,
@@ -510,6 +523,7 @@ impl ZendBackend {
             next_frame_base: 1,
             events: VecDeque::new(),
             stepping: None,
+            pause_requested: false,
             ended: false,
             script: uri,
         };
@@ -702,14 +716,25 @@ impl ZendBackend {
                 } else {
                     0
                 };
-                let _file = fields.string();
-                let reason = match self.stepping.take() {
-                    Some(Resume::Continue) | None => "breakpoint",
-                    Some(_) => "step",
+                let location = breakpoint_wire::ready_location(&payload);
+                let previous_step = self.stepping.take();
+                let reason = if std::mem::take(&mut self.pause_requested) {
+                    "pause"
+                } else {
+                    match previous_step {
+                        Some(Resume::Continue) | None => "breakpoint",
+                        Some(_) => "step",
+                    }
                 };
                 self.events.push_back(BackendEvent::Stopped {
                     reason: reason.into(),
-                    description: None,
+                    description: Some(
+                        location
+                            .map(|location| format!("{}:{}", location.file, location.line))
+                            .unwrap_or_else(|| {
+                                "Zend stop location is malformed or unsupported".into()
+                            }),
+                    ),
                     text: None,
                 });
             }
@@ -717,13 +742,34 @@ impl ZendBackend {
                 category: "stdout".into(),
                 text: fields.string().unwrap_or_default(),
             }),
-            msg::PARSING_ERROR_NOTIFICATION | msg::DEBUGGER_ERROR_NOTIFICATION => {
+            msg::PARSING_ERROR_NOTIFICATION => {
+                // PDT ParsingErrorNotification: level, file, line, text.
+                // https://raw.githubusercontent.com/eclipse-pdt/pdt/763c2a80879ad9fc1c3f712efbb6da2998224179/plugins/org.eclipse.php.debug.core/src/org/eclipse/php/internal/debug/core/zend/debugger/messages/ParsingErrorNotification.java
                 let _ = fields.int();
                 let _ = fields.string();
                 let _ = fields.int();
                 self.events.push_back(BackendEvent::Output {
                     category: "stderr".into(),
-                    text: format!("{}\n", fields.string().unwrap_or_default()),
+                    text: format!(
+                        "{}\n",
+                        fields
+                            .string()
+                            .unwrap_or_else(|| "Malformed Zend parsing error notification".into())
+                    ),
+                });
+            }
+            msg::DEBUGGER_ERROR_NOTIFICATION => {
+                // PDT DebuggerErrorNotification has NO file or line fields.
+                // https://raw.githubusercontent.com/eclipse-pdt/pdt/763c2a80879ad9fc1c3f712efbb6da2998224179/plugins/org.eclipse.php.debug.core/src/org/eclipse/php/internal/debug/core/zend/debugger/messages/DebuggerErrorNotification.java
+                let _ = fields.int();
+                self.events.push_back(BackendEvent::Output {
+                    category: "stderr".into(),
+                    text: format!(
+                        "{}\n",
+                        fields
+                            .string()
+                            .unwrap_or_else(|| "Malformed Zend debugger error notification".into())
+                    ),
                 });
             }
             msg::SCRIPT_ENDED_NOTIFICATION | msg::CLOSE_SESSION_NOTIFICATION => self.end(),
@@ -747,6 +793,7 @@ impl DebugBackend for ZendBackend {
             evaluate_for_hovers: true,
             set_variable: true,
             completions: true,
+            conditional_breakpoints: true,
             ..Default::default()
         }
     }
@@ -759,17 +806,42 @@ impl DebugBackend for ZendBackend {
         path: &Path,
         requested: &[BreakpointRequest],
     ) -> Vec<BreakpointResult> {
+        let mut retained = Vec::new();
         for id in self.breakpoints.remove(path).unwrap_or_default() {
-            let _ = self.request(msg::CANCEL_BREAKPOINT_REQUEST, Writer::default().int(id));
+            let removed = self
+                .request(msg::CANCEL_BREAKPOINT_REQUEST, Writer::default().int(id))
+                .ok()
+                .is_some_and(|(_, payload)| {
+                    let mut fields = Reader::new(&payload);
+                    fields.int() == Some(0) && fields.0.is_empty()
+                });
+            if !removed {
+                retained.push(id);
+            }
+        }
+        if !retained.is_empty() {
+            self.breakpoints.insert(path.to_path_buf(), retained);
+            let message = "Zend Debugger did not confirm removal of previous breakpoints; replacement was not installed";
+            self.events.push_back(BackendEvent::Output {
+                category: "stderr".into(),
+                text: format!("{message}\n"),
+            });
+            return requested
+                .iter()
+                .map(|request| BreakpointResult {
+                    id: 0,
+                    verified: false,
+                    line: request.line,
+                    message: Some(message.into()),
+                })
+                .collect();
         }
         let remote = super::mapping::uri_to_path(&self.mapper.to_remote(path)).unwrap_or_default();
         let mut ids = Vec::new();
         let results = requested
             .iter()
             .map(|b| {
-                let unsupported = if b.condition.is_some() {
-                    Some("conditional breakpoints")
-                } else if b.hit_condition.is_some() {
+                let unsupported = if b.hit_condition.is_some() {
                     Some("hit-count breakpoints")
                 } else if b.log_message.is_some() {
                     Some("logpoints")
@@ -786,39 +858,35 @@ impl DebugBackend for ZendBackend {
                         )),
                     };
                 }
-                if b.line == 0 || b.line > i32::MAX as usize {
-                    return BreakpointResult {
-                        id: 0,
-                        verified: false,
-                        line: b.line,
-                        message: Some(
-                            "Invalid Zend Debugger breakpoint line; no breakpoint was installed"
-                                .into(),
-                        ),
+                let fields =
+                    match breakpoint_wire::line_fields(&remote, b.line, b.condition.as_deref()) {
+                        Ok(fields) => fields,
+                        Err(message) => {
+                            return BreakpointResult {
+                                id: 0,
+                                verified: false,
+                                line: b.line,
+                                message: Some(message),
+                            }
+                        }
                     };
-                }
-                // type 1 = line breakpoint, lifetime 2 = permanent.
-                let reply = self.request(
-                    msg::ADD_BREAKPOINT_REQUEST,
-                    Writer::default()
-                        .int(1)
-                        .int(2)
-                        .string(&remote)
-                        .int(b.line as i32),
-                );
+                // Native static condition (type 3) is evaluated by Zend itself.
+                // There is no adapter-side eval, stop filtering or auto-resume.
+                let reply = self.request(msg::ADD_BREAKPOINT_REQUEST, fields);
                 match reply {
                     Ok((_, payload)) => {
                         let mut fields = Reader::new(&payload);
                         let status = fields.int().unwrap_or(-1);
                         let id = fields.int().unwrap_or(0);
-                        if status == 0 {
+                        let verified = status == 0 && id >= 0;
+                        if verified {
                             ids.push(id);
                         }
                         BreakpointResult {
-                            id: i64::from(id),
-                            verified: status == 0,
+                            id: if verified { i64::from(id) } else { 0 },
+                            verified,
                             line: b.line,
-                            message: (status != 0).then(|| "rejected by the Zend Debugger".into()),
+                            message: (!verified).then(|| "rejected by the Zend Debugger".into()),
                         }
                     }
                     Err(error) => BreakpointResult {
@@ -853,6 +921,7 @@ impl DebugBackend for ZendBackend {
     fn resume(&mut self, how: Resume) -> anyhow::Result<()> {
         anyhow::ensure!(!self.ended, "the PHP script has finished");
         self.paused = false;
+        self.pause_requested = false;
         self.invalidate_handles();
         let kind = match how {
             Resume::Continue => msg::GO_REQUEST,
@@ -867,6 +936,7 @@ impl DebugBackend for ZendBackend {
 
     fn pause(&mut self) -> anyhow::Result<()> {
         self.send(msg::PAUSE_REQUEST, Writer::default())?;
+        self.pause_requested = true;
         Ok(())
     }
 
@@ -1242,18 +1312,21 @@ mod tests {
 
     /// A fake Zend Debugger engine speaking the protocol over a socket.
     fn fake_engine(port: u16, script: &str) -> std::thread::JoinHandle<Vec<u16>> {
-        fake_engine_scripted(port, script, None, VecDeque::new())
+        fake_engine_scripted(port, script, None, VecDeque::new(), None, 0)
     }
     fn fake_engine_scripted(
         port: u16,
         script: &str,
         recorded: Option<crossbeam_channel::Sender<String>>,
         mut replies: VecDeque<(i32, String)>,
+        wire: Option<crossbeam_channel::Sender<(u16, Vec<u8>)>>,
+        cancellation_status: i32,
     ) -> std::thread::JoinHandle<Vec<u16>> {
         let script = script.to_string();
         std::thread::spawn(move || {
             let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
             let mut seen = Vec::new();
+            let mut next_breakpoint = 77;
             let start = Writer::default()
                 .string(&script)
                 .string(&script)
@@ -1270,6 +1343,9 @@ mod tests {
             };
             while let Ok((kind, payload)) = read_message(&mut s) {
                 seen.push(kind);
+                if let Some(wire) = &wire {
+                    wire.send((kind, payload.clone())).unwrap();
+                }
                 let mut r = Reader::new(&payload);
                 if kind == msg::CLOSE_SESSION_NOTIFICATION {
                     break;
@@ -1280,11 +1356,59 @@ mod tests {
                         respond(&mut s, kind, id, Writer::default().int(PROTOCOL_ID))
                     }
                     msg::ADD_BREAKPOINT_REQUEST => {
-                        let (_t, _l, file, line) =
-                            (r.int(), r.int(), r.string().unwrap(), r.int().unwrap());
+                        let kind_bits = r.short().unwrap();
+                        let lifetime = r.short().unwrap();
+                        assert!(kind_bits == 1 || kind_bits == 3);
+                        assert_eq!(lifetime, 2);
+                        let condition = if kind_bits == 3 {
+                            Some(r.string().unwrap())
+                        } else {
+                            None
+                        };
+                        assert!(condition.as_ref().is_none_or(|value| !value.is_empty()));
+                        let (file, line) = (r.string().unwrap(), r.int().unwrap());
                         assert_eq!(file, script);
                         assert_eq!(line, 4);
-                        respond(&mut s, kind, id, Writer::default().int(0).int(77));
+                        assert!(r.0.is_empty());
+                        let status = if condition.as_deref() == Some("invalid syntax(") {
+                            1
+                        } else {
+                            0
+                        };
+                        respond(
+                            &mut s,
+                            kind,
+                            id,
+                            Writer::default().int(status).int(if status == 0 {
+                                next_breakpoint
+                            } else {
+                                -1
+                            }),
+                        );
+                        if status == 0 {
+                            next_breakpoint += 1;
+                        }
+                    }
+                    msg::CANCEL_BREAKPOINT_REQUEST => {
+                        assert!(r.int().unwrap() >= 77);
+                        respond(&mut s, kind, id, Writer::default().int(cancellation_status));
+                    }
+                    msg::PAUSE_REQUEST => {
+                        s.write_all(
+                            &Writer::default()
+                                .int(1)
+                                .string("native condition diagnostic")
+                                .message(msg::DEBUGGER_ERROR_NOTIFICATION),
+                        )
+                        .unwrap();
+                        s.write_all(
+                            &Writer::default()
+                                .string(&script)
+                                .int(4)
+                                .int(0)
+                                .message(msg::READY_NOTIFICATION),
+                        )
+                        .unwrap();
                     }
                     msg::START_REQUEST => {
                         respond(&mut s, kind, id, Writer::default().int(0));
@@ -1298,6 +1422,7 @@ mod tests {
                             &Writer::default()
                                 .string(&script)
                                 .int(4)
+                                .int(0)
                                 .message(msg::READY_NOTIFICATION),
                         )
                         .unwrap();
@@ -1364,6 +1489,36 @@ mod tests {
                             &Writer::default()
                                 .string(&script)
                                 .int(5)
+                                .int(0)
+                                .message(msg::READY_NOTIFICATION),
+                        )
+                        .unwrap();
+                    }
+                    msg::STEP_INTO_REQUEST => {
+                        // An incomplete READY must remain a visible stop.
+                        s.write_all(
+                            &Writer::default()
+                                .string(&script)
+                                .int(6)
+                                .message(msg::READY_NOTIFICATION),
+                        )
+                        .unwrap();
+                    }
+                    msg::STEP_OUT_REQUEST => {
+                        s.write_all(
+                            &Writer::default()
+                                .int(4)
+                                .string(&script)
+                                .int(7)
+                                .string("native parse diagnostic")
+                                .message(msg::PARSING_ERROR_NOTIFICATION),
+                        )
+                        .unwrap();
+                        s.write_all(
+                            &Writer::default()
+                                .string(&script)
+                                .int(7)
+                                .int(0)
                                 .message(msg::READY_NOTIFICATION),
                         )
                         .unwrap();
@@ -1428,6 +1583,8 @@ mod tests {
             "/fixture/script.php",
             Some(send),
             replies.into(),
+            None,
+            0,
         );
         let (stream, _) = listener.accept().unwrap();
         (
@@ -1436,13 +1593,37 @@ mod tests {
             recorded,
         )
     }
+    fn wire_fixture(
+        cancellation_status: i32,
+    ) -> (
+        ZendBackend,
+        std::thread::JoinHandle<Vec<u16>>,
+        crossbeam_channel::Receiver<(u16, Vec<u8>)>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (send, wire) = crossbeam_channel::unbounded();
+        let engine = fake_engine_scripted(
+            listener.local_addr().unwrap().port(),
+            "/fixture/script.php",
+            None,
+            VecDeque::new(),
+            Some(send),
+            cancellation_status,
+        );
+        let (stream, _) = listener.accept().unwrap();
+        (
+            ZendBackend::handshake(stream, PathMapper::default()).unwrap(),
+            engine,
+            wire,
+        )
+    }
     #[test]
     fn zend_rejects_unsupported_breakpoint_semantics_before_installation() {
         let (mut backend, engine) = connected_fixture();
         let requests = [
             BreakpointRequest {
                 line: 4,
-                condition: Some("$a>1".into()),
+                condition: Some("$a\0bad".into()),
                 ..Default::default()
             },
             BreakpointRequest {
@@ -1507,7 +1688,6 @@ mod tests {
         )
         .unwrap();
         for name in [
-            "supportsConditionalBreakpoints",
             "supportsHitConditionalBreakpoints",
             "supportsLogPoints",
             "supportsFunctionBreakpoints",
@@ -1518,6 +1698,7 @@ mod tests {
         assert_eq!(capabilities["supportsEvaluateForHovers"], true);
         assert_eq!(capabilities["supportsSetVariable"], true);
         assert_eq!(capabilities["supportsCompletionsRequest"], true);
+        assert_eq!(capabilities["supportsConditionalBreakpoints"], true);
         assert!(super::super::bridge::handle(
             "evaluate",
             &serde_json::json!({"expression":"$a", "frameId":2}),
@@ -2075,5 +2256,164 @@ class ZendArrayAccessProbe implements ArrayAccess {
             assert_eq!(result[name]["count"], 1);
             assert_eq!(result[name]["scratch_exists"], false);
         }
+    }
+    #[test]
+    fn native_conditions_use_pdt_wire_once_and_replace_only_acknowledged_breakpoints() {
+        let (mut backend, engine, wire) = wire_fixture(0);
+        let path = Path::new("/fixture/script.php");
+        let condition = "$seen++ > 1";
+        let installed = backend.set_breakpoints(
+            path,
+            &[BreakpointRequest {
+                line: 4,
+                condition: Some(condition.into()),
+                ..Default::default()
+            }],
+        );
+        assert!(installed[0].verified);
+        assert_eq!(installed[0].id, 77);
+        let replaced = backend.set_breakpoints(
+            path,
+            &[BreakpointRequest {
+                line: 4,
+                ..Default::default()
+            }],
+        );
+        assert!(replaced[0].verified);
+        assert_eq!(replaced[0].id, 78);
+        backend.set_breakpoints(path, &[]);
+        backend.disconnect(true);
+        engine.join().unwrap();
+        let wire: Vec<_> = wire.try_iter().collect();
+        let requests: Vec<_> = wire
+            .iter()
+            .filter(|(kind, _)| {
+                matches!(
+                    *kind,
+                    msg::ADD_BREAKPOINT_REQUEST | msg::CANCEL_BREAKPOINT_REQUEST
+                )
+            })
+            .collect();
+        assert_eq!(
+            requests.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
+            [21, 22, 21, 22]
+        );
+        let mut first = Reader::new(&requests[0].1);
+        assert!(first.int().unwrap() > 0);
+        assert_eq!(first.short(), Some(3));
+        assert_eq!(first.short(), Some(2));
+        assert_eq!(first.string().as_deref(), Some(condition));
+        assert_eq!(first.string().as_deref(), Some("/fixture/script.php"));
+        assert_eq!(first.int(), Some(4));
+        assert!(first.0.is_empty());
+        let mut plain = Reader::new(&requests[2].1);
+        plain.int();
+        assert_eq!(plain.short(), Some(1));
+        assert_eq!(plain.short(), Some(2));
+        assert_eq!(plain.string().as_deref(), Some("/fixture/script.php"));
+        assert_eq!(plain.int(), Some(4));
+        assert!(plain.0.is_empty());
+        assert!(wire
+            .iter()
+            .all(|(kind, _)| *kind != msg::EVAL_REQUEST && *kind != msg::GO_REQUEST));
+    }
+
+    #[test]
+    fn native_condition_replacement_does_not_hide_failed_cancellation_or_engine_rejection() {
+        let (mut backend, engine, wire) = wire_fixture(1);
+        let path = Path::new("/fixture/script.php");
+        assert!(
+            backend.set_breakpoints(
+                path,
+                &[BreakpointRequest {
+                    line: 4,
+                    condition: Some("$a > 1".into()),
+                    ..Default::default()
+                }]
+            )[0]
+            .verified
+        );
+        let replacement = backend.set_breakpoints(
+            path,
+            &[BreakpointRequest {
+                line: 4,
+                condition: Some("$a > 2".into()),
+                ..Default::default()
+            }],
+        );
+        assert!(!replacement[0].verified);
+        assert!(replacement[0]
+            .message
+            .as_deref()
+            .unwrap()
+            .contains("did not confirm removal"));
+        assert_eq!(backend.breakpoints[path], [77]);
+        backend.disconnect(true);
+        engine.join().unwrap();
+        assert_eq!(
+            wire.try_iter()
+                .filter(|(kind, _)| *kind == msg::ADD_BREAKPOINT_REQUEST)
+                .count(),
+            1
+        );
+        let (mut backend, engine, wire) = wire_fixture(0);
+        let rejected = backend.set_breakpoints(
+            path,
+            &[BreakpointRequest {
+                line: 4,
+                condition: Some("invalid syntax(".into()),
+                ..Default::default()
+            }],
+        );
+        assert!(!rejected[0].verified);
+        assert_eq!(rejected[0].id, 0);
+        backend.disconnect(true);
+        engine.join().unwrap();
+        assert_eq!(
+            wire.try_iter()
+                .filter(|(kind, _)| *kind == msg::ADD_BREAKPOINT_REQUEST)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn native_conditions_preserve_step_pause_errors_and_malformed_ready_without_auto_continue() {
+        let (mut backend, engine, wire) = wire_fixture(0);
+        backend.set_breakpoints(
+            Path::new("/fixture/script.php"),
+            &[BreakpointRequest {
+                line: 4,
+                condition: Some("$a > 1".into()),
+                ..Default::default()
+            }],
+        );
+        backend.configuration_done().unwrap();
+        let initial = wait(&mut backend);
+        assert!(initial.iter().any(|event| matches!(event, BackendEvent::Stopped { reason, description: Some(location), .. } if reason == "breakpoint" && location == "/fixture/script.php:4")));
+        backend.resume(Resume::StepOver).unwrap();
+        assert!(wait(&mut backend).iter().any(
+            |event| matches!(event, BackendEvent::Stopped { reason, .. } if reason == "step")
+        ));
+        backend.pause().unwrap();
+        let paused = wait(&mut backend);
+        assert!(paused.iter().any(
+            |event| matches!(event, BackendEvent::Stopped { reason, .. } if reason == "pause")
+        ));
+        assert!(paused.iter().any(|event| matches!(event, BackendEvent::Output { category, text } if category == "stderr" && text.contains("native condition diagnostic"))));
+        backend.resume(Resume::StepInto).unwrap();
+        assert!(wait(&mut backend).iter().any(|event| matches!(event, BackendEvent::Stopped { reason, description: Some(description), .. } if reason == "step" && description.contains("malformed"))));
+        backend.resume(Resume::StepOut).unwrap();
+        let parsing = wait(&mut backend);
+        assert!(parsing.iter().any(
+            |event| matches!(event, BackendEvent::Stopped { reason, .. } if reason == "step")
+        ));
+        assert!(parsing.iter().any(|event| matches!(event, BackendEvent::Output { category, text } if category == "stderr" && text.contains("native parse diagnostic"))));
+        backend.disconnect(true);
+        engine.join().unwrap();
+        let wire: Vec<_> = wire.try_iter().collect();
+        assert!(wire
+            .iter()
+            .all(|(kind, _)| *kind != msg::GO_REQUEST && *kind != msg::EVAL_REQUEST));
     }
 }
