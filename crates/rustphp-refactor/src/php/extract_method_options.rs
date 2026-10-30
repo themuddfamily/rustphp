@@ -421,10 +421,8 @@ fn alpha_match(
         {
             let a = &left.text()[1..];
             let b = &right.text()[1..];
-            if shared(a) || shared(b) || !renamed {
-                if a != b {
-                    return None;
-                }
+            if (shared(a) || shared(b) || !renamed) && a != b {
+                return None;
             }
             if names.get(a).is_some_and(|mapped| mapped != b)
                 || reverse.get(b).is_some_and(|mapped| mapped != a)

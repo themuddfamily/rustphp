@@ -396,14 +396,10 @@ pub fn potential_references(
                         candidates += 1;
                         let literal = bare_literal(&expression);
                         let ty = queries.expression_type(&expression);
-                        let matching =
-                            literal
-                                .as_ref()
-                                .map(|(s, _)| s.as_str())
-                                .or_else(|| match &ty {
-                                    Some(PhpType::StringLiteral(s)) => Some(s.as_str()),
-                                    _ => None,
-                                });
+                        let matching = literal.as_ref().map(|(s, _)| s.as_str()).or(match &ty {
+                            Some(PhpType::StringLiteral(s)) => Some(s.as_str()),
+                            _ => None,
+                        });
                         if !matching.is_some_and(|s| {
                             if *member_kind == MemberKind::Method {
                                 s.eq_ignore_ascii_case(name)

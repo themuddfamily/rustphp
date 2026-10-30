@@ -222,7 +222,7 @@ pub fn closure_to_method(
         .unwrap_or_default();
     let no_return = return_type
         .split(':')
-        .last()
+        .next_back()
         .is_some_and(|ty| matches!(ty.trim(), "void" | "never"));
     let mut args: Vec<String> = captures.iter().cloned().collect();
     args.extend(forwarded);
@@ -355,20 +355,19 @@ fn definite_bindings(
                     }
                 }
             }
-            Some(N::CatchClause) => {
+            Some(N::CatchClause)
                 if parent
                     .children()
                     .find(|node| kind(node) == Some(N::Block))
                     .as_ref()
-                    == Some(&current)
+                    == Some(&current) =>
+            {
+                if let Some(variable) = parent
+                    .children_with_tokens()
+                    .filter_map(|item| item.into_token())
+                    .find(|token| tkind(token) == T::Variable)
                 {
-                    if let Some(variable) = parent
-                        .children_with_tokens()
-                        .filter_map(|item| item.into_token())
-                        .find(|token| tkind(token) == T::Variable)
-                    {
-                        bound.insert(variable.text().to_string());
-                    }
+                    bound.insert(variable.text().to_string());
                 }
             }
             _ => {}

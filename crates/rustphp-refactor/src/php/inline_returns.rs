@@ -279,10 +279,7 @@ pub(super) fn expand(
                 .find(super::super::syntax::is_expr)
                 .ok_or("Missing call argument")?;
             let temp = fresh(used, "argument");
-            staged.push(format!(
-                "{temp} = ({});",
-                site_text[trimmed_range(&value)].to_string()
-            ));
+            staged.push(format!("{temp} = ({});", &site_text[trimmed_range(&value)]));
             let named = argument
                 .children()
                 .find(|node| kind(node) == Some(N::Identifier))
