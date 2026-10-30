@@ -4,6 +4,7 @@ use crate::a11y::AccessibleCombo;
 #[cfg(feature = "python")]
 use rustphp_search::usages::results::Scope;
 use rustphp_search::usages::results::{Group, Hit, Options, Session, View};
+use rustphp_settings::php_find_usages::NativePhpUsageOptions;
 use rustphp_settings::scopes::ScopeSelection;
 
 /// Scope chooser rows; the last one defers to the shared Settings → Scopes model.
@@ -31,12 +32,18 @@ struct Saved {
     session: Session,
     target: Option<Target>,
     options: Options,
+    php_options: Option<NativePhpUsageOptions>,
+    php_target_key: Option<super::php_navigation_ui::NativeTargetKey>,
+    php_partial: bool,
     scope_choice: usize,
     scope_paths: String,
     scope_selection: ScopeSelection,
 }
 pub(super) struct UsageUi {
     pub options: Options,
+    pub(super) php_options: Option<NativePhpUsageOptions>,
+    pub(super) php_target_key: Option<super::php_navigation_ui::NativeTargetKey>,
+    pub(super) php_partial: bool,
     pub target: Option<Target>,
     pub session: Session,
     pinned: Vec<Saved>,
@@ -67,6 +74,9 @@ impl Default for UsageUi {
     fn default() -> Self {
         Self {
             options: Options::default(),
+            php_options: None,
+            php_target_key: None,
+            php_partial: false,
             target: None,
             session: Session::default(),
             pinned: Vec::new(),
@@ -109,6 +119,9 @@ impl UsageUi {
                     session: self.session.clone(),
                     target: self.target.clone(),
                     options: self.options.clone(),
+                    php_options: self.php_options,
+                    php_target_key: self.php_target_key.clone(),
+                    php_partial: self.php_partial,
                     scope_choice: self.scope_choice,
                     scope_paths: self.scope_paths.clone(),
                     scope_selection: self.scope_selection.clone(),
@@ -121,10 +134,16 @@ impl UsageUi {
         self.store_active_pin();
         self.active_pin = None;
         self.searching = true;
+        self.php_options = None;
+        self.php_target_key = None;
+        self.php_partial = false;
     }
     pub(super) fn adopt(&mut self, title: String, hits: Vec<Hit>) {
         self.store_active_pin();
         self.active_pin = None;
+        self.php_options = None;
+        self.php_target_key = None;
+        self.php_partial = false;
         self.session = Session {
             title,
             hits,
@@ -132,6 +151,26 @@ impl UsageUi {
         };
         self.selected = None;
         self.row_focus = None;
+    }
+    fn activate_pin(&mut self, index: usize) -> bool {
+        if index >= self.pinned.len() {
+            return false;
+        }
+        self.store_active_pin();
+        let saved = self.pinned[index].clone();
+        self.session = saved.session;
+        self.target = saved.target;
+        self.options = saved.options;
+        self.php_options = saved.php_options;
+        self.php_target_key = saved.php_target_key;
+        self.php_partial = saved.php_partial;
+        self.scope_choice = saved.scope_choice;
+        self.scope_paths = saved.scope_paths;
+        self.scope_selection = saved.scope_selection;
+        self.selected = None;
+        self.row_focus = None;
+        self.active_pin = Some(index);
+        true
     }
     fn pin(&mut self) {
         self.store_active_pin();
@@ -143,6 +182,9 @@ impl UsageUi {
             session: self.session.clone(),
             target: self.target.clone(),
             options: self.options.clone(),
+            php_options: self.php_options,
+            php_target_key: self.php_target_key.clone(),
+            php_partial: self.php_partial,
             scope_choice: self.scope_choice,
             scope_paths: self.scope_paths.clone(),
             scope_selection: self.scope_selection.clone(),
@@ -151,6 +193,31 @@ impl UsageUi {
         self.active_pin = Some(self.pinned.len() - 1);
     }
 }
+fn native_php_usage_controls(ui: &mut egui::Ui, options: &mut NativePhpUsageOptions) -> bool {
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        changed |= ui
+            .checkbox(
+                &mut options.docs,
+                crate::i18n::tr_static("PHPDoc type references"),
+            )
+            .changed();
+        changed |= ui
+            .checkbox(
+                &mut options.strings,
+                crate::i18n::tr_static("String and callable references"),
+            )
+            .changed();
+        changed |= ui
+            .checkbox(
+                &mut options.potential,
+                crate::i18n::tr_static("Potential references (unresolved / ambiguous)"),
+            )
+            .changed();
+    });
+    changed
+}
+
 impl IdeApp {
     pub(super) fn open_usage_settings(&mut self) {
         self.usage_ui.settings = true;
@@ -251,49 +318,18 @@ impl IdeApp {
             }
             return;
         }
-        if target.path.extension().is_some_and(|ext| ext == "php") {
-            // PHP results come from the native PHP symbol graph, not Analysis.
-            // Re-run at the original symbol without moving the editor's caret.
-            let Some(i) = self.tab_of(&target.path) else {
-                self.set_status("Open the PHP search source before re-running Find Usages");
-                return;
-            };
-            let Some(model) = self.php_project_model() else {
-                self.set_status("Search source no longer exists");
-                return;
-            };
-            let view = match self.php_projected_workspace(&model) {
-                Ok(view) => view,
-                Err(error) => {
-                    self.set_status(error);
-                    return;
-                }
-            };
-            if view
-                .offset(&target.path, target.offset)
-                .and_then(|offset| {
-                    rustphp_refactor::php::occurrences::symbol_at(
-                        &view.ws(),
-                        &target.path,
-                        offset,
-                        true,
-                    )
-                })
-                .is_none_or(|symbol| symbol.name() != target.name)
-            {
+        if let Some(options) = self.usage_ui.php_options {
+            // Use the original projected/native target and search-local options;
+            // neither active tab nor any editor's caret needs to move.
+            let Some(key) = self.usage_ui.php_target_key.clone() else {
                 self.set_status("Search target changed; invoke Find Usages on the symbol again");
                 return;
-            }
-            let previous = self.active;
-            let carets = self.tabs[i].state.carets.clone();
-            self.active = Some(i);
-            self.tabs[i]
-                .state
-                .set_carets(vec![crate::editor::Caret::at(target.offset)]);
-            let found = self.php_native_find_usages();
-            self.tabs[i].state.set_carets(carets);
-            self.active = previous;
-            if !found {
+            };
+            let pin = self.usage_ui.active_pin;
+            if self.php_native_find_usages_at(&target.path, target.offset, Some(&key), options) {
+                self.usage_ui.active_pin = pin;
+                self.usage_ui.store_active_pin();
+            } else {
                 self.set_status("Search target changed; invoke Find Usages on the symbol again");
             }
             return;
@@ -340,6 +376,7 @@ impl IdeApp {
         }
         let mut state = std::mem::take(&mut self.usage_ui);
         let mut rerun = false;
+        let mut php_options_changed = None;
         let mut navigate = None;
         let mut export_error = None;
         ui.horizontal_wrapped(|ui| {
@@ -363,6 +400,12 @@ impl IdeApp {
             ui.checkbox(&mut state.follow_to, "Autoscroll to source");
             ui.checkbox(&mut state.follow_from, "Autoscroll from source");
         });
+        if state.php_partial {
+            ui.colored_label(
+                self.theme.warning,
+                crate::i18n::tr_static("Potential reference search is incomplete."),
+            );
+        }
         let mut select_pin = None;
         let mut close_pin = None;
         let mut close_others = None;
@@ -428,17 +471,7 @@ impl IdeApp {
             close_pin = None;
         }
         if let Some(index) = select_pin {
-            state.store_active_pin();
-            let saved = state.pinned[index].clone();
-            state.session = saved.session;
-            state.target = saved.target;
-            state.options = saved.options;
-            state.scope_choice = saved.scope_choice;
-            state.scope_paths = saved.scope_paths;
-            state.scope_selection = saved.scope_selection;
-            state.selected = None;
-            state.row_focus = None;
-            state.active_pin = Some(index);
+            state.activate_pin(index);
             self.usages_title = state.session.title.clone();
             self.usages = state
                 .session
@@ -462,6 +495,10 @@ impl IdeApp {
         }
         if state.settings {
             ui.group(|ui| {
+                if let Some(options) = &mut state.php_options {
+                    if native_php_usage_controls(ui, options) { php_options_changed = Some(*options); }
+                    ui.small(crate::i18n::tr_static("Potential references are candidates, not proof of symbol identity."));
+                } else {
                 ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut state.options.usages, "Usages");
                     ui.checkbox(&mut state.options.implementing, "Implementing classes");
@@ -481,6 +518,7 @@ impl IdeApp {
                 });
                 if matches!(state.scope_choice, 2 | 4) { ui.label("Directory / custom files or directories, separated by semicolons (relative to project):"); ui.text_edit_singleline(&mut state.scope_paths); }
                 ui.small("Dynamic and text occurrences are candidates, not proof that two symbols have the same owner.");
+                }
                 ui.horizontal(|ui| { ui.label("Export file:"); ui.text_edit_singleline(&mut state.export_path); if ui.button("Write TSV file").clicked() {
                     let root = self.project.as_ref().map(|project| project.root.as_path()).unwrap_or(Path::new(""));
                     let path = PathBuf::from(&state.export_path); let path = if path.is_absolute() { path } else { root.join(path) };
@@ -577,6 +615,27 @@ impl IdeApp {
             )
             .into_iter()
             .collect();
+        if state.php_options.is_some() {
+            let mut potential = Vec::new();
+            for (_, indices) in &mut groups {
+                indices.retain(|index| {
+                    let hit = &state.session.hits[*index];
+                    if hit.usage.dynamic && hit.class == "Potential references" {
+                        potential.push(*index);
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+            groups.retain(|(_, indices)| !indices.is_empty());
+            if !potential.is_empty() {
+                groups.push((
+                    crate::i18n::tr_static("Potential references").into(),
+                    potential,
+                ));
+            }
+        }
         if state.reverse {
             groups.reverse();
         }
@@ -614,7 +673,7 @@ impl IdeApp {
                                 let hit = &state.session.hits[index];
                                 let usage = &hit.usage;
                                 let mut included = !state.session.is_excluded(index);
-                                let label = format!(
+                                let mut label = format!(
                                     "{} {}:{}:{}  {}",
                                     hit.kind.label(),
                                     usage.path.file_name().unwrap_or_default().to_string_lossy(),
@@ -622,6 +681,9 @@ impl IdeApp {
                                     usage.column + 1,
                                     usage.line_text.trim()
                                 );
+                                if usage.dynamic && hit.class == "Potential references" {
+                                    label.push_str(&format!(" [{}]", hit.module));
+                                }
                                 let path = usage.path.clone();
                                 let range = usage.range;
                                 let line = usage.line;
@@ -730,7 +792,14 @@ impl IdeApp {
         if let Some(status) = export_error {
             self.set_status(status);
         }
-        if rerun {
+        if let Some(options) = php_options_changed {
+            self.settings.php_find_usages = options;
+            let persisted = self.settings.save();
+            self.rerun_usages();
+            if let Err(error) = persisted {
+                self.set_status(format!("PHP Find Usages options changed for this session; cannot save settings: {error}"));
+            }
+        } else if rerun {
             self.rerun_usages();
         }
         if let Some((path, range)) = navigate {
@@ -1139,3 +1208,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "php_usage_options_tests.rs"]
+mod php_usage_options_tests;
