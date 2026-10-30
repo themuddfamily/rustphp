@@ -298,3 +298,16 @@ fn static_closures_do_not_capture_this_and_reference_results_keep_markers() {
     let reference = ty(&db, code, "$reference;");
     assert!(reference.callable_signature().unwrap().by_ref);
 }
+
+#[test]
+fn reference_capture_results_are_not_creation_time_snapshots() {
+    let code = "<?php $captured='before';$snapshot=function()use($captured){return $captured;};$reference=function()use(&$captured){return $captured;};$written=function()use(&$captured){$captured=7;return $captured;};$declared=function()use(&$captured):string{return $captured;};$captured=12;$snapshotResult=$snapshot();$snapshotResult;$referenceResult=$reference();$referenceResult;$writtenResult=$written();$writtenResult;$declaredResult=$declared();$declaredResult;";
+    let db = database(code);
+    assert_eq!(
+        ty(&db, code, "$snapshotResult;"),
+        PhpType::StringLiteral("before".into())
+    );
+    assert_eq!(ty(&db, code, "$referenceResult;"), PhpType::Mixed);
+    assert_eq!(ty(&db, code, "$writtenResult;"), PhpType::IntLiteral(7));
+    assert_eq!(ty(&db, code, "$declaredResult;"), PhpType::String);
+}

@@ -67,7 +67,11 @@ impl Analyzer<'_> {
                             (variable.text_range(), capture.syntax().kind().raw()),
                             ty.clone(),
                         );
-                        inner.insert(name, ty);
+                        // A reference capture observes the cell at invocation,
+                        // not its value when the closure object is created.
+                        // Keep the creation-site binding/type above, but do not
+                        // freeze that unproven value into the callable result.
+                        inner.insert(name, if by_ref { PhpType::Mixed } else { ty });
                     }
                 }
                 inner
