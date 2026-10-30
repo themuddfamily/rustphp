@@ -192,7 +192,15 @@ pub(super) struct Removal {
 /// https://www.php.net/manual/en/migration80.incompatible.php
 /// The configuration pages record defaults and access levels.
 pub(super) const REMOVALS: &[Removal] = &[
-    Removal {name:"disable_classes",first_unsupported:80500,default:"",access:"system",extension:"Core",doc:"Disables named classes; removed in PHP 8.5.",source:"https://php.net/disable-classes"},
+    Removal {
+        name: "disable_classes",
+        first_unsupported: 80500,
+        default: "",
+        access: "system",
+        extension: "Core",
+        doc: "Disables named classes; removed in PHP 8.5.",
+        source: "https://php.net/disable-classes",
+    },
     Removal {
         name: "track_errors",
         first_unsupported: 80000,
@@ -211,19 +219,123 @@ pub(super) const REMOVALS: &[Removal] = &[
         doc: "Overload byte-string functions with mbstring variants (deprecated in PHP 7.2; removed in PHP 8.0).",
         source: "https://www.php.net/manual/en/mbstring.configuration.php#ini.mbstring.func-overload",
     },
-    Removal {name:"opcache.fast_shutdown",first_unsupported:70200,default:"0",access:"system",extension:"opcache",doc:"Historical PHP directive; removed in PHP 7.2.",source:"https://www.php.net/manual/en/ini.list.php"},
-    Removal {name:"opcache.inherited_hack",first_unsupported:70300,default:"1",access:"system",extension:"opcache",doc:"Historical PHP directive; removed in PHP 7.3.",source:"https://www.php.net/manual/en/ini.list.php"},
-    Removal {name:"opcache.consistency_checks",first_unsupported:80300,default:"0",access:"all",extension:"opcache",doc:"Historical PHP directive; removed in PHP 8.3.",source:"https://www.php.net/manual/en/ini.list.php"},
-    Removal {name:"log_errors_max_len",first_unsupported:80100,default:"1024",access:"all",extension:"Core",doc:"Historical PHP directive; removed in PHP 8.1.",source:"https://www.php.net/manual/en/ini.list.php"},
-    Removal {name:"opcache.load_comments",first_unsupported:70000,default:"1",access:"all",extension:"opcache",doc:"Historical PHP directive; removed in PHP 7.0.",source:"https://www.php.net/manual/en/ini.list.php"},
-    Removal {name:"assert.quiet_eval",first_unsupported:80000,default:"0",access:"all",extension:"standard",doc:"Historical PHP directive; removed in PHP 8.0.",source:"https://www.php.net/manual/en/ini.list.php"},
-    Removal {name:"mysqli.reconnect",first_unsupported:80200,default:"0",access:"system",extension:"mysqli",doc:"Historical PHP directive; removed in PHP 8.2.",source:"https://www.php.net/manual/en/ini.list.php"},
-    Removal {name:"mysqlnd.fetch_data_copy",first_unsupported:80100,default:"0",access:"all",extension:"mysqlnd",doc:"Historical PHP directive; removed in PHP 8.1.",source:"https://www.php.net/manual/en/ini.list.php"},
-    Removal {name:"session.hash_function",first_unsupported:70100,default:"0",access:"all",extension:"session",doc:"Historical PHP directive; removed in PHP 7.1.",source:"https://www.php.net/manual/en/ini.list.php"},
-    Removal {name:"session.hash_bits_per_character",first_unsupported:70100,default:"4",access:"all",extension:"session",doc:"Historical PHP directive; removed in PHP 7.1.",source:"https://www.php.net/manual/en/ini.list.php"},
-    Removal {name:"session.entropy_file",first_unsupported:70100,default:"",access:"all",extension:"session",doc:"Historical PHP directive; removed in PHP 7.1.",source:"https://www.php.net/manual/en/ini.list.php"},
-    Removal {name:"session.entropy_length",first_unsupported:70100,default:"0",access:"all",extension:"session",doc:"Historical PHP directive; removed in PHP 7.1.",source:"https://www.php.net/manual/en/ini.list.php"},
-    Removal {name:"sql.safe_mode",first_unsupported:70200,default:"0",access:"system",extension:"standard",doc:"Historical PHP directive; removed in PHP 7.2.",source:"https://www.php.net/manual/en/ini.list.php"},
+    Removal {
+        name: "opcache.fast_shutdown",
+        first_unsupported: 70200,
+        default: "0",
+        access: "system",
+        extension: "opcache",
+        doc: "Historical PHP directive; removed in PHP 7.2.",
+        source: "https://www.php.net/manual/en/ini.list.php",
+    },
+    Removal {
+        name: "opcache.inherited_hack",
+        first_unsupported: 70300,
+        default: "1",
+        access: "system",
+        extension: "opcache",
+        doc: "Historical PHP directive; removed in PHP 7.3.",
+        source: "https://www.php.net/manual/en/ini.list.php",
+    },
+    Removal {
+        name: "opcache.consistency_checks",
+        first_unsupported: 80300,
+        default: "0",
+        access: "all",
+        extension: "opcache",
+        doc: "Historical PHP directive; removed in PHP 8.3.",
+        source: "https://www.php.net/manual/en/ini.list.php",
+    },
+    Removal {
+        name: "log_errors_max_len",
+        first_unsupported: 80100,
+        default: "1024",
+        access: "all",
+        extension: "Core",
+        doc: "Historical PHP directive; removed in PHP 8.1.",
+        source: "https://www.php.net/manual/en/ini.list.php",
+    },
+    Removal {
+        name: "opcache.load_comments",
+        first_unsupported: 70000,
+        default: "1",
+        access: "all",
+        extension: "opcache",
+        doc: "Historical PHP directive; removed in PHP 7.0.",
+        source: "https://www.php.net/manual/en/ini.list.php",
+    },
+    Removal {
+        name: "assert.quiet_eval",
+        first_unsupported: 80000,
+        default: "0",
+        access: "all",
+        extension: "standard",
+        doc: "Historical PHP directive; removed in PHP 8.0.",
+        source: "https://www.php.net/manual/en/ini.list.php",
+    },
+    Removal {
+        name: "mysqli.reconnect",
+        first_unsupported: 80200,
+        default: "0",
+        access: "system",
+        extension: "mysqli",
+        doc: "Historical PHP directive; removed in PHP 8.2.",
+        source: "https://www.php.net/manual/en/ini.list.php",
+    },
+    Removal {
+        name: "mysqlnd.fetch_data_copy",
+        first_unsupported: 80100,
+        default: "0",
+        access: "all",
+        extension: "mysqlnd",
+        doc: "Historical PHP directive; removed in PHP 8.1.",
+        source: "https://www.php.net/manual/en/ini.list.php",
+    },
+    Removal {
+        name: "session.hash_function",
+        first_unsupported: 70100,
+        default: "0",
+        access: "all",
+        extension: "session",
+        doc: "Historical PHP directive; removed in PHP 7.1.",
+        source: "https://www.php.net/manual/en/ini.list.php",
+    },
+    Removal {
+        name: "session.hash_bits_per_character",
+        first_unsupported: 70100,
+        default: "4",
+        access: "all",
+        extension: "session",
+        doc: "Historical PHP directive; removed in PHP 7.1.",
+        source: "https://www.php.net/manual/en/ini.list.php",
+    },
+    Removal {
+        name: "session.entropy_file",
+        first_unsupported: 70100,
+        default: "",
+        access: "all",
+        extension: "session",
+        doc: "Historical PHP directive; removed in PHP 7.1.",
+        source: "https://www.php.net/manual/en/ini.list.php",
+    },
+    Removal {
+        name: "session.entropy_length",
+        first_unsupported: 70100,
+        default: "0",
+        access: "all",
+        extension: "session",
+        doc: "Historical PHP directive; removed in PHP 7.1.",
+        source: "https://www.php.net/manual/en/ini.list.php",
+    },
+    Removal {
+        name: "sql.safe_mode",
+        first_unsupported: 70200,
+        default: "0",
+        access: "system",
+        extension: "standard",
+        doc: "Historical PHP directive; removed in PHP 7.2.",
+        source: "https://www.php.net/manual/en/ini.list.php",
+    },
 ];
 
 pub(super) fn first_unsupported(name: &str) -> Option<u32> {
@@ -259,12 +371,60 @@ pub(super) struct Addition {
     pub source: &'static str,
 }
 pub(super) const ADDITIONS: &[Addition] = &[
-    Addition { name:"fatal_error_backtraces", minimum:80500, default:"1", access:"all", extension:"Core", doc:"Include backtraces in fatal errors (PHP 8.5+).", source:"https://www.php.net/manual/en/errorfunc.configuration.php#ini.fatal-error-backtraces" },
-    Addition { name:"max_memory_limit", minimum:80500, default:"-1", access:"system", extension:"Core", doc:"Startup-only ceiling for memory_limit, including subsequent runtime changes; -1 leaves it unlimited (PHP 8.5+).", source:"https://www.php.net/manual/en/ini.core.php#ini.max-memory-limit" },
-    Addition { name:"opcache.file_cache_read_only", minimum:80500, default:"0", access:"system", extension:"opcache", doc:"Read an existing OPcache file cache without writing cache files (PHP 8.5+).", source:"https://www.php.net/manual/en/migration85.other-changes.php" },
-    Addition { name:"fastcgi.script_path_encoded", minimum:80500, default:"1", access:"system", extension:"Core", doc:"PHP-FPM: keep an encoded script path instead of URL-decoding it (PHP 8.5+).", source:"https://raw.githubusercontent.com/php/php-src/php-8.5.0/sapi/fpm/fpm/fpm_main.c" },
-    Addition { name:"memory_hard_limit_percent", minimum:80235, default:"", access:"all", extension:"Core", doc:"Hard allocation ceiling as a percentage of memory_limit: at least 100, or -1 for the automatic default. Available from PHP 8.2.35, 8.3.36, 8.4.27 and 8.5.12; unset uses the engine's automatic limit.", source:"https://www.php.net/manual/en/ini.core.php#ini.memory-hard-limit-percent" },
-    Addition {name:"session.cookie_partitioned",minimum:80500,default:"0",access:"all",extension:"session",doc:"Mark the session cookie as partitioned (PHP 8.5+).",source:"https://www.php.net/manual/en/session.configuration.php#ini.session.cookie-partitioned"},
+    Addition {
+        name: "fatal_error_backtraces",
+        minimum: 80500,
+        default: "1",
+        access: "all",
+        extension: "Core",
+        doc: "Include backtraces in fatal errors (PHP 8.5+).",
+        source: "https://www.php.net/manual/en/errorfunc.configuration.php#ini.fatal-error-backtraces",
+    },
+    Addition {
+        name: "max_memory_limit",
+        minimum: 80500,
+        default: "-1",
+        access: "system",
+        extension: "Core",
+        doc: "Startup-only ceiling for memory_limit, including subsequent runtime changes; -1 leaves it unlimited (PHP 8.5+).",
+        source: "https://www.php.net/manual/en/ini.core.php#ini.max-memory-limit",
+    },
+    Addition {
+        name: "opcache.file_cache_read_only",
+        minimum: 80500,
+        default: "0",
+        access: "system",
+        extension: "opcache",
+        doc: "Read an existing OPcache file cache without writing cache files (PHP 8.5+).",
+        source: "https://www.php.net/manual/en/migration85.other-changes.php",
+    },
+    Addition {
+        name: "fastcgi.script_path_encoded",
+        minimum: 80500,
+        default: "1",
+        access: "system",
+        extension: "Core",
+        doc: "PHP-FPM: keep an encoded script path instead of URL-decoding it (PHP 8.5+).",
+        source: "https://raw.githubusercontent.com/php/php-src/php-8.5.0/sapi/fpm/fpm/fpm_main.c",
+    },
+    Addition {
+        name: "memory_hard_limit_percent",
+        minimum: 80235,
+        default: "",
+        access: "all",
+        extension: "Core",
+        doc: "Hard allocation ceiling as a percentage of memory_limit: at least 100, or -1 for the automatic default. Available from PHP 8.2.35, 8.3.36, 8.4.27 and 8.5.12; unset uses the engine's automatic limit.",
+        source: "https://www.php.net/manual/en/ini.core.php#ini.memory-hard-limit-percent",
+    },
+    Addition {
+        name: "session.cookie_partitioned",
+        minimum: 80500,
+        default: "0",
+        access: "all",
+        extension: "session",
+        doc: "Mark the session cookie as partitioned (PHP 8.5+).",
+        source: "https://www.php.net/manual/en/session.configuration.php#ini.session.cookie-partitioned",
+    },
 ];
 /// Patch backports cannot be represented by a single monotonically increasing
 /// minimum: 8.4.0 is newer than 8.3.36 but lacks this directive.
@@ -303,16 +463,42 @@ pub(super) fn minimum_for(name: &str, current: u32) -> Option<u32> {
 /// deprecation guides. Conditional/nondefault deprecations are separate notes.
 pub(super) fn deprecation(name: &str, current: Option<u32>) -> Option<&'static str> {
     let version = current?;
-    let (since,note)=match name {
-        "iconv.input_encoding"|"iconv.output_encoding"|"iconv.internal_encoding"|"mbstring.http_input"|"mbstring.http_output"|"mbstring.internal_encoding" => (50600,"Deprecated in PHP 5.6: use the core input/output encoding or default_charset settings instead."),
-        "track_errors"|"mbstring.func_overload" => (70200,"Deprecated in PHP 7.2; removed in PHP 8.0."),
-        "allow_url_include" => (70400,"Deprecated in PHP 7.4: avoid URL-based includes."),
-        "filter.default" => (80100,"Deprecated in PHP 8.1: filter input explicitly instead."),
-        "auto_detect_line_endings" => (80100,"Deprecated in PHP 8.1: normalize line endings explicitly."),
-        "assert.active"|"assert.bail"|"assert.warning"|"assert.callback"|"assert.exception" => (80300,"Deprecated in PHP 8.3: configure assertions with zend.assertions instead."),
-        "report_memleaks" => (80500,"Deprecated in PHP 8.5: the report_memleaks configuration directive is deprecated."),
-        "intl.error_level" => (80500,"Deprecated in PHP 8.5: check Intl errors explicitly or use intl.use_exceptions."),
-        _=>return None,
+    let (since, note) = match name {
+        "iconv.input_encoding"
+        | "iconv.output_encoding"
+        | "iconv.internal_encoding"
+        | "mbstring.http_input"
+        | "mbstring.http_output"
+        | "mbstring.internal_encoding" => (
+            50600,
+            "Deprecated in PHP 5.6: use the core input/output encoding or default_charset settings instead.",
+        ),
+        "track_errors" | "mbstring.func_overload" => {
+            (70200, "Deprecated in PHP 7.2; removed in PHP 8.0.")
+        }
+        "allow_url_include" => (70400, "Deprecated in PHP 7.4: avoid URL-based includes."),
+        "filter.default" => (
+            80100,
+            "Deprecated in PHP 8.1: filter input explicitly instead.",
+        ),
+        "auto_detect_line_endings" => (
+            80100,
+            "Deprecated in PHP 8.1: normalize line endings explicitly.",
+        ),
+        "assert.active" | "assert.bail" | "assert.warning" | "assert.callback"
+        | "assert.exception" => (
+            80300,
+            "Deprecated in PHP 8.3: configure assertions with zend.assertions instead.",
+        ),
+        "report_memleaks" => (
+            80500,
+            "Deprecated in PHP 8.5: the report_memleaks configuration directive is deprecated.",
+        ),
+        "intl.error_level" => (
+            80500,
+            "Deprecated in PHP 8.5: check Intl errors explicitly or use intl.use_exceptions.",
+        ),
+        _ => return None,
     };
     (version >= since).then_some(note)
 }
@@ -327,7 +513,18 @@ pub(super) fn default_value(name: &str, current: Option<u32>) -> Option<&'static
     Some(match name {
         "register_argc_argv" if version >= 80500 => "0",
         "serialize_precision" if version < 70100 => "17",
-        "display_startup_errors" | "assert.exception" if version < 80000 => "0",
+        // The bundled CLI-generated catalog records 0; select the pinned
+        // upstream core default explicitly instead of inheriting that value.
+        // php-src php-8.0.0/main/main.c and php-8.4.26/main/main.c:
+        // STD_PHP_INI_BOOLEAN("display_startup_errors", "1", ...).
+        "display_startup_errors" => {
+            if version < 80000 {
+                "0"
+            } else {
+                "1"
+            }
+        }
+        "assert.exception" if version < 80000 => "0",
         "date.sunrise_zenith" | "date.sunset_zenith" if version < 80000 => "90.583333",
         "session.cookie_secure" | "session.cookie_httponly" if version < 70200 => "",
         "url_rewriter.tags" if version < 70100 => "a=href,area=href,frame=src,form=,fieldset=",
@@ -366,14 +563,33 @@ pub(super) fn access(name: &str, current: Option<u32>) -> Option<&'static str> {
 pub(super) fn lifecycle_note(name: &str, current: Option<u32>) -> Option<&'static str> {
     let version = current?;
     match name {
-        "log_errors_max_len" if (80000..80100).contains(&version)=>Some("This directive has no effect in PHP 8.0; removed in PHP 8.1."),
-        "opcache.consistency_checks" if version/100==801 && version>=80118 || version/100==802 && version>=80205 => Some("This directive is disabled in this PHP release; removed in PHP 8.3."),
-        "register_argc_argv" if version>=80500=>Some("PHP 8.5 deprecates deriving argc/argv from a query string for non-CLI SAPIs; CLI argument handling is unchanged."),
-        "session.use_only_cookies" if version>=80400=>Some("PHP 8.4 deprecates disabling this setting."),
-        "session.use_trans_sid" if version>=80400=>Some("PHP 8.4 deprecates enabling this setting."),
-        "session.referer_check"|"session.trans_sid_hosts" if version>=80400=>Some("PHP 8.4 deprecates setting a non-empty value."),
-        "session.sid_length"|"session.sid_bits_per_character"|"session.trans_sid_tags" if version>=80400=>Some("PHP 8.4 deprecates changing this setting from its default."),
-        _=>None,
+        "log_errors_max_len" if (80000..80100).contains(&version) => {
+            Some("This directive has no effect in PHP 8.0.")
+        }
+        "opcache.consistency_checks"
+            if version / 100 == 801 && version >= 80118
+                || version / 100 == 802 && version >= 80205 =>
+        {
+            Some("This directive is disabled in this PHP release.")
+        }
+        "register_argc_argv" if version >= 80500 => Some(
+            "PHP 8.5 deprecates deriving argc/argv from a query string for non-CLI SAPIs; CLI argument handling is unchanged.",
+        ),
+        "session.use_only_cookies" if version >= 80400 => {
+            Some("PHP 8.4 deprecates disabling this setting.")
+        }
+        "session.use_trans_sid" if version >= 80400 => {
+            Some("PHP 8.4 deprecates enabling this setting.")
+        }
+        "session.referer_check" | "session.trans_sid_hosts" if version >= 80400 => {
+            Some("PHP 8.4 deprecates setting a non-empty value.")
+        }
+        "session.sid_length" | "session.sid_bits_per_character" | "session.trans_sid_tags"
+            if version >= 80400 =>
+        {
+            Some("PHP 8.4 deprecates changing this setting from its default.")
+        }
+        _ => None,
     }
 }
 
