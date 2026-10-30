@@ -432,7 +432,7 @@ pub(super) fn generalize_consumers(
         let snapshot = ws
             .text(path)
             .ok_or("Cannot snapshot an interface consumer")?;
-        if root.text().to_string() != snapshot.as_ref() {
+        if root.text() != snapshot.as_ref() {
             return Err("An interface consumer changed while planning".into());
         }
         for node in root

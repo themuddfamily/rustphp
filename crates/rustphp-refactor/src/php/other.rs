@@ -811,7 +811,7 @@ pub fn extract_type_with_options(
         return Err("Fix source syntax errors before interface extraction".into());
     }
     let root = parse.syntax_node();
-    if root.text().to_string() != text.as_ref() {
+    if root.text() != text.as_ref() {
         return Err("The source changed while planning extraction".into());
     }
     let class = significant_token_at(&root, offset)

@@ -107,11 +107,11 @@ pub fn encapsulate_field(
     if !parsed.ok() {
         return Err("Fix declaration syntax errors before encapsulating".into());
     }
-    if parsed.syntax_node().text().to_string() != text.as_ref()
+    if parsed.syntax_node().text() != text.as_ref()
         || class_syntax
             .ancestors()
             .last()
-            .is_none_or(|root| root.text().to_string() != text.as_ref())
+            .is_none_or(|root| root.text() != text.as_ref())
     {
         return Err("The declaring PHP buffer changed while planning".into());
     }
@@ -235,7 +235,7 @@ pub fn encapsulate_field(
             continue;
         };
         let root = parse.syntax_node();
-        if root.text().to_string() != code.as_ref() {
+        if root.text() != code.as_ref() {
             return Err("A PHP buffer changed while planning".into());
         }
         if snapshots
@@ -1283,8 +1283,7 @@ fn mutation_captures(action: &Action, temporary: &str) -> Result<BTreeSet<String
                 ast::AssignExpr::cast(n)
                     .and_then(|a| a.target())
                     .is_some_and(|n| {
-                        kind(n.syntax()) == Some(N::Variable)
-                            && n.syntax().text().to_string() == name
+                        kind(n.syntax()) == Some(N::Variable) && n.syntax().text() == name
                     })
             });
         if !parameters.contains(name) && !assigned {
