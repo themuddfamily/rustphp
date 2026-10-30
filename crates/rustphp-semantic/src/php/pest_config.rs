@@ -147,6 +147,7 @@ pub(super) fn context(db: &PhpDb, project: &Path, path: &Path) -> Option<PhpType
     files.retain(|p| p != path);
     files.push(path.to_path_buf());
     let mut selected = Vec::new();
+    let mut alternatives = Vec::new();
     for file in files.into_iter().take(128) {
         let Some(parsed) = db.parse(&file) else {
             continue;
@@ -189,12 +190,25 @@ pub(super) fn context(db: &PhpDb, project: &Path, path: &Path) -> Option<PhpType
                     continue;
                 }
             } else if !binding.paths.iter().any(|p| applies(base, p, path)) {
+                // A global hook in this configuration is later bound to each
+                // selected test, rather than the configuration file itself.
+                // Keep differing scopes as alternatives, including unmatched
+                // tests' ordinary context below.
+                if file == path && path.file_name().is_some_and(|n| n == "Pest.php") {
+                    alternatives.push(selected_type(db, binding.classes)?);
+                }
                 continue;
             }
             selected.extend(binding.classes);
         }
     }
-    selected_type(db, selected)
+    let ordinary = selected_type(db, selected)?;
+    if alternatives.is_empty() {
+        Some(ordinary)
+    } else {
+        alternatives.push(ordinary);
+        Some(PhpType::union(alternatives))
+    }
 }
 pub(super) fn chain_context(
     db: &PhpDb,

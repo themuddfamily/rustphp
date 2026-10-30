@@ -226,3 +226,26 @@ fn static_composer_vendor_directory_provenance_observes_unsaved_configuration() 
         assert!(context(&db, "function()").is_none(), "{invalid}");
     }
 }
+
+#[test]
+fn global_configuration_hooks_retain_scoped_receiver_alternatives() {
+    let configuration="<?php pest()->extend(Tests\\TestCase::class)->in('Feature');beforeEach(function(){$this->assertTrue(true);});";
+    let db = database("<?php it('x',function(){});", configuration);
+    let path = Path::new("/p/tests/Pest.php");
+    let parsed = db.parse(path).unwrap();
+    let function = parsed
+        .syntax_node()
+        .descendants()
+        .find_map(ast::Closure::cast)
+        .unwrap();
+    let context = Pest::new(Path::new("/p"))
+        .function_context(&db, path, function.syntax())
+        .unwrap();
+    assert_eq!(
+        context.this_type,
+        Some(PhpType::union([
+            PhpType::named("Tests\\TestCase"),
+            PhpType::named("PHPUnit\\Framework\\TestCase")
+        ]))
+    );
+}
