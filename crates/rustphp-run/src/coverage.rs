@@ -1248,11 +1248,11 @@ pub fn run_with_coverage_opts(
 
 /// Compatibility handle: Python coverage cannot construct a run in this build.
 #[cfg(not(feature = "python"))]
+#[non_exhaustive]
 pub struct CoverageRun {
     pub id: u64,
     pub name: String,
     pub command_line: String,
-    _unavailable: (),
 }
 #[cfg(not(feature = "python"))]
 impl CoverageRun {
