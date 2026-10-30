@@ -1,7 +1,14 @@
 use super::*;
+fn path(value: &str) -> PathBuf {
+    if cfg!(windows) && value.starts_with('/') {
+        PathBuf::from(format!("C:{value}"))
+    } else {
+        PathBuf::from(value)
+    }
+}
 fn file(path: &str, text: &str, origin: Origin) -> SourceFile {
     SourceFile {
-        path: path.into(),
+        path: self::path(path),
         text: Arc::from(text),
         origin,
     }
@@ -189,7 +196,7 @@ fn public_api_is_preserved_by_default_and_namespace_exposure_patterns_are_explic
 
 #[test]
 fn configured_and_caller_include_candidates_use_only_frozen_sources() {
-    for roots in [vec![PathBuf::from("/library")], Vec::new()] {
+    for roots in [vec![path("/library")], Vec::new()] {
         let target = if roots.is_empty() {
             "/project/bootstrap.php"
         } else {
@@ -215,7 +222,7 @@ fn explicit_relative_includes_never_invent_a_current_working_directory() {
         let mut input = snapshot(&format!(
             "<?php include {expression}; function deadProject() {{}}"
         ));
-        input.include_paths = vec!["/project".into(), "/library".into()];
+        input.include_paths = vec![path("/project"), path("/library")];
         input
             .files
             .push(file("/project/bootstrap.php", "<?php", Origin::Dependency));
@@ -233,8 +240,8 @@ fn explicit_relative_includes_never_invent_a_current_working_directory() {
 fn frozen_prefix_aliases_resolve_magic_directory_includes_without_disk_access() {
     let mut input = snapshot("<?php include __DIR__ . '/lib/bootstrap.php'; function liveFromLibrary() {} function deadProject() {}");
     input.path_aliases = vec![
-        ("/project/lib".into(), "/stage/lib".into()),
-        ("/stage/lib".into(), "/external/lib".into()),
+        (path("/project/lib"), path("/stage/lib")),
+        (path("/stage/lib"), path("/external/lib")),
     ];
     input.files.push(file(
         "/external/lib/bootstrap.php",
@@ -243,14 +250,14 @@ fn frozen_prefix_aliases_resolve_magic_directory_includes_without_disk_access() 
     ));
     names(&input, &["deadProject"]);
     // A path component boundary, rather than a string prefix, owns an alias.
-    input.path_aliases[0].0 = "/project/li".into();
+    input.path_aliases[0].0 = path("/project/li");
     assert_eq!(
         inspect_snapshot_detailed(&input, &CancellationToken::new()).unwrap_err(),
         UnavailableReason::DynamicExposure
     );
     input.path_aliases = vec![
-        ("/project/lib".into(), "/stage/lib".into()),
-        ("/stage/lib".into(), "/project/lib".into()),
+        (path("/project/lib"), path("/stage/lib")),
+        (path("/stage/lib"), path("/project/lib")),
     ];
     assert_eq!(
         inspect_snapshot_detailed(&input, &CancellationToken::new()).unwrap_err(),
@@ -272,7 +279,7 @@ fn reachable_search_mutations_withhold_relative_include_absence_proofs() {
         let mut input = snapshot(&format!(
             "<?php {mutation} include 'bootstrap.php'; function deadProject() {{}}"
         ));
-        input.include_paths.push("/library".into());
+        input.include_paths.push(path("/library"));
         input
             .files
             .push(file("/library/bootstrap.php", "<?php", Origin::Dependency));
@@ -283,7 +290,7 @@ fn reachable_search_mutations_withhold_relative_include_absence_proofs() {
         );
     }
     let mut input = snapshot("<?php ini_set('memory_limit', '128M'); include 'bootstrap.php'; function deadMutation() { chdir('/outside'); }");
-    input.include_paths.push("/library".into());
+    input.include_paths.push(path("/library"));
     input
         .files
         .push(file("/library/bootstrap.php", "<?php", Origin::Dependency));
@@ -299,13 +306,13 @@ fn include_metadata_is_bounded_and_must_be_absolute() {
         UnavailableReason::InvalidSnapshot
     );
     input.include_paths.clear();
-    input.path_aliases = vec![("/project/lib".into(), "relative-target".into())];
+    input.path_aliases = vec![(path("/project/lib"), "relative-target".into())];
     assert_eq!(
         inspect_snapshot_detailed(&input, &CancellationToken::new()).unwrap_err(),
         UnavailableReason::InvalidSnapshot
     );
     input.path_aliases.clear();
-    input.include_paths = vec!["/library".into(); 257];
+    input.include_paths = vec![path("/library"); 257];
     assert_eq!(
         inspect_snapshot_detailed(&input, &CancellationToken::new()).unwrap_err(),
         UnavailableReason::Budget
