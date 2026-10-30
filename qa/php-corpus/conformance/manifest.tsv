@@ -1,0 +1,15 @@
+id	project	fixture	query	upstream_expected	comparison
+phpstan-typehints-scalars-1	phpstan	phpstan/typehints-scalars.php	$integer	int	exact
+phpstan-typehints-scalars-2	phpstan	phpstan/typehints-scalars.php	$boolean	bool	exact
+phpstan-typehints-scalars-3	phpstan	phpstan/typehints-scalars.php	$string	string	exact
+phpstan-typehints-scalars-4	phpstan	phpstan/typehints-scalars.php	$float	float	exact
+phpstan-typehints-scalars-5	phpstan	phpstan/typehints-scalars.php	$loremObject	TypesNamespaceTypehints\Lorem	exact
+phpstan-typehints-scalars-6	phpstan	phpstan/typehints-scalars.php	$mixed	mixed	exact
+phpstan-typehints-scalars-7	phpstan	phpstan/typehints-scalars.php	$array	array	exact
+phpstan-typehints-scalars-8	phpstan	phpstan/typehints-scalars.php	$isNullable	bool|null	exact
+phpstan-array-shapes-1	phpstan	phpstan/array-shapes.php	$one	array{0: string, 1: ArrayShapesInPhpDoc\Foo, foo: ArrayShapesInPhpDoc\Bar, 2: ArrayShapesInPhpDoc\Baz}	exact
+phpstan-array-shapes-2	phpstan	phpstan/array-shapes.php	$two	array{0: string, 1?: ArrayShapesInPhpDoc\Foo, foo?: ArrayShapesInPhpDoc\Bar}	exact
+phpstan-array-shapes-3	phpstan	phpstan/array-shapes.php	$three	array{0?: string, 1?: ArrayShapesInPhpDoc\Foo, foo?: ArrayShapesInPhpDoc\Bar}	exact
+psalm-nestedAssignment-1	psalm	psalm/nestedAssignment.php	$a	int	scalar-widen
+psalm-functionTemplateUnionType-1	psalm	psalm/functionTemplateUnionType.php	$s	string	scalar-widen
+psalm-functionTemplateUnionType-2	psalm	psalm/functionTemplateUnionType.php	$i	int	scalar-widen
