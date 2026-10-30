@@ -98,7 +98,8 @@ impl ProjectKind {
     }
 }
 
-/// The setup steps for a new project.
+/// The setup steps for a new project; unavailable Python plans are inert.
+/// Use [`try_plan`] to report unsupported requests explicitly.
 pub fn plan(
     kind: ProjectKind,
     create_env: bool,
@@ -107,28 +108,70 @@ pub fn plan(
     has_requirements: bool,
     django_name: &str,
 ) -> Vec<Step> {
-    let mut steps = Vec::new();
-    if create_env {
-        steps.push(Step::CreateEnv {
-            tool,
-            inherit_site_packages,
-        });
-        if has_requirements {
-            steps.push(Step::InstallRequirements);
+    try_plan(
+        kind,
+        create_env,
+        tool,
+        inherit_site_packages,
+        has_requirements,
+        django_name,
+    )
+    .unwrap_or_default()
+}
+
+/// Checked setup admission. Shared frontend/empty plans remain available;
+/// Python-only requests fail before any environment or scaffold is prepared.
+pub fn try_plan(
+    kind: ProjectKind,
+    create_env: bool,
+    tool: EnvTool,
+    inherit_site_packages: bool,
+    has_requirements: bool,
+    django_name: &str,
+) -> Result<Vec<Step>, SetupError> {
+    #[cfg(not(feature = "python"))]
+    {
+        let _ = (tool, inherit_site_packages, has_requirements, django_name);
+        if create_env
+            || !matches!(
+                kind,
+                ProjectKind::Empty
+                    | ProjectKind::Angular
+                    | ProjectKind::React
+                    | ProjectKind::Vue
+                    | ProjectKind::Html5
+            )
+        {
+            return Err(SetupError::Failed(PYTHON_SETUP_UNAVAILABLE.into()));
         }
+        Ok(Vec::new())
     }
-    if kind == ProjectKind::Django {
-        steps.push(Step::DjangoProject {
-            name: django_name.to_string(),
-        });
+    #[cfg(feature = "python")]
+    {
+        let mut steps = Vec::new();
+        if create_env {
+            steps.push(Step::CreateEnv {
+                tool,
+                inherit_site_packages,
+            });
+            if has_requirements {
+                steps.push(Step::InstallRequirements);
+            }
+        }
+        if kind == ProjectKind::Django {
+            steps.push(Step::DjangoProject {
+                name: django_name.to_string(),
+            });
+        }
+        if create_env {
+            steps.push(Step::SelectEnv);
+        }
+        Ok(steps)
     }
-    if create_env {
-        steps.push(Step::SelectEnv);
-    }
-    steps
 }
 
 /// `<root>/.venv`'s interpreter.
+#[cfg(feature = "python")]
 pub fn venv_python(root: &Path) -> PathBuf {
     root.join(".venv").join(if cfg!(windows) {
         "Scripts/python.exe"
@@ -138,6 +181,9 @@ pub fn venv_python(root: &Path) -> PathBuf {
 }
 
 /// Program and arguments that create `target` from `base`.
+///
+/// # Panics
+/// Panics without `python`; user-facing admission should use [`try_env_command`].
 pub fn env_command(
     tool: EnvTool,
     base: &Path,
@@ -145,30 +191,51 @@ pub fn env_command(
     inherit_site_packages: bool,
     uv: Option<&Path>,
 ) -> (PathBuf, Vec<String>) {
-    let mut args: Vec<String> = Vec::new();
-    let program = match (tool, uv) {
-        (EnvTool::Uv, Some(uv)) => {
-            args.extend([
-                "venv".to_string(),
-                "--seed".into(),
-                "--python".into(),
-                base.display().to_string(),
-            ]);
-            uv.to_path_buf()
-        }
-        _ => {
-            args.extend(["-m".to_string(), "venv".into()]);
-            base.to_path_buf()
-        }
-    };
-    if inherit_site_packages {
-        args.push("--system-site-packages".into());
+    try_env_command(tool, base, target, inherit_site_packages, uv)
+        .unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// Fallible Python-only environment command preparation.
+pub fn try_env_command(
+    tool: EnvTool,
+    base: &Path,
+    target: &Path,
+    inherit_site_packages: bool,
+    uv: Option<&Path>,
+) -> Result<(PathBuf, Vec<String>), SetupError> {
+    #[cfg(not(feature = "python"))]
+    {
+        let _ = (tool, base, target, inherit_site_packages, uv);
+        Err(SetupError::Failed(PYTHON_SETUP_UNAVAILABLE.into()))
     }
-    args.push(target.display().to_string());
-    (program, args)
+    #[cfg(feature = "python")]
+    {
+        let mut args: Vec<String> = Vec::new();
+        let program = match (tool, uv) {
+            (EnvTool::Uv, Some(uv)) => {
+                args.extend([
+                    "venv".to_string(),
+                    "--seed".into(),
+                    "--python".into(),
+                    base.display().to_string(),
+                ]);
+                uv.to_path_buf()
+            }
+            _ => {
+                args.extend(["-m".to_string(), "venv".into()]);
+                base.to_path_buf()
+            }
+        };
+        if inherit_site_packages {
+            args.push("--system-site-packages".into());
+        }
+        args.push(target.display().to_string());
+        Ok((program, args))
+    }
 }
 
 /// A valid Django project (package) name derived from the project name.
+#[cfg(feature = "python")]
 pub fn django_project_name(name: &str) -> String {
     let n: String = name
         .trim()
@@ -207,6 +274,7 @@ pub fn find_on_path(name: &str) -> Option<PathBuf> {
 }
 
 /// A runnable Django project without Django's own `startproject` (no Django yet).
+#[cfg(feature = "python")]
 pub fn write_django_skeleton(root: &Path, name: &str) -> std::io::Result<()> {
     let pkg = root.join(name);
     std::fs::create_dir_all(&pkg)?;
@@ -227,6 +295,7 @@ pub fn write_django_skeleton(root: &Path, name: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "python")]
 const DJANGO_MANAGE: &str = r#"#!/usr/bin/env python
 """Django's command-line utility for administrative tasks."""
 import os
@@ -244,6 +313,7 @@ if __name__ == "__main__":
     main()
 "#;
 
+#[cfg(feature = "python")]
 const DJANGO_SETTINGS: &str = r#"from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -306,6 +376,7 @@ STATIC_URL = "static/"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 "#;
 
+#[cfg(feature = "python")]
 const DJANGO_URLS: &str = r#"from django.contrib import admin
 from django.http import HttpResponse
 from django.urls import path
@@ -321,6 +392,7 @@ urlpatterns = [
 ]
 "#;
 
+#[cfg(feature = "python")]
 const DJANGO_WSGI: &str = r#"import os
 
 from django.core.wsgi import get_wsgi_application
@@ -330,6 +402,7 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "{name}.settings")
 application = get_wsgi_application()
 "#;
 
+#[cfg(feature = "python")]
 const DJANGO_ASGI: &str = r#"import os
 
 from django.core.asgi import get_asgi_application
@@ -375,6 +448,9 @@ impl CommandSpec {
     fn run(self, token: &CancellationToken) -> Result<(), SetupError> {
         match self {
             Self::Process { program, args, cwd } => run_command(&program, &args, &cwd, token),
+            #[cfg(not(feature = "python"))]
+            Self::Django { .. } => Err(SetupError::Failed(PYTHON_SETUP_UNAVAILABLE.into())),
+            #[cfg(feature = "python")]
             Self::Django { python, name, root } => {
                 let args = vec![
                     "-m".to_string(),
@@ -451,6 +527,16 @@ impl CommandTask {
         let command_fingerprint =
             rustphp_core::vfs::ContentRevision::of(format!("{command:?}").as_bytes());
         let (sender, receiver) = crossbeam_channel::unbounded();
+        #[cfg(not(feature = "python"))]
+        if matches!(&command, CommandSpec::Django { .. }) {
+            let _ = sender.send(Err(SetupError::Failed(PYTHON_SETUP_UNAVAILABLE.into())));
+            return Self {
+                owner,
+                command_fingerprint,
+                token,
+                receiver,
+            };
+        }
         let worker_token = token.clone();
         std::thread::spawn(move || {
             let _ = sender.send(command.run(&worker_token));
@@ -577,6 +663,7 @@ impl Setup {
         self.environment = Some(interpreter);
         self.env_ok = true;
     }
+    #[cfg(feature = "python")]
     fn environment_python(&self) -> PathBuf {
         self.environment
             .clone()
@@ -596,6 +683,8 @@ impl Setup {
     /// `packages_busy` prevents consuming the requirements step until its
     /// specialized package executor is available. `uv` is resolved by the caller.
     pub fn next_action(&mut self, packages_busy: bool, uv: Option<&Path>) -> Option<SetupAction> {
+        #[cfg(not(feature = "python"))]
+        let _ = uv;
         if self.current.is_some() {
             return None;
         }
@@ -610,6 +699,18 @@ impl Setup {
                 }
                 return Some(SetupAction::Finished);
             };
+            #[cfg(not(feature = "python"))]
+            if !matches!(&step, Step::Command { .. }) {
+                self.steps.pop_front();
+                self.events.push_back(SetupEvent::StepStarted(step.clone()));
+                self.events.push_back(SetupEvent::StepFinished {
+                    step: step.clone(),
+                    result: Err(SetupError::Failed(PYTHON_SETUP_UNAVAILABLE.into())),
+                });
+                self.failed.push(step);
+                self.problems.push(PYTHON_SETUP_UNAVAILABLE.into());
+                continue;
+            }
             if step == Step::InstallRequirements && packages_busy {
                 return None;
             }
@@ -618,6 +719,13 @@ impl Setup {
                 continue;
             }
             let action = match &step {
+                #[cfg(not(feature = "python"))]
+                Step::CreateEnv { .. }
+                | Step::DjangoProject { .. }
+                | Step::InstallRequirements
+                | Step::SelectEnv => {
+                    unreachable!("Python-only steps were rejected before dispatch")
+                }
                 Step::Command {
                     label: _,
                     program,
@@ -631,6 +739,7 @@ impl Setup {
                         cwd: cwd.clone(),
                     },
                 },
+                #[cfg(feature = "python")]
                 Step::CreateEnv {
                     tool,
                     inherit_site_packages,
@@ -651,6 +760,7 @@ impl Setup {
                         },
                     }
                 }
+                #[cfg(feature = "python")]
                 Step::DjangoProject { name } => {
                     let python = if self.env_ok {
                         self.environment_python()
@@ -666,10 +776,12 @@ impl Setup {
                         },
                     }
                 }
+                #[cfg(feature = "python")]
                 Step::InstallRequirements => SetupAction::InstallRequirements {
                     interpreter: self.environment_python(),
                     requirements: self.root.join("requirements.txt"),
                 },
+                #[cfg(feature = "python")]
                 Step::SelectEnv => SetupAction::SelectEnvironment {
                     interpreter: self.environment_python(),
                 },
@@ -691,6 +803,7 @@ impl Setup {
             result: result.clone(),
         });
         match (&step, result) {
+            #[cfg(feature = "python")]
             (Step::CreateEnv { .. }, Ok(())) => self.env_ok = true,
             (_, Ok(())) => {}
             (_, Err(SetupError::Cancelled)) => {
@@ -699,6 +812,7 @@ impl Setup {
                 self.problems.push("Setup cancelled".into());
                 self.failed.push(step);
             }
+            #[cfg(feature = "python")]
             (Step::CreateEnv { .. }, Err(error)) => {
                 self.problems
                     .push(format!("Creating the virtual environment failed: {error}"));
@@ -719,7 +833,7 @@ impl Drop for Setup {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
 
@@ -858,5 +972,126 @@ mod tests {
                 && settings.contains("WSGI_APPLICATION = \"site1.wsgi.application\"")
         );
         std::fs::remove_dir_all(root).ok();
+    }
+}
+
+#[cfg(not(feature = "python"))]
+const PYTHON_SETUP_UNAVAILABLE: &str = "Python project setup requires the python feature";
+
+#[cfg(not(feature = "python"))]
+pub fn venv_python(_root: &Path) -> PathBuf {
+    PathBuf::new()
+}
+
+#[cfg(not(feature = "python"))]
+pub fn django_project_name(_name: &str) -> String {
+    String::new()
+}
+
+#[cfg(not(feature = "python"))]
+pub fn write_django_skeleton(_root: &Path, _name: &str) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        PYTHON_SETUP_UNAVAILABLE,
+    ))
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod php_only_setup_tests {
+    use super::*;
+    #[test]
+    fn disabled_python_plans_commands_and_scaffolds_are_explicitly_unavailable() {
+        let root = tempfile::tempdir().unwrap();
+        for kind in [
+            ProjectKind::Pure,
+            ProjectKind::Django,
+            ProjectKind::Flask,
+            ProjectKind::FastApi,
+            ProjectKind::Scientific,
+        ] {
+            assert_eq!(
+                try_plan(kind, false, EnvTool::Venv, false, false, "site"),
+                Err(SetupError::Failed(PYTHON_SETUP_UNAVAILABLE.into()))
+            );
+            assert!(plan(kind, true, EnvTool::Venv, false, true, "site").is_empty());
+        }
+        assert!(try_plan(ProjectKind::Empty, true, EnvTool::Uv, true, false, "").is_err());
+        assert!(
+            try_plan(ProjectKind::Html5, false, EnvTool::Venv, false, false, "")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(try_env_command(
+            EnvTool::Uv,
+            Path::new("must-not-run-python"),
+            &root.path().join(".venv"),
+            true,
+            Some(Path::new("must-not-run-uv"))
+        )
+        .is_err());
+        assert_eq!(
+            write_django_skeleton(root.path(), "site")
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::Unsupported
+        );
+        let task = CommandTask::spawn(
+            CommandSpec::Django {
+                python: "must-not-run".into(),
+                name: "site".into(),
+                root: root.path().into(),
+            },
+            CancellationToken::new(),
+        );
+        assert_eq!(
+            task.poll(),
+            Some(Err(SetupError::Failed(PYTHON_SETUP_UNAVAILABLE.into())))
+        );
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+    #[test]
+    fn python_steps_fail_without_package_waits_and_keep_neutral_frontend_command() {
+        let root = PathBuf::from("/project");
+        let command = Step::Command {
+            label: "Initialize Git".into(),
+            program: "git".into(),
+            args: vec!["init".into()],
+            cwd: root.clone(),
+        };
+        let mut service = Setup::new(
+            root,
+            "python".into(),
+            vec![
+                Step::CreateEnv {
+                    tool: EnvTool::Venv,
+                    inherit_site_packages: false,
+                },
+                Step::InstallRequirements,
+                Step::DjangoProject {
+                    name: "site".into(),
+                },
+                Step::SelectEnv,
+                command.clone(),
+            ],
+        );
+        let action = service.next_action(true, None).unwrap();
+        assert!(
+            matches!(action,SetupAction::Command { step, command:CommandSpec::Process { .. } } if step == command)
+        );
+        assert_eq!(service.failed.len(), 4);
+        assert_eq!(service.problems.len(), 4);
+        assert_eq!(
+            service
+                .take_events()
+                .iter()
+                .filter(|event| matches!(event, SetupEvent::StepFinished { result: Err(_), .. }))
+                .count(),
+            4
+        );
+        service.complete(Ok(()));
+        assert_eq!(
+            service.next_action(false, None),
+            Some(SetupAction::Finished)
+        );
     }
 }

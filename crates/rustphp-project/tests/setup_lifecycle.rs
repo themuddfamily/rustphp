@@ -1,11 +1,17 @@
+#[cfg(any(feature = "python", target_os = "linux"))]
 use rustphp_core::CancellationToken;
+#[cfg(feature = "python")]
 use rustphp_project::setup::{
-    self, CommandSpec, CommandTask, EnvTool, ProjectKind, Setup, SetupAction, SetupError,
-    SetupEvent, Step,
+    self, EnvTool, ProjectKind, Setup, SetupAction, SetupError, SetupEvent, Step,
 };
+#[cfg(any(feature = "python", target_os = "linux"))]
+use rustphp_project::setup::{CommandSpec, CommandTask};
+#[cfg(all(unix, any(feature = "python", target_os = "linux")))]
 use std::path::Path;
+#[cfg(any(feature = "python", target_os = "linux"))]
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "python")]
 fn wait(task: &CommandTask) -> Result<(), SetupError> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -75,6 +81,7 @@ fn real_stdlib_environment_progresses_to_selection_with_events() {
     assert!(service.problems.is_empty());
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn package_provider_waits_and_environment_failure_preserves_only_django_fallback() {
     let dir = tempfile::tempdir().unwrap();
@@ -131,12 +138,12 @@ fn package_provider_waits_and_environment_failure_preserves_only_django_fallback
     assert!(failed.problems[0].contains("Creating the virtual environment failed"));
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, any(feature = "python", target_os = "linux")))]
 fn provider(dir: &Path, body: &str) -> std::path::PathBuf {
     provider_fixture::provision(dir, body)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, any(feature = "python", target_os = "linux")))]
 mod provider_fixture {
     use std::io::{Read, Write};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -281,6 +288,7 @@ mod provider_fixture {
 }
 
 #[cfg(unix)]
+#[cfg(feature = "python")]
 #[test]
 fn actual_uv_provider_receives_planned_arguments_and_error_output() {
     let dir = tempfile::tempdir().unwrap();
@@ -323,6 +331,7 @@ fn actual_uv_provider_receives_planned_arguments_and_error_output() {
 }
 
 #[cfg(unix)]
+#[cfg(feature = "python")]
 #[test]
 fn django_failure_writes_preserved_scaffold_without_overwriting_existing_files() {
     let dir = tempfile::tempdir().unwrap();
@@ -348,6 +357,7 @@ fn django_failure_writes_preserved_scaffold_without_overwriting_existing_files()
 }
 
 #[cfg(unix)]
+#[cfg(feature = "python")]
 #[test]
 fn explicit_cancel_returns_cancelled_and_prevents_django_fallback() {
     let dir = tempfile::tempdir().unwrap();
