@@ -1951,7 +1951,7 @@
   "CLI interpreter:": "Intérprete CLI:",
   "Color Scheme/Blade": "Esquema de colores/Blade",
   "Color Scheme/PHP": "Esquema de colores/PHP",
-  "Color Scheme/PHPDoc": "Esquema de colores/PHPDoc",
+  "Color Scheme/PHPDoc": "Esquema de colores/Documentación PHPDoc",
   "Color Scheme/Twig": "Esquema de colores/Twig",
   "Composer": "Composer",
   "Composer Dump Autoload": "Composer: generar autoload",
@@ -1973,7 +1973,7 @@
   "Editor › Color Scheme": "Editor › Esquema de colores",
   "Editor › Color Scheme › Blade": "Editor › Esquema de colores › Blade",
   "Editor › Color Scheme › PHP": "Editor › Esquema de colores › PHP",
-  "Editor › Color Scheme › PHPDoc": "Editor › Esquema de colores › PHPDoc",
+  "Editor › Color Scheme › PHPDoc": "Editor › Esquema de colores › Documentación PHPDoc",
   "Editor › Color Scheme › Twig": "Editor › Esquema de colores › Twig",
   "Editor › General › Smart Keys › PHP": "Editor › General › Teclas inteligentes › PHP",
   "Extensions code insight knows. Detected from the project interpreter (after Reload PHP information) and composer.json ext-* requirements; ticks here override detection.": "Extensiones que conoce el análisis de código. Se detectan con el intérprete del proyecto (tras «Recargar información de PHP») y los requisitos ext-* de composer.json; las marcas de aquí prevalecen sobre la detección.",
@@ -3185,5 +3185,6 @@
   "Filters, functions, tests//Filter": "Filtros, funciones y pruebas//Filtro",
   "Filters, functions, tests//Function": "Filtros, funciones y pruebas//Función",
   "Filters, functions, tests//Test": "Filtros, funciones y pruebas//Prueba",
-  "Connection": "Conexión"
+  "Connection": "Conexión",
+  "PHPDoc": "Documentación PHPDoc"
 }
