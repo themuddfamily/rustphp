@@ -48,7 +48,8 @@ pub(super) fn component(p: &LivewireProject<'_>, view: &Path) -> Option<Componen
             .syntax()
             .children()
             .find(|n| n.kind() == N::ExtendsClause)
-            .and_then(|n| n.children().find_map(ast::Name::cast))
+            .and_then(|n| n.children().find_map(ast::NameList::cast))
+            .and_then(|names| names.names().next())
         else {
             continue;
         };

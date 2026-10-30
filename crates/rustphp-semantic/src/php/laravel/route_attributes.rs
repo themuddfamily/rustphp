@@ -957,8 +957,9 @@ impl<R: FnMut(&Path) -> Option<Arc<str>>> Capture<'_, R> {
                     }
                     let range = expr.syntax().text_range();
                     let expression_text = expr.syntax().text().to_string();
-                    let t = Toks::new(&expression_text);
-                    let range = if t.len() == 1 && t.string(0).is_some() {
+                    let expression_php = format!("<?php {expression_text}");
+                    let t = Toks::new(&expression_php);
+                    let range = if t.len() == 2 && t.string(1).is_some() {
                         TextRange::new(
                             range.start() + TextSize::new(1),
                             range.end() - TextSize::new(1),
@@ -990,12 +991,14 @@ impl<R: FnMut(&Path) -> Option<Arc<str>>> Capture<'_, R> {
     }
 }
 fn eval_node(n: &PhpSyntaxNode, root: &Path) -> Val {
-    let text = n.text().to_string();
+    // Standalone expression text has no opening tag: the normal lexer would
+    // otherwise return InlineHtml rather than PHP expression tokens.
+    let text = format!("<?php {}", n.text());
     let t = Toks::new(&text);
     let syntax = n.ancestors().last().unwrap_or_else(|| n.clone());
     value(
         &t,
-        0,
+        1,
         t.len(),
         &NameContext::at(&syntax, n.text_range().start()),
         root,

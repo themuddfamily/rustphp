@@ -11,6 +11,25 @@ pub(super) struct Registry {
     pub names: BTreeMap<String, Option<String>>,
     pub uncertain: bool,
 }
+// A captured explicit parent edge remains evidence even when the external
+// framework declaration is absent from the admitted source snapshot.
+fn is_provider(p: &LivewireProject<'_>, name: &str) -> bool {
+    let mut current = name.to_owned();
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..32 {
+        if current.eq_ignore_ascii_case("Illuminate\\Support\\ServiceProvider") {
+            return true;
+        }
+        if p.cancelled() || !seen.insert(current.to_ascii_lowercase()) {
+            return false;
+        }
+        let Some(parent) = p.db.class(&current).and_then(|class| class.parent.clone()) else {
+            return false;
+        };
+        current = parent;
+    }
+    false
+}
 pub(super) fn discover(p: &LivewireProject<'_>) -> Registry {
     let mut registry = Registry::default();
     let mut providers = Vec::new();
@@ -57,9 +76,7 @@ pub(super) fn discover(p: &LivewireProject<'_>) -> Registry {
             let Some(class) = fetch.class() else { continue };
             let name = NameContext::at(&root, node.text_range().start())
                 .resolve_class_name(&class.text().to_string());
-            if p.db
-                .is_subclass(&name, "Illuminate\\Support\\ServiceProvider")
-            {
+            if is_provider(p, &name) {
                 providers.push(name)
             }
         }
