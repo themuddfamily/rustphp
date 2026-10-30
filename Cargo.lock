@@ -6122,6 +6122,7 @@ dependencies = [
  "rustphp-project",
  "rustphp-secrets",
  "rustphp-settings",
+ "rustphp-syntax",
  "rustphp-vcs",
  "serde",
  "serde_json",

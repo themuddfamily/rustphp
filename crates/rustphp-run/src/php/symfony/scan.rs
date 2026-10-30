@@ -10,6 +10,7 @@ use super::{Command, Location, Route, Service};
 #[derive(Clone, Debug, Default)]
 pub struct Sources {
     pub routes: Vec<Route>,
+    pub route_incomplete: bool,
     pub commands: Vec<Command>,
     pub services: Vec<Service>,
     pub parameters: BTreeMap<String, String>,
@@ -174,6 +175,9 @@ fn method_after(source: &str, at: usize) -> Option<String> {
 
 /// Routes and commands declared by attributes in one PHP file.
 pub fn scan_php(path: &Path, source: &str, out: &mut Sources) {
+    scan_php_mode(path, source, out, true)
+}
+fn scan_php_mode(path: &Path, source: &str, out: &mut Sources, include_routes: bool) {
     let Some((class, class_line)) = class_of(source) else {
         return;
     };
@@ -185,7 +189,14 @@ pub fn scan_php(path: &Path, source: &str, out: &mut Sources) {
         .sum::<usize>();
     let mut prefix_path = String::new();
     let mut prefix_name = String::new();
-    for (line, name, args, end) in attributes(source, &["Route", "AsCommand"]) {
+    for (line, name, args, end) in attributes(
+        source,
+        if include_routes {
+            &["Route", "AsCommand"]
+        } else {
+            &["AsCommand"]
+        },
+    ) {
         if name == "AsCommand" {
             if let Some(command) = named_string(args, "name").or_else(|| positional_string(args)) {
                 out.commands.push(Command {
@@ -219,6 +230,14 @@ pub fn scan_php(path: &Path, source: &str, out: &mut Sources) {
                 method.to_lowercase()
             )
         });
+        if prefix_path.len() > 4096
+            || prefix_name.len() > 512
+            || route_path.len() > 4096
+            || name.len() > 512
+        {
+            out.route_incomplete = true;
+            continue;
+        }
         out.routes.push(Route {
             name: format!("{prefix_name}{name}"),
             path: format!("{prefix_path}{route_path}"),
@@ -447,10 +466,17 @@ pub fn container_xml(text: &str) -> (Vec<Service>, BTreeMap<String, String>) {
 
 /// The project's definitions from `src/` and `config/`.
 pub fn scan_sources(root: &Path) -> Sources {
+    scan_sources_mode(root, true)
+}
+/// Avoid re-running the legacy route inventory before the bounded routing graph.
+pub(super) fn scan_auxiliary_sources(root: &Path) -> Sources {
+    scan_sources_mode(root, false)
+}
+fn scan_sources_mode(root: &Path, include_routes: bool) -> Sources {
     let mut out = Sources::default();
     for path in php_files(&root.join("src")) {
         if let Ok(source) = std::fs::read_to_string(&path) {
-            scan_php(&path, &source, &mut out);
+            scan_php_mode(&path, &source, &mut out, include_routes);
         }
     }
     let config = root.join("config");
@@ -476,7 +502,9 @@ pub fn scan_sources(root: &Path) -> Sources {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let in_routes = path.parent().is_some_and(|p| p.ends_with("routes"));
         if name.starts_with("routes") || in_routes {
-            scan_routes_yaml(&path, &text, &mut out);
+            if include_routes {
+                scan_routes_yaml(&path, &text, &mut out);
+            }
         } else if name.starts_with("services") {
             scan_services_yaml(&path, &text, &mut out);
         }

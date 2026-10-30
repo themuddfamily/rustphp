@@ -13,6 +13,7 @@ python = ["rustphp-project/python"]
 
 [dependencies]
 rustphp-project.workspace = true
+rustphp-syntax.workspace = true
 rustphp-core.workspace = true
 rustphp-settings.workspace = true
 serde.workspace = true
