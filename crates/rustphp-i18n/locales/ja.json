@@ -3078,5 +3078,12 @@
   "Related Symbols": "関連シンボル",
   "Render site": "レンダリング呼び出し箇所",
   "Template reference": "テンプレート参照",
-  "Migration": "マイグレーション"
+  "Migration": "マイグレーション",
+  "Declared domain": "宣言されたドメイン",
+  "Defaults:": "デフォルト値:",
+  "Filter by path, domain, default, method, parameter or handler": "パス、ドメイン、デフォルト値、メソッド、パラメーター、ハンドラーで絞り込み",
+  "Declared route domain; unset routes use the framework development base URL.": "宣言されたルートドメイン。未設定のルートにはフレームワークの開発用ベース URL を使用します。",
+  "Reference demo: {version} ({build}), bundled English": "参照デモ: {version} ({build})、同梱の英語版",
+  "Reference text is version-pinned; preview colors use the selected RustPHP scheme.": "参照テキストは特定のバージョンに固定されています。プレビューの色には選択した RustPHP 配色スキームを使用します。",
+  "Scheme: {name} (choose the scheme on the Color Scheme page)": "スキーム: {name}（「配色スキーム」ページで選択）"
 }

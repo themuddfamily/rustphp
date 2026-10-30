@@ -3078,5 +3078,12 @@
   "Related Symbols": "相关符号",
   "Render site": "渲染调用位置",
   "Template reference": "模板引用",
-  "Migration": "迁移"
+  "Migration": "迁移",
+  "Declared domain": "声明的域名",
+  "Defaults:": "默认值：",
+  "Filter by path, domain, default, method, parameter or handler": "按路径、域名、默认值、方法、参数或处理程序筛选",
+  "Declared route domain; unset routes use the framework development base URL.": "声明的路由域名；未设置域名的路由使用框架的开发环境基础 URL。",
+  "Reference demo: {version} ({build}), bundled English": "参考示例：{version}（{build}），随附英文版",
+  "Reference text is version-pinned; preview colors use the selected RustPHP scheme.": "参考文本固定为特定版本；预览颜色使用所选的 RustPHP 配色方案。",
+  "Scheme: {name} (choose the scheme on the Color Scheme page)": "方案：{name}（在“配色方案”页面选择）"
 }

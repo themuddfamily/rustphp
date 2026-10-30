@@ -3092,5 +3092,12 @@
   "Related Symbols": "Related Symbols",
   "Render site": "Render site",
   "Template reference": "Template reference",
-  "Migration": "Migration"
+  "Migration": "Migration",
+  "Declared domain": "Declared domain",
+  "Defaults:": "Defaults:",
+  "Filter by path, domain, default, method, parameter or handler": "Filter by path, domain, default, method, parameter or handler",
+  "Declared route domain; unset routes use the framework development base URL.": "Declared route domain; unset routes use the framework development base URL.",
+  "Reference demo: {version} ({build}), bundled English": "Reference demo: {version} ({build}), bundled English",
+  "Reference text is version-pinned; preview colors use the selected RustPHP scheme.": "Reference text is version-pinned; preview colors use the selected RustPHP scheme.",
+  "Scheme: {name} (choose the scheme on the Color Scheme page)": "Scheme: {name} (choose the scheme on the Color Scheme page)"
 }

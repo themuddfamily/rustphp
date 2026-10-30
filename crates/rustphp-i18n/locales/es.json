@@ -3106,5 +3106,12 @@
   "Related Symbols": "Símbolos relacionados",
   "Render site": "Lugar de renderizado",
   "Template reference": "Referencia a plantilla",
-  "Migration": "Migración"
+  "Migration": "Migración",
+  "Declared domain": "Dominio declarado",
+  "Defaults:": "Valores predeterminados:",
+  "Filter by path, domain, default, method, parameter or handler": "Filtrar por ruta, dominio, valor predeterminado, método, parámetro o manejador",
+  "Declared route domain; unset routes use the framework development base URL.": "Dominio declarado de la ruta; las rutas sin dominio usan la URL base de desarrollo del framework.",
+  "Reference demo: {version} ({build}), bundled English": "Ejemplo de referencia: {version} ({build}), versión en inglés incluida",
+  "Reference text is version-pinned; preview colors use the selected RustPHP scheme.": "El texto de referencia está fijado a una versión; los colores de la vista previa usan el esquema de RustPHP seleccionado.",
+  "Scheme: {name} (choose the scheme on the Color Scheme page)": "Esquema: {name} (elija el esquema en la página Esquema de colores)"
 }
