@@ -433,6 +433,19 @@ pub struct ContainerExecTarget {
     pub devcontainer_environment: Option<super::devcontainer_environment::Environment>,
 }
 impl ContainerExecTarget {
+    pub fn declared_user(&self) -> Option<&str> {
+        self.devcontainer_environment
+            .as_ref()
+            .and_then(|settings| settings.execution_user.as_deref())
+            .or(self.user.as_deref())
+    }
+    pub fn set_declared_user(&mut self, value: &str) {
+        let value = (!value.trim().is_empty()).then(|| value.trim().to_string());
+        if let Some(settings) = &mut self.devcontainer_environment {
+            settings.execution_user = value.clone();
+        }
+        self.user = value.filter(|value| !value.contains("${"));
+    }
     pub fn validate(&self) -> Result<(), String> {
         if let Some(environment) = &self.devcontainer_environment {
             environment.validate()?;
@@ -481,6 +494,11 @@ impl ContainerExecTarget {
         }
         if self.user.as_ref().is_some_and(|user| {
             user.is_empty()
+                || user.len() > 256
+                || user.split(':').count() > 2
+                || user
+                    .split(':')
+                    .any(|part| part.is_empty() || part.starts_with('-'))
                 || !user
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"_.-:".contains(&byte))

@@ -337,10 +337,11 @@ pub fn candidates(
                     let (settings, selected_user) =
                         super::devcontainer_environment::Environment::from_layers(&layers)?;
                     if let Some(value) = selected_user {
-                        if value.contains("${") {
-                            return Err("Resolve the Dev Container execution user explicitly in CLI Interpreters".into());
+                        // Preserve templates without consulting host secrets or executing
+                        // PHP. The helper resolves/revalidates the actual exec user.
+                        if !value.contains("${") {
+                            user = Some(value);
                         }
-                        user = Some(value);
                     }
                     execution_environment = Some(settings);
                     if let Some(folder) = config["workspaceFolder"].as_str() {
@@ -523,6 +524,48 @@ mod tests {
             assert!(!json.contains("not-persisted"));
             assert!(!json.contains("SECRET"));
         }
+    }
+    #[test]
+    fn importing_declared_user_templates_does_not_resolve_host_environment_or_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("devcontainer.json");
+        std::fs::write(
+            &config,
+            r#"{"remoteUser":"${localEnv:RUSTPHP_EXEC_USER:developer}"}"#,
+        )
+        .unwrap();
+        let environment = DevEnvironment {
+            kind: DevEnvironmentKind::DevContainer,
+            config: config.clone(),
+            service: None,
+            php_version: None,
+        };
+        let result = candidates(
+            dir.path(),
+            &[environment],
+            "default",
+            "unix:///socket",
+            Path::new("docker"),
+            &info(dir.path(), DevEnvironmentKind::DevContainer, &config),
+        )
+        .unwrap();
+        let PhpTarget::ContainerExec(target) = &result[0].interpreter.target else {
+            panic!("container")
+        };
+        assert_eq!(
+            target.declared_user(),
+            Some("${localEnv:RUSTPHP_EXEC_USER:developer}")
+        );
+        assert_eq!(target.user.as_deref(), Some("1000"));
+        assert_eq!(
+            target
+                .devcontainer_environment
+                .as_ref()
+                .unwrap()
+                .execution_user
+                .as_deref(),
+            Some("${localEnv:RUSTPHP_EXEC_USER:developer}")
+        );
     }
     #[test]
     fn stopped_unrelated_volume_only_and_remote_daemon_inputs_never_guess_mappings() {
