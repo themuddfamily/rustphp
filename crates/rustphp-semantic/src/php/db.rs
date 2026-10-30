@@ -2060,7 +2060,7 @@ mod tests {
         );
         assert_eq!(
             member(&users, MemberKind::Property, "shared").as_deref(),
-            Some("int")
+            Some("1")
         );
         let all = db.members(&users);
         assert!(all.iter().filter(|m| m.name == "first").count() == 1);

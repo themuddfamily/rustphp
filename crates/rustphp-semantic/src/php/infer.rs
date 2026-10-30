@@ -1365,7 +1365,7 @@ impl<'a> Analyzer<'a> {
                     PhpType::Named { .. } => self
                         .method_type(&base, "offsetGet")
                         .unwrap_or(PhpType::Mixed),
-                    _ => base.element(key.as_deref()),
+                    _ => runtime_array_element(&base, key.as_deref()),
                 }
             }
             N::PropertyFetch | N::NullsafePropertyFetch => {
@@ -2518,6 +2518,29 @@ impl<'a> Analyzer<'a> {
         }
         let literal = first_arg_literal(node);
         let Some(func) = self.db.first_function(&candidates) else {
+            // These native predicates take values without changing the caller's
+            // bindings. Their contracts remain available without runtime stubs.
+            if candidates.last().is_some_and(|name| {
+                matches!(
+                    name.trim_start_matches('\\').to_ascii_lowercase().as_str(),
+                    "is_null"
+                        | "is_string"
+                        | "is_int"
+                        | "is_integer"
+                        | "is_long"
+                        | "is_float"
+                        | "is_double"
+                        | "is_bool"
+                        | "is_array"
+                        | "is_object"
+                        | "is_numeric"
+                        | "is_callable"
+                        | "is_iterable"
+                        | "is_resource"
+                )
+            }) {
+                return PhpType::Bool;
+            }
             self.invalidate_unknown_arguments(node, env);
             // Functions the extensions know without a declaration.
             return candidates
@@ -2852,6 +2875,30 @@ fn const_literal(n: &PhpSyntaxNode) -> Option<String> {
         .trim_start_matches('\\')
         .to_ascii_lowercase();
     matches!(text.as_str(), "true" | "false" | "null").then_some(text)
+}
+
+// Reading a proven absent runtime array slot yields null (and may warn). Type
+// operators retain their separate invalid-index policy in PhpType::element.
+fn runtime_array_element(ty: &PhpType, key: Option<&str>) -> PhpType {
+    if let PhpType::Union(items) = ty {
+        return PhpType::union(items.iter().map(|ty| runtime_array_element(ty, key)));
+    }
+    let missing = key.is_some_and(|key| match ty {
+        PhpType::Shape(fields) => !fields.iter().any(|(name, _, _)| name == key),
+        PhpType::Collection(facts) if facts.tail.is_none() => {
+            matches!(facts.array.as_ref(), PhpType::Shape(fields) if !fields.iter().any(|(name, _, _)| name == key))
+                || (facts.list == super::types::ArrayListness::List
+                    && key.parse::<u64>().ok().is_some_and(|index| {
+                        facts.max_len.is_some_and(|max| index >= max)
+                    }))
+        }
+        _ => false,
+    });
+    if missing || *ty == PhpType::Null {
+        PhpType::Null
+    } else {
+        ty.element(key)
+    }
 }
 
 /// The string literal value of a call's first argument.

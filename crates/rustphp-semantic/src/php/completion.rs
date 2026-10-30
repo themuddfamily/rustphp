@@ -2504,6 +2504,19 @@ fn array_shape_literal_completion(
 
 // ----- smart completion ----------------------------------------------------------------------
 
+fn comparison_type(ty: &PhpType) -> PhpType {
+    match ty {
+        PhpType::IntLiteral(_) | PhpType::IntRange { .. } => PhpType::Int,
+        PhpType::FloatLiteral(_) => PhpType::Float,
+        PhpType::StringLiteral(_) | PhpType::NonEmptyString | PhpType::NonFalsyString => {
+            PhpType::String
+        }
+        PhpType::True | PhpType::False => PhpType::Bool,
+        PhpType::Union(items) => PhpType::union(items.iter().map(comparison_type)),
+        _ => ty.clone(),
+    }
+}
+
 /// The type expected at the caret: the parameter of the enclosing call
 /// argument, a function return or typed-property assignment, or the known
 /// type on the other side of a comparison.
@@ -2590,7 +2603,7 @@ fn expected_type(file: &File, token: &PhpSyntaxToken) -> Option<PhpType> {
                     .types
                     .type_of(&opposite)
                     .filter(|ty| ty.is_known() && !matches!(ty, PhpType::Void | PhpType::Never))
-                    .cloned()
+                    .map(comparison_type)
                     .unwrap_or(PhpType::Mixed),
             )
         }

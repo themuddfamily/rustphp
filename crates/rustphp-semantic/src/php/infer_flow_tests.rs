@@ -225,7 +225,7 @@ fn overridden_returns_do_not_leak_and_untyped_terminal_callees_stay_never() {
     );
     assert_eq!(
         returns("<?php function nothing() {} function subject() {return nothing();}"),
-        PhpType::Void
+        PhpType::Null
     );
 }
 

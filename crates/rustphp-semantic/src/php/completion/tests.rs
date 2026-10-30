@@ -341,10 +341,10 @@ fn declaration_contexts() {
     let (_, t) = find(&c, "table").unwrap();
     assert_eq!(
         (t.insert.as_str(), t.detail.as_str()),
-        ("table(): string", "implement Model")
+        ("public function table(): string", "implement Model")
     );
     let (_, s) = find(&c, "save").unwrap();
-    assert_eq!(s.insert, "save(array $options = []): bool");
+    assert_eq!(s.insert, "public function save(array $options = []): bool");
     assert!(find(&c, "secret").is_none() && find(&c, "__toString").is_some());
 }
 

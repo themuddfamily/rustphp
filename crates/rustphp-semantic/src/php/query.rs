@@ -676,6 +676,20 @@ class Controller {
     }
 
     #[test]
+    fn native_predicates_preserve_value_bindings_without_overriding_namespaced_functions() {
+        let code = r"<?php namespace App;
+function is_string(&$value): bool { return true; }
+function native(string|int $native) { \is_string($native); $native; }
+function shadow(string|int $shadow) { is_string($shadow); $shadow; }
+function external(string|int $external) { \Vendor\is_string($external); $external; }
+";
+        let db = setup(&[("/p/predicates.php", code)]);
+        assert_eq!(ty(&db, "/p/predicates.php", code, "$native;"), "string|int");
+        assert_eq!(ty(&db, "/p/predicates.php", code, "$shadow;"), "mixed");
+        assert_eq!(ty(&db, "/p/predicates.php", code, "$external;"), "mixed");
+    }
+
+    #[test]
     fn resolve_and_members() {
         let db = setup(&[("/p/Models.php", MODELS), ("/p/Controller.php", CODE)]);
         let at = |needle: &str, delta: usize| {

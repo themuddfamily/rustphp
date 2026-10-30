@@ -396,7 +396,14 @@ $other->createQuery('SELECT u.na FROM App\\Entity\\User u');
         let second = src[first..].find("u.na").unwrap() + first + 4;
         assert_eq!(
             orm_context(&db, path, second, None, Some(&doctrine))
-                .unwrap()
+                .unwrap_or_else(|| panic!(
+                    "missing second DQL context: token={:?}, variables={:?}",
+                    significant_token_at(
+                        &db.parse(path).unwrap().syntax_node(),
+                        TextSize::new(second as u32)
+                    ),
+                    super::super::query::variables_at(&db, path, TextSize::new(second as u32)),
+                ))
                 .target,
             ctx.target
         );
