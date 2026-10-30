@@ -87,6 +87,10 @@ function target(int $first,int $second=2,string $third='x'):int{return 1;}
         updated.find("$first first description").unwrap()
             < updated.find("$second second description").unwrap()
     );
+    assert!(
+        updated.contains("@param int $first first description"),
+        "{updated}"
+    );
     assert!(updated.contains("@param string $third"), "{updated}");
     assert!(
         updated.contains("@return int return explanation"),

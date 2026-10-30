@@ -119,3 +119,15 @@ fn invalid_return_variable_and_conflicting_reference_metadata_are_retained() {
     );
     assert!(run("<?php /** @param int &$value */ function target(int $value) {}").is_empty());
 }
+
+#[test]
+fn annotation_free_file_baselines_preserve_alias_context_and_echo_reads() {
+    let code = "<?php namespace One;use Domain\\First as Item;/** @var Item */ $first=new Item();";
+    assert_eq!(run(code).len(), 1);
+    let cross_namespace = "<?php namespace One;use Domain\\First as Item;$value=new Item();namespace Two;use Domain\\Second as Item;/** @var Item $value */ echo $value;";
+    assert!(run(cross_namespace).is_empty());
+    let code = "<?php function target(int $value){$fn=function()use($value){/** @var int $value */ echo $value;};}";
+    assert_eq!(run(code).len(), 1);
+    let code = "<?php function target($value){$fn=function()use(&$value){/** @var int $value */ echo $value;};}";
+    assert!(run(code).is_empty());
+}
