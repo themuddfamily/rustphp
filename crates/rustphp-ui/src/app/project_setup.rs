@@ -2,7 +2,9 @@
 //! notifications, editor opening and selecting the current project remain here.
 
 use super::*;
-pub(super) use rustphp_project::setup::{django_project_name, find_on_path, EnvTool, Step};
+#[cfg(feature = "python")]
+pub(super) use rustphp_project::setup::django_project_name;
+pub(super) use rustphp_project::setup::{find_on_path, EnvTool, Step};
 use rustphp_project::setup::{CommandTask, Setup, SetupAction, SetupError, SetupEvent};
 
 enum Running {
