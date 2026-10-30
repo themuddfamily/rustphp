@@ -396,13 +396,7 @@ $other->createQuery('SELECT u.na FROM App\\Entity\\User u');
         let second = src[first..].find("u.na").unwrap() + first + 4;
         assert_eq!(
             orm_context(&db, path, second, None, Some(&doctrine))
-                .unwrap_or_else(|| {
-                    let token = significant_token_at(&db.parse(path).unwrap().syntax_node(), TextSize::new(second as u32)).unwrap();
-                    panic!("missing second DQL context: token={:?}, literal={:?}, ancestors={:?}, variables={:?}",
-                        token.text(), super::super::doctrine::dql::literal(token.text()),
-                        token.parent_ancestors().take(6).map(|node| node.kind()).collect::<Vec<_>>(),
-                        super::super::query::variables_at(&db, path, TextSize::new(second as u32)))
-                })
+                .expect("second double-quoted DQL context")
                 .target,
             ctx.target
         );

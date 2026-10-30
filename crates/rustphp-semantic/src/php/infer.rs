@@ -294,6 +294,10 @@ impl<'a> Analyzer<'a> {
                             self.out.returns.push(PhpType::Null);
                         }
                     }
+                } else {
+                    // An abstract/interface declaration has no implementation
+                    // from which to prove that control cannot return.
+                    self.out.returns.push(PhpType::Mixed);
                 }
             }
         }

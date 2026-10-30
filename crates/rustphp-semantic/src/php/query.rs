@@ -699,6 +699,23 @@ function external(string|int $external) { \Vendor\is_string($external); $externa
     }
 
     #[test]
+    fn abstract_unknown_returns_preserve_caller_flow_but_declared_never_stays_terminal() {
+        let code = r"<?php
+interface Provider { public function unknown(); public function terminal(): never; }
+function kept(Provider $provider) { $provider->unknown(); $kept=42; $kept; }
+function ended(Provider $provider) { $provider->terminal(); $unreachable=42; $unreachable; }
+";
+        let db = setup(&[("/p/abstract.php", code)]);
+        assert_eq!(ty(&db, "/p/abstract.php", code, "$kept;"), "42");
+        assert!(type_at(
+            &db,
+            Path::new("/p/abstract.php"),
+            TextSize::new(code.find("$unreachable;").unwrap() as u32)
+        )
+        .is_none());
+    }
+
+    #[test]
     fn resolve_and_members() {
         let db = setup(&[("/p/Models.php", MODELS), ("/p/Controller.php", CODE)]);
         let at = |needle: &str, delta: usize| {
