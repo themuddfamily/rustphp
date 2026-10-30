@@ -37,12 +37,11 @@ fn xml(row: &Row) -> String {
             .map_or(String::new(), |e| format!("<expression>{e}</expression>"))
     )
 }
-fn engine(
-    mut options: Options,
-) -> (
+type EngineFixture = (
     DbgpBackend,
     std::thread::JoinHandle<(Vec<String>, HashMap<String, Row>)>,
-) {
+);
+fn engine(mut options: Options) -> EngineFixture {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let worker = std::thread::spawn(move || {

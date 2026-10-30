@@ -1889,13 +1889,12 @@ mod tests {
             recorded,
         )
     }
-    fn wire_fixture(
-        cancellation_status: i32,
-    ) -> (
+    type WireFixture = (
         ZendBackend,
         std::thread::JoinHandle<Vec<u16>>,
         crossbeam_channel::Receiver<(u16, Vec<u8>)>,
-    ) {
+    );
+    fn wire_fixture(cancellation_status: i32) -> WireFixture {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let (send, wire) = crossbeam_channel::unbounded();
         let engine = fake_engine_scripted(
