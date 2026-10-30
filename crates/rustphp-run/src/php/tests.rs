@@ -199,7 +199,12 @@ fn debug_launches_forward_xdebug_and_map_docker_hosts_without_executing() {
         .config,
     );
     let separator = args.iter().position(|arg| arg == "--").unwrap();
-    assert_eq!(&args[separator - 2..separator], ["-e", "XDEBUG_MODE=debug"]);
+    assert!(args[..separator]
+        .windows(2)
+        .any(|pair| pair == ["-e", "XDEBUG_MODE=debug"]));
+    assert!(args[..separator]
+        .windows(2)
+        .any(|pair| pair == ["-w", "/srv/app"]));
     assert!(args.contains(&"-dxdebug.client_host=host.docker.internal".into()));
 }
 
@@ -347,7 +352,7 @@ fn remote_servers_refuse_unpublishable_targets_and_external_hosts() {
         }),
         "php",
     );
-    assert!(bind_launch(
+    assert!(super::interpreter::bind_launch_owned(
         lowered(&cfg),
         &registry(vec![compose.clone()], Some("Compose")),
         root
@@ -381,11 +386,13 @@ fn remote_servers_refuse_unpublishable_targets_and_external_hosts() {
     )
     .is_err());
     cfg.type_options.as_mut().unwrap().host = "0.0.0.0".into();
-    assert!(
-        bind_launch(lowered(&cfg), &registry(vec![docker], Some("Docker")), root)
-            .unwrap_err()
-            .contains("loopback host")
-    );
+    assert!(super::interpreter::bind_launch_owned(
+        lowered(&cfg),
+        &registry(vec![docker], Some("Docker")),
+        root
+    )
+    .unwrap_err()
+    .contains("loopback host"));
 }
 
 #[test]
