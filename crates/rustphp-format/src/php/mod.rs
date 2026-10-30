@@ -27,7 +27,7 @@ mod tests;
 
 use rustphp_core::{TextRange, TextSize};
 use rustphp_settings::php_style::PhpStyle;
-use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T, parse};
+use rustphp_syntax::php::{parse, PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T};
 use rustphp_syntax::rowan::NodeOrToken;
 
 pub use arrange::rearrange_php;

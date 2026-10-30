@@ -291,16 +291,12 @@ fn elseif_style_converts_only_regular_if_chains() {
     assert_eq!(format_php(&tight_output, &tight).unwrap(), tight_output);
 
     let unchanged = with(&[("ELSE_IF_STYLE", "as_is")]);
-    assert!(
-        format_php(source, &unchanged)
-            .unwrap()
-            .contains("else if ($b)")
-    );
-    assert!(
-        format_php(&combined, &unchanged)
-            .unwrap()
-            .contains("elseif ($b)")
-    );
+    assert!(format_php(source, &unchanged)
+        .unwrap()
+        .contains("else if ($b)"));
+    assert!(format_php(&combined, &unchanged)
+        .unwrap()
+        .contains("elseif ($b)"));
 
     let alt = "<?php\nif ($a): one(); elseif ($b): two(); endif;\n";
     let alt_out = format_php(alt, &separate).unwrap();
@@ -399,11 +395,9 @@ fn phpdoc_blank_line_before_tags_is_opt_in_and_idempotent() {
         "{output}"
     );
     let tags_only = "<?php\n/**\n * @param int $value\n */\nfunction f(int $value) {}\n";
-    assert!(
-        !format_php(tags_only, &style)
-            .unwrap()
-            .contains("/**\n *\n * @param")
-    );
+    assert!(!format_php(tags_only, &style)
+        .unwrap()
+        .contains("/**\n *\n * @param"));
 }
 
 #[test]
@@ -461,11 +455,9 @@ fn formatter_control_comments_preserve_code_and_trivia() {
     let on = input.find("// @formatter:on").unwrap() as u32;
     let on_end = on + "// @formatter:on  ".len() as u32;
     let edits = php_format_edits(input, &psr12(), None).unwrap();
-    assert!(
-        edits
-            .iter()
-            .all(|edit| edit.range.end() <= off.into() || edit.range.start() >= on_end.into())
-    );
+    assert!(edits
+        .iter()
+        .all(|edit| edit.range.end() <= off.into() || edit.range.start() >= on_end.into()));
 }
 
 #[test]

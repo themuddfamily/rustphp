@@ -829,12 +829,10 @@ mod unchecked_policy_tests {
         );
         let db = PhpDb::new(source);
         let at = TextSize::from(16);
-        assert!(
-            doc_tags(&db, path, at, DocOptions::default())
-                .unwrap()
-                .iter()
-                .any(|t| t.contains("RuntimeException"))
-        );
+        assert!(doc_tags(&db, path, at, DocOptions::default())
+            .unwrap()
+            .iter()
+            .any(|t| t.contains("RuntimeException")));
         let defaults = super::super::exceptions::DEFAULT_UNCHECKED
             .iter()
             .map(|c| c.to_string())
@@ -962,35 +960,31 @@ mod generation_style_tests {
             ),
             vec!["@return null"]
         );
-        assert!(
-            tags(
-                "<?php function target(): void {}",
-                DocOptions {
-                    native_types: false,
-                    generate_return_void: true,
-                    ..DocOptions::default()
-                }
-            )
-            .is_empty()
-        );
+        assert!(tags(
+            "<?php function target(): void {}",
+            DocOptions {
+                native_types: false,
+                generate_return_void: true,
+                ..DocOptions::default()
+            }
+        )
+        .is_empty());
         let code = "<?php class Example { function __construct() {} }";
         let source = Arc::new(MemorySource::new());
         let path = Path::new("/project/style.php");
         source.insert(path, code);
         let db = PhpDb::new(source);
-        assert!(
-            doc_tags(
-                &db,
-                path,
-                TextSize::new(code.find("__construct").unwrap() as u32),
-                DocOptions {
-                    generate_return_void: true,
-                    ..DocOptions::default()
-                }
-            )
-            .unwrap()
-            .is_empty()
-        );
+        assert!(doc_tags(
+            &db,
+            path,
+            TextSize::new(code.find("__construct").unwrap() as u32),
+            DocOptions {
+                generate_return_void: true,
+                ..DocOptions::default()
+            }
+        )
+        .unwrap()
+        .is_empty());
     }
 
     #[test]

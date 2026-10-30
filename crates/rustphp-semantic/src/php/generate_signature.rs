@@ -1,14 +1,14 @@
 //! Native signature transfer, deliberately independent of PHPDoc-effective types.
-use super::{Candidate, ClassFacts, kind};
+use super::{kind, Candidate, ClassFacts};
 use crate::php::{
     db::PhpDb,
     model::{ClassKind, MethodInfo, Visibility},
     names::{NameContext, NameRole},
-    types::{PhpType, keyword_type},
+    types::{keyword_type, PhpType},
 };
 use rustphp_syntax::php::{
-    PhpNodeKind as N, PhpSyntaxNode,
     ast::{FunctionLike, PhpAstNode},
+    PhpNodeKind as N, PhpSyntaxNode,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -557,7 +557,7 @@ mod tests {
     use super::*;
     use crate::php::{
         db::MemorySource,
-        generate::{GenerateOptions, candidates, class_at},
+        generate::{candidates, class_at, GenerateOptions},
     };
     use rustphp_core::TextSize;
     use std::sync::Arc;
@@ -711,17 +711,15 @@ mod tests {
             "<?php class Base {}",
             "<?php class Child extends Base { public function __construct() {} }",
         );
-        assert!(
-            constructor_checked(
-                &db,
-                &facts,
-                &[],
-                &GenerateOptions::default(),
-                (8, 1),
-                &|_, _| None
-            )
-            .is_err()
-        );
+        assert!(constructor_checked(
+            &db,
+            &facts,
+            &[],
+            &GenerateOptions::default(),
+            (8, 1),
+            &|_, _| None
+        )
+        .is_err());
     }
     #[test]
     fn version_guards_union_intersection_override_and_legacy_accessors() {
@@ -730,36 +728,30 @@ mod tests {
             "<?php class Child extends Base { private $value; }",
         );
         let class = db.class("Base").unwrap();
-        assert!(
-            native_method_signature(
-                &db,
-                "Base",
-                class.method("union").unwrap(),
-                &facts.names,
-                (7, 4)
-            )
-            .is_err()
-        );
-        assert!(
-            native_method_signature(
-                &db,
-                "Base",
-                class.method("intersection").unwrap(),
-                &facts.names,
-                (8, 0)
-            )
-            .is_err()
-        );
-        assert!(
-            native_method_signature(
-                &db,
-                "Base",
-                class.method("intersection").unwrap(),
-                &facts.names,
-                (8, 1)
-            )
-            .is_ok()
-        );
+        assert!(native_method_signature(
+            &db,
+            "Base",
+            class.method("union").unwrap(),
+            &facts.names,
+            (7, 4)
+        )
+        .is_err());
+        assert!(native_method_signature(
+            &db,
+            "Base",
+            class.method("intersection").unwrap(),
+            &facts.names,
+            (8, 0)
+        )
+        .is_err());
+        assert!(native_method_signature(
+            &db,
+            "Base",
+            class.method("intersection").unwrap(),
+            &facts.names,
+            (8, 1)
+        )
+        .is_ok());
         let options = GenerateOptions {
             fluent: true,
             promoted: true,
@@ -811,16 +803,14 @@ mod tests {
             "<?php class Child extends Base {}",
         );
         let class = db.class("Base").unwrap();
-        assert!(
-            native_method_signature(
-                &db,
-                "Base",
-                class.method("run").unwrap(),
-                &facts.names,
-                (8, 4)
-            )
-            .is_err()
-        );
+        assert!(native_method_signature(
+            &db,
+            "Base",
+            class.method("run").unwrap(),
+            &facts.names,
+            (8, 4)
+        )
+        .is_err());
     }
 }
 
@@ -860,7 +850,7 @@ mod snapshot_tests {
     use super::*;
     use crate::php::{
         db::MemorySource,
-        generate::{GenerateOptions, candidates, class_at},
+        generate::{candidates, class_at, GenerateOptions},
     };
     use std::sync::Arc;
     #[test]
@@ -921,47 +911,41 @@ mod snapshot_tests {
             ..Default::default()
         };
         for (getters, setters) in [(true, false), (false, true), (true, true)] {
-            assert!(
-                accessors_checked(
-                    &facts,
-                    &["m_name".into(), "name".into()],
-                    getters,
-                    setters,
-                    &options,
-                    (8, 4),
-                    &|_, _| None
-                )
-                .is_err()
-            );
-        }
-        assert!(
-            accessors_checked(
+            assert!(accessors_checked(
                 &facts,
-                &["m_name".into()],
-                true,
-                true,
+                &["m_name".into(), "name".into()],
+                getters,
+                setters,
                 &options,
                 (8, 4),
                 &|_, _| None
             )
-            .is_ok()
-        );
+            .is_err());
+        }
+        assert!(accessors_checked(
+            &facts,
+            &["m_name".into()],
+            true,
+            true,
+            &options,
+            (8, 4),
+            &|_, _| None
+        )
+        .is_ok());
     }
     #[test]
     fn legacy_custom_template_with_a_dangling_return_colon_is_refused() {
         let text = "<?php class Child { private $value; }";
         let facts = class_at(text, rustphp_core::TextSize::new(13), "    ").unwrap();
-        assert!(
-            accessors_checked(
-                &facts,
-                &["value".into()],
-                false,
-                true,
-                &GenerateOptions::default(),
-                (5, 6),
-                &|_, _| Some("public function setValue($value): { $this->value = $value; }".into())
-            )
-            .is_err()
-        );
+        assert!(accessors_checked(
+            &facts,
+            &["value".into()],
+            false,
+            true,
+            &GenerateOptions::default(),
+            (5, 6),
+            &|_, _| Some("public function setValue($value): { $this->value = $value; }".into())
+        )
+        .is_err());
     }
 }
