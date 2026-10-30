@@ -23,6 +23,7 @@ mod meta_editor;
 mod metadata;
 pub mod project;
 pub mod project_unused;
+pub mod project_unused_capture;
 pub mod registry;
 mod security;
 mod signature;
