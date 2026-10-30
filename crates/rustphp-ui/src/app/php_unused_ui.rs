@@ -129,6 +129,56 @@ mod tests {
         assert!(!owner.current(&app));
     }
     #[test]
+    fn batch_keeps_cross_file_callers_and_handles_blade_as_external_input() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join(".rustphp")).unwrap();
+        std::fs::write(
+            root.join(".rustphp/unused-code.json"),
+            r#"{
+            "version":1,"closed_world":true,"entries":[],"externally_exposed":[],
+            "external_exposure":{"reviewed":true,"files":{}}
+        }"#,
+        )
+        .unwrap();
+        let declarations = root.join("declarations.php");
+        std::fs::write(
+            &declarations,
+            "<?php function liveFromAnotherFile() {} function unusedForBatch() {}",
+        )
+        .unwrap();
+        std::fs::write(root.join("entry.php"), "<?php liveFromAnotherFile();").unwrap();
+        std::fs::write(root.join("page.blade.php"), "<p>Static template</p>").unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(&root);
+        for boundary in [Some(declarations.clone()), None] {
+            app.run_selected_inspection_for(graph::ID.into(), boundary);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while app.bg.problems.job.is_some() {
+                app.poll_project_problems();
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "unused batch did not finish"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(app.bg.problems.summary.is_some(), "{:?}", app.status);
+            let rows: Vec<_> = app
+                .bg
+                .problems
+                .results
+                .iter()
+                .flat_map(|(path, rows)| {
+                    rows.iter()
+                        .map(move |(_, _, diagnostic)| (path, diagnostic))
+                })
+                .collect();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].0, &declarations);
+            assert_eq!(rows[0].1.code.as_str(), graph::ID);
+            assert!(rows[0].1.message.contains("unusedForBatch"));
+        }
+    }
+    #[test]
     fn graph_is_not_enabled_by_an_unrelated_explicit_inspection() {
         assert!(!enabled(None, "*"));
         assert!(!enabled(None, "PhpUnusedLocalVariableInspection"));
