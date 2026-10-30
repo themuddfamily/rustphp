@@ -301,6 +301,9 @@ impl IdeApp {
 
     /// Completion of route names, service ids, parameters and templates.
     pub(super) fn open_symfony_completion(&mut self, explicit: bool) -> bool {
+        if self.open_symfony_form_options_completion(explicit) {
+            return true;
+        }
         let Some(index) = self.active else {
             return false;
         };
@@ -360,6 +363,9 @@ impl IdeApp {
 
     /// Go to Declaration on a route name, service id or template path.
     pub(super) fn symfony_navigation(&mut self, offset: TextSize) -> bool {
+        if self.symfony_form_option_navigation(offset) {
+            return true;
+        }
         let Some(index) = self.active else {
             return false;
         };
