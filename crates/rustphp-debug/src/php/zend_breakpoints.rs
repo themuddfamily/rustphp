@@ -31,6 +31,7 @@ pub(super) fn line_fields(
     Ok(fields.string(file).int(line as i32))
 }
 
+#[derive(Clone)]
 pub(super) struct ReadyLocation {
     pub file: String,
     pub line: usize,
