@@ -6,6 +6,7 @@
 //! previews and applies as one undoable change (edits refer to the current
 //! file texts and are applied before file moves). Planning never writes.
 
+pub mod blade;
 pub mod change_signature;
 pub mod extract;
 pub mod file_move;

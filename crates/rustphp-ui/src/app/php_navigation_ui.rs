@@ -718,7 +718,9 @@ impl IdeApp {
     /// symbol under the caret across the project's PHP files (overriding
     /// and implementing methods included), grouped by how they use it.
     pub(super) fn php_native_find_usages(&mut self) -> bool {
-        let Some(i) = self.php_native_nav_tab() else {
+        let Some(i) = self.active.filter(|i| {
+            self.tabs[*i].state.language == Language::Blade || self.php_native_nav_tab() == Some(*i)
+        }) else {
             return false;
         };
         let Some(path) = self.tabs[i].state.path.clone() else {
@@ -728,9 +730,28 @@ impl IdeApp {
         let Some(model) = self.php_project_model() else {
             return false;
         };
-        let ws = model.ws();
-        let Some(symbol) = rustphp_refactor::php::occurrences::symbol_at(&ws, &path, offset, true)
+        let view = match self.php_projected_workspace(&model) {
+            Ok(view) => view,
+            Err(error) => {
+                self.set_status(error);
+                return true;
+            }
+        };
+        let ws = view.ws();
+        let Some(native_offset) = view.offset(&path, offset) else {
+            if self.tabs[i].state.language == Language::Blade {
+                self.set_status("Select a PHP symbol inside Blade for Find Usages");
+                return true;
+            }
+            return false;
+        };
+        let Some(symbol) =
+            rustphp_refactor::php::occurrences::symbol_at(&ws, &path, native_offset, true)
         else {
+            if self.tabs[i].state.language == Language::Blade {
+                self.set_status("No PHP symbol at this Blade position");
+                return true;
+            }
             return false;
         };
         let name = symbol.name();
@@ -742,28 +763,37 @@ impl IdeApp {
                 strings: true,
             },
         );
+        occurrences.extend(view.alias_occurrences(&symbol));
         if let rustphp_refactor::php::occurrences::Symbol::Class { fqn } = &symbol {
-            let open: Vec<_> = self
-                .tabs
+            // Scan captured projected text, not cached host-file PHPDoc offsets.
+            let open: Vec<_> = view
+                .files
                 .iter()
-                .filter(|tab| tab.state.language == Language::Php)
-                .filter_map(|tab| Some((tab.state.path.clone()?, tab.state.doc.text())))
+                .filter_map(|path| Some((path.clone(), view.db.text(path)?.to_string())))
                 .collect();
-            let build = self.php_index.current();
-            phpdoc_type_usages(
-                &ws,
-                build.as_ref().map(|b| &b.index),
-                &open,
-                fqn,
-                &mut occurrences,
-            );
+            phpdoc_type_usages(&ws, None, &open, fqn, &mut occurrences);
         }
         let mut parsed: std::collections::HashMap<
             PathBuf,
             (String, rustphp_syntax::php::PhpSyntaxNode),
         > = Default::default();
         let mut hits = Vec::new();
-        for occurrence in occurrences {
+        let mut seen = std::collections::BTreeSet::new();
+        for mut occurrence in occurrences {
+            let Some(host_range) = view.range(&occurrence.path, occurrence.range) else {
+                continue;
+            };
+            if !seen.insert((
+                occurrence.path.clone(),
+                host_range.start(),
+                host_range.end(),
+            )) {
+                continue;
+            }
+
+            if view.doc_source(&occurrence.path, host_range) {
+                occurrence.kind = rustphp_refactor::php::occurrences::OccurrenceKind::Doc;
+            }
             let entry = parsed.entry(occurrence.path.clone()).or_insert_with(|| {
                 let text = ws
                     .db
@@ -773,15 +803,21 @@ impl IdeApp {
                 let root = rustphp_syntax::php::parse(&text).syntax_node();
                 (text, root)
             });
-            let (text, root) = (&entry.0, &entry.1);
-            let start = usize::from(occurrence.range.start()).min(text.len());
-            let line_start = text[..start].rfind('\n').map_or(0, |p| p + 1);
-            let line_end = text[start..].find('\n').map_or(text.len(), |p| start + p);
-            let line = text[..start].bytes().filter(|b| *b == b'\n').count();
-            let (kind, group, write) = usage_group(root, text, &occurrence);
+            let (kind, group, write) = usage_group(&entry.1, &entry.0, &occurrence);
+            let Some(text) = view
+                .inputs
+                .get(&occurrence.path)
+                .and_then(|text| text.as_ref())
+            else {
+                continue;
+            };
+            let start = usize::from(host_range.start()).min(text.len());
+            let line_start = text[..start].rfind('\n').map_or(0, |at| at + 1);
+            let line_end = text[start..].find('\n').map_or(text.len(), |at| start + at);
+            let line = text[..start].bytes().filter(|byte| *byte == b'\n').count();
             let usage = rustphp_semantic::usages::Usage {
                 path: occurrence.path.clone(),
-                range: occurrence.range,
+                range: host_range,
                 line,
                 column: start - line_start,
                 line_text: text[line_start..line_end].to_string(),
