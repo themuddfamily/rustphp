@@ -450,42 +450,42 @@
       "english_label": "Directive",
       "owner": "com/rustphp/php/blade/highlighter/BladeHighlighter",
       "field": "DIRECTIVE",
-      "external_name": "DIRECTIVE"
+      "external_name": "BLADE_DIRECTIVE"
     },
     {
       "bundle_key": "colors.page.displayName.comment",
       "english_label": "Comment",
       "owner": "com/rustphp/php/blade/highlighter/BladeHighlighter",
       "field": "COMMENT",
-      "external_name": "COMMENT"
+      "external_name": "BLADE_COMMENT"
     },
     {
       "bundle_key": "colors.page.displayName.text.block.delimiter",
       "english_label": "Text block delimiter",
       "owner": "com/rustphp/php/blade/highlighter/BladeHighlighter",
       "field": "TEXT_BLOCK_BOUNDARY",
-      "external_name": "TEXT_BLOCK_BOUNDARY"
+      "external_name": "BLADE_TEXT_BLOCK_BOUNDARY"
     },
     {
       "bundle_key": "colors.page.displayName.bad.character",
       "english_label": "Illegal character",
       "owner": "com/rustphp/php/blade/highlighter/BladeHighlighter",
       "field": "BAD_CHARACTER",
-      "external_name": "BAD_CHARACTER"
+      "external_name": "BLADE_BAD_CHARACTER"
     },
     {
       "bundle_key": "colors.page.displayName.background",
       "english_label": "Background",
       "owner": "com/rustphp/php/blade/highlighter/BladeHighlighter",
       "field": "BACKGROUND",
-      "external_name": "BACKGROUND"
+      "external_name": "BLADE_BACKGROUND"
     },
     {
       "bundle_key": "colors.page.displayName.no.highlighting",
       "english_label": "No highlighting",
       "owner": "com/rustphp/php/blade/highlighter/BladeHighlighter",
       "field": "NO_HIGHLIGHTING",
-      "external_name": "NO_HIGHLIGHTING"
+      "external_name": "BLADE_NO_HIGHLIGHTING"
     }
   ]
 }
