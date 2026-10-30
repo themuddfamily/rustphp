@@ -106,16 +106,6 @@ impl Cache {
                 })
         })
     }
-    pub(super) fn diagnostics(
-        &mut self,
-        doc: &Document,
-        language: Language,
-        path: Option<&Path>,
-        inputs: &rustphp_analysis::inspections::framework_tools::Inputs,
-        ini_interpreter: Option<&Arc<IniInterpreter>>,
-    ) -> Vec<Diagnostic> {
-        self.diagnostics_with_blade(doc, language, path, inputs, ini_interpreter, &[])
-    }
     pub(super) fn diagnostics_with_blade(
         &mut self,
         doc: &Document,

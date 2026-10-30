@@ -114,6 +114,7 @@ fn string_at(
 }
 
 /// Blade completion at `offset`.
+#[cfg(test)]
 pub(super) fn blade_completions(text: &str, offset: usize, views: &Path) -> Option<Proposals> {
     blade_completions_with(text, offset, views, &[])
 }
