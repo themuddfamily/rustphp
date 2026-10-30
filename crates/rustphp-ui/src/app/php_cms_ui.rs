@@ -98,6 +98,9 @@ impl IdeApp {
         self.cms.settings = Some((root.to_path_buf(), settings));
         self.cms.hooks = None;
         self.cms.drupal = None;
+        if let Some((_, job)) = self.cms.drupal_job.take() {
+            job.cancel();
+        }
         self.php_native.reset();
         self.php_inspections.reset_framework_snapshot();
     }
@@ -185,7 +188,22 @@ impl IdeApp {
 
     /// The Drupal model (`None` when Drupal support is off or loading).
     pub(super) fn drupal_project(&mut self) -> Option<Arc<drupal::DrupalProject>> {
-        let (root, settings) = self.cms_settings()?;
+        let Some((root, settings)) = self.cms_settings() else {
+            if let Some((_, job)) = self.cms.drupal_job.take() {
+                job.cancel();
+            }
+            return None;
+        };
+        if self
+            .cms
+            .drupal_job
+            .as_ref()
+            .is_some_and(|(owner, _)| owner != &root)
+        {
+            if let Some((_, job)) = self.cms.drupal_job.take() {
+                job.cancel();
+            }
+        }
         if !self.cms.drupal_on || self.project_safe_mode() {
             return None;
         }
@@ -290,15 +308,23 @@ impl IdeApp {
             if let Some(result) = handle.try_result() {
                 let root = root.clone();
                 self.cms.drupal_job = None;
-                match result {
-                    Ok(project) => {
-                        self.cms.drupal =
-                            Some((root, Arc::new(project), std::time::Instant::now()));
-                        self.php_native.reset();
-                        self.php_inspections.reset_framework_snapshot();
+                if self
+                    .project
+                    .as_ref()
+                    .is_some_and(|project| project.root == root)
+                {
+                    match result {
+                        Ok(project) => {
+                            self.cms.drupal =
+                                Some((root, Arc::new(project), std::time::Instant::now()));
+                            self.php_native.reset();
+                            self.php_inspections.reset_framework_snapshot();
+                        }
+                        Err(TaskError::Failed(error)) => {
+                            self.set_status(format!("Drupal: {error}"))
+                        }
+                        Err(TaskError::Cancelled) => {}
                     }
-                    Err(TaskError::Failed(error)) => self.set_status(format!("Drupal: {error}")),
-                    Err(TaskError::Cancelled) => {}
                 }
             }
         }
@@ -1963,5 +1989,48 @@ mod tests {
         assert!(app.cms_navigation(TextSize::new(at as u32)));
         let active = &app.tabs[app.active.unwrap()].state;
         assert!(active.path.as_ref().unwrap().ends_with("footer.tpl"));
+    }
+}
+
+#[cfg(test)]
+mod drupal_snapshot_guards {
+    use super::*;
+    #[test]
+    fn saving_settings_and_project_changes_retire_pending_snapshot_publishers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut app = super::super::php_run_ui::tests::app_with_project(root);
+        let job = TaskManager::global()
+            .task("synthetic Drupal snapshot")
+            .spawn(|_| Ok(drupal::DrupalProject::default()));
+        let token = job.token().clone();
+        app.cms.drupal_job = Some((root.into(), job));
+        let mut settings = CmsSettings::default();
+        settings.drupal.enabled = Some(false);
+        app.save_cms_settings(root, settings);
+        assert!(token.is_cancelled());
+        assert!(app.cms.drupal_job.is_none());
+        assert!(app.cms.drupal.is_none());
+        let job = TaskManager::global()
+            .task("old project snapshot")
+            .spawn(|_| Ok(drupal::DrupalProject::default()));
+        let token = job.token().clone();
+        app.cms.drupal_job = Some((root.join("previous-project"), job));
+        assert!(app.drupal_project().is_none());
+        assert!(token.is_cancelled());
+        assert!(app.cms.drupal_job.is_none());
+        let job = TaskManager::global()
+            .task("late old project snapshot")
+            .spawn(|_| Ok(drupal::DrupalProject::default()));
+        app.cms.drupal_job = Some((root.join("previous-project"), job));
+        for _ in 0..200 {
+            app.poll_cms();
+            if app.cms.drupal_job.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(app.cms.drupal_job.is_none());
+        assert!(app.cms.drupal.is_none());
     }
 }
