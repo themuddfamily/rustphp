@@ -11,6 +11,7 @@ mod grid;
 mod native;
 mod plan;
 mod properties;
+mod query_parameters;
 mod workspace;
 
 pub enum DbEvent {
