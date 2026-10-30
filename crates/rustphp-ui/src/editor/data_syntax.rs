@@ -887,14 +887,19 @@ mod disabled_python_template_tests {
             None
         )
         .is_empty());
-        assert!(parse(
+        let ini = parse(
             "[broken",
             Language::Ini,
             Some(Path::new("php.ini")),
             false,
-            None
-        )
-        .iter()
-        .any(|diagnostic| diagnostic.code.as_str() == "ini-syntax"));
+            None,
+        );
+        assert_eq!(ini.len(), 1);
+        assert_eq!(ini[0].code.as_str(), "php-ini");
+        assert_eq!(
+            ini[0].range,
+            TextRange::new(TextSize::new(0), TextSize::new(7))
+        );
+        assert_eq!(ini[0].message, "Missing `]`");
     }
 }

@@ -918,7 +918,7 @@ mod template_feature_modes {
     use super::*;
     #[cfg(not(feature = "python"))]
     #[test]
-    fn php_only_document_inspections_skip_disabled_template_grammars_but_keep_json() {
+    fn php_only_document_inspections_skip_disabled_templates_but_keep_json_schema() {
         let inputs = Inputs {
             template_engine: "Mako".into(),
             ..Default::default()
@@ -927,7 +927,15 @@ mod template_feature_modes {
         assert!(!problems
             .iter()
             .any(|problem| problem.diagnostic.code.as_str() == "TemplateSyntax"));
-        assert!(!inspect("{broken", Path::new("/p/composer.json")).is_empty());
+        // Generic JSON syntax belongs to its parser, not this obligation API.
+        // Exercise an actual native schema obligation with its precise location
+        // contract and instance path, rather than expecting parser errors here.
+        let schema = serde_json::json!({"type":"object","properties":{"name":{"type":"string"}}});
+        let json = inspect_json_schema(r#"{"name":42}"#, &schema);
+        assert_eq!(json.len(), 1);
+        assert_eq!(json[0].diagnostic.code.as_str(), "JsonSchema");
+        assert_eq!(json[0].diagnostic.range, TextRange::empty(TextSize::new(0)));
+        assert!(json[0].diagnostic.message.starts_with("/name:"));
     }
     #[cfg(feature = "python")]
     #[test]

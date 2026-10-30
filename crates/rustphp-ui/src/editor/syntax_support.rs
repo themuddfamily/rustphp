@@ -878,12 +878,35 @@ mod tests {
         move |off: TextSize| src[..usize::from(off)].matches('\n').count()
     }
 
+    // The editor's own Python walkers are disabled in this mode, even if a
+    // workspace sibling enables the syntax dependency's parser. Strict
+    // standalone admission additionally proves that dependency unavailable.
+    #[cfg(not(feature = "python"))]
+    fn assert_dependency_parser_disabled_in_strict_mode(parse: &Parse) {
+        let Some(strict) = std::env::var_os("RUSTPHP_EXPECT_PYTHON_ISOLATION") else {
+            return;
+        };
+        assert_eq!(
+            strict.to_str(),
+            Some("1"),
+            "strict-isolation marker must be 1 or unset"
+        );
+        assert!(
+            !parse.ok(),
+            "strict standalone graph unexpectedly enabled Python parsing"
+        );
+        assert!(parse
+            .errors()
+            .iter()
+            .any(|error| error.message.contains("requires the python feature")));
+    }
+
     #[cfg(not(feature = "python"))]
     #[test]
-    fn disabled_python_outline_keeps_unsupported_error_and_native_php_structure() {
+    fn disabled_editor_python_walkers_keep_native_php_structure() {
         let python = "class Legacy:\n    pass\n";
         let parse = parse(python);
-        assert!(!parse.errors().is_empty());
+        assert_dependency_parser_disabled_in_strict_mode(&parse);
         assert!(structure(&parse, &lines(python)).is_empty());
         assert!(breadcrumbs(&parse, TextSize::new(6)).is_empty());
 
@@ -894,10 +917,10 @@ mod tests {
 
     #[cfg(not(feature = "python"))]
     #[test]
-    fn python_fold_walker_is_unavailable_without_python_ast() {
+    fn python_fold_walker_is_unavailable_with_editor_python_feature_disabled() {
         let source = "class Hidden:\n    pass\n";
         let parse = parse(source);
-        assert!(!parse.errors().is_empty());
+        assert_dependency_parser_disabled_in_strict_mode(&parse);
         assert!(fold_regions(&parse, &lines(source)).is_empty());
     }
 
