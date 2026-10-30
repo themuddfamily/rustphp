@@ -131,10 +131,10 @@ impl Modifier {
                         } else {
                             c
                         };
-                        if c.is_ascii_alphanumeric() || matches!(c, '_' | '.') {
-                            if c != '_' || !name.ends_with('_') {
-                                name.push(c);
-                            }
+                        if (c.is_ascii_alphanumeric() || matches!(c, '_' | '.'))
+                            && (c != '_' || !name.ends_with('_'))
+                        {
+                            name.push(c);
                         }
                     }
                     route.name = name;

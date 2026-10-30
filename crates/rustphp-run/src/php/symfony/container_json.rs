@@ -383,9 +383,10 @@ pub fn parse_services(json: &str, hidden: bool) -> Result<Snapshot, String> {
     }
     Ok(snapshot)
 }
-pub fn parse_parameters(
-    json: &str,
-) -> Result<(BTreeMap<String, ConfigValue>, BTreeMap<String, Value>), String> {
+/// Validated parameters paired with their original descriptor payloads.
+pub type ParameterSnapshot = (BTreeMap<String, ConfigValue>, BTreeMap<String, Value>);
+
+pub fn parse_parameters(json: &str) -> Result<ParameterSnapshot, String> {
     let root = document(json)?;
     let rows = object_or_empty(&root)?;
     let mut parameters = BTreeMap::new();
