@@ -26,6 +26,14 @@ enum Kind {
     Property,
     Constant,
 }
+/// Graph classification and reachability policy, separate from source identity.
+struct DeclarationRole {
+    class: Option<usize>,
+    kind: Kind,
+    api: bool,
+    entry: bool,
+}
+
 pub(super) struct Graph<'a> {
     snapshot: &'a Snapshot,
     token: &'a CancellationToken,
@@ -88,12 +96,15 @@ impl<'a> Graph<'a> {
         file: usize,
         symbol: String,
         location: Location,
-        class: Option<usize>,
-        kind: Kind,
-        api: bool,
-        entry: bool,
+        role: DeclarationRole,
         root: &PhpSyntaxNode,
     ) -> Option<usize> {
+        let DeclarationRole {
+            class,
+            kind,
+            api,
+            entry,
+        } = role;
         if self.declarations.len() >= self.snapshot.limits.max_declarations {
             self.failure = UnavailableReason::Budget;
             return None;
@@ -196,10 +207,12 @@ impl<'a> Graph<'a> {
                     file,
                     class.fqn.clone(),
                     class.location.clone(),
-                    None,
-                    Kind::Class,
-                    true,
-                    framework,
+                    DeclarationRole {
+                        class: None,
+                        kind: Kind::Class,
+                        api: true,
+                        entry: framework,
+                    },
                     &root,
                 )?;
                 for method in &class.methods {
@@ -210,10 +223,12 @@ impl<'a> Graph<'a> {
                         file,
                         format!("{}::{}", class.fqn, method.name),
                         method.location.clone(),
-                        Some(owner),
-                        Kind::Method,
-                        method.visibility != Visibility::Private,
-                        framework,
+                        DeclarationRole {
+                            class: Some(owner),
+                            kind: Kind::Method,
+                            api: method.visibility != Visibility::Private,
+                            entry: framework,
+                        },
                         &root,
                     )?;
                 }
@@ -237,10 +252,12 @@ impl<'a> Graph<'a> {
                         file,
                         format!("{}::${}", class.fqn, property.name),
                         property.location.clone(),
-                        Some(owner),
-                        Kind::Property,
-                        property.visibility != Visibility::Private,
-                        framework,
+                        DeclarationRole {
+                            class: Some(owner),
+                            kind: Kind::Property,
+                            api: property.visibility != Visibility::Private,
+                            entry: framework,
+                        },
                         &root,
                     )?;
                 }
@@ -252,10 +269,12 @@ impl<'a> Graph<'a> {
                         file,
                         format!("{}::{}", class.fqn, constant.name),
                         constant.location.clone(),
-                        Some(owner),
-                        Kind::Constant,
-                        constant.visibility != Visibility::Private,
-                        framework,
+                        DeclarationRole {
+                            class: Some(owner),
+                            kind: Kind::Constant,
+                            api: constant.visibility != Visibility::Private,
+                            entry: framework,
+                        },
                         &root,
                     )?;
                 }
@@ -266,10 +285,12 @@ impl<'a> Graph<'a> {
                     file,
                     function.fqn.clone(),
                     function.location.clone(),
-                    None,
-                    Kind::Function,
-                    true,
-                    false,
+                    DeclarationRole {
+                        class: None,
+                        kind: Kind::Function,
+                        api: true,
+                        entry: false,
+                    },
                     &root,
                 )?;
             }
@@ -278,10 +299,12 @@ impl<'a> Graph<'a> {
                     file,
                     constant.fqn.clone(),
                     constant.location.clone(),
-                    None,
-                    Kind::Constant,
-                    true,
-                    false,
+                    DeclarationRole {
+                        class: None,
+                        kind: Kind::Constant,
+                        api: true,
+                        entry: false,
+                    },
                     &root,
                 )?;
             }
@@ -611,24 +634,20 @@ impl<'a> Graph<'a> {
                 }
                 if let Some(call) = ast::StaticCall::cast(node.clone()) {
                     if call.name().is_none() || call.class().and_then(ast::Name::cast).is_none() {
-                        let scope = call
-                            .class()
-                            .and_then(ast::Name::cast)
-                            .map(|name| {
-                                let text = name.text();
-                                if matches!(
-                                    text.to_ascii_lowercase().as_str(),
-                                    "self" | "static" | "parent"
-                                ) {
-                                    self.class_scope(owner)
-                                } else {
-                                    Some(
-                                        NameContext::at(&root, node.text_range().start())
-                                            .resolve_class_name(&text),
-                                    )
-                                }
-                            })
-                            .flatten();
+                        let scope = call.class().and_then(ast::Name::cast).and_then(|name| {
+                            let text = name.text();
+                            if matches!(
+                                text.to_ascii_lowercase().as_str(),
+                                "self" | "static" | "parent"
+                            ) {
+                                self.class_scope(owner)
+                            } else {
+                                Some(
+                                    NameContext::at(&root, node.text_range().start())
+                                        .resolve_class_name(&text),
+                                )
+                            }
+                        });
                         self.expose(owner, scope.as_deref(), 1)?;
                     }
                 }
