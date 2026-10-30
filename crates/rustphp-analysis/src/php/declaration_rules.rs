@@ -141,21 +141,54 @@ impl Property {
 impl Cx<'_> {
     pub(super) fn declaration_rules(&mut self, node: &PhpSyntaxNode) {
         match kind(node) {
-            Some(N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl) => {
-                let Some(class) =
+            Some(
+                N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl | N::AnonymousClass,
+            ) => {
+                let class = if kind(node) == Some(N::AnonymousClass) {
+                    self.db
+                        .anonymous_type_at(self.path, node.text_range())
+                        .and_then(|ty| match ty {
+                            PhpType::AnonymousClass(identity) => self.db.anonymous_class(&identity),
+                            _ => None,
+                        })
+                } else {
                     ClassLike::cast(node.clone()).and_then(|c| self.enclosing_class_of_decl(&c))
-                else {
+                };
+                let Some(class) = class else {
                     return;
                 };
                 if class.kind == ClassKind::Enum {
                     self.enum_declaration(node, &class);
                 }
+                if kind(node) == Some(N::AnonymousClass) {
+                    self.duplicate_members(&class);
+                    let methods = ast::AnonymousClass::cast(node.clone())
+                        .map(|c| {
+                            c.members()
+                                .filter_map(|m| match m {
+                                    Member::MethodDecl(method) => Some(method),
+                                    _ => None,
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    // An anonymous class has no legal "make abstract" rewrite.
+                    self.inheritance_rules(methods, None, &class);
+                }
+
                 if let Some(parent) = class
                     .parent
                     .as_ref()
                     .and_then(|name| self.db.class(name))
                     .filter(|p| p.kind == ClassKind::Class)
                 {
+                    if kind(node) == Some(N::AnonymousClass) && parent.is_final {
+                        self.declaration_error(
+                            FINAL_CLASS_EXTENSION,
+                            node,
+                            format!("Cannot extend final class '{}'", parent.display_name()),
+                        );
+                    }
                     if class.kind == ClassKind::Class && parent.is_readonly != class.is_readonly {
                         self.declaration_error(
                             READONLY_PROPERTY,
@@ -218,9 +251,6 @@ impl Cx<'_> {
         }
     }
     fn property_declaration(&mut self, p: &Property) {
-        if anonymous_scope(&p.node) {
-            return;
-        }
         let Some(class) = self.enclosing_class(&p.node) else {
             return;
         };
@@ -442,12 +472,12 @@ impl Cx<'_> {
         let own =
             p.ty.clone()
                 .unwrap_or(PhpType::Mixed)
-                .substitute(Some(&PhpType::named(class.fqn.clone())), &[]);
+                .substitute(Some(&class.self_type()), &[]);
         let inherited = base
             .ty
             .clone()
             .unwrap_or(PhpType::Mixed)
-            .substitute(Some(&PhpType::named(owner.fqn.clone())), &[]);
+            .substitute(Some(&owner.self_type()), &[]);
         let (read, write) = if base.virtual_() == Some(true) {
             base.requirements()
         } else {
@@ -588,7 +618,7 @@ impl Cx<'_> {
         ];
         for member in self
             .db
-            .members(&PhpType::named(class.fqn.clone()))
+            .members(&class.self_type())
             .into_iter()
             .filter(|m| m.kind == MemberKind::Method && !m.magic)
         {
@@ -609,7 +639,7 @@ impl Cx<'_> {
             .filter_map(|name| self.db.class(name))
             .any(|t| {
                 self.db
-                    .members(&PhpType::named(t.fqn.clone()))
+                    .members(&t.self_type())
                     .iter()
                     .any(|m| m.kind == MemberKind::Property && !m.magic)
             })
@@ -622,9 +652,6 @@ impl Cx<'_> {
         }
     }
     fn native_property_write(&mut self, node: &PhpSyntaxNode) {
-        if anonymous_scope(node) {
-            return;
-        }
         let mutation = self.is_immutable_mutation(node) || destructuring_target(node);
         let (receiver, name) = if matches!(
             kind(node),
@@ -644,13 +671,31 @@ impl Cx<'_> {
             };
             (ty.without_null(), name.name())
         } else {
-            let Some(class) = node.first_child().and_then(|n| self.class_name_at(&n)) else {
+            let Some(written) = node.first_child() else {
                 return;
+            };
+            let spelling = written.text().to_string();
+            let receiver = if matches!(
+                spelling.trim().to_ascii_lowercase().as_str(),
+                "self" | "static"
+            ) {
+                let Some(class) = self.enclosing_class(node) else {
+                    return;
+                };
+                class.self_type()
+            } else {
+                let Some(class) = self
+                    .class_name_at(&written)
+                    .and_then(|name| self.db.class(&name))
+                else {
+                    return;
+                };
+                class.self_type()
             };
             let Some(variable) = node.children().find_map(ast::Variable::cast) else {
                 return;
             };
-            (PhpType::named(class), variable.name())
+            (receiver, variable.name())
         };
         if self.known_classes(&receiver).is_none_or(|c| c.len() != 1) {
             return;
@@ -998,7 +1043,7 @@ impl Cx<'_> {
             };
             for member in self
                 .db
-                .members(&PhpType::named(trait_.fqn.clone()))
+                .members(&trait_.self_type())
                 .into_iter()
                 .filter(|m| {
                     m.kind == MemberKind::Method
@@ -1205,11 +1250,7 @@ impl Cx<'_> {
                 }
                 let member = self
                     .db
-                    .member(
-                        &PhpType::named(class.fqn.clone()),
-                        MemberKind::Property,
-                        &required.name,
-                    )
+                    .member(&class.self_type(), MemberKind::Property, &required.name)
                     .filter(|m| !m.magic);
                 let implementation = member
                     .as_ref()
@@ -1243,7 +1284,7 @@ impl Cx<'_> {
                     }
                 }
                 if missing {
-                    self.declaration_error(PROPERTY_HOOK,node,format!("Class must implement the readable/writeable property '${}' required by '{}'",required.name,owner.name));
+                    self.declaration_error(PROPERTY_HOOK,node,format!("Class must implement the readable/writeable property '${}' required by '{}'",required.name,owner.display_name()));
                 }
             }
         }
@@ -1322,11 +1363,6 @@ fn destructuring_target(node: &PhpSyntaxNode) -> bool {
         }
     }
     false
-}
-fn anonymous_scope(node: &PhpSyntaxNode) -> bool {
-    node.ancestors()
-        .find(|n| ClassLike::cast(n.clone()).is_some() || kind(n) == Some(N::AnonymousClass))
-        .is_some_and(|n| kind(&n) == Some(N::AnonymousClass))
 }
 fn reference_write(node: &PhpSyntaxNode) -> bool {
     let mut storage = node.clone();
