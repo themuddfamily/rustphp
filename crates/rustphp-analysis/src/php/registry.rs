@@ -255,7 +255,7 @@ pub static PHP_REGISTRY: &[Inspection] = &[
     php!("PhpMissingDocCommentInspection", "Missing PHPDoc", "PHP|PHPDoc", WeakWarning,
         "<p>Reports a class-like, function or public method without a PHPDoc comment. Quick-fix: generate one. Off in the \"rustphp default\" preset.</p>"),
     php!("PhpDocSignatureInspection", "PHPDoc does not match the signature", "PHP|PHPDoc", Warning,
-        "<p>Reports a <code>@param</code> tag naming no parameter of the function. Quick-fix: rename it when exactly one parameter is undocumented.</p>"),
+        "<p>Reports unknown, missing, duplicate or reordered parameter tags and PHPDoc types proven incompatible with native declarations. Analyzer-specific refinements are preserved. Quick-fixes rename an unambiguous parameter or safely synchronize the comment.</p>"),
     php!("PhpUndefinedClassInPhpDocInspection", "Undefined class in PHPDoc", "PHP|PHPDoc", Warning,
         "<p>Reports a class name in a PHPDoc type (<code>@param</code>, <code>@return</code>, <code>@var</code>, <code>@throws</code>, …) that resolves to no class. Template names and pseudo types are not reported.</p>"),
     php!("PhpTemplateVarianceInspection", "Invalid generic template variance", "PHP|PHPDoc", Warning,
