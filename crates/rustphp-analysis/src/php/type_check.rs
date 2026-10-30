@@ -821,10 +821,9 @@ impl Cx<'_> {
             return;
         };
         let illegal = ty.members().iter().all(|m| {
-            matches!(
-                m,
-                PhpType::Array { .. } | PhpType::Shape(_) | PhpType::Object
-            ) || matches!(m, PhpType::Named { fqn, .. } if self.db.class(fqn).is_some())
+            m.collection_view().is_some()
+                || matches!(m, PhpType::Object | PhpType::AnonymousClass(_))
+                || matches!(m, PhpType::Named { fqn, .. } if self.db.class(fqn).is_some())
         });
         // Objects inside `SplObjectStorage`/`WeakMap`/`ArrayAccess` receivers are fine.
         if illegal && kind(node) == Some(N::ArrayDimFetch) {
@@ -832,7 +831,7 @@ impl Cx<'_> {
                 match self.value_type(&base) {
                     Some(t)
                         if t.members().iter().all(|m| {
-                            matches!(m, PhpType::Array { .. } | PhpType::Shape(_) | PhpType::Null)
+                            m.collection_view().is_some() || matches!(m, PhpType::Null)
                         }) => {}
                     _ => return,
                 }

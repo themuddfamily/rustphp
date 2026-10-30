@@ -601,10 +601,18 @@ impl Analyzer<'_> {
                 .or_else(|| params.last().filter(|p| p.variadic));
             if parameter.is_some_and(|p| p.by_ref) {
                 if let Some(value) = arg.value() {
+                    let mut element_reference = false;
                     if let Some(places) = self.variable_places(value.syntax(), env) {
+                        element_reference =
+                            !places.is_empty() && places.iter().all(|place| !place.keys.is_empty());
                         for place in places {
                             env.invalidate_place(&place);
                         }
+                    }
+                    // Passing one array cell by reference does not pass the
+                    // containing array. Preserve its other keys and closure.
+                    if element_reference {
+                        continue;
                     }
                     let mut target = value.syntax().clone();
                     while kind(&target) == Some(N::ArrayDimFetch) {

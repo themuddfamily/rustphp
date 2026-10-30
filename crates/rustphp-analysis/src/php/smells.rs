@@ -98,10 +98,21 @@ impl Cx<'_> {
         let certain = matches!(
             kind(operand.syntax()),
             Some(N::Literal | N::InterpolatedString | N::ArrayExpr | N::CastExpr)
-        ) || (kind(operand.syntax()) == Some(N::BinaryExpr)
-            && ast::BinaryExpr::cast(operand.syntax().clone())
-                .and_then(|b| b.op())
-                .is_some_and(|o| o.kind().token() == Some(T::Dot)));
+        ) || (kind(operand.syntax()) == Some(N::ConstFetch)
+            && matches!(
+                operand
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "true" | "false" | "null" | "\\true" | "\\false" | "\\null"
+            ))
+            || (kind(operand.syntax()) == Some(N::BinaryExpr)
+                && ast::BinaryExpr::cast(operand.syntax().clone())
+                    .and_then(|b| b.op())
+                    .is_some_and(|o| o.kind().token() == Some(T::Dot)));
         if same && certain {
             let (_, text) = trimmed(operand.syntax());
             let range = node.text_range();
@@ -424,3 +435,7 @@ impl Cx<'_> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "smells_cast_tests.rs"]
+mod cast_tests;
