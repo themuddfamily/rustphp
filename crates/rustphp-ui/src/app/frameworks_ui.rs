@@ -921,6 +921,7 @@ impl IdeApp {
 }
 
 impl IdeApp {
+    #[cfg(feature = "python")]
     pub(super) fn framework_document_completion(&mut self, explicit: bool) -> bool {
         let Some(index) = self.active.filter(|_| crate::PYTHON) else {
             return false;
@@ -1344,3 +1345,11 @@ mod legacy_action_targets {
 #[cfg(test)]
 #[path = "frameworks_ui/configured_legacy_tests.rs"]
 mod configured_legacy_tests;
+
+#[cfg(not(feature = "python"))]
+impl IdeApp {
+    /// Retained app command boundary; Python framework grammars are unavailable.
+    pub(super) fn framework_document_completion(&mut self, _explicit: bool) -> bool {
+        false
+    }
+}

@@ -25,6 +25,7 @@ pub mod dockerfile;
 pub mod html;
 pub mod ini;
 pub mod javascript;
+#[cfg(feature = "python")]
 pub mod jinja;
 pub mod json;
 pub mod jsx;
@@ -47,7 +48,14 @@ pub use dockerfile::highlight_dockerfile;
 pub use html::highlight_html;
 pub use ini::highlight_ini;
 pub use javascript::highlight_javascript;
+#[cfg(feature = "python")]
 pub use jinja::highlight_jinja;
+/// Python-template compatibility entry point: preserve host HTML coloring
+/// without compiling or interpreting the disabled template grammar.
+#[cfg(not(feature = "python"))]
+pub fn highlight_jinja(source: &str) -> Vec<Span> {
+    highlight_html(source)
+}
 pub use json::highlight_json;
 pub use jsx::highlight_jsx;
 pub use markdown::highlight_markdown;
@@ -309,4 +317,8 @@ mod tests {
     }
 }
 
+#[cfg(feature = "python")]
+pub mod template_engines;
+#[cfg(not(feature = "python"))]
+#[path = "template_engines_disabled.rs"]
 pub mod template_engines;

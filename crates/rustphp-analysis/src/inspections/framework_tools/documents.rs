@@ -64,6 +64,7 @@ pub fn inspect_with_inputs(source: &str, path: &Path, inputs: &Inputs) -> Vec<Pr
             }
         }
     }
+    #[cfg(feature = "python")]
     if let Some(engine) =
         rustphp_syntax::template_alternate::engine(source, ext, &inputs.template_engine)
     {
@@ -909,5 +910,35 @@ mod data_document_fixtures {
         assert!(issues
             .iter()
             .any(|issue| issue.diagnostic.code.as_str() == "PyDeprecatedRequirementSpecifier"));
+    }
+}
+
+#[cfg(test)]
+mod template_feature_modes {
+    use super::*;
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_document_inspections_skip_disabled_template_grammars_but_keep_json() {
+        let inputs = Inputs {
+            template_engine: "Mako".into(),
+            ..Default::default()
+        };
+        let problems = inspect_with_inputs("<% if broken:", Path::new("/p/view.mako"), &inputs);
+        assert!(!problems
+            .iter()
+            .any(|problem| problem.diagnostic.code.as_str() == "TemplateSyntax"));
+        assert!(!inspect("{broken", Path::new("/p/composer.json")).is_empty());
+    }
+    #[cfg(feature = "python")]
+    #[test]
+    fn enabled_alternate_template_inspections_still_report_actual_delimiter_errors() {
+        let inputs = Inputs {
+            template_engine: "Mako".into(),
+            ..Default::default()
+        };
+        let problems = inspect_with_inputs("<% if broken:", Path::new("/p/view.mako"), &inputs);
+        assert!(problems
+            .iter()
+            .any(|problem| problem.diagnostic.code.as_str() == "TemplateSyntax"));
     }
 }
