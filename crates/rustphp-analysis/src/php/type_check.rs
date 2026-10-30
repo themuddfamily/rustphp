@@ -164,7 +164,10 @@ impl Cx<'_> {
                 }
             }
             N::InterpolatedString | N::Heredoc => PhpType::String,
-            N::ArrayExpr => PhpType::mixed_array(),
+            N::ArrayExpr => self
+                .type_of(node)
+                .filter(|ty| ty.collection_view().is_some())
+                .unwrap_or_else(PhpType::mixed_array),
             N::Closure | N::ArrowFunction => self
                 .type_of(node)
                 .unwrap_or_else(|| PhpType::named("Closure")),
@@ -190,7 +193,10 @@ impl Cx<'_> {
                 }
             }
             N::BinaryExpr => {
-                if let Some(refined) = self.type_of(node).filter(PhpType::has_scalar_refinements) {
+                if let Some(refined) = self
+                    .type_of(node)
+                    .filter(super::signature::documented_contract)
+                {
                     return Some(refined);
                 }
                 let op = ast::BinaryExpr::cast(node.clone())?.op()?;
@@ -217,7 +223,16 @@ impl Cx<'_> {
                 }
                 let callee = self.callee(node)?;
                 let sig = self.signature(&callee.location)?;
-                let ret = sig.returns.clone()?;
+                let native = sig.returns.clone();
+                let ret = self
+                    .type_of(node)
+                    .filter(|ty| {
+                        super::signature::documented_contract(ty)
+                            && native.as_ref().is_none_or(|native| {
+                                self.db.template_default_compatible(ty, native)
+                            })
+                    })
+                    .or(native)?;
                 if kind(node) == Some(N::NullsafeMethodCall) {
                     PhpType::nullable(ret)
                 } else {
@@ -239,7 +254,7 @@ impl Cx<'_> {
                 if param.by_ref() || param.is_variadic() {
                     return None;
                 }
-                let ty = param.ty()?;
+                let ty = param.ty();
                 // Reassigned anywhere in the function: unknown.
                 let body = func.body()?;
                 let target = format!("${name}");
@@ -310,13 +325,16 @@ impl Cx<'_> {
                     return None;
                 }
                 let names = self.names(node);
-                let declared = declared_type(&ty, &names);
+                let declared = ty.map(|ty| declared_type(&ty, &names));
                 if let Some(refined) = self.type_of(node).filter(|ty| {
-                    ty.has_scalar_refinements()
-                        && self.db.template_default_compatible(ty, &declared)
+                    super::signature::documented_contract(ty)
+                        && declared
+                            .as_ref()
+                            .is_none_or(|native| self.db.template_default_compatible(ty, native))
                 }) {
                     return Some(refined);
                 }
+                let declared = declared?;
                 if param.default().is_some_and(|d| {
                     d.syntax()
                         .text()
@@ -346,7 +364,15 @@ impl Cx<'_> {
                 if member.magic || member.class.kind == ClassKind::Trait {
                     return None;
                 }
-                let ty = self.property_type(&member.location)?;
+                let native = self.property_type(&member.location);
+                let ty = if super::signature::documented_contract(&member.ty)
+                    && native.as_ref().is_none_or(|native| {
+                        self.db.template_default_compatible(&member.ty, native)
+                    }) {
+                    member.ty.clone()
+                } else {
+                    native?
+                };
                 // Typed properties may be uninitialised/unset; a nullable
                 // declared type keeps its null member.
                 match ty {
@@ -528,9 +554,7 @@ impl Cx<'_> {
         if matches!(func, FunctionLike::ArrowFunction(_)) {
             return;
         }
-        let Some(declared) = func.return_type() else {
-            return;
-        };
+        let declared = func.return_type();
         let Some(body) = func.body() else { return };
         if own_descendants(body.syntax())
             .any(|n| matches!(kind(&n), Some(N::YieldExpr | N::YieldFromExpr)))
@@ -538,7 +562,30 @@ impl Cx<'_> {
             return;
         }
         let names = self.names(node);
-        let target = declared_type(&declared, &names);
+        let native = declared
+            .as_ref()
+            .map(|declared| declared_type(declared, &names));
+        let mut doc_names = (*names).clone();
+        for owner in func.syntax().ancestors() {
+            if let Some(doc) = rustphp_syntax::php::query::doc_comment(&owner) {
+                doc_names
+                    .templates
+                    .extend(rustphp_semantic::php::phpdoc::template_names(doc.text()));
+            }
+        }
+        let documented = rustphp_syntax::php::query::doc_comment(func.syntax())
+            .and_then(|doc| {
+                rustphp_semantic::php::phpdoc::parse(doc.text(), &doc_names).return_type
+            })
+            .filter(|ty| {
+                super::signature::documented_contract(ty)
+                    && native
+                        .as_ref()
+                        .is_none_or(|native| self.db.template_default_compatible(ty, native))
+            });
+        let Some(target) = documented.or(native) else {
+            return;
+        };
         if matches!(target, PhpType::Void | PhpType::Never) {
             if matches!(target, PhpType::Void) {
                 let null = expr
@@ -660,7 +707,17 @@ impl Cx<'_> {
         let Some(member) = member.filter(|m| !m.magic) else {
             return;
         };
-        let Some(declared) = self.property_type(&member.location) else {
+        let native = self.property_type(&member.location);
+        let declared = if super::signature::documented_contract(&member.ty)
+            && native
+                .as_ref()
+                .is_none_or(|native| self.db.template_default_compatible(&member.ty, native))
+        {
+            Some(member.ty.clone())
+        } else {
+            native
+        };
+        let Some(declared) = declared else {
             return;
         };
         let Some(ty) = self.value_type(value.syntax()) else {

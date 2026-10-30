@@ -25,9 +25,17 @@ use super::types::PhpType;
 
 #[path = "db_dependent.rs"]
 mod dependent;
+#[path = "db_generics.rs"]
+mod generics;
 
 /// Where declarations live and what files contain.
 pub trait PhpSource: Send + Sync {
+    /// Exact indexed provenance of a declaration file. None carries no
+    /// runtime-stub claim; callers must not infer it from names or paths.
+    fn origin(&self, _path: &Path) -> Option<SymbolScope> {
+        None
+    }
+
     /// Files declaring the class-like `fqn` (best first).
     fn class_files(&self, fqn: &str) -> Vec<PathBuf>;
     fn function_files(&self, fqn: &str) -> Vec<PathBuf>;
@@ -61,6 +69,9 @@ pub trait PhpSource: Send + Sync {
 pub struct WithoutMeta(pub Arc<dyn PhpSource>);
 
 impl PhpSource for WithoutMeta {
+    fn origin(&self, path: &Path) -> Option<SymbolScope> {
+        self.0.origin(path)
+    }
     fn class_files(&self, fqn: &str) -> Vec<PathBuf> {
         self.0.class_files(fqn)
     }
@@ -790,6 +801,7 @@ impl PhpDb {
             .iter()
             .map(|declaration| super::phpdoc::TemplateDeclaration {
                 name: declaration.name.clone(),
+                variance: declaration.variance,
                 bound: declaration
                     .bound
                     .as_ref()
@@ -1231,6 +1243,18 @@ pub struct IndexSource {
 }
 
 impl PhpSource for IndexSource {
+    fn origin(&self, path: &Path) -> Option<SymbolScope> {
+        use rustphp_index::php::PhpOrigin;
+        self.index
+            .php_index()
+            .file(path)
+            .map(|file| match &file.origin {
+                PhpOrigin::Project => SymbolScope::Project,
+                PhpOrigin::Stub(_) => SymbolScope::Runtime,
+                _ => SymbolScope::Library,
+            })
+    }
+
     fn class_files(&self, fqn: &str) -> Vec<PathBuf> {
         self.index
             .php_index()
@@ -1593,6 +1617,7 @@ fn template_context(
         PhpType::SelfType | PhpType::Static => receiver.cloned().unwrap_or(PhpType::Mixed),
         PhpType::Parent => parent.cloned().unwrap_or(PhpType::Mixed),
         PhpType::Array { key, value } => PhpType::array(sub(key), sub(value)),
+        PhpType::Collection(facts) => PhpType::Collection(Box::new(facts.map_types(sub))),
         PhpType::Iterable { key, value } => PhpType::Iterable {
             key: Box::new(sub(key)),
             value: Box::new(sub(value)),
@@ -1642,35 +1667,27 @@ fn template_bound(db: &PhpDb, value: &PhpType, bound: &PhpType, depth: u8) -> bo
     if depth >= 64 {
         return false;
     }
-    if matches!(bound, P::Mixed) || value == bound {
+    if matches!(bound, P::Mixed) || value == bound && !matches!(value, P::Named { .. }) {
         return true;
     }
     if !value.is_known() {
         return false;
     }
     let accepts = |v: &P, b: &P| template_bound(db, v, b, depth + 1);
+    if value.collection_view().is_some() && bound.collection_view().is_some() {
+        return super::types::collection_compatible(value, bound, |v, b| Some(accepts(v, b)))
+            == Some(true);
+    }
+    if value.collection_view().is_some() && matches!(bound, P::Iterable { .. }) {
+        return db.generic_compatible(value, bound) == Some(true);
+    }
+
     match (value, bound) {
         (P::Union(items), _) => items.iter().all(|v| accepts(v, bound)),
         (_, P::Union(items)) => items.iter().any(|b| accepts(value, b)),
         (_, P::Intersection(items)) => items.iter().all(|b| accepts(value, b)),
         (P::Intersection(items), _) => items.iter().any(|v| accepts(v, bound)),
-        (P::Named { .. }, P::Named { fqn, args }) => db
-            .hierarchy(value)
-            .iter()
-            .find(|(class, _)| class.fqn.eq_ignore_ascii_case(fqn))
-            .is_some_and(|(class, bindings)| {
-                args.is_empty()
-                    || args.len() <= class.templates.len()
-                        && args
-                            .iter()
-                            .zip(&class.templates)
-                            .all(|(expected, (name, _))| {
-                                bindings
-                                    .iter()
-                                    .find(|(n, _)| n == name)
-                                    .is_some_and(|(_, actual)| actual == expected)
-                            })
-            }),
+        (P::Named { .. }, P::Named { .. }) => db.generic_compatible(value, bound) == Some(true),
         (P::CallableSignature(value), P::CallableSignature(bound)) => {
             super::types::callable_compatible(value, bound, |v, b| Some(accepts(v, b)))
                 == Some(true)

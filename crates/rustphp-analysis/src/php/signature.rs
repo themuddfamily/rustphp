@@ -164,25 +164,6 @@ fn read_meta(node: &PhpSyntaxNode) -> Meta {
             }
         }
     }
-    // `#[rustphpStubsElementAvailable]` on a function or method marks one
-    // of several per-version variants, not the element's availability.
-    for group in ast::children::<ast::AttributeGroup>(node) {
-        for attribute in group.attributes() {
-            if attribute_name(&attribute) == "Deprecated" {
-                let since = attribute_arg(&attribute, "since").and_then(|v| parse_version(&v));
-                meta.deprecated = Some(since.or(meta.deprecated.flatten()));
-                if let Some(r) = attribute_arg(&attribute, "replacement") {
-                    meta.replacement = Some(unquote(&r));
-                }
-                if let Some(r) = attribute_arg(&attribute, "reason")
-                    .or_else(|| attribute_arg(&attribute, "message"))
-                    .or_else(|| attribute_arg(&attribute, "#0"))
-                {
-                    meta.reason = Some(unquote(&r));
-                }
-            }
-        }
-    }
     meta
 }
 
@@ -229,6 +210,18 @@ impl Cx<'_> {
         let level = self.options.level();
         let func = FunctionLike::cast(decl.clone());
         let mut names = NameContext::at(&root, decl.text_range().start());
+        for owner in decl.ancestors().skip(1).filter(|node| {
+            matches!(
+                kind(node),
+                Some(N::ClassDecl | N::TraitDecl | N::InterfaceDecl | N::EnumDecl)
+            )
+        }) {
+            if let Some(doc) = doc_comment(&owner) {
+                names
+                    .templates
+                    .extend(rustphp_semantic::php::phpdoc::template_names(doc.text()));
+            }
+        }
         if let Some(doc) = doc_comment(&decl) {
             names
                 .templates
@@ -269,7 +262,7 @@ impl Cx<'_> {
                             self.db.evaluate_dependent_type(ty, &context)
                         })
                         .filter(|refined| {
-                            refined.has_scalar_refinements()
+                            documented_contract(refined)
                                 && ty.as_ref().is_none_or(|native| {
                                     self.db.template_default_compatible(refined, native)
                                 })
@@ -436,6 +429,16 @@ impl Cx<'_> {
                 P::Int | P::Float | P::String | P::Bool | P::True | P::False
             )
         };
+        if value.collection_view().is_some() && target.collection_view().is_some() {
+            return rustphp_semantic::php::types::collection_compatible(
+                value,
+                target,
+                |value, target| self.assignable(value, target, true),
+            );
+        }
+        if value.collection_view().is_some() && matches!(target, P::Iterable { .. }) {
+            return self.db.generic_compatible(value, target);
+        }
         match (value, target) {
             (P::CallableSignature(value), P::CallableSignature(target)) => {
                 rustphp_semantic::php::types::callable_compatible(value, target, |v, t| {
@@ -512,6 +515,11 @@ impl Cx<'_> {
                     fqn: target_fqn, ..
                 },
             ) => {
+                if matches!(value,P::Named{args,..} if !args.is_empty())
+                    || matches!(target,P::Named{args,..} if !args.is_empty())
+                {
+                    return self.db.generic_compatible(value, target);
+                }
                 if value_fqn.eq_ignore_ascii_case(target_fqn) {
                     return Some(true);
                 }
@@ -587,7 +595,7 @@ pub(super) fn strict_types(root: &PhpSyntaxNode) -> bool {
 pub(super) fn show(ty: &PhpType) -> String {
     use PhpType as P;
     match ty {
-        P::Dependent(_) => ty.to_string(),
+        P::Dependent(_) | P::Collection(_) => ty.to_string(),
         P::Mixed => "mixed".into(),
         P::Never => "never".into(),
         P::Void => "void".into(),
@@ -609,6 +617,7 @@ pub(super) fn show(ty: &PhpType) -> String {
         P::CallableSignature(_) => ty.to_string(),
         P::Object => "object".into(),
         P::Resource => "resource".into(),
+        P::Named { args, .. } if !args.is_empty() => ty.to_string(),
         P::Named { fqn, .. } => fqn.rsplit('\\').next().unwrap_or(fqn).to_string(),
         P::Static => "static".into(),
         P::SelfType => "self".into(),
@@ -620,5 +629,21 @@ pub(super) fn show(ty: &PhpType) -> String {
         }
         P::Intersection(members) => members.iter().map(show).collect::<Vec<_>>().join("&"),
         _ => "mixed".into(),
+    }
+}
+
+/// PHPDoc contracts that add information beyond a native type. Generic arguments
+/// and collection refinements stay live without changing native override rules.
+pub(super) fn documented_contract(ty: &PhpType) -> bool {
+    if ty.has_scalar_refinements() || ty.collection_view().is_some() {
+        return true;
+    }
+    match ty {
+        PhpType::Named { args, .. } => !args.is_empty(),
+        PhpType::Union(items) | PhpType::Intersection(items) => {
+            items.iter().any(documented_contract)
+        }
+        PhpType::CallableSignature(_) => true,
+        _ => false,
     }
 }

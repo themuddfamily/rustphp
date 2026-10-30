@@ -88,6 +88,7 @@ pub const INTERNAL_USAGE: &str = "PhpInternalEntityUsedInspection";
 pub const MISSING_DOC: &str = "PhpMissingDocCommentInspection";
 pub const DOC_SIGNATURE_MISMATCH: &str = "PhpDocSignatureInspection";
 pub const DOC_UNRESOLVED_TYPE: &str = "PhpUndefinedClassInPhpDocInspection";
+pub const TEMPLATE_VARIANCE: &str = "PhpTemplateVarianceInspection";
 pub const DOC_INVALID_TAG: &str = "PhpDocInvalidTagInspection";
 pub const UNHANDLED_EXCEPTION: &str = "PhpUnhandledExceptionInspection";
 pub const NAMING_CONVENTION: &str = "PhpPsrNamingConventionInspection";
@@ -257,6 +258,8 @@ pub static PHP_REGISTRY: &[Inspection] = &[
         "<p>Reports a <code>@param</code> tag naming no parameter of the function. Quick-fix: rename it when exactly one parameter is undocumented.</p>"),
     php!("PhpUndefinedClassInPhpDocInspection", "Undefined class in PHPDoc", "PHP|PHPDoc", Warning,
         "<p>Reports a class name in a PHPDoc type (<code>@param</code>, <code>@return</code>, <code>@var</code>, <code>@throws</code>, …) that resolves to no class. Template names and pseudo types are not reported.</p>"),
+    php!("PhpTemplateVarianceInspection", "Invalid generic template variance", "PHP|PHPDoc", Warning,
+        "<p>Reports declared covariant or contravariant templates used in incompatible parameter, return, property, bound or inheritance positions. Nested generic and callable variance is composed, and method templates shadow class templates.</p>"),
     php!("PhpDocInvalidTagInspection", "Invalid PHPDoc tag", "PHP|PHPDoc", WeakWarning,
         "<p>Reports <code>@param</code>, <code>@return</code>, <code>@var</code> or <code>@throws</code> without a type.</p>"),
     php!("PhpUnhandledExceptionInspection", "Unhandled exception", "PHP|PHPDoc", WeakWarning,

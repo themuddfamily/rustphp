@@ -9,6 +9,7 @@ use super::types::{parse_doc_type, PhpType, TypeNames};
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TemplateDeclaration {
     pub name: String,
+    pub variance: super::types::TemplateVariance,
     pub bound: Option<PhpType>,
     pub default: Option<PhpType>,
 }
@@ -271,6 +272,13 @@ pub fn parse(doc: &str, names: &dyn TypeNames) -> DocBlock {
                     let fallback = default_type.clone().or_else(|| bound_type.clone());
                     let declaration = TemplateDeclaration {
                         name: name.to_string(),
+                        variance: match tag {
+                            "template-covariant" => super::types::TemplateVariance::Covariant,
+                            "template-contravariant" => {
+                                super::types::TemplateVariance::Contravariant
+                            }
+                            _ => super::types::TemplateVariance::Invariant,
+                        },
                         bound: bound_type,
                         default: if has_default {
                             Some(default_type.unwrap_or(PhpType::Mixed))
@@ -502,5 +510,32 @@ mod tests {
         assert_eq!(b.vars, [(None, PhpType::Int)]);
         let b = parse("/** @var int $a @phpstan-var positive-int $a */", &Ns);
         assert_eq!(b.vars.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod variance_metadata_tests {
+    use super::*;
+    #[test]
+    fn prefixed_variance_replacement_preserves_slots_bounds_and_defaults() {
+        let names = crate::php::names::NameContext::default();
+        let doc=parse("/**\n * @template T of object = stdClass\n * @template U = int\n * @phpstan-template-covariant T of object = stdClass\n * @template-contravariant T\n * @psalm-template-contravariant U = int\n */",&names);
+        assert_eq!(
+            doc.template_declarations
+                .iter()
+                .map(|d| d.name.as_str())
+                .collect::<Vec<_>>(),
+            ["T", "U"]
+        );
+        assert_eq!(
+            doc.template_declarations[0].variance,
+            super::super::types::TemplateVariance::Covariant
+        );
+        assert_eq!(
+            doc.template_declarations[1].variance,
+            super::super::types::TemplateVariance::Contravariant
+        );
+        assert!(doc.template_declarations[0].bound.is_some());
+        assert!(doc.template_declarations[0].default.is_some());
     }
 }

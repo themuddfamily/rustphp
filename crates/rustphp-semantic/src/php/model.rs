@@ -187,6 +187,9 @@ pub struct FileModel {
     /// Source-declared function/method template bounds and defaults. Kept by
     /// location so public callable signature structs remain compatible.
     pub callable_templates: std::collections::HashMap<Location, Vec<phpdoc::TemplateDeclaration>>,
+    /// Class/interface/trait template metadata, including declared variance.
+    pub class_template_declarations:
+        std::collections::HashMap<Location, Vec<phpdoc::TemplateDeclaration>>,
 }
 
 /// Converts a declared type node.
@@ -349,6 +352,14 @@ pub fn build(path: &Path, root: &PhpSyntaxNode) -> FileModel {
                 if let Some(class) = ClassLike::cast(node.clone()) {
                     let names = NameContext::at(root, node.text_range().start());
                     if let Some(info) = class_info(path, &class, &names) {
+                        let class_names = with_templates(&names, class.syntax());
+                        if let Some(doc) = doc_of(class.syntax(), &class_names) {
+                            if !doc.template_declarations.is_empty() {
+                                model
+                                    .class_template_declarations
+                                    .insert(info.location.clone(), doc.template_declarations);
+                            }
+                        }
                         model.classes.push(Arc::new(info));
                     }
                 }
