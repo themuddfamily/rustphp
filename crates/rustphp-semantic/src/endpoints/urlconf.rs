@@ -403,6 +403,7 @@ fn expand<'a>(
                     line: *line,
                     params: Vec::new(),
                     body: None,
+                    target: None,
                 });
                 prefix.pop();
             }
@@ -437,6 +438,7 @@ fn expand<'a>(
                             line: *line,
                             params: Vec::new(),
                             body: None,
+                            target: None,
                         }),
                     },
                 }
@@ -657,6 +659,7 @@ pub(super) fn pyramid(files: &[(&Path, &str)]) -> Vec<Endpoint> {
                 line: view.line,
                 params: Vec::new(),
                 body: None,
+                target: None,
             });
         }
         if !matched {
@@ -673,6 +676,7 @@ pub(super) fn pyramid(files: &[(&Path, &str)]) -> Vec<Endpoint> {
                 line: *line,
                 params: Vec::new(),
                 body: None,
+                target: None,
             });
         }
     }
