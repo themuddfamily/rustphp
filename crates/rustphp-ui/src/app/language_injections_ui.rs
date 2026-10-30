@@ -11,13 +11,15 @@ pub(super) struct Owner {
     path: Option<PathBuf>,
     view: egui::Id,
     caret: TextSize,
+    language: Language,
 }
 #[derive(Default)]
 pub(super) enum InjectionUi {
     #[default]
     Closed,
-    #[cfg(feature = "python")]
-    Picker { owner: Owner },
+    Picker {
+        owner: Owner,
+    },
     Fragment {
         owner: Owner,
         fragment: Box<Fragment>,
@@ -30,6 +32,26 @@ impl InjectionUi {
         !matches!(self, Self::Closed)
     }
 }
+fn picker_languages(host: Language) -> &'static [InjectedLanguage] {
+    if host == Language::Php {
+        return crate::editor::language_injections::PHP_LANGUAGES;
+    }
+    #[cfg(feature = "python")]
+    if host == Language::Python {
+        return &[
+            InjectedLanguage::Python,
+            InjectedLanguage::Regex,
+            InjectedLanguage::Sql,
+            InjectedLanguage::Html,
+            InjectedLanguage::Json,
+            InjectedLanguage::Yaml,
+            InjectedLanguage::Markdown,
+            InjectedLanguage::FileReference,
+        ];
+    }
+    &[]
+}
+
 impl IdeApp {
     fn injection_owner(&self) -> Option<Owner> {
         let tab = self.tabs.get(self.active?)?;
@@ -39,6 +61,7 @@ impl IdeApp {
             path: tab.state.path.clone(),
             view: tab.view.id,
             caret: tab.state.primary().head(),
+            language: tab.state.language,
         })
     }
     fn injection_owner_index(&self, owner: &Owner) -> Option<usize> {
@@ -49,35 +72,22 @@ impl IdeApp {
                     && owner.path == t.state.path
                     && owner.view == t.view.id
                     && owner.caret == t.state.primary().head()
+                    && owner.language == t.state.language
             })
         })
     }
-    #[cfg(feature = "python")]
     pub(super) fn inject_language_action(&mut self) {
         let Some(i) = self.active else { return };
-        let state = &mut self.tabs[i].state;
-        let source = state.doc.text();
-        let parse = state.syntax().clone();
-        if state.language != Language::Python
-            || crate::editor::language_injections::target(
-                &source,
-                &parse,
-                state.primary().head(),
-                InjectedLanguage::Json,
-            )
-            .is_none()
-        {
-            self.set_status("Caret must be inside a complete plain Python string");
+        if !self.tabs[i].state.injection_target_available() {
+            self.set_status(crate::i18n::tr_static(
+                "Caret must be inside a complete supported string or heredoc",
+            ));
             return;
         }
         let Some(owner) = self.injection_owner() else {
             return;
         };
         self.injection_ui = InjectionUi::Picker { owner };
-    }
-    #[cfg(not(feature = "python"))]
-    pub(super) fn inject_language_action(&mut self) {
-        self.set_status("Temporary Python string injection requires the python feature");
     }
     pub(super) fn edit_injected_fragment_action(&mut self) {
         let Some(i) = self.active else { return };
@@ -100,6 +110,8 @@ impl IdeApp {
             InjectedLanguage::Sql => Language::Sql,
             InjectedLanguage::Html => Language::Html,
             InjectedLanguage::Json => Language::Json,
+            InjectedLanguage::Css => Language::Css,
+            InjectedLanguage::JavaScript => Language::JavaScript,
             InjectedLanguage::Yaml => Language::Yaml,
             InjectedLanguage::Markdown => Language::Markdown,
             _ => Language::PlainText,
@@ -157,23 +169,10 @@ impl IdeApp {
         self.open_file(&path);
         self.focus_editor = true;
     }
-    #[cfg(feature = "python")]
     pub(super) fn injected_intentions(&mut self) -> Vec<QuickFix> {
         let Some(i) = self.active else { return vec![] };
         let state = &mut self.tabs[i].state;
-        if state.language != Language::Python {
-            return vec![];
-        };
-        let source = state.doc.text();
-        let parse = state.syntax().clone();
-        if crate::editor::language_injections::target(
-            &source,
-            &parse,
-            state.primary().head(),
-            InjectedLanguage::Json,
-        )
-        .is_none()
-        {
+        if !state.injection_target_available() {
             return vec![];
         }
         let mut titles = vec![
@@ -193,10 +192,6 @@ impl IdeApp {
                 edits: vec![],
             })
             .collect()
-    }
-    #[cfg(not(feature = "python"))]
-    pub(super) fn injected_intentions(&mut self) -> Vec<QuickFix> {
-        Vec::new()
     }
     pub(super) fn injected_intention_action(&mut self, title: &str) -> bool {
         match title {
@@ -306,7 +301,6 @@ impl IdeApp {
         let mut cancelled = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         match current {
             InjectionUi::Closed => return,
-            #[cfg(feature = "python")]
             InjectionUi::Picker { owner } => {
                 if self.injection_owner_index(&owner).is_none() {
                     self.set_status("Injection target changed; reopen chooser");
@@ -317,16 +311,11 @@ impl IdeApp {
                     .collapsible(false)
                     .resizable(false)
                     .show_modal(ctx, |ui| {
-                        for language in [
-                            InjectedLanguage::Python,
-                            InjectedLanguage::Regex,
-                            InjectedLanguage::Sql,
-                            InjectedLanguage::Html,
-                            InjectedLanguage::Json,
-                            InjectedLanguage::Yaml,
-                            InjectedLanguage::Markdown,
-                            InjectedLanguage::FileReference,
-                        ] {
+                        let language = self
+                            .active
+                            .map(|i| self.tabs[i].state.language)
+                            .unwrap_or(Language::PlainText);
+                        for &language in picker_languages(language) {
                             if ui.button(language.name()).clicked() {
                                 chosen = Some(language);
                             }
@@ -716,3 +705,7 @@ mod php_only_tests {
         assert!(app.injection_owner_index(&owner).is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "php_temporary_injections_tests.rs"]
+mod php_temporary_tests;

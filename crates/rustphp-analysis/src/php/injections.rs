@@ -13,7 +13,7 @@
 //!   `<<<XML`, `<<<JS`, `<<<CSS`).
 //! - `/** @lang SQL */`, `/* language=SQL */` or `// language=SQL` before
 //!   the string or its statement; `#[Language('SQL')]` on a parameter of a
-//!   function or method declared in the same file.
+//!   resolved native function, method, constructor or proven closure.
 //! - User rules (Settings › Language Injections): a function or method
 //!   name with a parameter index, or a text prefix with file masks.
 //!
@@ -25,6 +25,12 @@ use std::path::Path;
 
 use rustphp_core::{TextRange, TextSize};
 use rustphp_semantic::php::names::{compact_text, NameContext};
+#[path = "injections_parameters.rs"]
+mod parameters;
+pub use parameters::{resolve_parameter_languages, ParameterLanguages};
+#[cfg(test)]
+#[path = "injections_parameters_tests.rs"]
+mod parameter_tests;
 use rustphp_settings::editor_pages::InjectionRule;
 use rustphp_syntax::php::ast::{self, PhpAstNode};
 use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T};
@@ -198,45 +204,6 @@ fn literal_of(node: &PhpSyntaxNode, source: &str) -> Option<Literal> {
         }
         _ => None,
     }
-}
-
-/// rustphp `#[Language('SQL')]` parameters of functions and methods declared
-/// in the file: lower-case name → [(parameter index, language)].
-fn language_attributes(root: &PhpSyntaxNode) -> HashMap<String, Vec<(usize, &'static str)>> {
-    let mut out: HashMap<String, Vec<(usize, &'static str)>> = HashMap::new();
-    for func in root.descendants().filter_map(ast::FunctionLike::cast) {
-        let Some(name) = func.name() else { continue };
-        let names = NameContext::at(root, func.syntax().text_range().start());
-        for (index, param) in func.params().enumerate() {
-            for group in param.attributes() {
-                for attribute in group.attributes() {
-                    let is_language = attribute.name().is_some_and(|name| {
-                        names
-                            .resolve_class_name(&compact_text(name.syntax()))
-                            .eq_ignore_ascii_case("rustphp\\rustphp\\Language")
-                    });
-                    if !is_language {
-                        continue;
-                    }
-                    let language = attribute.args().and_then(|args| {
-                        args.args()
-                            .find(|arg| {
-                                arg.name()
-                                    .is_none_or(|name| name.name().eq_ignore_ascii_case("language"))
-                            })
-                            .and_then(|arg| arg.value())
-                            .and_then(|value| language_name(&value.syntax().text().to_string()))
-                    });
-                    if let Some(language) = language {
-                        out.entry(name.name().to_ascii_lowercase())
-                            .or_default()
-                            .push((index, language));
-                    }
-                }
-            }
-        }
-    }
-    out
 }
 
 /// A `language=X` / `@lang X` directive in a comment.
@@ -463,6 +430,34 @@ fn regex_body(source: &str, content: TextRange) -> Option<(TextRange, bool)> {
     Some((TextRange::new(start, end), modifiers.contains('x')))
 }
 
+/// A complete literal under the caret, independent of automatic rules. Used by
+/// owned temporary injection; callers retain document/version/path identity.
+pub fn target(source: &str, caret: TextSize, language: &str) -> Option<PhpInjection> {
+    if source.len() > MAX_SOURCE {
+        return None;
+    }
+    let language = language_name(language)?;
+    let parse = rustphp_syntax::php::parse(source);
+    if !parse.errors().is_empty() {
+        return None;
+    }
+    let lit = parse
+        .syntax_node()
+        .descendants()
+        .filter_map(|node| literal_of(&node, source))
+        .filter(|lit| lit.content.contains_inclusive(caret))
+        .min_by_key(|lit| lit.literal.len())?;
+    Some(PhpInjection {
+        literal: lit.literal,
+        content: lit.content,
+        language: language.into(),
+        verbose: false,
+        interpolations: lit.interpolations,
+        kind: lit.kind,
+        heredoc_indent: lit.heredoc_indent,
+    })
+}
+
 /// Finds the injections of a PHP file (`path` for rules with file masks).
 pub fn discover(
     source: &str,
@@ -473,7 +468,42 @@ pub fn discover(
     if source.len() > MAX_SOURCE {
         return Vec::new();
     }
-    let attributes = language_attributes(root);
+    let path = path.unwrap_or(Path::new("untitled.php"));
+    let memory = std::sync::Arc::new(rustphp_semantic::php::db::MemorySource::new());
+    memory.insert(path.to_path_buf(), source);
+    let db = rustphp_semantic::php::PhpDb::new(memory);
+    let facts =
+        resolve_parameter_languages(&db, path, source, &rustphp_core::CancellationToken::new());
+    discover_with_context(source, root, rules, Some(path), &facts)
+}
+
+/// Discover using immutable, exact-host native parameter facts. A changed host
+/// cannot reuse ranges from an earlier worker result.
+pub fn discover_with_context(
+    source: &str,
+    root: &PhpSyntaxNode,
+    rules: &[InjectionRule],
+    path: Option<&Path>,
+    facts: &ParameterLanguages,
+) -> Vec<PhpInjection> {
+    if source.len() > MAX_SOURCE {
+        return Vec::new();
+    }
+    let local_facts;
+    let facts = if facts.host_source.as_ref() == source {
+        facts
+    } else {
+        // Standalone editors retain correct same-file contracts while the
+        // asynchronous indexed context is absent or invalidated.
+        let path = path.unwrap_or(Path::new("untitled.php"));
+        let memory = std::sync::Arc::new(rustphp_semantic::php::db::MemorySource::new());
+        memory.insert(path.to_path_buf(), source);
+        let db = rustphp_semantic::php::PhpDb::new(memory);
+        local_facts =
+            resolve_parameter_languages(&db, path, source, &rustphp_core::CancellationToken::new());
+        &local_facts
+    };
+    let valid_facts = facts.host_source.as_ref() == source;
     let path = path.unwrap_or(Path::new("untitled.php"));
     let mut out = Vec::new();
     for node in root.descendants() {
@@ -499,6 +529,12 @@ pub fn discover(
                 };
             }
         }
+        if language.is_none() && valid_facts {
+            language = facts
+                .languages
+                .get(&lit.literal)
+                .and_then(|value| language_name(value));
+        }
         let call = call_argument(&node);
         if language.is_none() {
             if let Some((name, index, count, named)) = &call {
@@ -520,11 +556,6 @@ pub fn discover(
                         short == name && r.parameter == *index
                     })
                     .and_then(|r| language_name(&r.language));
-                if language.is_none() {
-                    language = attributes.get(name).and_then(|params| {
-                        params.iter().find(|(i, _)| i == index).map(|(_, l)| *l)
-                    });
-                }
                 if language.is_none() {
                     if PREG.contains(&name.as_str())
                         && (*index == 0 || named.as_deref() == Some("pattern"))
@@ -1086,7 +1117,7 @@ run('SELECT 1');
 namespace Demo;
 use rustphp\rustphp\Language as Embedded;
 class Language {}
-function annotated(#[Embedded(language: 'JSON')] string $body) {}
+function annotated(#[Embedded(languageName: 'JSON')] string $body) {}
 function fullyQualified(#[\rustphp\rustphp\Language('XML')] string $body) {}
 function impostor(#[Language('CSS')] string $body) {}
 annotated('{"ok":true}');

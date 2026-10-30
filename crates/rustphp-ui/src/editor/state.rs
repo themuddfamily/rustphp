@@ -568,12 +568,13 @@ pub struct EditorState {
     highlight: Option<(u64, Vec<Span>)>,
     template_policy: Option<(String, String)>,
     todo_highlights: todo_highlights::Cache,
-    #[cfg(feature = "python")]
     temporary_injection: Option<super::language_injections::Temporary>,
+    php_parameter_languages: std::sync::Arc<rustphp_analysis::php::injections::ParameterLanguages>,
     /// PHP injections of one document version.
     php_injection_cache: Option<(
         rustphp_text::DocumentId,
         u64,
+        Option<PathBuf>,
         Vec<super::language_injections::Injection>,
     )>,
     injection_cache: Option<(DocumentId, u64, Option<PathBuf>, Vec<Span>)>,
@@ -705,8 +706,8 @@ impl EditorState {
             highlight: None,
             template_policy: None,
             todo_highlights: Default::default(),
-            #[cfg(feature = "python")]
             temporary_injection: None,
+            php_parameter_languages: Default::default(),
             php_injection_cache: None,
             injection_cache: None,
             syntax: None,
@@ -1087,33 +1088,112 @@ impl EditorState {
         Ok(())
     }
 
-    #[cfg(feature = "python")]
+    pub(crate) fn injection_target_available(&mut self) -> bool {
+        if self.language == Language::Php {
+            return super::language_injections::Temporary::php(
+                self,
+                self.primary().head(),
+                super::language_injections::Language::Json,
+            )
+            .is_ok();
+        }
+        #[cfg(feature = "python")]
+        if self.language == Language::Python {
+            let parse = self.syntax().clone();
+            return super::language_injections::target(
+                &self.doc.text(),
+                &parse,
+                self.primary().head(),
+                super::language_injections::Language::Json,
+            )
+            .is_some();
+        }
+        false
+    }
     pub(crate) fn inject_language(
         &mut self,
         language: super::language_injections::Language,
     ) -> Result<(), String> {
-        if self.language != Language::Python {
-            return Err("Language injection requires a Python string".into());
-        }
-        let parse = self.syntax().clone();
-        let temporary = super::language_injections::Temporary::new(
-            self,
-            &parse,
-            self.primary().head(),
-            language,
-        )?;
+        let temporary = if self.language == Language::Php {
+            super::language_injections::Temporary::php(self, self.primary().head(), language)?
+        } else {
+            #[cfg(feature = "python")]
+            {
+                if self.language != Language::Python {
+                    return Err(crate::i18n::tr_static(
+                        "Language injection requires a PHP or Python string",
+                    )
+                    .into());
+                }
+                let parse = self.syntax().clone();
+                super::language_injections::Temporary::new(
+                    self,
+                    &parse,
+                    self.primary().head(),
+                    language,
+                )?
+            }
+            #[cfg(not(feature = "python"))]
+            {
+                return Err(
+                    crate::i18n::tr_static("Language injection requires a PHP string").into(),
+                );
+            }
+        };
         self.temporary_injection = Some(temporary);
+        self.php_injection_cache = None;
         self.injection_cache = None;
         self.highlight = None;
         Ok(())
     }
     pub(crate) fn remove_temporary_injection(&mut self) {
-        #[cfg(feature = "python")]
-        {
-            self.temporary_injection = None;
-        }
+        self.temporary_injection = None;
+        self.php_injection_cache = None;
         self.injection_cache = None;
         self.highlight = None;
+    }
+    pub(crate) fn set_php_parameter_languages(
+        &mut self,
+        facts: std::sync::Arc<rustphp_analysis::php::injections::ParameterLanguages>,
+    ) {
+        if std::sync::Arc::ptr_eq(&self.php_parameter_languages, &facts) {
+            return;
+        }
+        self.php_parameter_languages = facts;
+        self.php_injection_cache = None;
+        self.injection_cache = None;
+        self.highlight = None;
+    }
+    /// Immutable validation uses exactly the editor's private facts and current
+    /// temporary injection; it never rediscovers from disk or a global cache.
+    pub(crate) fn php_contextual_injections(&self) -> Vec<super::language_injections::Injection> {
+        if self.language != Language::Php || self.is_large_file() {
+            return Vec::new();
+        }
+        let mut injections = super::language_injections::discover_php_with_context(
+            &self.doc.text(),
+            &self.preferences,
+            self.path.as_deref(),
+            &self.php_parameter_languages,
+        );
+        if let Some(temp) = self
+            .temporary_injection
+            .as_ref()
+            .filter(|temp| temp.current(self))
+        {
+            if self.preferences.injections_enabled
+                && !self
+                    .preferences
+                    .injections_disabled
+                    .iter()
+                    .any(|name| name == temp.injection().language.name())
+            {
+                injections.retain(|injection| injection.literal != temp.injection().literal);
+                injections.push(temp.injection().clone());
+                injections.sort_by_key(|injection| injection.literal.start());
+            }
+        }
+        injections
     }
     pub(crate) fn current_injection(&mut self) -> Option<super::language_injections::Injection> {
         if self.language == Language::Php && !self.is_large_file() {
@@ -1172,19 +1252,26 @@ impl EditorState {
     }
     /// The language injections of a PHP editor (cached per document version).
     pub(crate) fn php_injections(&mut self) -> Vec<super::language_injections::Injection> {
-        if let Some((id, version, injections)) = &self.php_injection_cache {
-            if *id == self.doc.identity() && *version == self.doc.version() {
+        if let Some((id, version, path, injections)) = &self.php_injection_cache {
+            if *id == self.doc.identity() && *version == self.doc.version() && *path == self.path {
                 return injections.clone();
             }
         }
-        let source = self.doc.text();
-        let injections = super::language_injections::discover_php(
-            &source,
-            &self.preferences,
-            self.path.as_deref(),
-        );
-        self.php_injection_cache =
-            Some((self.doc.identity(), self.doc.version(), injections.clone()));
+        if self
+            .temporary_injection
+            .as_ref()
+            .is_some_and(|temp| !temp.current(self))
+        {
+            self.temporary_injection = None;
+            self.injection_cache = None;
+        }
+        let injections = self.php_contextual_injections();
+        self.php_injection_cache = Some((
+            self.doc.identity(),
+            self.doc.version(),
+            self.path.clone(),
+            injections.clone(),
+        ));
         injections
     }
 
@@ -1677,6 +1764,8 @@ impl EditorState {
             return;
         }
         self.language = language;
+        self.remove_temporary_injection();
+        self.php_parameter_languages = Default::default();
         self.highlight = None;
         self.syntax = None;
         self.expand_all_folds();
