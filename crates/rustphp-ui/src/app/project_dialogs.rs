@@ -976,10 +976,13 @@ impl IdeApp {
     }
 
     fn create_project(&mut self, root: &Path, st: &NewProjectState) -> Result<(), String> {
-        use rustphp_project::{
-            environment_manager::{Manager, Request},
-            project_templates::{self, TemplateFile, TemplateProgram},
-        };
+        #[cfg(feature = "python")]
+        use rustphp_project::environment_manager::{Manager, Request};
+        use rustphp_project::project_templates::{self, TemplateFile, TemplateProgram};
+        #[cfg(not(feature = "python"))]
+        if !offered_project_kinds().contains(&st.kind) {
+            return Err("Python project creation requires Python support in this build".into());
+        }
         let name = st.name.trim();
         if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\']) {
             return Err("Enter a project name without directory separators".into());
@@ -999,10 +1002,12 @@ impl IdeApp {
         template_options.project_name = name.to_string();
         template_options.create_main = st.create_main;
         let mut template = project_templates::plan(st.kind, &template_options)?;
+        #[cfg(feature = "python")]
         let frontend = matches!(
             st.kind,
             ProjectKind::Angular | ProjectKind::React | ProjectKind::Vue | ProjectKind::Html5
         );
+        #[cfg(feature = "python")]
         let manager = st.environment_manager.unwrap_or(if st.use_uv {
             Manager::Uv
         } else if st.create_venv {
@@ -1010,6 +1015,7 @@ impl IdeApp {
         } else {
             Manager::System
         });
+        #[cfg(feature = "python")]
         let base = st.base_interpreter.as_ref().map(|path| {
             if path.is_absolute() {
                 path.clone()
@@ -1018,12 +1024,14 @@ impl IdeApp {
                     .unwrap_or_else(|| path.clone())
             }
         });
+        #[cfg(feature = "python")]
         if st.create_venv && !frontend && base.is_none() {
             return Err("Select a base Python interpreter".into());
         }
         // Manager manifests belong to the captured scaffold, before a process
         // can run. The common setup pipeline installs requirements into the
         // actual interpreter returned by the manager.
+        #[cfg(feature = "python")]
         if st.create_venv && !frontend {
             if manager == Manager::Pipenv
                 && !template
@@ -1042,7 +1050,9 @@ impl IdeApp {
                 let package_name = super::project_setup::django_project_name(name)
                     .replace('_', "-")
                     .to_ascii_lowercase();
-                let mut contents = format!("[project]\nname = {package_name:?}\nversion = \"0.1.0\"\nrequires-python = \">=3.10\"\n\n");
+                let mut contents = format!(
+                    "[project]\nname = {package_name:?}\nversion = \"0.1.0\"\nrequires-python = \">=3.10\"\n\n"
+                );
                 if manager == Manager::Poetry {
                     contents.push_str("[tool.poetry]\npackage-mode = false\n");
                 }
@@ -1054,6 +1064,14 @@ impl IdeApp {
                     contents,
                 });
             }
+        }
+        #[cfg(not(feature = "python"))]
+        if template
+            .runs
+            .iter()
+            .any(|run| matches!(run.program, TemplateProgram::Python))
+        {
+            return Err("Python project templates require Python support in this build".into());
         }
         // Saving the current project must succeed before creating the next one.
         if self.tabs.iter().any(|tab| tab.has_unsaved_changes()) {
@@ -1094,6 +1112,7 @@ impl IdeApp {
         let mut store = RunConfigStore::load(&root);
         for run in &template.runs {
             let (kind, arguments) = match &run.program {
+                #[cfg(feature = "python")]
                 TemplateProgram::Python
                     if run.args.first().is_some_and(|arg| arg == "-m") && run.args.len() >= 2 =>
                 {
@@ -1104,6 +1123,7 @@ impl IdeApp {
                         run.args[2..].to_vec(),
                     )
                 }
+                #[cfg(feature = "python")]
                 TemplateProgram::Python => {
                     let script = run
                         .args
@@ -1159,6 +1179,7 @@ impl IdeApp {
         if !template.runs.is_empty() {
             store.save(&root).map_err(|error| error.to_string())?;
         }
+        #[cfg(feature = "python")]
         if !st.create_venv && manager == Manager::System {
             if let Some(interpreter) = &base {
                 Workspace {
@@ -1192,6 +1213,7 @@ impl IdeApp {
                 cwd: root.clone(),
             });
         }
+        #[cfg(feature = "python")]
         let request = if !frontend && (st.create_venv || base.is_some()) {
             let base = base.unwrap_or_else(|| "python3".into());
             let executable = if st.manager_executable.trim().is_empty() {
@@ -1238,6 +1260,8 @@ impl IdeApp {
         } else {
             None
         };
+        #[cfg(not(feature = "python"))]
+        let request = None;
         let open = template
             .entry_files
             .iter()
@@ -1654,6 +1678,25 @@ mod tests {
         let configs = RunConfigStore::load(&root);
         assert!(configs.configs.iter().any(|config| matches!(&config.kind, rustphp_project::RunConfigKind::Program {args,..} if args == &["run", "dev"])));
     }
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn stale_python_project_kinds_are_rejected_before_writing() {
+        let parent = tempfile::tempdir().unwrap();
+        for kind in [ProjectKind::Pure, ProjectKind::Flask] {
+            let target = parent.path().join("must-not-create");
+            let state = captured_wizard(parent.path(), "must-not-create", kind);
+            let mut app = IdeApp::new(Settings::default(), None);
+            assert!(
+                app.create_project(&target, &state)
+                    .unwrap_err()
+                    .contains("requires Python support")
+            );
+            assert!(!target.exists());
+            assert!(app.pending_venv.is_none());
+            assert!(app.project.is_none());
+        }
+    }
+
     #[test]
     fn wizard_rejects_escape_names_before_creating_or_replacing_files() {
         let parent = tempfile::tempdir().unwrap();
@@ -1669,7 +1712,7 @@ mod tests {
 #[cfg(test)]
 mod clone_tests {
     use super::{
-        clone_dir_name, clone_prior, finish_abandoned_clone, remove_partial_clone, ClonePrior,
+        ClonePrior, clone_dir_name, clone_prior, finish_abandoned_clone, remove_partial_clone,
     };
     use std::time::{Duration, Instant};
 
