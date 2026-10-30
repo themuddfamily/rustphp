@@ -59,6 +59,8 @@ pub struct PhpFile {
     pub size: u64,
     pub mtime: u64,
     pub symbols: Vec<PhpSymbol>,
+    /// Explicit namespace declarations, including files without symbols.
+    pub namespaces: Vec<String>,
     /// See [`PhpFileSymbols::refs`] (project files; empty for libraries
     /// read from shared bundles).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -150,11 +152,13 @@ pub struct PhpIndex {
     files: Vec<PhpFile>,
     #[serde(skip)]
     by_fqn: FxHashMap<String, Vec<(u32, u32)>>,
+    #[serde(skip)]
+    by_namespace: FxHashMap<String, Vec<u32>>,
 }
 
 // Earlier readers could persist only the supported subset of an archive
 // (e.g. omit bzip2 entries). Those caches must not hide newly supported PHP.
-const FORMAT: &str = "rustphp-php-index-8";
+const FORMAT: &str = "rustphp-php-index-9";
 
 fn key(symbol: &PhpSymbol) -> String {
     match symbol.kind {
@@ -296,14 +300,11 @@ impl PhpIndex {
                     // metadata; shared bundles carry declarations only.
                     match shared
                         .filter(|_| !matches!(origin, PhpOrigin::Project))
-                        .and_then(|set| set.symbols(&bytes))
+                        .and_then(|set| set.declarations(&bytes))
                     {
-                        Some(symbols) => {
+                        Some(declarations) => {
                             from_shared.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            PhpFileSymbols {
-                                symbols: symbols.clone(),
-                                ..Default::default()
-                            }
+                            declarations.clone()
                         }
                         None => {
                             scanned.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -321,6 +322,7 @@ impl PhpIndex {
                     size,
                     mtime,
                     symbols: scanned_file.symbols,
+                    namespaces: scanned_file.namespaces,
                     refs: if project {
                         scanned_file.refs
                     } else {
@@ -371,13 +373,15 @@ impl PhpIndex {
                 .filter_map(|entry| {
                     let bytes = archive.read(entry).ok()?;
                     scanned.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let scanned_file = scanner.scan(&String::from_utf8_lossy(&bytes));
                     Some(PhpFile {
                         path: PathBuf::from(super::phar::phar_url(&phar, &entry.name)),
                         origin: origin.clone(),
                         // The archive's stamp: all entries change with it.
                         size,
                         mtime,
-                        symbols: scanner.scan(&String::from_utf8_lossy(&bytes)).symbols,
+                        symbols: scanned_file.symbols,
+                        namespaces: scanned_file.namespaces,
                         refs: Vec::new(),
                         doc_types: Vec::new(),
                         todos: Vec::new(),
@@ -390,6 +394,7 @@ impl PhpIndex {
         let mut index = PhpIndex {
             files,
             by_fqn: FxHashMap::default(),
+            by_namespace: FxHashMap::default(),
         };
         index.rebuild_lookup();
         let stats = PhpIndexStats {
@@ -411,6 +416,7 @@ impl PhpIndex {
             size: 0,
             mtime: 0,
             symbols: symbols.symbols,
+            namespaces: symbols.namespaces,
             refs: symbols.refs,
             doc_types: symbols.doc_types,
             todos: symbols.todos,
@@ -447,6 +453,62 @@ impl PhpIndex {
             }
         }
         self.by_fqn = by_fqn;
+        let mut by_namespace: FxHashMap<String, Vec<u32>> = FxHashMap::default();
+        for (file_id, file) in self.files.iter().enumerate() {
+            let mut prefixes = BTreeSet::from([String::new()]);
+            // Explicit declarations preserve namespace-only files. Global
+            // symbol FQNs also prove their prefixes for caller-built indexes.
+            let inferred = file
+                .symbols
+                .iter()
+                .filter(|symbol| {
+                    symbol.kind.is_class_like()
+                        || matches!(
+                            symbol.kind,
+                            PhpSymbolKind::Function | PhpSymbolKind::Constant
+                        )
+                })
+                .filter_map(|symbol| symbol.fqn.rsplit_once('\\').map(|(namespace, _)| namespace));
+            for namespace in file.namespaces.iter().map(String::as_str).chain(inferred) {
+                let mut end = namespace.trim_matches('\\').to_ascii_lowercase();
+                while !end.is_empty() {
+                    prefixes.insert(end.clone());
+                    if let Some((parent, _)) = end.rsplit_once('\\') {
+                        end = parent.into();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            for prefix in prefixes {
+                by_namespace.entry(prefix).or_default().push(file_id as u32);
+            }
+        }
+        self.by_namespace = by_namespace;
+    }
+
+    /// Files declaring this namespace or a descendant (case insensitive).
+    /// Prefixes are built once with the index; namespace-only files participate.
+    pub fn namespace_files(&self, namespace: &str, filter: &PhpIndexFilter) -> Vec<&PhpFile> {
+        let key = namespace.trim_matches('\\').to_ascii_lowercase();
+        self.by_namespace
+            .get(&key)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.files.get(*id as usize))
+            .filter(|file| match &file.origin {
+                PhpOrigin::Stub(extension) => {
+                    extension == "custom"
+                        || super::stubs::ALWAYS_ENABLED
+                            .iter()
+                            .any(|e| e.eq_ignore_ascii_case(extension))
+                        || filter.extensions.as_ref().is_none_or(|extensions| {
+                            extensions.iter().any(|e| e.eq_ignore_ascii_case(extension))
+                        })
+                }
+                _ => true,
+            })
+            .collect()
     }
 
     pub fn files(&self) -> &[PhpFile] {
@@ -681,6 +743,7 @@ impl PhpIndex {
         let mut index = PhpIndex {
             files,
             by_fqn: FxHashMap::default(),
+            by_namespace: FxHashMap::default(),
         };
         index.rebuild_lookup();
         Some(index)
@@ -1003,3 +1066,7 @@ mod tests {
         assert!(warm.class("Tool\\Runner", &filter).is_some());
     }
 }
+
+#[cfg(test)]
+#[path = "namespace_tests.rs"]
+mod namespace_tests;

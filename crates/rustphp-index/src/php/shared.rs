@@ -6,7 +6,7 @@
 //! and consumed locally (`<index dir>/shared-php`, or `shared-indexes/` next
 //! to the executable); nothing is uploaded.
 
-use super::extract::{DeclarationScanner, PhpSymbol};
+use super::extract::{DeclarationScanner, PhpFileSymbols, PhpSymbol};
 use super::index::{is_php_path, PhpIndexFilter};
 use crate::hash::ContentHash;
 use rustc_hash::FxHashMap;
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-const FORMAT: &str = "rustphp-php-shared-1";
+const FORMAT: &str = "rustphp-php-shared-2";
 /// File name suffix of PHP shared index bundles.
 pub const SUFFIX: &str = ".php-shared.json.gz";
 
@@ -25,6 +25,7 @@ pub struct SharedEntry {
     /// [`ContentHash`] as 32 hex digits.
     pub hash: String,
     pub symbols: Vec<PhpSymbol>,
+    pub namespaces: Vec<String>,
 }
 
 /// One bundle: a package (or the stubs) at one version.
@@ -138,7 +139,8 @@ impl PhpSharedIndex {
             .into_iter()
             .filter_map(|(path, relative)| {
                 let bytes = std::fs::read(&path).ok()?;
-                let mut symbols = scanner.scan(&String::from_utf8_lossy(&bytes)).symbols;
+                let scanned = scanner.scan(&String::from_utf8_lossy(&bytes));
+                let mut symbols = scanned.symbols;
                 if level.is_some() {
                     // Applies stub @since/@removed: these bundles are stubs.
                     let file = super::index::PhpFile {
@@ -147,6 +149,7 @@ impl PhpSharedIndex {
                         size: 0,
                         mtime: 0,
                         symbols: Vec::new(),
+                        namespaces: Vec::new(),
                         refs: Vec::new(),
                         doc_types: Vec::new(),
                         todos: Vec::new(),
@@ -162,6 +165,7 @@ impl PhpSharedIndex {
                     path: relative,
                     hash: ContentHash::of(&bytes).to_hex(),
                     symbols,
+                    namespaces: scanned.namespaces,
                 })
             })
             .collect();
@@ -240,7 +244,7 @@ pub fn bundles_in(dirs: &[PathBuf]) -> Vec<PathBuf> {
 /// The bundles one build consults: content hash → declarations.
 #[derive(Debug, Default)]
 pub struct PhpSharedSet {
-    by_hash: FxHashMap<u128, Vec<PhpSymbol>>,
+    by_hash: FxHashMap<u128, PhpFileSymbols>,
     /// `name@version` of the bundles in the set.
     pub names: Vec<String>,
 }
@@ -269,7 +273,11 @@ impl PhpSharedSet {
             ));
             for entry in bundle.entries {
                 if let Ok(hash) = u128::from_str_radix(&entry.hash, 16) {
-                    set.by_hash.entry(hash).or_insert(entry.symbols);
+                    set.by_hash.entry(hash).or_insert(PhpFileSymbols {
+                        symbols: entry.symbols,
+                        namespaces: entry.namespaces,
+                        ..Default::default()
+                    });
                 }
             }
         }
@@ -290,6 +298,10 @@ impl PhpSharedSet {
     }
 
     pub fn symbols(&self, bytes: &[u8]) -> Option<&Vec<PhpSymbol>> {
+        self.declarations(bytes).map(|entry| &entry.symbols)
+    }
+
+    pub fn declarations(&self, bytes: &[u8]) -> Option<&PhpFileSymbols> {
         self.by_hash.get(&ContentHash::of(bytes).0)
     }
 }

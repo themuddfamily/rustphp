@@ -22,6 +22,7 @@ mod labels;
 mod level;
 mod meta_editor;
 mod metadata;
+mod namespaces;
 pub mod project;
 pub mod project_unused;
 pub mod project_unused_capture;
@@ -437,6 +438,7 @@ impl<'a> Cx<'a> {
             self.security(node);
         }
         self.goto_labels(&nodes);
+        self.undefined_namespace_references(&nodes);
         self.unused_imports();
         self.file_style();
         self.composer_checks();
