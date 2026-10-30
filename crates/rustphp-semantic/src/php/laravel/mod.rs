@@ -4,6 +4,7 @@
 //! list and facade → service resolution. Everything works on source text
 //! (the PHP lexer) so the IDE can use it without running the application.
 
+pub mod actions;
 pub mod arrays;
 pub mod artisan;
 pub mod context;
