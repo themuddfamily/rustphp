@@ -181,8 +181,10 @@ mod tests {
         .unwrap();
         std::fs::write(root.join("entry.php"), "<?php liveFromAnotherFile();").unwrap();
         std::fs::write(root.join("page.blade.php"), "<p>Static template</p>").unwrap();
+        std::fs::write(root.join("quiet.phtml"), "<?php $value = 1;").unwrap();
         let mut app = super::super::php_run_ui::tests::app_with_project(&root);
         for boundary in [Some(declarations.clone()), None] {
+            let expected_files = if boundary.is_some() { 1 } else { 3 };
             app.run_selected_inspection_for(graph::ID.into(), boundary);
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while app.bg.problems.job.is_some() {
@@ -194,6 +196,7 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             assert!(app.bg.problems.summary.is_some(), "{:?}", app.status);
+            assert_eq!(app.bg.problems.summary.as_ref().unwrap().0, expected_files);
             let rows: Vec<_> = app
                 .bg
                 .problems
