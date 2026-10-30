@@ -118,7 +118,9 @@ fn closure_target(call: &PhpSyntaxNode) -> Option<ast::FunctionLike> {
     if kind(&statement) != Some(N::ExprStmt) {
         return None;
     }
-    let uses = ast::significant_tokens(&block)
+    let uses = block
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
         .filter(|t| {
             t.kind().token() == Some(T::Variable)
                 && t.text() == name

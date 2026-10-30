@@ -346,6 +346,17 @@ impl Cx<'_> {
         if node.text_range().len() > TextSize::from(64 * 1024) {
             return;
         }
+        // Recovery can record a missing delimiter without creating an Error
+        // node. Such a partial callable cannot establish a recursion proof.
+        let Some(parse) = self.db.parse(self.path) else {
+            return;
+        };
+        if parse.errors().iter().any(|error| {
+            error.range.start() <= node.text_range().end()
+                && error.range.end() >= node.text_range().start()
+        }) {
+            return;
+        }
         let Some(function) = FunctionLike::cast(node.clone()) else {
             return;
         };

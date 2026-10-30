@@ -429,6 +429,16 @@ impl Cx<'_> {
         if value.collection_view().is_some() && matches!(target, P::Iterable { .. }) {
             return self.db.generic_compatible(value, target);
         }
+        // Native arrays include shape/list/collection refinements. They never
+        // coerce to a scalar or object, regardless of weak scalar mode.
+        if value.collection_view().is_some()
+            && (scalar(&target.base_type()) || matches!(target, P::Named { .. } | P::Object))
+        {
+            return Some(false);
+        }
+        if target.collection_view().is_some() && scalar(&value.base_type()) {
+            return Some(false);
+        }
         match (value, target) {
             (P::CallableSignature(value), P::CallableSignature(target)) => {
                 rustphp_semantic::php::types::callable_compatible(value, target, |v, t| {
