@@ -963,19 +963,20 @@ mod container_semantic_snapshot_tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join("config")).unwrap();
         std::fs::create_dir_all(root.path().join("src")).unwrap();
-        for name in ["MailA", "MailB"] {
-            std::fs::write(
-                root.path().join(format!("src/{name}.php")),
-                format!("<?php namespace App; class {name} {{}}"),
-            )
-            .unwrap();
-        }
+        let classes = root.path().join("src/Mail.php");
+        std::fs::write(
+            &classes,
+            "<?php namespace App; class MailA {} class MailB {}",
+        )
+        .unwrap();
         let config = root.path().join("config/services.yaml");
         let text = "services:\n  mailer:\n    class: App\\MailA\n";
         std::fs::write(&config, text).unwrap();
         let mut app = super::super::php_run_ui::tests::app_with_project(root.path());
         app.open_file(&config);
         let config_tab = app.active.unwrap();
+        // The active PHP overlay supplies declarations even before indexing.
+        app.open_file(&classes);
         let settings = SymfonySettings {
             enabled: Some(true),
             use_console: false,
