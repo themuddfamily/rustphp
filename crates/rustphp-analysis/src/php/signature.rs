@@ -93,17 +93,6 @@ fn attribute_arg(attribute: &ast::Attribute, name: &str) -> Option<String> {
     None
 }
 
-fn unquote(text: &str) -> String {
-    let t = text.trim();
-    if t.len() >= 2
-        && ((t.starts_with('\'') && t.ends_with('\'')) || (t.starts_with('"') && t.ends_with('"')))
-    {
-        t[1..t.len() - 1].to_string()
-    } else {
-        t.to_string()
-    }
-}
-
 fn attribute_name(attribute: &ast::Attribute) -> String {
     attribute
         .name()
