@@ -253,12 +253,17 @@ impl PhpType {
                 )
             })
         {
-            let widened = out.into_iter().map(|ty| match ty {
-                PhpType::IntLiteral(_) | PhpType::IntRange { .. } => PhpType::Int,
-                PhpType::StringLiteral(_) => PhpType::String,
-                PhpType::FloatLiteral(_) => PhpType::Float,
-                t => t,
-            });
+            // Re-enter through a fixed iterator input type. Passing this map
+            // directly recursively specializes union for ever-nested closures.
+            let widened = out
+                .into_iter()
+                .map(|ty| match ty {
+                    PhpType::IntLiteral(_) | PhpType::IntRange { .. } => PhpType::Int,
+                    PhpType::StringLiteral(_) => PhpType::String,
+                    PhpType::FloatLiteral(_) => PhpType::Float,
+                    t => t,
+                })
+                .collect::<Vec<_>>();
             return Self::union(widened);
         }
         if out.contains(&PhpType::Bool) {

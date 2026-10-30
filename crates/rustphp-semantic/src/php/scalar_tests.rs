@@ -248,3 +248,44 @@ fn interval_arithmetic_preserves_bounds_and_accounts_for_integer_overflow() {
     assert_eq!(inferred(&db, code, "$negated;"), parse("int<-10,0>"));
     assert_eq!(inferred(&db, code, "$overflow;"), PhpType::Float);
 }
+
+#[test]
+fn large_scalar_union_widening_preserves_nonliteral_members_and_post_widen_normalization() {
+    let retained = PhpType::array(PhpType::String, PhpType::IntLiteral(7));
+    let input = (0..65)
+        .flat_map(|index| {
+            [
+                PhpType::IntLiteral(index * 10),
+                PhpType::integer_range(Some(index * 10 + 2), Some(index * 10 + 3)),
+                PhpType::StringLiteral(format!("value{index}")),
+                parse(&format!("{index}.5")),
+            ]
+        })
+        .chain([
+            PhpType::Null,
+            PhpType::True,
+            PhpType::False,
+            PhpType::named("Preserved"),
+            retained.clone(),
+        ]);
+    let widened = PhpType::union(input);
+    assert_eq!(
+        widened,
+        PhpType::union([
+            PhpType::Int,
+            PhpType::String,
+            PhpType::Float,
+            PhpType::Null,
+            PhpType::named("Preserved"),
+            retained,
+            PhpType::Bool,
+        ])
+    );
+    // A large nominal union has no scalar refinement to widen or erase.
+    let nominal = PhpType::union((0..70).map(|index| PhpType::named(format!("Class{index}"))));
+    assert_eq!(nominal.members().len(), 70);
+    assert!(nominal
+        .members()
+        .iter()
+        .all(|member| matches!(member, PhpType::Named { .. })));
+}
