@@ -3078,5 +3078,12 @@
   "Related Symbols": "관련 심볼",
   "Render site": "렌더링 호출 위치",
   "Template reference": "템플릿 참조",
-  "Migration": "마이그레이션"
+  "Migration": "마이그레이션",
+  "Declared domain": "선언된 도메인",
+  "Defaults:": "기본값:",
+  "Filter by path, domain, default, method, parameter or handler": "경로, 도메인, 기본값, 메서드, 매개변수 또는 핸들러로 필터링",
+  "Declared route domain; unset routes use the framework development base URL.": "선언된 라우트 도메인입니다. 도메인이 설정되지 않은 라우트는 프레임워크의 개발용 기본 URL을 사용합니다.",
+  "Reference demo: {version} ({build}), bundled English": "참조 데모: {version} ({build}), 기본 제공 영어 버전",
+  "Reference text is version-pinned; preview colors use the selected RustPHP scheme.": "참조 텍스트는 특정 버전으로 고정됩니다. 미리 보기 색상은 선택한 RustPHP 색 구성표를 사용합니다.",
+  "Scheme: {name} (choose the scheme on the Color Scheme page)": "구성표: {name} (색 구성표 페이지에서 선택)"
 }
