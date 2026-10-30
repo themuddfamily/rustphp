@@ -96,7 +96,7 @@ impl Cx<'_> {
 
     /// Follow only writable storage paths. Mutating an object's own field
     /// through a stored object does not reassign the immutable outer property.
-    fn is_immutable_mutation(&mut self, node: &PhpSyntaxNode) -> bool {
+    pub(super) fn is_immutable_mutation(&mut self, node: &PhpSyntaxNode) -> bool {
         let mut storage = node.clone();
         for _ in 0..64 {
             let Some(parent) = storage.parent() else {
