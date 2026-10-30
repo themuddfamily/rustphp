@@ -56,6 +56,10 @@ fn read_message(reader: &mut impl BufRead) -> Option<Value> {
     serde_json::from_slice(&body).ok()
 }
 
+fn request_error_body(reason: &str) -> Value {
+    json!({"error":{"id":1001,"format":"{reason}","variables":{"reason":reason},"showUser":true}})
+}
+
 struct Writer {
     stream: TcpStream,
     seq: i64,
@@ -85,6 +89,7 @@ impl Writer {
             Err(error) => {
                 response["success"] = json!(false);
                 response["message"] = json!(error.to_string());
+                response["body"] = request_error_body(&error.to_string());
             }
         }
         self.send(response);
@@ -226,27 +231,36 @@ fn run_loop(
     }
 }
 
-fn handle(
+pub(super) fn handle(
     command: &str,
     args: &Value,
     backend: &mut dyn DebugBackend,
     name: &str,
     sources: &mut Vec<String>,
 ) -> anyhow::Result<Value> {
-    let frame = args["frameId"].as_i64();
+    let frame = match args.get("frameId").filter(|value| !value.is_null()) {
+        Some(value) => Some(
+            value
+                .as_i64()
+                .filter(|frame| *frame > 0)
+                .ok_or_else(|| anyhow::anyhow!("Invalid requested PHP stack frame"))?,
+        ),
+        None => None,
+    };
+    let capabilities = backend.capabilities();
     Ok(match command {
         "initialize" => json!({
             "supportsConfigurationDoneRequest": true,
-            "supportsConditionalBreakpoints": true,
-            "supportsHitConditionalBreakpoints": true,
-            "supportsLogPoints": true,
-            "supportsEvaluateForHovers": true,
-            "supportsSetVariable": true,
-            "supportsExceptionInfoRequest": true,
+            "supportsConditionalBreakpoints": capabilities.conditional_breakpoints,
+            "supportsHitConditionalBreakpoints": capabilities.hit_conditions,
+            "supportsLogPoints": capabilities.logpoints,
+            "supportsEvaluateForHovers": capabilities.evaluate_for_hovers,
+            "supportsSetVariable": capabilities.set_variable,
+            "supportsExceptionInfoRequest": capabilities.exception_info,
             "supportsTerminateRequest": true,
-            "supportsFunctionBreakpoints": true,
+            "supportsFunctionBreakpoints": capabilities.function_breakpoints,
             "supportsDataBreakpoints": backend.supports_data_breakpoints(),
-            "supportsCompletionsRequest": true,
+            "supportsCompletionsRequest": capabilities.completions,
             "completionTriggerCharacters": ["$", ">", ":"],
             "exceptionBreakpointFilters": backend
                 .exception_filters()
@@ -358,6 +372,10 @@ fn handle(
             }).collect::<Vec<_>>()})
         }
         "completions" => {
+            anyhow::ensure!(
+                capabilities.completions,
+                "This PHP debugger backend does not support completions"
+            );
             let text = args["text"].as_str().unwrap_or_default();
             let line = args["line"].as_u64().unwrap_or(1) as usize;
             let column = args["column"].as_u64().map(|c| c as usize);
@@ -522,6 +540,18 @@ mod tests {
         assert_eq!(completion_input(text, 2, Some(7)), "$théme");
         assert_eq!(completion_input(text, 2, None), "$théme + $other");
         assert_eq!(completion_input(text, 3, Some(1)), "");
+    }
+
+    #[test]
+    fn backend_scope_failures_have_client_visible_structured_errors() {
+        let body = request_error_body(
+            "Zend Debugger cannot evaluate the requested non-current stack frame",
+        );
+        assert_eq!(body["error"]["showUser"], true);
+        assert_eq!(
+            body["error"]["variables"]["reason"],
+            "Zend Debugger cannot evaluate the requested non-current stack frame"
+        );
     }
 
     #[test]

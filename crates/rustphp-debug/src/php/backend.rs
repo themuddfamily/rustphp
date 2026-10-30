@@ -116,8 +116,25 @@ pub enum BackendEvent {
     Terminated,
 }
 
+/// Optional DAP features implemented by this backend, not assumptions shared
+/// by every PHP protocol. Data watches retain their negotiated engine hook.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BackendCapabilities {
+    pub conditional_breakpoints: bool,
+    pub hit_conditions: bool,
+    pub logpoints: bool,
+    pub evaluate_for_hovers: bool,
+    pub set_variable: bool,
+    pub exception_info: bool,
+    pub function_breakpoints: bool,
+    pub completions: bool,
+}
+
 /// What the DAP bridge needs from a debug engine.
 pub trait DebugBackend: Send {
+    fn capabilities(&self) -> BackendCapabilities {
+        BackendCapabilities::default()
+    }
     /// DAP exception breakpoint filters `(filter, label)`.
     fn exception_filters(&self) -> Vec<(String, String)>;
     fn set_breakpoints(
@@ -698,6 +715,18 @@ impl DbgpBackend {
 }
 
 impl DebugBackend for DbgpBackend {
+    fn capabilities(&self) -> BackendCapabilities {
+        BackendCapabilities {
+            conditional_breakpoints: true,
+            hit_conditions: true,
+            logpoints: true,
+            evaluate_for_hovers: true,
+            set_variable: true,
+            exception_info: true,
+            function_breakpoints: true,
+            completions: true,
+        }
+    }
     fn exception_filters(&self) -> Vec<(String, String)> {
         vec![
             ("Exception".into(), "PHP Exceptions".into()),
@@ -1357,6 +1386,19 @@ mod tests {
             .any(|c| c.contains("-t watch -n $value -h 2 -o >=")));
 
         let (mut unsupported, engine) = fake_engine("line call exception");
+        let capabilities = unsupported.capabilities();
+        assert!(
+            capabilities.conditional_breakpoints
+                && capabilities.hit_conditions
+                && capabilities.logpoints
+        );
+        assert!(
+            capabilities.function_breakpoints
+                && capabilities.completions
+                && capabilities.set_variable
+                && capabilities.exception_info
+        );
+
         assert!(!unsupported.supports_data_breakpoints());
         assert!(
             !unsupported.set_data_breakpoints(&[DataBreakpointRequest {

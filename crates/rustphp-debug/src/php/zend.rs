@@ -10,7 +10,7 @@
 //! for PHP 8.4 here, so the client is tested against a protocol-level fake
 //! engine (`tests` below), not a real one.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -261,9 +261,9 @@ impl PhpValue {
                         let key = key_text(k);
                         let child = match k {
                             PhpValue::Int(_) => format!("{fullname}[{key}]"),
-                            _ => format!("{fullname}['{key}']"),
+                            _ => format!("{fullname}[{}]", quoted_key(&key)),
                         };
-                        v.to_property(&key, &child)
+                        v.to_property(&key, if fullname.is_empty() { "" } else { &child })
                     })
                     .collect();
             }
@@ -274,12 +274,33 @@ impl PhpValue {
                 p.numchildren = members.len();
                 p.children = members
                     .iter()
-                    .map(|(k, v)| v.to_property(k, &format!("{fullname}->{k}")))
+                    .map(|(k, v)| {
+                        let expression = if !fullname.is_empty() && simple_local(&format!("${k}")) {
+                            format!("{fullname}->{k}")
+                        } else {
+                            String::new()
+                        };
+                        v.to_property(k, &expression)
+                    })
                     .collect();
             }
         }
         p
     }
+}
+
+fn simple_local(name: &str) -> bool {
+    let Some(name) = name.strip_prefix('$') else {
+        return false;
+    };
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+fn quoted_key(key: &str) -> String {
+    format!("'{}'", key.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
 /// [`DebugBackend`] over a Zend Debugger connection.
@@ -292,7 +313,12 @@ pub struct ZendBackend {
     /// Engine breakpoint ids per local file.
     breakpoints: HashMap<PathBuf, Vec<i32>>,
     /// Values handed out: reference → children.
-    handles: Vec<Vec<Property>>,
+    handles: HashMap<i64, Vec<Property>>,
+    writable_locals: HashSet<i64>,
+    next_handle: i64,
+    paused: bool,
+    frame_base: i64,
+    next_frame_base: i64,
     events: VecDeque<BackendEvent>,
     stepping: Option<Resume>,
     ended: bool,
@@ -329,7 +355,12 @@ impl ZendBackend {
             next_request: 1,
             mapper,
             breakpoints: HashMap::new(),
-            handles: Vec::new(),
+            handles: HashMap::new(),
+            writable_locals: HashSet::new(),
+            next_handle: 1,
+            paused: false,
+            frame_base: 0,
+            next_frame_base: 1,
             events: VecDeque::new(),
             stepping: None,
             ended: false,
@@ -382,25 +413,43 @@ impl ZendBackend {
         }
     }
 
-    fn handle(&mut self, children: Vec<Property>) -> i64 {
-        self.handles.push(children);
-        self.handles.len() as i64
+    fn invalidate_handles(&mut self) {
+        self.handles.clear();
+        self.writable_locals.clear();
+    }
+    fn require_current_frame(&self, frame: Option<i64>) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.paused && !self.ended,
+            "Zend Debugger evaluation requires a paused script"
+        );
+        anyhow::ensure!(frame.is_none_or(|frame|frame==self.frame_base && frame>0),"Zend Debugger cannot evaluate the requested non-current or stale stack frame; only the current top frame is supported");
+        Ok(())
+    }
+    fn handle(&mut self, children: Vec<Property>) -> anyhow::Result<i64> {
+        anyhow::ensure!(
+            self.handles.len() < 4096 && self.next_handle < i32::MAX as i64,
+            "Zend Debugger variable reference limit reached"
+        );
+        let reference = self.next_handle;
+        self.next_handle += 1;
+        self.handles.insert(reference, children);
+        Ok(reference)
     }
 
-    fn variable(&mut self, p: Property) -> VariableInfo {
+    fn variable(&mut self, p: Property) -> anyhow::Result<VariableInfo> {
         let reference = if p.children.is_empty() {
             0
         } else {
-            self.handle(p.children.clone())
+            self.handle(p.children.clone())?
         };
-        VariableInfo {
+        Ok(VariableInfo {
             value: p.display(),
             kind: p.type_label(),
-            evaluate_name: Some(p.fullname.clone()),
+            evaluate_name: (!p.fullname.is_empty()).then(|| p.fullname.clone()),
             children: p.numchildren,
             name: p.name,
             reference,
-        }
+        })
     }
 
     fn eval_value(&mut self, expression: &str) -> anyhow::Result<PhpValue> {
@@ -424,7 +473,17 @@ impl ZendBackend {
         let mut fields = Reader::new(&payload);
         match kind {
             msg::READY_NOTIFICATION => {
-                self.handles.clear();
+                self.invalidate_handles();
+                self.paused = true;
+                self.frame_base = self.next_frame_base;
+                self.next_frame_base = if self.next_frame_base > 0 {
+                    self.next_frame_base
+                        .checked_add(4096)
+                        .filter(|next| *next <= i32::MAX as i64 - 4095)
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
                 let _file = fields.string();
                 let reason = match self.stepping.take() {
                     Some(Resume::Continue) | None => "breakpoint",
@@ -457,12 +516,21 @@ impl ZendBackend {
     fn end(&mut self) {
         if !self.ended {
             self.ended = true;
+            self.paused = false;
+            self.invalidate_handles();
             self.events.push_back(BackendEvent::Terminated);
         }
     }
 }
 
 impl DebugBackend for ZendBackend {
+    fn capabilities(&self) -> super::backend::BackendCapabilities {
+        super::backend::BackendCapabilities {
+            evaluate_for_hovers: true,
+            set_variable: true,
+            ..Default::default()
+        }
+    }
     fn exception_filters(&self) -> Vec<(String, String)> {
         Vec::new()
     }
@@ -480,6 +548,36 @@ impl DebugBackend for ZendBackend {
         let results = requested
             .iter()
             .map(|b| {
+                let unsupported = if b.condition.is_some() {
+                    Some("conditional breakpoints")
+                } else if b.hit_condition.is_some() {
+                    Some("hit-count breakpoints")
+                } else if b.log_message.is_some() {
+                    Some("logpoints")
+                } else {
+                    None
+                };
+                if let Some(feature) = unsupported {
+                    return BreakpointResult {
+                        id: 0,
+                        verified: false,
+                        line: b.line,
+                        message: Some(format!(
+                            "Zend Debugger does not support {feature}; no breakpoint was installed"
+                        )),
+                    };
+                }
+                if b.line == 0 || b.line > i32::MAX as usize {
+                    return BreakpointResult {
+                        id: 0,
+                        verified: false,
+                        line: b.line,
+                        message: Some(
+                            "Invalid Zend Debugger breakpoint line; no breakpoint was installed"
+                                .into(),
+                        ),
+                    };
+                }
                 // type 1 = line breakpoint, lifetime 2 = permanent.
                 let reply = self.request(
                     msg::ADD_BREAKPOINT_REQUEST,
@@ -517,11 +615,17 @@ impl DebugBackend for ZendBackend {
         results
     }
 
-    fn set_exception_breakpoints(&mut self, _filters: &[String]) -> anyhow::Result<()> {
+    fn set_exception_breakpoints(&mut self, filters: &[String]) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            filters.is_empty(),
+            "Zend Debugger exception filters are not supported by this backend"
+        );
         Ok(())
     }
 
     fn configuration_done(&mut self) -> anyhow::Result<()> {
+        self.paused = false;
+        self.invalidate_handles();
         self.stepping = Some(Resume::Continue);
         self.request(msg::START_REQUEST, Writer::default())?;
         Ok(())
@@ -529,7 +633,8 @@ impl DebugBackend for ZendBackend {
 
     fn resume(&mut self, how: Resume) -> anyhow::Result<()> {
         anyhow::ensure!(!self.ended, "the PHP script has finished");
-        self.handles.clear();
+        self.paused = false;
+        self.invalidate_handles();
         let kind = match how {
             Resume::Continue => msg::GO_REQUEST,
             Resume::StepOver => msg::STEP_OVER_REQUEST,
@@ -547,9 +652,18 @@ impl DebugBackend for ZendBackend {
     }
 
     fn stack(&mut self) -> anyhow::Result<Vec<FrameInfo>> {
+        self.require_current_frame(None)?;
         let (_, payload) = self.request(msg::GET_CALL_STACK_REQUEST, Writer::default())?;
         let mut fields = Reader::new(&payload);
         let count = fields.int().unwrap_or(0).max(0);
+        anyhow::ensure!(
+            self.paused && self.frame_base > 0,
+            "Zend Debugger stack requires a current paused stop"
+        );
+        anyhow::ensure!(
+            count <= 4096,
+            "Zend Debugger stack exceeds the supported frame limit"
+        );
         let mut layers = Vec::new();
         for _ in 0..count {
             let called_file = fields.string().unwrap_or_default();
@@ -571,7 +685,7 @@ impl DebugBackend for ZendBackend {
             .rev()
             .enumerate()
             .map(|(i, (file, line, function))| FrameInfo {
-                id: i as i64 + 1,
+                id: self.frame_base + i as i64,
                 name: if function.is_empty() {
                     "{main}".into()
                 } else {
@@ -584,48 +698,84 @@ impl DebugBackend for ZendBackend {
             .collect())
     }
 
-    fn scopes(&mut self, _frame: i64) -> anyhow::Result<Vec<ScopeInfo>> {
-        let locals = self.eval_value("get_defined_vars()")?;
-        let property = locals.to_property("Locals", "");
-        let mut children = property.children;
-        for child in &mut children {
-            child.fullname = format!("${}", child.name);
-            child.name = child.fullname.clone();
-        }
+    fn scopes(&mut self, frame: i64) -> anyhow::Result<Vec<ScopeInfo>> {
+        self.require_current_frame(Some(frame))?;
+        let PhpValue::Array(locals) = self.eval_value("get_defined_vars()")? else {
+            anyhow::bail!("Zend Debugger returned an invalid local scope");
+        };
+        let children = locals
+            .iter()
+            .map(|(key, value)| {
+                let name = format!("${}", key_text(key));
+                let fullname = if simple_local(&name) {
+                    name.clone()
+                } else {
+                    String::new()
+                };
+                value.to_property(&name, &fullname)
+            })
+            .collect();
+        let reference = self.handle(children)?;
+        self.writable_locals.insert(reference);
         Ok(vec![ScopeInfo {
             name: "Locals".into(),
-            reference: self.handle(children),
+            reference,
             expensive: false,
         }])
     }
 
     fn variables(&mut self, reference: i64) -> anyhow::Result<Vec<VariableInfo>> {
-        let children = usize::try_from(reference - 1)
-            .ok()
-            .and_then(|i| self.handles.get(i).cloned())
+        self.require_current_frame(None)?;
+        let children = self
+            .handles
+            .get(&reference)
+            .cloned()
             .ok_or_else(|| anyhow::anyhow!("stale variables reference {reference}"))?;
-        Ok(children.into_iter().map(|p| self.variable(p)).collect())
+        children.into_iter().map(|p| self.variable(p)).collect()
     }
 
     fn evaluate(
         &mut self,
         expression: &str,
-        _frame: Option<i64>,
+        frame: Option<i64>,
         _context: &str,
     ) -> anyhow::Result<VariableInfo> {
+        self.require_current_frame(frame)?;
         let value = self.eval_value(expression)?;
         let property = value.to_property(expression, expression);
-        Ok(self.variable(property))
+        self.variable(property)
     }
 
     fn set_variable(
         &mut self,
-        _reference: i64,
+        reference: i64,
         name: &str,
         value: &str,
     ) -> anyhow::Result<VariableInfo> {
-        self.eval_value(&format!("{name} = {value}"))?;
-        self.evaluate(name, None, "watch")
+        self.require_current_frame(None)?;
+        anyhow::ensure!(self.writable_locals.contains(&reference),"Zend Debugger can set only captured current-frame locals; nested or stale variables references are not supported");
+        let property = self
+            .handles
+            .get(&reference)
+            .and_then(|children| children.iter().find(|property| property.name == name))
+            .cloned()
+            .ok_or_else(|| {
+                anyhow::anyhow!("Variable does not belong to the requested Zend scope")
+            })?;
+        anyhow::ensure!(
+            simple_local(&property.fullname),
+            "Zend Debugger cannot safely assign this captured variable name"
+        );
+        let assigned = self.eval_value(&format!("({} = ({value}))", property.fullname))?;
+        let updated = assigned.to_property(&property.name, &property.fullname);
+        if let Some(slot) = self
+            .handles
+            .get_mut(&reference)
+            .and_then(|children| children.iter_mut().find(|candidate| candidate.name == name))
+        {
+            *slot = updated.clone();
+        }
+        self.variable(updated)
     }
 
     fn exception_info(&self) -> Option<(String, String)> {
@@ -814,6 +964,7 @@ mod tests {
                                 r#"a:2:{s:1:"a";i:2;s:5:"items";a:1:{i:0;s:1:"x";}}"#
                             }
                             "serialize($a + 1)" => "i:3;",
+                            "serialize(($a = (3)))" => "i:3;",
                             _ => "N;",
                         };
                         let as_php = format!("s:{}:\"{}\";", value.len(), value);
@@ -857,6 +1008,178 @@ mod tests {
             }
             assert!(Instant::now() < deadline, "no event");
         }
+    }
+
+    fn connected_fixture() -> (ZendBackend, std::thread::JoinHandle<Vec<u16>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let engine = fake_engine(listener.local_addr().unwrap().port(), "/fixture/script.php");
+        let (stream, _) = listener.accept().unwrap();
+        (
+            ZendBackend::handshake(stream, PathMapper::default()).unwrap(),
+            engine,
+        )
+    }
+    #[test]
+    fn zend_rejects_unsupported_breakpoint_semantics_before_installation() {
+        let (mut backend, engine) = connected_fixture();
+        let requests = [
+            BreakpointRequest {
+                line: 4,
+                condition: Some("$a>1".into()),
+                ..Default::default()
+            },
+            BreakpointRequest {
+                line: 4,
+                hit_condition: Some("3".into()),
+                ..Default::default()
+            },
+            BreakpointRequest {
+                line: 4,
+                log_message: Some("value {$a}".into()),
+                ..Default::default()
+            },
+            BreakpointRequest {
+                line: 4,
+                log_message: Some(String::new()),
+                ..Default::default()
+            },
+            BreakpointRequest {
+                line: usize::MAX,
+                ..Default::default()
+            },
+        ];
+        let results = backend.set_breakpoints(Path::new("/fixture/script.php"), &requests);
+        assert_eq!(results.len(), requests.len());
+        assert!(results.iter().all(|result| !result.verified
+            && result
+                .message
+                .as_deref()
+                .unwrap()
+                .contains("no breakpoint was installed")));
+        assert!(backend
+            .set_exception_breakpoints(&["Exception".into()])
+            .is_err());
+        let result = backend.set_breakpoints(
+            Path::new("/fixture/script.php"),
+            &[BreakpointRequest {
+                line: 4,
+                ..Default::default()
+            }],
+        );
+        assert!(result[0].verified);
+        backend.disconnect(true);
+        let messages = engine.join().unwrap();
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|message| **message == msg::ADD_BREAKPOINT_REQUEST)
+                .count(),
+            1
+        );
+    }
+    #[test]
+    fn dap_capabilities_and_errors_match_zend_backend_without_hiding_shared_features() {
+        let (mut backend, engine) = connected_fixture();
+        let mut sources = Vec::new();
+        let capabilities = super::super::bridge::handle(
+            "initialize",
+            &serde_json::json!({}),
+            &mut backend,
+            "Zend",
+            &mut sources,
+        )
+        .unwrap();
+        for name in [
+            "supportsConditionalBreakpoints",
+            "supportsHitConditionalBreakpoints",
+            "supportsLogPoints",
+            "supportsFunctionBreakpoints",
+            "supportsCompletionsRequest",
+            "supportsExceptionInfoRequest",
+        ] {
+            assert_eq!(capabilities[name], false, "{name}");
+        }
+        assert_eq!(capabilities["supportsEvaluateForHovers"], true);
+        assert_eq!(capabilities["supportsSetVariable"], true);
+        assert!(super::super::bridge::handle(
+            "evaluate",
+            &serde_json::json!({"expression":"$a", "frameId":2}),
+            &mut backend,
+            "Zend",
+            &mut sources
+        )
+        .is_err());
+        assert!(super::super::bridge::handle(
+            "evaluate",
+            &serde_json::json!({"expression":"$a", "frameId":"bad"}),
+            &mut backend,
+            "Zend",
+            &mut sources
+        )
+        .is_err());
+        assert!(super::super::bridge::handle(
+            "completions",
+            &serde_json::json!({"text":"$a"}),
+            &mut backend,
+            "Zend",
+            &mut sources
+        )
+        .is_err());
+        backend.disconnect(true);
+        assert!(!engine.join().unwrap().contains(&msg::EVAL_REQUEST));
+    }
+    #[test]
+    fn zend_local_writes_use_captured_scope_once_and_stale_or_other_frames_never_evaluate() {
+        let (mut backend, engine) = connected_fixture();
+        backend.configuration_done().unwrap();
+        wait(&mut backend);
+        assert!(backend.scopes(2).is_err());
+        assert!(backend.evaluate("$a", Some(2), "repl").is_err());
+        let root = backend.scopes(1).unwrap()[0].reference;
+        let variables = backend.variables(root).unwrap();
+        let nested = variables
+            .iter()
+            .find(|variable| variable.name == "$items")
+            .unwrap()
+            .reference;
+        assert_eq!(
+            backend.variables(nested).unwrap()[0]
+                .evaluate_name
+                .as_deref(),
+            Some("$items[0]")
+        );
+        assert!(backend.set_variable(nested, "0", "3").is_err());
+        assert!(backend.set_variable(root, "$not_captured", "3").is_err());
+        assert!(backend.variables(i64::MIN).is_err());
+        assert_eq!(backend.set_variable(root, "$a", "3").unwrap().value, "3");
+        assert_eq!(
+            backend
+                .variables(root)
+                .unwrap()
+                .iter()
+                .find(|variable| variable.name == "$a")
+                .unwrap()
+                .value,
+            "3"
+        );
+        backend.resume(Resume::StepOver).unwrap();
+        wait(&mut backend);
+        assert!(backend.set_variable(root, "$a", "3").is_err());
+        let next_frame = backend.stack().unwrap()[0].id;
+        assert!(next_frame > 1);
+        assert!(backend.evaluate("$a", Some(1), "repl").is_err());
+        let next = backend.scopes(next_frame).unwrap()[0].reference;
+        assert!(next > root);
+        assert!(backend.variables(root).is_err());
+        backend.disconnect(true);
+        let messages = engine.join().unwrap();
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|message| **message == msg::EVAL_REQUEST)
+                .count(),
+            3
+        );
     }
 
     #[test]
