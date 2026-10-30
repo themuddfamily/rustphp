@@ -615,7 +615,7 @@ impl IdeApp {
         } else {
             None
         };
-        let selected = composer_target.as_ref().or_else(|| match &runtime {
+        let selected = composer_target.as_ref().or(match &runtime {
             Some(rustphp_run::php::PhpRuntime::Interpreter(interpreter)) => Some(interpreter),
             _ => None,
         });

@@ -801,10 +801,8 @@ pub(super) mod tests {
         }
         .save(&rustphp_project::php::project_store_path(&dir.0))
         .unwrap();
-        let settings = rustphp_project::php::PhpProjectSettings {
-            interpreter: Some("Selected SSH".into()),
-            ..Default::default()
-        };
+        let mut settings = rustphp_project::php::PhpProjectSettings::default();
+        settings.interpreter = Some("Selected SSH".into());
         settings.save(&dir.0).unwrap();
         app.open_php_preview(&page, None, false);
         assert!(
