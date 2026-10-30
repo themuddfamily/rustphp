@@ -11,7 +11,7 @@ use rustphp_core::TextRange;
 use rustphp_syntax::php::PhpTokenKind as T;
 
 use super::arrays::{parse_array, Value};
-use super::{php_files, Imports, Toks};
+use super::{Imports, Toks};
 
 /// A registered route.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -597,8 +597,69 @@ pub fn parse_routes(file: &Path, src: &str) -> Vec<Route> {
 /// their own). `routes/console.php` and `routes/channels.php` declare no
 /// HTTP routes.
 pub fn project_routes(root: &Path) -> Vec<Route> {
-    let files: Vec<PathBuf> = php_files(&root.join("routes"))
+    project_routes_with_sources(root, &std::collections::BTreeMap::new())
+}
+
+/// Existing route/group/include semantics with request-captured source overrides.
+/// New unsaved routes files participate without being written. Every path is
+/// read at most once; positive evidence is bounded to 4096 captures/64 MiB.
+pub fn project_routes_with_sources(
+    root: &Path,
+    overlays: &std::collections::BTreeMap<PathBuf, std::sync::Arc<str>>,
+) -> Vec<Route> {
+    let overlays: std::collections::BTreeMap<_, _> = overlays
+        .iter()
+        .map(|(p, t)| (normalize(p), t.clone()))
+        .collect();
+    let mut captured = std::collections::BTreeMap::new();
+    let mut bytes = 0usize;
+    let mut read = |file: &Path| -> Option<std::sync::Arc<str>> {
+        let file = normalize(file);
+        if let Some(text) = captured.get(&file) {
+            return Some(std::sync::Arc::clone(text));
+        }
+        if captured.len() >= 4096 {
+            return None;
+        }
+        let text = if let Some(text) = overlays.get(&file) {
+            text.clone()
+        } else {
+            let length = std::fs::metadata(&file).ok()?.len();
+            if length > 2 * 1024 * 1024 {
+                return None;
+            }
+            use std::io::Read;
+            let remaining = (64 * 1024 * 1024usize).checked_sub(bytes)?;
+            let limit = remaining.min(2 * 1024 * 1024);
+            let mut raw = Vec::new();
+            std::fs::File::open(&file)
+                .ok()?
+                .take(limit as u64 + 1)
+                .read_to_end(&mut raw)
+                .ok()?;
+            if raw.len() > limit {
+                return None;
+            }
+            std::sync::Arc::<str>::from(String::from_utf8(raw).ok()?)
+        };
+        if text.len() > 2 * 1024 * 1024 || bytes.checked_add(text.len())? > 64 * 1024 * 1024 {
+            return None;
+        }
+        bytes += text.len();
+        captured.insert(file, text.clone());
+        Some(text)
+    };
+    let mut files: Vec<PathBuf> = captured_route_files(&root.join("routes"))
         .into_iter()
+        .chain(
+            overlays
+                .keys()
+                .filter(|p| {
+                    p.starts_with(normalize(&root.join("routes")))
+                        && p.extension().is_some_and(|e| e == "php")
+                })
+                .cloned(),
+        )
         .filter(|f| {
             !matches!(
                 f.file_name().and_then(|n| n.to_str()),
@@ -606,10 +667,13 @@ pub fn project_routes(root: &Path) -> Vec<Route> {
             )
         })
         .collect();
+    files.sort();
+    files.dedup();
+    files.truncate(4096);
     let mut parsed = Vec::new();
     let mut included: HashSet<PathBuf> = HashSet::new();
     for file in &files {
-        let Ok(src) = std::fs::read_to_string(file) else {
+        let Some(src) = read(file) else {
             continue;
         };
         let (routes, includes) = scan_file(root, file, &src, &Ctx::default());
@@ -627,10 +691,16 @@ pub fn project_routes(root: &Path) -> Vec<Route> {
     }
     // Included files, with their group's attributes (bounded nesting).
     let mut depth = 0;
+    let mut visits = 0usize;
     while !pending.is_empty() && depth < 8 {
         let mut next = Vec::new();
         for (file, ctx) in pending {
-            let Ok(src) = std::fs::read_to_string(&file) else {
+            visits += 1;
+            if visits > 4096 {
+                return out;
+            }
+            let file = normalize(&file);
+            let Some(src) = read(&file) else {
                 continue;
             };
             let (routes, includes) = scan_file(root, &file, &src, &ctx);
@@ -640,6 +710,51 @@ pub fn project_routes(root: &Path) -> Vec<Route> {
         pending = next;
         depth += 1;
     }
+    out
+}
+
+// Retain explicit directory symlinks, but visit canonical directories once.
+// The inventory itself is bounded before scanning/parsing source contents.
+fn captured_route_files(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_owned()];
+    let mut seen = HashSet::new();
+    let mut entries_left = 20_000usize;
+    while let Some(dir) = stack.pop() {
+        let Ok(canonical) = std::fs::canonicalize(&dir) else {
+            continue;
+        };
+        if !seen.insert(canonical) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut paths: Vec<_> = entries
+            .flatten()
+            .take(entries_left)
+            .map(|e| e.path())
+            .collect();
+        entries_left = entries_left.saturating_sub(paths.len());
+        paths.sort();
+        for path in paths {
+            if path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+            {
+                continue;
+            }
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "php") {
+                out.push(path);
+            }
+        }
+        if entries_left == 0 {
+            break;
+        }
+    }
+    out.sort();
     out
 }
 

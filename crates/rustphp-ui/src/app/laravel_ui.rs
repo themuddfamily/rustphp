@@ -277,7 +277,11 @@ impl IdeApp {
             return false;
         };
         let text = self.tabs[index].state.doc.text();
-        let (start, items) = if self.tabs[index].state.language == Language::Php {
+        let action =
+            self.laravel_action_lookup(index, TextSize::new(caret as u32), &laravel, false);
+        let (start, items) = if let Some((range, items, _)) = action {
+            (usize::from(range.start()), items)
+        } else if self.tabs[index].state.language == Language::Php {
             if let Some(rule) = laravel::validation::at(&text, caret) {
                 let overlays = self.frontend_source_overlays();
                 let Some(rules) = self.laravel_validation_index(&overlays) else {
@@ -350,9 +354,147 @@ impl IdeApp {
         true
     }
 
+    /// Request-local native action context, using the same Blade projection and
+    /// editor overlays as native PHP. No action or route-name key cache is reused.
+    fn laravel_action_lookup(
+        &mut self,
+        i: usize,
+        caret: TextSize,
+        index: &LaravelIndex,
+        navigate: bool,
+    ) -> Option<(
+        rustphp_core::TextRange,
+        Vec<CompletionItem>,
+        Option<rustphp_semantic::php::model::Location>,
+    )> {
+        use laravel::actions::{ActionProject, ActionSlot};
+        let language = self.tabs.get(i)?.state.language;
+        if !matches!(language, Language::Php | Language::Blade) {
+            return None;
+        }
+        let mut paths: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|t| t.state.language == Language::Php && !t.state.is_large_file())
+            .filter_map(|t| t.state.path.clone())
+            .take(128)
+            .collect();
+        let overlays: std::collections::BTreeMap<_, Arc<str>> = self
+            .frontend_source_overlays()
+            .into_iter()
+            .map(|(p, t)| (p, Arc::from(t)))
+            .collect();
+        let mut aliases = index.container.class_aliases.clone();
+        if let Some(source) = overlays.get(&index.root.join("config/app.php")) {
+            // Dynamic/partial aliases cannot retain stale cached URL/Redirect identities.
+            if source.contains("'aliases'") || source.contains("\"aliases\"") {
+                aliases.remove("URL");
+                aliases.remove("Redirect");
+                aliases.extend(laravel::facades::config_aliases(source));
+            }
+        }
+        let query = |db: &rustphp_semantic::php::PhpDb,
+                     path: &std::path::Path,
+                     offset: TextSize,
+                     paths: &[PathBuf]| {
+            let project = ActionProject {
+                db,
+                routes: &[],
+                facade_aliases: &aliases,
+                source_paths: paths,
+                cancellation: None,
+            };
+            let context = project.context(path, offset)?;
+            let routes = laravel::routes::project_routes_with_sources(&index.root, &overlays);
+            let project = ActionProject {
+                routes: &routes,
+                ..project
+            };
+            let location = if navigate {
+                project.resolve(&context)
+            } else {
+                None
+            };
+            let is_class = matches!(&context.slot, ActionSlot::Controller);
+            let items = if navigate {
+                Vec::new()
+            } else {
+                project
+                    .complete(&context)
+                    .into_iter()
+                    .map(|target| CompletionItem {
+                        label: target.name.as_str().into(),
+                        insert: target.insert,
+                        detail: target.detail,
+                        kind: if is_class {
+                            CompletionKind::Class
+                        } else {
+                            CompletionKind::Method
+                        },
+                        caret_offset: None,
+                        priority: 0,
+                    })
+                    .collect()
+            };
+            Some((context.range, items, location))
+        };
+        if language == Language::Blade {
+            let session = self.blade_session(i, None)?;
+            let (range, items, location) =
+                query(&session.db, &session.path, session.offset(caret)?, &paths)?;
+            Some((
+                session.projection.host_range(range)?,
+                items,
+                location.and_then(|l| session.location(l)),
+            ))
+        } else {
+            let path = self.tabs[i].state.path.clone().unwrap_or_else(|| {
+                PathBuf::from(format!("untitled-{}.php", self.tabs[i].view.id.value()))
+            });
+            paths.push(path.clone());
+            let db = self.php_db();
+            if self.tabs[i].state.path.is_none() {
+                let fork = rustphp_semantic::php::PhpDb::new(db.source().clone());
+                fork.set_model_helper_policy(db.model_helper_policy());
+                for tab in self
+                    .tabs
+                    .iter()
+                    .filter(|t| t.state.language == Language::Php && !t.state.is_large_file())
+                    .take(128)
+                {
+                    if let Some(path) = &tab.state.path {
+                        fork.set_overlay(path, &tab.state.doc.text());
+                    }
+                }
+                fork.set_overlay(&path, &self.tabs[i].state.doc.text());
+                for extension in self.php_framework_extensions() {
+                    fork.add_extension(extension);
+                }
+                query(&fork, &path, caret, &paths)
+            } else {
+                query(&db, &path, caret, &paths)
+            }
+        }
+    }
+
     /// Ctrl+Click / Go to Declaration on a key string, a container binding
     /// or a facade method.
     pub(super) fn laravel_navigation(&mut self, offset: TextSize) -> bool {
+        if let Some(i) = self.active.filter(|i| {
+            matches!(
+                self.tabs[*i].state.language,
+                Language::Php | Language::Blade
+            )
+        }) {
+            if let Some(index) = self.laravel_index() {
+                if let Some((_, _, Some(location))) =
+                    self.laravel_action_lookup(i, offset, &index, true)
+                {
+                    self.navigate_to(&location.path, location.range);
+                    return true;
+                }
+            }
+        }
         let offset = usize::from(offset);
         if let Some(tab) = self
             .active
@@ -1444,5 +1586,62 @@ mod tests {
     fn quotes_generator_names_with_spaces() {
         assert_eq!(quote_word("Blog Post"), "\"Blog Post\"");
         assert_eq!(quote_word("Post"), "Post");
+    }
+    fn action_controller(app: &mut IdeApp, root: &Path) {
+        let path = root.join("app/Users.php");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "<?php namespace App;class Users{public function show(){}} ",
+        )
+        .unwrap();
+        app.open_file(&path);
+        let i = app.active.unwrap();
+        let end = app.tabs[i].state.doc.len();
+        app.tabs[i].state.apply_text_edits(
+            vec![(rustphp_core::TextRange::empty(end), "\n".into())],
+            "Captured controller overlay",
+        );
+        app.settings.php_language_server.automatic = false;
+        app.settings.php_language_server.engine =
+            rustphp_settings::php_language_server::Engine::Native;
+    }
+    #[test]
+    fn controller_array_action_completion_and_navigation_use_native_overlay_declarations() {
+        let dir = laravel_app();
+        let root = dir.path();
+        let src = "<?php action([\\App\\Users::class,'sh']);action([\\App\\Users::class,'show']);";
+        let mut app = app_with(root, "app/use.php", src);
+        action_controller(&mut app, root);
+        app.open_file(&root.join("app/use.php"));
+        let caret = src.find("'sh'").unwrap() + 3;
+        caret_at(&mut app, caret);
+        assert!(app.open_laravel_completion(true));
+        assert_eq!(app.completion.items[0].label.as_str(), "show");
+        assert_eq!(usize::from(app.completion.prefix_start), caret - 2);
+        assert!(app.laravel_navigation(TextSize::new((src.find("'show'").unwrap() + 2) as u32)));
+        assert_eq!(
+            app.tabs[app.active.unwrap()].state.path.as_deref(),
+            Some(root.join("app/Users.php").as_path())
+        );
+    }
+    #[test]
+    fn blade_action_completion_keeps_host_prefix_ranges_and_navigates_to_php_source() {
+        let dir = laravel_app();
+        let root = dir.path();
+        let src="<h1>Header</h1>\n{{ action([\\App\\Users::class,'sh']) }} {{ action([\\App\\Users::class,'show']) }}";
+        let mut app = app_with(root, "resources/views/actions.blade.php", src);
+        action_controller(&mut app, root);
+        app.open_file(&root.join("resources/views/actions.blade.php"));
+        let caret = src.find("'sh'").unwrap() + 3;
+        caret_at(&mut app, caret);
+        assert!(app.open_laravel_completion(true));
+        assert_eq!(app.completion.items[0].label.as_str(), "show");
+        assert_eq!(usize::from(app.completion.prefix_start), caret - 2);
+        assert!(app.laravel_navigation(TextSize::new((src.find("'show'").unwrap() + 2) as u32)));
+        assert_eq!(
+            app.tabs[app.active.unwrap()].state.path.as_deref(),
+            Some(root.join("app/Users.php").as_path())
+        );
     }
 }
