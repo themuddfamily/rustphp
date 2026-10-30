@@ -16,6 +16,31 @@ impl SymfonyDi {
             stamp,
         }
     }
+    // Physical inheritance is evidence even when the external interface file
+    // is absent from the captured index. PHPDoc mixins are not DI contracts.
+    fn declared_ancestor(db: &PhpDb, class: &str, base: &str) -> bool {
+        let mut pending = vec![class.to_string()];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(name) = pending.pop() {
+            if name.eq_ignore_ascii_case(base) {
+                return true;
+            }
+            if seen.len() >= 128 {
+                return false;
+            }
+            if !seen.insert(name.to_ascii_lowercase()) {
+                continue;
+            }
+            if db.class_declaration_files(&name).len() != 1 {
+                continue;
+            }
+            if let Some(declaration) = db.declared_class(&name) {
+                pending.extend(declaration.parent.iter().cloned());
+                pending.extend(declaration.interfaces.iter().cloned());
+            }
+        }
+        false
+    }
     fn receiver(db: &PhpDb, ty: &PhpType) -> bool {
         match ty {
             PhpType::Named { fqn, .. } => [
@@ -25,7 +50,7 @@ impl SymfonyDi {
                 "Symfony\\Component\\DependencyInjection\\ServiceLocator",
             ]
             .iter()
-            .any(|base| fqn.eq_ignore_ascii_case(base) || db.is_subclass(fqn, base)),
+            .any(|base| Self::declared_ancestor(db, fqn, base)),
             PhpType::Union(parts) => {
                 !parts.is_empty()
                     && parts
@@ -65,6 +90,32 @@ mod tests {
     use super::*;
     use crate::php::db::MemorySource;
     use std::sync::Arc;
+    #[test]
+    fn physical_unindexed_interfaces_work_without_promoting_doc_mixins_or_cycles() {
+        let source = MemorySource::new();
+        source.insert(
+            "/p/contracts.php",
+            r#"<?php namespace App;
+class Base implements \Psr\Container\ContainerInterface {}
+class Child extends Base {}
+/** @mixin \Psr\Container\ContainerInterface */ class Documented {}
+class CycleA extends CycleB {} class CycleB extends CycleA {}
+"#,
+        );
+        let db = PhpDb::new(Arc::new(source));
+        assert!(SymfonyDi::receiver(&db, &PhpType::named("App\\Child")));
+        assert!(!SymfonyDi::receiver(
+            &db,
+            &PhpType::named("App\\Documented")
+        ));
+        assert!(!SymfonyDi::receiver(&db, &PhpType::named("App\\CycleA")));
+        db.set_overlay(
+            "/p/contracts.php",
+            "<?php namespace App; class Base {} class Child extends Base {}",
+        );
+        assert!(!SymfonyDi::receiver(&db, &PhpType::named("App\\Child")));
+    }
+
     #[test]
     fn exact_ids_aliases_and_confirmed_container_receivers_preserve_other_get_calls() {
         let source = MemorySource::new();
