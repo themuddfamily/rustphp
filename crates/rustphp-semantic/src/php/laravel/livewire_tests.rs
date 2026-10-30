@@ -334,3 +334,36 @@ fn public_component_properties_override_duplicate_explicit_view_data() {
         "$title"
     );
 }
+
+#[test]
+fn registered_provider_parent_edges_and_anonymous_parent_aliases_are_physical() {
+    let host = r#"<?php use Livewire\Component as BaseComponent;new class extends BaseComponent { public int $count=0;public function save():void{} }; ?>"#;
+    let (memory, db, mut files) = database("<?php", host);
+    let ctx = context(&db, &files);
+    assert_eq!(&host[ctx.properties["count"].location.range], "$count");
+    assert_eq!(&host[ctx.actions["save"].location.range], "save");
+
+    memory.insert(COMPONENT, "<?php namespace App\\Livewire;class Counter extends \\Livewire\\Component{public string $title;}");
+    memory.insert(VIEW, "");
+    let base = "/app/app/Providers/BaseProvider.php";
+    let provider = "/app/app/Providers/ChildProvider.php";
+    memory.insert(base, "<?php namespace App\\Providers;class BaseProvider extends \\Illuminate\\Support\\ServiceProvider{}");
+    memory.insert(provider, "<?php namespace App\\Providers;class ChildProvider extends BaseProvider{public function boot(){\\Livewire\\Livewire::component('custom.counter',\\App\\Livewire\\Counter::class);}}");
+    files.extend([base.into(), provider.into()]);
+    memory.insert(
+        "/app/bootstrap/providers.php",
+        "<?php return [App\\Providers\\ChildProvider::class];",
+    );
+    let p = project(&db, &files);
+    let custom = Path::new("/app/resources/views/livewire/custom/counter.blade.php");
+    assert!(p.component_context(Path::new(VIEW)).is_none());
+    assert!(p.component_context(custom).is_some());
+    // An unrelated parent must not gain provider authority through a similar
+    // name; changing the captured parent invalidates the registration proof.
+    memory.insert(
+        base,
+        "<?php namespace App\\Providers;class BaseProvider extends \\Other\\ServiceProvider{}",
+    );
+    assert!(p.component_context(custom).is_none());
+    assert!(p.component_context(Path::new(VIEW)).is_some());
+}

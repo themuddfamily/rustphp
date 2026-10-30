@@ -447,3 +447,37 @@ fn inherited_private_methods_are_not_reflection_methods_of_child() {
     assert_eq!(routes.len(), 1);
     assert_eq!(routes[0].name.as_deref(), Some("visible"));
 }
+
+#[test]
+fn expression_fragments_keep_constructor_defaults_and_overlay_literal_ranges() {
+    let p = Project::new();
+    let source = r#"<?php namespace App\Http\Controllers;
+use Spatie\RouteAttributes\Attributes\Get;
+class ExampleController { #[Get('before', name:'original')] public function show() {} }
+"#;
+    p.controller(source);
+    let routes = p.routes();
+    let route = named(&routes, "original");
+    assert_eq!(route.uri, "before");
+    assert_eq!(&source[route.range], "original");
+    // Empty constructor array defaults must remain known, not InlineHtml or
+    // fabricated defaults. Overlay expression ranges remain physical bytes.
+    assert_eq!(
+        route.middleware,
+        ["Illuminate\\Routing\\Middleware\\SubstituteBindings"]
+    );
+    let updated = source
+        .replace("'before'", "'after'")
+        .replace("'original'", "'updated'");
+    let overlays = BTreeMap::from([(
+        p.root().join("app/Http/Controllers/ExampleController.php"),
+        Arc::<str>::from(updated.clone()),
+    )]);
+    let routes = project_routes_with_sources(p.root(), &overlays);
+    let route = named(&routes, "updated");
+    assert_eq!(route.uri, "after");
+    assert_eq!(&updated[route.range], "updated");
+    assert!(!routes
+        .iter()
+        .any(|route| route.name.as_deref() == Some("original")));
+}
