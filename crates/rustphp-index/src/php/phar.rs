@@ -3,15 +3,23 @@
 //! contents, so the index can scan the classes inside and the IDE can show
 //! an archive as a read-only directory.
 //!
-//! Only the native Phar format is read (what `box`, Composer and PHPUnit
-//! ship); tar- and zip-based archives are reported as unsupported. Entries
-//! may be stored or deflate-compressed; bzip2 entries are listed but cannot
-//! be read.
+//! Native, USTAR/GNU-tar and classic ZIP Phar containers are read without
+//! executing stubs or deserializing PHP metadata. Every decompression and
+//! manifest inventory has explicit byte/entry limits.
 
 use sha2::Digest;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
+#[path = "phar_containers_tests.rs"]
+mod container_tests;
+#[path = "phar_containers.rs"]
+mod containers;
+const MAX_ARCHIVE_BYTES: usize = 256 * 1024 * 1024;
+const MAX_ENTRY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_ENTRIES: usize = 100_000;
+const MAX_METADATA_BYTES: usize = 1024 * 1024;
 const ZLIB: u32 = 0x0000_1000;
 const BZIP2: u32 = 0x0000_2000;
 
@@ -26,6 +34,7 @@ pub struct PharEntry {
     pub flags: u32,
     /// Offset of the entry's data in the archive file.
     offset: u64,
+    directory: bool,
 }
 
 impl PharEntry {
@@ -91,6 +100,31 @@ fn format(message: impl Into<String>) -> PharError {
     PharError::Format(message.into())
 }
 
+const EXTENSIONS: &[&str] = &[
+    ".phar.tar.bz2",
+    ".phar.tar.gz",
+    ".phar.tgz",
+    ".phar.tbz2",
+    ".phar.tbz",
+    ".phar.tar",
+    ".phar.zip",
+    ".phar.bz2",
+    ".phar.gz",
+    ".phar",
+];
+/// Physical Phar container names, independent of format sniffing. Virtual
+/// entry URLs are deliberately excluded from filesystem discovery.
+pub fn is_phar_path(path: &Path) -> bool {
+    !path.to_string_lossy().starts_with("phar://")
+        && path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| {
+                let name = name.to_ascii_lowercase();
+                EXTENSIONS.iter().any(|ext| name.ends_with(ext))
+            })
+}
+
 /// `phar://<archive>/<entry>`: the path index entries and editors use.
 pub fn phar_url(archive: &Path, entry: &str) -> String {
     format!(
@@ -103,7 +137,14 @@ pub fn phar_url(archive: &Path, entry: &str) -> String {
 /// Splits a `phar://` path into the archive and the entry name.
 pub fn split_phar_url(url: &str) -> Option<(PathBuf, String)> {
     let rest = url.strip_prefix("phar://")?;
-    let at = rest.to_ascii_lowercase().find(".phar/")? + ".phar".len();
+    let lower = rest.to_ascii_lowercase();
+    let at = EXTENSIONS
+        .iter()
+        .filter_map(|extension| {
+            let boundary = format!("{extension}/");
+            lower.find(&boundary).map(|at| at + extension.len())
+        })
+        .min()?;
     Some((PathBuf::from(&rest[..at]), rest[at + 1..].to_owned()))
 }
 
@@ -131,19 +172,34 @@ impl Cursor<'_> {
     }
     fn string(&mut self) -> Result<String, PharError> {
         let length = self.u32()? as usize;
+        if length > MAX_METADATA_BYTES {
+            return Err(format("Phar metadata exceeds the 1 MiB limit"));
+        }
         Ok(String::from_utf8_lossy(self.take(length)?).into_owned())
     }
 }
 
 impl PharArchive {
     pub fn open(path: &Path) -> Result<PharArchive, PharError> {
-        let bytes = std::fs::read(path).map_err(PharError::Io)?;
+        let mut file = std::fs::File::open(path).map_err(PharError::Io)?;
+        let bytes = containers::bounded(&mut file, MAX_ARCHIVE_BYTES)?;
         Self::parse(path, bytes)
     }
 
     pub fn parse(path: &Path, bytes: Vec<u8>) -> Result<PharArchive, PharError> {
-        if bytes.starts_with(b"PK\x03\x04") || bytes.get(257..262) == Some(b"ustar") {
-            return Err(format("Zip- and tar-based Phar archives are not supported"));
+        if bytes.len() > MAX_ARCHIVE_BYTES {
+            return Err(format("Phar exceeds the 256 MiB archive limit"));
+        }
+        let (bytes, outer_flags) = containers::unwrap(bytes)?;
+        if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
+            let mut archive = containers::zip(path, bytes)?;
+            archive.flags |= outer_flags;
+            return Ok(archive);
+        }
+        if containers::is_tar(&bytes) {
+            let mut archive = containers::tar(path, bytes)?;
+            archive.flags |= outer_flags;
+            return Ok(archive);
         }
         let marker = b"__HALT_COMPILER();";
         let halt = bytes
@@ -162,33 +218,64 @@ impl PharArchive {
         } else if bytes[at..].starts_with(b"\n") {
             at += 1;
         }
+        if at > MAX_METADATA_BYTES {
+            return Err(format("Phar loader stub exceeds the 1 MiB limit"));
+        }
         let stub = String::from_utf8_lossy(&bytes[..at]).into_owned();
         let mut cursor = Cursor { bytes: &bytes, at };
         let manifest_length = cursor.u32()? as usize;
         let data_start = at
-            .checked_add(4 + manifest_length)
+            .checked_add(4)
+            .and_then(|at| at.checked_add(manifest_length))
             .filter(|end| *end <= bytes.len())
             .ok_or_else(|| format("Phar manifest exceeds the file"))?;
+        cursor.bytes = &bytes[..data_start];
         let count = cursor.u32()?;
         let api = cursor.u16_be()?;
         let flags = cursor.u32()?;
         let alias = cursor.string()?;
         let metadata = cursor.string()?;
-        if count as usize > manifest_length / 24 + 1 {
+        if alias.len() > MAX_METADATA_BYTES || metadata.len() > MAX_METADATA_BYTES {
+            return Err(format("Phar metadata exceeds the 1 MiB limit"));
+        }
+        if count as usize > MAX_ENTRIES || count as usize > manifest_length / 24 + 1 {
             return Err(format("Implausible Phar entry count"));
         }
         let mut entries = Vec::with_capacity(count as usize);
         let mut offset = data_start as u64;
+        let mut total = 0u64;
+        let mut names = std::collections::HashSet::new();
         for _ in 0..count {
-            let name = cursor.string()?;
+            let name_length = cursor.u32()? as usize;
+            let name = std::str::from_utf8(cursor.take(name_length)?)
+                .map_err(|_| format("Phar entry name is not UTF-8"))?;
+            let name = containers::name(name)?;
+            if !names.insert(name.clone()) {
+                return Err(format("Duplicate Phar entry name"));
+            }
             let size = cursor.u32()?;
             let timestamp = cursor.u32()?;
             let compressed_size = cursor.u32()?;
             let crc32 = cursor.u32()?;
             let entry_flags = cursor.u32()?;
-            let _metadata = cursor.string()?;
+            let metadata_length = cursor.u32()? as usize;
+            if metadata_length > MAX_METADATA_BYTES {
+                return Err(format("Phar entry metadata exceeds the 1 MiB limit"));
+            }
+            cursor.take(metadata_length)?;
+            containers::budget(size as u64, &mut total)?;
+            if entry_flags & (ZLIB | BZIP2) == 0 && size != compressed_size {
+                return Err(format("Stored Phar entry sizes differ"));
+            }
+            if name.ends_with('/') && size != 0 {
+                return Err(format("Phar directory contains file data"));
+            }
+            if entry_flags & (ZLIB | BZIP2) == (ZLIB | BZIP2) {
+                return Err(format("Conflicting Phar compression flags"));
+            }
             entries.push(PharEntry {
-                name: name.trim_start_matches('/').replace('\\', "/"),
+                directory: name.ends_with('/'),
+                name,
                 size,
                 compressed_size,
                 timestamp,
@@ -196,10 +283,20 @@ impl PharArchive {
                 flags: entry_flags,
                 offset,
             });
-            offset += u64::from(compressed_size);
+            offset = offset
+                .checked_add(u64::from(compressed_size))
+                .ok_or_else(|| format("Phar data offset overflow"))?;
+        }
+        if cursor.at != data_start {
+            return Err(format("Phar manifest length mismatch"));
         }
         if offset > bytes.len() as u64 {
             return Err(format("Phar entries exceed the file"));
+        }
+        if let Some(end) = native_signed_end(&bytes, flags) {
+            if offset > end as u64 {
+                return Err(format("Phar entries overlap the signature"));
+            }
         }
         let signature = signature(&bytes, flags);
         Ok(PharArchive {
@@ -209,7 +306,7 @@ impl PharArchive {
             alias,
             metadata,
             api: format!("{}.{}.{}", api >> 12, (api >> 8) & 0xF, (api >> 4) & 0xF),
-            flags,
+            flags: flags | outer_flags,
             entries,
             signature,
         })
@@ -244,26 +341,19 @@ impl PharArchive {
 
     /// The entry's contents (decompressed, CRC-checked).
     pub fn read(&self, entry: &PharEntry) -> Result<Vec<u8>, PharError> {
-        let start = entry.offset as usize;
+        if !self.entries.iter().any(|e| e == entry) {
+            return Err(format("Phar entry does not belong to this archive"));
+        }
+        let start =
+            usize::try_from(entry.offset).map_err(|_| format("Phar entry offset overflow"))?;
+        let end = start
+            .checked_add(entry.compressed_size as usize)
+            .ok_or_else(|| format("Phar entry size overflow"))?;
         let raw = self
             .bytes
-            .get(start..start + entry.compressed_size as usize)
+            .get(start..end)
             .ok_or_else(|| format("Phar entry data exceeds the file"))?;
-        let data = if entry.flags & ZLIB != 0 {
-            let mut out = Vec::with_capacity(entry.size as usize);
-            flate2::read::DeflateDecoder::new(raw)
-                .take(u64::from(entry.size) + 1)
-                .read_to_end(&mut out)
-                .map_err(PharError::Io)?;
-            out
-        } else if entry.flags & BZIP2 != 0 {
-            return Err(format(format!(
-                "{}: bzip2-compressed Phar entries are not supported",
-                entry.name
-            )));
-        } else {
-            raw.to_vec()
-        };
+        let data = containers::decode(raw, entry.size as usize, entry.flags)?;
         if data.len() != entry.size as usize {
             return Err(format(format!("{}: size mismatch", entry.name)));
         }
@@ -291,7 +381,7 @@ impl PharArchive {
             };
             let (name, is_dir) = match rest.split_once('/') {
                 Some((name, _)) => (name, true),
-                None => (rest, false),
+                None => (rest, entry.directory),
             };
             if !name.is_empty() && !out.iter().any(|(n, d)| n == name && *d == is_dir) {
                 out.push((name.to_owned(), is_dir));
@@ -327,11 +417,35 @@ impl PharArchive {
     }
 }
 
+fn native_signed_end(bytes: &[u8], flags: u32) -> Option<usize> {
+    if flags & 0x10000 == 0 || bytes.len() < 8 || &bytes[bytes.len() - 4..] != b"GBMB" {
+        return None;
+    }
+    let kind = u32::from_le_bytes(bytes[bytes.len() - 8..bytes.len() - 4].try_into().ok()?);
+    let len = match kind {
+        1 => 16,
+        2 => 20,
+        3 => 32,
+        4 => 64,
+        0x10..=0x12 => {
+            let at = bytes.len().checked_sub(12)?;
+            let len = u32::from_le_bytes(bytes[at..at + 4].try_into().ok()?) as usize;
+            return at.checked_sub(len);
+        }
+        _ => return None,
+    };
+    bytes.len().checked_sub(8 + len)
+}
+
 fn signature(bytes: &[u8], flags: u32) -> PharSignature {
     const HAS_SIGNATURE: u32 = 0x0001_0000;
-    if flags & HAS_SIGNATURE == 0 || bytes.len() < 8 || &bytes[bytes.len() - 4..] != b"GBMB" {
+    if flags & HAS_SIGNATURE == 0 {
         return PharSignature::None;
     }
+    if bytes.len() < 8 || &bytes[bytes.len() - 4..] != b"GBMB" {
+        return PharSignature::Invalid("missing");
+    }
+
     let kind = u32::from_le_bytes(bytes[bytes.len() - 8..bytes.len() - 4].try_into().unwrap());
     let (name, length) = match kind {
         0x0001 => ("MD5", 16),
@@ -339,6 +453,8 @@ fn signature(bytes: &[u8], flags: u32) -> PharSignature {
         0x0003 => ("SHA-256", 32),
         0x0004 => ("SHA-512", 64),
         0x0010 => return PharSignature::Unchecked("OpenSSL"),
+        0x0011 => return PharSignature::Unchecked("OpenSSL-SHA256"),
+        0x0012 => return PharSignature::Unchecked("OpenSSL-SHA512"),
         _ => return PharSignature::Unchecked("unknown"),
     };
     let Some(signed_end) = bytes.len().checked_sub(8 + length) else {
@@ -361,6 +477,42 @@ fn signature(bytes: &[u8], flags: u32) -> PharSignature {
 #[doc(hidden)]
 pub mod tests_support {
     use super::*;
+    /// Writes an actual uncompressed USTAR Phar with its reserved stub and a
+    /// PHP-format SHA-256 signature. Fixture data only; no archive execution.
+    #[doc(hidden)]
+    pub fn build_tar_phar(entries: &[(&str, &str)]) -> Vec<u8> {
+        fn append(out: &mut Vec<u8>, name: &str, data: &[u8]) {
+            assert!(name.len() <= 100);
+            let mut h = [0u8; 512];
+            h[..name.len()].copy_from_slice(name.as_bytes());
+            h[100..108].copy_from_slice(b"0000644\0");
+            h[108..116].copy_from_slice(b"0000000\0");
+            h[116..124].copy_from_slice(b"0000000\0");
+            h[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+            h[136..148].copy_from_slice(b"00000000000\0");
+            h[148..156].fill(b' ');
+            h[156] = b'0';
+            h[257..263].copy_from_slice(b"ustar\0");
+            h[263..265].copy_from_slice(b"00");
+            let checksum = h.iter().map(|b| u32::from(*b)).sum::<u32>();
+            h[148..156].copy_from_slice(format!("{checksum:06o}\0 ").as_bytes());
+            out.extend(h);
+            out.extend(data);
+            out.resize(out.len().next_multiple_of(512), 0);
+        }
+        let mut out = Vec::new();
+        append(&mut out, ".phar/stub.php", b"<?php __HALT_COMPILER();");
+        for (name, text) in entries {
+            append(&mut out, name, text.as_bytes())
+        }
+        let mut signature = 3u32.to_le_bytes().to_vec();
+        signature.extend(32u32.to_le_bytes());
+        signature.extend(sha2::Sha256::digest(&out));
+        append(&mut out, ".phar/signature.bin", &signature);
+        out.extend([0u8; 1024]);
+        out
+    }
+
     /// Writes a small native Phar (entries `(name, text, deflate)`, SHA-256
     /// signature) for tests of Phar consumers.
     #[doc(hidden)]
