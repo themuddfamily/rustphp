@@ -706,8 +706,10 @@ impl Analyzer<'_> {
             .collect();
         let mut owned = Vec::new();
         for (key, ty) in captured {
-            if !self.cached_expressions.contains_key(&key) {
-                self.cached_expressions.insert(key, ty);
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                self.cached_expressions.entry(key)
+            {
+                entry.insert(ty);
                 owned.push(key);
             }
         }

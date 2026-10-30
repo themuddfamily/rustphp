@@ -244,13 +244,12 @@ impl DependentType {
                     None
                 } else if scalar_compatible(subject, target) == Some(true) {
                     Some(true)
-                } else if scalar_disjoint(subject, target) == Some(true) {
-                    Some(false)
-                } else if matches!(subject, P::Null)
-                    && !matches!(
-                        target,
-                        P::Mixed | P::Template(_) | P::Dependent(_) | P::Union(_)
-                    )
+                } else if scalar_disjoint(subject, target) == Some(true)
+                    || matches!(subject, P::Null)
+                        && !matches!(
+                            target,
+                            P::Mixed | P::Template(_) | P::Dependent(_) | P::Union(_)
+                        )
                 {
                     Some(false)
                 } else {

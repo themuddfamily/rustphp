@@ -323,62 +323,65 @@ impl Analyzer<'_> {
             }
             _ => None,
         });
-        if unknown || fields.is_none() {
-            effects.dynamic_writes = unknown || mode != Some(6);
-            if effects.dynamic_writes {
-                env.unknown_symbols(false);
+        match (unknown, fields) {
+            (true, _) | (false, None) => {
+                effects.dynamic_writes = unknown || mode != Some(6);
+                if effects.dynamic_writes {
+                    env.unknown_symbols(false);
+                }
+                if unknown || mode != Some(1) {
+                    env.invalidate_where(|name| {
+                        let targeted = if !unknown && matches!(mode, Some(3 | 5)) {
+                            prefix
+                                .as_ref()
+                                .is_none_or(|p| name.starts_with(&format!("{p}_")))
+                        } else {
+                            true
+                        };
+                        targeted
+                    });
+                }
             }
-            if unknown || mode != Some(1) {
-                env.invalidate_where(|name| {
-                    let targeted = if !unknown && matches!(mode, Some(3 | 5)) {
-                        prefix
-                            .as_ref()
-                            .is_none_or(|p| name.starts_with(&format!("{p}_")))
+            (false, Some(fields)) => {
+                let mode = mode.unwrap();
+                let mut unique: Vec<(String, PhpType, bool)> = Vec::new();
+                for (key, ty, optional) in fields {
+                    if let Some(entry) = unique.iter_mut().find(|(name, _, _)| name == &key) {
+                        *entry = (key, ty, optional);
                     } else {
-                        true
+                        unique.push((key, ty, optional));
+                    }
+                }
+                for (key, ty, optional) in unique {
+                    let exists = env.contains_key(&key);
+                    if mode == 1 && exists || matches!(mode, 5 | 6) && !exists {
+                        continue;
+                    }
+                    let prefixed = mode == 3
+                        || mode == 2 && exists
+                        || mode == 4 && !valid_variable(&key)
+                        || mode == 5;
+                    let name = if prefixed {
+                        format!("{}_{}", prefix.as_deref().unwrap_or(""), key)
+                    } else {
+                        key
                     };
-                    targeted
-                });
-            }
-        } else {
-            let mode = mode.unwrap();
-            let mut unique: Vec<(String, PhpType, bool)> = Vec::new();
-            for (key, ty, optional) in fields.unwrap() {
-                if let Some(entry) = unique.iter_mut().find(|(name, _, _)| name == &key) {
-                    *entry = (key, ty, optional);
-                } else {
-                    unique.push((key, ty, optional));
-                }
-            }
-            for (key, ty, optional) in unique {
-                let exists = env.contains_key(&key);
-                if mode == 1 && exists || matches!(mode, 5 | 6) && !exists {
-                    continue;
-                }
-                let prefixed = mode == 3
-                    || mode == 2 && exists
-                    || mode == 4 && !valid_variable(&key)
-                    || mode == 5;
-                let name = if prefixed {
-                    format!("{}_{}", prefix.as_deref().unwrap_or(""), key)
-                } else {
-                    key
-                };
-                if !valid_variable(&name) || name == "this" || name == "GLOBALS" {
-                    continue;
-                }
-                let ty = if optional {
-                    env.get(&name).map_or(PhpType::Mixed, |old| {
-                        PhpType::union([old.clone(), ty.clone()])
-                    })
-                } else {
-                    ty
-                };
-                effects.writes.push(name.clone());
-                let before = env.definition(&name);
-                env.insert(name.clone(), ty);
-                if optional {
-                    env.set_definition(name, before.join(DefinitionState::Defined));
+                    if !valid_variable(&name) || name == "this" || name == "GLOBALS" {
+                        continue;
+                    }
+                    let ty = if optional {
+                        env.get(&name).map_or(PhpType::Mixed, |old| {
+                            PhpType::union([old.clone(), ty.clone()])
+                        })
+                    } else {
+                        ty
+                    };
+                    effects.writes.push(name.clone());
+                    let before = env.definition(&name);
+                    env.insert(name.clone(), ty);
+                    if optional {
+                        env.set_definition(name, before.join(DefinitionState::Defined));
+                    }
                 }
             }
         }

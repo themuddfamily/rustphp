@@ -460,9 +460,7 @@ impl Analyzer<'_> {
             {
                 let key = place_key(place)?;
                 let current = self.place_type(place, &key, env);
-                if current.collection_view().is_none() {
-                    return None;
-                }
+                current.collection_view()?;
                 let (mut yes, mut no) = (env.clone(), env.clone());
                 yes.refine(key.clone(), current.restrict_count(0, Some(0)));
                 no.refine(key, current.restrict_count(1, None));

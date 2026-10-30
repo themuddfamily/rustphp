@@ -412,21 +412,19 @@ impl ArrayFacts {
     }
     pub fn spread(mut self, other: &Self) -> Self {
         if let PhpType::Shape(fields) = other.array.as_ref() {
-            if other.tail.is_none() {
-                if fields.iter().all(|(_, _, o)| !*o) {
-                    for (key, value, _) in fields {
-                        let key = shape_key(key);
-                        self = self.write(
-                            if matches!(key, PhpType::IntLiteral(_)) {
-                                None
-                            } else {
-                                Some(&key)
-                            },
-                            value.clone(),
-                        );
-                    }
-                    return self;
+            if other.tail.is_none() && fields.iter().all(|(_, _, o)| !*o) {
+                for (key, value, _) in fields {
+                    let key = shape_key(key);
+                    self = self.write(
+                        if matches!(key, PhpType::IntLiteral(_)) {
+                            None
+                        } else {
+                            Some(&key)
+                        },
+                        value.clone(),
+                    );
                 }
+                return self;
             }
         }
         let append_safe = self.next_index == ArrayNextIndex::Length
@@ -489,9 +487,8 @@ fn ordered_shape(fields: &[(String, PhpType, bool)]) -> ArrayListness {
     } else if fields
         .iter()
         .any(|(k, _, o)| !*o && matches!(shape_key(k), PhpType::StringLiteral(_)))
+        || fields.iter().all(|(_, _, o)| !*o)
     {
-        ArrayListness::NotList
-    } else if fields.iter().all(|(_, _, o)| !*o) {
         ArrayListness::NotList
     } else {
         ArrayListness::Unknown
