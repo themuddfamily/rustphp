@@ -5,6 +5,7 @@ use std::{collections::BTreeSet, ops::Deref};
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum ReferenceKey {
     Literal(String),
+    Append,
     Any,
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -89,13 +90,16 @@ impl Env {
         result
     }
     pub fn unknown_symbols(&mut self, can_unset: bool) {
+        self.unknown_symbol_definitions(can_unset);
+        self.invalidate_where(|name| name != "this");
+    }
+    pub(super) fn unknown_symbol_definitions(&mut self, can_unset: bool) {
         self.unknown_symbols = true;
         for (name, definition) in &mut self.definitions {
             if name != "this" && (can_unset || *definition != DefinitionState::Defined) {
                 *definition = DefinitionState::Unknown;
             }
         }
-        self.invalidate_where(|name| name != "this");
     }
     pub fn merge_definitions(&mut self, envs: &[Env]) {
         let names = envs
@@ -200,17 +204,21 @@ impl Env {
             let Some((key, tail)) = keys.split_first() else {
                 return ty;
             };
-            let ReferenceKey::Literal(key) = key else {
-                return PhpType::Mixed;
+            let key_type = match key {
+                ReferenceKey::Literal(key) => Some(super::super::types::shape_key(key)),
+                ReferenceKey::Append => None,
+                ReferenceKey::Any => Some(PhpType::Mixed),
             };
-            let key_type = super::super::types::shape_key(key);
-            let old = current.element(Some(key));
+            let old = match key {
+                ReferenceKey::Literal(key) => current.element(Some(key)),
+                _ => PhpType::Null,
+            };
             let mut facts = match current.collection_view() {
                 Some(facts) => facts,
                 None if current == PhpType::Null => super::super::types::ArrayFacts::empty(),
                 None => return PhpType::Mixed,
             };
-            facts = facts.write(Some(&key_type), write(old, tail, ty));
+            facts = facts.write(key_type.as_ref(), write(old, tail, ty));
             facts.into_type()
         }
         let current = self
