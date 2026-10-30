@@ -303,7 +303,7 @@ impl IdeApp {
             files.sort();files.dedup();
             files.retain(|path|shared_scope.matches(path,&shared_scope_context));
             if selected_code == rustphp_analysis::php::project_unused::ID {
-                files.retain(|path| rustphp_syntax::php::is_php_file(&path.to_string_lossy()));
+                files.retain(|path| Language::from_path(path) == Language::Php);
             }
             let mut results = Vec::new();
             let mut fix_titles=std::collections::BTreeSet::new();
