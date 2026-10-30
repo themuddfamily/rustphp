@@ -3013,5 +3013,6 @@
   "Open Twig settings file": "Twig 설정 파일 열기",
   "Twig code style…": "Twig 코드 스타일…",
   "Twig settings saved.": "Twig 설정을 저장했습니다.",
-  "Unreachable project declaration": "도달할 수 없는 프로젝트 선언"
+  "Unreachable project declaration": "도달할 수 없는 프로젝트 선언",
+  "Python formatting is unavailable in this build": "이 빌드에서는 Python 서식을 사용할 수 없습니다"
 }

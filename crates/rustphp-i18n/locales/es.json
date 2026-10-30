@@ -3041,5 +3041,6 @@
   "Open Twig settings file": "Abrir archivo de configuración de Twig",
   "Twig code style…": "Estilo de código de Twig…",
   "Twig settings saved.": "Configuración de Twig guardada.",
-  "Unreachable project declaration": "Declaración de proyecto inalcanzable"
+  "Unreachable project declaration": "Declaración de proyecto inalcanzable",
+  "Python formatting is unavailable in this build": "El formato de Python no está disponible en esta compilación"
 }

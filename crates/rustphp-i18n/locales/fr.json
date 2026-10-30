@@ -3041,5 +3041,6 @@
   "Open Twig settings file": "Ouvrir le fichier de paramètres Twig",
   "Twig code style…": "Style de code Twig…",
   "Twig settings saved.": "Paramètres Twig enregistrés.",
-  "Unreachable project declaration": "Déclaration de projet inaccessible"
+  "Unreachable project declaration": "Déclaration de projet inaccessible",
+  "Python formatting is unavailable in this build": "Le formatage Python n’est pas disponible dans cette version"
 }
