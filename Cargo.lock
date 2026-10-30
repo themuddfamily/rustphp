@@ -5908,6 +5908,7 @@ dependencies = [
  "rustphp-core",
  "rustphp-syntax",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
