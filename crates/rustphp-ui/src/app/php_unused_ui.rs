@@ -74,8 +74,16 @@ impl Prepared {
             .collect();
         let captured =
             capture::capture(scope, overlays.clone(), token).map_err(|e| e.to_string())?;
-        let analysis = graph::inspect_snapshot_detailed(&captured.snapshot, token)
-            .map_err(|e| format!("Unused declaration analysis unavailable: {e:?}"))?;
+        let analysis = graph::inspect_snapshot_detailed(&captured.snapshot, token).map_err(|reason| {
+            match reason {
+                graph::UnavailableReason::IncompleteAuthority => "Unused declaration analysis requires a complete inventory of PHP sources and external entry points",
+                graph::UnavailableReason::InvalidSnapshot => "The project source snapshot is invalid; refresh the project and run the inspection again",
+                graph::UnavailableReason::ParseErrors => "Unused declaration analysis requires all captured PHP sources to parse successfully",
+                graph::UnavailableReason::Cancelled => "Unused declaration analysis cancelled",
+                graph::UnavailableReason::Budget => "The project exceeds the current unused declaration analysis limits",
+                graph::UnavailableReason::DynamicExposure => "Dynamic PHP execution prevents proving declarations unused in this project",
+            }.to_string()
+        })?;
         let mut by_path = BTreeMap::<_, Vec<_>>::new();
         for (path, problem) in analysis.problems {
             by_path.entry(path).or_default().push(problem);
