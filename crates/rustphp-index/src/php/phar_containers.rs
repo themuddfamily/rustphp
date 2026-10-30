@@ -19,14 +19,31 @@ pub(super) fn name(raw: &str) -> Result<String, PharError> {
     }
     Ok(raw.into())
 }
+#[cfg(test)]
 pub(super) fn budget(size: u64, total: &mut u64) -> Result<(), PharError> {
-    if size > MAX_ENTRY_BYTES as u64 {
-        return Err(format("Phar entry exceeds the 64 MiB decoded limit"));
+    budget_with_limits(size, total, PharReadLimits::default())
+}
+pub(super) fn budget_with_limits(
+    size: u64,
+    total: &mut u64,
+    limits: PharReadLimits,
+) -> Result<(), PharError> {
+    if size > limits.max_entry_bytes as u64 {
+        return Err(format(
+            "Phar entry exceeds the configured decoded byte limit",
+        ));
     }
+    materialized(size, total, limits)
+}
+pub(super) fn materialized(
+    size: u64,
+    total: &mut u64,
+    limits: PharReadLimits,
+) -> Result<(), PharError> {
     *total = total
         .checked_add(size)
-        .filter(|n| *n <= MAX_TOTAL_BYTES)
-        .ok_or_else(|| format("Phar exceeds the 512 MiB total decoded-entry limit"))?;
+        .filter(|n| *n <= limits.max_total_bytes)
+        .ok_or_else(|| format("Phar exceeds the configured total decoded-byte limit"))?;
     Ok(())
 }
 pub(super) fn bounded(reader: &mut impl Read, limit: usize) -> Result<Vec<u8>, PharError> {
@@ -45,23 +62,37 @@ pub(super) fn bounded(reader: &mut impl Read, limit: usize) -> Result<Vec<u8>, P
         out.extend_from_slice(&chunk[..n]);
     }
 }
-pub(super) fn unwrap(bytes: Vec<u8>) -> Result<(Vec<u8>, u32), PharError> {
+pub(super) fn unwrap_with_limits(
+    bytes: Vec<u8>,
+    limits: PharReadLimits,
+) -> Result<(Vec<u8>, u32), PharError> {
     if bytes.starts_with(b"\x1f\x8b") {
         let mut decoder = flate2::bufread::GzDecoder::new(bytes.as_slice());
-        let out = bounded(&mut decoder, MAX_ARCHIVE_BYTES)?;
+        let out = bounded(&mut decoder, limits.max_archive_bytes)?;
         if !decoder.into_inner().is_empty() {
             return Err(format("Trailing data after gzip Phar stream"));
         }
         Ok((out, ZLIB))
     } else if bytes.starts_with(b"BZh") {
-        Ok((inflate(&bytes, MAX_ARCHIVE_BYTES, true)?, BZIP2))
+        Ok((inflate(&bytes, limits.max_archive_bytes, true)?, BZIP2))
     } else {
         Ok((bytes, 0))
     }
 }
+#[cfg(test)]
 pub(super) fn decode(raw: &[u8], size: usize, flags: u32) -> Result<Vec<u8>, PharError> {
-    if size > MAX_ENTRY_BYTES {
-        return Err(format("Phar entry exceeds the 64 MiB decoded limit"));
+    decode_with_limits(raw, size, flags, PharReadLimits::default())
+}
+pub(super) fn decode_with_limits(
+    raw: &[u8],
+    size: usize,
+    flags: u32,
+    limits: PharReadLimits,
+) -> Result<Vec<u8>, PharError> {
+    if size > limits.max_entry_bytes || size as u64 > limits.max_total_bytes {
+        return Err(format(
+            "Phar entry exceeds the configured decoded byte limit",
+        ));
     }
     if flags & (ZLIB | BZIP2) == (ZLIB | BZIP2) {
         return Err(format("Conflicting Phar compression flags"));
@@ -140,8 +171,18 @@ fn crc(bytes: &[u8]) -> u32 {
     crc.update(bytes);
     crc.sum()
 }
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
+pub(super) fn text_with_limit(bytes: &[u8], limit: usize) -> Result<String, PharError> {
+    // Lossy UTF-8 can expand invalid bytes threefold: preflight the actual
+    // display allocation while preserving the original metadata separately.
+    let mut size = 0usize;
+    for chunk in bytes.utf8_chunks() {
+        size = size
+            .checked_add(chunk.valid().len())
+            .and_then(|n| n.checked_add(if chunk.invalid().is_empty() { 0 } else { 3 }))
+            .filter(|n| *n <= limit)
+            .ok_or_else(|| format("Phar text exceeds the configured metadata byte limit"))?;
+    }
+    Ok(String::from_utf8_lossy(bytes).into_owned())
 }
 fn signature_record(record: &[u8], parts: &[&[u8]]) -> Result<PharSignature, PharError> {
     if record.len() <= 8 {
@@ -190,7 +231,8 @@ fn archive(
     path: &Path,
     bytes: Vec<u8>,
     entries: Vec<PharEntry>,
-    metadata: Option<String>,
+    metadata: Option<Vec<u8>>,
+    limits: PharReadLimits,
     signature: PharSignature,
     kind: &str,
 ) -> Result<PharArchive, PharError> {
@@ -199,7 +241,17 @@ fn archive(
         bytes: bytes.into(),
         stub: String::new(),
         alias: String::new(),
-        metadata: metadata.unwrap_or_default(),
+        metadata: match &metadata {
+            Some(b) => text_with_limit(b, limits.max_metadata_bytes)?,
+            None => String::new(),
+        },
+        metadata_bytes: metadata.unwrap_or_default(),
+        limits,
+        container_kind: if kind == "TAR" {
+            PharContainerKind::Tar
+        } else {
+            PharContainerKind::Zip
+        },
         api: format!("not applicable ({kind})"),
         flags: if signature == PharSignature::None {
             0
@@ -218,17 +270,43 @@ fn archive(
             continue;
         }
         if let Some(entry) = archive.entry(name) {
-            if entry.size as usize > MAX_METADATA_BYTES {
+            if entry.size as usize > limits.max_metadata_bytes {
                 return Err(format(
                     "Phar special entry exceeds the 1 MiB metadata limit",
                 ));
             }
-            let value = text(&archive.read(entry)?);
+            let raw = archive.read(entry)?;
+            let value = text_with_limit(&raw, limits.max_metadata_bytes)?;
             match which {
                 0 => archive.stub = value,
                 1 => archive.alias = value,
-                _ if kind == "TAR" => archive.metadata = value,
+                _ if kind == "TAR" => {
+                    archive.metadata = value;
+                    archive.metadata_bytes = raw;
+                }
                 _ => {}
+            }
+        }
+    }
+    if kind == "TAR" {
+        // PHP ext/phar/tar.c phar_tar_process_metadata:
+        // .phar/.metadata/<entry>/.metadata.bin is inert entry metadata.
+        // https://github.com/php/php-src/blob/PHP-8.4/ext/phar/tar.c
+        for i in 0..archive.entries.len() {
+            let Some(target) = archive.entries[i]
+                .name
+                .strip_prefix(".phar/.metadata/")
+                .and_then(|n| n.strip_suffix("/.metadata.bin"))
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            if archive.entries[i].size as usize > limits.max_metadata_bytes {
+                return Err(format("TAR entry metadata exceeds caller limit"));
+            }
+            if let Some(index) = archive.entries.iter().position(|e| e.name == target) {
+                let raw = archive.read(&archive.entries[i])?;
+                archive.entries[index].metadata_bytes = raw;
             }
         }
     }
@@ -274,7 +352,11 @@ fn field(raw: &[u8]) -> Result<String, PharError> {
         .map(str::to_owned)
         .map_err(|_| format("Tar filename is not UTF-8"))
 }
-pub(super) fn tar(path: &Path, bytes: Vec<u8>) -> Result<PharArchive, PharError> {
+pub(super) fn tar_with_limits(
+    path: &Path,
+    bytes: Vec<u8>,
+    limits: PharReadLimits,
+) -> Result<PharArchive, PharError> {
     let mut at = 0usize;
     let mut entries = Vec::new();
     let mut names = HashSet::new();
@@ -299,7 +381,7 @@ pub(super) fn tar(path: &Path, bytes: Vec<u8>) -> Result<PharArchive, PharError>
             break;
         }
         records += 1;
-        if records > MAX_ENTRIES {
+        if records > limits.max_entries {
             return Err(format("Tar Phar exceeds the entry-count limit"));
         }
         let expected = number(&h[148..156])?;
@@ -318,7 +400,7 @@ pub(super) fn tar(path: &Path, bytes: Vec<u8>) -> Result<PharArchive, PharError>
             return Err(format("Tar header checksum mismatch"));
         }
         let size = number(&h[124..136])?;
-        budget(size, &mut total)?;
+        budget_with_limits(size, &mut total, limits)?;
         let size = usize::try_from(size).map_err(|_| format("Tar size overflow"))?;
         let end = at
             .checked_add(size)
@@ -407,6 +489,7 @@ pub(super) fn tar(path: &Path, bytes: Vec<u8>) -> Result<PharArchive, PharError>
             flags: (number(&h[100..108])? as u32) & 0o777,
             offset: at as u64,
             directory,
+            metadata_bytes: Vec::new(),
         });
         at = next;
     }
@@ -431,14 +514,14 @@ pub(super) fn tar(path: &Path, bytes: Vec<u8>) -> Result<PharArchive, PharError>
             if source.directory {
                 return Err(format("Tar directory links are unsupported"));
             }
-            budget(u64::from(source.size), &mut total)?;
+            budget_with_limits(u64::from(source.size), &mut total, limits)?;
             entries[i].size = source.size;
             entries[i].compressed_size = source.compressed_size;
             entries[i].crc32 = source.crc32;
             entries[i].offset = source.offset;
         }
     }
-    archive(path, bytes, entries, None, signature, "TAR")
+    archive(path, bytes, entries, None, limits, signature, "TAR")
 }
 fn link_target(name: &str, target: &str, relative: bool) -> Result<String, PharError> {
     if target.starts_with('/') || target.contains(['\\', '\0', ':']) {
@@ -509,7 +592,11 @@ fn extra(bytes: &[u8]) -> Result<Option<u32>, PharError> {
     }
     Ok(permissions)
 }
-pub(super) fn zip(path: &Path, bytes: Vec<u8>) -> Result<PharArchive, PharError> {
+pub(super) fn zip_with_limits(
+    path: &Path,
+    bytes: Vec<u8>,
+    limits: PharReadLimits,
+) -> Result<PharArchive, PharError> {
     let min = bytes.len().saturating_sub(65535 + 22);
     let eocd = (min..bytes.len().saturating_sub(21))
         .rev()
@@ -532,15 +619,19 @@ pub(super) fn zip(path: &Path, bytes: Vec<u8>) -> Result<PharArchive, PharError>
     if count == 65535 || central_size == u32::MAX as usize || central == u32::MAX as usize {
         return Err(format("ZIP64 Phar archives are unsupported"));
     }
-    if count > MAX_ENTRIES || central.checked_add(central_size) != Some(eocd) {
+    if count > limits.max_entries || central.checked_add(central_size) != Some(eocd) {
         return Err(format("Invalid ZIP central-directory bounds"));
     }
     let comment = &bytes[eocd + 22..];
+    if comment.len() > limits.max_metadata_bytes {
+        return Err(format("ZIP archive metadata exceeds caller limit"));
+    }
     let mut at = central;
     let mut entries = Vec::new();
     let mut names = HashSet::new();
     let mut spans = Vec::new();
     let mut total = 0;
+    materialized(comment.len() as u64, &mut total, limits)?;
     let mut signature = PharSignature::None;
     for i in 0..count {
         let central_header = at;
@@ -553,7 +644,7 @@ pub(super) fn zip(path: &Path, bytes: Vec<u8>) -> Result<PharArchive, PharError>
         let checksum = u32le(header, 16)?;
         let compressed = u32le(header, 20)?;
         let size = u32le(header, 24)?;
-        budget(size as u64, &mut total)?;
+        budget_with_limits(size as u64, &mut total, limits)?;
         if method == 0 && compressed != size {
             return Err(format("Stored ZIP entry sizes differ"));
         }
@@ -571,6 +662,10 @@ pub(super) fn zip(path: &Path, bytes: Vec<u8>) -> Result<PharArchive, PharError>
         let name_len = u16le(header, 28)? as usize;
         let extra_len = u16le(header, 30)? as usize;
         let comment_len = u16le(header, 32)? as usize;
+        materialized(comment_len as u64, &mut total, limits)?;
+        if comment_len > limits.max_metadata_bytes {
+            return Err(format("ZIP entry metadata exceeds caller limit"));
+        }
         let name_at = at + 46;
         at = name_at
             .checked_add(name_len + extra_len + comment_len)
@@ -678,6 +773,10 @@ pub(super) fn zip(path: &Path, bytes: Vec<u8>) -> Result<PharArchive, PharError>
             flags: entry_flags,
             offset: start as u64,
             directory,
+            // PHP ext/phar/zip.c treats each central comment as opaque
+            // per-entry metadata; no serializer is invoked here.
+            // https://github.com/php/php-src/blob/PHP-8.4/ext/phar/zip.c
+            metadata_bytes: bytes[name_at + name_len + extra_len..at].to_vec(),
         });
     }
     if at != eocd {
@@ -687,8 +786,16 @@ pub(super) fn zip(path: &Path, bytes: Vec<u8>) -> Result<PharArchive, PharError>
     if spans.windows(2).any(|w| w[0].1 > w[1].0) {
         return Err(format("Overlapping ZIP local entry records"));
     }
-    let metadata = text(comment);
-    archive(path, bytes, entries, Some(metadata), signature, "ZIP")
+    let metadata = comment.to_vec();
+    archive(
+        path,
+        bytes,
+        entries,
+        Some(metadata),
+        limits,
+        signature,
+        "ZIP",
+    )
 }
 fn dos_time(date: u16, time: u16) -> u32 {
     let y = i64::from((date >> 9) + 1980);

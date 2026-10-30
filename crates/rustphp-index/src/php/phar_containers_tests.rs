@@ -483,3 +483,318 @@ fn encrypted_zip_and_mismatched_data_descriptors_are_explicit_errors() {
     descriptor[start + 4] ^= 1;
     assert!(PharArchive::parse(Path::new("x"), descriptor).is_err());
 }
+
+fn limited(bytes: Vec<u8>, limits: PharReadLimits) -> Result<PharArchive, PharError> {
+    PharArchive::parse_with_limits(Path::new("/capture/tool.phar"), bytes, limits)
+}
+fn native_metadata(global: &[u8], metadata: &[u8]) -> Vec<u8> {
+    let name = b"a.php";
+    let data = b"<?php";
+    let mut manifest = 1u32.to_le_bytes().to_vec();
+    manifest.extend(0x1110u16.to_be_bytes());
+    manifest.extend(0u32.to_le_bytes());
+    manifest.extend(0u32.to_le_bytes());
+    manifest.extend((global.len() as u32).to_le_bytes());
+    manifest.extend(global);
+    manifest.extend((name.len() as u32).to_le_bytes());
+    manifest.extend(name);
+    for n in [
+        data.len() as u32,
+        0,
+        data.len() as u32,
+        crc(data),
+        0o644,
+        metadata.len() as u32,
+    ] {
+        manifest.extend(n.to_le_bytes());
+    }
+    manifest.extend(metadata);
+    let mut out = STUB.to_vec();
+    out.push(b'\n');
+    out.extend((manifest.len() as u32).to_le_bytes());
+    out.extend(manifest);
+    out.extend(data);
+    out
+}
+#[test]
+fn custom_limits_bound_outer_gzip_and_bzip_before_container_decoding() {
+    let expanded = tar_files(&[("large.php", &vec![b'a'; 16384])], false);
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gzip.write_all(&expanded).unwrap();
+    for bytes in [gzip.finish().unwrap(), compressed(&expanded, 12)] {
+        assert!(bytes.len() < 1024);
+        let error = limited(
+            bytes,
+            PharReadLimits {
+                max_archive_bytes: 1024,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("decoded-byte limit"));
+    }
+    assert!(limited(
+        expanded,
+        PharReadLimits {
+            max_archive_bytes: 1024,
+            ..Default::default()
+        }
+    )
+    .is_err());
+}
+#[test]
+fn custom_entry_counts_sizes_and_cumulative_totals_precede_payload_reads() {
+    let data = vec![b'x'; 4096];
+    let formats = [
+        native_bzip("a.php", &data),
+        tar_files(&[("a.php", &data)], false),
+        zip_files(&[("a.php", &data, 8, false)], false, b""),
+    ];
+    for bytes in formats {
+        assert!(limited(
+            bytes.clone(),
+            PharReadLimits {
+                max_entries: 0,
+                ..Default::default()
+            }
+        )
+        .is_err());
+        assert!(limited(
+            bytes.clone(),
+            PharReadLimits {
+                max_entry_bytes: 512,
+                ..Default::default()
+            }
+        )
+        .is_err());
+        assert!(limited(
+            bytes,
+            PharReadLimits {
+                max_total_bytes: 2048,
+                ..Default::default()
+            }
+        )
+        .is_err());
+    }
+    let two = zip_files(
+        &[
+            ("a.php", &[0; 128], 8, false),
+            ("b.php", &[0; 128], 8, false),
+        ],
+        false,
+        b"",
+    );
+    assert!(limited(
+        two,
+        PharReadLimits {
+            max_total_bytes: STUB.len() as u64 + 255,
+            ..Default::default()
+        }
+    )
+    .is_err());
+}
+#[test]
+fn custom_stub_metadata_and_materialized_tar_links_share_limits() {
+    let metadata = vec![b'x'; 256];
+    for bytes in [
+        native_metadata(&metadata, b""),
+        native_metadata(b"", &metadata),
+        tar_files(&[(".phar/.metadata.bin", &metadata)], false),
+        zip_files(&[], false, &metadata),
+    ] {
+        assert!(limited(
+            bytes,
+            PharReadLimits {
+                max_metadata_bytes: 128,
+                ..Default::default()
+            }
+        )
+        .is_err());
+    }
+    for bytes in [
+        native_metadata(b"", b""),
+        tar_files(&[], false),
+        zip_files(&[], false, b""),
+    ] {
+        assert!(limited(
+            bytes,
+            PharReadLimits {
+                max_metadata_bytes: STUB.len() - 1,
+                ..Default::default()
+            }
+        )
+        .is_err());
+    }
+    let mut bytes = Vec::new();
+    tar_append(&mut bytes, ".phar/stub.php", STUB, b'0', "");
+    tar_append(&mut bytes, "target.php", &[0; 128], b'0', "");
+    tar_append(&mut bytes, "alias.php", b"", b'1', "target.php");
+    bytes.extend([0; 1024]);
+    let cap = STUB.len() as u64 + 255;
+    assert!(limited(
+        bytes.clone(),
+        PharReadLimits {
+            max_total_bytes: cap,
+            ..Default::default()
+        }
+    )
+    .is_err());
+    let archive = limited(
+        bytes,
+        PharReadLimits {
+            max_total_bytes: cap + 1,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        archive
+            .read(archive.entry("alias.php").unwrap())
+            .unwrap()
+            .len(),
+        128
+    );
+}
+#[test]
+fn opaque_native_tar_and_zip_metadata_survive_without_unserialization() {
+    let raw = b"s:2:\"\xff\x00\";";
+    let native = limited(native_metadata(raw, raw), PharReadLimits::default()).unwrap();
+    assert_eq!(native.raw_metadata(), raw);
+    assert_eq!(native.entry("a.php").unwrap().raw_metadata(), raw);
+    assert!(!native.is_container_phar());
+    let tar = parse(tar_files(
+        &[
+            ("a.php", b"<?php"),
+            (".phar/.metadata/a.php/.metadata.bin", raw),
+            (".phar/.metadata.bin", raw),
+        ],
+        false,
+    ));
+    assert_eq!(tar.entry("a.php").unwrap().raw_metadata(), raw);
+    assert_eq!(tar.raw_metadata(), raw);
+    assert!(tar.is_container_phar());
+    let mut zip = zip_files(&[("a.php", b"<?php", 0, false)], false, raw);
+    // Attach a raw central-directory comment to the last entry, then update
+    // the end-directory length; local header data remains unchanged.
+    let eocd = zip.len() - 22 - raw.len();
+    let central = u32::from_le_bytes(zip[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
+    let first =
+        46 + u16::from_le_bytes(zip[central + 28..central + 30].try_into().unwrap()) as usize;
+    let second = central + first;
+    zip[second + 32..second + 34].copy_from_slice(&(raw.len() as u16).to_le_bytes());
+    let central_size = u32::from_le_bytes(zip[eocd + 12..eocd + 16].try_into().unwrap());
+    zip.splice(eocd..eocd, raw.iter().copied());
+    let shifted = eocd + raw.len();
+    zip[shifted + 12..shifted + 16]
+        .copy_from_slice(&(central_size + raw.len() as u32).to_le_bytes());
+    let archive = parse(zip.clone());
+    assert!(archive.is_container_phar());
+    assert_eq!(archive.raw_metadata(), raw);
+    assert_eq!(archive.entry("a.php").unwrap().raw_metadata(), raw);
+    let mut large = zip.clone();
+    let eocd = large.len() - 22 - raw.len();
+    let second_comment = eocd - raw.len();
+    let larger = vec![b'x'; 256];
+    large[second + 32..second + 34].copy_from_slice(&(larger.len() as u16).to_le_bytes());
+    large.splice(second_comment..eocd, larger.iter().copied());
+    let end = eocd + larger.len() - raw.len();
+    let size = central_size + larger.len() as u32;
+    large[end + 12..end + 16].copy_from_slice(&size.to_le_bytes());
+    let error = limited(
+        large,
+        PharReadLimits {
+            max_metadata_bytes: 128,
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("ZIP entry metadata"));
+    assert!(limited(
+        zip,
+        PharReadLimits {
+            max_metadata_bytes: raw.len() - 1,
+            ..Default::default()
+        }
+    )
+    .is_err());
+}
+#[test]
+fn read_and_lossy_text_never_allocate_beyond_caller_bounds() {
+    let mut archive = parse(native_bzip("a.php", &[b'x'; 1024]));
+    archive.limits.max_entry_bytes = 128;
+    assert!(archive.read(archive.entry("a.php").unwrap()).is_err());
+    assert!(containers::text_with_limit(&[0xff; 100], 128).is_err());
+    assert!(containers::decode_with_limits(
+        &compressed(&[b'x'; 1024], 8),
+        1024,
+        ZLIB,
+        PharReadLimits {
+            max_entry_bytes: 128,
+            ..Default::default()
+        }
+    )
+    .is_err());
+}
+#[test]
+fn default_limits_preserve_existing_container_read_signatures_and_contents() {
+    for bytes in [
+        native_bzip("a.php", b"<?php class A {}"),
+        tar_files(&[("a.php", b"<?php class A {}")], true),
+        zip_files(&[("a.php", b"<?php class A {}", 8, false)], true, b"a:0:{}"),
+        tests_support::build_zip_phar(&[("a.php", "<?php class A {}")]),
+    ] {
+        let old = parse(bytes.clone());
+        let new = limited(bytes, PharReadLimits::default()).unwrap();
+        assert_eq!(old.entries(), new.entries());
+        assert_eq!(old.signature(), new.signature());
+        assert_eq!(
+            new.read(new.entry("a.php").unwrap()).unwrap(),
+            b"<?php class A {}"
+        );
+    }
+}
+
+#[test]
+fn compressed_stub_and_cumulative_native_metadata_limits_precede_materialization() {
+    let mut local = Vec::new();
+    let mut central = Vec::new();
+    zip_entry(
+        &mut local,
+        &mut central,
+        ".phar/stub.php",
+        &vec![b'x'; 16384],
+        8,
+        false,
+    );
+    // Damaged deflate data must never be consulted when the declared special
+    // entry is already over budget; a metadata-bound error precedes inflation.
+    local[30 + ".phar/stub.php".len()] ^= 0xff;
+    let start = local.len() as u32;
+    let size = central.len() as u32;
+    local.extend(central);
+    local.extend(b"PK\x05\x06");
+    for n in [0u16, 0, 1, 1] {
+        local.extend(n.to_le_bytes());
+    }
+    local.extend(size.to_le_bytes());
+    local.extend(start.to_le_bytes());
+    local.extend(0u16.to_le_bytes());
+    let error = limited(
+        local,
+        PharReadLimits {
+            max_metadata_bytes: 128,
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("special entry"));
+    let error = limited(
+        native_metadata(&[b'x'; 80], &[b'x'; 80]),
+        PharReadLimits {
+            max_total_bytes: 200,
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("total decoded-byte limit"));
+}
