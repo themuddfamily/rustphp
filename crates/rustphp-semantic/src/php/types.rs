@@ -3,7 +3,7 @@
 //!
 //! PHPDoc integer/string literals, integer intervals, non-empty/non-falsy
 //! strings, generic containers, shapes and callable signatures retain their
-//! constraints. Float literals and other qualifier families (`numeric-string`,
+//! constraints. Other qualifier families (`numeric-string`,
 //! `literal-string`, case refinements, integer masks) currently retain base types.
 
 use std::fmt;
@@ -13,8 +13,11 @@ pub use arrays::{
     array_key, array_union, collection_compatible, ArrayFacts, ArrayListness, ArrayNextIndex,
 };
 
+#[path = "types_float.rs"]
+mod floating;
 #[path = "types_scalar.rs"]
 mod scalar;
+pub use floating::{float_operation, parse_float, FloatValue};
 pub use scalar::{decode_string, parse_integer, scalar_compatible, scalar_disjoint};
 
 #[path = "types_dependent.rs"]
@@ -76,6 +79,7 @@ pub enum PhpType {
         max: Option<i64>,
     },
     Float,
+    FloatLiteral(FloatValue),
     String,
     StringLiteral(String),
     NonEmptyString,
@@ -183,6 +187,9 @@ impl PhpType {
         if out.contains(&PhpType::Int) {
             out.retain(|t| !matches!(t, PhpType::IntLiteral(_) | PhpType::IntRange { .. }));
         }
+        if out.contains(&PhpType::Float) {
+            out.retain(|t| !matches!(t, PhpType::FloatLiteral(_)));
+        }
         if out.contains(&PhpType::String) {
             out.retain(|t| {
                 !matches!(
@@ -213,13 +220,17 @@ impl PhpType {
             && out.iter().any(|t| {
                 matches!(
                     t,
-                    PhpType::IntLiteral(_) | PhpType::IntRange { .. } | PhpType::StringLiteral(_)
+                    PhpType::IntLiteral(_)
+                        | PhpType::IntRange { .. }
+                        | PhpType::FloatLiteral(_)
+                        | PhpType::StringLiteral(_)
                 )
             })
         {
             let widened = out.into_iter().map(|ty| match ty {
                 PhpType::IntLiteral(_) | PhpType::IntRange { .. } => PhpType::Int,
                 PhpType::StringLiteral(_) => PhpType::String,
+                PhpType::FloatLiteral(_) => PhpType::Float,
                 t => t,
             });
             return Self::union(widened);
@@ -875,6 +886,7 @@ impl fmt::Display for PhpType {
                 max.map_or_else(|| "max".into(), |v| v.to_string())
             ),
             PhpType::Float => f.write_str("float"),
+            PhpType::FloatLiteral(value) => write!(f, "{value}"),
             PhpType::String => f.write_str("string"),
             PhpType::StringLiteral(value) => f.write_str(&scalar::display_string(value)),
             PhpType::NonEmptyString => f.write_str("non-empty-string"),
@@ -1093,11 +1105,21 @@ fn lex(text: &str) -> Vec<Tok<'_>> {
             }
             i = (i + 1).min(b.len());
             out.push(Tok::Str(&text[start..i]));
-        } else if c.is_ascii_digit() || (c == b'-' && b.get(i + 1).is_some_and(u8::is_ascii_digit))
+        } else if c.is_ascii_digit()
+            || c == b'.' && b.get(i + 1).is_some_and(u8::is_ascii_digit)
+            || matches!(c, b'+' | b'-')
+                && (b.get(i + 1).is_some_and(u8::is_ascii_digit)
+                    || b.get(i + 1) == Some(&b'.') && b.get(i + 2).is_some_and(u8::is_ascii_digit))
         {
             i += 1;
             let start = i - 1;
-            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'.' || b[i] == b'_') {
+            while i < b.len()
+                && (b[i].is_ascii_alphanumeric()
+                    || b[i] == b'.'
+                    || b[i] == b'_'
+                    || matches!(b[i], b'+' | b'-')
+                        && matches!(b.get(i.wrapping_sub(1)), Some(b'e' | b'E')))
+            {
                 i += 1;
             }
             out.push(Tok::Num(&text[start..i]));
@@ -1274,7 +1296,9 @@ impl<'a> DocParser<'_, 'a> {
                             | "interface-string"
                             | "enum-string"
                     ),
-                    Tok::Num(value) => parse_integer(value).is_none(),
+                    Tok::Num(value) => {
+                        parse_integer(value).is_none() && parse_float(value).is_none()
+                    }
                     _ => false,
                 });
             if opaque {
@@ -1407,7 +1431,7 @@ impl<'a> DocParser<'_, 'a> {
             Tok::Num(value) => Some(parse_integer(value).map_or_else(
                 || {
                     if value.contains('.') || value.contains('e') || value.contains('E') {
-                        PhpType::Float
+                        parse_float(value).map_or(PhpType::Float, PhpType::FloatLiteral)
                     } else {
                         PhpType::Int
                     }
@@ -2055,3 +2079,7 @@ mod dependent_tests;
 #[cfg(test)]
 #[path = "collection_tests.rs"]
 mod collection_tests;
+
+#[cfg(test)]
+#[path = "float_tests.rs"]
+mod float_tests;

@@ -838,7 +838,7 @@ impl<'a> Analyzer<'a> {
                     "is_null" => |t| matches!(t, PhpType::Null),
                     "is_string" => |t| matches!(t.base_type(), PhpType::String),
                     "is_int" | "is_integer" | "is_long" => |t| t.integer_bounds().is_some(),
-                    "is_float" | "is_double" => |t| matches!(t, PhpType::Float),
+                    "is_float" | "is_double" => |t| matches!(t.base_type(), PhpType::Float),
                     "is_bool" => |t| matches!(t, PhpType::Bool | PhpType::True | PhpType::False),
                     "is_array" => |t| t.collection_view().is_some(),
                     "is_object" => |t| {
@@ -1022,7 +1022,8 @@ impl<'a> Analyzer<'a> {
                         PhpType::IntLiteral,
                     )
                 }
-                Some(ast::LiteralKind::Float) => PhpType::Float,
+                Some(ast::LiteralKind::Float) => super::types::parse_float(&l.text())
+                    .map_or(PhpType::Float, PhpType::FloatLiteral),
                 Some(ast::LiteralKind::String) => {
                     super::types::decode_string(&node.text().to_string())
                         .map_or(PhpType::String, PhpType::string_literal)
@@ -1470,6 +1471,9 @@ impl<'a> Analyzer<'a> {
             _ => self.expr(b, env),
         };
         if let Some(operator) = op {
+            if let Some(result) = scalar_inference::float_arithmetic(&lhs, &rhs, operator) {
+                return result;
+            }
             if let Some(result) = scalar_inference::integer_arithmetic(&lhs, &rhs, operator) {
                 return result;
             }
@@ -2032,7 +2036,7 @@ fn call_args(call: &PhpSyntaxNode) -> Vec<PhpSyntaxNode> {
 
 fn numeric(t: &PhpType) -> PhpType {
     match t.base_type() {
-        PhpType::Int | PhpType::Float => t.base_type(),
+        PhpType::Int | PhpType::Float => t.clone(),
         PhpType::Mixed => PhpType::Mixed,
         _ => PhpType::union([PhpType::Int, PhpType::Float]),
     }

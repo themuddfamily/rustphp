@@ -967,3 +967,7 @@ mod scalar_contract_tests;
 #[cfg(test)]
 #[path = "dependent_contract_tests.rs"]
 mod dependent_contract_tests;
+
+#[cfg(test)]
+#[path = "float_contract_tests.rs"]
+mod float_contract_tests;
