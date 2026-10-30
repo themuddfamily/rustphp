@@ -239,6 +239,7 @@ actions! {
     CopyFile => ("CopyElement", "Copy File…", ["F5"]),
     ShowDjangoDiagram => ("Diagrams.DjangoModels", "Show Django Model Diagram", []),
     ShowDoctrineDiagram => ("Diagrams.DoctrineEntities", "Show Doctrine Entity Diagram", []),
+    ShowEloquentDiagram => ("Diagrams.EloquentEntities", "Show Eloquent Entity Diagram", []),
     ShowErDiagram => ("Diagrams.DatabaseER", "Show Database ER Diagram", []),
     ShowUmlDiagram => ("ShowUmlDiagram", "Show Diagram (classes)", ["Ctrl+Alt+Shift+U"]),
     ToggleDiagramView => ("ActivateDiagramToolWindow", "Diagram", []),
