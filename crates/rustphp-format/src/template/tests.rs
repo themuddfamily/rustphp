@@ -69,9 +69,11 @@ fn twig_native_spacing_preserves_whitespace_control_and_rendered_data() {
 }
 #[test]
 fn controls_and_literal_bytes_are_not_merged_by_compact_spacing() {
-    let mut style = TemplateStyle::default();
-    style.spaces_inside_delimiters = false;
-    style.space_around_operators = false;
+    let style = TemplateStyle {
+        spaces_inside_delimiters: false,
+        space_around_operators: false,
+        ..Default::default()
+    };
     let out = formatted(
         "{{ -number }}|{{- value -}}|{{ '  literal  ' }}",
         Language::Twig,
@@ -88,11 +90,13 @@ fn controls_and_literal_bytes_are_not_merged_by_compact_spacing() {
 }
 #[test]
 fn wrapping_and_styles_are_real_and_language_specific() {
-    let mut style = TemplateStyle::default();
-    style.wrap_expressions = true;
-    style.right_margin = 30;
-    style.continuation_indent = 2;
-    style.space_after_comma = false;
+    let style = TemplateStyle {
+        wrap_expressions: true,
+        right_margin: 30,
+        continuation_indent: 2,
+        space_after_comma: false,
+        ..Default::default()
+    };
     let out = formatted(
         "{{ call('first', 'second_long_argument', 'third_long_argument') }}",
         Language::Twig,
@@ -138,7 +142,7 @@ fn non_html_outer_languages_never_fall_back_to_html_formatting() {
 }
 #[test]
 fn comments_protected_regions_ranges_crlf_and_mixed_literal_endings_are_safe() {
-    let source="<!-- {{ untouched}} -->\n<!-- @formatter:off -->\n{{untouched}}<div  class = 'x'>\n<!-- @formatter:on -->\n{{name}}";
+    let source = "<!-- {{ untouched}} -->\n<!-- @formatter:off -->\n{{untouched}}<div  class = 'x'>\n<!-- @formatter:on -->\n{{name}}";
     let out = formatted(
         source,
         Language::Twig,
@@ -192,14 +196,16 @@ fn incomplete_and_over_budget_templates_are_refused_without_other_engine() {
     ] {
         assert!(formatted(source, language, &TemplateStyle::default(), "html", None).is_err());
     }
-    assert!(formatted(
-        &"x".repeat(128 * 1024 + 1),
-        Language::Twig,
-        &TemplateStyle::default(),
-        "html",
-        None
-    )
-    .is_err());
+    assert!(
+        formatted(
+            &"x".repeat(128 * 1024 + 1),
+            Language::Twig,
+            &TemplateStyle::default(),
+            "html",
+            None
+        )
+        .is_err()
+    );
 }
 
 #[test]

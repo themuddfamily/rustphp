@@ -18,8 +18,9 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{
+    Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
-    mpsc, Arc,
+    mpsc,
 };
 use std::time::{Duration, Instant};
 
@@ -174,7 +175,7 @@ impl InvocationLimiter {
 }
 impl Drop for InvocationLease {
     fn drop(&mut self) {
-        self.0 .0.fetch_sub(1, Ordering::AcqRel);
+        self.0.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -623,16 +624,16 @@ mod platform {
         Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE},
         System::{
             Diagnostics::ToolHelp::{
-                CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD,
-                THREADENTRY32,
+                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
+                Thread32Next,
             },
-            JobObjects::{
-                AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-                SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-            },
-            Threading::{OpenThread, ResumeThread, CREATE_SUSPENDED, THREAD_SUSPEND_RESUME},
             IO::CancelSynchronousIo,
+            JobObjects::{
+                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+                SetInformationJobObject, TerminateJobObject,
+            },
+            Threading::{CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
         },
     };
     pub trait PipeRead: Read {}
@@ -712,7 +713,7 @@ mod platform {
             }
         }
         pub fn terminate(&self) -> io::Result<()> {
-            if unsafe { TerminateJobObject(self.0 .0, 1) } == 0 {
+            if unsafe { TerminateJobObject(self.0.0, 1) } == 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
@@ -864,26 +865,6 @@ mod ownership_tests {
     }
 }
 
-#[cfg(test)]
-mod lease_tests {
-    use super::*;
-    #[test]
-    fn detached_worker_retains_capacity_until_it_releases_ownership() {
-        static LIMITER: InvocationLimiter = InvocationLimiter(AtomicUsize::new(0));
-        let first = LIMITER.acquire().unwrap();
-        let worker = first.clone();
-        let remaining: Vec<_> = (0..3).map(|_| LIMITER.acquire().unwrap()).collect();
-        drop(first);
-        assert!(matches!(LIMITER.acquire(), Err(CandidateError::Busy)));
-        drop(worker);
-        let replacement = LIMITER.acquire().unwrap();
-        assert!(matches!(LIMITER.acquire(), Err(CandidateError::Busy)));
-        drop(remaining);
-        drop(replacement);
-        assert!(LIMITER.acquire().is_ok());
-    }
-}
-
 /// Compatibility boundary for shared formatting requests. Reject before
 /// inspecting a Python executable or allocating any owned process resources.
 #[cfg(not(feature = "python"))]
@@ -904,4 +885,24 @@ pub fn formatter_arguments(
     _filename: Option<&Path>,
 ) -> Result<Vec<String>, CandidateError> {
     Err(CandidateError::PythonUnavailable)
+}
+
+#[cfg(test)]
+mod lease_tests {
+    use super::*;
+    #[test]
+    fn detached_worker_retains_capacity_until_it_releases_ownership() {
+        static LIMITER: InvocationLimiter = InvocationLimiter(AtomicUsize::new(0));
+        let first = LIMITER.acquire().unwrap();
+        let worker = first.clone();
+        let remaining: Vec<_> = (0..3).map(|_| LIMITER.acquire().unwrap()).collect();
+        drop(first);
+        assert!(matches!(LIMITER.acquire(), Err(CandidateError::Busy)));
+        drop(worker);
+        let replacement = LIMITER.acquire().unwrap();
+        assert!(matches!(LIMITER.acquire(), Err(CandidateError::Busy)));
+        drop(remaining);
+        drop(replacement);
+        assert!(LIMITER.acquire().is_ok());
+    }
 }
