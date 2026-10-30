@@ -448,7 +448,22 @@ pub enum Callee<'a> {
 
 /// Framework knowledge plugged into the model (Eloquent attributes and
 /// relations, Doctrine repositories, `.rustphp.meta.php` overrides, …).
+#[derive(Clone, Debug, Default)]
+pub struct FunctionContext {
+    pub this_type: Option<PhpType>,
+    /// Optional hints by parameter position; source declarations take priority.
+    pub parameters: Vec<Option<PhpType>>,
+}
+
 pub trait PhpExtension: Send + Sync {
+    fn function_context(
+        &self,
+        _db: &PhpDb,
+        _path: &Path,
+        _function: &PhpSyntaxNode,
+    ) -> Option<FunctionContext> {
+        None
+    }
     /// Extra members (magic properties/methods, mixins) of `class`, as an
     /// augmented copy; `None` leaves it unchanged. Lookups of `class` itself
     /// from here see the unaugmented declaration.
@@ -501,6 +516,16 @@ thread_local! {
     /// plain declaration).
     static AUGMENTING: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static METHOD_RECEIVERS: std::cell::RefCell<Vec<PhpType>> = const { std::cell::RefCell::new(Vec::new()) };
+    static FUNCTION_CONTEXTS: std::cell::RefCell<Vec<(PathBuf, rustphp_core::TextRange)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct FunctionContextGuard;
+impl Drop for FunctionContextGuard {
+    fn drop(&mut self) {
+        FUNCTION_CONTEXTS.with(|stack| {
+            stack.borrow_mut().pop();
+        });
+    }
 }
 
 struct ReceiverMethodsGuard;
@@ -585,6 +610,51 @@ impl PhpDb {
         extensions
             .iter()
             .find_map(|e| e.call_type_at(self, callee, literal, args, call))
+    }
+
+    pub fn extension_function_context(
+        &self,
+        path: &Path,
+        function: &PhpSyntaxNode,
+    ) -> FunctionContext {
+        let key = (path.to_path_buf(), function.text_range());
+        let entered = FUNCTION_CONTEXTS.with(|stack| {
+            let mut stack = stack.borrow_mut();
+            if stack.len() >= 16 || stack.contains(&key) {
+                false
+            } else {
+                stack.push(key);
+                true
+            }
+        });
+        let mut context = FunctionContext::default();
+        if !entered {
+            return context;
+        }
+        let _guard = FunctionContextGuard;
+        let extensions = self.extensions.read().clone();
+        for extension in extensions {
+            let Some(hints) = extension.function_context(self, path, function) else {
+                continue;
+            };
+            if let Some(ty) = hints.this_type {
+                context.this_type = Some(match context.this_type.take() {
+                    Some(previous) => PhpType::union([previous, ty]),
+                    None => ty,
+                });
+            }
+            for (index, ty) in hints.parameters.into_iter().take(256).enumerate() {
+                let Some(ty) = ty else { continue };
+                if context.parameters.len() <= index {
+                    context.parameters.resize(index + 1, None);
+                }
+                context.parameters[index] = Some(match context.parameters[index].take() {
+                    Some(previous) => PhpType::union([previous, ty]),
+                    None => ty,
+                });
+            }
+        }
+        context
     }
 
     pub fn source(&self) -> &Arc<dyn PhpSource> {
