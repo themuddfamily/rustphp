@@ -39,3 +39,9 @@ pub use db::{
 };
 pub use query::{members_of, resolve_at, type_at, variables_at, Resolved};
 pub use types::PhpType;
+
+#[path = "call_coercion.rs"]
+mod call_coercion;
+#[cfg(test)]
+#[path = "call_coercion_tests.rs"]
+mod call_coercion_tests;

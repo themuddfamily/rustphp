@@ -1785,7 +1785,18 @@ impl<'a> Analyzer<'a> {
         ) {
             return ty;
         }
-        self.refine_callback_args(node, env, &func.params, &func.templates, &mut arg_types);
+        let bindings = self
+            .db
+            .dependent_call_context(
+                Some(&func.location),
+                None,
+                &func.params,
+                &func.templates,
+                node,
+                &arg_types,
+            )
+            .bindings;
+        self.refine_callback_args(node, env, &func.params, &bindings, &mut arg_types);
         let context = self.db.dependent_call_context(
             Some(&func.location),
             None,
@@ -1857,7 +1868,18 @@ impl<'a> Analyzer<'a> {
         };
         self.invalidate_array_references(call, &method.params, env);
         let mut args = args.to_vec();
-        self.refine_callback_args(call, env, &method.params, &method.templates, &mut args);
+        let bindings = self
+            .db
+            .dependent_call_context(
+                Some(&method.location),
+                Some(receiver),
+                &method.params,
+                &method.templates,
+                call,
+                &args,
+            )
+            .bindings;
+        self.refine_callback_args(call, env, &method.params, &bindings, &mut args);
         let args = args.as_slice();
         let context = self.db.dependent_call_context(
             Some(&method.location),

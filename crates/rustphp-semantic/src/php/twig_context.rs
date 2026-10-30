@@ -260,6 +260,7 @@ fn macros(p: &TwigProject<'_>, path: &Path, text: &str) -> Context {
                 by_ref: false,
                 templates: vec![],
                 defaults: vec![],
+                native_params: vec![],
             })),
         );
         s.callable = true;

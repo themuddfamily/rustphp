@@ -49,6 +49,8 @@ pub(crate) fn call_bindings(
             if let Some((_, existing)) = out.iter_mut().find(|(n, _)| n == &name) {
                 if existing.is_mixed() && ty.is_known() {
                     *existing = ty;
+                } else if existing.is_known() && ty.is_known() {
+                    *existing = PhpType::union([existing.clone(), ty]);
                 }
             } else {
                 out.push((name, ty));
