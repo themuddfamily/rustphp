@@ -2152,7 +2152,7 @@
   "Use the Sail interpreter": "使用 Sail 解释器",
   "Adds a Docker Compose interpreter for Sail's service (project mounted at /var/www/html) and selects it for Artisan, Composer, tests and debugging": "为 Sail 服务添加 Docker Compose 解释器（项目挂载于 /var/www/html），并将其用于 Artisan、Composer、测试和调试",
   "Doctrine ORM: entity mappings (attributes, annotations, XML) type repositories and complete fields.": "Doctrine ORM：通过实体映射（特性、注解、XML）推断仓储类型并补全字段。",
-  "Set from…": "从…设置",
+  "Set from…": "从以下来源设置…",
   "Grouping rules": "分组规则",
   "Keep getters and setters together": "将 getter 和 setter 放在一起",
   "Keep overridden methods together": "将重写的方法放在一起",
@@ -2904,8 +2904,8 @@
   "Format outer HTML/XML tag whitespace": "格式化外层 HTML/XML 标签中的空白",
   "Rendered text, comments, raw regions and whitespace-control markers are preserved.": "保留渲染文本、注释、raw 区域和空白控制标记。",
   "Native template preview": "原生模板预览",
-  "Blade": "Blade",
-  "Twig": "Twig",
+  "Blade": "Blade 模板",
+  "Twig": "Twig 模板",
   "Open wp-config.php": "打开 wp-config.php",
   "No readable WordPress configuration found": "未找到可读取的 WordPress 配置",
   "No static data source in .env, config/database.php or wp-config.php": ".env、config/database.php 或 wp-config.php 中没有静态数据源",
@@ -2973,7 +2973,7 @@
   "Magento DI metadata changed; markers refreshed": "Magento DI 元数据已更改；标记已刷新",
   "Open a project to configure Phing.": "请打开项目以配置 Phing。",
   "PHP script and argv (selected interpreter)": "PHP 脚本和 argv（所选解释器）",
-  "Phing": "Phing",
+  "Phing": "Phing 构建工具",
   "Phing Build": "Phing 构建",
   "Phing PHP script / PHAR (blank: Composer bin-dir)": "Phing PHP 脚本 / PHAR（留空使用 Composer bin-dir）",
   "Phing import file": "Phing 导入文件",
@@ -3156,5 +3156,6 @@
   "Variables//Property": "变量//属性",
   "Filters, functions, tests//Filter": "过滤器、函数、测试//过滤器",
   "Filters, functions, tests//Function": "过滤器、函数、测试//函数",
-  "Filters, functions, tests//Test": "过滤器、函数、测试//测试"
+  "Filters, functions, tests//Test": "过滤器、函数、测试//测试",
+  "Connection": "连接"
 }
