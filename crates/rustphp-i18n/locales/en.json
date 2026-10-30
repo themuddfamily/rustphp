@@ -2888,5 +2888,11 @@
   "Docker daemon endpoint:": "Docker daemon endpoint:",
   "Workspace folder in container:": "Workspace folder in container:",
   "full immutable 64-character ID": "full immutable 64-character ID",
-  "No running PHP services with proven workspace mappings found.": "No running PHP services with proven workspace mappings found."
+  "No running PHP services with proven workspace mappings found.": "No running PHP services with proven workspace mappings found.",
+  "The captured SQL query or data source changed; run it again": "The captured SQL query or data source changed; run it again",
+  "SQL query parameters": "SQL query parameters",
+  "Choose which question marks are positional parameters": "Choose which question marks are positional parameters",
+  "Captured SQL": "Captured SQL",
+  "Enter SQL literals: 'text', 42, TRUE, FALSE or NULL": "Enter SQL literals: 'text', 42, TRUE, FALSE or NULL",
+  "Execute captured query": "Execute captured query"
 }

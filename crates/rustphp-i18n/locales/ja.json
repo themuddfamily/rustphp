@@ -2874,5 +2874,11 @@
   "Docker daemon endpoint:": "Docker デーモンのエンドポイント:",
   "Workspace folder in container:": "コンテナー内の作業フォルダー:",
   "full immutable 64-character ID": "変更されない完全な 64 文字の ID",
-  "No running PHP services with proven workspace mappings found.": "作業フォルダーのマッピングを確認できる実行中の PHP サービスが見つかりません。"
+  "No running PHP services with proven workspace mappings found.": "作業フォルダーのマッピングを確認できる実行中の PHP サービスが見つかりません。",
+  "The captured SQL query or data source changed; run it again": "取得した SQL クエリまたはデータソースが変更されました。再実行してください",
+  "SQL query parameters": "SQL クエリのパラメーター",
+  "Choose which question marks are positional parameters": "位置パラメーターとして使う疑問符を選択してください",
+  "Captured SQL": "取得した SQL",
+  "Enter SQL literals: 'text', 42, TRUE, FALSE or NULL": "SQL リテラルを入力: 'text'、42、TRUE、FALSE、NULL",
+  "Execute captured query": "取得したクエリを実行"
 }

@@ -2874,5 +2874,11 @@
   "Docker daemon endpoint:": "Docker 데몬 엔드포인트:",
   "Workspace folder in container:": "컨테이너 내 작업 폴더:",
   "full immutable 64-character ID": "변경되지 않는 전체 64자 ID",
-  "No running PHP services with proven workspace mappings found.": "작업 폴더 매핑이 확인된 실행 중인 PHP 서비스를 찾을 수 없습니다."
+  "No running PHP services with proven workspace mappings found.": "작업 폴더 매핑이 확인된 실행 중인 PHP 서비스를 찾을 수 없습니다.",
+  "The captured SQL query or data source changed; run it again": "캡처한 SQL 쿼리 또는 데이터 소스가 변경되었습니다. 다시 실행하세요",
+  "SQL query parameters": "SQL 쿼리 매개변수",
+  "Choose which question marks are positional parameters": "위치 매개변수로 사용할 물음표를 선택하세요",
+  "Captured SQL": "캡처한 SQL",
+  "Enter SQL literals: 'text', 42, TRUE, FALSE or NULL": "SQL 리터럴 입력: 'text', 42, TRUE, FALSE 또는 NULL",
+  "Execute captured query": "캡처한 쿼리 실행"
 }

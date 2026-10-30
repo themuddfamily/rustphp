@@ -2874,5 +2874,11 @@
   "Docker daemon endpoint:": "Docker 守护进程端点：",
   "Workspace folder in container:": "容器内的工作区文件夹：",
   "full immutable 64-character ID": "完整且不可变的 64 字符 ID",
-  "No running PHP services with proven workspace mappings found.": "未找到具有已验证工作区映射的运行中 PHP 服务。"
+  "No running PHP services with proven workspace mappings found.": "未找到具有已验证工作区映射的运行中 PHP 服务。",
+  "The captured SQL query or data source changed; run it again": "捕获的 SQL 查询或数据源已更改，请重新运行",
+  "SQL query parameters": "SQL 查询参数",
+  "Choose which question marks are positional parameters": "选择哪些问号表示位置参数",
+  "Captured SQL": "捕获的 SQL",
+  "Enter SQL literals: 'text', 42, TRUE, FALSE or NULL": "输入 SQL 字面量：'text'、42、TRUE、FALSE 或 NULL",
+  "Execute captured query": "执行捕获的查询"
 }
