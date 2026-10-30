@@ -17,6 +17,8 @@ pub struct LaravelSettings {
     pub generator_dialogs: bool,
     /// Honour `_ide_helper.php` / `.rustphp.meta.php` when present.
     pub use_ide_helpers: bool,
+    /// Generated duplicate-model metadata paths, relative to the project.
+    pub model_helper_files: Vec<String>,
     /// Recently run Artisan command lines (newest first).
     pub history: Vec<String>,
 }
@@ -28,6 +30,7 @@ impl Default for LaravelSettings {
             artisan: "artisan".into(),
             generator_dialogs: true,
             use_ide_helpers: true,
+            model_helper_files: vec!["_ide_helper_models.php".into()],
             history: Vec::new(),
         }
     }

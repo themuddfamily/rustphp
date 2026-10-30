@@ -11,14 +11,20 @@ impl PhpDb {
         let Some(class) = self.class(fqn) else {
             return Vec::new();
         };
-        self.file_model(&class.location.path)
+        let native = self
+            .file_model(&class.location.path)
             .and_then(|model| {
                 model
                     .class_template_declarations
                     .get(&class.location)
                     .cloned()
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if native.is_empty() {
+            self.model_helper_templates(fqn)
+        } else {
+            native
+        }
     }
     pub fn template_argument_variance(&self, fqn: &str, index: usize) -> Option<V> {
         self.class_template_declarations(fqn)
