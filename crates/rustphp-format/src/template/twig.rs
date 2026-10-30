@@ -50,9 +50,8 @@ fn island(tokens: &[TwigToken], source: &str, options: &Options<'_>) -> String {
                 style.space_after_comma
             } else if current == ":" {
                 false
-            } else if before == ":" {
-                true
-            } else if word(previous.kind) && word(token.kind)
+            } else if before == ":"
+                || word(previous.kind) && word(token.kind)
                 || previous.kind == K::Operator && token.kind == K::Operator
             {
                 true
