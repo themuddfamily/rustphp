@@ -1,7 +1,7 @@
 //! Dev tool: parse a PHP corpus with the native parser and report syntax
 //! errors, round-trip failures and timing.
 //!
-//! Usage: `php_corpus [--errors N] [--list FILE] [--skip-invalid FILE] <dirs-or-files…>`
+//! Usage: `php_syntax_corpus [--errors N] [--list FILE] [--skip-invalid FILE] <dirs-or-files…>`
 //!
 //! * directories are walked for `*.php` / `*.phpt`-extracted files;
 //! * `--list FILE` reads one path per line;
