@@ -176,6 +176,7 @@ impl IdeApp {
     pub(super) fn reload_analysis_from_disk(&mut self) {
         self.code_vision.note_rescan();
         self.magento_gutter.note_rescan();
+        self.bg.problems.note_source_change();
         if let Some(a) = self.analysis_handle() {
             a.invalidate_disk_files();
             self.reinspect_open_tabs();
@@ -225,6 +226,7 @@ impl IdeApp {
     pub(super) fn reload_analysis_from_disk(&mut self) {
         self.code_vision.note_rescan();
         self.magento_gutter.note_rescan();
+        self.bg.problems.note_source_change();
     }
 
     #[cfg(not(feature = "python"))]
