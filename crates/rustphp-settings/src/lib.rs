@@ -38,8 +38,8 @@ pub mod notifications;
 pub mod other_vcs;
 pub mod path_variables;
 pub mod persist;
+pub mod php_find_usages;
 pub mod php_style;
-pub mod template_style;
 pub mod plugins;
 pub mod profiler;
 pub mod project_directory;
@@ -56,6 +56,7 @@ pub mod style_inspections;
 pub mod tab_policy;
 pub mod tasks;
 pub mod tasks_workspace;
+pub mod template_style;
 pub mod terminal;
 pub mod testing;
 pub mod todo;
@@ -1044,6 +1045,7 @@ pub struct Settings {
     pub web_development: web_development::WebDevelopment,
     /// Settings › PHP › Language Server (the LSP stopgap for PHP code insight).
     pub php_language_server: php_language_server::PhpLanguageServer,
+    pub php_find_usages: php_find_usages::NativePhpUsageOptions,
     pub diagnostics: diagnostics::Settings,
     pub chrome: chrome::Settings,
     pub tool_window_layouts: tool_windows::Layouts,
