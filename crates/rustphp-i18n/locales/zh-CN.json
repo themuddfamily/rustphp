@@ -1911,7 +1911,7 @@
   "Destination": "目标",
   "<No interpreter>": "<无解释器>",
   "Abstract": "抽象",
-  "Add from composer": "从 Composer 添加",
+  "Add from composer": "从 composer 添加",
   "Add mapping": "添加映射",
   "Add option": "添加选项",
   "Adds composer.json include-path entries and the installed vendor packages": "添加 composer.json 的 include-path 条目和已安装的 vendor 包",

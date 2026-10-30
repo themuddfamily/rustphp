@@ -1911,7 +1911,7 @@
   "Destination": "移動先",
   "<No interpreter>": "<インタープリターなし>",
   "Abstract": "抽象",
-  "Add from composer": "Composer から追加",
+  "Add from composer": "composer から追加",
   "Add mapping": "マッピングを追加",
   "Add option": "オプションを追加",
   "Adds composer.json include-path entries and the installed vendor packages": "composer.json の include-path と、インストール済みの vendor パッケージを追加します",
