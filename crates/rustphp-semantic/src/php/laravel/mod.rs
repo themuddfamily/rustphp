@@ -12,6 +12,7 @@ pub mod facades;
 pub mod keys;
 pub mod livewire;
 pub mod meta;
+pub mod model_helpers;
 pub mod routes;
 pub mod settings;
 pub mod validation;

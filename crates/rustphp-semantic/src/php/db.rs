@@ -576,6 +576,7 @@ type Augmented = (usize, u64, Arc<ClassInfo>);
 pub struct PhpDb {
     source: Arc<dyn PhpSource>,
     overlay: RwLock<FxHashMap<PathBuf, Arc<str>>>,
+    overlay_class_names: RwLock<FxHashMap<PathBuf, Vec<String>>>,
     overlay_namespaces: RwLock<namespaces::Inventory>,
     models: RwLock<FxHashMap<PathBuf, (u64, Arc<FileModel>)>>,
     parses: RwLock<FxHashMap<PathBuf, (u64, PhpParse)>>,
@@ -585,6 +586,7 @@ pub struct PhpDb {
     /// Augmented classes: lower-case FQN → (declaration identity, stamp, class).
     augmented: RwLock<FxHashMap<String, Augmented>>,
     meta: once_cell::sync::OnceCell<Arc<super::meta::PhpMeta>>,
+    model_helpers: RwLock<Option<super::laravel::model_helpers::ModelHelperPolicy>>,
 }
 
 /// A file text with the stamp it was read at (modification time, length).
@@ -603,6 +605,7 @@ impl PhpDb {
         PhpDb {
             source,
             overlay: RwLock::new(FxHashMap::default()),
+            overlay_class_names: RwLock::new(FxHashMap::default()),
             overlay_namespaces: RwLock::new(namespaces::Inventory::default()),
             models: RwLock::new(FxHashMap::default()),
             parses: RwLock::new(FxHashMap::default()),
@@ -610,7 +613,146 @@ impl PhpDb {
             extensions: RwLock::new(Vec::new()),
             augmented: RwLock::new(FxHashMap::default()),
             meta: once_cell::sync::OnceCell::new(),
+            model_helpers: RwLock::new(None),
         }
+    }
+
+    /// Captured project policy; frozen database forks inherit this value rather
+    /// than reopening project settings during semantic queries.
+    pub fn model_helper_policy(&self) -> Option<super::laravel::model_helpers::ModelHelperPolicy> {
+        self.model_helpers.read().clone()
+    }
+    pub fn set_model_helper_policy(
+        &self,
+        policy: Option<super::laravel::model_helpers::ModelHelperPolicy>,
+    ) {
+        let changed = {
+            let mut current = self.model_helpers.write();
+            if *current == policy {
+                false
+            } else {
+                *current = policy;
+                true
+            }
+        };
+        if changed {
+            self.augmented.write().clear();
+        }
+    }
+    pub(crate) fn physical_class_declarations(&self, fqn: &str) -> Vec<Arc<ClassInfo>> {
+        let mut out = Vec::new();
+        let indexed = self.source.class_files(fqn);
+        if indexed.len() > 64 {
+            return out;
+        }
+        for path in indexed {
+            if let Some(model) = self.file_model(&path) {
+                for class in &model.classes {
+                    if class.fqn.eq_ignore_ascii_case(fqn)
+                        && !out
+                            .iter()
+                            .any(|c: &Arc<ClassInfo>| c.location == class.location)
+                    {
+                        out.push(class.clone());
+                    }
+                }
+            }
+        }
+        let overlay_paths: Vec<_> = self
+            .overlay_class_names
+            .read()
+            .iter()
+            .filter(|(_, names)| names.iter().any(|name| name.eq_ignore_ascii_case(fqn)))
+            .map(|(path, _)| path.clone())
+            .collect();
+        if overlay_paths.len() > 64 {
+            return Vec::new();
+        }
+        for path in overlay_paths {
+            if let Some(model) = self.file_model(&path) {
+                for class in &model.classes {
+                    if class.fqn.eq_ignore_ascii_case(fqn)
+                        && !out.iter().any(|c| c.location == class.location)
+                    {
+                        out.push(class.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+    /// Physical declaration candidates, with only a proven admitted generated
+    /// helper/native model pair collapsed to its native source declaration.
+    pub fn class_declaration_files(&self, fqn: &str) -> Vec<PathBuf> {
+        let indexed = self.source.class_files(fqn);
+        let overlay_paths: Vec<_> = self
+            .overlay_class_names
+            .read()
+            .iter()
+            .filter(|(_, names)| names.iter().any(|name| name.eq_ignore_ascii_case(fqn)))
+            .map(|(path, _)| path.clone())
+            .collect();
+        if indexed.len() > 64 || overlay_paths.len() > 64 {
+            let mut files = indexed;
+            for path in overlay_paths {
+                if !files.contains(&path) {
+                    files.push(path)
+                }
+            }
+            return files;
+        }
+        let classes = self.physical_class_declarations(fqn);
+        let mut files = Vec::new();
+        let helper = self
+            .model_helper_policy()
+            .and_then(|p| super::laravel::model_helpers::pair(self, fqn, &p))
+            .map(|(_, h)| h.location.path.clone());
+        for class in classes {
+            if helper.as_ref() == Some(&class.location.path) {
+                continue;
+            }
+            if !files.contains(&class.location.path) {
+                files.push(class.location.path.clone());
+            }
+        }
+        files
+    }
+    pub fn is_model_helper_declaration(&self, fqn: &str, path: &Path) -> bool {
+        self.model_helper_policy()
+            .and_then(|p| super::laravel::model_helpers::pair(self, fqn, &p))
+            .is_some_and(|(_, helper)| helper.location.path == path)
+    }
+    fn model_helper_metadata(
+        &self,
+        base: &Arc<ClassInfo>,
+        current: Arc<ClassInfo>,
+    ) -> Arc<ClassInfo> {
+        if let Some((real, helper)) = self
+            .model_helper_policy()
+            .and_then(|p| super::laravel::model_helpers::pair(self, &base.fqn, &p))
+        {
+            if real.location == base.location {
+                return Arc::new(super::laravel::model_helpers::merge(
+                    base, &current, &helper,
+                ));
+            }
+        }
+        current
+    }
+    pub(crate) fn model_helper_templates(
+        &self,
+        fqn: &str,
+    ) -> Vec<super::phpdoc::TemplateDeclaration> {
+        self.model_helper_policy()
+            .and_then(|p| super::laravel::model_helpers::pair(self, fqn, &p))
+            .filter(|(real, _)| real.templates.is_empty())
+            .map(|(_, helper)| super::laravel::model_helpers::templates(self, &helper))
+            .unwrap_or_default()
+    }
+    fn is_generated_model_metadata(&self, path: &Path) -> bool {
+        self.model_helper_policy().is_some_and(|p| {
+            path.starts_with(&p.root) && super::laravel::model_helpers::generated(self, path)
+        })
     }
 
     /// Plugs framework knowledge into the model.
@@ -741,15 +883,23 @@ impl PhpDb {
         {
             return;
         }
-        let facts = namespaces::Facts::parse(text);
+        let parsed = parse(text);
+        let facts = namespaces::Facts::from_root(&parsed.syntax_node(), parsed.errors().is_empty());
+        let names = model::build(&path, &parsed.syntax_node())
+            .classes
+            .iter()
+            .map(|c| c.fqn.clone())
+            .collect();
         let mut namespaces = self.overlay_namespaces.write();
         self.overlay.write().insert(path.clone(), Arc::from(text));
+        self.overlay_class_names.write().insert(path.clone(), names);
         namespaces.replace(path, facts);
     }
 
     pub fn remove_overlay(&self, path: &Path) {
         let mut namespaces = self.overlay_namespaces.write();
         self.overlay.write().remove(path);
+        self.overlay_class_names.write().remove(path);
         namespaces.remove(path);
     }
 
@@ -835,19 +985,20 @@ impl PhpDb {
         }
         let extensions = self.extensions.read().clone();
         if extensions.is_empty() {
-            return Some(base);
+            return Some(self.model_helper_metadata(&base, base.clone()));
         }
         let key = base.fqn.to_ascii_lowercase();
         if AUGMENTING.with(|a| a.borrow().contains(&key)) {
-            return Some(base);
+            return Some(self.model_helper_metadata(&base, base.clone()));
         }
         let identity = Arc::as_ptr(&base) as usize;
         let stamp = extensions
             .iter()
             .fold(0u64, |acc, e| acc.wrapping_mul(31).wrapping_add(e.stamp()));
-        if let Some((id, st, class)) = self.augmented.read().get(&key) {
-            if *id == identity && *st == stamp {
-                return Some(class.clone());
+        let cached = self.augmented.read().get(&key).cloned();
+        if let Some((id, st, class)) = cached {
+            if id == identity && st == stamp {
+                return Some(self.model_helper_metadata(&base, class.clone()));
             }
         }
         AUGMENTING.with(|a| a.borrow_mut().push(key.clone()));
@@ -865,7 +1016,8 @@ impl PhpDb {
             cache.clear();
         }
         cache.insert(key, (identity, stamp, current.clone()));
-        Some(current)
+        drop(cache);
+        Some(self.model_helper_metadata(&base, current))
     }
 
     /// The class `fqn` as declared (no extension members).
@@ -899,13 +1051,20 @@ impl PhpDb {
             return self.anonymous_class(&identity);
         }
         let fqn = fqn.trim_start_matches('\\');
-        for path in self.source.class_files(fqn) {
+        let files = if self.model_helper_policy().is_some() {
+            self.class_declaration_files(fqn)
+        } else {
+            self.source.class_files(fqn)
+        };
+        for path in files {
+            if self.is_generated_model_metadata(&path) {
+                continue;
+            }
             if let Some(model) = self.file_model(&path) {
-                if let Some(c) = model
-                    .classes
-                    .iter()
-                    .find(|c| c.fqn.eq_ignore_ascii_case(fqn))
-                {
+                if let Some(c) = model.classes.iter().find(|c| {
+                    c.fqn.eq_ignore_ascii_case(fqn)
+                        && !self.is_generated_model_metadata(&c.location.path)
+                }) {
                     return Some(c.clone());
                 }
             }
@@ -914,7 +1073,10 @@ impl PhpDb {
         let found = self.overlay_models().into_iter().find_map(|m| {
             m.classes
                 .iter()
-                .find(|c| c.fqn.eq_ignore_ascii_case(fqn))
+                .find(|c| {
+                    c.fqn.eq_ignore_ascii_case(fqn)
+                        && !self.is_generated_model_metadata(&c.location.path)
+                })
                 .cloned()
         });
         if found.is_some() {

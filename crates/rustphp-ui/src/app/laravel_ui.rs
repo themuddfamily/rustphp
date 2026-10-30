@@ -737,6 +737,26 @@ impl IdeApp {
             &mut settings.use_ide_helpers,
             tr_static("Use _ide_helper.php / .rustphp.meta.php when present"),
         );
+        ui.label(tr_static(
+            "Generated Eloquent model helper files (one project-relative path per line)",
+        ));
+        let mut helper_files = settings.model_helper_files.join("\n");
+        if ui
+            .add(
+                egui::TextEdit::multiline(&mut helper_files)
+                    .desired_rows(2)
+                    .desired_width(360.0),
+            )
+            .changed()
+        {
+            settings.model_helper_files = helper_files
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+        }
+        ui.label(tr_static("Generated model helpers add documentation to real models; they never replace model source"));
         if settings != before {
             if let Err(e) = settings.save(&root) {
                 self.set_status(format!("Cannot save the Laravel settings: {e}"));
