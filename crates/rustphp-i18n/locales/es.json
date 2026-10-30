@@ -2936,5 +2936,14 @@
   "Twig": "Twig",
   "Open wp-config.php": "Abrir wp-config.php",
   "No readable WordPress configuration found": "No se encontró ninguna configuración de WordPress legible",
-  "No static data source in .env, config/database.php or wp-config.php": "No hay ninguna fuente de datos estática en .env, config/database.php o wp-config.php"
+  "No static data source in .env, config/database.php or wp-config.php": "No hay ninguna fuente de datos estática en .env, config/database.php o wp-config.php",
+  "Invalid generic template variance": "Varianza de plantilla genérica no válida",
+  "Routing environment": "Entorno de rutas",
+  "Routing entrypoints": "Puntos de entrada de rutas",
+  "Bundle import roots": "Raíces de importación de bundles",
+  "Refresh Symfony runtime metadata": "Actualizar metadatos de ejecución de Symfony",
+  "Format configured outer data language": "Formatear el lenguaje de datos externo configurado",
+  "Reindent existing markup and template block lines (changes rendered whitespace)": "Volver a sangrar las líneas existentes de marcado y bloques de plantilla (cambia los espacios renderizados)",
+  "Outer data indent": "Sangría de datos externos",
+  "Preserve mode keeps rendered text whitespace. Raw, verbatim and trim-marker regions always stay protected.": "El modo de conservación mantiene los espacios del texto renderizado. Las regiones raw, verbatim y con marcadores de recorte siempre permanecen protegidas."
 }

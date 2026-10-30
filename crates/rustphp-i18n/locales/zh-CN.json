@@ -2908,5 +2908,14 @@
   "Twig": "Twig",
   "Open wp-config.php": "打开 wp-config.php",
   "No readable WordPress configuration found": "未找到可读取的 WordPress 配置",
-  "No static data source in .env, config/database.php or wp-config.php": ".env、config/database.php 或 wp-config.php 中没有静态数据源"
+  "No static data source in .env, config/database.php or wp-config.php": ".env、config/database.php 或 wp-config.php 中没有静态数据源",
+  "Invalid generic template variance": "泛型模板方差无效",
+  "Routing environment": "路由环境",
+  "Routing entrypoints": "路由入口点",
+  "Bundle import roots": "Bundle 导入根目录",
+  "Refresh Symfony runtime metadata": "刷新 Symfony 运行时元数据",
+  "Format configured outer data language": "格式化配置的外层数据语言",
+  "Reindent existing markup and template block lines (changes rendered whitespace)": "重新缩进现有标记和模板块行（会改变渲染空白）",
+  "Outer data indent": "外层数据缩进",
+  "Preserve mode keeps rendered text whitespace. Raw, verbatim and trim-marker regions always stay protected.": "保留模式保持渲染文本中的空白。raw、verbatim 和空白裁剪标记区域始终受到保护。"
 }
