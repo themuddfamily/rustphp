@@ -1828,6 +1828,7 @@ impl IdeApp {
     pub(super) fn run_configurations_dialog(&mut self, ctx: &egui::Context) -> bool {
         let mut open = true;
         let theme = self.theme.clone();
+        let behat_discovery = self.php_behat_dialog_snapshot(ctx);
         let Some(p) = &mut self.project else {
             return false;
         };
@@ -1848,6 +1849,7 @@ impl IdeApp {
                 interpreters: &p.interpreters,
                 project_interpreter: p.interpreter.as_ref(),
                 php_interpreters: &php_interpreters,
+                behat_discovery: behat_discovery.as_ref(),
             };
             crate::run_config_dialog::show(ctx, &theme, &mut p.run_configs, &input, &mut open)
         };
