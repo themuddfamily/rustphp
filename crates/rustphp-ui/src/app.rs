@@ -300,6 +300,7 @@ mod php_eloquent_schema_ui;
 mod php_file_sync_ui;
 mod php_format_ui;
 mod php_inspections_ui;
+mod php_language_injections_ui;
 mod php_livewire_ui;
 mod php_magento_gutter;
 mod php_magento_ui;
@@ -1337,6 +1338,8 @@ pub struct IdeApp {
     frontend: frontend_ui::Frontend,
     /// PHPUnit / Pest: pending coverage import, Create Test dialog, settings page.
     php_tests: php_test_ui::PhpTests,
+    php_language_injections: php_language_injections_ui::PhpInjectionState,
+    php_call_hierarchy: Option<php_hierarchy_ui::PhpCallHierarchySnapshot>,
     /// PHP quality tools: settings, on-the-fly analyses.
     php_quality: php_quality_ui::PhpQuality,
     /// PHP commit checks (quality tools on the checked files).
@@ -1634,6 +1637,8 @@ impl IdeApp {
             cms: Default::default(),
             frontend: Default::default(),
             php_tests: Default::default(),
+            php_language_injections: Default::default(),
+            php_call_hierarchy: None,
             php_quality: Default::default(),
             php_commit: Default::default(),
             terminal_on_start: None,
@@ -14173,6 +14178,10 @@ impl eframe::App for IdeApp {
         self.cms_popups_ui(&ctx);
         self.poll_php_debug(&ctx);
         self.poll_php_test_coverage();
+        self.poll_php_language_injections();
+        if self.php_language_injections_pending() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
         self.poll_laravel(&ctx);
         self.php_create_test_ui(&ctx);
         if self.run_on_start && self.frame_count == 3 {

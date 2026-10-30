@@ -84,6 +84,10 @@ pub struct HierarchyPanel {
 }
 
 impl HierarchyPanel {
+    pub(crate) fn tree_epoch(&self) -> u64 {
+        self.tree_epoch
+    }
+
     pub(crate) fn set_accessibility_owner(&mut self, available: bool) {
         self.accessibility_blocked = !available;
     }

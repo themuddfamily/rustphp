@@ -173,17 +173,15 @@ impl IdeApp {
     }
 
     #[cfg(not(feature = "python"))]
-    pub(super) fn expand_call_node(
-        &mut self,
-        _path: &Path,
-        _range: TextRange,
-        _kind: HierarchyKind,
-    ) {
-        // PHP call hierarchies are handled by the language server, not Python's semantic index.
+    pub(super) fn expand_call_node(&mut self, path: &Path, range: TextRange, kind: HierarchyKind) {
+        self.php_expand_call_node(path, range, kind);
     }
 
     #[cfg(feature = "python")]
     pub(super) fn expand_call_node(&mut self, path: &Path, range: TextRange, kind: HierarchyKind) {
+        if self.php_expand_call_node(path, range, kind) {
+            return;
+        }
         self.sync_hierarchy_buffers();
         let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else {
             return;
