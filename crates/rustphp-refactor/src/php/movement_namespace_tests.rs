@@ -25,7 +25,14 @@ fn plan(
         roots: &roots,
     };
     let text = files.iter().find(|(p, _)| *p == path).unwrap().1;
-    let offset = TextSize::from(text.find(needle).unwrap() as u32 + 1);
+    // Symbol resolution expects the declaration identifier, not the class keyword.
+    // Single-class fallback must not mask a misplaced caret in extraction fixtures.
+    let within = if needle.starts_with("class ") {
+        "class ".len()
+    } else {
+        1
+    };
+    let offset = TextSize::from((text.find(needle).unwrap() + within) as u32);
     let result = move_class(&ws, Path::new(path), offset, target)?;
     let mut out: BTreeMap<_, _> = files
         .iter()
