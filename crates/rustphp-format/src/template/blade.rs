@@ -88,24 +88,28 @@ fn php_payload(body: &str, mode: &str, options: &Options<'_>, newline: &str) -> 
     }
     None
 }
-fn outline(source: &str) -> Vec<(K, String)> {
-    blade::tokenize(source)
+fn outline(source: &str, options: &Options<'_>) -> Vec<(K, String)> {
+    blade::tokenize_with(source, options.custom_directives)
         .into_iter()
         .filter(|t| !matches!(t.kind, K::Text | K::Php | K::DirectiveArgs))
         .map(|t| (t.kind, source[t.range].into()))
         .collect()
 }
-fn raw_regions(source: &str, tokens: &[blade::BladeToken]) -> Vec<Range<usize>> {
-    blade::blocks(source, tokens)
+fn raw_regions(
+    source: &str,
+    tokens: &[blade::BladeToken],
+    options: &Options<'_>,
+) -> Vec<Range<usize>> {
+    blade::blocks_with(source, tokens, options.custom_directives)
         .0
         .into_iter()
         .filter(|b| b.name == "verbatim")
         .filter_map(|b| Some(b.open.start..b.close?.end))
         .collect()
 }
-fn islands(source: &str) -> Vec<Range<usize>> {
-    let tokens = blade::tokenize(source);
-    let raw = raw_regions(source, &tokens);
+fn islands(source: &str, options: &Options<'_>) -> Vec<Range<usize>> {
+    let tokens = blade::tokenize_with(source, options.custom_directives);
+    let raw = raw_regions(source, &tokens, options);
     let mut out = raw.clone();
     out.extend(
         tokens
@@ -122,7 +126,7 @@ fn islands(source: &str) -> Vec<Range<usize>> {
     out
 }
 pub(super) fn format(source: &str, options: &Options<'_>) -> Result<String, Error> {
-    let tokens = blade::tokenize(source);
+    let tokens = blade::tokenize_with(source, options.custom_directives);
     if tokens.len() > 40_000 {
         return Err(Error::Budget);
     }
@@ -150,12 +154,12 @@ pub(super) fn format(source: &str, options: &Options<'_>) -> Result<String, Erro
     if echo {
         return Err(Error::Syntax("unclosed echo".into()));
     }
-    let (_, problems) = blade::blocks(source, &tokens);
+    let (_, problems) = blade::blocks_with(source, &tokens, options.custom_directives);
     if let Some(problem) = problems.first() {
         return Err(Error::Syntax(problem.message.clone()));
     }
     let mut guards = protected(source);
-    guards.extend(raw_regions(source, &tokens));
+    guards.extend(raw_regions(source, &tokens, options));
     let mut edits = Vec::new();
     let newline = if source.contains("\r\n") {
         "\r\n"
@@ -225,8 +229,9 @@ pub(super) fn format(source: &str, options: &Options<'_>) -> Result<String, Erro
         }
     }
     let code = apply(source, &mut edits)?;
-    let result = html(&code, &islands(&code), options)?;
-    if outline(source) != outline(&result) {
+    let mapped = mapped_options(options, &edits);
+    let result = html(&code, &islands(&code, &mapped), &mapped)?;
+    if outline(source, options) != outline(&result, options) {
         return Err(Error::Unsafe);
     }
     Ok(result)

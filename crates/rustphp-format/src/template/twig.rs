@@ -169,7 +169,8 @@ pub(super) fn format(source: &str, options: &Options<'_>) -> Result<String, Erro
     }
     let code = apply(source, &mut edits)?;
     let parsed = twig::tokenize(&code);
-    let result = html(&code, &spans(&code, &parsed)?, options)?;
+    let mapped = mapped_options(options, &edits);
+    let result = html(&code, &spans(&code, &parsed)?, &mapped)?;
     if identity(source) != identity(&result) {
         return Err(Error::Unsafe);
     }

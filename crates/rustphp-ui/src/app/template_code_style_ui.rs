@@ -48,11 +48,19 @@ impl IdeApp {
         }
         ui.checkbox(
             &mut style.format_outer_data,
-            crate::i18n::tr_static("Format outer HTML/XML tag whitespace"),
+            crate::i18n::tr_static("Format configured outer data language"),
         );
-        ui.label(crate::i18n::tr_static(
-            "Rendered text, comments, raw regions and whitespace-control markers are preserved.",
-        ));
+        ui.checkbox(
+            &mut style.reindent_outer,
+            crate::i18n::tr_static(
+                "Reindent existing markup and template block lines (changes rendered whitespace)",
+            ),
+        );
+        ui.add(
+            egui::Slider::new(&mut style.outer_indent, 1..=16)
+                .text(crate::i18n::tr_static("Outer data indent")),
+        );
+        ui.label(crate::i18n::tr_static("Preserve mode keeps rendered text whitespace. Raw, verbatim and trim-marker regions always stay protected."));
         let sample = if language == "Blade" {
             "<div class = \"panel\">\n@if($active)\n{{ $name.'!' }}\n@endif\n</div>"
         } else {
@@ -69,6 +77,7 @@ impl IdeApp {
             outer_language: "html",
             range: None,
             php_directives: &[],
+            custom_directives: &[],
         };
         ui.separator();
         ui.label(crate::i18n::tr_static("Native template preview"));
