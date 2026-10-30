@@ -98,6 +98,11 @@ fn usage(cx: &mut Cx<'_>, node: &PhpSyntaxNode) -> Use {
                 if matches!(kind(&call), Some(N::IssetExpr | N::EmptyExpr)) {
                     return Use::Probe;
                 }
+                // unset uses the same ArgList/Arg wrappers as calls, but is
+                // a language operation with a known offset contract.
+                if kind(&call) == Some(N::UnsetStmt) {
+                    return Use::Unset;
+                }
                 // Binding an unknown callable argument might create a missing
                 // element by reference; do not invent a by-value contract.
                 let Some(callee) = cx.callee(&call) else {

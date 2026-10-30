@@ -248,3 +248,9 @@ fn valid_string_byte_write_does_not_become_array_and_invalid_write_retains_strin
     );
     assert!(offsets("<?php $s='abc';$s[0]='z';echo $s[0];").is_empty());
 }
+
+#[test]
+fn unset_argument_wrappers_remain_string_unsets_while_array_cells_are_legal() {
+    let source = "<?php $s='abc';$a=['x'=>1];unset($s[0],$a['x']);";
+    assert_eq!(offsets(source), expected(STRING_OFFSET, &["0"]));
+}
