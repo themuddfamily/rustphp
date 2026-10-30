@@ -10,13 +10,15 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::connection::DbgpConnection;
-use super::dbgp::{Command, Packet, Property, Response};
+use super::dbgp::{BreakpointInfo, Command, ExecutionStatus, Packet, Property, Response};
 use super::mapping::PathMapper;
 
 #[path = "dbgp_evaluate.rs"]
 mod frame_evaluation;
 #[path = "dbgp_full_value.rs"]
 mod full_values;
+#[path = "dbgp_breakpoints.rs"]
+mod source_breakpoints;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -282,6 +284,16 @@ enum Handle {
 #[derive(Clone, Debug)]
 struct SetBreakpoint {
     engine_id: String,
+    owner: PathBuf,
+    id: i64,
+    uri: String,
+    engine_line: usize,
+    resolved_line: usize,
+    verified: bool,
+    state: String,
+    condition: Option<String>,
+    hit: Option<(String, String)>,
+    template: bool,
     line: usize,
     log_message: Option<String>,
 }
@@ -294,6 +306,8 @@ pub struct DbgpBackend {
     /// Engine breakpoint ids per local file.
     breakpoints: HashMap<PathBuf, Vec<SetBreakpoint>>,
     exception_ids: Vec<String>,
+    engine_status: Option<ExecutionStatus>,
+    uncertain_creation: Option<(SetBreakpoint, std::collections::HashSet<String>)>,
     contexts: Option<Vec<(String, u32)>>,
     handles: HashMap<i64, Handle>,
     next_handle: i64,
@@ -440,12 +454,14 @@ impl DbgpBackend {
                         .as_deref()
                         .is_some_and(|types| types.split_whitespace().any(|kind| kind == "watch"))
             });
-        Ok(DbgpBackend {
+        let mut backend = DbgpBackend {
             connection,
             mapper,
             options,
             breakpoints: HashMap::new(),
             exception_ids: Vec::new(),
+            engine_status: None,
+            uncertain_creation: None,
             contexts: None,
             handles: HashMap::new(),
             next_handle: 1,
@@ -464,7 +480,9 @@ impl DbgpBackend {
             exception: None,
             events: VecDeque::new(),
             next_bp_id: 1,
-        })
+        };
+        let _ = backend.refresh_engine_status();
+        Ok(backend)
     }
 
     pub fn init(&self) -> &super::dbgp::Init {
@@ -606,7 +624,13 @@ impl DbgpBackend {
         self.breakpoints
             .get(path)?
             .iter()
-            .find(|b| b.line == line)
+            .find(|b| {
+                if b.template {
+                    b.line == line
+                } else {
+                    b.resolved_line == line
+                }
+            })
             .and_then(|b| b.log_message.clone())
     }
 
@@ -626,6 +650,15 @@ impl DbgpBackend {
 
     /// The answer to an asynchronous `run` / `step_*`.
     fn continuation_finished(&mut self, response: Response, how: Resume) {
+        self.engine_status = response.status.as_deref().and_then(ExecutionStatus::parse);
+        // The continuation reply has arrived: the engine can accept status now.
+        // Never issue this synchronous command while run/step is outstanding.
+        if self.running.is_none() {
+            let _ = self.refresh_engine_status();
+        }
+        if self.ended {
+            return;
+        }
         self.handles.clear();
         self.property_contexts.clear();
         self.scalar_sizes.clear();
@@ -735,27 +768,32 @@ impl DbgpBackend {
                 message,
             } => match (name.as_str(), breakpoint) {
                 ("breakpoint_resolved", Some(bp)) => {
-                    let local = bp
-                        .filename
-                        .as_deref()
-                        .and_then(|uri| self.engine_location(uri));
-                    let known = local.as_ref().and_then(|path| {
-                        self.breakpoints.get(path).and_then(|list| {
-                            list.iter()
-                                .position(|b| b.engine_id == bp.id)
-                                .map(|i| (path.clone(), i))
-                        })
-                    });
-                    if let (Some((path, _)), Some(line)) = (known, bp.lineno) {
-                        self.events.push_back(BackendEvent::BreakpointChanged(
-                            BreakpointResult {
-                                id: bp.id.parse().unwrap_or(0),
-                                verified: true,
-                                line,
-                                message: None,
-                            },
-                            path,
-                        ));
+                    if let Some(line) = bp.lineno {
+                        let mut changed = None;
+                        for (path, records) in &mut self.breakpoints {
+                            if let Some(record) = records.iter_mut().find(|b| b.engine_id == bp.id)
+                            {
+                                record.resolved_line = line;
+                                record.verified = true;
+                                changed = Some((
+                                    path.clone(),
+                                    record.id,
+                                    if record.template { record.line } else { line },
+                                ));
+                                break;
+                            }
+                        }
+                        if let Some((path, id, line)) = changed {
+                            self.events.push_back(BackendEvent::BreakpointChanged(
+                                BreakpointResult {
+                                    id,
+                                    verified: true,
+                                    line,
+                                    message: None,
+                                },
+                                path,
+                            ));
+                        }
                     }
                 }
                 ("error", _) => {
@@ -801,112 +839,7 @@ impl DebugBackend for DbgpBackend {
         path: &Path,
         requested: &[BreakpointRequest],
     ) -> Vec<BreakpointResult> {
-        for old in self.breakpoints.remove(path).unwrap_or_default() {
-            let _ = self.call(Command::new("breakpoint_remove").arg('d', old.engine_id));
-        }
-        let template = super::templates::template_kind(path).is_some();
-        let mut set = Vec::new();
-        let mut results = Vec::new();
-        for request in requested {
-            // Templates: breakpoints on the matching lines of their compiled PHP.
-            let targets: Vec<(String, usize)> = if template {
-                super::templates::breakpoint_lines(path, request.line)
-                    .into_iter()
-                    .map(|(compiled, line)| (self.mapper.to_remote(&compiled), line))
-                    .collect()
-            } else {
-                vec![(self.mapper.to_remote(path), request.line)]
-            };
-            if targets.is_empty() {
-                let id = self.next_bp_id;
-                self.next_bp_id += 1;
-                results.push(BreakpointResult {
-                    id,
-                    verified: false,
-                    line: request.line,
-                    message: Some(
-                        "No compiled template for this line yet: render the template once".into(),
-                    ),
-                });
-                continue;
-            }
-            let mut first: Option<BreakpointResult> = None;
-            for (uri, engine_line) in targets {
-                let condition = request
-                    .condition
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|c| !c.is_empty());
-                let mut command = Command::new("breakpoint_set")
-                    .arg(
-                        't',
-                        if condition.is_some() {
-                            "conditional"
-                        } else {
-                            "line"
-                        },
-                    )
-                    .arg('f', uri.clone())
-                    .arg('n', engine_line.to_string());
-                if let Some((op, value)) = request.hit_condition.as_deref().and_then(hit_condition)
-                {
-                    command = command.arg('h', value).arg('o', op);
-                }
-                if let Some(condition) = condition {
-                    command = command.data(condition);
-                }
-                let id = self.next_bp_id;
-                self.next_bp_id += 1;
-                match self.call(command) {
-                    Ok(response) => {
-                        let engine_id = response.attr("id").unwrap_or_default().to_string();
-                        // `breakpoint_resolved` may arrive before the response.
-                        let resolved_line = self
-                            .connection
-                            .queued()
-                            .find_map(|p| match p {
-                                Packet::Notify {
-                                    breakpoint: Some(bp),
-                                    ..
-                                } if bp.id == engine_id => bp.lineno,
-                                _ => None,
-                            })
-                            .unwrap_or(engine_line);
-                        set.push(SetBreakpoint {
-                            engine_id,
-                            line: request.line,
-                            log_message: request
-                                .log_message
-                                .clone()
-                                .filter(|m| !m.trim().is_empty()),
-                        });
-                        first.get_or_insert(BreakpointResult {
-                            id,
-                            verified: true,
-                            line: if template {
-                                request.line
-                            } else {
-                                resolved_line
-                            },
-                            message: None,
-                        });
-                    }
-                    Err(error) => {
-                        first.get_or_insert(BreakpointResult {
-                            id,
-                            verified: false,
-                            line: request.line,
-                            message: Some(error.to_string()),
-                        });
-                    }
-                }
-            }
-            if let Some(result) = first {
-                results.push(result);
-            }
-        }
-        self.breakpoints.insert(path.to_path_buf(), set);
-        results
+        self.synchronize_source_breakpoints(path, requested)
     }
 
     fn set_exception_breakpoints(&mut self, filters: &[String]) -> anyhow::Result<()> {
@@ -959,6 +892,7 @@ impl DebugBackend for DbgpBackend {
         };
         let tid = self.connection.send(&Command::new(name))?;
         self.running = Some((tid, how));
+        self.engine_status = Some(ExecutionStatus::Running);
         Ok(())
     }
 
