@@ -32,6 +32,35 @@ of the same corpus unless duplicate processing is intended. Supported schemas:
   `source_sha256`. `omitted_external_file` / `omitted_no_file_section` rows
   verify retained `original-phpt/<phpt>` bytes/hash and remain explicit omissions.
 
+Packagist retained-files rows are also supported: `kind=php` or `kind=license`,
+relative `path`, `size`, `sha256`, with rank/package/member metadata retained.
+Licenses are hash-verified and recorded as `license`; they never reach PHP lint
+or nikic. By default these paths resolve relative to the manifest parent.
+The prepared nested source-batch manifests instead use the common Packagist
+root, so set **`--packagist-root` explicitly**; no parent-directory guessing is
+performed. Original and retry paths remain relative to that root.
+
+Run each combined batch in a separate fresh admission directory. The current
+`combined-summary.json` declares 48 batches / 192,594 PHP files; the complete
+retained set exceeds the 100,000-row run budget:
+
+```sh
+flock -w 3600 /tmp/rustpy-work/cargo.lock \
+  taskset -c 0,1 nice -n 10 python3 scripts/qa/php_corpus_admission.py \
+  --php /usr/bin/php --extension mbstring \
+  --autoload /tmp/rustpy-work/tmp/phpcorpus/tools/vendor/autoload.php \
+  --packagist-root /tmp/rustpy-work/tmp/final-verification-20261030/corpus-prep/packagist \
+  --manifest /tmp/rustpy-work/tmp/final-verification-20261030/corpus-prep/packagist/combined-source-batches/batch-0001.jsonl \
+  --output /tmp/rustpy-work/tmp/final-verification-20261030/packagist-admission-0001
+```
+
+The producer's completed batch inventory is authoritative for which batches to
+run. PHP-only batch manifests do not account for licenses themselves; separately
+submit explicit license-only manifests with the same source base to retain
+license accounting (a license-only run records outcomes but exits nonzero because
+it produces no admitted PHP batch). Never combine the complete retained manifest
+with its subset batches and claim unique source coverage.
+
 No classification trusts `utf8`, `group`, `negative_looking` or oversize flags.
 Exact source bytes and hashes are independently checked. UTF-8, size and syntax
 are independent outcomes. Input symlinks and unsafe relative paths are refused.

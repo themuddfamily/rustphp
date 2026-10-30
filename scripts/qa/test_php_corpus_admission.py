@@ -100,6 +100,47 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(summary["counts"], {"admitted": 2, "omitted_external_file": 1})
         self.assertTrue(next(row for row in outcomes if row["id"] == 2)["membership"]["negative_looking"])
 
+    def test_packagist_php_and_license_accounting_uses_manifest_parent_by_default(self):
+        data = b"<?php echo 1;"
+        license_data = b"license fixture"
+        (self.root / "source.php").write_bytes(data)
+        (self.root / "LICENSE").write_bytes(license_data)
+        rows = [{"kind": kind, "rank": 1, "package": "vendor/package", "path": path,
+                 "size": len(value), "sha256": admission.digest(value)}
+                for kind, path, value in [("php", "source.php", data), ("license", "LICENSE", license_data)]]
+        tools = FakeTools()
+        summary, outcomes = self.run_admission(rows, tools)
+        self.assertEqual(summary["counts"], {"license": 1, "admitted": 1})
+        self.assertEqual(tools.oracle_inputs, [data])
+        self.assertEqual(next(row for row in outcomes if row["outcome"] == "license")["membership"]["package"], "vendor/package")
+
+    def test_packagist_license_hash_is_verified_without_reaching_oracles(self):
+        data = b"license fixture"
+        (self.root / "LICENSE").write_bytes(data)
+        row = {"kind": "license", "path": "LICENSE", "size": len(data), "sha256": "0" * 64}
+        tools = FakeTools()
+        summary, outcomes = self.run_admission([row], tools)
+        self.assertEqual(summary["counts"], {"hash_mismatch": 1})
+        self.assertFalse(summary["complete"])
+        self.assertEqual(tools.oracle_inputs, [])
+        self.assertNotIn("lint", outcomes[0])
+
+    def test_packagist_nested_batch_requires_explicit_common_root_and_confines_paths(self):
+        data = b"<?php echo 1;"
+        (self.root / "source.php").write_bytes(data)
+        batches = self.root / "combined-source-batches"
+        batches.mkdir()
+        manifest = batches / "batch-0001.jsonl"
+        rows = [{"kind": "php", "rank": 1, "package": "vendor/package", "path": path,
+                 "size": len(data), "sha256": admission.digest(data)}
+                for path in ["source.php", "../source.php", str(self.root / "source.php")]]
+        manifest.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        tools = FakeTools()
+        summary = admission.admit([manifest], self.root / "run", tools, packagist_root=self.root)
+        self.assertEqual(summary["counts"], {"input_error": 2, "admitted": 1})
+        self.assertFalse(summary["complete"])
+        self.assertEqual(tools.oracle_inputs, [data])
+
     def test_timeout_and_output_errors_are_preserved_and_cannot_be_admitted(self):
         summary, rows = self.run_admission([self.existing("a.php", b"<?php echo 1;")], FakeTools(oracle_error="timeout"))
         self.assertFalse(summary["complete"])
