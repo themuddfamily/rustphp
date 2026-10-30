@@ -130,9 +130,13 @@ pub fn highlight_twig(src: &str) -> Vec<Span> {
     let mut out = html_around(src, &holes);
     for t in &tokens {
         let tag = match t.kind {
-            TwigKind::Text | TwigKind::Whitespace | TwigKind::Verbatim | TwigKind::Punctuation => {
-                None
+            TwigKind::Text | TwigKind::Whitespace | TwigKind::Verbatim => None,
+            TwigKind::Punctuation
+                if matches!(&src[t.range.clone()], "(" | ")" | "[" | "]" | "{" | "}") =>
+            {
+                Some(T::TwigBrackets)
             }
+            TwigKind::Punctuation => None,
             TwigKind::TagOpen | TwigKind::TagClose => Some(T::TwigTagBraces),
             TwigKind::VarOpen | TwigKind::VarClose => Some(T::TwigVarBraces),
             TwigKind::Comment => Some(T::TwigComment),
@@ -145,6 +149,13 @@ pub fn highlight_twig(src: &str) -> Vec<Span> {
             TwigKind::Test => Some(T::TwigTest),
             TwigKind::String => Some(T::TwigString),
             TwigKind::Number => Some(T::TwigNumber),
+            TwigKind::Operator
+                if src[t.range.clone()]
+                    .bytes()
+                    .any(|b| b.is_ascii_control() && !b.is_ascii_whitespace()) =>
+            {
+                Some(T::TwigBadCharacter)
+            }
             TwigKind::Operator => Some(T::TwigOperator),
         };
         if let Some(tag) = tag {
@@ -280,5 +291,35 @@ mod configured_tests {
         assert!(!spans.iter().any(|s| s.tag == T::PhpVar
             && usize::from(s.range.start()) <= at
             && at < usize::from(s.range.end())));
+    }
+}
+
+#[cfg(test)]
+mod canonical_category_tests {
+    use super::*;
+    #[test]
+    fn twig_collection_brackets_use_canonical_distinct_key_without_losing_semantic_controls() {
+        let source = "{{ [1, {'name': user.name}]|first }}";
+        let spans = highlight_twig(source);
+        assert!(spans
+            .iter()
+            .any(|span| span.tag == T::TwigBrackets && &source[span.range] == "["));
+        assert!(spans
+            .iter()
+            .any(|span| span.tag == T::TwigVariable && &source[span.range] == "user"));
+        assert!(spans
+            .iter()
+            .any(|span| span.tag == T::TwigProperty && &source[span.range] == "name"));
+        let mut scheme = crate::ColorScheme::darcula();
+        scheme.set_php_attribute_style("TWIG_IDENTIFIER", crate::TextStyle::fg(0xabcdef));
+        assert_eq!(
+            scheme.style(T::TwigVariable).fg,
+            Some(crate::Rgb::hex(0xabcdef))
+        );
+        scheme.set_php_attribute_style("TWIG_VARIABLE", crate::TextStyle::fg(0x123456));
+        assert_eq!(
+            scheme.style(T::TwigVariable).fg,
+            Some(crate::Rgb::hex(0x123456))
+        );
     }
 }

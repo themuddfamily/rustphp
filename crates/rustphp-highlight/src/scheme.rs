@@ -146,24 +146,16 @@ impl ColorScheme {
 
     /// Style of a rustphp `PHP_*` attribute key (see [`crate::PHP_ATTRIBUTE_KEYS`]).
     pub fn php_attribute_style(&self, key: &str) -> Option<TextStyle> {
-        crate::PHP_ATTRIBUTE_KEYS
-            .iter()
-            .find(|(name, _, _)| *name == key)
-            .map(|(_, tag, _)| self.style(*tag))
+        crate::php_attribute_tag(key).map(|tag| self.style(tag))
     }
 
     pub fn set_php_attribute_style(&mut self, key: &str, style: TextStyle) -> bool {
-        match crate::PHP_ATTRIBUTE_KEYS
-            .iter()
-            .find(|(name, _, _)| *name == key)
-        {
-            Some((_, tag, _)) => {
-                self.inherits.remove(tag);
-                self.styles.insert(*tag, style);
-                true
-            }
-            None => false,
-        }
+        let Some(tag) = crate::php_attribute_tag(key) else {
+            return false;
+        };
+        self.inherits.remove(&tag);
+        self.styles.insert(tag, style);
+        true
     }
 
     pub fn inherit_style(&mut self, tag: HighlightTag, parent: HighlightTag) -> bool {
@@ -238,7 +230,37 @@ impl ColorScheme {
         }
         scheme
     }
+    /// Foreground attributes inherit only their language background layer.
+    /// Background-only keys never supply a foreground or font decoration.
     pub fn style(&self, tag: HighlightTag) -> TextStyle {
+        let mut value = self.style_unlayered(tag);
+        if crate::php_background_only(tag) {
+            return TextStyle {
+                bg: value.bg,
+                ..TextStyle::default()
+            };
+        }
+        if value.bg.is_none() {
+            let background = if tag == HighlightTag::PhpDqlPlaceholder {
+                Some(HighlightTag::PhpDqlExpression)
+            } else {
+                match crate::php_attribute_page(tag) {
+                    Some(crate::PhpSchemePage::Php | crate::PhpSchemePage::PhpDoc) => {
+                        Some(HighlightTag::PhpScriptingBackground)
+                    }
+                    Some(crate::PhpSchemePage::Twig) => Some(HighlightTag::TwigBackground),
+                    Some(crate::PhpSchemePage::Blade) => Some(HighlightTag::BladeBackground),
+                    None => None,
+                }
+            };
+            if let Some(background) = background {
+                value.bg = self.style_unlayered(background).bg;
+            }
+        }
+        value
+    }
+
+    fn style_unlayered(&self, tag: HighlightTag) -> TextStyle {
         let mut tag = tag;
         let mut seen = Vec::new();
         while let Some(parent) = self.inherits.get(&tag) {
@@ -256,7 +278,7 @@ impl ColorScheme {
                 ..Default::default()
             },
             None if tag == HighlightTag::DocCommentTag => {
-                let mut value = self.style(HighlightTag::Docstring);
+                let mut value = self.style_unlayered(HighlightTag::Docstring);
                 value.bold = true;
                 value.italic = self.dark;
                 value.underline = true;
@@ -264,7 +286,7 @@ impl ColorScheme {
                 value
             }
             None if tag == HighlightTag::InvalidEscapeSequence => {
-                let mut value = self.style(HighlightTag::String);
+                let mut value = self.style_unlayered(HighlightTag::String);
                 if self.dark {
                     value.wave = true;
                     value.effect_color = Some(Rgb::hex(0xff0000));
@@ -286,9 +308,10 @@ impl ColorScheme {
                 value.italic = true;
                 value
             }
+            None if crate::php_background_only(tag) => TextStyle::default(),
             None if crate::php_keys::php_fallback(tag).is_some() => {
                 let (parent, italic) = crate::php_keys::php_fallback(tag).unwrap();
-                let mut value = self.style(parent);
+                let mut value = self.style_unlayered(parent);
                 value.italic |= italic;
                 value
             }
@@ -305,7 +328,7 @@ impl ColorScheme {
                     FStringFormatNumber => Number,
                     _ => return TextStyle::default(),
                 };
-                self.style(fallback)
+                self.style_unlayered(fallback)
             }
         }
     }

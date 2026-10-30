@@ -131,7 +131,7 @@ fn phpdoc() {
     let src = "<?php\n/**\n * Summary.\n * @param array<int, string> $items The items\n * @return static\n * @deprecated\n */";
     has(src, "@param", T::PhpDocTag);
     has(src, "array<int, string>", T::PhpDocIdentifier);
-    has(src, "$items", T::PhpDocIdentifier);
+    has(src, "$items", T::PhpDocParameter);
     has(src, "@return", T::PhpDocTag);
     has(src, "static", T::PhpDocIdentifier);
     has(src, "@deprecated", T::PhpDocTag);
@@ -188,7 +188,7 @@ fn every_php_attribute_resolves_in_builtin_schemes() {
         let scheme = crate::ColorScheme::by_name(name).unwrap();
         for (key, tag, _) in crate::PHP_ATTRIBUTE_KEYS {
             assert!(
-                scheme.style(*tag).fg.is_some(),
+                crate::php_background_only(*tag) || scheme.style(*tag).fg.is_some(),
                 "{name}: {key} has no color"
             );
             assert_eq!(scheme.php_attribute_style(key), Some(scheme.style(*tag)));
@@ -236,4 +236,81 @@ fn phpdoc_scopes_keep_prose_comments_and_color_magic_method_type_slots() {
         .any(|(text, tag)| *tag == T::PhpDocComment && text.contains("Plain description words")));
     assert!(!got.iter().any(|(text, tag)| *tag == T::PhpDocIdentifier
         && (text.contains("More prose") || text.contains("@example") || text.contains("\n *"))));
+}
+
+#[test]
+fn native_phpdoc_distinguishes_parameters_variables_properties_templates_methods_and_markup() {
+    let source = r#"<?php
+/** <a href="mailto:user@example.test">Mail</a> <p>Prose</p>
+ * @template T of object
+ * @param list<T> $items prose $not_a_parameter
+ * @psalm-param-out string $output
+ * @var T $saved
+ * @property-read string $title
+ * @method static T find(int $id)
+ * @method ping(string $message)
+ * @return T
+ */
+"#;
+    has(source, "$items", T::PhpDocParameter);
+    has(source, "$output", T::PhpDocParameter);
+    has(source, "$saved", T::PhpDocVar);
+    has(source, "$title", T::PhpDocProperty);
+    has(source, "find", T::PhpDocMethod);
+    has(source, "ping", T::PhpDocMethod);
+    has(source, "$id", T::PhpDocParameter);
+    has(source, "T", T::PhpDocTemplateParameter);
+    has(
+        source,
+        "<a href=\"mailto:user@example.test\">",
+        T::PhpDocMarkup,
+    );
+    has(source, "</a>", T::PhpDocMarkup);
+    assert!(tags(source)
+        .iter()
+        .any(|(text, tag)| *tag == T::PhpDocComment && text.contains("$not_a_parameter")));
+    assert!(!tags(source)
+        .iter()
+        .any(|(text, tag)| *tag == T::PhpDocMarkup && text.contains("<T>")));
+}
+#[test]
+fn visibility_categories_require_local_this_receiver_and_correct_physical_class() {
+    let source="<?php class Outer {private $secret;protected $shared;private function hidden(){}protected function work(){}function subject($other){$this->hidden();$this->work();$this->secret;$this->shared;$other->hidden();new class($this->work()){private function work(){}function f(){$this->work();}};}}";
+    has(source, "secret", T::PhpPrivateField);
+    has(source, "shared", T::PhpProtectedField);
+    has(source, "$secret", T::PhpPrivateField);
+    has(source, "$shared", T::PhpProtectedField);
+    has(source, "hidden", T::PhpPrivateMethodCall);
+    has(source, "work", T::PhpProtectedMethodCall);
+    has(source, "work", T::PhpPrivateMethodCall);
+    let offset = source.find("$other->hidden").unwrap() + "$other->".len();
+    let span = highlight_php(source)
+        .into_iter()
+        .find(|span| usize::from(span.range.start()) == offset)
+        .unwrap();
+    assert_eq!(span.tag, T::PhpMethodCall);
+    let offset = source.find("new class($this->work").unwrap() + "new class($this->".len();
+    let span = highlight_php(source)
+        .into_iter()
+        .find(|span| usize::from(span.range.start()) == offset)
+        .unwrap();
+    assert_eq!(span.tag, T::PhpProtectedMethodCall);
+    let source = "<?php class A{private function p(){}static function f(){$this->p();}}";
+    assert!(!highlight_php(source)
+        .iter()
+        .any(|span| span.tag == T::PhpPrivateMethodCall));
+}
+#[test]
+fn native_alias_declarations_and_goto_labels_have_separate_editable_categories() {
+    let source =
+        "<?php use Vendor\\Package\\{Thing as Imported,Other as Second}; goto done; done: echo 1;";
+    has(source, "Imported", T::PhpAliasReference);
+    has(source, "Second", T::PhpAliasReference);
+    assert_eq!(
+        tags(source)
+            .iter()
+            .filter(|(text, tag)| *text == "done" && *tag == T::PhpGotoLabel)
+            .count(),
+        2
+    );
 }
