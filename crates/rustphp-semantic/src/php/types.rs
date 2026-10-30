@@ -114,6 +114,11 @@ pub enum PhpType {
         fqn: String,
         args: Vec<PhpType>,
     },
+    /// A proven singleton enum object. Backing scalar identity is separate.
+    EnumCase {
+        fqn: String,
+        case: String,
+    },
     /// `static` / `$this` (late static binding, resolved against the receiver).
     Static,
     /// `self` before resolution.
@@ -183,6 +188,17 @@ impl PhpType {
                 t => push_unique(&mut out, t),
             }
         }
+        let broad_enums = out
+            .iter()
+            .filter_map(|ty| {
+                if let PhpType::Named { fqn, args } = ty {
+                    args.is_empty().then(|| fqn.clone())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        out.retain(|ty|!matches!(ty,PhpType::EnumCase{fqn,..} if broad_enums.iter().any(|name|name.eq_ignore_ascii_case(fqn))));
         if out.contains(&PhpType::Mixed) {
             return PhpType::Mixed;
         }
@@ -306,7 +322,11 @@ impl PhpType {
 
     fn collect_classes<'a>(&'a self, out: &mut Vec<&'a str>) {
         match self {
-            PhpType::Named { fqn, .. } => out.push(fqn),
+            PhpType::Named { fqn, .. } | PhpType::EnumCase { fqn, .. } => {
+                if !out.iter().any(|name| name.eq_ignore_ascii_case(fqn)) {
+                    out.push(fqn);
+                }
+            }
             PhpType::CallableSignature(signature) if signature.is_closure => out.push("Closure"),
             PhpType::Union(items) | PhpType::Intersection(items) => {
                 for t in items {
@@ -873,6 +893,7 @@ impl fmt::Display for PhpType {
                     facts.array.fmt(f)
                 }
             }
+            PhpType::EnumCase { fqn, case } => write!(f, "\\{fqn}::{case}"),
             PhpType::Mixed => f.write_str("mixed"),
             PhpType::Never => f.write_str("never"),
             PhpType::Void => f.write_str("void"),

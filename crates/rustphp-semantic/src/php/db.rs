@@ -844,7 +844,9 @@ impl PhpDb {
         let mut out: Vec<(Arc<ClassInfo>, Bindings)> = Vec::new();
         let mut mixins: Vec<PhpType> = Vec::new();
         for member in ty.members() {
-            if let PhpType::Named { fqn, args } = member {
+            if let PhpType::EnumCase { fqn, .. } = member {
+                self.walk(fqn, &[], &mut out, &mut mixins, 0);
+            } else if let PhpType::Named { fqn, args } = member {
                 self.walk(fqn, args, &mut out, &mut mixins, 0);
             } else if member.callable_signature().is_some_and(|s| s.is_closure) {
                 self.walk("Closure", &[], &mut out, &mut mixins, 0);
@@ -1075,7 +1077,9 @@ impl PhpDb {
                     kind: MemberKind::Property,
                     name: p.name.clone(),
                     class: class.clone(),
-                    ty: resolve(&p.ty),
+                    ty: self
+                        .enum_property_type(ty, &p.name)
+                        .unwrap_or_else(|| resolve(&p.ty)),
                     is_static: p.is_static,
                     visibility: p.visibility,
                     location: p.location.clone(),
@@ -1146,7 +1150,9 @@ impl PhpDb {
                             kind,
                             name: p.name.clone(),
                             class: class.clone(),
-                            ty: resolve(&p.ty),
+                            ty: self
+                                .enum_property_type(ty, &p.name)
+                                .unwrap_or_else(|| resolve(&p.ty)),
                             is_static: p.is_static,
                             visibility: p.visibility,
                             location: p.location.clone(),
@@ -1212,6 +1218,7 @@ fn receiver_type(ty: &PhpType) -> Option<PhpType> {
         .members()
         .into_iter()
         .filter_map(|t| match t {
+            PhpType::EnumCase { fqn, .. } => Some(PhpType::named(fqn)),
             PhpType::Named { .. } => Some(t.clone()),
             PhpType::CallableSignature(signature) if signature.is_closure => {
                 Some(PhpType::named("Closure"))
@@ -1660,6 +1667,9 @@ fn template_bound(db: &PhpDb, value: &PhpType, bound: &PhpType, depth: u8) -> bo
             return false;
         }
         return template_bound(db, &value, &bound, depth + 1);
+    }
+    if let Some(relation) = db.enum_case_compatible(value, bound) {
+        return relation;
     }
     if let Some(relation) = super::types::scalar_compatible(value, bound) {
         return relation;

@@ -11,6 +11,7 @@ impl PhpType {
                 Self::array(sub(&key), sub(&value))
             }
             Self::IntLiteral(_) | Self::IntRange { .. } => Self::Int,
+            Self::EnumCase { fqn, .. } => Self::named(fqn),
             Self::FloatLiteral(_) => Self::Float,
             Self::Dependent(operator) => operator
                 .reduce()

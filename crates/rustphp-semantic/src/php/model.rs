@@ -834,7 +834,7 @@ fn class_info(path: &Path, class: &ClassLike, names: &NameContext) -> Option<Cla
                 info.constants.push(ConstantInfo {
                     name: name.name(),
                     location: location(path, Some(name.syntax()), c.syntax()),
-                    ty: PhpType::named(&fqn),
+                    ty: PhpType::enum_case(&fqn, name.name()),
                     visibility: Visibility::Public,
                     is_case: true,
                 });
@@ -1058,7 +1058,7 @@ define('APP_ROOT', __DIR__);
         assert_eq!(status.property("value").unwrap().ty, PhpType::String);
         assert_eq!(
             status.constant("Active").unwrap().ty,
-            PhpType::named("App\\Models\\Status")
+            PhpType::enum_case("App\\Models\\Status", "Active")
         );
         let helper = &model.functions[0];
         assert_eq!(helper.fqn, "App\\Models\\helper");

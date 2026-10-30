@@ -2668,6 +2668,9 @@ pub fn assignable(db: &PhpDb, value: &PhpType, expected: &PhpType) -> bool {
             Some(assignable(db, v, t))
         }) == Some(true);
     }
+    if let Some(relation) = db.enum_case_compatible(value, expected) {
+        return relation;
+    }
     if let Some(relation) = super::types::scalar_compatible(value, expected) {
         return relation;
     }
@@ -2935,6 +2938,10 @@ fn smart_completion(file: &File, expected: &PhpType, word: &Word, out: &mut PhpC
             }
             PhpType::NonEmptyString | PhpType::NonFalsyString => {
                 keyword_items(&["'text'"], out, 15)
+            }
+            PhpType::EnumCase { fqn, case } => {
+                let literal = format!("\\{fqn}::{case}");
+                keyword_items(&[literal.as_str()], out, 15);
             }
             PhpType::Float => keyword_items(&["0.0"], out, 15),
             PhpType::String => keyword_items(&["''"], out, 15),

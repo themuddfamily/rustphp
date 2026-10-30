@@ -366,6 +366,9 @@ impl Cx<'_> {
             }
             return if unknown { None } else { Some(false) };
         }
+        if let Some(relation) = self.db.enum_case_compatible(value, target) {
+            return Some(relation);
+        }
         if let Some(relation) = rustphp_semantic::php::types::scalar_compatible(value, target) {
             let value_base = value.base_type();
             let target_base = target.base_type();
@@ -582,7 +585,7 @@ pub(super) fn strict_types(root: &PhpSyntaxNode) -> bool {
 pub(super) fn show(ty: &PhpType) -> String {
     use PhpType as P;
     match ty {
-        P::Dependent(_) | P::Collection(_) => ty.to_string(),
+        P::EnumCase { .. } | P::Dependent(_) | P::Collection(_) => ty.to_string(),
         P::Mixed => "mixed".into(),
         P::Never => "never".into(),
         P::Void => "void".into(),
@@ -630,7 +633,7 @@ pub(super) fn documented_contract(ty: &PhpType) -> bool {
         PhpType::Union(items) | PhpType::Intersection(items) => {
             items.iter().any(documented_contract)
         }
-        PhpType::CallableSignature(_) => true,
+        PhpType::CallableSignature(_) | PhpType::EnumCase { .. } => true,
         _ => false,
     }
 }

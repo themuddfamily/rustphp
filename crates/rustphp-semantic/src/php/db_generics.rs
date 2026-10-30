@@ -63,11 +63,25 @@ fn relation(
         return None;
     }
     *budget -= 1;
+    if value.contains_dependent() || target.contains_dependent() {
+        let context = types::DependentContext {
+            preserve_unbound: true,
+            ..Default::default()
+        };
+        let a = db.evaluate_dependent_type(value, &context);
+        let b = db.evaluate_dependent_type(target, &context);
+        if &a != value || &b != target {
+            return relation(db, &a, &b, depth + 1, budget);
+        }
+    }
     if matches!(value, P::Mixed | P::Template(_)) || matches!(target, P::Template(_)) {
         return None;
     }
     if matches!(target, P::Mixed) {
         return Some(true);
+    }
+    if let Some(relation) = db.enum_case_compatible(value, target) {
+        return Some(relation);
     }
     if let Some(relation) = types::scalar_compatible(value, target) {
         return Some(relation);

@@ -135,6 +135,15 @@ impl Cx<'_> {
     /// parameters and native property types. `None` otherwise.
     pub(super) fn value_type(&mut self, node: &PhpSyntaxNode) -> Option<PhpType> {
         use rustphp_syntax::php::PhpTokenKind as T;
+        if let Some(ty) = self.type_of(node).filter(|ty| {
+            !ty.members().is_empty()
+                && ty
+                    .members()
+                    .iter()
+                    .all(|member| member.enum_identity().is_some())
+        }) {
+            return Some(ty);
+        }
         let ty = match kind(node)? {
             N::ParenExpr => return node.children().next().and_then(|c| self.value_type(&c)),
             N::Literal => {
@@ -980,3 +989,7 @@ mod dependent_contract_tests;
 #[cfg(test)]
 #[path = "float_contract_tests.rs"]
 mod float_contract_tests;
+
+#[cfg(test)]
+#[path = "enum_case_contract_tests.rs"]
+mod enum_case_contract_tests;
