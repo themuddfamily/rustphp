@@ -63,10 +63,13 @@ function target(int $first,int $second=2,string $third='x'):int{return 1;}
                 && p.diagnostic.message.contains("incompatible")),
         "{problems:?}"
     );
-    assert!(problems
-        .iter()
-        .any(|p| p.diagnostic.message.contains("@param '$first'")
-            && p.diagnostic.message.contains("incompatible")));
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.diagnostic.message.contains("@param '$first'")
+                && p.diagnostic.message.contains("incompatible")),
+        "{problems:?}"
+    );
     let fix = problems
         .iter()
         .flat_map(|p| &p.fixes)
