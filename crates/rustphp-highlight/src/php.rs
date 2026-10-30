@@ -75,6 +75,7 @@ pub fn highlight_php_with_outer(src: &str, outer: &str) -> Vec<Span> {
         .spans
         .windows(2)
         .all(|w| w[0].range.end() <= w[1].range.start()));
+    crate::php_categories::refine(src, &mut hl.spans);
     hl.spans
 }
 
@@ -327,6 +328,15 @@ impl Highlighter<'_> {
         let previous = self.prev(i);
         let prev = self.kind(previous);
         let next = self.kind(self.next(i));
+        if prev == Some(K::Goto)
+            || next == Some(K::Colon)
+                && matches!(
+                    prev,
+                    Some(K::OpenTag | K::Semicolon | K::LBrace | K::RBrace)
+                )
+        {
+            return T::PhpGotoLabel;
+        }
         let in_attribute = matches!(prev, Some(K::Attribute | K::Comma))
             && self.attribute_depths.last().map(|d| d + 1) == Some(self.bracket_depth);
         if in_attribute {
@@ -449,25 +459,8 @@ impl Highlighter<'_> {
 
     /// PHPDoc scopes are presentation-only slices of the original lexer token.
     fn doc_comment(&mut self, range: TextRange) {
-        let start = range.start();
-        let text = &self.src[range];
-        let mut at = TextSize::new(0);
-        for scope in php::phpdoc::scopes(text) {
-            self.push(
-                TextRange::new(start + at, start + scope.range.start()),
-                T::PhpDocComment,
-            );
-            let tag = match scope.kind {
-                php::phpdoc::ScopeKind::Tag => T::PhpDocTag,
-                _ => T::PhpDocIdentifier,
-            };
-            self.push(
-                TextRange::new(start + scope.range.start(), start + scope.range.end()),
-                tag,
-            );
-            at = scope.range.end();
-        }
-        self.push(TextRange::new(start + at, range.end()), T::PhpDocComment);
+        self.spans
+            .extend(crate::php_doc::highlight(&self.src[range], range.start()));
     }
 }
 

@@ -1,0 +1,70 @@
+# Official bundled descriptor order, default English; PS-263.7307.117
+PHP	PHP_SCRIPTING_BACKGROUND	PHP Code//Background
+PHP	PHP_TAG	PHP Code//Tags
+PHP	PHP_KEYWORD	Keywords
+PHP	PHP_COMMENT	Comments
+PHP	PHP_NUMBER	Numbers
+PHP	PHP_STRING	Strings//Characters
+PHP	PHP_EXEC_COMMAND_ID	Shell command
+PHP	PHP_CONCATENATION	Strings//Concatenation
+PHP	PHP_ESCAPE_SEQUENCE	Strings//Escape sequences
+PHP	PHP_OPERATION_SIGN	Braces and Operators//Operators
+PHP	PHP_BRACKETS	Braces and Operators//Brackets
+PHP	PHP_BRACES	Braces and Operators//Braces
+PHP	PHP_PARENTHESES	Braces and Operators//Parentheses
+PHP	PHP_PREDEFINED SYMBOL	Identifiers//Predefined symbols
+PHP	PHP_BAD_CHARACTER	Unknown character
+PHP	PHP_COMMA	Braces and Operators//Comma
+PHP	PHP_SEMICOLON	Braces and Operators//Semicolon
+PHP	PHP_HEREDOC_ID	Heredoc//Heredoc ID
+PHP	PHP_HEREDOC_CONTENT	Heredoc//Heredoc content
+PHP	PHP_IDENTIFIER	Identifiers//Default
+PHP	PHP_VAR	Identifiers//Variable
+PHP	PHP_VAR_VAR	Identifiers//Variable variable
+PHP	PHP_THIS_VAR	Identifiers//'$this' variable
+PHP	PHP_CONSTANT	Identifiers//Constant
+PHP	PHP_FUNCTION	Functions and Methods//Declaration
+PHP	PHP_PARAMETER	Functions and Methods//Parameter
+PHP	PHP_FUNCTION_CALL	Functions and Methods//Function Call
+PHP	PHP_INSTANCE_METHOD	Functions and Methods//Instance Method Call
+PHP	PHP_PROTECTED_INSTANCE_METHOD	Functions and Methods//Protected Instance Method Call
+PHP	PHP_PRIVATE_INSTANCE_METHOD	Functions and Methods//Private Instance Method Call
+PHP	PHP_STATIC_METHOD	Functions and Methods//Static Method Call
+PHP	MAGIC_MEMBER_ACCESS	Identifiers//Magic Member Access
+PHP	PHP_CLASS	Classes and Properties//Class
+PHP	PHP_INTERFACE	Classes and Properties//Interface
+PHP	PHP_INSTANCE_FIELD	Classes and Properties//Instance Property
+PHP	PHP_PROTECTED_INSTANCE_FIELD	Classes and Properties//Protected Instance Property
+PHP	PHP_PRIVATE_INSTANCE_FIELD	Classes and Properties//Private Instance Property
+PHP	PHP_STATIC_FIELD	Classes and Properties//Static Property
+PHP	PHP_DOC_COMMENT_ID	PHPDoc//Text
+PHP	PHP_DOC_TAG	PHPDoc//Tag
+PHP	PHP_MARKUP_ID	PHPDoc//Markup
+PHP	PHP_DOC_IDENTIFIER	PHPDoc//Identifier
+PHP	PHP_DOC_PARAMETER	PHPDoc//Parameter
+PHP	PHP_DOC_VAR	PHPDoc//Variable
+PHP	PHP_DOC_PROPERTY_IDENTIFIER	PHPDoc//Property
+PHP	DOC_TEMPLATE_PARAMETER	PHPDoc//Template Type
+PHP	DOC_METHOD_IDENTIFIER	PHPDoc//Method Declaration
+PHP	PHP_ALIAS_REFERENCE	Identifiers//Alias reference
+PHP	PHP_PRIMITIVE_TYPE_HINT	Identifiers//Primitive Type Hint
+PHP	PHP_NAMED_ARGUMENT	Named Arguments
+PHP	PHP_ATTRIBUTE	Attributes
+PHP	GOTO_LABEL	Identifiers//Goto label
+PHP	DQL_EXPR	DQL Builder//Expression
+PHP	DQL_PLACEHOLDER	DQL Builder//Placeholder
+Twig	TWIG_BAD_CHARACTER	Bad character
+Twig	TWIG_BRACKETS	Brackets
+Twig	TWIG_COMMENT	Comment
+Twig	TWIG_IDENTIFIER	Identifier
+Twig	TWIG_KEYWORD	Keyword
+Twig	TWIG_NUMBER	Number
+Twig	TWIG_OPERATION_SIGN	Operator
+Twig	TWIG_BACKGROUND	Twig code
+Twig	TWIG_STRING	String
+Blade	DIRECTIVE	Directive
+Blade	COMMENT	Comment
+Blade	TEXT_BLOCK_BOUNDARY	Text block delimiter
+Blade	BAD_CHARACTER	Illegal character
+Blade	BACKGROUND	Background
+Blade	NO_HIGHLIGHTING	No highlighting

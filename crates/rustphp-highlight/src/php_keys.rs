@@ -1,23 +1,29 @@
-//! rustphp's PHP text attribute keys (`PHP_*`, as they appear in exported
-//! `.icls` color schemes) with the display names of Settings › Editor ›
-//! Color Scheme › PHP / PHPDoc.
+//! Canonical rustphp 2026.3 RC (263.7307.117) PHP, Twig and Blade keys.
+//! Legacy RustPHP controls and import aliases remain independent of the reference list.
 use crate::HighlightTag as T;
 
-/// `(external key, tag, display name)`. Display names use rustphp's
-/// `Group//Attribute` grouping.
-pub const PHP_ATTRIBUTE_KEYS: &[(&str, T, &str)] = &[
-    ("PHP_BAD_CHARACTER", T::PhpBadCharacter, "Bad character"),
-    ("PHP_BRACES", T::PhpBraces, "Braces and Operators//Braces"),
+/// Ordered descriptor lists: PHP 54 (including PHPDoc 9), Twig 9, Blade 6.
+pub const PHP_REFERENCE_ATTRIBUTE_KEYS: &[(&str, T, &str)] = &[
     (
-        "PHP_BRACKETS",
-        T::PhpBrackets,
-        "Braces and Operators//Brackets",
+        "PHP_SCRIPTING_BACKGROUND",
+        T::PhpScriptingBackground,
+        "PHP Code//Background",
     ),
-    ("PHP_COMMA", T::PhpComma, "Braces and Operators//Comma"),
+    ("PHP_TAG", T::PhpTag, "PHP Code//Tags"),
+    ("PHP_KEYWORD", T::PhpKeyword, "Keywords"),
+    ("PHP_COMMENT", T::PhpComment, "Comments"),
+    ("PHP_NUMBER", T::PhpNumber, "Numbers"),
+    ("PHP_STRING", T::PhpString, "Strings//Characters"),
+    ("PHP_EXEC_COMMAND_ID", T::PhpExecCommand, "Shell command"),
     (
         "PHP_CONCATENATION",
         T::PhpConcatenation,
-        "Braces and Operators//Concatenation",
+        "Strings//Concatenation",
+    ),
+    (
+        "PHP_ESCAPE_SEQUENCE",
+        T::PhpEscape,
+        "Strings//Escape sequences",
     ),
     (
         "PHP_OPERATION_SIGN",
@@ -25,104 +31,175 @@ pub const PHP_ATTRIBUTE_KEYS: &[(&str, T, &str)] = &[
         "Braces and Operators//Operators",
     ),
     (
+        "PHP_BRACKETS",
+        T::PhpBrackets,
+        "Braces and Operators//Brackets",
+    ),
+    ("PHP_BRACES", T::PhpBraces, "Braces and Operators//Braces"),
+    (
         "PHP_PARENTHESES",
         T::PhpParentheses,
         "Braces and Operators//Parentheses",
     ),
     (
+        "PHP_PREDEFINED SYMBOL",
+        T::PhpPredefined,
+        "Identifiers//Predefined symbols",
+    ),
+    ("PHP_BAD_CHARACTER", T::PhpBadCharacter, "Unknown character"),
+    ("PHP_COMMA", T::PhpComma, "Braces and Operators//Comma"),
+    (
         "PHP_SEMICOLON",
         T::PhpSemicolon,
         "Braces and Operators//Semicolon",
     ),
-    ("PHP_COMMENT", T::PhpComment, "Comments//Comment"),
-    ("PHP_ATTRIBUTE", T::PhpAttribute, "Attribute"),
-    ("PHP_CLASS", T::PhpClass, "Classes and Interfaces//Class"),
+    ("PHP_HEREDOC_ID", T::PhpHeredocId, "Heredoc//Heredoc ID"),
     (
-        "PHP_INTERFACE",
-        T::PhpInterface,
-        "Classes and Interfaces//Interface",
+        "PHP_HEREDOC_CONTENT",
+        T::PhpHeredocContent,
+        "Heredoc//Heredoc content",
     ),
-    ("PHP_CONSTANT", T::PhpConstant, "Constant"),
+    ("PHP_IDENTIFIER", T::PhpIdentifier, "Identifiers//Default"),
+    ("PHP_VAR", T::PhpVar, "Identifiers//Variable"),
+    (
+        "PHP_VAR_VAR",
+        T::PhpVarVar,
+        "Identifiers//Variable variable",
+    ),
+    ("PHP_THIS_VAR", T::PhpThis, "Identifiers//'$this' variable"),
+    ("PHP_CONSTANT", T::PhpConstant, "Identifiers//Constant"),
     (
         "PHP_FUNCTION",
         T::PhpFunction,
-        "Functions//Function declaration",
+        "Functions and Methods//Declaration",
+    ),
+    (
+        "PHP_PARAMETER",
+        T::PhpParameter,
+        "Functions and Methods//Parameter",
     ),
     (
         "PHP_FUNCTION_CALL",
         T::PhpFunctionCall,
-        "Functions//Function call",
+        "Functions and Methods//Function Call",
     ),
     (
         "PHP_INSTANCE_METHOD",
         T::PhpMethodCall,
-        "Functions//Instance method call",
+        "Functions and Methods//Instance Method Call",
+    ),
+    (
+        "PHP_PROTECTED_INSTANCE_METHOD",
+        T::PhpProtectedMethodCall,
+        "Functions and Methods//Protected Instance Method Call",
+    ),
+    (
+        "PHP_PRIVATE_INSTANCE_METHOD",
+        T::PhpPrivateMethodCall,
+        "Functions and Methods//Private Instance Method Call",
     ),
     (
         "PHP_STATIC_METHOD",
         T::PhpStaticMethodCall,
-        "Functions//Static method call",
+        "Functions and Methods//Static Method Call",
     ),
-    ("PHP_NAMED_ARGUMENT", T::PhpNamedArgument, "Named argument"),
-    ("PHP_IDENTIFIER", T::PhpIdentifier, "Identifier"),
-    ("PHP_INSTANCE_FIELD", T::PhpField, "Fields//Instance field"),
+    (
+        "MAGIC_MEMBER_ACCESS",
+        T::PhpMagicMemberAccess,
+        "Identifiers//Magic Member Access",
+    ),
+    ("PHP_CLASS", T::PhpClass, "Classes and Properties//Class"),
+    (
+        "PHP_INTERFACE",
+        T::PhpInterface,
+        "Classes and Properties//Interface",
+    ),
+    (
+        "PHP_INSTANCE_FIELD",
+        T::PhpField,
+        "Classes and Properties//Instance Property",
+    ),
+    (
+        "PHP_PROTECTED_INSTANCE_FIELD",
+        T::PhpProtectedField,
+        "Classes and Properties//Protected Instance Property",
+    ),
+    (
+        "PHP_PRIVATE_INSTANCE_FIELD",
+        T::PhpPrivateField,
+        "Classes and Properties//Private Instance Property",
+    ),
     (
         "PHP_STATIC_FIELD",
         T::PhpStaticField,
-        "Fields//Static field",
+        "Classes and Properties//Static Property",
     ),
-    ("PHP_KEYWORD", T::PhpKeyword, "Keyword"),
-    (
-        "PHP_PRIMITIVE_TYPE_HINT",
-        T::PhpPrimitiveType,
-        "Primitive type hint",
-    ),
-    ("PHP_NUMBER", T::PhpNumber, "Number"),
-    ("PHP_TAG", T::PhpTag, "PHP tag"),
-    (
-        "PHP_PREDEFINED SYMBOL",
-        T::PhpPredefined,
-        "Predefined symbol (superglobals, magic constants)",
-    ),
-    ("PHP_STRING", T::PhpString, "Strings//String"),
-    (
-        "PHP_ESCAPE_SEQUENCE",
-        T::PhpEscape,
-        "Strings//Escape sequence",
-    ),
-    (
-        "PHP_HEREDOC_CONTENT",
-        T::PhpHeredocContent,
-        "Strings//Heredoc / nowdoc content",
-    ),
-    (
-        "PHP_HEREDOC_ID",
-        T::PhpHeredocId,
-        "Strings//Heredoc / nowdoc ID",
-    ),
-    (
-        "PHP_EXEC_COMMAND_ID",
-        T::PhpExecCommand,
-        "Strings//Shell command (backticks)",
-    ),
-    ("PHP_VAR", T::PhpVar, "Variables//Variable"),
-    ("PHP_THIS_VAR", T::PhpThis, "Variables//$this"),
-    ("PHP_VAR_VAR", T::PhpVarVar, "Variables//Variable variable"),
-    ("PHP_PARAMETER", T::PhpParameter, "Variables//Parameter"),
-    ("PHP_DOC_COMMENT_ID", T::PhpDocComment, "PHPDoc//Comment"),
+    ("PHP_DOC_COMMENT_ID", T::PhpDocComment, "PHPDoc//Text"),
     ("PHP_DOC_TAG", T::PhpDocTag, "PHPDoc//Tag"),
+    ("PHP_MARKUP_ID", T::PhpDocMarkup, "PHPDoc//Markup"),
     (
         "PHP_DOC_IDENTIFIER",
         T::PhpDocIdentifier,
-        "PHPDoc//Type / variable",
+        "PHPDoc//Identifier",
     ),
-    ("BLADE_DIRECTIVE", T::BladeDirective, "Directive"),
+    ("PHP_DOC_PARAMETER", T::PhpDocParameter, "PHPDoc//Parameter"),
+    ("PHP_DOC_VAR", T::PhpDocVar, "PHPDoc//Variable"),
     (
-        "BLADE_TEMPLATE_BRACES",
-        T::BladeEchoBraces,
-        "Echo braces ({{ }}, {!! !!})",
+        "PHP_DOC_PROPERTY_IDENTIFIER",
+        T::PhpDocProperty,
+        "PHPDoc//Property",
     ),
-    ("BLADE_COMMENT", T::BladeComment, "Comment"),
+    (
+        "DOC_TEMPLATE_PARAMETER",
+        T::PhpDocTemplateParameter,
+        "PHPDoc//Template Type",
+    ),
+    (
+        "DOC_METHOD_IDENTIFIER",
+        T::PhpDocMethod,
+        "PHPDoc//Method Declaration",
+    ),
+    (
+        "PHP_ALIAS_REFERENCE",
+        T::PhpAliasReference,
+        "Identifiers//Alias reference",
+    ),
+    (
+        "PHP_PRIMITIVE_TYPE_HINT",
+        T::PhpPrimitiveType,
+        "Identifiers//Primitive Type Hint",
+    ),
+    ("PHP_NAMED_ARGUMENT", T::PhpNamedArgument, "Named Arguments"),
+    ("PHP_ATTRIBUTE", T::PhpAttribute, "Attributes"),
+    ("GOTO_LABEL", T::PhpGotoLabel, "Identifiers//Goto label"),
+    ("DQL_EXPR", T::PhpDqlExpression, "DQL Builder//Expression"),
+    (
+        "DQL_PLACEHOLDER",
+        T::PhpDqlPlaceholder,
+        "DQL Builder//Placeholder",
+    ),
+    ("TWIG_BAD_CHARACTER", T::TwigBadCharacter, "Bad character"),
+    ("TWIG_BRACKETS", T::TwigBrackets, "Brackets"),
+    ("TWIG_COMMENT", T::TwigComment, "Comment"),
+    ("TWIG_IDENTIFIER", T::TwigIdentifier, "Identifier"),
+    ("TWIG_KEYWORD", T::TwigKeyword, "Keyword"),
+    ("TWIG_NUMBER", T::TwigNumber, "Number"),
+    ("TWIG_OPERATION_SIGN", T::TwigOperator, "Operator"),
+    ("TWIG_BACKGROUND", T::TwigBackground, "Twig code"),
+    ("TWIG_STRING", T::TwigString, "String"),
+    ("DIRECTIVE", T::BladeDirective, "Directive"),
+    ("COMMENT", T::BladeComment, "Comment"),
+    (
+        "TEXT_BLOCK_BOUNDARY",
+        T::BladeEchoBraces,
+        "Text block delimiter",
+    ),
+    ("BAD_CHARACTER", T::BladeBadCharacter, "Illegal character"),
+    ("BACKGROUND", T::BladeBackground, "Background"),
+    ("NO_HIGHLIGHTING", T::BladeNoHighlighting, "No highlighting"),
+];
+
+const SUPPLEMENTAL_ATTRIBUTES: &[(&str, T, &str)] = &[
     (
         "TWIG_STATEMENT_BRACES",
         T::TwigTagBraces,
@@ -134,7 +211,6 @@ pub const PHP_ATTRIBUTE_KEYS: &[(&str, T, &str)] = &[
         "Braces//Output braces ({{ }})",
     ),
     ("TWIG_TAG_NAME", T::TwigTagName, "Tag name"),
-    ("TWIG_KEYWORD", T::TwigKeyword, "Keyword"),
     ("TWIG_VARIABLE", T::TwigVariable, "Variables//Variable"),
     ("TWIG_PROPERTY", T::TwigProperty, "Variables//Property"),
     (
@@ -148,11 +224,54 @@ pub const PHP_ATTRIBUTE_KEYS: &[(&str, T, &str)] = &[
         "Filters, functions, tests//Function",
     ),
     ("TWIG_TEST", T::TwigTest, "Filters, functions, tests//Test"),
-    ("TWIG_STRING", T::TwigString, "String"),
-    ("TWIG_NUMBER", T::TwigNumber, "Number"),
-    ("TWIG_OPERATOR", T::TwigOperator, "Operator"),
-    ("TWIG_COMMENT", T::TwigComment, "Comment"),
 ];
+
+/// Canonical attributes plus pre-existing, non-reference RustPHP controls.
+pub const PHP_ATTRIBUTE_KEYS: &[(&str, T, &str)] = &attribute_catalog();
+const fn attribute_catalog() -> [(&'static str, T, &'static str); 77] {
+    let mut entries = [("", T::Default, ""); 77];
+    let mut i = 0;
+    while i < PHP_REFERENCE_ATTRIBUTE_KEYS.len() {
+        entries[i] = PHP_REFERENCE_ATTRIBUTE_KEYS[i];
+        i += 1;
+    }
+    let mut j = 0;
+    while j < SUPPLEMENTAL_ATTRIBUTES.len() {
+        entries[i + j] = SUPPLEMENTAL_ATTRIBUTES[j];
+        j += 1;
+    }
+    entries
+}
+
+/// Names emitted by earlier RustPHP schemes; exports use canonical names.
+pub const PHP_ATTRIBUTE_ALIASES: &[(&str, T)] = &[
+    ("BLADE_DIRECTIVE", T::BladeDirective),
+    ("BLADE_TEMPLATE_BRACES", T::BladeEchoBraces),
+    ("BLADE_COMMENT", T::BladeComment),
+    ("TWIG_OPERATOR", T::TwigOperator),
+];
+
+/// Alias-aware lookup shared by scheme editing and external scheme import.
+pub fn php_attribute_tag(key: &str) -> Option<T> {
+    PHP_ATTRIBUTE_KEYS
+        .iter()
+        .find(|(name, _, _)| *name == key)
+        .map(|(_, tag, _)| *tag)
+        .or_else(|| {
+            PHP_ATTRIBUTE_ALIASES
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, tag)| *tag)
+        })
+}
+
+/// These attributes form a background layer; never replace inner foregrounds.
+pub fn php_background_only(tag: T) -> bool {
+    matches!(
+        tag,
+        T::PhpScriptingBackground | T::PhpDqlExpression | T::TwigBackground | T::BladeBackground
+    )
+}
 
 /// Color-scheme settings pages for PHP attributes.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -166,9 +285,26 @@ pub enum PhpSchemePage {
 /// The page (PHP or PHPDoc) listing a PHP attribute; `None` for other tags.
 pub fn php_attribute_page(tag: T) -> Option<PhpSchemePage> {
     match tag {
-        T::PhpDocComment | T::PhpDocTag | T::PhpDocIdentifier => Some(PhpSchemePage::PhpDoc),
-        T::BladeDirective | T::BladeEchoBraces | T::BladeComment => Some(PhpSchemePage::Blade),
-        T::TwigTagBraces
+        T::PhpDocComment
+        | T::PhpDocTag
+        | T::PhpDocIdentifier
+        | T::PhpDocMarkup
+        | T::PhpDocParameter
+        | T::PhpDocVar
+        | T::PhpDocProperty
+        | T::PhpDocTemplateParameter
+        | T::PhpDocMethod => Some(PhpSchemePage::PhpDoc),
+        T::BladeDirective
+        | T::BladeEchoBraces
+        | T::BladeComment
+        | T::BladeBadCharacter
+        | T::BladeBackground
+        | T::BladeNoHighlighting => Some(PhpSchemePage::Blade),
+        T::TwigBadCharacter
+        | T::TwigBrackets
+        | T::TwigIdentifier
+        | T::TwigBackground
+        | T::TwigTagBraces
         | T::TwigVarBraces
         | T::TwigTagName
         | T::TwigKeyword
@@ -195,7 +331,10 @@ pub(crate) fn php_fallback(tag: T) -> Option<(T, bool)> {
         T::PhpVar | T::PhpField => (T::Variable, false),
         T::PhpThis | T::PhpVarVar | T::PhpParameter => (T::PhpVar, false),
         T::PhpPredefined | T::PhpConstant | T::PhpStaticField => (T::Variable, true),
-        T::PhpIdentifier => (T::Default, false),
+        T::PhpIdentifier | T::PhpAliasReference | T::PhpGotoLabel => (T::Default, false),
+        T::PhpProtectedMethodCall | T::PhpPrivateMethodCall => (T::PhpMethodCall, false),
+        T::PhpMagicMemberAccess | T::PhpProtectedField | T::PhpPrivateField => (T::PhpField, false),
+        T::PhpDqlPlaceholder => (T::PhpParameter, false),
         T::PhpClass => (T::Default, false),
         T::PhpInterface => (T::PhpClass, false),
         T::PhpFunction => (T::FunctionDefinition, false),
@@ -219,13 +358,25 @@ pub(crate) fn php_fallback(tag: T) -> Option<(T, bool)> {
         T::PhpDocComment => (T::Docstring, false),
         T::PhpDocTag => (T::DocCommentTag, false),
         T::PhpDocIdentifier => (T::DocCommentTag, false),
+        T::PhpDocMarkup => (T::PhpDocTag, false),
+        T::PhpDocParameter
+        | T::PhpDocVar
+        | T::PhpDocProperty
+        | T::PhpDocTemplateParameter
+        | T::PhpDocMethod => (T::PhpDocIdentifier, false),
         T::PhpBadCharacter => (T::Error, false),
         // Template delimiters read like PHP tags; directives and tag names
         // like keywords.
-        T::BladeDirective | T::TwigTagName | T::TwigKeyword => (T::PhpKeyword, false),
-        T::BladeEchoBraces | T::TwigTagBraces | T::TwigVarBraces => (T::PhpTag, false),
+        T::BladeDirective | T::TwigKeyword => (T::PhpKeyword, false),
+        T::TwigTagName => (T::TwigKeyword, false),
+        T::BladeEchoBraces => (T::PhpTag, false),
+        T::TwigTagBraces | T::TwigVarBraces => (T::TwigBrackets, false),
+        T::TwigBrackets => (T::PhpBrackets, false),
+        T::TwigBadCharacter | T::BladeBadCharacter => (T::Error, false),
+        T::BladeNoHighlighting => (T::Default, false),
+        T::TwigIdentifier => (T::PhpVar, false),
         T::BladeComment | T::TwigComment => (T::Comment, false),
-        T::TwigVariable => (T::PhpVar, false),
+        T::TwigVariable => (T::TwigIdentifier, false),
         T::TwigProperty => (T::PhpField, false),
         T::TwigFilter | T::TwigFunction | T::TwigTest => (T::PhpFunctionCall, false),
         T::TwigString => (T::PhpString, false),

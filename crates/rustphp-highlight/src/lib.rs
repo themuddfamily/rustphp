@@ -13,7 +13,10 @@ mod bundled_extra;
 mod php_keys;
 mod python_defaults;
 mod python_keys;
-pub use php_keys::{php_attribute_page, PhpSchemePage, PHP_ATTRIBUTE_KEYS};
+pub use php_keys::{
+    php_attribute_page, php_attribute_tag, php_background_only, PhpSchemePage,
+    PHP_ATTRIBUTE_ALIASES, PHP_ATTRIBUTE_KEYS, PHP_REFERENCE_ATTRIBUTE_KEYS,
+};
 pub use python_keys::PYTHON_ATTRIBUTE_KEYS;
 mod common;
 pub use bundled_extra::{
@@ -32,6 +35,8 @@ pub mod jsx;
 pub mod markdown;
 pub mod neon;
 pub mod php;
+mod php_categories;
+mod php_doc;
 #[cfg(feature = "python")]
 pub mod python;
 pub mod requirements;
@@ -187,10 +192,33 @@ pub enum HighlightTag {
     PhpDocTag,
     PhpDocIdentifier,
     PhpBadCharacter,
+    PhpScriptingBackground,
+    PhpProtectedMethodCall,
+    PhpPrivateMethodCall,
+    PhpMagicMemberAccess,
+    PhpProtectedField,
+    PhpPrivateField,
+    PhpDocMarkup,
+    PhpDocParameter,
+    PhpDocVar,
+    PhpDocProperty,
+    PhpDocTemplateParameter,
+    PhpDocMethod,
+    PhpAliasReference,
+    PhpGotoLabel,
+    PhpDqlExpression,
+    PhpDqlPlaceholder,
     // Blade and Twig attributes (also in [`PHP_ATTRIBUTE_KEYS`]).
+    BladeBadCharacter,
+    BladeBackground,
+    BladeNoHighlighting,
     BladeDirective,
     BladeEchoBraces,
     BladeComment,
+    TwigBadCharacter,
+    TwigBrackets,
+    TwigIdentifier,
+    TwigBackground,
     TwigTagBraces,
     TwigVarBraces,
     TwigTagName,
@@ -322,3 +350,6 @@ pub mod template_engines;
 #[cfg(not(feature = "python"))]
 #[path = "template_engines_disabled.rs"]
 pub mod template_engines;
+
+#[cfg(test)]
+mod php_catalog_tests;
