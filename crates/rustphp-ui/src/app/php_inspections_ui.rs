@@ -12,6 +12,31 @@ use rustphp_semantic::php::{PhpDb, PhpSource};
 struct BuildSource(Arc<crate::php_index::PhpIndexBuild>);
 
 impl PhpSource for BuildSource {
+    fn namespace_files(
+        &self,
+        namespace: &str,
+    ) -> Option<rustphp_semantic::php::db::NamespaceFiles> {
+        Some(rustphp_semantic::php::db::NamespaceFiles {
+            files: self
+                .0
+                .index
+                .namespace_files(namespace, &self.0.plan.filter)
+                .into_iter()
+                .map(|file| file.path.clone())
+                .collect(),
+            complete: true,
+        })
+    }
+    fn origin(&self, path: &Path) -> Option<rustphp_semantic::php::db::SymbolScope> {
+        use rustphp_index::php::PhpOrigin;
+        use rustphp_semantic::php::db::SymbolScope;
+        self.0.index.file(path).map(|file| match file.origin {
+            PhpOrigin::Project => SymbolScope::Project,
+            PhpOrigin::Stub(_) => SymbolScope::Runtime,
+            _ => SymbolScope::Library,
+        })
+    }
+
     fn class_files(&self, fqn: &str) -> Vec<PathBuf> {
         let build = &self.0;
         build
