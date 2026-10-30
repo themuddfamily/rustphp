@@ -320,12 +320,14 @@ fn gnu_names_pax_ignored_paths_empty_directories_and_internal_links_are_supporte
     tar_append(
         &mut out,
         "pax",
-        b"30 path=../../must-not-apply.php\n",
+        b"33 path=../../must-not-apply.php\n",
         b'x',
         "",
     );
     tar_append(&mut out, "empty", b"", b'5', "");
-    let long = format!("src/{}/A.php", "nested/".repeat(20));
+    // The repeated segments already end with a slash; adding another would
+    // create an invalid empty path component rather than a valid GNU name.
+    let long = format!("src/{}A.php", "nested/".repeat(20));
     tar_append(
         &mut out,
         "././@LongLink",
@@ -347,6 +349,26 @@ fn gnu_names_pax_ignored_paths_empty_directories_and_internal_links_are_supporte
         b"<?php class A {}"
     );
 }
+#[test]
+fn gnu_long_names_preserve_empty_segment_path_rejection() {
+    let mut out = Vec::new();
+    tar_append(&mut out, ".phar/stub.php", STUB, b'0', "");
+    let invalid = format!("src/{}/A.php", "nested/".repeat(20));
+    tar_append(
+        &mut out,
+        "././@LongLink",
+        format!("{invalid}\0").as_bytes(),
+        b'L',
+        "",
+    );
+    tar_append(&mut out, "placeholder", b"<?php class A {}", b'0', "");
+    out.extend([0; 1024]);
+    let error = PharArchive::parse(Path::new("x.phar.tar"), out).unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("Unsafe or unsupported Phar entry path"));
+}
+
 #[test]
 fn escaping_dangling_and_cyclic_tar_links_are_not_followed() {
     for links in [
