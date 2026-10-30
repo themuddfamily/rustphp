@@ -6118,6 +6118,7 @@ dependencies = [
  "once_cell",
  "portable-pty",
  "regex",
+ "roxmltree 0.20.0",
  "rustphp-core",
  "rustphp-project",
  "rustphp-secrets",
