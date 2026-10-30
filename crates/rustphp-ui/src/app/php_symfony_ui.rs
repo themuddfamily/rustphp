@@ -57,6 +57,13 @@ impl IdeApp {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         root.hash(&mut hash);
         self.project_safe_mode().hash(&mut hash);
+        let registry = self.php_registry();
+        registry.project.hash(&mut hash);
+        serde_json::to_string(&registry.interpreters)
+            .unwrap_or_default()
+            .hash(&mut hash);
+        // PATH participates when the selected runtime resolves a native executable.
+        std::env::var_os("PATH").hash(&mut hash);
         serde_json::to_string(settings)
             .unwrap_or_default()
             .hash(&mut hash);
@@ -90,7 +97,20 @@ impl IdeApp {
         }
         let mut settings = settings;
         // Project code runs only after an explicit runtime refresh click.
-        settings.use_console &= runtime;
+        settings.use_console = runtime;
+        let mut launches = Vec::new();
+        if runtime {
+            let registry = self.php_registry();
+            for args in [["debug:router", "--format=json"], ["list", "--format=json"]] {
+                match symfony::runtime::prepare(&root, &settings, &args, &registry) {
+                    Ok(launch) => launches.push(launch),
+                    Err(error) => {
+                        self.set_status(format!("Symfony: {error}"));
+                        return;
+                    }
+                }
+            }
+        }
         let owner = root.clone();
         let handle = TaskManager::global()
             .task("Loading the Symfony application")
@@ -98,8 +118,13 @@ impl IdeApp {
                 if progress.token().is_cancelled() {
                     return Err(TaskError::Cancelled);
                 }
-                let project =
-                    symfony::load_with_overlays(&owner, &settings, Path::new("php"), &overlays);
+                let mut launches = launches.into_iter();
+                let project = symfony::load_with_console(&owner, &settings, &overlays, |_args| {
+                    let launch = launches
+                        .next()
+                        .ok_or("No captured Symfony runtime launch")?;
+                    symfony::runtime::capture(launch, &owner, progress.token())
+                });
                 if progress.token().is_cancelled() {
                     return Err(TaskError::Cancelled);
                 }
@@ -134,8 +159,31 @@ impl IdeApp {
             .map(|(_, project, _)| project.clone())
     }
 
+    /// Cheap unconditional frame hook, including when Symfony panels are hidden.
+    pub(super) fn cancel_stale_symfony_refresh(&mut self) {
+        let stale_job = self.symfony.job.as_ref().is_some_and(|(owner, key, _)| {
+            self.project_safe_mode()
+                || self
+                    .project
+                    .as_ref()
+                    .is_none_or(|project| &project.root != owner)
+                || self
+                    .symfony
+                    .settings
+                    .as_ref()
+                    .is_some_and(|(root, settings)| {
+                        root != owner || self.symfony_source_snapshot(root, settings).0 != *key
+                    })
+        });
+        if stale_job {
+            if let Some((_, _, handle)) = self.symfony.job.take() {
+                handle.cancel();
+            }
+        }
+    }
     /// Per frame: a finished load, and the unknown-reference inspection of the active editor.
     pub(super) fn poll_symfony(&mut self) {
+        self.cancel_stale_symfony_refresh();
         if let Some((root, source_key, handle)) = &mut self.symfony.job {
             if let Some(result) = handle.try_result() {
                 let root = root.clone();

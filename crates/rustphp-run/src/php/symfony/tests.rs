@@ -225,3 +225,36 @@ fn detection_and_settings() {
     assert!(!enabled(root, &loaded));
     assert_eq!(loaded.console_path(root), root.join("app/console"));
 }
+
+#[test]
+fn callback_console_is_explicit_and_rejects_partial_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut calls = Vec::new();
+    let settings = SymfonySettings {
+        use_console: false,
+        ..Default::default()
+    };
+    load_with_console(dir.path(), &settings, &[], |args| {
+        calls.push(args.join(" "));
+        Err("automatic refresh must not run PHP".into())
+    });
+    assert!(calls.is_empty());
+    let settings = SymfonySettings {
+        use_console: true,
+        ..settings
+    };
+    let project = load_with_console(dir.path(), &settings, &[], |args| {
+        calls.push(args.join(" "));
+        Ok(if args[0] == "debug:router" {
+            "{\"partial\":".into()
+        } else {
+            "{\"commands\":[]}".into()
+        })
+    });
+    assert_eq!(calls, ["debug:router --format=json", "list --format=json"]);
+    assert!(project
+        .errors
+        .iter()
+        .any(|error| error.contains("Invalid Symfony router JSON")));
+    assert!(project.routes.is_empty());
+}
