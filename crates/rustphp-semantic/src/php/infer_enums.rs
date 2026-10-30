@@ -75,8 +75,9 @@ impl Analyzer<'_> {
             return None;
         }
         let (mut yes, mut no) = (env.clone(), env.clone());
-        yes.insert(key.clone(), self.enum_intersect(&current, &case));
-        no.insert(key, self.enum_exclude(&current, &case));
+        yes.refine(key.clone(), self.enum_intersect(&current, &case));
+        no.refine(key.clone(), self.enum_exclude(&current, &case));
+        yes.set_definition(key, DefinitionState::Defined);
         Some(if matches!(operator, T::IsNotEqual | T::IsNotIdentical) {
             (no, yes)
         } else {

@@ -8,7 +8,9 @@ pub(super) struct ChainState {
 }
 fn unset_local(node: &PhpSyntaxNode, env: &Env) -> bool {
     var_name(node).is_some_and(|name| {
-        name != "this" && !SUPERGLOBALS.contains(&name.as_str()) && !env.contains_key(&name)
+        name != "this"
+            && !SUPERGLOBALS.contains(&name.as_str())
+            && env.definition(&name) == DefinitionState::Undefined
     })
 }
 fn key(node: &PhpSyntaxNode) -> (TextRange, u16) {
@@ -132,14 +134,14 @@ impl Analyzer<'_> {
                 if ty.is_nullable() {
                     let mut null = normal.clone();
                     if let Some(place) = place_key(&receiver) {
-                        null.insert(place, PhpType::Null);
+                        null.refine(place, PhpType::Null);
                     }
                     skipped = merge([skipped, Some(null)]);
                 }
                 let nonnull = ty.without_null();
                 if nonnull != PhpType::Never {
                     if let Some(place) = place_key(&receiver) {
-                        normal.insert(place, nonnull.clone());
+                        normal.refine(place, nonnull.clone());
                     }
                     active = Some((nonnull, normal));
                 }
@@ -289,7 +291,8 @@ impl Analyzer<'_> {
             exits.push(Some(if coalesce {
                 let mut normal = env.clone();
                 if let Some(place) = place_key(left).filter(|place| normal.contains_key(place)) {
-                    normal.insert(place, lhs.without_null());
+                    normal.refine(place.clone(), lhs.without_null());
+                    normal.set_definition(place, DefinitionState::Defined);
                 }
                 normal
             } else if and {
@@ -315,7 +318,7 @@ impl Analyzer<'_> {
             };
             if coalesce {
                 if let Some(place) = place_key(left).filter(|place| branch.contains_key(place)) {
-                    branch.insert(place, PhpType::Null);
+                    branch.refine(place, PhpType::Null);
                 }
             }
             let rhs = self.expr(right, &mut branch);
@@ -386,7 +389,7 @@ impl Analyzer<'_> {
                 if yes != PhpType::Never {
                     let mut branch = pending.clone();
                     if let Some(place) = place_key(&subject) {
-                        branch.insert(place, yes);
+                        branch.refine(place, yes);
                     }
                     let result = self.expr(body.syntax(), &mut branch);
                     if result != PhpType::Never {
@@ -396,7 +399,7 @@ impl Analyzer<'_> {
                 }
                 if no != PhpType::Never {
                     if let Some(place) = place_key(&subject) {
-                        pending.insert(place, no.clone());
+                        pending.refine(place, no.clone());
                     }
                     remaining = Some((no, pending));
                 }
@@ -408,7 +411,7 @@ impl Analyzer<'_> {
                 exits.push(Some(flow::widen(pending)));
             } else if let Some(default) = default {
                 if let Some(place) = place_key(&subject) {
-                    pending.insert(place, ty);
+                    pending.refine(place, ty);
                 }
                 let result = self.expr(&default, &mut pending);
                 if result != PhpType::Never {
@@ -488,7 +491,8 @@ impl Analyzer<'_> {
             }
             if ty.without_null() != PhpType::Never {
                 if let Some(place) = place_key(&argument) {
-                    normal.insert(place, ty.without_null());
+                    normal.refine(place.clone(), ty.without_null());
+                    normal.set_definition(place, DefinitionState::Defined);
                 }
                 pending = Some(normal);
             }
@@ -512,10 +516,24 @@ impl Analyzer<'_> {
     ) -> bool {
         match kind(target) {
             Some(N::Variable) => true,
+            Some(N::VariableVariable) => {
+                for expression in exprs(target) {
+                    let ty = self.expr(&expression, env);
+                    if ty == PhpType::Never {
+                        return false;
+                    }
+                    self.cached_expressions.insert(key(&expression), ty);
+                    cache.push(key(&expression));
+                }
+                true
+            }
             Some(N::ArrayDimFetch) => {
                 let parts = exprs(target);
                 if let Some(base) = parts.first() {
-                    if matches!(kind(base), Some(N::Variable | N::ArrayDimFetch)) {
+                    if matches!(
+                        kind(base),
+                        Some(N::Variable | N::VariableVariable | N::ArrayDimFetch)
+                    ) {
                         if !self.prepare_target(base, env, cache) {
                             return false;
                         }
@@ -605,7 +623,8 @@ impl Analyzer<'_> {
             types.push(current.without_null());
             let mut normal = env.clone();
             if let Some(place) = place_key(target).filter(|place| normal.contains_key(place)) {
-                normal.insert(place, current.without_null());
+                normal.refine(place.clone(), current.without_null());
+                normal.set_definition(place, DefinitionState::Defined);
             }
             exits.push(Some(normal));
         }

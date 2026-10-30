@@ -59,6 +59,7 @@ fn coalesce(edges: Vec<Edge>) -> Vec<Edge> {
 }
 
 pub(super) fn widen(mut env: Env) -> Env {
+    // Type fixpoint widening cannot erase the independently finite binding lattice.
     env.invalidate_where(|_| true);
     env
 }
@@ -193,6 +194,13 @@ impl Analyzer<'_> {
     }
 
     pub(super) fn widen_region(&mut self, range: TextRange) {
+        for (at, accesses) in &mut self.out.variable_accesses {
+            if range.contains_range(*at) {
+                for access in accesses {
+                    access.definition = DefinitionState::Unknown;
+                }
+            }
+        }
         for ((at, _), ty) in self.out.exprs.iter_mut() {
             if range.contains_range(*at) {
                 *ty = PhpType::Mixed;
@@ -200,7 +208,7 @@ impl Analyzer<'_> {
         }
         for (at, env) in self.out.scopes.iter_mut() {
             if range.contains_range(*at) {
-                *env = widen(std::mem::take(env));
+                env.unknown_symbols(true);
             }
         }
     }
@@ -278,11 +286,7 @@ impl Analyzer<'_> {
         if self.flow_steps < MAX_STEPS {
             for (statement, reached) in statements.iter().zip(reached) {
                 if !reached {
-                    let prior = self.abrupt.len();
-                    let aliases = self.symbol_aliases;
-                    let _ = self.stmt(statement, Env::default());
-                    self.abrupt.truncate(prior);
-                    self.symbol_aliases = aliases;
+                    self.unreachable_variable_body(statement, Env::default());
                 }
             }
         }
@@ -367,23 +371,42 @@ impl Analyzer<'_> {
         } else {
             expressions.last().cloned()
         };
+        let mut foreach_nonempty = false;
+        let mut foreach_empty = false;
         let iteration = if is_foreach {
             let subject = expressions.first()?;
             let ty = self.expr(subject, &mut env);
             if ty == PhpType::Never {
                 return None;
             }
+            foreach_empty = ty.members().iter().all(|member| {
+                member
+                    .collection_view()
+                    .is_some_and(|facts| facts.max_len == Some(0))
+            });
+            foreach_nonempty = ty.members().iter().all(|member| {
+                member
+                    .collection_view()
+                    .is_some_and(|facts| facts.min_len > 0)
+            });
             Some(self.iteration(&ty))
         } else {
             None
         };
         let body = Self::body_child(node);
+        if foreach_empty {
+            if let Some(body) = &body {
+                self.unreachable_variable_body(body, env.clone());
+            }
+            return Some(env);
+        }
         let initial = env.clone();
         let mut head = env;
         let mut exits = Vec::new();
         for pass in 0..12 {
             if self.flow_steps >= MAX_STEPS {
-                exits.push(Some(widen(head)));
+                head.unknown_symbols(true);
+                exits.push(Some(head));
                 self.abrupt.push(Edge {
                     outcome: Outcome::Return(PhpType::Mixed),
                     env: Env::default(),
@@ -406,18 +429,25 @@ impl Analyzer<'_> {
                     }
                 }
                 if let Some(condition) = &condition {
+                    let ty = self
+                        .out
+                        .type_of(condition)
+                        .cloned()
+                        .unwrap_or(PhpType::Mixed);
                     let (yes, no) = self.narrow(condition, entry);
-                    if !is_true_literal(condition) {
+                    if ty.falsey() != PhpType::Never {
                         exits.push(Some(no));
                     }
-                    if const_literal(condition).as_deref() == Some("false") {
+                    if ty.truthy() == PhpType::Never {
                         break;
                     }
                     entry = yes;
                 }
             }
             if is_foreach {
-                exits.push(Some(entry.clone()));
+                if !foreach_nonempty {
+                    exits.push(Some(entry.clone()));
+                }
                 if let Some((key, value)) = &iteration {
                     let keyed = tok(node, T::DoubleArrow);
                     if keyed {
@@ -487,17 +517,25 @@ impl Analyzer<'_> {
                     if !self.eval_flow(condition, &mut back) {
                         return merge(exits);
                     }
+                    let ty = self
+                        .out
+                        .type_of(condition)
+                        .cloned()
+                        .unwrap_or(PhpType::Mixed);
                     let (yes, no) = self.narrow(condition, back);
-                    if !is_true_literal(condition) {
+                    if ty.falsey() != PhpType::Never {
                         exits.push(Some(no));
                     }
-                    if const_literal(condition).as_deref() == Some("false") {
+                    if ty.truthy() == PhpType::Never {
                         break;
                     }
                     back = yes;
                 } else {
                     exits.push(Some(back.clone()));
                 }
+            }
+            if foreach_nonempty {
+                exits.push(Some(back.clone()));
             }
             let next = join(initial.clone(), back);
             let next = if pass >= 7 { widen(next) } else { next };
