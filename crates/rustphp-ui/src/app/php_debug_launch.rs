@@ -103,7 +103,7 @@ impl IdeApp {
                 composer: Some(path),
                 ..
             } => {
-                if path.extension().is_some_and(|ext| ext == "phar") {
+                if rustphp_index::php::phar::is_phar_path(path) {
                     ComposerChoice::Phar { path: path.clone() }
                 } else {
                     ComposerChoice::Executable { path: path.clone() }

@@ -241,12 +241,7 @@ impl PhpIndex {
         let mut roots = input.roots.clone();
         roots.sort_by(|a, b| a.origin.cmp(&b.origin));
         for root in &roots {
-            if root
-                .path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("phar"))
-                && root.path.is_file()
-            {
+            if super::phar::is_phar_path(&root.path) && root.path.is_file() {
                 if seen.insert(root.path.clone()) {
                     phars.push((root.path.clone(), root.origin.clone()));
                 }
@@ -257,7 +252,16 @@ impl PhpIndex {
             files.sort();
             for file in files {
                 if seen.insert(file.clone()) {
-                    listed.push((file, root.origin.clone()));
+                    if super::phar::is_phar_path(&file) {
+                        let origin = if root.origin == PhpOrigin::Project {
+                            PhpOrigin::Phar(file.clone())
+                        } else {
+                            root.origin.clone()
+                        };
+                        phars.push((file, origin));
+                    } else {
+                        listed.push((file, root.origin.clone()));
+                    }
                 }
             }
         }

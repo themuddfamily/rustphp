@@ -102,10 +102,7 @@ pub fn plan(
         }
     }
     for dir in settings.include_path_dirs(root) {
-        let origin = if dir
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("phar"))
-        {
+        let origin = if rustphp_index::php::phar::is_phar_path(&dir) {
             PhpOrigin::Phar(dir.clone())
         } else {
             PhpOrigin::IncludePath

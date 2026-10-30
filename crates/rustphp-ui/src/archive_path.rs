@@ -15,11 +15,7 @@ pub fn is_phar_url(path: &Path) -> bool {
 
 /// A `.phar` archive on disk (shown as a read-only directory).
 pub fn is_phar_file(path: &Path) -> bool {
-    !is_phar_url(path)
-        && path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("phar"))
-        && path.is_file()
+    rustphp_index::php::phar::is_phar_path(path) && path.is_file()
 }
 
 /// A path without a disk file of its own (bundled stubs, archive entries).
