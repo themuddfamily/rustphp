@@ -563,7 +563,31 @@ impl Cx<'_> {
                 .map(|native| self.db.coerce_native_argument(&ty, native, &target, node))
                 .filter(|value| !value.is_mixed())
                 .unwrap_or_else(|| ty.clone());
-            if self.accepts(&checked, &target, strict) == Some(false) {
+            // Weak scalar compatibility does not admit a proven non-numeric
+            // string at a native int/float boundary. Keep broad string values
+            // unknown, and retain PHPDoc-only contracts' existing behavior.
+            let invalid_numeric_input = match (&ty, param.ty.as_ref()) {
+                (PhpType::StringLiteral(text), Some(native))
+                    if text.len() <= 1024
+                        && !native.members().is_empty()
+                        && native.members().iter().all(|member| {
+                            matches!(member, PhpType::Int | PhpType::Float | PhpType::Null)
+                        }) =>
+                {
+                    let text = text
+                        .trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c'));
+                    let spelling = if text.contains(['.', 'e', 'E']) {
+                        text.to_string()
+                    } else {
+                        format!("{text}.0")
+                    };
+                    !text.bytes().any(|byte| byte.is_ascii_digit())
+                        || text.contains('_')
+                        || rustphp_semantic::php::types::parse_float(&spelling).is_none()
+                }
+                _ => false,
+            };
+            if invalid_numeric_input || self.accepts(&checked, &target, strict) == Some(false) {
                 self.problem(
                     ARGUMENT_TYPE,
                     value.text_range(),

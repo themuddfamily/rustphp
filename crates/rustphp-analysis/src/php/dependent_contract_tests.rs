@@ -47,3 +47,15 @@ fn constructor_dependent_argument_contract_uses_native_input_conversion() {
     let code="<?php declare(strict_types=1);class C{/** @param ($x is 1.0 ? positive-int : negative-int) $n */public function __construct(float $x,int $n){}}new C(1,2);new C(n:-2,x:1);";
     assert_eq!(errors(code), ["-2"]);
 }
+
+#[test]
+fn native_numeric_inputs_reject_non_numeric_strings_without_losing_weak_conversions() {
+    let code = "<?php function numeric(float $value){} numeric(''); numeric('+'); numeric('no'); numeric('1_0'); numeric('1'); numeric(' 1.5 '); numeric('+2'); numeric('1e2');";
+    assert_eq!(errors(code), ["''", "'+'", "'no'", "'1_0'"]);
+}
+
+#[test]
+fn native_scalar_inputs_reject_empty_and_nonempty_array_refinements() {
+    let code = "<?php function text(string $value){} function numeric(float $value){} text([]); text(['key'=>1]); numeric([]); text('valid');";
+    assert_eq!(errors(code), ["[]", "['key'=>1]", "[]"]);
+}
