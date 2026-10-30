@@ -13,6 +13,7 @@ pub mod doctrine_migrations;
 pub mod framework_console;
 pub mod imports;
 pub mod interpreter;
+pub mod phing;
 pub mod preview;
 pub mod quality;
 pub mod spx;
