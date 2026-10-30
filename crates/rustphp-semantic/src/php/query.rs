@@ -663,7 +663,7 @@ class Controller {
         assert_eq!(t("$h;"), "\\App\\Models\\User");
         assert_eq!(t("$key;\n        } else"), "string");
         assert_eq!(t("$key;\n        }\n        $arr"), "int");
-        assert_eq!(t("$bv;"), "string");
+        assert_eq!(t("$bv;"), "'x'");
         assert_eq!(t("$n;"), "float");
         assert_eq!(t("$c;"), "mixed");
         assert_eq!(t("$self;"), "\\App\\Models\\User");
@@ -671,7 +671,16 @@ class Controller {
         assert_eq!(t("$x->title"), "\\App\\Models\\Post");
         assert_eq!(t("$u; };"), "\\App\\Models\\User|null");
         assert_eq!(t("$hinted;"), "\\App\\Models\\Post");
-        assert_eq!(t("$m;"), "string|int");
+        let matched = type_at(
+            &db,
+            Path::new("/p/Controller.php"),
+            TextSize::new(CODE.find("$m;").unwrap() as u32),
+        )
+        .unwrap();
+        let alternatives = matched.members();
+        assert_eq!(alternatives.len(), 2);
+        assert!(alternatives.contains(&&PhpType::StringLiteral("one".into())));
+        assert!(alternatives.contains(&&PhpType::IntLiteral(2)));
         assert_eq!(t("$this->user"), "\\App\\Http\\Controller");
     }
 
