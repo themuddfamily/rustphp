@@ -3,12 +3,12 @@ use super::*;
 
 pub(super) fn components(ty: &PhpType) -> Vec<&PhpType> {
     fn visit<'a>(ty: &'a PhpType, out: &mut Vec<&'a PhpType>, depth: usize) {
-        if depth > 16 || out.len() >= 64 {
+        if depth > 16 || out.len() >= 256 {
             return;
         }
         match ty {
             PhpType::Intersection(items) | PhpType::Union(items) => {
-                for item in items.iter().take(64) {
+                for item in items.iter().take(256) {
                     visit(item, out, depth + 1);
                 }
             }
@@ -115,6 +115,21 @@ impl PhpDb {
         let PhpType::Intersection(_) = ty else {
             return None;
         };
+        fn within_budget(ty: &PhpType, depth: usize, budget: &mut usize) -> bool {
+            if depth > 16 || *budget == 0 {
+                return false;
+            }
+            *budget -= 1;
+            match ty {
+                PhpType::Intersection(items) => items
+                    .iter()
+                    .all(|item| within_budget(item, depth + 1, budget)),
+                _ => true,
+            }
+        }
+        if !within_budget(ty, 0, &mut 256) {
+            return Some(Vec::new());
+        }
         fn has_union(ty: &PhpType) -> bool {
             match ty {
                 PhpType::Union(_) => true,
@@ -126,6 +141,9 @@ impl PhpDb {
             return None;
         }
         let parts = components(ty);
+        if parts.len() > 65 {
+            return Some(Vec::new());
+        }
         // Unknown components cannot establish collision precedence.
         if parts.is_empty()
             || parts
@@ -194,7 +212,10 @@ impl PhpDb {
                     continue;
                 };
                 let (old, old_origin) = &result[index];
-                if old.location == member.location && old.ty == member.ty {
+                if old.location == member.location
+                    && old.ty == member.ty
+                    && same_parameters(old, &member)
+                {
                     continue;
                 }
                 let trait_override = *old_origin == ClassKind::Trait && origin != ClassKind::Trait;
@@ -214,8 +235,11 @@ impl PhpDb {
                 let inherited = !old.class.fqn.eq_ignore_ascii_case(&member.class.fqn)
                     && self.is_subclass(&old.class.fqn, &member.class.fqn);
                 let compatible_contract = origin == ClassKind::Interface
-                    && (*old_origin != ClassKind::Interface
-                        || old.ty == member.ty && same_parameters(old, &member));
+                    && if *old_origin == ClassKind::Interface {
+                        old.ty == member.ty && same_parameters(old, &member)
+                    } else {
+                        self.intersection_override_compatible(old, &member)
+                    };
                 if valid_trait_override || !trait_override && (inherited || compatible_contract) {
                     continue;
                 }

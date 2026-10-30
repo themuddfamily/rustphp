@@ -20,6 +20,8 @@ trait Helpers {
 }
 trait Competing { public function clash(): float {} }
 trait IllegalOverride { public function finalHelper(): string {} }
+class TypedBase { public function typed(): int {} }
+trait IncompatibleOverride { public function typed(): string {} }
 /** @template T */ trait GenericHelper { /** @return T */ public function genericValue() {} }
 interface Contract { public function contractValue(): bool; }
 "#;
@@ -226,4 +228,29 @@ fn differing_provider_scopes_do_not_cross_compose_global_callback_alternatives()
         TextSize::new(source.find("inherited").unwrap() as u32)
     )
     .is_none());
+}
+
+#[test]
+fn incompatible_contracts_and_exhausted_intersections_do_not_prove_a_winner() {
+    let db = db("<?php", None);
+    let invalid = PhpType::Intersection(vec![
+        PhpType::named("TypedBase"),
+        PhpType::named("IncompatibleOverride"),
+    ]);
+    assert!(db.member(&invalid, MemberKind::Method, "typed").is_none());
+    let over_budget = PhpType::Intersection(vec![PhpType::named("Helpers"); 66]);
+    assert!(db.members(&over_budget).is_empty());
+    let structural = PhpType::Intersection(vec![
+        PhpType::named("TestCase"),
+        PhpType::ObjectShape(vec![("field".into(), PhpType::String, false)]),
+    ]);
+    assert_eq!(
+        db.member(&structural, MemberKind::Property, "field")
+            .unwrap()
+            .ty,
+        PhpType::String
+    );
+    assert!(db
+        .member(&structural, MemberKind::Method, "inherited")
+        .is_some());
 }
