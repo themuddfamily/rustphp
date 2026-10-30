@@ -35,17 +35,17 @@ fn inferred(text: &str, needle: &str) -> PhpType {
 fn labeled_edges_skip_dead_assignments_and_reach_a_bounded_backward_fixpoint() {
     assert_eq!(
         returns("<?php function subject() {$x=1; goto done; $x='dead'; done: return $x;}"),
-        PhpType::Int
+        PhpType::IntLiteral(1)
     );
-    assert_eq!(returns("<?php function subject(bool $again) {$x=1; start: if($again) {$x='s'; goto start;} return $x;}"),PhpType::union([PhpType::Int,PhpType::String]));
+    assert_eq!(returns("<?php function subject(bool $again) {$x=1; start: if($again) {$x='s'; goto start;} return $x;}"),PhpType::union([PhpType::IntLiteral(1),PhpType::StringLiteral("s".into())]));
     assert_eq!(
         returns("<?php function subject() {again: goto again; return 1;}"),
         PhpType::Never
     );
-    assert_eq!(returns("<?php function subject() {$x=1; goto inside; if(false) {$x='dead'; inside: return $x;} return false;}"),PhpType::Int);
+    assert_eq!(returns("<?php function subject() {$x=1; goto inside; if(false) {$x='dead'; inside: return $x;} return false;}"),PhpType::IntLiteral(1));
     assert_eq!(
         returns("<?php function subject() {{$x=1; goto outside; $x='dead';} outside:return $x;}"),
-        PhpType::Int
+        PhpType::IntLiteral(1)
     );
 }
 
@@ -53,12 +53,12 @@ fn labeled_edges_skip_dead_assignments_and_reach_a_bounded_backward_fixpoint() {
 fn finally_replaces_or_resumes_return_values_without_reevaluating_them() {
     assert_eq!(
         returns("<?php function subject() {try {return 1;} finally {return 'replacement';}}"),
-        PhpType::String
+        PhpType::StringLiteral("replacement".into())
     );
-    assert_eq!(returns("<?php function subject(bool $override) {try {return 1;} finally {if($override) return 'replacement';}}"),PhpType::union([PhpType::Int,PhpType::String]));
+    assert_eq!(returns("<?php function subject(bool $override) {try {return 1;} finally {if($override) return 'replacement';}}"),PhpType::union([PhpType::IntLiteral(1),PhpType::StringLiteral("replacement".into())]));
     assert_eq!(
         returns("<?php function subject() {$x=1; try {return $x;} finally {$x='later';}}"),
-        PhpType::Int
+        PhpType::IntLiteral(1)
     );
     assert_eq!(returns("<?php class Failure extends \\Exception {} function subject(Failure $e) {try {return 1;} finally {throw $e;}}"),PhpType::Never);
     assert_eq!(
@@ -73,25 +73,25 @@ fn finally_replaces_or_resumes_return_values_without_reevaluating_them() {
 
 #[test]
 fn finally_environment_reaches_break_continue_and_multilevel_loop_edges() {
-    assert_eq!(returns("<?php function subject() {while(true) {try {break;} finally {return 'after';}} return 1;}"),PhpType::String);
-    assert_eq!(returns("<?php function subject() {do {try {continue;} finally {return 'after';}} while(true); return 1;}"),PhpType::String);
-    assert_eq!(returns("<?php function subject() {$x=0; while(true) {while(true) {try {break 2;} finally {$x='after';}} $x=false;} return $x;}"),PhpType::String);
+    assert_eq!(returns("<?php function subject() {while(true) {try {break;} finally {return 'after';}} return 1;}"),PhpType::StringLiteral("after".into()));
+    assert_eq!(returns("<?php function subject() {do {try {continue;} finally {return 'after';}} while(true); return 1;}"),PhpType::StringLiteral("after".into()));
+    assert_eq!(returns("<?php function subject() {$x=0; while(true) {while(true) {try {break 2;} finally {$x='after';}} $x=false;} return $x;}"),PhpType::StringLiteral("after".into()));
     assert_eq!(
         returns("<?php function subject() {do {$x='once'; break;} while(true); return $x;}"),
-        PhpType::String
+        PhpType::StringLiteral("once".into())
     );
     assert_eq!(
         returns("<?php function subject() {while(false) {return 'dead';} return 1;}"),
-        PhpType::Int
+        PhpType::IntLiteral(1)
     );
-    assert_eq!(returns("<?php function subject($value) {switch($value) {case 1: try {break;} finally {$x='after';} default: $x=1;} return $x;}"),PhpType::union([PhpType::Int,PhpType::String]));
+    assert_eq!(returns("<?php function subject($value) {switch($value) {case 1: try {break;} finally {$x='after';} default: $x=1;} return $x;}"),PhpType::union([PhpType::IntLiteral(1),PhpType::StringLiteral("after".into())]));
 }
 
 #[test]
 fn goto_edges_unwind_finally_and_can_be_replaced_by_finally() {
-    assert_eq!(returns("<?php function subject() {$x=1; try {goto done;} finally {$x='after';} $x=false; done:return $x;}"),PhpType::String);
-    assert_eq!(returns("<?php function subject() {try {return 1;} finally {goto local; return 2; local:return 'after';}}"),PhpType::String);
-    assert_eq!(returns("<?php class Failure extends \\Exception {} function subject(Failure $e) {try {try {goto done;} finally {throw $e;}} catch(Failure $caught) {return 'caught';} done:return 1;}"),PhpType::String);
+    assert_eq!(returns("<?php function subject() {$x=1; try {goto done;} finally {$x='after';} $x=false; done:return $x;}"),PhpType::StringLiteral("after".into()));
+    assert_eq!(returns("<?php function subject() {try {return 1;} finally {goto local; return 2; local:return 'after';}}"),PhpType::StringLiteral("after".into()));
+    assert_eq!(returns("<?php class Failure extends \\Exception {} function subject(Failure $e) {try {try {goto done;} finally {throw $e;}} catch(Failure $caught) {return 'caught';} done:return 1;}"),PhpType::StringLiteral("caught".into()));
     assert_eq!(
         returns("<?php function subject() {goto missing; return 1;}"),
         PhpType::Mixed
@@ -102,9 +102,9 @@ fn goto_edges_unwind_finally_and_can_be_replaced_by_finally() {
 fn catch_dispatch_preserves_rethrows_and_does_not_catch_sibling_handler_failures() {
     let prefix = "<?php class First extends \\Exception {} class Second extends \\Exception {} ";
     assert_eq!(returns(&format!("{prefix} function subject(First $one,Second $two) {{try {{throw $one;}} catch(First $e) {{throw $two;}} catch(Second $e) {{return 1;}}}}")),PhpType::Never);
-    assert_eq!(returns(&format!("{prefix} function subject(First $one) {{try {{throw $one;}} catch(First $e) {{return 1;}} finally {{$x='after';}}}}")),PhpType::Int);
-    assert_eq!(returns(&format!("{prefix} function subject(First $one) {{try {{try {{throw $one;}} finally {{$x='after';}}}} catch(First $e) {{return $x;}}}}")),PhpType::String);
-    assert_eq!(returns("<?php function subject() {try {return 1;} catch(Throwable $e) {return 'unreachable';}}"),PhpType::Int);
+    assert_eq!(returns(&format!("{prefix} function subject(First $one) {{try {{throw $one;}} catch(First $e) {{return 1;}} finally {{$x='after';}}}}")),PhpType::IntLiteral(1));
+    assert_eq!(returns(&format!("{prefix} function subject(First $one) {{try {{try {{throw $one;}} finally {{$x='after';}}}} catch(First $e) {{return $x;}}}}")),PhpType::StringLiteral("after".into()));
+    assert_eq!(returns("<?php function subject() {try {return 1;} catch(Throwable $e) {return 'unreachable';}}"),PhpType::IntLiteral(1));
 }
 
 #[test]
@@ -112,7 +112,7 @@ fn repeated_finally_paths_join_expression_and_completion_types() {
     let text="<?php function subject(bool $flag) {try {if($flag) {$x=1; return $x;} else {$x='s'; return $x;}} finally {$seen=$x; /*completion*/ }}";
     assert_eq!(
         inferred(text, "$x; /*completion*/"),
-        PhpType::union([PhpType::Int, PhpType::String])
+        PhpType::union([PhpType::IntLiteral(1), PhpType::StringLiteral("s".into())])
     );
     let vars = variables_at(
         &database(text),
@@ -121,7 +121,7 @@ fn repeated_finally_paths_join_expression_and_completion_types() {
     );
     assert_eq!(
         vars.into_iter().find(|(name, _)| name == "seen").unwrap().1,
-        PhpType::union([PhpType::Int, PhpType::String])
+        PhpType::union([PhpType::IntLiteral(1), PhpType::StringLiteral("s".into())])
     );
 }
 
@@ -130,16 +130,16 @@ fn abrupt_flow_preserves_compact_extract_and_separates_closure_returns() {
     let text="<?php function subject() {extract(['value'=>1]); $closure=function() {return 'closure';}; try {return compact('value');} finally {$ignored=false;}}";
     assert_eq!(
         returns(text),
-        PhpType::Shape(vec![("value".into(), PhpType::Int, false)])
+        PhpType::Shape(vec![("value".into(), PhpType::IntLiteral(1), false)])
     );
-    assert_eq!(returns("<?php function stop():never {throw new \\Exception();} function subject() {try {stop(); return 'dead';} finally {return 1;}}"),PhpType::Int);
+    assert_eq!(returns("<?php function stop():never {throw new \\Exception();} function subject() {try {stop(); return 'dead';} finally {return 1;}}"),PhpType::IntLiteral(1));
 }
 
 #[test]
 fn legal_entry_and_budget_exhaustion_are_distinguished() {
     assert_eq!(
         returns("<?php function subject() {goto inside; try {inside:return 1;} finally {}}"),
-        PhpType::Int
+        PhpType::IntLiteral(1)
     );
     let body = (0..MAX_STEPS + 1).map(|_| "$x=1;").collect::<String>();
     assert_eq!(
@@ -150,9 +150,9 @@ fn legal_entry_and_budget_exhaustion_are_distinguished() {
 
 #[test]
 fn implicit_exception_edges_use_evaluation_locals_and_stay_in_their_catch_context() {
-    assert_eq!(returns("<?php function maybe():void {} function subject() {try {$x=1; maybe(); return 0;} catch(Throwable $e) {return $x;}}"),PhpType::Int);
-    assert_eq!(returns("<?php function maybe():void {} function subject() {try {try {maybe();} catch(Throwable $e) {} return 1;} catch(Throwable $e) {return 'unreachable';}}"),PhpType::Int);
-    assert_eq!(returns("<?php function maybe():void {} function subject() {try {$callback=fn()=>maybe(); return 1;} catch(Throwable $e) {return 'unreachable';}}"),PhpType::Int);
+    assert_eq!(returns("<?php function maybe():void {} function subject() {try {$x=1; maybe(); return 0;} catch(Throwable $e) {return $x;}}"),PhpType::union([PhpType::IntLiteral(0), PhpType::IntLiteral(1)]));
+    assert_eq!(returns("<?php function maybe():void {} function subject() {try {try {maybe();} catch(Throwable $e) {} return 1;} catch(Throwable $e) {return 'unreachable';}}"),PhpType::IntLiteral(1));
+    assert_eq!(returns("<?php function maybe():void {} function subject() {try {$callback=fn()=>maybe(); return 1;} catch(Throwable $e) {return 'unreachable';}}"),PhpType::IntLiteral(1));
 }
 
 #[test]
@@ -165,11 +165,11 @@ fn parenthesized_exit_keeps_its_immediate_termination_semantics() {
 
 #[test]
 fn legal_try_catch_entries_and_cross_case_gotos_keep_their_unwind_contexts() {
-    assert_eq!(returns("<?php function subject() {$x=1; goto inside; try {$x=false; inside:return $x;} finally {$seen=true;}}"),PhpType::Int);
-    assert_eq!(returns("<?php function subject() {$x=1; goto handler; try {$x=false;} catch(Throwable $e) {handler:return $x;} finally {$seen=true;}}"),PhpType::Int);
-    assert_eq!(returns("<?php function subject() {$x=1; try {goto handler;} catch(Throwable $e) {handler:return $x;} finally {$x='later';}}"),PhpType::Int);
+    assert_eq!(returns("<?php function subject() {$x=1; goto inside; try {$x=false; inside:return $x;} finally {$seen=true;}}"),PhpType::IntLiteral(1));
+    assert_eq!(returns("<?php function subject() {$x=1; goto handler; try {$x=false;} catch(Throwable $e) {handler:return $x;} finally {$seen=true;}}"),PhpType::IntLiteral(1));
+    assert_eq!(returns("<?php function subject() {$x=1; try {goto handler;} catch(Throwable $e) {handler:return $x;} finally {$x='later';}}"),PhpType::IntLiteral(1));
     assert_eq!(returns("<?php function subject() {$x=1; try {goto handler;} catch(Throwable $e) {handler:$x='s';} finally {$x=true;} return $x;}"),PhpType::True);
-    assert_eq!(returns("<?php function subject($value) {switch($value) {case 1: goto next; case 2:$x='s'; next:return 1; default:return false;}}"),PhpType::union([PhpType::Int,PhpType::False]));
+    assert_eq!(returns("<?php function subject($value) {switch($value) {case 1: goto next; case 2:$x='s'; next:return 1; default:return false;}}"),PhpType::union([PhpType::IntLiteral(1),PhpType::False]));
     assert_eq!(returns("<?php function subject() {try {return 1;} finally {goto outside;} outside:return 'illegal';}"),PhpType::Mixed);
     assert_eq!(
         returns(
@@ -195,9 +195,12 @@ fn overridden_returns_do_not_leak_and_untyped_terminal_callees_stay_never() {
     );
     assert_eq!(
         analyzer.function(&function, Env::default()),
-        PhpType::String
+        PhpType::StringLiteral("after".into())
     );
-    assert_eq!(analyzer.out.returns, vec![PhpType::String]);
+    assert_eq!(
+        analyzer.out.returns,
+        vec![PhpType::StringLiteral("after".into())]
+    );
     assert_eq!(
         returns("<?php function spin() {again:goto again;} function subject() {spin(); return 1;}"),
         PhpType::Never
@@ -210,6 +213,6 @@ fn overridden_returns_do_not_leak_and_untyped_terminal_callees_stay_never() {
 
 #[test]
 fn catch_entry_does_not_bind_an_exception_and_can_jump_back_into_try() {
-    assert_eq!(returns("<?php function subject() {$e=1; goto handler; try {} catch(Throwable $e) {handler:return $e;}}"),PhpType::Int);
-    assert_eq!(returns("<?php function subject() {$x=1; goto handler; try {again:return $x;} catch(Throwable $e) {handler:$x='s'; goto again;} finally {$seen=true;}}"),PhpType::String);
+    assert_eq!(returns("<?php function subject() {$e=1; goto handler; try {} catch(Throwable $e) {handler:return $e;}}"),PhpType::IntLiteral(1));
+    assert_eq!(returns("<?php function subject() {$x=1; goto handler; try {again:return $x;} catch(Throwable $e) {handler:$x='s'; goto again;} finally {$seen=true;}}"),PhpType::StringLiteral("s".into()));
 }

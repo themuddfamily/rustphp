@@ -113,8 +113,11 @@ fn closures_arrows_use_real_parameter_types_captures_and_declared_results() {
     assert!(signature.params[0].by_ref);
     assert!(signature.params[1].variadic);
     assert_eq!(*signature.return_type, PhpType::String);
-    assert_eq!(ty(&db, code, "$before;"), PhpType::Int);
-    assert_eq!(ty(&db, code, "$text;"), PhpType::String);
+    assert_eq!(ty(&db, code, "$before;"), PhpType::IntLiteral(42));
+    assert_eq!(
+        ty(&db, code, "$text;"),
+        PhpType::StringLiteral("later".into())
+    );
     assert_eq!(ty(&db, code, "$unknown;"), PhpType::Mixed);
 }
 #[test]
@@ -128,7 +131,7 @@ fn union_invocation_direct_invoke_and_partial_return_are_preserved() {
     assert_eq!(ty(&db, code, "$direct;"), PhpType::String);
     assert_eq!(
         ty(&db, code, "$result;"),
-        PhpType::union([PhpType::Int, PhpType::Null])
+        PhpType::union([PhpType::IntLiteral(42), PhpType::Null])
     );
 }
 #[test]
@@ -144,7 +147,7 @@ fn first_class_functions_instance_static_and_generic_defaults_are_not_invocation
         ("$formatted;", PhpType::String),
         ("$string;", PhpType::String),
         ("$count;", PhpType::Int),
-        ("$actual;", PhpType::Int),
+        ("$actual;", PhpType::IntLiteral(42)),
         ("$default;", PhpType::String),
         ("$retained;", PhpType::String),
     ] {
