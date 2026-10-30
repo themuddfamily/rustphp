@@ -211,11 +211,7 @@ pub fn load(root: &Path, settings: &SymfonySettings, overlays: &[(PathBuf, Strin
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut graph = Graph {
         root: root.clone(),
-        env: if settings.route_environment.is_empty() {
-            "dev".into()
-        } else {
-            settings.route_environment.clone()
-        },
+        env: settings.effective_route_environment().into(),
         files: BTreeMap::new(),
         overlays: BTreeMap::new(),
         blocked: BTreeSet::new(),

@@ -20,10 +20,11 @@ pub fn configuration(
     let mut config = rustphp_project::configuration_types::php_script_config(&script);
     config.name = "Symfony runtime refresh".into();
     config.working_dir = Some(root.to_path_buf());
-    // Preserve APP_ENV exactly; an empty configured value must not select dev.
-    config
-        .env
-        .insert("APP_ENV".into(), settings.route_environment.clone());
+    // Use the same selected environment as the static route import graph.
+    config.env.insert(
+        "APP_ENV".into(),
+        settings.effective_route_environment().into(),
+    );
     let mut spec = config
         .type_options
         .clone()
@@ -201,7 +202,7 @@ mod tests {
         empty_env.route_environment.clear();
         assert_eq!(
             configuration(root, &empty_env, &["list"]).unwrap().env["APP_ENV"],
-            ""
+            "dev"
         );
     }
     #[test]

@@ -590,7 +590,9 @@ impl IdeApp {
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
                 ui.label(crate::i18n::tr_static("Routing environment"));
-                ui.text_edit_singleline(&mut settings.route_environment);
+                ui.add(
+                    egui::TextEdit::singleline(&mut settings.route_environment).hint_text("dev"),
+                );
                 ui.end_row();
                 ui.label(crate::i18n::tr_static("Routing entrypoints"));
                 let mut entrypoints = settings.route_entrypoints.join("\n");

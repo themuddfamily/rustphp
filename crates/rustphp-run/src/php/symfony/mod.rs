@@ -71,6 +71,15 @@ impl SymfonySettings {
         std::fs::write(path, json + "\n")
     }
 
+    /// Source imports and runtime commands use the same environment default.
+    pub fn effective_route_environment(&self) -> &str {
+        if self.route_environment.is_empty() {
+            "dev"
+        } else {
+            &self.route_environment
+        }
+    }
+
     pub fn console_path(&self, root: &Path) -> PathBuf {
         let path = self.console.trim();
         if path.is_empty() {
