@@ -221,6 +221,20 @@
     "app/php_console_ui.rs": [
       "Choose a PHP data source",
       "The data source changed; import again"
+    ],
+    "app/php_dev_interpreter_ui.rs": [
+      "Docker context:",
+      "Imports running containers only. Start or rebuild the environment yourself before refreshing.",
+      "Refresh running environments",
+      "Inspecting running containers…",
+      "Choose a running PHP service",
+      "Execution user (blank uses container default):",
+      "Use selected environment interpreter",
+      "Running container",
+      "Container ID:",
+      "Docker daemon endpoint:",
+      "Workspace folder in container:",
+      "full immutable 64-character ID"
     ]
   },
   "additional_keys": [

@@ -2889,5 +2889,17 @@
   "Debugger engine:": "Moteur de débogage :",
   "Auto (detected debugger)": "Automatique (débogueur détecté)",
   "Choose a PHP data source": "Choisir une source de données PHP",
-  "The data source changed; import again": "La source de données a changé ; relancez l’import"
+  "The data source changed; import again": "La source de données a changé ; relancez l’import",
+  "Docker context:": "Contexte Docker :",
+  "Imports running containers only. Start or rebuild the environment yourself before refreshing.": "Importe uniquement les conteneurs en cours d’exécution. Démarrez ou reconstruisez l’environnement avant d’actualiser.",
+  "Refresh running environments": "Actualiser les environnements en cours",
+  "Inspecting running containers…": "Inspection des conteneurs en cours…",
+  "Choose a running PHP service": "Choisir un service PHP en cours d’exécution",
+  "Execution user (blank uses container default):": "Utilisateur d’exécution (vide : utilisateur par défaut du conteneur) :",
+  "Use selected environment interpreter": "Utiliser l’interpréteur de l’environnement sélectionné",
+  "Running container": "Conteneur en cours d’exécution",
+  "Container ID:": "Identifiant du conteneur :",
+  "Docker daemon endpoint:": "Adresse du démon Docker :",
+  "Workspace folder in container:": "Dossier de travail dans le conteneur :",
+  "full immutable 64-character ID": "identifiant complet et immuable de 64 caractères"
 }

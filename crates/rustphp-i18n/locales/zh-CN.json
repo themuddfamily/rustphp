@@ -2861,5 +2861,17 @@
   "Debugger engine:": "调试引擎：",
   "Auto (detected debugger)": "自动（检测到的调试器）",
   "Choose a PHP data source": "选择 PHP 数据源",
-  "The data source changed; import again": "数据源已更改，请重新导入"
+  "The data source changed; import again": "数据源已更改，请重新导入",
+  "Docker context:": "Docker 上下文：",
+  "Imports running containers only. Start or rebuild the environment yourself before refreshing.": "仅导入正在运行的容器。刷新前请自行启动或重新构建环境。",
+  "Refresh running environments": "刷新运行中的环境",
+  "Inspecting running containers…": "正在检查运行中的容器…",
+  "Choose a running PHP service": "选择运行中的 PHP 服务",
+  "Execution user (blank uses container default):": "执行用户（留空则使用容器默认值）：",
+  "Use selected environment interpreter": "使用所选环境的解释器",
+  "Running container": "运行中的容器",
+  "Container ID:": "容器 ID：",
+  "Docker daemon endpoint:": "Docker 守护进程端点：",
+  "Workspace folder in container:": "容器内的工作区文件夹：",
+  "full immutable 64-character ID": "完整且不可变的 64 字符 ID"
 }

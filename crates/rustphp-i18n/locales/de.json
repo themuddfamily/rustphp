@@ -2875,5 +2875,17 @@
   "Debugger engine:": "Debugger-Engine:",
   "Auto (detected debugger)": "Automatisch (erkannter Debugger)",
   "Choose a PHP data source": "PHP-Datenquelle auswählen",
-  "The data source changed; import again": "Die Datenquelle wurde geändert; erneut importieren"
+  "The data source changed; import again": "Die Datenquelle wurde geändert; erneut importieren",
+  "Docker context:": "Docker-Kontext:",
+  "Imports running containers only. Start or rebuild the environment yourself before refreshing.": "Importiert nur laufende Container. Starten oder erstellen Sie die Umgebung neu, bevor Sie aktualisieren.",
+  "Refresh running environments": "Laufende Umgebungen aktualisieren",
+  "Inspecting running containers…": "Laufende Container werden geprüft…",
+  "Choose a running PHP service": "Laufenden PHP-Dienst auswählen",
+  "Execution user (blank uses container default):": "Ausführungsbenutzer (leer: Container-Standard):",
+  "Use selected environment interpreter": "Ausgewählten Umgebungsinterpreter verwenden",
+  "Running container": "Laufender Container",
+  "Container ID:": "Container-ID:",
+  "Docker daemon endpoint:": "Endpunkt des Docker-Daemons:",
+  "Workspace folder in container:": "Arbeitsverzeichnis im Container:",
+  "full immutable 64-character ID": "vollständige unveränderliche ID mit 64 Zeichen"
 }
