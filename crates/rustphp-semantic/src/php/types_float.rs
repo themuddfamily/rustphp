@@ -13,7 +13,7 @@ impl FloatValue {
     /// NaN has no self-equal PHP literal value; callers retain broad `float`.
     /// Infinite numeric literals are valid PHP and retain their sign.
     pub fn new(value: f64) -> Option<Self> {
-        (!value.is_nan()).then(|| Self(value.to_bits()))
+        (!value.is_nan()).then_some(Self(value.to_bits()))
     }
     pub fn value(self) -> f64 {
         f64::from_bits(self.0)
@@ -32,13 +32,13 @@ impl FloatValue {
         self.value() == other.value()
     }
     /// Only a proven, portable float-to-integer conversion may become an exact
-    /// array key. Out-of-range/NaN/infinite conversions remain unknown.
+    /// array key within the model's signed 64-bit range. Out-of-range and
+    /// infinite conversions remain unknown.
     pub fn integer_key(self) -> Option<i64> {
         let value = self.value().trunc();
         (value.is_finite()
-            && value >= -9_223_372_036_854_775_808.0
-            && value < 9_223_372_036_854_775_808.0)
-            .then(|| value as i64)
+            && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&value))
+        .then_some(value as i64)
     }
     /// Arithmetic on already-known float operands. Do not fold PHP division
     /// by zero into IEEE infinity: PHP raises an exception for `/`.
@@ -169,7 +169,7 @@ mod tests {
     #[test]
     fn parses_real_php_literals_and_rejects_non_numeric_or_broken_separator_forms() {
         for (source, expected) in [
-            ("3.14", 3.14),
+            ("3.14", 314.0 / 100.0),
             (".5", 0.5),
             ("1.", 1.0),
             ("-2.5e+2", -250.0),
@@ -192,7 +192,7 @@ mod tests {
             -0.0,
             1.0,
             -1.0,
-            3.14,
+            3.125,
             f64::MIN_POSITIVE,
             f64::from_bits(1),
             f64::MAX,
