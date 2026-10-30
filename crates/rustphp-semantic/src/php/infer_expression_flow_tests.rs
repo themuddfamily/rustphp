@@ -319,3 +319,45 @@ fn builtin_exception_path_preserves_argument_effects_without_definite_success_wr
         Some(&PhpType::Mixed)
     );
 }
+
+#[test]
+fn match_true_predicates_refine_selected_operands_and_remaining_defaults() {
+    assert_eq!(returns("<?php function subject(int|string $value){return match(true){is_int($value)=>$value,default=>throw new Boom()};}"), PhpType::Int);
+    assert_eq!(returns("<?php function subject(int|string $value){return match(true){is_int($value)=>throw new Boom(),default=>$value};}"), PhpType::String);
+    assert_eq!(returns("<?php function subject(int|string|null $value){return match(true){is_int($value),is_string($value)=>$value,default=>throw new Boom()};}"), PhpType::union([PhpType::Int,PhpType::String]));
+    assert_eq!(returns("<?php function subject(int|string|null $value){return match(true){!is_null($value)&&(is_int($value)||is_string($value))=>$value,default=>throw new Boom()};}"), PhpType::union([PhpType::Int,PhpType::String]));
+    assert_eq!(returns("<?php function subject(?int $value){return match(true){isset($value)=>$value,default=>throw new Boom()};}"), PhpType::Int);
+    assert_eq!(returns("<?php class Item{} function subject(Item|string $value){return match(true){$value instanceof Item=>$value,default=>throw new Boom()};}"), PhpType::named("Item"));
+}
+
+#[test]
+fn match_true_preserves_strictness_unknowns_and_lazy_predicate_effects() {
+    let (ty, env, _, _) = expression(
+        "<?php match(true){1=>($wrong=1),'yes'=>($wrong=2),default=>($right=3)};",
+        Env::default(),
+    );
+    assert_eq!(ty, PhpType::IntLiteral(3));
+    assert!(!env.contains_key("wrong"));
+    assert_eq!(env.get("right"), Some(&PhpType::IntLiteral(3)));
+    assert_eq!(returns("<?php function subject(int|string $value,$condition){return match(true){$condition=>$value,default=>throw new Boom()};}"),PhpType::union([PhpType::Int,PhpType::String]));
+    let mut input = Env::default();
+    input.insert("count".into(), PhpType::IntLiteral(0));
+    let (ty, env, edges, _) = expression("<?php match(true){(++$count===1)=>($chosen=$count),(++$count===2)=>($wrong=1),default=>($wrong=2)};",input);
+    assert_eq!(ty, PhpType::IntLiteral(1));
+    assert_eq!(env.get("count"), Some(&PhpType::IntLiteral(1)));
+    assert!(!env.contains_key("wrong"));
+    assert!(edges.is_empty());
+    let (ty, env, edges, _) = expression(
+        "<?php match(true){throw new Boom()=>($wrong=1),default=>($wrong=2)};",
+        Env::default(),
+    );
+    assert_eq!(ty, PhpType::Never);
+    assert!(!env.contains_key("wrong"));
+    assert!(!edges.is_empty());
+}
+
+#[test]
+fn match_true_does_not_restore_predicate_facts_over_later_mutations_or_shadowed_helpers() {
+    assert_eq!(returns("<?php function subject(int|string $value){return match(true){is_int($value)&&(($value='changed')==='changed')=>$value,default=>throw new Boom()};}"),PhpType::StringLiteral("changed".into()));
+    assert_eq!(returns("<?php function is_int($value):bool{return true;}function subject(int|string $value){return match(true){is_int($value)=>$value,default=>throw new Boom()};}"),PhpType::union([PhpType::Int,PhpType::String]));
+}

@@ -340,6 +340,96 @@ impl Analyzer<'_> {
         }
         PhpType::union(types)
     }
+    fn match_predicate_call_is_pure(&self, call: &PhpSyntaxNode) -> bool {
+        let Some(name) = call_name(call) else {
+            return false;
+        };
+        let candidates = self
+            .names
+            .resolve_function_or_constant(&name, NameRole::Function);
+        let selected = self.db.first_function(&candidates);
+        if selected
+            .as_ref()
+            .is_some_and(|function| !symbols::runtime(&function.location.path))
+        {
+            return false;
+        }
+        let Some(name) = selected
+            .as_ref()
+            .map(|function| function.fqn.as_str())
+            .or_else(|| candidates.last().map(String::as_str))
+        else {
+            return false;
+        };
+        matches!(
+            name.trim_start_matches('\\').to_ascii_lowercase().as_str(),
+            "is_int"
+                | "is_integer"
+                | "is_long"
+                | "is_string"
+                | "is_float"
+                | "is_double"
+                | "is_real"
+                | "is_bool"
+                | "is_null"
+                | "is_array"
+                | "is_object"
+                | "is_numeric"
+                | "is_callable"
+                | "is_iterable"
+                | "is_resource"
+                | "array_is_list"
+                | "count"
+                | "sizeof"
+        )
+    }
+    fn match_predicate_paths(&mut self, condition: &PhpSyntaxNode, env: &Env) -> (Env, Env) {
+        // The predicate has already executed. Reapplying a pre-write test after
+        // a nested assignment/increment could invent stale facts. Keep its
+        // actual effects while withholding only that additional narrowing.
+        if condition.descendants().any(|node| {
+            matches!(
+                kind(&node),
+                Some(
+                    N::AssignExpr
+                        | N::PostfixExpr
+                        | N::MethodCall
+                        | N::NullsafeMethodCall
+                        | N::StaticCall
+                        | N::NewExpr
+                )
+            ) || kind(&node) == Some(N::FuncCall) && !self.match_predicate_call_is_pure(&node)
+                || kind(&node) == Some(N::PrefixExpr)
+                    && ast::significant_tokens(&node)
+                        .any(|token| matches!(token.kind().token(), Some(T::Inc | T::Dec)))
+        }) {
+            return (env.clone(), env.clone());
+        }
+        // Narrowing helpers may inspect subexpressions. Reuse their evaluated
+        // values instead of evaluating any predicate operand a second time.
+        let saved = condition
+            .descendants()
+            .filter_map(|node| {
+                let key = key(&node);
+                self.evaluated.get(&key).map(|(_, ty)| (key, ty.clone()))
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|(key, ty)| {
+                let previous = self.cached_expressions.insert(key, ty);
+                (key, previous)
+            })
+            .collect::<Vec<_>>();
+        let paths = self.narrow(condition, env.clone());
+        for (key, previous) in saved {
+            if let Some(previous) = previous {
+                self.cached_expressions.insert(key, previous);
+            } else {
+                self.cached_expressions.remove(&key);
+            }
+        }
+        paths
+    }
     pub(super) fn match_expression(&mut self, node: &PhpSyntaxNode, env: &mut Env) -> PhpType {
         let Some(expression) = ast::MatchExpr::cast(node.clone()) else {
             return PhpType::Mixed;
@@ -351,6 +441,7 @@ impl Analyzer<'_> {
         if subject_type == PhpType::Never {
             return PhpType::Never;
         }
+        let match_true = subject_type == PhpType::True;
         let mut remaining = Some((subject_type, env.clone()));
         let mut default = None;
         let mut exits = Vec::new();
@@ -384,10 +475,22 @@ impl Analyzer<'_> {
                         }
                     }
                 }
+                // Strict match(true) accepts only boolean true, not arbitrary
+                // truthy values. Boolean predicates can additionally refine
+                // their operands on both the chosen and remaining paths.
+                let predicate = match_true
+                    && compared
+                        .members()
+                        .iter()
+                        .all(|ty| matches!(ty, PhpType::Bool | PhpType::True | PhpType::False));
+                let narrowed =
+                    predicate.then(|| self.match_predicate_paths(condition.syntax(), &pending));
                 let yes = PhpType::union(matched);
                 let no = PhpType::union(unmatched);
                 if yes != PhpType::Never {
-                    let mut branch = pending.clone();
+                    let mut branch = narrowed
+                        .as_ref()
+                        .map_or_else(|| pending.clone(), |(yes, _)| yes.clone());
                     if let Some(place) = place_key(&subject) {
                         branch.refine(place, yes);
                     }
@@ -398,6 +501,9 @@ impl Analyzer<'_> {
                     }
                 }
                 if no != PhpType::Never {
+                    if let Some((_, no)) = narrowed {
+                        pending = no;
+                    }
                     if let Some(place) = place_key(&subject) {
                         pending.refine(place, no.clone());
                     }
