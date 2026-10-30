@@ -286,3 +286,13 @@ fn anonymous_interface_implementation_completion_uses_legal_named_contracts() {
     assert!(item.insert.contains("string"));
     assert!(!item.insert.contains('\0'));
 }
+
+#[test]
+fn anonymous_first_class_callables_keep_receiver_identity_and_trait_property_types() {
+    let code = format!("{CODE}\n$reader=$value->raw(...);$read=$reader();$read;\n$traitReader=$value->traitRead(...);$traitRead=$traitReader();$traitRead;\n$factory=$value->same(...);$created=$factory();$created;\n");
+    let db = db(&code);
+    assert_eq!(ty(&db, &code, "$read;"), P::String);
+    assert_eq!(ty(&db, &code, "$traitRead;"), P::String);
+    let original = ty(&db, &code, "$value;");
+    assert_eq!(ty(&db, &code, "$created;"), original);
+}
