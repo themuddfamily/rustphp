@@ -4,7 +4,7 @@
 //! `Route::group([...], …)`, controller groups and route files required
 //! inside groups, read from the source without running the application.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rustphp_core::TextRange;
@@ -12,6 +12,32 @@ use rustphp_syntax::php::PhpTokenKind as T;
 
 use super::arrays::{parse_array, Value};
 use super::{Imports, Toks};
+
+#[path = "route_attributes.rs"]
+mod attributes;
+
+/// Source-only collection controls. An unknown level does not assert a runtime version.
+#[derive(Clone, Debug, Default)]
+pub struct AttributeRouteOptions {
+    pub php_level: Option<(u8, u8)>,
+}
+
+/// Contracts and physical locations supplied by an attribute-route provider.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RouteDetails {
+    pub domain: Option<String>,
+    pub wheres: BTreeMap<String, String>,
+    pub defaults: BTreeMap<String, serde_json::Value>,
+    pub excluded_middleware: Vec<String>,
+    pub scope_bindings: Option<bool>,
+    pub with_trashed: bool,
+    pub fallback: bool,
+    pub controller_location: Option<crate::php::model::Location>,
+    pub method_location: Option<crate::php::model::Location>,
+    pub attribute_location: Option<crate::php::model::Location>,
+    pub provider: Option<String>,
+    pub provider_version: Option<String>,
+}
 
 /// A registered route.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +57,7 @@ pub struct Route {
     pub range: TextRange,
     /// 0-based line of `range`.
     pub line: usize,
+    pub details: RouteDetails,
 }
 
 impl Route {
@@ -456,6 +483,7 @@ impl Scan<'_> {
             file: self.file.clone(),
             range: uri_range,
             line: 0,
+            details: RouteDetails::default(),
         };
         for m in modifiers {
             let margs = self.t.args(m.open);
@@ -561,6 +589,7 @@ impl Scan<'_> {
                 file: self.file.clone(),
                 range,
                 line,
+                details: RouteDetails::default(),
             });
         }
     }
@@ -606,6 +635,15 @@ pub fn project_routes(root: &Path) -> Vec<Route> {
 pub fn project_routes_with_sources(
     root: &Path,
     overlays: &std::collections::BTreeMap<PathBuf, std::sync::Arc<str>>,
+) -> Vec<Route> {
+    project_routes_with_options(root, overlays, &AttributeRouteOptions::default())
+}
+
+/// Captures plain and installed attribute-provider routes from the same bounded reader.
+pub fn project_routes_with_options(
+    root: &Path,
+    overlays: &BTreeMap<PathBuf, std::sync::Arc<str>>,
+    options: &AttributeRouteOptions,
 ) -> Vec<Route> {
     let overlays: std::collections::BTreeMap<_, _> = overlays
         .iter()
@@ -697,7 +735,7 @@ pub fn project_routes_with_sources(
         for (file, ctx) in pending {
             visits += 1;
             if visits > 4096 {
-                return out;
+                break;
             }
             let file = normalize(&file);
             let Some(src) = read(&file) else {
@@ -710,6 +748,7 @@ pub fn project_routes_with_sources(
         pending = next;
         depth += 1;
     }
+    out.extend(attributes::collect(root, &overlays, options, &mut read));
     out
 }
 
