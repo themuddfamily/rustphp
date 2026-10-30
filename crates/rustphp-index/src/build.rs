@@ -14,7 +14,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::extract::{extract, FileSymbols};
+#[cfg(feature = "python")]
+use crate::extract::extract;
+use crate::extract::FileSymbols;
 use crate::hash::ContentHash;
 use crate::index::{
     FileStamp, IndexBuilder, IndexMeta, Root, RootKind, SymbolIndex, FILE_EXTENSION,
@@ -176,6 +178,7 @@ const MAX_DEPTH: usize = 24;
 /// At most this many files per root are listed.
 pub const MAX_FILES_PER_ROOT: usize = 200_000;
 
+#[cfg(feature = "python")]
 fn is_identifier(s: &str) -> bool {
     let mut chars = s.chars();
     matches!(chars.next(), Some(c) if c == '_' || c.is_alphabetic())
@@ -259,6 +262,7 @@ fn walk_dir(
 }
 
 /// `_ssl` for `_ssl.cpython-312-x86_64-linux-gnu.so`, `mod` for `mod.pyd`.
+#[cfg(feature = "python")]
 fn extension_module_stem(file_name: &str) -> Option<&str> {
     if !(file_name.ends_with(".so") || file_name.ends_with(".pyd")) {
         return None;
@@ -271,6 +275,7 @@ fn extension_module_stem(file_name: &str) -> Option<&str> {
 /// `pkg/sub/mod.py` → `pkg.sub.mod`, `pkg/__init__.pyi` → `pkg`,
 /// `_ssl.cpython-312-x86_64-linux-gnu.so` → `_ssl`, `foo-stubs/x.pyi` →
 /// `foo.x`. Empty when some part is not an identifier.
+#[cfg(feature = "python")]
 pub fn module_name(rel: &str) -> String {
     let mut parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
     let Some(last) = parts.pop() else {
@@ -305,6 +310,12 @@ pub fn module_name(rel: &str) -> String {
         out.push(stem);
     }
     out.join(".")
+}
+
+/// Python module-path interpretation is unavailable in PHP-only builds.
+#[cfg(not(feature = "python"))]
+pub fn module_name(_rel: &str) -> String {
+    String::new()
 }
 
 fn mtime_ns(meta: &std::fs::Metadata) -> i64 {
@@ -361,6 +372,9 @@ struct Outcome {
 /// returns the new index, or `None` when `old` is still up to date. `files`
 /// lists what to index (see [`walk_library_roots`]; a project passes its own
 /// file list).
+/// Without Python this compatibility index refreshes file/hash metadata only;
+/// no Python symbols, encodings or extension-module names are interpreted.
+/// Native PHP declaration indexing is provided by `php::PhpIndex`.
 pub fn refresh(
     old: Option<&SymbolIndex>,
     meta: IndexMeta,
@@ -585,7 +599,9 @@ fn process(
         return skip();
     }
     let (size, mtime) = (meta.len(), mtime_ns(&meta));
+    #[cfg(feature = "python")]
     let name = rel.rsplit('/').next().unwrap_or(rel);
+    #[cfg(feature = "python")]
     if extension_module_stem(name).is_some() && !name.ends_with(".py") {
         return Outcome {
             size,
@@ -649,77 +665,103 @@ fn process(
     let hash = ContentHash::of(&bytes);
     // The size may have changed between the stat and the read.
     let size = bytes.len() as u64;
-    let text = match rustphp_text::Encoding::decode_python_source(&bytes) {
-        Ok(text) => text,
-        Err(error) => {
-            log::warn!("index: cannot decode {}: {error}", path.display());
-            return Outcome {
-                how: How::EncodingError(error.to_string()),
-                ..skip()
-            };
+    #[cfg(not(feature = "python"))]
+    {
+        let _ = (rel, old_by_hash, shared);
+        let how = if let Some((_, old)) =
+            previous.filter(|(_, old)| old.sym_len == 0 && old.hash == hash)
+        {
+            if old.size == size && old.mtime_ns == mtime {
+                How::Unchanged
+            } else {
+                How::Rehashed
+            }
+        } else {
+            How::Rehashed
+        };
+        return Outcome {
+            size,
+            mtime_ns: mtime,
+            hash,
+            payload: Payload::Bare { extension: false },
+            how,
+        };
+    }
+    #[cfg(feature = "python")]
+    {
+        let text = match rustphp_text::Encoding::decode_python_source(&bytes) {
+            Ok(text) => text,
+            Err(error) => {
+                log::warn!("index: cannot decode {}: {error}", path.display());
+                return Outcome {
+                    how: How::EncodingError(error.to_string()),
+                    ..skip()
+                };
+            }
+        };
+        // Older index entries were extracted as UTF-8. Re-extract transcoded
+        // sources rather than reusing their raw-byte hash with different text.
+        let previous = previous.filter(|_| text.as_bytes() == bytes);
+        let old_by_hash = if text.as_bytes() == bytes {
+            old_by_hash
+        } else {
+            &FxHashMap::default()
+        };
+        if let Some((j, f)) = previous {
+            if f.hash == hash {
+                return Outcome {
+                    size,
+                    mtime_ns: mtime,
+                    hash,
+                    payload: Payload::Old(j),
+                    how: if f.size == size && f.mtime_ns == mtime {
+                        How::Unchanged
+                    } else {
+                        How::Rehashed
+                    },
+                };
+            }
         }
-    };
-    // Older index entries were extracted as UTF-8. Re-extract transcoded
-    // sources rather than reusing their raw-byte hash with different text.
-    let previous = previous.filter(|_| text.as_bytes() == bytes);
-    let old_by_hash = if text.as_bytes() == bytes {
-        old_by_hash
-    } else {
-        &FxHashMap::default()
-    };
-    if let Some((j, f)) = previous {
-        if f.hash == hash {
+        if let Some(&j) = old_by_hash.get(&hash) {
             return Outcome {
                 size,
                 mtime_ns: mtime,
                 hash,
                 payload: Payload::Old(j),
-                how: if f.size == size && f.mtime_ns == mtime {
-                    How::Unchanged
-                } else {
-                    How::Rehashed
-                },
+                how: How::Reused,
             };
         }
-    }
-    if let Some(&j) = old_by_hash.get(&hash) {
-        return Outcome {
+        for (k, map) in shared
+            .iter()
+            .enumerate()
+            .filter(|_| text.as_bytes() == bytes)
+        {
+            if let Some(&j) = map.get(&hash) {
+                return Outcome {
+                    size,
+                    mtime_ns: mtime,
+                    hash,
+                    payload: Payload::Shared(k, j),
+                    how: How::Shared,
+                };
+            }
+        }
+        // A parser bug must not take the IDE down: such a file gets no symbols.
+        let symbols =
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| extract(&text))) {
+                Ok(s) => s,
+                Err(_) => {
+                    log::warn!("index: extracting symbols from {} panicked", path.display());
+                    FileSymbols::default()
+                }
+            };
+        Outcome {
             size,
             mtime_ns: mtime,
             hash,
-            payload: Payload::Old(j),
-            how: How::Reused,
-        };
-    }
-    for (k, map) in shared
-        .iter()
-        .enumerate()
-        .filter(|_| text.as_bytes() == bytes)
-    {
-        if let Some(&j) = map.get(&hash) {
-            return Outcome {
-                size,
-                mtime_ns: mtime,
-                hash,
-                payload: Payload::Shared(k, j),
-                how: How::Shared,
-            };
+            payload: Payload::Fresh(symbols),
+            how: How::Parsed,
         }
-    }
-    // A parser bug must not take the IDE down: such a file gets no symbols.
-    let symbols = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| extract(&text))) {
-        Ok(s) => s,
-        Err(_) => {
-            log::warn!("index: extracting symbols from {} panicked", path.display());
-            FileSymbols::default()
-        }
-    };
-    Outcome {
-        size,
-        mtime_ns: mtime,
-        hash,
-        payload: Payload::Fresh(symbols),
-        how: How::Parsed,
     }
 }
 
@@ -899,6 +941,7 @@ mod tests {
         assert!(updated.class("App\\RenamedModel", &filter).is_some());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn module_names() {
         assert_eq!(module_name("pkg/sub/mod.py"), "pkg.sub.mod");
