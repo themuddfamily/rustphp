@@ -602,8 +602,8 @@ impl Evaluation<'_> {
         if matches!((value, target), (P::Bool, P::True | P::False)) {
             return None;
         }
-        if value.integer_bounds().is_some() && matches!(target, P::Float)
-            || matches!(value, P::Float) && target.integer_bounds().is_some()
+        if value.integer_bounds().is_some() && matches!(target.base_type(), P::Float)
+            || matches!(value.base_type(), P::Float) && target.integer_bounds().is_some()
         {
             return Some(false);
         }
@@ -979,6 +979,24 @@ impl Evaluation<'_> {
                             self.constant_value(&constant.location, None, context, depth + 1)
                         }),
                 }
+            }
+            Some(N::BinaryExpr) => {
+                let Some(expression) = ast::BinaryExpr::cast(node.clone()) else {
+                    return PhpType::Mixed;
+                };
+                let left = expression.left().map_or(PhpType::Mixed, |e| {
+                    self.expression(e.syntax(), names, context, depth + 1)
+                });
+                let right = expression.right().map_or(PhpType::Mixed, |e| {
+                    self.expression(e.syntax(), names, context, depth + 1)
+                });
+                expression
+                    .op()
+                    .and_then(|op| crate::php::types::float_operation(&left, op.text(), &right))
+                    .unwrap_or_else(|| {
+                        ast::Expr::cast(node.clone())
+                            .map_or(PhpType::Mixed, |e| model::literal_type(&e))
+                    })
             }
             Some(N::ArrayExpr) => {
                 let mut facts = crate::php::types::ArrayFacts::empty();

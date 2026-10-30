@@ -4,7 +4,86 @@
 //!
 //! PHPDoc float values: https://phpstan.org/writing-php-code/phpdoc-types
 //! and https://psalm.dev/docs/annotating_code/type_syntax/value_types/ .
+use super::PhpType;
+
+pub fn float_operation(left: &PhpType, operator: &str, right: &PhpType) -> Option<PhpType> {
+    use PhpType as P;
+    if !matches!(left, P::FloatLiteral(_)) && !matches!(right, P::FloatLiteral(_)) {
+        return None;
+    }
+    let number = |ty: &P| match ty {
+        P::FloatLiteral(value) => Some(*value),
+        P::IntLiteral(value) => FloatValue::new(*value as f64),
+        _ => None,
+    };
+    let (a, b) = (number(left)?, number(right)?);
+    if matches!(operator, "===" | "!==")
+        && (matches!(left, P::IntLiteral(_)) || matches!(right, P::IntLiteral(_)))
+    {
+        return Some(if operator == "!==" { P::True } else { P::False });
+    }
+    if let Some(result) = a.compare(operator, b) {
+        return Some(if result { P::True } else { P::False });
+    }
+    if !matches!(operator, "+" | "-" | "*" | "/" | "**") {
+        return None;
+    }
+    Some(a.binary(operator, b).map_or(P::Float, P::FloatLiteral))
+}
 use std::{cmp::Ordering, fmt};
+
+pub(super) fn same_literal(left: &PhpType, right: &PhpType) -> bool {
+    matches!((left, right), (PhpType::FloatLiteral(a), PhpType::FloatLiteral(b)) if a.php_equal(*b))
+}
+pub(super) fn compatible(value: &PhpType, target: &PhpType) -> Option<bool> {
+    use PhpType as P;
+    match (value, target) {
+        (P::FloatLiteral(a), P::FloatLiteral(b)) => Some(a.php_equal(*b)),
+        (P::FloatLiteral(_), P::Float) => Some(true),
+        (P::Float, P::FloatLiteral(_)) => Some(false),
+        (P::IntLiteral(value), P::FloatLiteral(target)) => Some(*value as f64 == target.value()),
+        (P::Int | P::IntRange { .. }, P::FloatLiteral(_)) => Some(false),
+        _ => None,
+    }
+}
+pub(super) fn disjoint(value: &PhpType, target: &PhpType) -> Option<bool> {
+    use PhpType as P;
+    match (value, target) {
+        (P::FloatLiteral(a), P::FloatLiteral(b)) => Some(!a.php_equal(*b)),
+        (P::FloatLiteral(_), P::Float) | (P::Float, P::FloatLiteral(_)) => Some(false),
+        (P::FloatLiteral(_), other) | (other, P::FloatLiteral(_))
+            if matches!(
+                other.base_type(),
+                P::Int | P::String | P::Bool | P::True | P::False | P::Null
+            ) =>
+        {
+            Some(true)
+        }
+        _ => None,
+    }
+}
+pub(super) fn intersect(value: &PhpType, literal: &PhpType) -> Option<PhpType> {
+    use PhpType as P;
+    let P::FloatLiteral(wanted) = literal else {
+        return None;
+    };
+    match value {
+        P::FloatLiteral(actual) => Some(if actual.php_equal(*wanted) {
+            value.clone()
+        } else {
+            P::Never
+        }),
+        P::Float | P::Mixed => Some(if wanted.is_zero() {
+            P::union([
+                P::FloatLiteral(FloatValue::new(0.0).unwrap()),
+                P::FloatLiteral(FloatValue::new(-0.0).unwrap()),
+            ])
+        } else {
+            literal.clone()
+        }),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FloatValue(u64);

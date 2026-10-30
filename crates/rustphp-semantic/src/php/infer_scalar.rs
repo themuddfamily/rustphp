@@ -18,13 +18,15 @@ impl Analyzer<'_> {
         let current = self.place_type(place, &key, env);
         let (yes, no) = match operator {
             T::IsIdentical | T::IsNotIdentical | T::IsEqual | T::IsNotEqual
-                if matches!(literal, PhpType::IntLiteral(_) | PhpType::StringLiteral(_))
-                    && (matches!(operator, T::IsIdentical | T::IsNotIdentical)
-                        || matches!(literal, PhpType::IntLiteral(_))
-                            && current
-                                .members()
-                                .iter()
-                                .all(|t| t.integer_bounds().is_some())) =>
+                if matches!(
+                    literal,
+                    PhpType::IntLiteral(_) | PhpType::FloatLiteral(_) | PhpType::StringLiteral(_)
+                ) && (matches!(operator, T::IsIdentical | T::IsNotIdentical)
+                    || matches!(literal, PhpType::IntLiteral(_))
+                        && current
+                            .members()
+                            .iter()
+                            .all(|t| t.integer_bounds().is_some())) =>
             {
                 let yes = current.intersect_literal(&literal);
                 let no = current.excluding_literal(&literal);
@@ -124,4 +126,27 @@ pub(super) fn integer_arithmetic(a: &PhpType, b: &PhpType, operator: T) -> Optio
         results.push(PhpType::Float);
     }
     Some(PhpType::union(results))
+}
+
+pub(super) fn float_arithmetic(a: &PhpType, b: &PhpType, operator: T) -> Option<PhpType> {
+    if !matches!(a, PhpType::FloatLiteral(_)) && !matches!(b, PhpType::FloatLiteral(_)) {
+        return None;
+    }
+    let op = match operator {
+        T::Plus => "+",
+        T::Minus => "-",
+        T::Star => "*",
+        T::Slash => "/",
+        T::Pow => "**",
+        T::IsIdentical => "===",
+        T::IsNotIdentical => "!==",
+        T::IsEqual => "==",
+        T::IsNotEqual => "!=",
+        T::Lt => "<",
+        T::Gt => ">",
+        T::IsSmallerOrEqual => "<=",
+        T::IsGreaterOrEqual => ">=",
+        _ => return None,
+    };
+    super::super::types::float_operation(a, op, b)
 }

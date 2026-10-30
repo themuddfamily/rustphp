@@ -224,7 +224,9 @@ pub fn literal_type(expr: &Expr) -> PhpType {
                 || PhpType::union([PhpType::Int, PhpType::Float]),
                 PhpType::IntLiteral,
             ),
-            Some(ast::LiteralKind::Float) => PhpType::Float,
+            Some(ast::LiteralKind::Float) => {
+                super::types::parse_float(&l.text()).map_or(PhpType::Float, PhpType::FloatLiteral)
+            }
             Some(ast::LiteralKind::String) => super::types::decode_string(&l.text())
                 .map_or(PhpType::String, PhpType::string_literal),
             Some(ast::LiteralKind::MagicConstant) => {

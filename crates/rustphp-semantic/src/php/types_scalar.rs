@@ -11,6 +11,7 @@ impl PhpType {
                 Self::array(sub(&key), sub(&value))
             }
             Self::IntLiteral(_) | Self::IntRange { .. } => Self::Int,
+            Self::FloatLiteral(_) => Self::Float,
             Self::Dependent(operator) => operator
                 .reduce()
                 .map_or_else(|| operator.unresolved_base(), |t| t.base_type()),
@@ -90,6 +91,7 @@ impl PhpType {
                 self.restrict_count(1, None)
             }
             Self::Null | Self::False | Self::Void => Self::Never,
+            Self::FloatLiteral(value) if !value.truthy() => Self::Never,
             Self::Bool => Self::True,
             Self::StringLiteral(value) if value.is_empty() || value == "0" => Self::Never,
             Self::String | Self::NonEmptyString => Self::NonFalsyString,
@@ -118,12 +120,23 @@ impl PhpType {
             Self::StringLiteral(value) if value.is_empty() || value == "0" => self.clone(),
             Self::StringLiteral(_) => Self::Never,
             _ if self.integer_bounds().is_some() => self.restrict_integer(Some(0), Some(0)),
-            Self::Float => self.clone(),
+            Self::Float => Self::union([
+                Self::FloatLiteral(super::FloatValue::new(0.0).unwrap()),
+                Self::FloatLiteral(super::FloatValue::new(-0.0).unwrap()),
+            ]),
+            Self::FloatLiteral(value) => {
+                if value.truthy() {
+                    Self::Never
+                } else {
+                    self.clone()
+                }
+            }
             _ => Self::Never,
         }
     }
     pub fn negate_integer(&self) -> Self {
         match self {
+            Self::FloatLiteral(value) => Self::FloatLiteral(value.negated()),
             Self::IntLiteral(value) => value.checked_neg().map_or(Self::Float, Self::IntLiteral),
             Self::IntRange { min, .. } if min.is_none() || *min == Some(i64::MIN) => {
                 Self::union([Self::Int, Self::Float])
@@ -176,6 +189,9 @@ pub fn scalar_compatible(value: &PhpType, target: &PhpType) -> Option<bool> {
         }
         return known.then_some(false);
     }
+    if let Some(relation) = super::floating::compatible(value, target) {
+        return Some(relation);
+    }
     if let (Some((a, b)), Some((min, max))) = (value.integer_bounds(), target.integer_bounds()) {
         return Some(
             min.is_none_or(|min| a.unwrap_or(i64::MIN) >= min)
@@ -209,7 +225,10 @@ pub fn scalar_compatible(value: &PhpType, target: &PhpType) -> Option<bool> {
     let scalar = |ty: &P| {
         ty.integer_bounds().is_some()
             || string(ty)
-            || matches!(ty, P::Bool | P::True | P::False | P::Float)
+            || matches!(
+                ty,
+                P::Bool | P::True | P::False | P::Float | P::FloatLiteral(_)
+            )
     };
     if scalar(value)
         && matches!(
@@ -408,6 +427,9 @@ pub fn scalar_disjoint(value: &PhpType, target: &PhpType) -> Option<bool> {
             None
         };
     }
+    if let Some(relation) = super::floating::disjoint(value, target) {
+        return Some(relation);
+    }
     if let (Some((a, b)), Some((min, max))) = (value.integer_bounds(), target.integer_bounds()) {
         return Some(
             b.zip(min).is_some_and(|(b, min)| b < min)
@@ -438,6 +460,7 @@ impl PhpType {
     pub fn excluding_literal(&self, literal: &Self) -> Self {
         match self {
             Self::Union(items) => Self::union(items.iter().map(|t| t.excluding_literal(literal))),
+            _ if super::floating::same_literal(self, literal) => Self::Never,
             _ if self == literal => Self::Never,
             _ => {
                 if let Self::IntLiteral(value) = literal {
@@ -466,6 +489,9 @@ impl PhpType {
     pub fn intersect_literal(&self, literal: &Self) -> Self {
         if self.is_mixed() {
             return literal.clone();
+        }
+        if let Some(result) = super::floating::intersect(self, literal) {
+            return result;
         }
         match self {
             Self::Union(items) => Self::union(items.iter().map(|t| t.intersect_literal(literal))),

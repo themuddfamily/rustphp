@@ -472,6 +472,7 @@ pub fn array_key(key: &PhpType) -> Option<String> {
             _ => s.clone(),
         }),
         PhpType::IntLiteral(n) => Some(n.to_string()),
+        PhpType::FloatLiteral(n) => n.integer_key().map(|n| n.to_string()),
         PhpType::True => Some("1".into()),
         PhpType::False => Some("0".into()),
         PhpType::Null => Some(String::new()),
