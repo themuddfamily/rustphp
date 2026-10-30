@@ -302,6 +302,9 @@ impl IdeApp {
             }
             files.sort();files.dedup();
             files.retain(|path|shared_scope.matches(path,&shared_scope_context));
+            // Blade participates in the external-reference capture, while
+            // this result loop hosts native PHP/prose inspections only.
+            if run_unused { files.retain(|path| Language::from_path(path) != Language::Blade); }
             if selected_code == rustphp_analysis::php::project_unused::ID {
                 files.retain(|path| Language::from_path(path) == Language::Php);
             }
