@@ -546,6 +546,30 @@ impl Analyzer<'_> {
                         cache.push(key(base));
                     }
                 }
+                // Capture the actual place receiver for writes, reference
+                // binding and unset alike. Reuse prepared values and the
+                // current environment; never evaluate an effectful base twice
+                // or report a write-only root as an ordinary variable read.
+                if let Some(base) = parts.first() {
+                    let before = self
+                        .cached_expressions
+                        .get(&key(base))
+                        .cloned()
+                        .or_else(|| {
+                            references::place(base).map(|place| env.reference_value(&place))
+                        })
+                        .or_else(|| self.out.type_of(base).cloned());
+                    if let Some(before) = before.filter(|ty| !ty.is_mixed()) {
+                        self.record_type(key(base), before.clone());
+                        self.out
+                            .offset_receivers
+                            .entry(target.text_range())
+                            .and_modify(|prior| {
+                                *prior = PhpType::union([prior.clone(), before.clone()])
+                            })
+                            .or_insert(before);
+                    }
+                }
                 if let Some(index) = parts.get(1) {
                     let ty = self.expr(index, env);
                     if ty == PhpType::Never {
