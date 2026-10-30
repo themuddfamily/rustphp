@@ -1,12 +1,47 @@
-//! Settings › Editor › Color Scheme › PHP / PHPDoc / Blade / Twig (roadmap
-//! §2.3): rustphp-like demo text rendered with the scheme being edited and
-//! the page's attribute list, editing through the shared attribute editor.
-
-use rustphp_highlight::{php_attribute_page, HighlightTag, PhpSchemePage, PHP_ATTRIBUTE_KEYS};
-
+//! Version-pinned rustphp color-settings examples with native RustPHP
+//! lexical styles and descriptor-proven semantic marker overlays.
+mod demo_markup;
 use super::IdeApp;
+use demo_markup::Segment;
+use rustphp_highlight::{
+    php_attribute_page, php_attribute_tag, HighlightTag, PhpSchemePage,
+    PHP_REFERENCE_ATTRIBUTE_KEYS,
+};
+use std::{collections::BTreeMap, sync::OnceLock};
 
-/// Which language page is shown.
+const PHP_MARKUP: &str = include_str!("scheme_php_pages/reference/php-combined.markup.php");
+pub(super) const PHP_DEMO: &str = include_str!("scheme_php_pages/reference/php-combined.plain.php");
+// rustphp registers one combined PHP/PHPDoc page. RustPHP's additional
+// PHPDoc page reuses that exact reference text, never a fabricated sample.
+pub(super) const PHPDOC_DEMO: &str = PHP_DEMO;
+const BLADE_DEMO: &str = include_str!("scheme_php_pages/reference/blade.demo.blade.php");
+const TWIG_DEMO: &str = include_str!("scheme_php_pages/reference/twig.demo.twig");
+const MARKER_DATA: &str = include_str!("scheme_php_pages/reference/php-marker-map.json");
+#[cfg(test)]
+const REFERENCE_DESCRIPTORS: &str =
+    include_str!("scheme_php_pages/reference/attribute-descriptors.json");
+const PROVENANCE: &str = include_str!("scheme_php_pages/reference/provenance.json");
+#[derive(serde::Deserialize)]
+struct MarkerDescriptor {
+    external_name: String,
+}
+fn marker_bindings() -> Vec<(&'static str, Option<HighlightTag>)> {
+    static DATA: OnceLock<BTreeMap<String, MarkerDescriptor>> = OnceLock::new();
+    DATA.get_or_init(|| {
+        serde_json::from_str(MARKER_DATA).expect("committed color-page marker data")
+    })
+    .iter()
+    .map(|(name, descriptor)| (name.as_str(), php_attribute_tag(&descriptor.external_name)))
+    .collect()
+}
+fn reference_manifest() -> &'static serde_json::Value {
+    static DATA: OnceLock<serde_json::Value> = OnceLock::new();
+    DATA.get_or_init(|| serde_json::from_str(PROVENANCE).expect("committed color-page provenance"))
+}
+struct RenderedDemo {
+    text: &'static str,
+    segments: Vec<Segment>,
+}
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum LanguagePage {
     Php,
@@ -14,122 +49,92 @@ pub(super) enum LanguagePage {
     Blade,
     Twig,
 }
-
-/// Demo text of the PHP page: every PHP attribute appears at least once.
-pub(super) const PHP_DEMO: &str = r#"<html>
-<?php
-declare(strict_types=1);
-
-namespace App\Service;
-
-use App\Contracts\Shape;
-
-#[Attribute(Attribute::TARGET_CLASS)]
-final class Circle extends Figure implements Shape
-{
-    public const float PI = 3.14159;
-    private static int $count = 0;
-
-    public function __construct(private readonly float $radius = 1.0) {}
-
-    public function area(): float
-    {
-        $this->log("Area of {$this->name}: \t$radius\u{1F600}", level: 2);
-        $result = self::PI * $this->radius ** 2 . '';
-        $$dynamic = $_GET['r'] ?? __DIR__;
-        $text = <<<EOT
-            Radius: $this->radius
-            EOT;
-        $out = `ls -la`;
-        static::$count++;
-        parent::reset();
-        return round((float) $result, 2) ?: \max(0, PHP_INT_MAX); // done
-    }
-}
-?>
-</html>
-"#;
-
-/// Demo text of the PHPDoc page.
-pub(super) const PHPDOC_DEMO: &str = r#"<?php
-/**
- * Calculates the shipping price.
- *
- * @param array<string, int> $items Item quantities by SKU
- * @param ?Address $address Delivery address
- * @return float The price
- * @throws \InvalidArgumentException
- * @deprecated Use {@see PriceCalculator} instead
- */
-function shipping(array $items, ?Address $address): float {}
-"#;
-
-const BLADE_DEMO: &str = r#"@extends('layouts.app')
-
-@section('content')
-    <h1>{{ $title }}</h1>
-    @foreach ($users as $user)
-        <p>{!! $user->name !!}</p>
-    @endforeach
-    {{-- comment --}}
-@endsection
-"#;
-
-const TWIG_DEMO: &str = r#"{% extends "base.html.twig" %}
-
-{% block body %}
-    <h1>{{ page.title|upper }}</h1>
-    {% for user in users if user.active %}
-        <li>{{ user.name ~ ' (' ~ loop.index ~ ')' }}</li>
-        {% if user is defined and loop.index > 1 %}<a href="{{ path('home') }}">…</a>{% endif %}
-    {% endfor %}
-    {# comment #}
-{% endblock %}
-"#;
-
 impl LanguagePage {
     fn title(self) -> &'static str {
         match self {
-            LanguagePage::Php => "PHP",
-            LanguagePage::PhpDoc => "PHPDoc",
-            LanguagePage::Blade => "Blade",
-            LanguagePage::Twig => "Twig",
+            Self::Php => "PHP",
+            Self::PhpDoc => "PHPDoc",
+            Self::Blade => "Blade",
+            Self::Twig => "Twig",
         }
     }
-
     fn demo(self) -> &'static str {
         match self {
-            LanguagePage::Php => PHP_DEMO,
-            LanguagePage::PhpDoc => PHPDOC_DEMO,
-            LanguagePage::Blade => BLADE_DEMO,
-            LanguagePage::Twig => TWIG_DEMO,
+            Self::Php => PHP_DEMO,
+            Self::PhpDoc => PHPDOC_DEMO,
+            Self::Blade => BLADE_DEMO,
+            Self::Twig => TWIG_DEMO,
         }
     }
-
-    fn spans(self) -> Vec<rustphp_highlight::Span> {
-        match self {
-            LanguagePage::Php | LanguagePage::PhpDoc => {
-                rustphp_highlight::highlight_php(self.demo())
-            }
-            LanguagePage::Twig => rustphp_highlight::highlight_twig(self.demo()),
-            LanguagePage::Blade => rustphp_highlight::highlight_blade(self.demo()),
-        }
-    }
-
-    /// The attributes listed on the page.
-    pub(super) fn attributes(self) -> Vec<HighlightTag> {
-        let page = match self {
-            LanguagePage::Php => PhpSchemePage::Php,
-            LanguagePage::PhpDoc => PhpSchemePage::PhpDoc,
-            LanguagePage::Blade => PhpSchemePage::Blade,
-            LanguagePage::Twig => PhpSchemePage::Twig,
+    fn rendered(self) -> &'static RenderedDemo {
+        static PHP: OnceLock<RenderedDemo> = OnceLock::new();
+        static BLADE: OnceLock<RenderedDemo> = OnceLock::new();
+        static TWIG: OnceLock<RenderedDemo> = OnceLock::new();
+        let cache = match self {
+            Self::Php | Self::PhpDoc => &PHP,
+            Self::Blade => &BLADE,
+            Self::Twig => &TWIG,
         };
-        PHP_ATTRIBUTE_KEYS
+        cache.get_or_init(|| {
+            let text = self.demo();
+            let parsed = if matches!(self, Self::Php | Self::PhpDoc) {
+                demo_markup::parse(PHP_MARKUP, &marker_bindings())
+                    .ok()
+                    .filter(|p| p.text == text)
+            } else {
+                None
+            };
+            // On corrupt developer reference data preserve exact plain source;
+            // never display stripped text with offsets from a different sample.
+            let parsed = parsed.unwrap_or_else(|| {
+                demo_markup::parse(text, &[]).expect("small UTF-8 reference example")
+            });
+            let native = match self {
+                Self::Php | Self::PhpDoc => rustphp_highlight::highlight_php(text),
+                Self::Blade => rustphp_highlight::highlight_blade(text),
+                Self::Twig => rustphp_highlight::highlight_twig(text),
+            };
+            RenderedDemo {
+                text,
+                segments: parsed.segments(native),
+            }
+        })
+    }
+    fn attribute_entries(self) -> Vec<(&'static str, HighlightTag, &'static str)> {
+        PHP_REFERENCE_ATTRIBUTE_KEYS
             .iter()
-            .map(|(_, tag, _)| *tag)
-            .filter(|tag| php_attribute_page(*tag) == Some(page))
+            .copied()
+            .filter(|(_, tag, _)| match self {
+                Self::Php => matches!(
+                    php_attribute_page(*tag),
+                    Some(PhpSchemePage::Php | PhpSchemePage::PhpDoc)
+                ),
+                Self::PhpDoc => php_attribute_page(*tag) == Some(PhpSchemePage::PhpDoc),
+                Self::Blade => php_attribute_page(*tag) == Some(PhpSchemePage::Blade),
+                Self::Twig => php_attribute_page(*tag) == Some(PhpSchemePage::Twig),
+            })
             .collect()
     }
+    pub(super) fn attributes(self) -> Vec<HighlightTag> {
+        self.attribute_entries()
+            .iter()
+            .map(|(_, tag, _)| *tag)
+            .collect()
+    }
+}
+
+fn segment_style(
+    scheme: &rustphp_highlight::ColorScheme,
+    segment: &Segment,
+) -> rustphp_highlight::TextStyle {
+    let mut style = segment
+        .foreground
+        .map(|tag| scheme.style(tag))
+        .unwrap_or_default();
+    if style.bg.is_none() {
+        style.bg = segment.background.and_then(|tag| scheme.style(tag).bg);
+    }
+    style
 }
 
 impl IdeApp {
@@ -137,26 +142,39 @@ impl IdeApp {
         let theme = self.theme.clone();
         ui.heading(page.title());
         ui.label(
-            egui::RichText::new(format!(
-                "Scheme: {} (choose the scheme on the Color Scheme page)",
-                self.scheme.name
+            egui::RichText::new(crate::i18n::tr_fmt(
+                "Scheme: {name} (choose the scheme on the Color Scheme page)",
+                &[("name", self.scheme.name.as_str())],
             ))
             .color(theme.text_dim)
             .small(),
         );
-        if matches!(page, LanguagePage::Blade | LanguagePage::Twig) {
-            ui.label(
-                egui::RichText::new(format!(
-                    "{} files are highlighted by a TextMate grammar when one is installed; \
-                     these attributes are the shared language defaults the preview uses.",
-                    page.title()
-                ))
-                .color(theme.text_dim)
-                .small(),
-            );
-        }
+        ui.label(
+            egui::RichText::new(crate::i18n::tr_fmt(
+                "Reference demo: {version} ({build}), bundled English",
+                &[
+                    (
+                        "version",
+                        reference_manifest()["version"].as_str().unwrap_or(""),
+                    ),
+                    (
+                        "build",
+                        reference_manifest()["build"].as_str().unwrap_or(""),
+                    ),
+                ],
+            ))
+            .color(theme.text_dim)
+            .small(),
+        );
+        ui.label(
+            egui::RichText::new(crate::i18n::tr_static(
+                "Reference text is version-pinned; preview colors use the selected RustPHP scheme.",
+            ))
+            .color(theme.text_dim)
+            .small(),
+        );
         ui.separator();
-        self.scheme_preview_of(ui, page.demo(), page.spans());
+        self.scheme_reference_preview(ui, page.rendered());
         ui.separator();
         let tags = page.attributes();
         if self
@@ -171,11 +189,10 @@ impl IdeApp {
                 .id_salt(("scheme_language_tags", page.title()))
                 .max_height(320.0)
                 .show(&mut cols[0], |ui| {
-                    for tag in &tags {
-                        let style = self.scheme.style(*tag);
+                    for (_, tag, label) in page.attribute_entries() {
+                        let style = self.scheme.style(tag);
                         let color = style.fg.map(crate::theme::rgb).unwrap_or(theme.text);
-                        let mut text =
-                            egui::RichText::new(super::settings_ui::tag_label(*tag)).color(color);
+                        let mut text = egui::RichText::new(crate::i18n::tr(label)).color(color);
                         if style.bold {
                             text = text.strong();
                         }
@@ -183,65 +200,200 @@ impl IdeApp {
                             text = text.italics();
                         }
                         if ui
-                            .selectable_label(self.settings_ui.scheme_tag == Some(*tag), text)
+                            .selectable_label(self.settings_ui.scheme_tag == Some(tag), text)
                             .clicked()
                         {
-                            self.settings_ui.scheme_tag = Some(*tag);
+                            self.settings_ui.scheme_tag = Some(tag);
                         }
                     }
                 });
             self.scheme_tag_editor(&mut cols[1]);
         });
     }
+
+    /// Background-only reference attributes layer under native/semantic text
+    /// formatting rather than replacing its foreground token classification.
+    fn scheme_reference_preview(&self, ui: &mut egui::Ui, demo: &RenderedDemo) {
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = f32::INFINITY;
+        let size = self.settings.editor.font_size.max(8.0);
+        for segment in &demo.segments {
+            let style = segment_style(&self.scheme, segment);
+            let color = style
+                .fg
+                .map(crate::theme::rgb)
+                .unwrap_or_else(|| crate::theme::rgb(self.scheme.editor.foreground));
+            let effect = style.effect_color.map(crate::theme::rgb).unwrap_or(color);
+            job.append(
+                &demo.text[std::ops::Range::<usize>::from(segment.range)],
+                0.0,
+                egui::TextFormat {
+                    font_id: egui::FontId::new(size, crate::theme::mono_family(style.bold, false)),
+                    color,
+                    italics: style.italic,
+                    underline: if style.underline || style.bold_underline {
+                        egui::Stroke::new(if style.bold_underline { 2.0 } else { 1.0 }, effect)
+                    } else {
+                        egui::Stroke::NONE
+                    },
+                    strikethrough: if style.strikeout {
+                        egui::Stroke::new(1.0, effect)
+                    } else {
+                        egui::Stroke::NONE
+                    },
+                    background: style
+                        .bg
+                        .map(crate::theme::rgb)
+                        .unwrap_or(egui::Color32::TRANSPARENT),
+                    ..Default::default()
+                },
+            );
+        }
+        egui::Frame::new()
+            .fill(crate::theme::rgb(self.scheme.editor.background))
+            .inner_margin(egui::Margin::same(8))
+            .corner_radius(4)
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(job);
+            });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
+    use sha2::{Digest, Sha256};
     #[test]
-    fn php_demo_shows_every_php_attribute() {
-        let used: Vec<HighlightTag> = rustphp_highlight::highlight_php(PHP_DEMO)
-            .into_iter()
-            .map(|s| s.tag)
-            .collect();
-        let missing: Vec<_> = LanguagePage::Php
-            .attributes()
-            .into_iter()
-            // A demo with a stray control character would be confusing.
-            .filter(|tag| *tag != HighlightTag::PhpBadCharacter && !used.contains(tag))
-            .collect();
-        assert!(missing.is_empty(), "missing from the PHP demo: {missing:?}");
-        let used: Vec<HighlightTag> = rustphp_highlight::highlight_php(PHPDOC_DEMO)
-            .into_iter()
-            .map(|s| s.tag)
-            .collect();
-        for tag in LanguagePage::PhpDoc.attributes() {
-            assert!(used.contains(&tag), "{tag:?} missing from the PHPDoc demo");
+    fn newest_confirmed_reference_resources_match_one_pinned_artifact() {
+        let manifest = reference_manifest();
+        assert_eq!(manifest["build"], "PS-263.7307.117");
+        assert!(manifest["download_url"]
+            .as_str()
+            .unwrap()
+            .ends_with("rustphp-263.7307.117.win.zip"));
+        for plugin in ["PHP", "Blade", "Twig"] {
+            assert_eq!(manifest["bundled_plugins"][plugin], "263.7307.117");
         }
+        for (name, text) in [
+            ("php-combined.markup.php", PHP_MARKUP),
+            ("php-combined.plain.php", PHP_DEMO),
+            ("twig.demo.twig", TWIG_DEMO),
+            ("blade.demo.blade.php", BLADE_DEMO),
+            ("php-marker-map.json", MARKER_DATA),
+            ("attribute-descriptors.json", REFERENCE_DESCRIPTORS),
+        ] {
+            assert_eq!(
+                manifest["inputs"][name]["utf8_bytes"].as_u64(),
+                Some(text.len() as u64),
+                "{name}"
+            );
+            assert_eq!(
+                manifest["inputs"][name]["sha256"].as_str(),
+                Some(format!("{:x}", Sha256::digest(text.as_bytes())).as_str()),
+                "{name}"
+            );
+        }
+        assert_eq!(PHP_DEMO.len(), 1561);
+        assert_eq!(TWIG_DEMO.len(), 283);
+        assert_eq!(BLADE_DEMO.len(), 149);
     }
-
     #[test]
-    fn pages_list_disjoint_php_attributes() {
-        let php = LanguagePage::Php.attributes();
-        let doc = LanguagePage::PhpDoc.attributes();
-        let blade = LanguagePage::Blade.attributes();
-        let twig = LanguagePage::Twig.attributes();
-        assert_eq!(
-            php.len() + doc.len() + blade.len() + twig.len(),
-            PHP_ATTRIBUTE_KEYS.len()
-        );
-        assert!(php.iter().all(|t| !doc.contains(t)));
-        // The template demos show every attribute of their page.
-        for page in [LanguagePage::Blade, LanguagePage::Twig] {
-            let used: Vec<HighlightTag> = page.spans().into_iter().map(|s| s.tag).collect();
-            for tag in page.attributes() {
-                assert!(
-                    used.contains(&tag),
-                    "{tag:?} missing from the {} demo",
-                    page.title()
-                );
+    fn combined_phpdoc_sample_is_exact_after_only_descriptor_proven_marker_removal() {
+        let parsed = demo_markup::parse(PHP_MARKUP, &marker_bindings()).unwrap();
+        assert_eq!(parsed.text, PHP_DEMO);
+        assert_eq!(PHPDOC_DEMO, PHP_DEMO);
+        assert!(PHP_DEMO.contains("<a href=\"mailto:\">user@host.dom</a>"));
+        assert!(PHP_DEMO.contains("<p><?php echo \"Hello, world!\"?></p>"));
+        assert!(PHP_DEMO.contains("id <= :id"));
+        for (name, _) in marker_bindings() {
+            assert!(!PHP_DEMO.contains(&format!("<{name}>")));
+        }
+        assert_eq!(PHP_DEMO.matches("Color#3").count(), 2);
+        assert_eq!(reference_manifest()["rainbow"]["temp_count"], 21);
+        assert_eq!(reference_manifest()["rainbow"]["rendered_tokens"], 22);
+        assert!(std::ptr::eq(
+            LanguagePage::Php.rendered(),
+            LanguagePage::PhpDoc.rendered()
+        ));
+    }
+    #[test]
+    fn canonical_attribute_order_keys_and_english_labels_match_actual_descriptors() {
+        let descriptors: serde_json::Value = serde_json::from_str(REFERENCE_DESCRIPTORS).unwrap();
+        for (page, group, count) in [
+            (LanguagePage::Php, "PHP", 54),
+            (LanguagePage::Twig, "Twig", 9),
+            (LanguagePage::Blade, "Blade", 6),
+        ] {
+            let expected = descriptors[group].as_array().unwrap();
+            let actual = page.attribute_entries();
+            assert_eq!(actual.len(), count);
+            for (raw, (key, tag, label)) in expected.iter().zip(actual) {
+                assert_eq!(raw["external_name"].as_str(), Some(key));
+                assert_eq!(raw["english_label"].as_str(), Some(label));
+                assert_eq!(php_attribute_tag(key), Some(tag));
             }
         }
+        for (name, tag) in marker_bindings() {
+            assert!(
+                tag.is_some() || matches!(name, "rainbow" | "rainbow_demo"),
+                "missing canonical marker style: {name}"
+            );
+        }
+    }
+    #[test]
+    fn reference_spans_are_nonoverlapping_complete_utf8_partitions() {
+        for page in [
+            LanguagePage::Php,
+            LanguagePage::PhpDoc,
+            LanguagePage::Blade,
+            LanguagePage::Twig,
+        ] {
+            let demo = page.rendered();
+            let mut cursor = 0;
+            for segment in &demo.segments {
+                assert_eq!(usize::from(segment.range.start()), cursor);
+                cursor = usize::from(segment.range.end());
+                assert!(demo.text.is_char_boundary(cursor));
+            }
+            assert_eq!(cursor, demo.text.len());
+        }
+    }
+    #[test]
+    fn actual_doc_and_dql_markers_preserve_distinct_styles_and_background_layers() {
+        let demo = LanguagePage::Php.rendered();
+        let contains = |text: &str, tag| {
+            demo.segments.iter().any(|s| {
+                s.foreground == Some(tag)
+                    && &demo.text[std::ops::Range::<usize>::from(s.range)] == text
+            })
+        };
+        assert!(contains("$abc", HighlightTag::PhpDocParameter));
+        assert!(contains("TValue", HighlightTag::PhpDocTemplateParameter));
+        assert!(contains("$magic", HighlightTag::PhpDocProperty));
+        assert!(demo
+            .segments
+            .iter()
+            .any(|s| s.foreground == Some(HighlightTag::PhpDqlPlaceholder)
+                && s.background == Some(HighlightTag::PhpDqlExpression)));
+        let mut scheme = rustphp_highlight::ColorScheme::darcula();
+        scheme.styles.insert(
+            HighlightTag::PhpString,
+            rustphp_highlight::TextStyle::fg(0x112233).bold(),
+        );
+        let mut background = rustphp_highlight::TextStyle::fg(0xff0000);
+        background.bg = Some(rustphp_highlight::Rgb::hex(0x445566));
+        scheme
+            .styles
+            .insert(HighlightTag::PhpScriptingBackground, background);
+        let segment = Segment {
+            range: rustphp_core::TextRange::empty(0.into()),
+            foreground: Some(HighlightTag::PhpString),
+            background: Some(HighlightTag::PhpScriptingBackground),
+        };
+        let style = segment_style(&scheme, &segment);
+        assert_eq!(style.fg, Some(rustphp_highlight::Rgb::hex(0x112233)));
+        assert!(style.bold);
+        assert_eq!(style.bg, background.bg);
     }
 }
