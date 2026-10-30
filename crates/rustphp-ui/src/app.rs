@@ -22,8 +22,6 @@ mod project_tab_unlock_discriminator;
 // Compile-time regression: PHP-only builds retain the project and editor query
 // entry points without exposing the Python Analysis database.
 #[cfg(all(test, not(feature = "python")))]
-mod php_doctrine_diagram_ui;
-mod php_doctrine_migrations_ui;
 mod php_only_query_tests {
     use super::{IdeApp, Project};
     use rustphp_core::TextSize;
@@ -294,6 +292,8 @@ mod php_debug_browser_ui;
 mod php_debug_ui;
 mod php_doc_ui;
 mod php_docs;
+mod php_doctrine_diagram_ui;
+mod php_doctrine_migrations_ui;
 mod php_editor_ui;
 mod php_file_sync_ui;
 mod php_format_ui;
