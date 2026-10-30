@@ -78,6 +78,12 @@ function wrap($value) { return is_int($value) ? [$value] : 'no'; }
  * @param T $value
  * @return (T is non-empty-array ? int : string)
  */
+function cardinality($value) { return $value ? 1 : 'no'; }
+/**
+ * @template T
+ * @param T $value
+ * @return (T is numeric-string ? int : string)
+ */
 function opaque($value) { return $value ? 1 : 'no'; }
 /** @template T */
 class Generic {}
@@ -156,6 +162,11 @@ fn direct_shapes_optional_offsets_open_tails_and_invalid_offsets_are_bounded() {
         PhpType::union([PhpType::Int, PhpType::String])
     );
     assert_eq!(evaluate("key-of<array{}>"), PhpType::Never);
+    assert_eq!(
+        evaluate("key-of<array{id:int,...<string,bool>}>"),
+        PhpType::String
+    );
+    assert_eq!(evaluate("value-of<array{id:int,...}>"), PhpType::Mixed);
     assert!(types::parse_doc_type_str("T[", &names).is_none());
     assert!(types::parse_doc_type_str("($flag is int ? int)", &names).is_none());
     let oversized = format!("T{}", "['x']".repeat(65));
@@ -280,8 +291,12 @@ fn unsupported_conditions_and_ambiguous_subtypes_keep_both_branches() {
         evaluate("(Generic<int> is Generic<string> ? int : string)"),
         PhpType::union([PhpType::Int, PhpType::String])
     );
-    let code = "<?php namespace Fixture; $opaque=opaque([]); $opaque;";
+    // Cardinality is supported; opaque string refinements must still retain
+    // both branches rather than borrowing the widened target's relation.
+    let code = "<?php namespace Fixture; $empty=cardinality([]); $empty; $full=cardinality([1]); $full; $opaque=opaque([]); $opaque;";
     let db = database(code);
+    assert_eq!(inferred(&db, code, "$empty;"), PhpType::String);
+    assert_eq!(inferred(&db, code, "$full;"), PhpType::Int);
     assert_eq!(
         inferred(&db, code, "$opaque;"),
         PhpType::union([PhpType::Int, PhpType::String])
