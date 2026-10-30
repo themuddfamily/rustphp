@@ -28,6 +28,8 @@ pub(super) struct DeclParam {
     pub name: String,
     /// The native type (`None`: untyped, or language-level dependent in stubs).
     pub ty: Option<PhpType>,
+    /// A legal PHPDoc scalar refinement; native override checks keep `ty`.
+    pub refinement: Option<PhpType>,
     pub has_default: bool,
     /// The default is the literal `null`.
     pub null_default: bool,
@@ -226,7 +228,14 @@ impl Cx<'_> {
         let in_stubs = is_stub_path(&location.path);
         let level = self.options.level();
         let func = FunctionLike::cast(decl.clone());
-        let names = NameContext::at(&root, decl.text_range().start());
+        let mut names = NameContext::at(&root, decl.text_range().start());
+        if let Some(doc) = doc_comment(&decl) {
+            names
+                .templates
+                .extend(rustphp_semantic::php::phpdoc::template_names(doc.text()));
+        }
+        let doc =
+            doc_comment(&decl).map(|doc| rustphp_semantic::php::phpdoc::parse(doc.text(), &names));
         let mut params = Vec::new();
         let mut returns = None;
         let mut is_static = false;
@@ -245,10 +254,28 @@ impl Cx<'_> {
                     .ty()
                     .filter(|_| !level_aware)
                     .map(|t| declared_type(&t, &names));
+                let refinement = if level_aware {
+                    None
+                } else {
+                    doc.as_ref()
+                        .and_then(|doc| {
+                            doc.params
+                                .iter()
+                                .find(|(name, _)| Some(name.as_str()) == param.name().as_deref())
+                        })
+                        .map(|(_, ty)| ty.clone())
+                        .filter(|refined| {
+                            refined.has_scalar_refinements()
+                                && ty.as_ref().is_none_or(|native| {
+                                    self.db.template_default_compatible(refined, native)
+                                })
+                        })
+                };
                 let default = param.default();
                 params.push(DeclParam {
                     name: param.name().unwrap_or_default(),
                     ty,
+                    refinement,
                     has_default: default.is_some(),
                     null_default: default.as_ref().is_some_and(|d| {
                         d.syntax()
@@ -343,6 +370,50 @@ impl Cx<'_> {
                 }
             }
             return if unknown { None } else { Some(false) };
+        }
+        if let Some(relation) = rustphp_semantic::php::types::scalar_compatible(value, target) {
+            let value_base = value.base_type();
+            let target_base = target.base_type();
+            if !strict && value_base != target_base {
+                if &target_base != target {
+                    return None;
+                }
+                if &value_base != value {
+                    return self.assignable(&value_base, &target_base, false);
+                }
+            } else {
+                return if relation {
+                    Some(true)
+                } else if rustphp_semantic::php::types::scalar_disjoint(value, target) == Some(true)
+                {
+                    Some(false)
+                } else {
+                    None
+                };
+            }
+        }
+        if matches!(
+            value,
+            P::IntLiteral(_)
+                | P::IntRange { .. }
+                | P::StringLiteral(_)
+                | P::NonEmptyString
+                | P::NonFalsyString
+        ) {
+            return self.assignable(&value.base_type(), target, strict);
+        }
+        if matches!(
+            target,
+            P::IntLiteral(_)
+                | P::IntRange { .. }
+                | P::StringLiteral(_)
+                | P::NonEmptyString
+                | P::NonFalsyString
+        ) {
+            return match self.assignable(value, &target.base_type(), strict) {
+                Some(false) => Some(false),
+                _ => None,
+            };
         }
         let scalar = |t: &P| {
             matches!(
@@ -509,6 +580,11 @@ pub(super) fn show(ty: &PhpType) -> String {
         P::True => "true".into(),
         P::False => "false".into(),
         P::Int => "int".into(),
+        P::IntLiteral(_)
+        | P::IntRange { .. }
+        | P::StringLiteral(_)
+        | P::NonEmptyString
+        | P::NonFalsyString => ty.to_string(),
         P::Float => "float".into(),
         P::String => "string".into(),
         P::Array { .. } | P::Shape(_) => "array".into(),

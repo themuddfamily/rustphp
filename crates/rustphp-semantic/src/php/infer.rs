@@ -21,6 +21,8 @@
 
 #[path = "infer_callable.rs"]
 mod callable;
+#[path = "infer_scalar.rs"]
+mod scalar_inference;
 #[path = "infer_templates.rs"]
 mod template_calls;
 
@@ -652,6 +654,11 @@ impl<'a> Analyzer<'a> {
                 let (Some(a), Some(b)) = (parts.first(), parts.get(1)) else {
                     return (env.clone(), env);
                 };
+                if let Some(operator) = op {
+                    if let Some(narrowed) = self.scalar_comparison(a, b, operator, &env) {
+                        return narrowed;
+                    }
+                }
                 match op {
                     Some(T::BooleanAnd | T::LogicalAnd) => {
                         let (t1, f1) = self.narrow(a, env);
@@ -783,6 +790,7 @@ impl<'a> Analyzer<'a> {
                 (t_env, env)
             }
             Some(N::EmptyExpr) => {
+                let mut t_env = env.clone();
                 let mut f_env = env.clone();
                 if let Some(e) = cond
                     .children()
@@ -792,10 +800,11 @@ impl<'a> Analyzer<'a> {
                 {
                     if let Some(key) = place_key(&e) {
                         let current = self.place_type(&e, &key, &env);
+                        t_env.insert(key.clone(), current.falsey());
                         f_env.insert(key, current.truthy());
                     }
                 }
-                (env, f_env)
+                (t_env, f_env)
             }
             Some(N::FuncCall) => {
                 let Some(name) = call_name(cond) else {
@@ -811,8 +820,8 @@ impl<'a> Analyzer<'a> {
                 let lower = name.trim_start_matches('\\').to_ascii_lowercase();
                 let matcher: fn(&PhpType) -> bool = match lower.as_str() {
                     "is_null" => |t| matches!(t, PhpType::Null),
-                    "is_string" => |t| matches!(t, PhpType::String),
-                    "is_int" | "is_integer" | "is_long" => |t| matches!(t, PhpType::Int),
+                    "is_string" => |t| matches!(t.base_type(), PhpType::String),
+                    "is_int" | "is_integer" | "is_long" => |t| t.integer_bounds().is_some(),
                     "is_float" | "is_double" => |t| matches!(t, PhpType::Float),
                     "is_bool" => |t| matches!(t, PhpType::Bool | PhpType::True | PhpType::False),
                     "is_array" => |t| matches!(t, PhpType::Array { .. } | PhpType::Shape(_)),
@@ -825,7 +834,7 @@ impl<'a> Analyzer<'a> {
                                 | PhpType::Intersection(_)
                         ) || t.callable_signature().is_some_and(|s| s.is_closure)
                     },
-                    "is_numeric" => |t| matches!(t, PhpType::Int | PhpType::Float),
+                    "is_numeric" => |t| matches!(t.base_type(), PhpType::Int | PhpType::Float),
                     "is_callable" => {
                         |t| matches!(t, PhpType::Callable | PhpType::CallableSignature(_))
                     }
@@ -891,8 +900,10 @@ impl<'a> Analyzer<'a> {
                 Some(key) => {
                     let current = self.place_type(cond, &key, &env);
                     let mut t_env = env.clone();
-                    t_env.insert(key, current.truthy());
-                    (t_env, env)
+                    t_env.insert(key.clone(), current.truthy());
+                    let mut f_env = env;
+                    f_env.insert(key, current.falsey());
+                    (t_env, f_env)
                 }
                 None => (env.clone(), env),
             },
@@ -971,9 +982,17 @@ impl<'a> Analyzer<'a> {
             }
             N::ParenExpr => parts.first().map_or(PhpType::Mixed, |p| self.expr(p, env)),
             N::Literal => match ast::Literal::cast(node.clone()).and_then(|l| l.kind()) {
-                Some(ast::LiteralKind::Int) => PhpType::Int,
+                Some(ast::LiteralKind::Int) => {
+                    super::types::parse_integer(&node.text().to_string()).map_or_else(
+                        || PhpType::union([PhpType::Int, PhpType::Float]),
+                        PhpType::IntLiteral,
+                    )
+                }
                 Some(ast::LiteralKind::Float) => PhpType::Float,
-                Some(ast::LiteralKind::String) => PhpType::String,
+                Some(ast::LiteralKind::String) => {
+                    super::types::decode_string(&node.text().to_string())
+                        .map_or(PhpType::String, PhpType::string_literal)
+                }
                 Some(ast::LiteralKind::MagicConstant) => {
                     if first_token(node).is_some_and(|t| t.kind() == T::Line) {
                         PhpType::Int
@@ -1241,7 +1260,20 @@ impl<'a> Analyzer<'a> {
                 match op {
                     Some(T::Bang) => PhpType::Bool,
                     Some(T::Tilde) => PhpType::Int,
-                    Some(T::Minus | T::Plus) => numeric(&operand),
+                    Some(T::Minus) => {
+                        if operand.integer_bounds().is_some() {
+                            operand.negate_integer()
+                        } else {
+                            numeric(&operand)
+                        }
+                    }
+                    Some(T::Plus) => {
+                        if operand.integer_bounds().is_some() {
+                            operand
+                        } else {
+                            numeric(&operand)
+                        }
+                    }
                     _ => operand,
                 }
             }
@@ -1326,13 +1358,20 @@ impl<'a> Analyzer<'a> {
             if keyed && parts.len() == 2 {
                 let kt = self.expr(&parts[0], env);
                 let vt = self.expr(&parts[1], env);
-                match (string_literal_value(&parts[0]), shape.as_mut()) {
+                let literal_key = kt.literal_string().map(str::to_owned).or_else(|| {
+                    if let PhpType::IntLiteral(value) = &kt {
+                        Some(value.to_string())
+                    } else {
+                        string_literal_value(&parts[0])
+                    }
+                });
+                match (literal_key, shape.as_mut()) {
                     (Some(k), Some(fields)) if fields.len() < 32 => {
                         fields.push((k, vt.clone(), false))
                     }
                     _ => shape = None,
                 }
-                keys.push(match kt {
+                keys.push(match kt.base_type() {
                     PhpType::String | PhpType::Int => kt,
                     _ => PhpType::union([PhpType::Int, PhpType::String]),
                 });
@@ -1375,9 +1414,26 @@ impl<'a> Analyzer<'a> {
             }
             _ => self.expr(b, env),
         };
+        if let Some(operator) = op {
+            if let Some(result) = scalar_inference::integer_arithmetic(&lhs, &rhs, operator) {
+                return result;
+            }
+        }
         match op {
             Some(T::Coalesce) => PhpType::union([lhs.without_null(), rhs]),
-            Some(T::Dot) => PhpType::String,
+            Some(T::Dot) => match (&lhs, &rhs) {
+                (PhpType::StringLiteral(a), PhpType::StringLiteral(b)) => {
+                    PhpType::string_literal(format!("{a}{b}"))
+                }
+                _ if matches!(lhs, PhpType::NonEmptyString | PhpType::NonFalsyString)
+                    || matches!(rhs, PhpType::NonEmptyString | PhpType::NonFalsyString)
+                    || matches!(&lhs,PhpType::StringLiteral(v) if !v.is_empty())
+                    || matches!(&rhs,PhpType::StringLiteral(v) if !v.is_empty()) =>
+                {
+                    PhpType::NonEmptyString
+                }
+                _ => PhpType::String,
+            },
             Some(T::Plus | T::Minus | T::Star | T::Pow) => {
                 if matches!(lhs, PhpType::Array { .. }) && op == Some(T::Plus) {
                     return PhpType::union([lhs, rhs]);
@@ -1921,16 +1977,18 @@ fn call_args(call: &PhpSyntaxNode) -> Vec<PhpSyntaxNode> {
 }
 
 fn numeric(t: &PhpType) -> PhpType {
-    match t {
-        PhpType::Int | PhpType::Float => t.clone(),
+    match t.base_type() {
+        PhpType::Int | PhpType::Float => t.base_type(),
         PhpType::Mixed => PhpType::Mixed,
         _ => PhpType::union([PhpType::Int, PhpType::Float]),
     }
 }
 
 fn arithmetic(a: &PhpType, b: &PhpType) -> PhpType {
-    match (a, b) {
-        (PhpType::Int, PhpType::Int) => PhpType::Int,
+    let a = a.base_type();
+    let b = b.base_type();
+    match (&a, &b) {
+        (PhpType::Int, PhpType::Int) => PhpType::union([PhpType::Int, PhpType::Float]),
         (PhpType::Float, PhpType::Int | PhpType::Float) | (PhpType::Int, PhpType::Float) => {
             PhpType::Float
         }

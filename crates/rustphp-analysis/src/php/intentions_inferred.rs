@@ -19,6 +19,10 @@ fn native_type(
     union_member: bool,
 ) -> Option<String> {
     use PhpType as P;
+    let base = ty.base_type();
+    if &base != ty {
+        return native_type(db, &base, names, level, position, union_member);
+    }
     let word = match ty {
         P::Mixed | P::Resource | P::Template(_) => return None,
         P::Never if position == Position::Return && level >= (8, 1) => "never",
@@ -662,5 +666,41 @@ impl Cx<'_> {
                 format!(" {written}"),
             )],
         ));
+    }
+}
+
+#[cfg(test)]
+mod scalar_native_tests {
+    use super::*;
+    use rustphp_semantic::php::MemorySource;
+    use std::{path::Path, sync::Arc};
+    #[test]
+    fn live_native_intention_projects_literals_to_legal_declarations() {
+        let source = MemorySource::new();
+        let code = "<?php function answer(){return 42;} function text(){return 'ready';}";
+        source.insert("/p/native.php", code);
+        let db = PhpDb::new(Arc::new(source));
+        for (name, native) in [("answer", "int"), ("text", "string")] {
+            let actions = crate::php::intentions::intentions_at(
+                &db,
+                Path::new("/p/native.php"),
+                TextSize::new(code.find(name).unwrap() as u32),
+                &Options::default(),
+                &|_| Vec::new(),
+            );
+            let action = actions
+                .iter()
+                .find(|action| {
+                    action.title == format!("Add declared return type '{native}' (inferred)")
+                })
+                .unwrap();
+            assert!(action
+                .edits
+                .iter()
+                .any(|(_, replacement)| replacement == &format!(": {native}")));
+            assert!(!action.edits.iter().any(
+                |(_, replacement)| replacement.contains("42") || replacement.contains("ready")
+            ));
+        }
     }
 }

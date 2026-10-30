@@ -525,9 +525,10 @@ impl PhpDb {
         args: &[PhpType],
     ) -> Option<PhpType> {
         let extensions = self.extensions.read().clone();
+        let base_args: Vec<_> = args.iter().map(PhpType::base_type).collect();
         extensions
             .iter()
-            .find_map(|e| e.call_type(self, callee, literal, args))
+            .find_map(|e| e.call_type(self, callee, literal, &base_args))
     }
 
     pub fn source(&self) -> &Arc<dyn PhpSource> {
@@ -1617,6 +1618,9 @@ fn template_context(
 }
 fn template_bound(db: &PhpDb, value: &PhpType, bound: &PhpType, depth: u8) -> bool {
     use PhpType as P;
+    if let Some(relation) = super::types::scalar_compatible(value, bound) {
+        return relation;
+    }
     if depth >= 64 {
         return false;
     }

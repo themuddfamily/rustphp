@@ -46,7 +46,7 @@ fn compact_names(
     }
     if types.type_of(node).is_some_and(|ty| {
         matches!(
-            ty,
+            ty.base_type(),
             PhpType::Int
                 | PhpType::Float
                 | PhpType::Bool
@@ -344,6 +344,7 @@ mod tests {
             TextSize::new(source.find(needle).unwrap() as u32),
         )
         .unwrap()
+        .base_type()
     }
 
     #[test]

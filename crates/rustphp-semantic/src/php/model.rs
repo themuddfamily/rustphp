@@ -217,9 +217,13 @@ pub fn declared_type(ty: &Type, names: &NameContext) -> PhpType {
 pub fn literal_type(expr: &Expr) -> PhpType {
     match expr {
         Expr::Literal(l) => match l.kind() {
-            Some(ast::LiteralKind::Int) => PhpType::Int,
+            Some(ast::LiteralKind::Int) => super::types::parse_integer(&l.text()).map_or_else(
+                || PhpType::union([PhpType::Int, PhpType::Float]),
+                PhpType::IntLiteral,
+            ),
             Some(ast::LiteralKind::Float) => PhpType::Float,
-            Some(ast::LiteralKind::String) => PhpType::String,
+            Some(ast::LiteralKind::String) => super::types::decode_string(&l.text())
+                .map_or(PhpType::String, PhpType::string_literal),
             Some(ast::LiteralKind::MagicConstant) => {
                 match l.token().and_then(|t| t.kind().token()) {
                     Some(T::Line) => PhpType::Int,
@@ -240,10 +244,17 @@ pub fn literal_type(expr: &Expr) -> PhpType {
             Some("null") => PhpType::Null,
             _ => PhpType::Mixed,
         },
-        Expr::PrefixExpr(p) => match p.operand().map(|o| literal_type(&o)) {
-            Some(t @ (PhpType::Int | PhpType::Float)) => t,
-            _ => PhpType::Mixed,
-        },
+        Expr::PrefixExpr(p) => {
+            let operand = p
+                .operand()
+                .map(|o| literal_type(&o))
+                .unwrap_or(PhpType::Mixed);
+            match p.op().and_then(|op| op.kind().token()) {
+                Some(T::Minus) => operand.negate_integer(),
+                Some(T::Plus) => operand,
+                _ => PhpType::Mixed,
+            }
+        }
         Expr::BinaryExpr(b) if b.op().is_some_and(|o| o.kind() == T::Dot) => PhpType::String,
         Expr::ParenExpr(p) => p
             .syntax()

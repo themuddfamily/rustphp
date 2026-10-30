@@ -1,0 +1,127 @@
+use super::*;
+impl Analyzer<'_> {
+    pub(super) fn scalar_comparison(
+        &mut self,
+        a: &PhpSyntaxNode,
+        b: &PhpSyntaxNode,
+        operator: T,
+        env: &Env,
+    ) -> Option<(Env, Env)> {
+        let (place, other, flipped) = if place_key(a).is_some() {
+            (a, b, false)
+        } else {
+            (b, a, true)
+        };
+        let key = place_key(place)?;
+        let literal = ast::Expr::cast(other.clone())
+            .map(|expression| super::super::model::literal_type(&expression))?;
+        let current = self.place_type(place, &key, env);
+        let (yes, no) = match operator {
+            T::IsIdentical | T::IsNotIdentical | T::IsEqual | T::IsNotEqual
+                if matches!(literal, PhpType::IntLiteral(_) | PhpType::StringLiteral(_))
+                    && (matches!(operator, T::IsIdentical | T::IsNotIdentical)
+                        || matches!(literal, PhpType::IntLiteral(_))
+                            && current
+                                .members()
+                                .iter()
+                                .all(|t| t.integer_bounds().is_some())) =>
+            {
+                let yes = current.intersect_literal(&literal);
+                let no = current.excluding_literal(&literal);
+                if matches!(operator, T::IsNotIdentical | T::IsNotEqual) {
+                    (no, yes)
+                } else {
+                    (yes, no)
+                }
+            }
+            T::Lt | T::Gt | T::IsSmallerOrEqual | T::IsGreaterOrEqual => {
+                let PhpType::IntLiteral(value) = literal else {
+                    return None;
+                };
+                if !current
+                    .members()
+                    .iter()
+                    .all(|t| t.integer_bounds().is_some())
+                {
+                    return None;
+                }
+                let less = matches!(operator, T::Lt | T::IsSmallerOrEqual) ^ flipped;
+                let inclusive = matches!(operator, T::IsSmallerOrEqual | T::IsGreaterOrEqual);
+                if less {
+                    let yes = if inclusive {
+                        current.restrict_integer(None, Some(value))
+                    } else {
+                        value.checked_sub(1).map_or(PhpType::Never, |max| {
+                            current.restrict_integer(None, Some(max))
+                        })
+                    };
+                    let no = if inclusive {
+                        value.checked_add(1).map_or(PhpType::Never, |min| {
+                            current.restrict_integer(Some(min), None)
+                        })
+                    } else {
+                        current.restrict_integer(Some(value), None)
+                    };
+                    (yes, no)
+                } else {
+                    let yes = if inclusive {
+                        current.restrict_integer(Some(value), None)
+                    } else {
+                        value.checked_add(1).map_or(PhpType::Never, |min| {
+                            current.restrict_integer(Some(min), None)
+                        })
+                    };
+                    let no = if inclusive {
+                        value.checked_sub(1).map_or(PhpType::Never, |max| {
+                            current.restrict_integer(None, Some(max))
+                        })
+                    } else {
+                        current.restrict_integer(None, Some(value))
+                    };
+                    (yes, no)
+                }
+            }
+            _ => return None,
+        };
+        let mut positive = env.clone();
+        let mut negative = env.clone();
+        positive.insert(key.clone(), yes);
+        negative.insert(key, no);
+        Some((positive, negative))
+    }
+}
+
+pub(super) fn integer_arithmetic(a: &PhpType, b: &PhpType, operator: T) -> Option<PhpType> {
+    let (min_a, max_a) = a.integer_bounds()?;
+    let (min_b, max_b) = b.integer_bounds()?;
+    let (min_a, max_a) = (
+        i128::from(min_a.unwrap_or(i64::MIN)),
+        i128::from(max_a.unwrap_or(i64::MAX)),
+    );
+    let (min_b, max_b) = (
+        i128::from(min_b.unwrap_or(i64::MIN)),
+        i128::from(max_b.unwrap_or(i64::MAX)),
+    );
+    let (min, max) = match operator {
+        T::Plus => (min_a + min_b, max_a + max_b),
+        T::Minus => (min_a - max_b, max_a - min_b),
+        T::Star => {
+            let values = [min_a * min_b, min_a * max_b, max_a * min_b, max_a * max_b];
+            (*values.iter().min()?, *values.iter().max()?)
+        }
+        _ => return None,
+    };
+    let lower = i128::from(i64::MIN);
+    let upper = i128::from(i64::MAX);
+    let mut results = Vec::new();
+    if min <= upper && max >= lower {
+        results.push(PhpType::integer_range(
+            Some(min.max(lower) as i64),
+            Some(max.min(upper) as i64),
+        ));
+    }
+    if min < lower || max > upper {
+        results.push(PhpType::Float);
+    }
+    Some(PhpType::union(results))
+}

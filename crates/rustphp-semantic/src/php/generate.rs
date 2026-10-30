@@ -460,7 +460,11 @@ fn constructor_impl(
                     n.name = p.name.clone();
                     n.render()
                 })
-                .unwrap_or_else(|| param_text(&p, &facts.names));
+                .unwrap_or_else(|| {
+                    let mut native = p.clone();
+                    native.ty = native.ty.base_type();
+                    param_text(&native, &facts.names)
+                });
             if p.variadic {
                 variadic_params.push(rendered);
             } else if p.has_default {

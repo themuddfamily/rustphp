@@ -2643,6 +2643,9 @@ fn expected_type(file: &File, token: &PhpSyntaxToken) -> Option<PhpType> {
 /// Whether a value of type `value` may be passed where `expected` is.
 pub fn assignable(db: &PhpDb, value: &PhpType, expected: &PhpType) -> bool {
     use PhpType as P;
+    if let Some(relation) = super::types::scalar_compatible(value, expected) {
+        return relation;
+    }
     if !value.is_known() || expected.is_mixed() {
         return false;
     }
@@ -2705,8 +2708,34 @@ pub fn assignable(db: &PhpDb, value: &PhpType, expected: &PhpType) -> bool {
         (P::Named { fqn, .. }, P::Iterable { .. }) => db.is_subclass(fqn, "Traversable"),
         (P::Int, P::Float) => true,
         (P::True | P::False, P::Bool) => true,
-        (P::Array { .. } | P::Shape(_), P::Array { .. } | P::Iterable { .. }) => true,
-        (P::String, P::ClassString(_)) | (P::ClassString(_), P::String) => true,
+        (P::Shape(fields), P::Shape(required)) => required.iter().all(|(key, wanted, optional)| {
+            match fields.iter().find(|(name, _, _)| name == key) {
+                Some((_, actual, absent)) => {
+                    (*optional || !*absent) && (wanted.is_mixed() || assignable(db, actual, wanted))
+                }
+                None => *optional,
+            }
+        }),
+        (
+            P::Array { .. } | P::Shape(_),
+            P::Array {
+                key: expected_key,
+                value: expected_value,
+            }
+            | P::Iterable {
+                key: expected_key,
+                value: expected_value,
+            },
+        ) => {
+            let (actual_key, actual_value) = value.iteration();
+            (expected_key.is_mixed() || assignable(db, &actual_key, expected_key))
+                && (expected_value.is_mixed() || assignable(db, &actual_value, expected_value))
+        }
+        (
+            P::String | P::StringLiteral(_) | P::NonEmptyString | P::NonFalsyString,
+            P::ClassString(_),
+        )
+        | (P::ClassString(_), P::String) => true,
         _ => std::mem::discriminant(value) == std::mem::discriminant(expected),
     }
 }
@@ -2850,6 +2879,38 @@ fn smart_completion(file: &File, expected: &PhpType, word: &Word, out: &mut PhpC
             PhpType::False => keyword_items(&["false"], out, 15),
             PhpType::Null => keyword_items(&["null"], out, 15),
             PhpType::Int => keyword_items(&["0"], out, 15),
+            PhpType::IntLiteral(value) => {
+                let literal = if *value == i64::MIN {
+                    if file.options.php_version >= (7, 0) {
+                        "\\PHP_INT_MIN".into()
+                    } else {
+                        "(-\\PHP_INT_MAX - 1)".into()
+                    }
+                } else {
+                    value.to_string()
+                };
+                keyword_items(&[literal.as_str()], out, 15);
+            }
+            PhpType::IntRange { min, max } => {
+                let value = min.or(*max).unwrap_or(0);
+                let literal = if value == i64::MIN {
+                    if file.options.php_version >= (7, 0) {
+                        "\\PHP_INT_MIN".into()
+                    } else {
+                        "(-\\PHP_INT_MAX - 1)".into()
+                    }
+                } else {
+                    value.to_string()
+                };
+                keyword_items(&[literal.as_str()], out, 15);
+            }
+            PhpType::StringLiteral(_) => {
+                let literal = t.to_string();
+                keyword_items(&[literal.as_str()], out, 15);
+            }
+            PhpType::NonEmptyString | PhpType::NonFalsyString => {
+                keyword_items(&["'text'"], out, 15)
+            }
             PhpType::Float => keyword_items(&["0.0"], out, 15),
             PhpType::String => keyword_items(&["''"], out, 15),
             PhpType::Array { .. } | PhpType::Shape(_) | PhpType::Iterable { .. } => {
