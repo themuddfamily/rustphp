@@ -3,7 +3,7 @@
 use super::*;
 use crate::php::model::ParamInfo;
 
-pub(super) fn call_bindings(
+pub(crate) fn call_bindings(
     templates: &[String],
     params: &[ParamInfo],
     call: &PhpSyntaxNode,
@@ -76,6 +76,7 @@ pub(super) fn call_bindings(
 fn contains(ty: &PhpType, name: &str) -> bool {
     match ty {
         PhpType::Template(n) => n == name,
+        PhpType::Dependent(operator) => operator.operands().iter().any(|ty| contains(ty, name)),
         PhpType::CallableSignature(signature) => {
             signature.params.iter().any(|p| contains(&p.ty, name))
                 || contains(&signature.return_type, name)

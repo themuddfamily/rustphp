@@ -1,0 +1,928 @@
+//! Bounded evaluation of dependent PHPDoc against the current indexed snapshot.
+use super::*;
+use crate::php::{
+    model::{ParamInfo, Visibility},
+    names::{NameContext, NameRole},
+    types::{scalar_compatible, scalar_disjoint, DependentContext, DependentType},
+};
+use rustphp_syntax::php::{
+    ast::{self, PhpAstNode},
+    PhpNodeKind as N, PhpSyntaxNode,
+};
+use std::collections::HashSet;
+const STEPS: usize = 8192;
+struct Evaluation<'a> {
+    db: &'a PhpDb,
+    steps: usize,
+    files: HashSet<PathBuf>,
+    bytes: usize,
+    active: HashSet<Location>,
+}
+impl PhpDb {
+    pub fn evaluate_dependent_type(&self, ty: &PhpType, context: &DependentContext) -> PhpType {
+        Evaluation {
+            db: self,
+            steps: 0,
+            files: HashSet::new(),
+            bytes: 0,
+            active: HashSet::new(),
+        }
+        .ty(ty, context, 0)
+    }
+    pub fn evaluate_constant_value(
+        &self,
+        location: &Location,
+        lexical_class: Option<&str>,
+    ) -> PhpType {
+        let context = DependentContext {
+            lexical_class: lexical_class.map(str::to_owned),
+            ..Default::default()
+        };
+        Evaluation {
+            db: self,
+            steps: 0,
+            files: HashSet::new(),
+            bytes: 0,
+            active: HashSet::new(),
+        }
+        .constant_value(location, lexical_class, &context, 0)
+    }
+    pub fn evaluate_constant_expression(
+        &self,
+        node: &PhpSyntaxNode,
+        names: &NameContext,
+        context: &DependentContext,
+    ) -> PhpType {
+        Evaluation {
+            db: self,
+            steps: 0,
+            files: HashSet::new(),
+            bytes: 0,
+            active: HashSet::new(),
+        }
+        .expression(node, names, context, 0)
+    }
+    pub fn dependent_parameter_defaults(
+        &self,
+        origin: Option<&Location>,
+        receiver: Option<&PhpType>,
+        params: &[ParamInfo],
+    ) -> Vec<Option<PhpType>> {
+        let context = self.dependent_context(origin, receiver);
+        let names = origin
+            .and_then(|origin| {
+                self.parse(&origin.path)
+                    .map(|parse| NameContext::at(&parse.syntax_node(), origin.range.start()))
+            })
+            .unwrap_or_default();
+        params
+            .iter()
+            .take(256)
+            .map(|param| {
+                param.default.as_ref().map(|default| {
+                    let source = format!("<?php {default};");
+                    let parse = rustphp_syntax::php::parse(&source);
+                    parse
+                        .syntax_node()
+                        .descendants()
+                        .find(|n| n.kind().node() == Some(N::ExprStmt))
+                        .and_then(|n| n.children().find_map(ast::Expr::cast))
+                        .map_or(PhpType::Mixed, |expression| {
+                            self.evaluate_constant_expression(expression.syntax(), &names, &context)
+                        })
+                })
+            })
+            .collect()
+    }
+    pub fn dependent_context(
+        &self,
+        origin: Option<&Location>,
+        receiver: Option<&PhpType>,
+    ) -> DependentContext {
+        let mut context = DependentContext {
+            receiver: receiver.cloned(),
+            origin: origin.cloned(),
+            ..Default::default()
+        };
+        let owner = origin.and_then(|origin| {
+            self.file_model(&origin.path).and_then(|model| {
+                model
+                    .classes
+                    .iter()
+                    .find(|class| {
+                        class
+                            .methods
+                            .iter()
+                            .any(|method| method.location == *origin)
+                    })
+                    .cloned()
+            })
+        });
+        context.lexical_class = owner.as_ref().map(|class| class.fqn.clone());
+        if let (Some(owner), Some(receiver)) = (owner, receiver) {
+            if owner.kind == ClassKind::Trait {
+                context.lexical_class = self
+                    .hierarchy(receiver)
+                    .iter()
+                    .filter(|(class, _)| matches!(class.kind, ClassKind::Class | ClassKind::Enum))
+                    .find(|(class, _)| {
+                        class.traits.iter().any(|name| {
+                            self.hierarchy(&PhpType::named(name))
+                                .iter()
+                                .any(|(class, _)| class.fqn == owner.fqn)
+                        })
+                    })
+                    .map(|(class, _)| class.fqn.clone());
+            }
+        }
+        context
+    }
+    pub fn dependent_call_context_at(
+        &self,
+        origin: &Location,
+        receiver: Option<&PhpType>,
+        call: &PhpSyntaxNode,
+        args: &[PhpType],
+    ) -> DependentContext {
+        if let Some(model) = self.file_model(&origin.path) {
+            if let Some(function) = model
+                .functions
+                .iter()
+                .find(|function| function.location == *origin)
+            {
+                return self.dependent_call_context(
+                    Some(origin),
+                    receiver,
+                    &function.params,
+                    &function.templates,
+                    call,
+                    args,
+                );
+            }
+            if let Some(method) = model
+                .classes
+                .iter()
+                .flat_map(|class| &class.methods)
+                .find(|method| method.location == *origin)
+            {
+                return self.dependent_call_context(
+                    Some(origin),
+                    receiver,
+                    &method.params,
+                    &method.templates,
+                    call,
+                    args,
+                );
+            }
+        }
+        self.dependent_context(Some(origin), receiver)
+    }
+    /// Actual arguments have priority over declared parameter types. Defaults
+    /// are interpreted as bounded constant expressions in their original file.
+    pub fn dependent_call_context(
+        &self,
+        origin: Option<&Location>,
+        receiver: Option<&PhpType>,
+        params: &[ParamInfo],
+        templates: &[String],
+        call: &PhpSyntaxNode,
+        args: &[PhpType],
+    ) -> DependentContext {
+        let mut context = self.dependent_context(origin, receiver);
+        let mut values: Vec<Option<PhpType>> = vec![None; params.len()];
+        let mut variadic: Vec<Vec<(String, PhpType, bool)>> = vec![Vec::new(); params.len()];
+        let mut position = 0;
+        let mut spread = false;
+        if let Some(list) = call.children().find_map(ast::ArgList::cast) {
+            for (argument, value) in list.args().zip(args) {
+                if argument.is_spread() {
+                    spread = true;
+                    continue;
+                }
+                let name = argument.name().map(|name| name.name());
+                let index = if let Some(name) = &name {
+                    params
+                        .iter()
+                        .position(|p| p.name == *name)
+                        .or_else(|| params.iter().position(|p| p.variadic))
+                } else {
+                    let index = (position < params.len())
+                        .then_some(position)
+                        .or_else(|| params.iter().position(|p| p.variadic));
+                    if !index.is_some_and(|index| params[index].variadic) {
+                        position += 1
+                    }
+                    index
+                };
+                if let Some(index) = index {
+                    if params[index].variadic {
+                        let key = name.unwrap_or_else(|| variadic[index].len().to_string());
+                        variadic[index].push((key, value.clone(), false));
+                    } else {
+                        values[index] = Some(value.clone());
+                    }
+                }
+            }
+        }
+        let names = origin
+            .and_then(|origin| {
+                self.parse(&origin.path)
+                    .map(|parse| NameContext::at(&parse.syntax_node(), origin.range.start()))
+            })
+            .unwrap_or_default();
+        for (index, param) in params.iter().enumerate() {
+            let value = if param.variadic {
+                if spread {
+                    PhpType::mixed_array()
+                } else {
+                    PhpType::Shape(std::mem::take(&mut variadic[index]))
+                }
+            } else if let Some(value) = values[index].take() {
+                value
+            } else if spread {
+                PhpType::Mixed
+            } else if let Some(default) = &param.default {
+                let source = format!("<?php {default};");
+                let parse = rustphp_syntax::php::parse(&source);
+                let expression = parse
+                    .syntax_node()
+                    .descendants()
+                    .find(|n| n.kind().node() == Some(N::ExprStmt))
+                    .and_then(|n| n.children().find_map(ast::Expr::cast));
+                expression.map_or(PhpType::Mixed, |expression| {
+                    Evaluation {
+                        db: self,
+                        steps: 0,
+                        files: HashSet::new(),
+                        bytes: 0,
+                        active: HashSet::new(),
+                    }
+                    .expression(expression.syntax(), &names, &context, 0)
+                })
+            } else {
+                PhpType::Mixed
+            };
+            context.parameters.push((param.name.clone(), value));
+        }
+        context.bindings =
+            crate::php::infer::template_calls::call_bindings(templates, params, call, args);
+        let declarations = origin
+            .map(|origin| self.call_template_declarations(origin, receiver))
+            .unwrap_or_default();
+        let mut symbolic = context.clone();
+        symbolic.preserve_unbound = true;
+        let declarations = declarations
+            .into_iter()
+            .map(|declaration| crate::php::phpdoc::TemplateDeclaration {
+                name: declaration.name,
+                bound: declaration
+                    .bound
+                    .map(|t| self.evaluate_dependent_type(&t, &symbolic)),
+                default: declaration
+                    .default
+                    .map(|t| self.evaluate_dependent_type(&t, &symbolic)),
+            })
+            .collect::<Vec<_>>();
+        context.bindings = crate::php::phpdoc::complete_template_bindings(
+            &declarations,
+            &context.bindings,
+            |value, bound| self.template_default_compatible(value, bound),
+        );
+        context
+    }
+}
+impl Evaluation<'_> {
+    fn step(&mut self, depth: usize) -> bool {
+        self.steps += 1;
+        self.steps <= STEPS && depth <= 64
+    }
+    fn ty(&mut self, ty: &PhpType, context: &DependentContext, depth: usize) -> PhpType {
+        if !self.step(depth) {
+            return PhpType::Mixed;
+        }
+        use PhpType as P;
+        match ty {
+            P::Template(name) => match context.bindings.iter().find(|(n, _)| n == name) {
+                Some((_, value)) if value != ty => self.ty(value, context, depth + 1),
+                _ => {
+                    if context.preserve_unbound {
+                        ty.clone()
+                    } else {
+                        P::Mixed
+                    }
+                }
+            },
+            P::SelfType | P::Static => context.receiver.clone().unwrap_or_else(|| {
+                if context.preserve_unbound {
+                    ty.clone()
+                } else {
+                    P::Mixed
+                }
+            }),
+            P::Parent => context
+                .lexical_class
+                .as_deref()
+                .and_then(|name| self.db.class(name))
+                .and_then(|class| class.parent.clone())
+                .map_or(P::Mixed, P::named),
+            P::Dependent(operator) => {
+                if let DependentType::Parameter(name) = operator.as_ref() {
+                    return context
+                        .parameters
+                        .iter()
+                        .find(|(n, _)| n == name)
+                        .map(|(_, value)| value.clone())
+                        .unwrap_or_else(|| {
+                            if context.preserve_unbound {
+                                ty.clone()
+                            } else {
+                                P::Mixed
+                            }
+                        });
+                }
+                if let DependentType::ClassConstant { class, member } = operator.as_ref() {
+                    return self.class_constant(class, member, context, depth + 1);
+                }
+                if let DependentType::Opaque { .. } = operator.as_ref() {
+                    return ty.clone();
+                }
+                let mapped = match operator.as_ref() {
+                    DependentType::KeyOf(value) => {
+                        DependentType::KeyOf(self.ty(value, context, depth + 1))
+                    }
+                    DependentType::ValueOf(value) => {
+                        DependentType::ValueOf(self.ty(value, context, depth + 1))
+                    }
+                    DependentType::Offset { container, key } => DependentType::Offset {
+                        container: self.ty(container, context, depth + 1),
+                        key: self.ty(key, context, depth + 1),
+                    },
+                    DependentType::Conditional {
+                        subject,
+                        target,
+                        then_type,
+                        else_type,
+                        negated,
+                    } => {
+                        let raw_subject = subject.clone();
+                        let subject = self.ty(subject, context, depth + 1);
+                        let mut resolved_target = self.ty(target, context, depth + 1);
+                        if matches!(target,P::Dependent(operator) if matches!(operator.as_ref(),DependentType::ClassConstant{..}))
+                            && matches!(&resolved_target,P::Named{fqn,..} if self.db.class(fqn).is_some_and(|class|class.kind==ClassKind::Enum))
+                        {
+                            resolved_target = P::dependent(DependentType::Opaque {
+                                spelling: target.to_string(),
+                                base: resolved_target,
+                            });
+                        }
+                        let target = resolved_target;
+                        if context.preserve_unbound
+                            && (subject.has_unbound_dependent() || target.has_unbound_dependent())
+                        {
+                            return P::dependent(DependentType::Conditional {
+                                subject,
+                                target,
+                                then_type: then_type.clone(),
+                                else_type: else_type.clone(),
+                                negated: *negated,
+                            });
+                        }
+                        let values = subject
+                            .members()
+                            .into_iter()
+                            .map(|member| {
+                                let mut branch_context = context.clone();
+                                if let P::Template(name) = &raw_subject {
+                                    branch_context.bindings.retain(|(n, _)| n != name);
+                                    branch_context.bindings.push((name.clone(), member.clone()));
+                                }
+                                if let P::Dependent(operator) = &raw_subject {
+                                    if let DependentType::Parameter(name) = operator.as_ref() {
+                                        branch_context.parameters.retain(|(n, _)| n != name);
+                                        branch_context
+                                            .parameters
+                                            .push((name.clone(), member.clone()));
+                                    }
+                                }
+                                let yes = crate::php::types::replace_type(
+                                    then_type,
+                                    &raw_subject,
+                                    member,
+                                );
+                                let yes = crate::php::types::replace_type(&yes, &subject, member);
+                                let no = crate::php::types::replace_type(
+                                    else_type,
+                                    &raw_subject,
+                                    member,
+                                );
+                                let no = crate::php::types::replace_type(&no, &subject, member);
+                                match self.relation(member, &target, depth + 1) {
+                                    Some(result) => self.ty(
+                                        if result ^ *negated { &yes } else { &no },
+                                        &branch_context,
+                                        depth + 1,
+                                    ),
+                                    None => P::union([
+                                        self.ty(&yes, &branch_context, depth + 1),
+                                        self.ty(&no, &branch_context, depth + 1),
+                                    ]),
+                                }
+                            })
+                            .collect::<Vec<_>>();
+                        return P::union(values);
+                    }
+                    _ => return P::Mixed,
+                };
+                if let DependentType::ValueOf(P::Named { fqn, .. }) = &mapped {
+                    if let Some(class) = self.db.class(fqn) {
+                        if class.kind == ClassKind::Enum && class.backing.is_some() {
+                            if class.constants.iter().filter(|c| c.is_case).count() > 256 {
+                                return P::Mixed;
+                            }
+                            let mut values = Vec::new();
+                            for case in class.constants.iter().filter(|c| c.is_case).take(256) {
+                                values.push(self.constant_value(
+                                    &case.location,
+                                    Some(&class.fqn),
+                                    context,
+                                    depth + 1,
+                                ));
+                            }
+                            return P::union(values);
+                        }
+                    }
+                }
+                mapped.reduce().unwrap_or_else(|| {
+                    if context.preserve_unbound
+                        && mapped.operands().iter().any(|t| t.has_unbound_dependent())
+                    {
+                        P::dependent(mapped)
+                    } else {
+                        P::Mixed
+                    }
+                })
+            }
+            P::Array { key, value } => P::array(
+                self.ty(key, context, depth + 1),
+                self.ty(value, context, depth + 1),
+            ),
+            P::Iterable { key, value } => P::Iterable {
+                key: Box::new(self.ty(key, context, depth + 1)),
+                value: Box::new(self.ty(value, context, depth + 1)),
+            },
+            P::Shape(fields) | P::ObjectShape(fields) => {
+                if fields.len() > 256 {
+                    return if matches!(ty, P::Shape(_)) {
+                        P::mixed_array()
+                    } else {
+                        P::Object
+                    };
+                }
+                let values = fields
+                    .iter()
+                    .take(256)
+                    .map(|(name, value, optional)| {
+                        (name.clone(), self.ty(value, context, depth + 1), *optional)
+                    })
+                    .collect();
+                if matches!(ty, P::Shape(_)) {
+                    P::Shape(values)
+                } else {
+                    P::ObjectShape(values)
+                }
+            }
+            P::Named { fqn, args } => P::Named {
+                fqn: fqn.clone(),
+                args: args
+                    .iter()
+                    .map(|t| self.ty(t, context, depth + 1))
+                    .collect(),
+            },
+            P::ClassString(Some(inner)) => {
+                P::ClassString(Some(Box::new(self.ty(inner, context, depth + 1))))
+            }
+            P::Union(items) => P::union(items.iter().map(|t| self.ty(t, context, depth + 1))),
+            P::Intersection(items) => P::Intersection(
+                items
+                    .iter()
+                    .map(|t| self.ty(t, context, depth + 1))
+                    .collect(),
+            ),
+            P::CallableSignature(signature) => {
+                let mut signature = (**signature).clone();
+                let mut inner = context.clone();
+                inner
+                    .bindings
+                    .retain(|(name, _)| !signature.templates.iter().any(|t| t.name == *name));
+                inner.parameters.retain(|(name, _)| {
+                    !signature
+                        .params
+                        .iter()
+                        .any(|p| p.name.as_deref() == Some(name))
+                });
+                inner.preserve_unbound = true;
+                for parameter in &mut signature.params {
+                    parameter.ty = self.ty(&parameter.ty, &inner, depth + 1)
+                }
+                signature.return_type =
+                    Box::new(self.ty(&signature.return_type, &inner, depth + 1));
+                for value in signature.defaults.iter_mut().flatten() {
+                    *value = self.ty(value, &inner, depth + 1);
+                }
+                for declaration in &mut signature.templates {
+                    declaration.bound = declaration
+                        .bound
+                        .as_ref()
+                        .map(|t| self.ty(t, &inner, depth + 1));
+                    declaration.default = declaration
+                        .default
+                        .as_ref()
+                        .map(|t| self.ty(t, &inner, depth + 1));
+                }
+                P::CallableSignature(Box::new(signature))
+            }
+            _ => ty.clone(),
+        }
+    }
+    fn relation(&mut self, value: &PhpType, target: &PhpType, depth: usize) -> Option<bool> {
+        if !self.step(depth) {
+            return None;
+        }
+        use PhpType as P;
+        if matches!(value, P::Mixed | P::Template(_) | P::Dependent(_))
+            || matches!(target, P::Dependent(_) | P::Template(_))
+        {
+            return None;
+        }
+        if value == target || matches!(target, P::Mixed) {
+            return Some(true);
+        }
+        if let P::Union(items) = target {
+            let mut unknown = false;
+            for item in items {
+                match self.relation(value, item, depth + 1) {
+                    Some(true) => return Some(true),
+                    None => unknown = true,
+                    _ => {}
+                }
+            }
+            return if unknown { None } else { Some(false) };
+        }
+        if let P::Intersection(items) = target {
+            let mut unknown = false;
+            for item in items {
+                match self.relation(value, item, depth + 1) {
+                    Some(false) => return Some(false),
+                    None => unknown = true,
+                    _ => {}
+                }
+            }
+            return if unknown { None } else { Some(true) };
+        }
+        if matches!((value, target), (P::Bool, P::True | P::False)) {
+            return None;
+        }
+        if value.integer_bounds().is_some() && matches!(target, P::Float)
+            || matches!(value, P::Float) && target.integer_bounds().is_some()
+        {
+            return Some(false);
+        }
+        if scalar_compatible(value, target) == Some(true) {
+            return Some(true);
+        }
+        if scalar_disjoint(value, target) == Some(true) {
+            return Some(false);
+        }
+        match (value, target) {
+            (P::Null, _) | (_, P::Null) => Some(false),
+            (P::Named { .. } | P::ObjectShape(_) | P::CallableSignature(_), P::Object) => {
+                Some(true)
+            }
+            (P::Array { .. } | P::Shape(_), P::Array { .. }) => Some(true),
+            (P::Array { .. } | P::Shape(_), P::Object | P::Named { .. }) => Some(false),
+            (P::CallableSignature(_), P::Callable) => Some(true),
+            (P::CallableSignature(signature), P::Named { fqn, .. })
+                if fqn.eq_ignore_ascii_case("Closure") =>
+            {
+                Some(signature.is_closure)
+            }
+            (P::Named { fqn: a, .. }, P::Named { fqn: b, .. }) => {
+                let a = self.db.class(a)?;
+                let b = self.db.class(b)?;
+                if a.kind == ClassKind::Trait || b.kind == ClassKind::Trait {
+                    return None;
+                }
+                if self.db.is_subclass(&a.fqn, &b.fqn) {
+                    return Some(true);
+                }
+                if self.db.is_subclass(&b.fqn, &a.fqn) {
+                    return None;
+                }
+                if a.is_final
+                    || a.kind == ClassKind::Enum
+                    || matches!(
+                        (a.kind, b.kind),
+                        (ClassKind::Class, ClassKind::Class) | (ClassKind::Class, ClassKind::Enum)
+                    )
+                {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+            (P::Named { fqn, .. }, P::Callable) => {
+                let class = self.db.class(fqn)?;
+                if self
+                    .db
+                    .member(value, MemberKind::Method, "__invoke")
+                    .is_some()
+                {
+                    Some(true)
+                } else if class.is_final || class.kind == ClassKind::Enum {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+            (P::StringLiteral(value), P::ClassString(bound)) => {
+                let class = self.db.class(value)?;
+                if let Some(bound) = bound {
+                    self.relation(&P::named(&class.fqn), bound, depth + 1)
+                } else {
+                    Some(true)
+                }
+            }
+            (P::ClassString(Some(value)), P::ClassString(Some(target))) => {
+                self.relation(value, target, depth + 1)
+            }
+            (P::ClassString(_), P::ClassString(None) | P::String) => Some(true),
+            _ => None,
+        }
+    }
+    fn root(&mut self, path: &Path) -> Option<PhpSyntaxNode> {
+        if !self.files.contains(path) {
+            let text = self.db.text(path)?;
+            if self.files.len() >= 32
+                || text.len() > 1024 * 1024
+                || self.bytes + text.len() > 8 * 1024 * 1024
+            {
+                return None;
+            }
+            self.bytes += text.len();
+            self.files.insert(path.into());
+        }
+        self.db.parse(path).map(|p| p.syntax_node())
+    }
+    fn class_constant(
+        &mut self,
+        class: &PhpType,
+        member: &str,
+        context: &DependentContext,
+        depth: usize,
+    ) -> PhpType {
+        let fqn = match class {
+            PhpType::SelfType => context.lexical_class.clone(),
+            PhpType::Parent => context
+                .lexical_class
+                .as_deref()
+                .and_then(|name| self.db.class(name))
+                .and_then(|c| c.parent.clone()),
+            PhpType::Static => context
+                .receiver
+                .as_ref()
+                .and_then(|ty| {
+                    let names = ty.class_names();
+                    if names.len() == 1 {
+                        Some(names[0].to_string())
+                    } else {
+                        None
+                    }
+                })
+                .filter(|name| {
+                    self.db
+                        .class(name)
+                        .is_some_and(|class| class.is_final || class.kind == ClassKind::Enum)
+                }),
+            _ => self
+                .ty(class, context, depth + 1)
+                .class_names()
+                .as_slice()
+                .first()
+                .map(|name| name.to_string()),
+        };
+        let Some(fqn) = fqn else {
+            return if context.preserve_unbound && class.has_unbound_dependent() {
+                PhpType::dependent(DependentType::ClassConstant {
+                    class: class.clone(),
+                    member: member.into(),
+                })
+            } else {
+                PhpType::Mixed
+            };
+        };
+        if member.eq_ignore_ascii_case("class") {
+            return PhpType::ClassString(Some(Box::new(PhpType::named(fqn))));
+        }
+        let names = if let Some(prefix) = member.strip_suffix('*') {
+            let Some(class) = self.db.class(&fqn) else {
+                return PhpType::Mixed;
+            };
+            self.db
+                .hierarchy(&class.self_type())
+                .iter()
+                .flat_map(|(class, _)| {
+                    class
+                        .constants
+                        .iter()
+                        .filter(|c| c.name.starts_with(prefix))
+                        .map(|c| c.name.clone())
+                        .collect::<Vec<_>>()
+                })
+                .take(257)
+                .collect::<Vec<_>>()
+        } else {
+            vec![member.to_string()]
+        };
+        if names.len() > 256 {
+            return PhpType::Mixed;
+        }
+        let mut values = Vec::new();
+        for name in names {
+            if !self.step(depth) {
+                return PhpType::Mixed;
+            }
+            let Some(constant) = self
+                .db
+                .member(&PhpType::named(&fqn), MemberKind::Constant, &name)
+            else {
+                return PhpType::Mixed;
+            };
+            let accessible = match constant.visibility {
+                Visibility::Public => true,
+                Visibility::Private => {
+                    context.lexical_class.as_deref() == Some(constant.class.fqn.as_str())
+                }
+                Visibility::Protected => context
+                    .lexical_class
+                    .as_deref()
+                    .is_some_and(|class| self.db.is_subclass(class, &constant.class.fqn)),
+            };
+            if !accessible {
+                return PhpType::Mixed;
+            }
+            if constant.kind == MemberKind::EnumCase {
+                values.push(PhpType::named(&constant.class.fqn));
+            } else {
+                values.push(self.constant_value(
+                    &constant.location,
+                    Some(&constant.class.fqn),
+                    context,
+                    depth + 1,
+                ));
+            }
+        }
+        if values.is_empty() {
+            PhpType::Mixed
+        } else {
+            PhpType::union(values)
+        }
+    }
+    fn constant_value(
+        &mut self,
+        location: &Location,
+        owner: Option<&str>,
+        context: &DependentContext,
+        depth: usize,
+    ) -> PhpType {
+        if !self.step(depth) || !self.active.insert(location.clone()) {
+            return PhpType::Mixed;
+        }
+        let result = (|| {
+            let root = self.root(&location.path)?;
+            let declaration = root
+                .covering_element(location.range)
+                .ancestors()
+                .find(|n| matches!(n.kind().node(), Some(N::ConstItem | N::EnumCase)))?;
+            let expression = declaration.children().find_map(ast::Expr::cast)?;
+            let names = NameContext::at(&root, declaration.text_range().start());
+            let mut lexical = context.clone();
+            lexical.lexical_class = owner.map(str::to_owned);
+            Some(self.expression(expression.syntax(), &names, &lexical, depth + 1))
+        })();
+        self.active.remove(location);
+        result.unwrap_or(PhpType::Mixed)
+    }
+    fn expression(
+        &mut self,
+        node: &PhpSyntaxNode,
+        names: &NameContext,
+        context: &DependentContext,
+        depth: usize,
+    ) -> PhpType {
+        if !self.step(depth) {
+            return PhpType::Mixed;
+        }
+        match node.kind().node() {
+            Some(N::ParenExpr) => node.children().next().map_or(PhpType::Mixed, |node| {
+                self.expression(&node, names, context, depth + 1)
+            }),
+            Some(N::ClassConstFetch) => {
+                let mut children = node.children();
+                let Some(class) = children.next() else {
+                    return PhpType::Mixed;
+                };
+                let Some(member) = children.next() else {
+                    return PhpType::Mixed;
+                };
+                let written = class.text().to_string().trim().to_string();
+                let class = match written.to_ascii_lowercase().as_str() {
+                    "self" => PhpType::SelfType,
+                    "parent" => PhpType::Parent,
+                    "static" => PhpType::Static,
+                    _ => PhpType::named(names.resolve_class_name(&written)),
+                };
+                self.class_constant(&class, member.text().to_string().trim(), context, depth + 1)
+            }
+            Some(N::ConstFetch) => {
+                let written = node.text().to_string();
+                let written = written.trim();
+                match written.to_ascii_lowercase().as_str() {
+                    "true" => PhpType::True,
+                    "false" => PhpType::False,
+                    "null" => PhpType::Null,
+                    _ => self
+                        .db
+                        .first_constant(
+                            &names.resolve_function_or_constant(written, NameRole::Constant),
+                        )
+                        .map_or(PhpType::Mixed, |constant| {
+                            self.constant_value(&constant.location, None, context, depth + 1)
+                        }),
+                }
+            }
+            Some(N::ArrayExpr) => {
+                let mut fields = Vec::new();
+                let mut next = 0i64;
+                for item in node.children().filter_map(ast::ArrayItem::cast) {
+                    if fields.len() >= 256 || item.is_spread() {
+                        return PhpType::mixed_array();
+                    }
+                    let key = if let Some(key) = item.key() {
+                        match self.expression(key.syntax(), names, context, depth + 1) {
+                            PhpType::IntLiteral(value) => {
+                                if value < 0 {
+                                    return PhpType::mixed_array();
+                                }
+                                next = next.max(value.saturating_add(1));
+                                value.to_string()
+                            }
+                            PhpType::StringLiteral(value) => {
+                                if let Ok(integer) = value.parse::<i64>() {
+                                    if integer.to_string() == value {
+                                        if integer < 0 {
+                                            return PhpType::mixed_array();
+                                        }
+                                        next = next.max(integer.saturating_add(1));
+                                    }
+                                }
+                                value
+                            }
+                            _ => return PhpType::mixed_array(),
+                        }
+                    } else {
+                        let key = next.to_string();
+                        next = next.saturating_add(1);
+                        key
+                    };
+                    let value = item.value().map_or(PhpType::Mixed, |value| {
+                        self.expression(value.syntax(), names, context, depth + 1)
+                    });
+                    if let Some((_, previous, _)) =
+                        fields.iter_mut().find(|(name, _, _)| name == &key)
+                    {
+                        *previous = value
+                    } else {
+                        fields.push((key, value, false));
+                    }
+                }
+                PhpType::Shape(fields)
+            }
+            Some(N::PrefixExpr) => {
+                let Some(expression) = ast::PrefixExpr::cast(node.clone()) else {
+                    return PhpType::Mixed;
+                };
+                let value = expression.operand().map_or(PhpType::Mixed, |value| {
+                    self.expression(value.syntax(), names, context, depth + 1)
+                });
+                match expression.op().and_then(|t| t.kind().token()) {
+                    Some(rustphp_syntax::php::PhpTokenKind::Minus) => value.negate_integer(),
+                    Some(rustphp_syntax::php::PhpTokenKind::Plus) => value,
+                    _ => PhpType::Mixed,
+                }
+            }
+            _ => ast::Expr::cast(node.clone()).map_or(PhpType::Mixed, |expression| {
+                model::literal_type(&expression)
+            }),
+        }
+    }
+}

@@ -12,6 +12,10 @@ use std::fmt;
 mod scalar;
 pub use scalar::{decode_string, parse_integer, scalar_compatible, scalar_disjoint};
 
+#[path = "types_dependent.rs"]
+mod dependent;
+pub use dependent::{replace_type, shape_key, DependentContext, DependentType};
+
 /// One parameter of a PHPDoc or inferred callable signature.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CallableParameter {
@@ -29,6 +33,7 @@ pub struct CallableSignature {
     pub is_closure: bool,
     pub by_ref: bool,
     pub templates: Vec<super::phpdoc::TemplateDeclaration>,
+    pub defaults: Vec<Option<PhpType>>,
 }
 impl CallableSignature {
     pub fn map_types(&self, map: impl Fn(&PhpType) -> PhpType) -> Self {
@@ -37,6 +42,9 @@ impl CallableSignature {
             parameter.ty = map(&parameter.ty);
         }
         signature.return_type = Box::new(map(&self.return_type));
+        for value in signature.defaults.iter_mut().flatten() {
+            *value = map(value);
+        }
         for template in &mut signature.templates {
             template.bound = template.bound.as_ref().map(&map);
             template.default = template.default.as_ref().map(&map);
@@ -102,6 +110,7 @@ pub enum PhpType {
     ClassString(Option<Box<PhpType>>),
     /// A template parameter (`@template T`).
     Template(String),
+    Dependent(Box<DependentType>),
     Union(Vec<PhpType>),
     Intersection(Vec<PhpType>),
 }
@@ -385,6 +394,19 @@ impl PhpType {
                     signature.map_types(|t| t.substitute(class, &outer)),
                 ))
             }
+            PhpType::Dependent(operator) => {
+                let operator = operator.map_types(sub);
+                if let DependentType::Parameter(name) = &operator {
+                    if let Some((_, value)) =
+                        bindings.iter().find(|(key, _)| key == &format!("${name}"))
+                    {
+                        return value.clone();
+                    }
+                }
+                operator
+                    .reduce()
+                    .unwrap_or_else(|| PhpType::dependent(operator))
+            }
             PhpType::Template(name) => bindings
                 .iter()
                 .find(|(n, _)| n == name)
@@ -425,6 +447,16 @@ impl PhpType {
     fn erase_templates_except(&self, bound: &[String]) -> PhpType {
         match self {
             PhpType::Template(name) if bound.contains(name) => self.clone(),
+            PhpType::Dependent(operator) => {
+                let mapped = operator.map_types(|t| t.erase_templates_except(bound));
+                mapped.reduce().unwrap_or_else(|| {
+                    if self.has_unbound_dependent() {
+                        mapped.unresolved_base()
+                    } else {
+                        PhpType::dependent(mapped)
+                    }
+                })
+            }
             PhpType::Template(_) => PhpType::Mixed,
             PhpType::CallableSignature(signature) => {
                 let mut local = bound.to_vec();
@@ -832,6 +864,25 @@ impl fmt::Display for PhpType {
             PhpType::ClassString(None) => f.write_str("class-string"),
             PhpType::ClassString(Some(t)) => write!(f, "class-string<{t}>"),
             PhpType::Template(name) => f.write_str(name),
+            PhpType::Dependent(operator) => match operator.as_ref() {
+                DependentType::Opaque { spelling, .. } => f.write_str(spelling),
+                DependentType::KeyOf(operand) => write!(f, "key-of<{operand}>"),
+                DependentType::ValueOf(operand) => write!(f, "value-of<{operand}>"),
+                DependentType::Offset { container, key } => write!(f, "({container})[{key}]"),
+                DependentType::Conditional {
+                    subject,
+                    target,
+                    then_type,
+                    else_type,
+                    negated,
+                } => write!(
+                    f,
+                    "({subject} is {}{target} ? {then_type} : {else_type})",
+                    if *negated { "not " } else { "" }
+                ),
+                DependentType::Parameter(name) => write!(f, "${name}"),
+                DependentType::ClassConstant { class, member } => write!(f, "{class}::{member}"),
+            },
             PhpType::Union(items) => list(f, items, "|"),
             PhpType::Intersection(items) => list(f, items, "&"),
         }
@@ -1086,8 +1137,82 @@ impl<'a> DocParser<'_, 'a> {
         while self.eat('|') {
             items.push(self.intersection()?);
         }
+        let subject = PhpType::union(items);
+        let result = if self.peek() == Some(Tok::Name("is")) {
+            self.pos += 1;
+            let negated = if self.peek() == Some(Tok::Name("not")) {
+                self.pos += 1;
+                true
+            } else {
+                false
+            };
+            let target_start = self.pos;
+            let mut target = self.union()?;
+            let opaque = self.tokens[target_start..self.pos]
+                .iter()
+                .any(|token| match token {
+                    Tok::Name(name) => matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "list"
+                            | "non-empty-array"
+                            | "non-empty-list"
+                            | "numeric-string"
+                            | "literal-string"
+                            | "lowercase-string"
+                            | "uppercase-string"
+                            | "non-empty-lowercase-string"
+                            | "non-empty-literal-string"
+                            | "int-mask"
+                            | "int-mask-of"
+                            | "properties-of"
+                            | "pure-callable"
+                            | "pure-closure"
+                            | "callable-string"
+                            | "trait-string"
+                            | "interface-string"
+                            | "enum-string"
+                    ),
+                    Tok::Num(value) => parse_integer(value).is_none(),
+                    _ => false,
+                });
+            if opaque {
+                let spelling = self.tokens[target_start..self.pos]
+                    .iter()
+                    .map(|token| match token {
+                        Tok::Name(value) | Tok::Var(value) | Tok::Num(value) | Tok::Str(value) => {
+                            value.to_string()
+                        }
+                        Tok::Punct(c) => c.to_string(),
+                        Tok::Arrow => "->".into(),
+                        Tok::Ellipsis => "...".into(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                target = PhpType::dependent(DependentType::Opaque {
+                    spelling,
+                    base: target,
+                });
+            }
+            if !self.eat('?') {
+                return None;
+            }
+            let then_type = self.union()?;
+            if !self.eat(':') {
+                return None;
+            }
+            let else_type = self.union()?;
+            PhpType::dependent(DependentType::Conditional {
+                subject,
+                target,
+                then_type,
+                else_type,
+                negated,
+            })
+        } else {
+            subject
+        };
         self.depth -= 1;
-        Some(PhpType::union(items))
+        Some(result)
     }
 
     fn intersection(&mut self) -> Option<PhpType> {
@@ -1114,14 +1239,24 @@ impl<'a> DocParser<'_, 'a> {
     }
 
     fn postfix(&mut self) -> Option<PhpType> {
-        let mut t = self.atom()?;
-        while self.peek() == Some(Tok::Punct('['))
-            && self.tokens.get(self.pos + 1) == Some(&Tok::Punct(']'))
-        {
-            self.pos += 2;
-            t = PhpType::array(PhpType::Mixed, t);
+        let mut ty = self.atom()?;
+        let mut offsets = 0;
+        while self.eat('[') {
+            offsets += 1;
+            if offsets > 64 {
+                return None;
+            }
+            if self.eat(']') {
+                ty = PhpType::array(PhpType::Mixed, ty)
+            } else {
+                let key = self.union()?;
+                if !self.eat(']') {
+                    return None;
+                }
+                ty = PhpType::dependent(DependentType::Offset { container: ty, key });
+            }
         }
-        Some(t)
+        Some(ty)
     }
 
     fn args(&mut self) -> Option<Vec<PhpType>> {
@@ -1158,26 +1293,10 @@ impl<'a> DocParser<'_, 'a> {
         match tok {
             Tok::Punct('?') => Some(PhpType::nullable(self.atom()?)),
             Tok::Punct('(') => {
-                // `(A|B)` or a conditional type `($x is T ? A : B)`.
-                if matches!(self.peek(), Some(Tok::Var(_))) {
-                    let mut depth = 1;
-                    while let Some(t) = self.peek() {
-                        self.pos += 1;
-                        match t {
-                            Tok::Punct('(') => depth += 1,
-                            Tok::Punct(')') => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    break;
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    return Some(PhpType::Mixed);
-                }
                 let t = self.union()?;
-                self.eat(')');
+                if !self.eat(')') {
+                    return None;
+                }
                 Some(t)
             }
             Tok::Str(value) => {
@@ -1194,6 +1313,9 @@ impl<'a> DocParser<'_, 'a> {
                 PhpType::IntLiteral,
             )),
             Tok::Var("$this") => Some(PhpType::Static),
+            Tok::Var(name) => Some(PhpType::dependent(DependentType::Parameter(
+                name.trim_start_matches('$').into(),
+            ))),
             Tok::Name(name) => self.named(name),
             _ => None,
         }
@@ -1201,15 +1323,35 @@ impl<'a> DocParser<'_, 'a> {
 
     fn named(&mut self, name: &'a str) -> Option<PhpType> {
         let lower = name.to_ascii_lowercase();
-        // `Foo::BAR` / `Foo::*` constant references: their type is unknown here.
         if self.peek() == Some(Tok::Punct(':'))
             && self.tokens.get(self.pos + 1) == Some(&Tok::Punct(':'))
         {
             self.pos += 2;
-            while matches!(self.peek(), Some(Tok::Name(_) | Tok::Punct('*'))) {
+            let mut member = String::new();
+            if let Some(Tok::Name(part)) = self.peek() {
+                member.push_str(part);
                 self.pos += 1;
             }
-            return Some(PhpType::Mixed);
+            if self.eat('*') {
+                member.push('*');
+            }
+            if member.is_empty() {
+                return None;
+            }
+            let class = if self.names.is_template(name) {
+                PhpType::Template(name.into())
+            } else {
+                match lower.as_str() {
+                    "self" => PhpType::SelfType,
+                    "parent" => PhpType::Parent,
+                    "static" => PhpType::Static,
+                    _ => PhpType::named(self.names.resolve_class(name)),
+                }
+            };
+            return Some(PhpType::dependent(DependentType::ClassConstant {
+                class,
+                member,
+            }));
         }
         match lower.as_str() {
             "array" | "non-empty-array" | "list" | "non-empty-list" | "iterable" => {
@@ -1283,7 +1425,19 @@ impl<'a> DocParser<'_, 'a> {
                 }
                 return Some(PhpType::integer_range(min, max));
             }
-            "key-of" | "value-of" | "int-mask-of" | "int-mask" | "properties-of" => {
+            "key-of" | "value-of" => {
+                let mut arguments = self.args()?;
+                if arguments.len() != 1 {
+                    return None;
+                }
+                let operand = arguments.remove(0);
+                return Some(PhpType::dependent(if lower == "key-of" {
+                    DependentType::KeyOf(operand)
+                } else {
+                    DependentType::ValueOf(operand)
+                }));
+            }
+            "int-mask-of" | "int-mask" | "properties-of" => {
                 self.args_lenient();
                 return Some(if lower == "key-of" {
                     PhpType::union([PhpType::Int, PhpType::String])
@@ -1402,6 +1556,7 @@ impl<'a> DocParser<'_, 'a> {
             is_closure,
             by_ref: false,
             templates: Vec::new(),
+            defaults: Vec::new(),
         })))
     }
 
@@ -1410,13 +1565,20 @@ impl<'a> DocParser<'_, 'a> {
         self.eat('{');
         let mut fields = Vec::new();
         let mut index = 0usize;
+        let mut tail = None;
         loop {
             if self.eat('}') {
                 break;
             }
             if self.peek() == Some(Tok::Ellipsis) {
                 self.pos += 1;
-                self.args_lenient();
+                let args = self.args()?;
+                tail = Some(match args.as_slice() {
+                    [] => (PhpType::Mixed, PhpType::Mixed),
+                    [value] => (PhpType::Mixed, value.clone()),
+                    [key, value] => (key.clone(), value.clone()),
+                    _ => return None,
+                });
                 self.eat(',');
                 continue;
             }
@@ -1454,7 +1616,23 @@ impl<'a> DocParser<'_, 'a> {
                 return None;
             }
         }
-        Some(PhpType::Shape(fields))
+        if let Some((key, value)) = tail {
+            let keys = PhpType::union(
+                fields
+                    .iter()
+                    .map(|(key, _, _)| shape_key(key))
+                    .chain(std::iter::once(key)),
+            );
+            let values = PhpType::union(
+                fields
+                    .into_iter()
+                    .map(|(_, value, _)| value)
+                    .chain(std::iter::once(value)),
+            );
+            Some(PhpType::array(keys, values))
+        } else {
+            Some(PhpType::Shape(fields))
+        }
     }
 }
 
@@ -1500,7 +1678,10 @@ mod tests {
         assert_eq!(t("static|$this"), "static");
         assert_eq!(t("true|false"), "bool");
         assert_eq!(t("'a'|'b'"), "'a'|'b'");
-        assert_eq!(t("($x is int ? A : B)"), "mixed");
+        assert_eq!(
+            t("($x is int ? A : B)"),
+            "($x is int ? \\App\\A : \\App\\B)"
+        );
         assert_eq!(
             t("Countable&Traversable"),
             "\\App\\Countable&\\App\\Traversable"

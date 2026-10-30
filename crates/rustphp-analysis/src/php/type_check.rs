@@ -439,6 +439,31 @@ impl Cx<'_> {
         if sig.in_stubs && self.overloaded(&callee) {
             return;
         }
+        let actual = args
+            .args()
+            .map(|argument| {
+                argument
+                    .value()
+                    .and_then(|value| self.type_of(value.syntax()))
+                    .unwrap_or(PhpType::Mixed)
+            })
+            .collect::<Vec<_>>();
+        let receiver = match kind(node) {
+            Some(N::MethodCall | N::NullsafeMethodCall) => node
+                .first_child()
+                .and_then(|receiver| self.type_of(&receiver)),
+            Some(N::StaticCall) => node.first_child().and_then(|receiver| {
+                if kind(&receiver) == Some(N::Name) {
+                    self.class_name_at(&receiver).map(PhpType::named)
+                } else {
+                    self.type_of(&receiver)
+                }
+            }),
+            _ => None,
+        };
+        let context =
+            self.db
+                .dependent_call_context_at(&callee.location, receiver.as_ref(), node, &actual);
         let strict = strict_types(&self.root);
         let mut position = 0usize;
         for arg in args.args() {
@@ -472,6 +497,7 @@ impl Cx<'_> {
             let Some(ty) = self.value_type(value.syntax()) else {
                 continue;
             };
+            let target = self.db.evaluate_dependent_type(&target, &context);
             let target = if param.null_default && !target.is_nullable() {
                 PhpType::nullable(target)
             } else {

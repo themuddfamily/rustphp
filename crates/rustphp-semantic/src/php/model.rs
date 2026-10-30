@@ -50,7 +50,7 @@ pub struct ParamInfo {
     pub name: String,
     pub ty: PhpType,
     pub has_default: bool,
-    /// The default value's source text (whitespace collapsed).
+    /// The default value's source text (literal contents preserved).
     pub default: Option<String>,
     pub variadic: bool,
     pub by_ref: bool,
@@ -324,14 +324,7 @@ fn params(func: &FunctionLike, names: &NameContext, doc: Option<&DocBlock>) -> V
                 name,
                 ty,
                 has_default: p.default().is_some(),
-                default: p.default().map(|d| {
-                    d.syntax()
-                        .text()
-                        .to_string()
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                }),
+                default: p.default().map(|d| d.syntax().text().to_string()),
                 variadic: p.is_variadic(),
                 by_ref: p.by_ref(),
                 promoted: p.is_promoted(),

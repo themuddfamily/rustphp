@@ -103,13 +103,38 @@ impl Analyzer<'_> {
         self.abrupt.truncate(saved_edges);
         self.symbol_aliases = saved_aliases;
         self.out.returns = saved_returns;
-        PhpType::CallableSignature(Box::new(CallableSignature {
+        let signature = PhpType::CallableSignature(Box::new(CallableSignature {
             params,
             return_type: Box::new(return_type),
             is_closure: true,
             by_ref: crate::php::signature::returns_by_reference(node),
+            defaults: function
+                .params()
+                .map(|parameter| {
+                    parameter.default().map(|value| {
+                        self.db.evaluate_constant_expression(
+                            value.syntax(),
+                            &names,
+                            &super::super::types::DependentContext {
+                                receiver: self.class.as_ref().map(|class| class.self_type()),
+                                lexical_class: self.class.as_ref().map(|class| class.fqn.clone()),
+                                ..Default::default()
+                            },
+                        )
+                    })
+                })
+                .collect(),
             templates: doc.map(|d| d.template_declarations).unwrap_or_default(),
-        }))
+        }));
+        self.db.evaluate_dependent_type(
+            &signature,
+            &super::super::types::DependentContext {
+                receiver: self.class.as_ref().map(|c| c.self_type()),
+                lexical_class: self.class.as_ref().map(|c| c.fqn.clone()),
+                preserve_unbound: true,
+                ..Default::default()
+            },
+        )
     }
     pub(super) fn first_class_callable(&mut self, node: &PhpSyntaxNode, env: &mut Env) -> PhpType {
         if let Some(receiver) = node.first_child() {
@@ -226,25 +251,10 @@ impl Analyzer<'_> {
     ) -> PhpType {
         match ty {
             PhpType::CallableSignature(signature) => {
-                let params = super::super::signature::callable_parameters(signature);
-                let mut templates = signature
-                    .templates
-                    .iter()
-                    .map(|d| d.name.clone())
-                    .collect::<Vec<_>>();
-                collect_templates(&signature.return_type, &mut templates);
-                for parameter in &signature.params {
-                    collect_templates(&parameter.ty, &mut templates);
-                }
-                let inferred = template_calls::call_bindings(&templates, &params, call, args);
-                let bindings = phpdoc::complete_template_bindings(
-                    &signature.templates,
-                    &inferred,
-                    |value, bound| self.db.template_default_compatible(value, bound),
-                );
-                signature
-                    .return_type
-                    .substitute(None, &bindings)
+                let context =
+                    super::super::signature::callable_call_context(self.db, signature, call, args);
+                self.db
+                    .evaluate_dependent_type(&signature.return_type, &context)
                     .erase_templates()
             }
             PhpType::Union(alternatives) => PhpType::union(
@@ -301,8 +311,13 @@ impl Analyzer<'_> {
         }
     }
 }
-fn collect_templates(ty: &PhpType, out: &mut Vec<String>) {
+pub(crate) fn collect_templates(ty: &PhpType, out: &mut Vec<String>) {
     match ty {
+        PhpType::Dependent(operator) => {
+            for operand in operator.operands() {
+                collect_templates(operand, out);
+            }
+        }
         PhpType::Template(name) => {
             if !out.contains(name) {
                 out.push(name.clone());
