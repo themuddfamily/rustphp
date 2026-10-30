@@ -11,7 +11,9 @@ use std::{collections::BTreeMap, path::Path};
 
 pub fn client_host_for(target: &PhpTarget) -> &'static str {
     match target {
-        PhpTarget::Docker(_) | PhpTarget::Compose(_) => "host.docker.internal",
+        PhpTarget::Docker(_) | PhpTarget::ContainerExec(_) | PhpTarget::Compose(_) => {
+            "host.docker.internal"
+        }
         _ => "127.0.0.1",
     }
 }
@@ -286,7 +288,7 @@ fn command_impl(
     php.extend(php_args);
     let dynamic = match interpreter.target {
         PhpTarget::Wsl(_) => Some("wsl"),
-        PhpTarget::Compose(_) => Some("container"),
+        PhpTarget::Compose(_) | PhpTarget::ContainerExec(_) => Some("container"),
         _ => None,
     };
     let argv = if let Some(mode) = dynamic {
@@ -635,5 +637,54 @@ mod engine_planning_tests {
             environment_with_kind(DebuggerKind::ZendDebugger, "127.0.0.1", 9011, "key", true)
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod existing_container_planning_tests {
+    use super::*;
+    #[test]
+    fn debug_planning_wraps_existing_container_with_dynamic_host_and_private_input_plan() {
+        let target = rustphp_project::php::ContainerExecTarget {
+            container_id: "a".repeat(64),
+            context: "default".into(),
+            daemon_host: "unix:///socket".into(),
+            docker: None,
+            user: Some("1000".into()),
+            workspace_root: "/app".into(),
+            workspace_local: "/project".into(),
+            control_php: "php".into(),
+        };
+        let interpreter =
+            PhpInterpreter::remote("existing", PhpTarget::ContainerExec(target), "php");
+        let command = command_with_kind(
+            &interpreter,
+            Path::new("/project"),
+            Path::new("/project"),
+            &["/project/app.php".into()],
+            &[],
+            &[],
+            false,
+            9011,
+            "RUSTPHP-test",
+            false,
+            DebuggerKind::Xdebug3,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            command.args,
+            [rustphp_project::php::container_exec::HELPER_FLAG]
+        );
+        let payload = &command
+            .env
+            .iter()
+            .find(|(name, _)| name == "RUSTPHP_CONTAINER_EXEC_SPEC")
+            .unwrap()
+            .1;
+        assert!(payload.contains("/proc/net/route"));
+        assert!(payload.contains("/app/app.php"));
+        assert!(payload.contains("client_port=9011"));
+        assert!(!command.display().contains("client_port"));
     }
 }

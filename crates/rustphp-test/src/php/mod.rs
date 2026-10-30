@@ -452,6 +452,7 @@ pub(crate) fn start(
             matches!(
                 interpreter.target,
                 rustphp_project::php::PhpTarget::Docker(_)
+                    | rustphp_project::php::PhpTarget::ContainerExec(_)
                     | rustphp_project::php::PhpTarget::Compose(_)
                     | rustphp_project::php::PhpTarget::Wsl(_)
             )

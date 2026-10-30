@@ -85,7 +85,7 @@ fn remote_profile_command(
     use rustphp_project::php::remote::PhpTarget;
 
     let remote_dir = match &interpreter.target {
-        PhpTarget::Docker(_) | PhpTarget::Compose(_) => {
+        PhpTarget::Docker(_) | PhpTarget::ContainerExec(_) | PhpTarget::Compose(_) => {
             let local = snapshot_dir(root);
             let remote = interpreter.map_to_remote(root, &local).ok_or(
                 "Map the project profile directory into the Docker container to collect snapshots",
@@ -197,6 +197,7 @@ impl IdeApp {
             &interpreter.target,
             rustphp_project::php::remote::PhpTarget::Ssh(_)
                 | rustphp_project::php::remote::PhpTarget::Docker(_)
+                | rustphp_project::php::remote::PhpTarget::ContainerExec(_)
                 | rustphp_project::php::remote::PhpTarget::Compose(_)
                 | rustphp_project::php::remote::PhpTarget::Wsl(_)
         ) {

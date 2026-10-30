@@ -418,12 +418,81 @@ pub struct VagrantTarget {
     pub provider: Option<String>,
 }
 
+/// Execute in one already-running immutable container; never create/remove it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContainerExecTarget {
+    pub container_id: String,
+    pub context: String,
+    pub daemon_host: String,
+    pub docker: Option<PathBuf>,
+    pub user: Option<String>,
+    pub workspace_root: String,
+    pub workspace_local: PathBuf,
+    pub control_php: String,
+}
+impl ContainerExecTarget {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.container_id.len() != 64
+            || !self
+                .container_id
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err("Choose a full immutable Docker container ID".into());
+        }
+        for value in [&self.context, &self.daemon_host, &self.control_php] {
+            if value.trim().is_empty()
+                || value.starts_with('-')
+                || value.chars().any(char::is_control)
+            {
+                return Err("Invalid container execution identity".into());
+            }
+        }
+        if !self.workspace_root.starts_with('/')
+            || self.workspace_root.chars().any(char::is_control)
+            || self.workspace_root.split('/').any(|part| part == "..")
+        {
+            return Err("Choose an absolute mapped Unix workspace folder".into());
+        }
+        if !self.workspace_local.is_absolute()
+            || self
+                .workspace_local
+                .components()
+                .any(|part| part == Component::ParentDir)
+        {
+            return Err("Choose an absolute local workspace mapping".into());
+        }
+        if !["unix://", "npipe://", "tcp://", "ssh://"]
+            .iter()
+            .any(|prefix| self.daemon_host.starts_with(prefix))
+        {
+            return Err("Choose the exact Docker context daemon endpoint".into());
+        }
+        if url::Url::parse(&self.daemon_host)
+            .ok()
+            .is_some_and(|url| url.password().is_some())
+        {
+            return Err("Docker endpoint credentials must stay in its configured context".into());
+        }
+        if self.user.as_ref().is_some_and(|user| {
+            user.is_empty()
+                || !user
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_.-:".contains(&byte))
+        }) {
+            return Err("Invalid container execution user".into());
+        }
+        Ok(())
+    }
+}
+
 /// Where an interpreter runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum PhpTarget {
     Local,
     Docker(DockerTarget),
+    ContainerExec(ContainerExecTarget),
     Compose(ComposeTarget),
     Wsl(WslTarget),
     Ssh(SshTarget),
@@ -438,6 +507,7 @@ impl PhpTarget {
         match self {
             PhpTarget::Local => "Local",
             PhpTarget::Docker(_) => "Docker",
+            PhpTarget::ContainerExec(_) => "Running container",
             PhpTarget::Compose(_) => "Docker Compose",
             PhpTarget::Wsl(_) => "WSL",
             PhpTarget::Ssh(_) => "SSH",
@@ -449,6 +519,11 @@ impl PhpTarget {
         match self {
             PhpTarget::Local => "Local".into(),
             PhpTarget::Docker(d) => format!("Docker: {}", d.image),
+            PhpTarget::ContainerExec(c) => format!(
+                "Container: {} ({})",
+                &c.container_id[..12.min(c.container_id.len())],
+                c.context
+            ),
             PhpTarget::Compose(c) => format!("Docker Compose: {}", c.service),
             PhpTarget::Wsl(w) if w.distribution.is_empty() => "WSL".into(),
             PhpTarget::Wsl(w) => format!("WSL: {}", w.distribution),
@@ -466,6 +541,12 @@ impl PhpTarget {
                 let mut mappings = vec![PathMapping::new(project_root, DOCKER_PROJECT_ROOT)];
                 mappings.extend(d.bind_mount_mappings());
                 mappings
+            }
+            PhpTarget::ContainerExec(container) => {
+                vec![PathMapping::new(
+                    &container.workspace_local,
+                    &container.workspace_root,
+                )]
             }
             PhpTarget::Compose(compose) => compose.volume_mappings(project_root),
             PhpTarget::Vagrant(v) => {
@@ -529,6 +610,7 @@ impl PhpTarget {
         };
         match self {
             PhpTarget::Local => Ok(()),
+            PhpTarget::ContainerExec(container) => container.validate(),
             PhpTarget::Docker(d) => {
                 if d.image.trim().is_empty() || d.image.starts_with('-') {
                     return Err("Choose a Docker image".into());
@@ -789,6 +871,16 @@ pub(crate) fn remote_command_line(
             let mut argv = launch.php_argv.into_iter();
             line.program = PathBuf::from(argv.next().ok_or("Missing PHP executable")?);
             line.args = argv.collect();
+        }
+        PhpTarget::ContainerExec(container) => {
+            return super::container_exec::command_line(
+                container,
+                launch.php_argv,
+                launch
+                    .remote_cwd
+                    .or_else(|| Some(container.workspace_root.clone())),
+                launch.local_cwd,
+            );
         }
         PhpTarget::Docker(d) => {
             line.program = tool(&d.docker, "docker");
