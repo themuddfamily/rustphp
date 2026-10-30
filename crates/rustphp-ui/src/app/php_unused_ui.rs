@@ -1,0 +1,137 @@
+//! One frozen workspace graph per explicit/profile-enabled inspection batch.
+use super::*;
+use rustphp_analysis::{
+    inspections::{infrastructure::Policy, Problem},
+    php::{project_unused as graph, project_unused_capture as capture},
+};
+use rustphp_core::CancellationToken;
+use rustphp_project::ProjectScope;
+use std::collections::BTreeMap;
+
+/// Main-thread ownership guard. Disk and directory baselines are checked on the
+/// worker; watcher epochs and editor identities close the publication window.
+pub(super) struct Owner {
+    scope: ProjectScope,
+    documents: Vec<(PathBuf, rustphp_text::DocumentId, u64)>,
+    epoch: u64,
+}
+impl Owner {
+    pub(super) fn capture(app: &IdeApp, scope: ProjectScope) -> Self {
+        Self {
+            scope,
+            documents: documents(app),
+            epoch: app.bg.problems.source_epoch,
+        }
+    }
+    pub(super) fn current(&self, app: &IdeApp) -> bool {
+        app.project_scope().as_ref() == Some(&self.scope)
+            && app.bg.problems.source_epoch == self.epoch
+            && documents(app) == self.documents
+    }
+}
+fn documents(app: &IdeApp) -> Vec<(PathBuf, rustphp_text::DocumentId, u64)> {
+    let mut docs: Vec<_> = app
+        .tabs
+        .iter()
+        .filter_map(|tab| {
+            Some((
+                tab.state.path.clone()?,
+                tab.state.doc.identity(),
+                tab.state.doc.version(),
+            ))
+        })
+        .collect();
+    docs.sort_by(|a, b| a.0.cmp(&b.0));
+    docs
+}
+pub(super) fn enabled(policy: Option<&Policy>, explicit: &str) -> bool {
+    explicit == graph::ID
+        || (explicit == "*"
+            && policy
+                .and_then(|p| p.rule(graph::ID))
+                .is_some_and(|rule| rule.enabled))
+}
+pub(super) struct Prepared {
+    captured: capture::Capture,
+    overlays: BTreeMap<PathBuf, Arc<str>>,
+    by_path: BTreeMap<PathBuf, Vec<Problem>>,
+}
+impl Prepared {
+    pub(super) fn prepare(
+        scope: &ProjectScope,
+        open: &BTreeMap<PathBuf, String>,
+        token: &CancellationToken,
+    ) -> Result<Self, String> {
+        let overlays: BTreeMap<_, Arc<str>> = open
+            .iter()
+            .map(|(p, t)| (p.clone(), Arc::from(t.as_str())))
+            .collect();
+        let captured =
+            capture::capture(scope, overlays.clone(), token).map_err(|e| e.to_string())?;
+        let analysis = graph::inspect_snapshot_detailed(&captured.snapshot, token)
+            .map_err(|e| format!("Unused declaration analysis unavailable: {e:?}"))?;
+        let mut by_path = BTreeMap::<_, Vec<_>>::new();
+        for (path, problem) in analysis.problems {
+            by_path.entry(path).or_default().push(problem);
+        }
+        Ok(Self {
+            captured,
+            overlays,
+            by_path,
+        })
+    }
+    pub(super) fn text(&self, path: &Path) -> Option<String> {
+        self.captured.texts.get(path).map(|text| text.to_string())
+    }
+    pub(super) fn take(&mut self, path: &Path) -> Vec<Problem> {
+        self.by_path.remove(path).unwrap_or_default()
+    }
+    pub(super) fn paths(&self) -> Vec<PathBuf> {
+        self.by_path.keys().cloned().collect()
+    }
+    pub(super) fn validate(
+        &self,
+        scope: &ProjectScope,
+        token: &CancellationToken,
+    ) -> Result<(), String> {
+        self.captured
+            .validate(scope, &self.overlays, token)
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn publication_owner_rejects_watcher_changes_and_changed_scope() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(&root);
+        let scope = app.project_scope().unwrap();
+        let owner = Owner::capture(&app, scope.clone());
+        assert!(owner.current(&app));
+        app.bg.problems.note_source_change();
+        assert!(!owner.current(&app));
+        let mut different = scope;
+        different.excluded.push(root.join("src"));
+        assert!(!Owner::capture(&app, different).current(&app));
+    }
+    #[test]
+    fn publication_owner_rejects_new_unsaved_editor() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let path = root.join("entry.php");
+        std::fs::write(&path, "<?php function kept() {} kept();").unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(&root);
+        let owner = Owner::capture(&app, app.project_scope().unwrap());
+        app.open_file(&path);
+        assert!(!owner.current(&app));
+    }
+    #[test]
+    fn graph_is_not_enabled_by_an_unrelated_explicit_inspection() {
+        assert!(!enabled(None, "*"));
+        assert!(!enabled(None, "PhpUnusedLocalVariableInspection"));
+        assert!(enabled(None, graph::ID));
+    }
+}

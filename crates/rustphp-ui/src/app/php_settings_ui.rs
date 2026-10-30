@@ -199,6 +199,7 @@ impl Drop for PhpWebValidation {
 #[derive(Default)]
 pub(super) struct PhpSettingsPage {
     blade: blade_settings::State,
+    pub(super) twig: super::php_twig_settings_ui::State,
     /// Project the lists were loaded for (`None`: no project open).
     loaded: Option<Option<PathBuf>>,
     pub(super) interpreters: PhpInterpreters,
@@ -1353,6 +1354,7 @@ impl IdeApp {
                 return self.page_php_frameworks_all(ui);
             }
             PhpSection::Blade => return self.page_php_blade(ui),
+            PhpSection::Twig => return self.page_php_twig(ui),
             PhpSection::Smarty => return self.page_php_smarty(ui),
             PhpSection::TemplateDataLanguages => return self.page_template_data_languages(ui),
             _ => {}

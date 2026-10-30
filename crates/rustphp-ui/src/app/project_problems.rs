@@ -25,6 +25,8 @@ pub(super) struct ProjectProblems {
     /// Files inspected and how long it took, once a run finished.
     pub(super) summary: Option<(usize, Duration)>,
     pub(super) job: Option<TaskHandle<ProjectScanResult>>,
+    pub(super) source_epoch: u64,
+    pub(super) unused_owner: Option<super::php_unused_ui::Owner>,
     /// Explicit single-inspection run; None retains the existing Project Errors scope.
     pub(super) inspection: Option<(String, Option<PathBuf>)>,
     // Per-App, test-only pacing proves overlap without serializing the suite.
@@ -36,8 +38,12 @@ pub(super) struct ProjectProblems {
 }
 
 impl ProjectProblems {
+    pub(super) fn note_source_change(&mut self) {
+        self.source_epoch = self.source_epoch.wrapping_add(1);
+    }
     /// Cancels only this App’s owned task; another window can inspect independently.
     pub fn cancel(&mut self) {
+        self.unused_owner = None;
         if let Some(job) = self.job.take() {
             job.cancel();
         }
@@ -247,17 +253,31 @@ impl IdeApp {
         self.bg.problems.summary = None;
         self.bg.problems.inspection = Some((code, file));
         self.bg.problems.show = true;
+        let run_unused = super::php_unused_ui::enabled(policy.as_ref(), &selected_code);
+        if run_unused {
+            if let Some(scope) = captured_project_scope.clone() {
+                self.bg.problems.unused_owner =
+                    Some(super::php_unused_ui::Owner::capture(self, scope));
+            }
+        }
         let handle = TaskManager::global().task(format!("Running {selected_code}")).spawn(move |progress| {
             let mut php_options = (*php_options).clone();
             php_options.cancellation = Some(progress.token().clone());
             #[cfg(test)]
             pause_scan(scan_gate)?;
+            let mut unused = if run_unused {
+                let scope = captured_project_scope.as_ref().ok_or("Open a project before unused declaration analysis")?;
+                Some(super::php_unused_ui::Prepared::prepare(scope, &open_text, progress.token())?)
+            } else { None };
             let explicit_boundary=selected_file.clone();
             let mut files:Vec<PathBuf> = match selected_file {
                 Some(file) if file.is_dir()=>rustphp_search::project_files_with_progress(&file,&excluded,progress).into_iter().filter(|p|p.extension().and_then(|extension|extension.to_str()).is_some_and(|extension|matches!(extension,"md"|"markdown"|"txt"|"rst"|"php") || (cfg!(feature = "python") && matches!(extension,"py"|"pyi")))).collect(),
                 Some(file) => vec![file],
                 None => captured_project_scope.as_ref().map(|scope|rustphp_project::files::project_files_in_with_cancel(scope,&||progress.is_cancelled())).unwrap_or_else(||rustphp_search::project_files_with_progress(&root, &excluded, progress)).into_iter().filter(|p| p.extension().and_then(|s| s.to_str()).is_some_and(|extension|matches!(extension,"md"|"markdown"|"txt"|"rst"|"php") || (cfg!(feature = "python") && matches!(extension,"py"|"pyi")))).collect(),
             };
+            if let Some(unused) = &unused {
+                files.extend(unused.paths().into_iter().filter(|path| explicit_boundary.as_ref().is_none_or(|boundary| path == boundary || path.starts_with(boundary))));
+            }
             let composer_manifest = root.join("composer.json");
             if rustphp_analysis::php::composer::unused::enabled(policy.as_ref(), &root)
                 && (selected_code == "*" || selected_code == rustphp_analysis::php::composer::unused::ID)
@@ -282,11 +302,15 @@ impl IdeApp {
             }
             files.sort();files.dedup();
             files.retain(|path|shared_scope.matches(path,&shared_scope_context));
+            if selected_code == rustphp_analysis::php::project_unused::ID {
+                files.retain(|path| rustphp_syntax::php::is_php_file(&path.to_string_lossy()));
+            }
             let mut results = Vec::new();
             let mut fix_titles=std::collections::BTreeSet::new();
             for path in &files {
                 progress.check()?; progress.set_text(path.display().to_string());
-                let text = open_text.get(path).cloned()
+                let text = unused.as_ref().and_then(|batch| batch.text(path))
+                    .or_else(|| open_text.get(path).cloned())
                     .or_else(|| {
                         #[cfg(feature = "python")]
                         if let Some(text) = db.current_text(path) { return Some(text.to_string()); }
@@ -312,7 +336,10 @@ impl IdeApp {
                 } else if language == Language::Php {
                     // PHP: native inspections and parser errors, spelling from the native PHP lexer.
                     let mut found=Vec::new();
-                    if let Some(php_db)=&php_db {php_db.set_overlay(path.clone(),&text);found.extend(super::php_inspections_ui::inspect_php(php_db,path,None,&selected_code,&php_options));php_db.remove_overlay(path);}
+                    if selected_code != rustphp_analysis::php::project_unused::ID {
+                        if let Some(php_db)=&php_db {php_db.set_overlay(path.clone(),&text);found.extend(super::php_inspections_ui::inspect_php(php_db,path,None,&selected_code,&php_options));php_db.remove_overlay(path);}
+                    }
+                    if let Some(batch) = unused.as_mut() { found.extend(batch.take(path)); }
                     if let Some(dictionary)=dictionary.as_deref(){found.extend(rustphp_analysis::file_analysis::spelling_problems(&rustphp_spell::check_php(&text,dictionary,rustphp_spell::CheckOptions::default()),rustphp_analysis::file_analysis::DictionaryActionPolicy::ReplacementsOnly));}
                     if let Some(policy)=&policy{policy.apply(path,&mut found);}
                     for problem in &found {
@@ -337,6 +364,9 @@ impl IdeApp {
                 if !matches.is_empty() { results.push((path.clone(),matches)); }
             }
             progress.check()?;
+            if let Some(batch) = &unused {
+                batch.validate(captured_project_scope.as_ref().ok_or("Project scope is unavailable")?, progress.token())?;
+            }
             Ok((results,files.len(),fix_titles.into_iter().collect()))
         });
         self.bg.problems.job = Some(handle);
@@ -385,12 +415,23 @@ impl IdeApp {
         self.bg.problems.cancel();
         // PHP quality tools (PHPStan, Psalm, PHPCS, …) over the project's PHP files.
         let php_batch = self.php_quality_batch();
+        let run_unused = super::php_unused_ui::enabled(php_policy.as_ref(), "*")
+            && !disabled
+                .iter()
+                .any(|code| code == rustphp_analysis::php::project_unused::ID);
+        if run_unused {
+            self.bg.problems.unused_owner =
+                Some(super::php_unused_ui::Owner::capture(self, scope.clone()));
+        }
         let handle = TaskManager::global()
             .task("Inspecting project")
             .spawn(move |progress| {
                 let mut php_options = (*php_options).clone();
                 php_options.cancellation = Some(progress.token().clone());
                 progress.set_text("Inspecting project files");
+                let mut unused = if run_unused {
+                    Some(super::php_unused_ui::Prepared::prepare(&scope, &open_php, progress.token())?)
+                } else { None };
                 let all_files =
                     rustphp_project::files::project_files_in_with_cancel(&scope, &|| {
                         progress.is_cancelled()
@@ -406,7 +447,7 @@ impl IdeApp {
                     .cloned()
                     .collect();
                 // PHP files: native inspections (the vendor directory is library code).
-                let php_files: Vec<PathBuf> = all_files
+                let mut php_files: Vec<PathBuf> = all_files
                     .iter()
                     .filter(|p| {
                         rustphp_syntax::php::is_php_file(&p.to_string_lossy())
@@ -414,14 +455,14 @@ impl IdeApp {
                     })
                     .cloned()
                     .collect();
+                if let Some(batch) = &unused { php_files.extend(batch.paths()); php_files.sort(); php_files.dedup(); }
                 let mut php_errors: Vec<FileErrors> = Vec::new();
                 let mut spelling_fix_titles = std::collections::BTreeSet::new();
                 for path in &php_files {
                     progress.check()?;
                     progress.set_text(path.display().to_string());
-                    let Some(text) = open_php
-                        .get(path)
-                        .cloned()
+                    let Some(text) = unused.as_ref().and_then(|batch| batch.text(path))
+                        .or_else(|| open_php.get(path).cloned())
                         .or_else(|| std::fs::read_to_string(path).ok())
                     else {
                         continue;
@@ -441,6 +482,14 @@ impl IdeApp {
                         .collect();
                         php_db.remove_overlay(path);
                         errors = errors_of(&text, problems);
+                    }
+                    if let Some(batch) = unused.as_mut() {
+                        let mut problems = batch.take(path);
+                        if let Some(policy) = &php_policy { policy.apply(path, &mut problems); }
+                        errors.extend(problems.into_iter().map(|problem| {
+                            let (line,col) = line_col(&text, usize::from(problem.diagnostic.range.start()));
+                            (line,col,problem.diagnostic)
+                        }));
                     }
                     // Project Errors normally lists errors only, but Inspect Code's
                     // PHP spelling pass must also expose its Typo diagnostics.
@@ -521,6 +570,7 @@ impl IdeApp {
                 let inspected_python = files.len();
                 #[cfg(not(feature = "python"))]
                 let inspected_python = 0;
+                if let Some(batch) = &unused { batch.validate(&scope, progress.token())?; }
                 Ok((errors, inspected_python + php_files.len() + usize::from(composer_inspected), fix_titles))
             });
         self.bg.problems.job = Some(handle);
@@ -537,6 +587,12 @@ impl IdeApp {
             .take()
             .map(|j| j.elapsed())
             .unwrap_or_default();
+        if let Some(owner) = self.bg.problems.unused_owner.take() {
+            if !owner.current(self) {
+                self.set_status("Project sources changed during unused declaration analysis; run the inspection again");
+                return;
+            }
+        }
         match result {
             Ok((errors, files, fix_titles)) => {
                 self.bg.problems.infrastructure.available_fixes = fix_titles;
