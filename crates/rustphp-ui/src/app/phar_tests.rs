@@ -67,3 +67,34 @@ fn run_phar_uses_the_php_script_configuration() {
     assert_eq!(spec.target, "/p/tools/box.phar");
     assert_eq!(cfg.name, "box.phar");
 }
+
+#[test]
+fn tar_phar_entries_reveal_and_open_as_read_only_php_documents() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("tool.phar.tar");
+    let source = "<?php namespace Tool; class Runner {}";
+    std::fs::write(
+        &archive,
+        rustphp_index::php::phar::tests_support::build_tar_phar(&[("src/Runner.php", source)]),
+    )
+    .unwrap();
+    let mut app = IdeApp::new(Settings::default(), Some(dir.path().into()));
+    let url = PathBuf::from(rustphp_index::php::phar_url(&archive, "src/Runner.php"));
+    app.open_file(&url);
+    let index = app.active.expect("tar phar entry tab");
+    assert_eq!(app.tabs[index].state.language, Language::Php);
+    assert!(app.tabs[index].state.doc.is_read_only());
+    assert_eq!(app.tabs[index].state.doc.text(), source);
+    let rows = app.project.as_mut().unwrap().tree.visible_rows();
+    assert!(rows
+        .iter()
+        .any(|row| row.name == "tool.phar.tar" && row.is_dir));
+    assert!(rows.iter().any(|row| row.path == url && !row.is_dir));
+    let tabs = app.tabs.len();
+    app.open_file(&url);
+    assert_eq!(app.tabs.len(), tabs);
+    app.show_phar_info(&archive);
+    let (_, summary, stub) = app.phar_info.as_ref().unwrap();
+    assert!(summary.contains("SHA-256 (verified)"));
+    assert!(stub.contains("__HALT_COMPILER"));
+}

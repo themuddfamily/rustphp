@@ -941,4 +941,63 @@ mod tests {
         );
         assert!(expected_class_paths("Application\\X", &rules).is_empty());
     }
+    #[test]
+    fn nested_compound_phars_are_discovered_once_cached_and_respect_exclusions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let archive = root.join("nested/packages/tools.phar.tar");
+        let excluded = root.join("ignored");
+        std::fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&excluded).unwrap();
+        std::fs::write(
+            &archive,
+            super::super::phar::tests_support::build_tar_phar(&[(
+                "src/Runner.php",
+                "<?php namespace Tool; class Runner {}",
+            )]),
+        )
+        .unwrap();
+        std::fs::write(
+            excluded.join("skip.phar.tar"),
+            super::super::phar::tests_support::build_tar_phar(&[(
+                "src/Skipped.php",
+                "<?php class Skipped {}",
+            )]),
+        )
+        .unwrap();
+        let input = PhpIndexInput {
+            roots: vec![
+                PhpRoot {
+                    path: root.into(),
+                    origin: PhpOrigin::Project,
+                },
+                PhpRoot {
+                    path: archive.clone(),
+                    origin: PhpOrigin::Phar(archive.clone()),
+                },
+            ],
+            excluded: vec![excluded],
+            ..Default::default()
+        };
+        let (index, _) = PhpIndex::build(&input, &super::super::parse_scan::ParserScanner, None);
+        let filter = PhpIndexFilter::default();
+        let hits = index.classes("Tool\\Runner", &filter);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            hits[0].file.path,
+            PathBuf::from(super::super::phar::phar_url(&archive, "src/Runner.php"))
+        );
+        assert!(matches!(&hits[0].file.origin, PhpOrigin::Phar(path) if path == &archive));
+        assert!(index.class("Skipped", &filter).is_none());
+        let cache = root.join("index.cache.json.gz");
+        index.save(&cache).unwrap();
+        let restored = PhpIndex::load(&cache).unwrap();
+        let (warm, stats) = PhpIndex::build(
+            &input,
+            &super::super::parse_scan::ParserScanner,
+            Some(&restored),
+        );
+        assert_eq!(stats.scanned, 0);
+        assert!(warm.class("Tool\\Runner", &filter).is_some());
+    }
 }
