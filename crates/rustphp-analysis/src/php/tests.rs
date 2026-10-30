@@ -4,7 +4,7 @@
 //! line; `RUSTPHP_UPDATE_GOLDEN=1` rewrites them). `clean.php` must have none.
 
 use super::*;
-use rustphp_semantic::php::{MemorySource, PhpSource};
+use rustphp_semantic::php::MemorySource;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -114,7 +114,7 @@ fn deprecation_fixture_provenance_and_replacement_targets_are_explicit() {
         .iter()
         .any(|(_, value)| value == "\\mb_convert_encoding('value', 'UTF-8', 'ISO-8859-1')")));
 
-    let override_path = deprecated.location.path;
+    let override_path = deprecated.location.path.clone();
     let overridden = db_with(&[(
         override_path.clone(),
         "<?php function utf8_encode($value) {}".into(),
