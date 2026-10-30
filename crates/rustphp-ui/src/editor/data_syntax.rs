@@ -344,7 +344,7 @@ fn parse(
     source: &str,
     language: Language,
     path: Option<&Path>,
-    django_project: bool,
+    _django_project: bool,
     ini_interpreter: Option<&IniInterpreter>,
 ) -> Vec<Diagnostic> {
     let mut result = match language {
@@ -488,6 +488,7 @@ fn parse(
                 error.message,
             )],
         },
+        #[cfg(feature = "python")]
         Language::Template => {
             // .djhtml is explicitly Django; remaining existing Template file types
             // use Jinja's default-delimiter structure. No engine execution occurs.
@@ -496,7 +497,7 @@ fn parse(
                 .and_then(|ext| ext.to_str())
                 .is_some_and(|ext| {
                     ext.eq_ignore_ascii_case("djhtml")
-                        || (django_project && !matches!(ext, "j2" | "jinja" | "jinja2"))
+                        || (_django_project && !matches!(ext, "j2" | "jinja" | "jinja2"))
                 });
             let dialect = if django {
                 rustphp_syntax::template::Dialect::Django
@@ -516,6 +517,8 @@ fn parse(
                 })
                 .collect()
         }
+        #[cfg(not(feature = "python"))]
+        Language::Template => Vec::new(),
         Language::Rst => rustphp_syntax::rst::parse(source)
             .diagnostics
             .into_iter()
@@ -611,6 +614,7 @@ mod tests {
             .iter()
             .any(|issue| issue.code.as_str() == "JsonSchema"));
     }
+    #[cfg(feature = "python")]
     #[test]
     fn template_statement_errors_follow_real_file_edit_and_undo() {
         let source = "{% for π in rows %}🙂{% endfor %}";
@@ -730,6 +734,7 @@ mod tests {
             (Language::Toml, "\"π\"=1\n", "x=[\n", "toml-syntax"),
             (Language::Yaml, "name: π\n", "name: [\n", "yaml-syntax"),
             (Language::Ini, "[x]\na=π\n", "[broken\n", "ini-syntax"),
+            #[cfg(feature = "python")]
             (
                 Language::Template,
                 "{% if ready %}π{% endif %}",
@@ -865,5 +870,31 @@ mod tests {
             range(source, 7..10),
             TextRange::new(TextSize::new(6), TextSize::new(12))
         );
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod disabled_python_template_tests {
+    use super::*;
+    #[test]
+    fn template_documents_never_receive_disabled_python_grammar_errors() {
+        let source = "{% for broken %}{{ value + }}<% if python: %>";
+        assert!(parse(
+            source,
+            Language::Template,
+            Some(Path::new("templates/test.j2")),
+            true,
+            None
+        )
+        .is_empty());
+        assert!(parse(
+            "[broken",
+            Language::Ini,
+            Some(Path::new("php.ini")),
+            false,
+            None
+        )
+        .iter()
+        .any(|diagnostic| diagnostic.code.as_str() == "ini-syntax"));
     }
 }

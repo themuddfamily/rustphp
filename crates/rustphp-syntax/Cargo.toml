@@ -9,7 +9,7 @@ description = "RustPHP IDE: syntax"
 [features]
 # The shared Python CST types remain in platform APIs; the PHP-only build
 # excludes the Python tokenizer, doctest discovery, __all__ evaluator and
-# literal decoder.
+# literal decoder and Django/Jinja/Mako/Chameleon template grammars.
 # Disabled adapters preserve their public API for shared clients, but report
 # unavailable Python tokenization instead of silently parsing source.
 default = ["python"]
@@ -36,4 +36,28 @@ unicode-normalization = "=0.1.22"
 
 [[example]]
 name = "cpython_oracle"
+required-features = ["python"]
+
+[[test]]
+name = "structural_compat_tests"
+required-features = ["python"]
+
+[[test]]
+name = "template_builtin_tests"
+required-features = ["python"]
+
+[[test]]
+name = "template_expression_tests"
+required-features = ["python"]
+
+[[test]]
+name = "template_final_tags_tests"
+required-features = ["python"]
+
+[[test]]
+name = "template_parser_tests"
+required-features = ["python"]
+
+[[test]]
+name = "template_statement_tests"
 required-features = ["python"]

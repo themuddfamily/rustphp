@@ -1,4 +1,19 @@
-//! RustPHP IDE — Python lexer, parser and lossless syntax tree (roadmap §2.1).
+//! RustPHP IDE syntax trees and independent bundled-language parsers.
+//! Python and Python-template grammars require the `python` feature.
+#![cfg_attr(
+    not(feature = "python"),
+    doc = r#"
+Python-template parsers are absent from the PHP-only public engine surface:
+```compile_fail
+use rustphp_syntax::template::{parse, Dialect};
+let _ = parse("{{ value }}", Dialect::Jinja);
+```
+```compile_fail
+use rustphp_syntax::template_alternate::{parse, Engine};
+let _ = parse("${value}", Engine::Mako);
+```
+"#
+)]
 
 #[cfg(feature = "python")]
 pub mod ast;
@@ -38,10 +53,15 @@ pub mod smarty;
 #[cfg(feature = "python")]
 pub mod string_literal;
 pub mod syntax_kind;
+#[cfg(feature = "python")]
 pub mod template;
+#[cfg(feature = "python")]
 pub mod template_builtin;
+#[cfg(feature = "python")]
 pub mod template_expression;
+#[cfg(feature = "python")]
 pub mod template_final_tags;
+#[cfg(feature = "python")]
 pub mod template_statement;
 pub mod twig;
 pub mod yaml;
@@ -55,6 +75,7 @@ pub use syntax_kind::{PythonLanguage, SyntaxElement, SyntaxKind, SyntaxNode, Syn
 
 pub mod rst_editing;
 
+#[cfg(feature = "python")]
 pub mod template_alternate;
 
 /// [`SyntaxNode::token_at_offset`] in logarithmic time. Rowan's version
