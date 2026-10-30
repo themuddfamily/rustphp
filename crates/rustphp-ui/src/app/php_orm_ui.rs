@@ -24,6 +24,7 @@ pub(super) struct OrmUi {
     pub(super) eloquent: Option<Arc<Eloquent>>,
     doctrine: Option<Arc<Doctrine>>,
     meta: Option<Arc<LaravelMeta>>,
+    pest: Option<Arc<rustphp_semantic::php::pest::Pest>>,
     pub(super) schema: php_eloquent_schema_ui::State,
 }
 
@@ -49,6 +50,7 @@ impl IdeApp {
                 eloquent: laravel.then(|| Arc::new(Eloquent::new(&root))),
                 doctrine: uses_doctrine(&root).then(|| Arc::new(Doctrine::new(&root))),
                 meta: laravel.then(|| Arc::new(LaravelMeta::load(&root))),
+                pest: Some(Arc::new(rustphp_semantic::php::pest::Pest::new(&root))),
                 schema: Default::default(),
             };
             self.php_native.reset();
@@ -68,6 +70,9 @@ impl IdeApp {
         }
         if let Some(m) = &self.orm_ui.meta {
             out.push(m.clone());
+        }
+        if let Some(pest) = &self.orm_ui.pest {
+            out.push(pest.clone());
         }
         if let Some(container) = self.symfony_semantic_extension() {
             out.push(container);
