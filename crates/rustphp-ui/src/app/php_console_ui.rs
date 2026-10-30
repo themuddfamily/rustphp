@@ -9,6 +9,35 @@
 
 use super::*;
 
+fn wordpress_data_source(
+    config: rustphp_project::php::wordpress_config::DatabaseConfig,
+    path: &Path,
+) -> rustphp_db::injection::DetectedSource {
+    let mut options = std::collections::BTreeMap::new();
+    // Retain the declared transport in the editable ODBC draft. Never turn a
+    // Unix socket into an implicit TCP connection to localhost.
+    if let Some(socket) = config.socket {
+        options.insert("SOCKET".into(), socket.display().to_string());
+    }
+    if let Some(charset) = config.charset.filter(|value| !value.is_empty()) {
+        options.insert("CHARSET".into(), charset);
+    }
+    rustphp_db::injection::DetectedSource {
+        source: rustphp_db::workspace::Source {
+            name: format!("WordPress ({})", config.database),
+            dialect: rustphp_db::workspace::Dialect::Mysql,
+            host: config.host,
+            port: config.port.unwrap_or(3306),
+            database: config.database,
+            user: config.user,
+            options,
+            ..Default::default()
+        },
+        secret: config.password,
+        origin: path.display().to_string(),
+    }
+}
+
 /// The console command line for a project (`php` stands for the interpreter).
 pub(super) fn php_console_command(root: &Path, php: &str) -> (String, &'static str) {
     if root.join("artisan").is_file() {
@@ -122,7 +151,9 @@ impl IdeApp {
         };
         let found = self.detect_php_data_sources(&root);
         if found.is_empty() {
-            self.set_status("No data source in .env (DB_* / DATABASE_URL) or config/database.php");
+            self.set_status(crate::i18n::tr_static(
+                "No static data source in .env, config/database.php or wp-config.php",
+            ));
             return;
         }
         if found.len() == 1 {
@@ -141,7 +172,10 @@ impl IdeApp {
         ));
     }
 
-    fn detect_php_data_sources(&self, root: &Path) -> Vec<rustphp_db::injection::DetectedSource> {
+    fn detect_php_data_sources(
+        &mut self,
+        root: &Path,
+    ) -> Vec<rustphp_db::injection::DetectedSource> {
         let paths = [
             root.join(".env"),
             root.join(".env.local"),
@@ -157,7 +191,13 @@ impl IdeApp {
             }
             documents.push((path.clone(), tab.state.doc.text()));
         }
-        rustphp_db::injection::php_data_sources_with_documents(root, &documents)
+        let mut sources = rustphp_db::injection::php_data_sources_with_documents(root, &documents);
+        if let Some(config) = self.wp_config_snapshot() {
+            if let Ok(database) = config.database() {
+                sources.push(wordpress_data_source(database, &config.path));
+            }
+        }
+        sources
     }
 
     pub(super) fn php_data_source_chosen(&mut self, index: usize) {
@@ -200,6 +240,33 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wordpress_import_preserves_declared_transport_and_separates_credentials() {
+        let config = rustphp_project::php::wordpress_config::DatabaseConfig {
+            host: "localhost".into(),
+            port: Some(3307),
+            socket: Some("/run/mysql/site.sock".into()),
+            database: "site".into(),
+            user: "site_user".into(),
+            password: "fixture-private-password".into(),
+            table_prefix: Some("site_".into()),
+            charset: Some("utf8mb4".into()),
+            collation: None,
+        };
+        let found = wordpress_data_source(config, Path::new("/site/wp-config.php"));
+        assert_eq!(found.source.host, "localhost");
+        assert_eq!(found.source.port, 3307);
+        assert_eq!(found.source.options["SOCKET"], "/run/mysql/site.sock");
+        assert_eq!(found.source.options["CHARSET"], "utf8mb4");
+        assert_eq!(found.source.database, "site");
+        assert_eq!(found.secret, "fixture-private-password");
+        assert!(!format!("{:?}", found.source).contains("fixture-private-password"));
+        assert!(
+            found.source.driver.is_empty(),
+            "import requires explicit driver selection"
+        );
+    }
 
     #[test]
     fn console_command_prefers_tinker_then_psysh() {
