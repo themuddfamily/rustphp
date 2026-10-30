@@ -5,7 +5,11 @@
 //! file's content hash, the declarations of the whole index and the profile
 //! (reruns of an unchanged project reuse every result).
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use rustphp_analysis::inspections::infrastructure::Policy;
 use rustphp_analysis::php::project::ProjectIndex;
@@ -75,6 +79,7 @@ impl ResultCache {
         Some(
             cached
                 .into_iter()
+                .filter(|d| d.code != rustphp_analysis::php::project_unused::ID)
                 .map(|c| {
                     Diagnostic::new(
                         TextRange::new(TextSize::new(c.start), TextSize::new(c.end)),
@@ -90,6 +95,7 @@ impl ResultCache {
     fn put(&self, text: &str, diagnostics: &[Diagnostic]) {
         let cached: Vec<CachedDiagnostic> = diagnostics
             .iter()
+            .filter(|d| d.code != rustphp_analysis::php::project_unused::ID)
             .map(|d| CachedDiagnostic {
                 start: d.range.start().into(),
                 end: d.range.end().into(),
@@ -202,10 +208,104 @@ impl PhpInspector {
             }
             out.extend(problems.into_iter().map(|p| p.diagnostic));
         }
+        out.retain(|d| d.code != rustphp_analysis::php::project_unused::ID);
         if let Some(cache) = &self.cache {
             cache.put(text, &out);
         }
         out
+    }
+}
+
+/// A whole-workspace declaration graph belongs to one CLI batch. It is never
+/// attached to diagnostics() or its per-file ResultCache.
+pub struct ProjectUnusedBatch {
+    capture: rustphp_analysis::php::project_unused_capture::Capture,
+    scope: rustphp_project::ProjectScope,
+    problems: Vec<(PathBuf, rustphp_analysis::inspections::Problem)>,
+}
+impl ProjectUnusedBatch {
+    pub fn prepare(
+        workspace: &rustphp_project::WorkspaceSnapshot,
+        policy: Option<&Policy>,
+        token: &rustphp_core::CancellationToken,
+    ) -> Result<Option<Self>, String> {
+        use rustphp_analysis::php::{project_unused, project_unused_capture};
+        let scope = workspace.scope();
+        if !project_unused_capture::enabled(policy, &scope.root) {
+            return Ok(None);
+        }
+        if !workspace.warnings.is_empty() {
+            return Err(format!("Project-wide unused declaration analysis unavailable: workspace roots are incomplete: {}",workspace.warnings.join("; ")));
+        }
+        let capture = project_unused_capture::capture(&scope, BTreeMap::new(), token)
+            .map_err(|e| format!("Project-wide unused declaration analysis unavailable: {e}"))?;
+        let analysis = project_unused::inspect_snapshot_detailed(&capture.snapshot, token)
+            .map_err(|reason| {
+                format!(
+                    "Project-wide unused declaration analysis unavailable: {}",
+                    match reason {
+                        project_unused::UnavailableReason::IncompleteAuthority =>
+                            "incomplete project or external-reference authority",
+                        project_unused::UnavailableReason::InvalidSnapshot =>
+                            "invalid captured project inputs",
+                        project_unused::UnavailableReason::ParseErrors =>
+                            "PHP parse errors prevent a complete declaration graph",
+                        project_unused::UnavailableReason::Cancelled => "cancelled",
+                        project_unused::UnavailableReason::Budget =>
+                            "project graph budget exceeded",
+                        project_unused::UnavailableReason::DynamicExposure =>
+                            "dynamic references prevent a complete declaration graph",
+                    }
+                )
+            })?;
+        Ok(Some(Self {
+            capture,
+            scope,
+            problems: analysis.problems,
+        }))
+    }
+    pub fn texts(&self) -> &BTreeMap<PathBuf, Arc<str>> {
+        &self.capture.texts
+    }
+    pub fn validate_selected(&self, files: &[PathBuf]) -> Result<(), String> {
+        for path in files.iter().filter(|p| crate::php_format::is_php(p)) {
+            if !self.capture.texts.contains_key(path) {
+                return Err(format!("Project-wide unused declaration analysis unavailable: selected PHP source was not captured: {}",path.display()));
+            }
+        }
+        Ok(())
+    }
+    /// Other PHP inspections must see the same source values as the graph.
+    /// Per-file caches lack full workspace/external-input identities, so this
+    /// explicitly opted-in batch bypasses that cache for local diagnostics.
+    pub fn freeze_inspector(&self, inspector: &mut PhpInspector) {
+        inspector.cache = None;
+        for file in &self.capture.snapshot.files {
+            inspector.db.set_overlay(&file.path, &file.text);
+        }
+    }
+    pub fn diagnostics(
+        &self,
+        selected: &[PathBuf],
+        policy: Option<&Policy>,
+    ) -> Vec<(PathBuf, Diagnostic)> {
+        let selected: BTreeSet<_> = selected.iter().cloned().collect();
+        let mut out = Vec::new();
+        for (path, problem) in &self.problems {
+            if !selected.contains(path) {
+                continue;
+            }
+            let mut problems = vec![problem.clone()];
+            if let Some(policy) = policy {
+                policy.apply(path, &mut problems)
+            }
+            out.extend(problems.into_iter().map(|p| (path.clone(), p.diagnostic)));
+        }
+        out
+    }
+    /// Run immediately before report publication, after workers complete.
+    pub fn validate(&self, token: &rustphp_core::CancellationToken) -> Result<(), String> {
+        self.capture.validate(&self.scope,&BTreeMap::new(),token).map_err(|e|format!("Project-wide unused declaration analysis became unavailable before publication: {e}"))
     }
 }
 
@@ -322,3 +422,7 @@ mod tests {
         assert!(cache.join("inspect-results").read_dir().unwrap().count() >= 3);
     }
 }
+
+#[cfg(test)]
+#[path = "php_unused_batch_tests.rs"]
+mod unused_batch_tests;

@@ -506,6 +506,18 @@ pub fn inspect_files(
     profile: &Profile,
     opts: &InspectionOptions,
     php: Option<&crate::php_inspect::PhpInspector>,
+    progress: impl FnMut(&Path) + Send,
+) -> Result<Vec<Finding>, Cancelled> {
+    inspect_files_with_frozen(analysis, project, files, profile, opts, php, None, progress)
+}
+fn inspect_files_with_frozen(
+    analysis: &Analysis,
+    project: &Path,
+    files: &[PathBuf],
+    profile: &Profile,
+    opts: &InspectionOptions,
+    php: Option<&crate::php_inspect::PhpInspector>,
+    frozen_php: Option<&std::collections::BTreeMap<PathBuf, Arc<str>>>,
     mut progress: impl FnMut(&Path) + Send,
 ) -> Result<Vec<Finding>, Cancelled> {
     let dictionary = dictionary();
@@ -536,7 +548,7 @@ pub fn inspect_files(
                             (String::new(), Vec::new())
                         } else if crate::php_format::is_php(path) {
                             let Some(php) = php else { continue };
-                            match std::fs::read_to_string(path) {
+                            match frozen_php.and_then(|texts|texts.get(path)).map(|t|Ok(t.to_string())).unwrap_or_else(||std::fs::read_to_string(path)) {
                                 Ok(text) => {
                                     let mut diags = php.diagnostics(path, &text);
                                     if profile.groups.spelling {
@@ -852,8 +864,26 @@ pub fn run_with(
         files.sort();
         files.dedup();
     }
+    let batch_token = CancellationToken::new();
+    let unused_batch = match crate::php_inspect::ProjectUnusedBatch::prepare(
+        &workspace,
+        opts.policy.as_ref(),
+        &batch_token,
+    ) {
+        Ok(batch) => batch,
+        Err(error) => {
+            let _ = writeln!(err, "rustphp inspect: {error}");
+            return 2;
+        }
+    };
+    if let Some(batch) = &unused_batch {
+        if let Err(error) = batch.validate_selected(&files) {
+            let _ = writeln!(err, "rustphp inspect: {error}");
+            return 2;
+        }
+    }
     let progress_out: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    let php = files.iter().any(|f| crate::php_format::is_php(f)).then(|| {
+    let mut php = files.iter().any(|f| crate::php_format::is_php(f)).then(|| {
         let policy = rustphp_analysis::inspections::infrastructure::Policy::from_settings(
             &profile.groups.profiles,
             Some(&project),
@@ -881,13 +911,17 @@ pub fn run_with(
         }
         inspector
     });
-    let findings = match inspect_files(
+    if let (Some(batch), Some(php)) = (&unused_batch, php.as_mut()) {
+        batch.freeze_inspector(php);
+    }
+    let mut findings = match inspect_files_with_frozen(
         &analysis,
         &project,
         &files,
         &profile,
         &opts,
         php.as_ref(),
+        unused_batch.as_ref().map(|batch| batch.texts()),
         |p| {
             if verbose >= 2 {
                 if let Ok(mut lines) = progress_out.lock() {
@@ -907,6 +941,30 @@ pub fn run_with(
     };
     for line in progress_out.into_inner().unwrap_or_default() {
         let _ = writeln!(out, "{line}");
+    }
+    if let Some(batch) = &unused_batch {
+        for (path, diagnostic) in batch.diagnostics(&files, opts.policy.as_ref()) {
+            let text = &batch.texts()[&path];
+            let index = LineIndex::new(text);
+            if let Some(mut item) = finding(&project, &path, text, &index, &diagnostic, &profile) {
+                item.severity = diagnostic.severity;
+                findings.push(item);
+            }
+        }
+        if let Err(error) = batch.validate(&batch_token) {
+            let _ = writeln!(err, "rustphp inspect: {error}");
+            return 2;
+        }
+        findings.sort_by(|a, b| {
+            (&a.rel, a.line, a.column, &a.inspection, &a.message).cmp(&(
+                &b.rel,
+                b.line,
+                b.column,
+                &b.inspection,
+                &b.message,
+            ))
+        });
+        findings.dedup();
     }
     let written = match report::write(
         args.format,
