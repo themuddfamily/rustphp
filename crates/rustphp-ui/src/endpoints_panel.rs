@@ -3,81 +3,13 @@
 use std::path::PathBuf;
 
 use egui::Color32;
-#[cfg(feature = "python")]
-pub use rustphp_semantic::endpoints::{Endpoint, EndpointParam, ParamLocation};
+pub use rustphp_semantic::endpoint_model::{
+    browser_url, checked_http_request, request_url, Endpoint, EndpointParam, EndpointTarget,
+    ParamLocation,
+};
 
+use crate::i18n::tr_static;
 use crate::theme::UiTheme;
-
-/// Route data displayed by the shared panel when Python endpoint scanning is absent.
-#[cfg(not(feature = "python"))]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Endpoint {
-    pub framework: &'static str,
-    pub methods: Vec<String>,
-    pub path: String,
-    pub handler: String,
-    pub file: PathBuf,
-    pub line: usize,
-    pub params: Vec<EndpointParam>,
-    pub body: Option<String>,
-}
-
-#[cfg(not(feature = "python"))]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EndpointParam {
-    pub name: String,
-    pub location: ParamLocation,
-    pub annotation: String,
-}
-
-#[cfg(not(feature = "python"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ParamLocation {
-    Path,
-    Query,
-    Body,
-}
-
-#[cfg(not(feature = "python"))]
-impl ParamLocation {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Path => "path",
-            Self::Query => "query",
-            Self::Body => "body",
-        }
-    }
-}
-
-#[cfg(not(feature = "python"))]
-impl From<rustphp_semantic::php::laravel::Route> for Endpoint {
-    fn from(route: rustphp_semantic::php::laravel::Route) -> Self {
-        let params = route
-            .parameters()
-            .into_iter()
-            .map(|(name, _optional)| EndpointParam {
-                name,
-                location: ParamLocation::Path,
-                annotation: String::new(),
-            })
-            .collect();
-        let path = if route.uri.starts_with('/') {
-            route.uri
-        } else {
-            format!("/{}", route.uri)
-        };
-        Self {
-            framework: "Laravel",
-            methods: route.methods,
-            path,
-            handler: route.action,
-            file: route.file,
-            line: route.line,
-            params,
-            body: None,
-        }
-    }
-}
 
 #[derive(Default)]
 pub struct EndpointsPanel {
@@ -150,7 +82,45 @@ fn params_details(e: &Endpoint) -> String {
     if let Some(body) = &e.body {
         lines.push(format!("Request body:\n{body}"));
     }
+    if let Some(target) = &e.target {
+        if !target.defaults.is_empty() {
+            lines.push(tr_static("Defaults:").to_string());
+            lines.extend(
+                target
+                    .defaults
+                    .iter()
+                    .map(|(name, value)| format!("{name} = {value}")),
+            );
+        }
+    }
     lines.join("\n")
+}
+
+fn declared_domain(e: &Endpoint) -> &str {
+    e.target
+        .as_ref()
+        .and_then(|target| target.domain.as_deref())
+        .unwrap_or("—")
+}
+fn matches_filter(e: &Endpoint, filter: &str) -> bool {
+    filter.is_empty()
+        || [
+            e.path.as_str(),
+            &e.methods.join(" "),
+            &params_summary(e),
+            e.handler.as_str(),
+            declared_domain(e),
+            &params_details(e),
+        ]
+        .iter()
+        .any(|value| value.to_lowercase().contains(filter))
+}
+/// Shared validation gates the UI as well as the independently checked App action.
+fn action_targets(e: &Endpoint) -> (Result<String, String>, Result<String, String>) {
+    (
+        request_url(e, base_url(e.framework)),
+        browser_url(e, base_url(e.framework)),
+    )
 }
 
 fn method_color(m: &str, theme: &UiTheme) -> Color32 {
@@ -232,7 +202,9 @@ impl EndpointsPanel {
             }
             ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Filter by path, method, parameter or handler")
+                    .hint_text(tr_static(
+                        "Filter by path, domain, default, method, parameter or handler",
+                    ))
                     .desired_width(260.0),
             );
             ui.label(
@@ -268,25 +240,19 @@ impl EndpointsPanel {
                         for h in [
                             "Method",
                             "Path",
+                            "Declared domain",
                             "Parameters",
                             "Handler",
                             "Framework",
                             "Location",
                         ] {
-                            ui.label(egui::RichText::new(h).strong());
+                            ui.label(egui::RichText::new(tr_static(h)).strong());
                         }
                         ui.end_row();
                         for (i, e) in self.endpoints.iter().enumerate() {
-                            let methods = e.methods.join(" ");
                             let params = params_summary(e);
-                            if !f.is_empty()
-                                && !(e.path.to_lowercase().contains(&f)
-                                    || methods.to_lowercase().contains(&f)
-                                    || params.to_lowercase().contains(&f)
-                                    || e.handler.to_lowercase().contains(&f))
-                            {
-                                continue;
-                            }
+                            let details = params_details(e);
+                            if !matches_filter(e, &f) { continue; }
                             ui.horizontal(|ui| {
                                 for m in &e.methods {
                                     ui.label(
@@ -306,6 +272,8 @@ impl EndpointsPanel {
                                         &e.handler,
                                         &e.methods,
                                         &e.path,
+                                        declared_domain(e),
+                                        &details,
                                     ),
                                     |ui| {
                                         ui.selectable_label(
@@ -315,13 +283,15 @@ impl EndpointsPanel {
                                     },
                                 )
                                 .inner;
+                            ui.label(egui::RichText::new(declared_domain(e)).monospace().color(theme.text_dim))
+                                .on_hover_text(tr_static("Declared route domain; unset routes use the framework development base URL."));
                             let params_label = ui.label(
                                 egui::RichText::new(&params)
                                     .monospace()
                                     .color(theme.text_dim),
                             );
-                            if !e.params.is_empty() || e.body.is_some() {
-                                params_label.on_hover_text(params_details(e));
+                            if !e.params.is_empty() || e.body.is_some() || e.target.as_ref().is_some_and(|target| !target.defaults.is_empty()) {
+                                params_label.on_hover_text(details);
                             }
                             ui.label(&e.handler);
                             ui.label(egui::RichText::new(e.framework).color(theme.text_dim));
@@ -351,15 +321,21 @@ impl EndpointsPanel {
                                     events.push(EndpointsEvent::Navigate(e.file.clone(), e.line));
                                     ui.close();
                                 }
-                                if ui.button("Generate HTTP Request").clicked() {
+                                let (request, browser) = action_targets(e);
+                                let request_error = request.as_ref().err().map(String::as_str).unwrap_or("");
+                                let browser_error = request.as_ref().err().or_else(|| browser.as_ref().err()).map(String::as_str).unwrap_or("");
+                                if ui.add_enabled(request.is_ok(), egui::Button::new("Generate HTTP Request"))
+                                    .on_disabled_hover_text(request_error).clicked() {
                                     events.push(EndpointsEvent::GenerateRequest(e.clone()));
                                     ui.close();
                                 }
-                                if ui.button("Open in Browser").clicked() {
+                                if ui.add_enabled(request.is_ok() && browser.is_ok(), egui::Button::new("Open in Browser"))
+                                    .on_disabled_hover_text(browser_error).clicked() {
                                     events.push(EndpointsEvent::OpenInBrowser(e.clone()));
                                     ui.close();
                                 }
-                                if ui.button("Copy URL").clicked() {
+                                if ui.add_enabled(request.is_ok(), egui::Button::new("Copy URL"))
+                                    .on_disabled_hover_text(request_error).clicked() {
                                     events.push(EndpointsEvent::CopyUrl(e.clone()));
                                     ui.close();
                                 }
@@ -418,3 +394,7 @@ mod php_route_tests {
         assert!(endpoint.body.is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "endpoints_target_ui_tests.rs"]
+mod target_ui_tests;

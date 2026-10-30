@@ -10,48 +10,7 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Endpoint {
-    pub framework: &'static str,
-    /// Upper-case HTTP methods ("GET", "POST", …) or "ANY"/"WS".
-    pub methods: Vec<String>,
-    pub path: String,
-    /// Handler function (or view expression for Django).
-    pub handler: String,
-    pub file: PathBuf,
-    /// 0-based line of the handler definition / URL pattern.
-    pub line: usize,
-    /// Path parameters of the route template, plus query/body parameters of
-    /// FastAPI handler signatures.
-    pub params: Vec<EndpointParam>,
-    /// JSON request body skeleton derived from the body parameter's model.
-    pub body: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ParamLocation {
-    Path,
-    Query,
-    Body,
-}
-
-impl ParamLocation {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Path => "path",
-            Self::Query => "query",
-            Self::Body => "body",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EndpointParam {
-    pub name: String,
-    pub location: ParamLocation,
-    /// Annotation / converter text as written; may be empty.
-    pub annotation: String,
-}
+pub use crate::endpoint_model::{http_request, Endpoint, EndpointParam, ParamLocation};
 
 fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pat).expect("valid endpoint regex"))
@@ -187,6 +146,7 @@ fn scan_routes(file: &Path, text: &str, models: &params::Models) -> Vec<Endpoint
                 line,
                 params: Vec::new(),
                 body: None,
+                target: None,
             });
         }
     }
@@ -289,58 +249,6 @@ pub fn scan_project(files: &[(PathBuf, String)]) -> Vec<Endpoint> {
     out
 }
 
-/// A request skeleton for the HTTP Client (`.http` syntax).
-pub fn http_request(e: &Endpoint, base_url: &str) -> String {
-    let method = match e.methods.first().map(String::as_str) {
-        Some("ANY") | Some("WS") | None => "GET",
-        Some(m) => m,
-    };
-    // `{id}` (FastAPI) and `<int:id>` (Flask) placeholders become HTTP Client variables.
-    let mut path = String::new();
-    let mut chars = e.path.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '<' => {
-                let inner: String = chars.by_ref().take_while(|&c| c != '>').collect();
-                let name = inner.rsplit(':').next().unwrap_or("value");
-                path.push_str(&format!("{{{{{name}}}}}"));
-            }
-            '{' => {
-                let inner: String = chars.by_ref().take_while(|&c| c != '}').collect();
-                let name = inner.split(':').next().unwrap_or("value");
-                path.push_str(&format!("{{{{{name}}}}}"));
-            }
-            c => path.push(c),
-        }
-    }
-    let query = e
-        .params
-        .iter()
-        .filter(|p| p.location == ParamLocation::Query)
-        .map(|p| format!("{0}={{{{{0}}}}}", p.name))
-        .collect::<Vec<_>>()
-        .join("&");
-    if !query.is_empty() {
-        path.push('?');
-        path.push_str(&query);
-    }
-    let mut req = format!(
-        "### {} {}\n{} {}{}\n",
-        e.handler,
-        e.path,
-        method,
-        base_url.trim_end_matches('/'),
-        path
-    );
-    if matches!(method, "POST" | "PUT" | "PATCH") || e.body.is_some() {
-        req.push_str(&format!(
-            "Content-Type: application/json\n\n{}\n",
-            e.body.as_deref().unwrap_or("{}")
-        ));
-    }
-    req
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,6 +335,7 @@ mod tests {
             line: 0,
             params: Vec::new(),
             body: None,
+            target: None,
         };
         assert_eq!(http_request(&e, "http://127.0.0.1:5000/"), "### item /items/<int:item_id>\nPOST http://127.0.0.1:5000/items/{{item_id}}\nContent-Type: application/json\n\n{}\n");
         let f = Endpoint {
@@ -438,6 +347,7 @@ mod tests {
             line: 0,
             params: Vec::new(),
             body: None,
+            target: None,
         };
         assert!(http_request(&f, "http://localhost:8000")
             .contains("GET http://localhost:8000/users/{{user_id}}\n"));
@@ -532,6 +442,7 @@ fn additional_routes(file: &Path, text: &str) -> Vec<Endpoint> {
                 line,
                 params: Vec::new(),
                 body: None,
+                target: None,
             });
         }
         if active == "Tornado" && name == "Application" {
@@ -555,6 +466,7 @@ fn additional_routes(file: &Path, text: &str) -> Vec<Endpoint> {
                     line,
                     params: Vec::new(),
                     body: None,
+                    target: None,
                 });
             }
         }

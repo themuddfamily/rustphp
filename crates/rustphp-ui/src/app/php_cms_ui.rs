@@ -1107,6 +1107,7 @@ impl IdeApp {
             .iter()
             .filter(|r| !r.path.is_empty())
             .map(|route| Endpoint {
+                target: None,
                 framework: "Drupal",
                 methods: vec!["GET".into()],
                 path: route.path.clone(),

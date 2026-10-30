@@ -462,6 +462,7 @@ impl IdeApp {
             .iter()
             .filter(|route| !route.name.starts_with('_'))
             .map(|route| Endpoint {
+                target: None,
                 framework: "Symfony",
                 methods: route.methods.split('|').map(str::to_string).collect(),
                 path: route.path.clone(),
