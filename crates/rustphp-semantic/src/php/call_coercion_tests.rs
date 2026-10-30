@@ -87,12 +87,16 @@ fn untyped_native_declarations_do_not_become_typed_from_phpdoc() {
         assert_eq!(inferred(code, marker), P::StringLiteral("no".into()));
     }
     let ambiguous="<?php /** @param callable(float $x):($x is 1.0 ? 'yes' : 'no') $f */ function useIt($f){$result=$f(1);$result;}";
-    assert_eq!(
-        inferred(ambiguous, "$result;"),
-        P::union([
-            P::StringLiteral("yes".into()),
-            P::StringLiteral("no".into())
-        ])
+    let actual = inferred(ambiguous, "$result;");
+    let members = actual.members();
+    assert_eq!(members.len(), 2, "{actual:?}");
+    assert!(
+        members.contains(&&P::StringLiteral("yes".into())),
+        "{actual:?}"
+    );
+    assert!(
+        members.contains(&&P::StringLiteral("no".into())),
+        "{actual:?}"
     );
 }
 #[test]

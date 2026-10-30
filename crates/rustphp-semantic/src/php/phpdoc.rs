@@ -442,7 +442,13 @@ mod tests {
             b.params,
             [
                 ("map".into(), PhpType::array(PhpType::Int, PhpType::String)),
-                ("plain".into(), PhpType::Int)
+                (
+                    "plain".into(),
+                    PhpType::IntRange {
+                        min: Some(1),
+                        max: None
+                    }
+                )
             ]
         );
         assert_eq!(
