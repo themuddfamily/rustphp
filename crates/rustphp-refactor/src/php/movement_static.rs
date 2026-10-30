@@ -240,6 +240,9 @@ pub fn move_static_member(
         return Err("The target is the original declaring class".into());
     }
     let source_info = ws.db.class(&source).ok_or("Source class not found")?;
+    if source_info.anonymous_id().is_some() {
+        return Err("Anonymous class members cannot be relocated by class name".into());
+    }
     let target_info = ws.db.class(target).ok_or("Target class not found")?;
     let target = target_info.fqn.as_str();
     if source_info.kind != ClassKind::Class || target_info.kind != ClassKind::Class {

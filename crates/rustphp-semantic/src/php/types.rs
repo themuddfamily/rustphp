@@ -6,6 +6,7 @@
 //! constraints. Other qualifier families (`numeric-string`,
 //! `literal-string`, case refinements, integer masks) currently retain base types.
 
+pub use super::anonymous::AnonymousClassId;
 use std::fmt;
 #[path = "types_array.rs"]
 mod arrays;
@@ -69,6 +70,8 @@ impl CallableSignature {
 pub enum PhpType {
     /// Unknown or `mixed`.
     Mixed,
+    /// A captured physical declaration; never a runtime FQN.
+    AnonymousClass(AnonymousClassId),
     Never,
     Void,
     Null,
@@ -151,8 +154,12 @@ impl PhpType {
     }
 
     pub fn named(fqn: impl Into<String>) -> PhpType {
+        let fqn = fqn.into();
+        if let Some(identity) = AnonymousClassId::from_key(&fqn) {
+            return PhpType::AnonymousClass(identity);
+        }
         PhpType::Named {
-            fqn: fqn.into().trim_start_matches('\\').to_string(),
+            fqn: fqn.trim_start_matches('\\').to_string(),
             args: Vec::new(),
         }
     }
@@ -850,6 +857,7 @@ impl fmt::Display for PhpType {
             Ok(())
         };
         match self {
+            PhpType::AnonymousClass(_) => f.write_str("object"),
             PhpType::Collection(facts) => {
                 if let PhpType::Shape(fields) = facts.array.as_ref() {
                     let required =

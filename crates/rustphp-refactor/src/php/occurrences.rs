@@ -267,7 +267,15 @@ pub fn symbol_at(
     }
     let resolved = resolve_at(ws.db, path, offset)?;
     Some(match resolved {
-        Resolved::Class { fqn, .. } => Symbol::Class { fqn },
+        Resolved::Class { fqn, class } => {
+            if class
+                .as_ref()
+                .is_some_and(|class| class.anonymous_id().is_some())
+            {
+                return None;
+            }
+            Symbol::Class { fqn }
+        }
         Resolved::Function { fqn, .. } => Symbol::Function { fqn },
         Resolved::Constant { fqn, .. } => Symbol::Constant { fqn },
         Resolved::Member(m) => {
@@ -314,7 +322,13 @@ pub(crate) fn project_classes(ws: &PhpWorkspace) -> Vec<String> {
     let mut out = Vec::new();
     for path in ws.files {
         if let Some(model) = ws.db.file_model(path) {
-            out.extend(model.classes.iter().map(|c| c.fqn.clone()));
+            out.extend(
+                model
+                    .classes
+                    .iter()
+                    .chain(&model.anonymous_classes)
+                    .map(|c| c.fqn.clone()),
+            );
         }
     }
     out
@@ -1122,3 +1136,33 @@ pub(crate) fn call_sites(ws: &PhpWorkspace, callable: &Symbol) -> Vec<(PathBuf, 
     }
     out
 }
+
+/// A physical anonymous declaration has no renameable/movable class name.
+pub(crate) fn anonymous_at(ws: &PhpWorkspace, path: &Path, offset: TextSize) -> bool {
+    let Some(parse) = ws.db.parse(path) else {
+        return false;
+    };
+    let root = parse.syntax_node();
+    let Some(token) = rustphp_syntax::php::query::significant_token_at(&root, offset) else {
+        return false;
+    };
+    token
+        .parent_ancestors()
+        .find_map(|node| {
+            if kind(&node) == Some(N::NewExpr)
+                && node.children().any(|n| kind(&n) == Some(N::AnonymousClass))
+            {
+                return Some(true);
+            }
+            match kind(&node) {
+                Some(N::AnonymousClass) => Some(true),
+                Some(N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl) => Some(false),
+                _ => None,
+            }
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+#[path = "anonymous_refactor_tests.rs"]
+mod anonymous_tests;

@@ -4,6 +4,7 @@
 //! `rustphp_syntax::php`; declarations are found through a
 //! [`db::PhpSource`] (the project index with the runtime stubs in the IDE).
 
+pub mod anonymous;
 pub mod blade;
 pub mod blade_symbols;
 pub mod cms;

@@ -278,3 +278,15 @@ fn structured_closure_results_lower_to_native_closure_without_doc_signature_synt
         "{result}"
     );
 }
+
+#[test]
+fn anonymous_class_inferred_native_declaration_projects_to_legal_object() {
+    let updated = apply(
+        "<?php function pro<|>duce(){return new class{public function value():int{return 1;}};}",
+        (8, 2),
+        "Add declared return type 'object' (inferred)",
+    );
+    assert!(updated.contains("produce(): object"));
+    assert!(!updated.contains('\0'));
+    assert!(!updated.contains("anonymous:"));
+}

@@ -6,6 +6,7 @@ impl PhpType {
     pub fn base_type(&self) -> Self {
         let sub = |ty: &Self| ty.base_type();
         match self {
+            Self::AnonymousClass(_) => Self::Object,
             Self::Collection(facts) => {
                 let (key, value) = facts.iteration();
                 Self::array(sub(&key), sub(&value))
@@ -242,6 +243,7 @@ pub fn scalar_compatible(value: &PhpType, target: &PhpType) -> Option<bool> {
                 | P::Collection(_)
                 | P::Object
                 | P::ObjectShape(_)
+                | P::AnonymousClass(_)
                 | P::Named { .. }
         )
     {

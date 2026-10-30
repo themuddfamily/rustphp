@@ -733,7 +733,14 @@ pub fn move_instance_method_with_options(
     if name.starts_with("__") {
         return Err("Magic methods cannot be transferred to another receiver".into());
     }
-    let source_node = match method.syntax().ancestors().find_map(ast::ClassLike::cast) {
+    let source_node = match method
+        .syntax()
+        .ancestors()
+        .take_while(|node| {
+            node.kind().node() != Some(rustphp_syntax::php::PhpNodeKind::AnonymousClass)
+        })
+        .find_map(ast::ClassLike::cast)
+    {
         Some(ast::ClassLike::ClassDecl(class)) => class,
         _ => return Err("Only concrete named class methods can be moved".into()),
     };

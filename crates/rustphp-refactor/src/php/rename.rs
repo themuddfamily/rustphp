@@ -85,7 +85,13 @@ pub fn rename_target(ws: &PhpWorkspace, path: &Path, offset: TextSize) -> Option
             declaring, family, ..
         } => family
             .iter()
-            .filter(|f| !f.eq_ignore_ascii_case(declaring))
+            .filter(|f| {
+                !f.eq_ignore_ascii_case(declaring)
+                    && !ws
+                        .db
+                        .class(f)
+                        .is_some_and(|class| class.anonymous_id().is_some())
+            })
             .cloned()
             .collect(),
         _ => Vec::new(),
@@ -136,6 +142,15 @@ pub fn rename_symbol(
     new_name: &str,
     options: RenameOptions,
 ) -> Result<PhpRefactoring, String> {
+    if let Symbol::Class { fqn } = symbol {
+        if ws
+            .db
+            .class(fqn)
+            .is_some_and(|class| class.anonymous_id().is_some())
+        {
+            return Err("Anonymous classes have no class name to rename".into());
+        }
+    }
     let new_name = new_name.trim();
     let bare = new_name.trim_start_matches('$');
     let valid = match symbol {
@@ -442,7 +457,7 @@ fn conflicts(ws: &PhpWorkspace, symbol: &Symbol, new: &str, warnings: &mut Vec<S
                     if clash {
                         warnings.push(format!(
                             "{} already has a {} named {new}",
-                            info.fqn,
+                            info.display_name(),
                             symbol.describe()
                         ));
                     }

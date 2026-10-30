@@ -408,7 +408,9 @@ impl<'a> Analyzer<'a> {
         env.possible_aliases(&referenced);
         if let Some(class) = &self.class {
             if !self.this_disabled {
-                env.insert("this".into(), class.self_type());
+                if !env.contains_key("this") {
+                    env.insert("this".into(), class.self_type());
+                }
             }
         }
     }
@@ -863,6 +865,9 @@ impl<'a> Analyzer<'a> {
                     .members()
                     .into_iter()
                     .filter(|m| match m {
+                        PhpType::AnonymousClass(identity) => {
+                            self.db.is_subclass(identity.key(), &target_name)
+                        }
                         PhpType::Named { fqn, .. } | PhpType::EnumCase { fqn, .. } => {
                             self.db.is_subclass(fqn, &target_name)
                         }
@@ -1581,18 +1586,29 @@ impl<'a> Analyzer<'a> {
                     if arguments.contains(&PhpType::Never) {
                         return PhpType::Never;
                     }
-                    self.invalidate_unknown_arguments(&anon, env);
-                    return anon
-                        .children()
-                        .find(|child| kind(child) == Some(N::ExtendsClause))
-                        .and_then(|clause| {
-                            clause
-                                .descendants()
-                                .find(|child| kind(child) == Some(N::Name))
-                        })
-                        .map_or(PhpType::Object, |name| {
-                            PhpType::named(self.names.resolve_class_name(&name_text(&name)))
-                        });
+                    env.invalidate_exposed();
+                    let ty = self
+                        .path
+                        .as_deref()
+                        .and_then(|path| self.db.anonymous_type_at(path, anon.text_range()))
+                        .unwrap_or(PhpType::Object);
+                    if let Some(constructor) =
+                        self.db.member(&ty, MemberKind::Method, "__construct")
+                    {
+                        if let Some(method) = &constructor.method {
+                            env.invalidate_contained_references(&anon);
+                            self.invalidate_argument_references(&anon, &method.params, env);
+                        }
+                        if self.declared_no_return(
+                            &constructor.location,
+                            &super::meta::Called::Method(ty.clone(), "__construct".into()),
+                        ) {
+                            return PhpType::Never;
+                        }
+                    } else {
+                        self.invalidate_unknown_arguments(&anon, env);
+                    }
+                    return ty;
                 }
                 let Some(class) = node.first_child() else {
                     return PhpType::Object;
@@ -1603,7 +1619,7 @@ impl<'a> Analyzer<'a> {
                     match self.expr(&class, env) {
                         PhpType::Never => return PhpType::Never,
                         PhpType::ClassString(Some(ty)) => *ty,
-                        ty @ PhpType::Named { .. } => ty,
+                        ty @ (PhpType::AnonymousClass(_) | PhpType::Named { .. }) => ty,
                         _ => PhpType::Object,
                     }
                 };
@@ -2329,7 +2345,9 @@ impl<'a> Analyzer<'a> {
                     self.invalidate_callable_references(&ty, node, env);
                     self.invoke_callable(&ty, node, &arg_types)
                 }
-                PhpType::Named { .. } => self.call_member(&ty, "__invoke", &arg_types, node, env),
+                PhpType::AnonymousClass(_) | PhpType::Named { .. } => {
+                    self.call_member(&ty, "__invoke", &arg_types, node, env)
+                }
                 _ => {
                     self.invalidate_unknown_arguments(node, env);
                     PhpType::Mixed
@@ -2422,7 +2440,7 @@ impl<'a> Analyzer<'a> {
         if ty.is_known() || func.declared_return.is_some() {
             return ty;
         }
-        self.inferred_function_return(&func.location, None)
+        self.inferred_function_return(&func.location, None, None)
     }
 
     /// The return type `.rustphp.meta.php` `override()` gives `call`.
@@ -2520,7 +2538,21 @@ impl<'a> Analyzer<'a> {
         if ty.is_known() || method.declared_return.is_some() || method.magic {
             return ty;
         }
-        self.inferred_function_return(&method.location, Some(member.class.clone()))
+        let anonymous_receiver = matches!(receiver, PhpType::AnonymousClass(_)).then_some(receiver);
+        let lexical = if member.class.kind == super::model::ClassKind::Trait {
+            anonymous_receiver
+                .and_then(|ty| {
+                    if let PhpType::AnonymousClass(id) = ty {
+                        self.db.anonymous_class(id)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| member.class.clone())
+        } else {
+            member.class.clone()
+        };
+        self.inferred_function_return(&method.location, Some(lexical), anonymous_receiver)
     }
 
     fn method_type(&mut self, receiver: &PhpType, name: &str) -> Option<PhpType> {
@@ -2536,6 +2568,7 @@ impl<'a> Analyzer<'a> {
         &mut self,
         location: &super::model::Location,
         class: Option<Arc<ClassInfo>>,
+        receiver: Option<&PhpType>,
     ) -> PhpType {
         if self.infer_calls == 0 {
             return PhpType::Mixed;
@@ -2557,7 +2590,11 @@ impl<'a> Analyzer<'a> {
             inner = inner.with_path(&location.path);
         }
         inner.infer_calls = self.infer_calls - 1;
-        inner.function(&func, Env::default())
+        let mut environment = Env::default();
+        if let Some(receiver) = receiver {
+            environment.insert("this".into(), receiver.clone());
+        }
+        inner.function(&func, environment)
     }
 
     /// The class named by the class part of `X::…` (names, `self`,
@@ -2567,7 +2604,10 @@ impl<'a> Analyzer<'a> {
             Some(N::Name) => self.class_name_type(class),
             _ => match self.expr(class, env) {
                 PhpType::ClassString(Some(t)) => *t,
-                t @ (PhpType::Named { .. } | PhpType::EnumCase { .. } | PhpType::Never) => t,
+                t @ (PhpType::AnonymousClass(_)
+                | PhpType::Named { .. }
+                | PhpType::EnumCase { .. }
+                | PhpType::Never) => t,
                 _ => PhpType::Mixed,
             },
         }
@@ -2593,7 +2633,9 @@ impl<'a> Analyzer<'a> {
 
     fn iteration(&mut self, subject: &PhpType) -> (PhpType, PhpType) {
         let (k, v) = subject.iteration();
-        if v.is_known() || subject.class_names().is_empty() {
+        if v.is_known()
+            || (subject.class_names().is_empty() && !matches!(subject, PhpType::AnonymousClass(_)))
+        {
             return (k, v);
         }
         // Generator<TKey, TValue, TSend, TReturn> is a built-in final class;

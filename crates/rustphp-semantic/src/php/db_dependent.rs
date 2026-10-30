@@ -723,6 +723,9 @@ impl Evaluation<'_> {
         if scalar_disjoint(value, target) == Some(true) {
             return Some(false);
         }
+        if matches!(value, P::AnonymousClass(_)) || matches!(target, P::AnonymousClass(_)) {
+            return self.db.generic_compatible(value, target);
+        }
         if matches!((value, target), (P::Named { .. }, P::Named { .. }))
             && self.db.generic_compatible(value, target) == Some(true)
         {

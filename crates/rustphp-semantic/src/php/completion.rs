@@ -1130,26 +1130,7 @@ fn override_completion(file: &File, method: &PhpSyntaxNode, out: &mut PhpComplet
         return; // Do not discard comments embedded in an incomplete header.
     }
     out.prefix_start = start;
-    let class = method
-        .ancestors()
-        .find(|a| {
-            matches!(
-                kind_of(a),
-                Some(N::ClassDecl | N::TraitDecl | N::EnumDecl | N::InterfaceDecl)
-            )
-        })
-        .and_then(|decl| {
-            let name_range = decl
-                .children()
-                .find(|c| kind_of(c) == Some(N::Identifier))?
-                .text_range();
-            file.db
-                .file_model(file.path)?
-                .classes
-                .iter()
-                .find(|c| c.location.range == name_range)
-                .cloned()
-        });
+    let class = super::query::enclosing_class(file.db, file.path, method);
     let declared: Vec<String> = class
         .as_ref()
         .map(|c| {
@@ -2674,6 +2655,9 @@ pub fn assignable(db: &PhpDb, value: &PhpType, expected: &PhpType) -> bool {
     }
     if let Some(relation) = super::types::scalar_compatible(value, expected) {
         return relation;
+    }
+    if matches!(value, P::AnonymousClass(_)) || matches!(expected, P::AnonymousClass(_)) {
+        return db.generic_compatible(value, expected) == Some(true);
     }
     if !value.is_known() || expected.is_mixed() {
         return false;
