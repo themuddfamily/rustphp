@@ -35,7 +35,11 @@ pub fn describe(id: &str) -> (String, &'static str) {
     crate::php_inspect::describe(id).unwrap_or_else(|| (id.to_string(), "PHP"))
 }
 
-fn collect_php(project: &Path, scope: &Path, changes: bool) -> Result<Vec<PathBuf>, String> {
+fn collect_php(
+    project: &Path,
+    scope: &rustphp_project::ProjectScope,
+    changes: bool,
+) -> Result<Vec<PathBuf>, String> {
     let paths = if changes {
         let repo = rustphp_vcs::GitRepo::discover(project)
             .ok_or_else(|| format!("-changes needs a Git repository in {}", project.display()))?;
@@ -51,11 +55,11 @@ fn collect_php(project: &Path, scope: &Path, changes: bool) -> Result<Vec<PathBu
             .map(|e| e.path.canonicalize().unwrap_or(e.path))
             .collect()
     } else {
-        rustphp_project::files::project_files_in(&rustphp_project::ProjectScope::new(scope))
+        rustphp_project::files::project_files_in(scope)
     };
     let mut paths: Vec<PathBuf> = paths
         .into_iter()
-        .filter(|path| path.starts_with(scope) && path.is_file() && crate::php_format::is_php(path))
+        .filter(|path| scope.contains(path) && path.is_file() && crate::php_format::is_php(path))
         .collect();
     paths.sort();
     paths.dedup();
@@ -169,6 +173,18 @@ pub fn run(
         }
         None => project.clone(),
     };
+    let workspace = match rustphp_project::WorkspaceSnapshot::try_load(vec![project.clone()]) {
+        Ok(workspace) => workspace,
+        Err(error) => {
+            let _ = writeln!(err, "rustphp inspect: {error}");
+            return 2;
+        }
+    };
+    let scope = if args.dir.is_some() {
+        rustphp_project::ProjectScope::new(scope).with_excluded(workspace.excluded.iter().cloned())
+    } else {
+        workspace.scope()
+    };
     let files = match collect_php(&project, &scope, args.changes) {
         Ok(files) => files,
         Err(error) => {
@@ -187,8 +203,26 @@ pub fn run(
             return 2;
         }
     };
+    let batch_token = rustphp_core::CancellationToken::new();
+    let unused_batch = match crate::php_inspect::ProjectUnusedBatch::prepare(
+        &workspace,
+        policy.as_ref(),
+        &batch_token,
+    ) {
+        Ok(batch) => batch,
+        Err(error) => {
+            let _ = writeln!(err, "rustphp inspect: {error}");
+            return 2;
+        }
+    };
+    if let Some(batch) = &unused_batch {
+        if let Err(error) = batch.validate_selected(&files) {
+            let _ = writeln!(err, "rustphp inspect: {error}");
+            return 2;
+        }
+    }
     let cache = rustphp_analysis::php::project::default_cache_dir();
-    let php = (!files.is_empty()).then(|| {
+    let mut php = (!files.is_empty()).then(|| {
         crate::php_inspect::PhpInspector::new(
             &project,
             cache.as_deref(),
@@ -196,6 +230,9 @@ pub fn run(
             &format!("{}:{:?}", profile.name, profile.source),
         )
     });
+    if let (Some(batch), Some(php)) = (&unused_batch, php.as_mut()) {
+        batch.freeze_inspector(php);
+    }
     let dictionary = profile.groups.spelling.then(|| {
         let words = rustphp_spell::load_user_words(Settings::config_dir().join("dictionary.txt"))
             .unwrap_or_default();
@@ -210,7 +247,12 @@ pub fn run(
                 path.strip_prefix(&project).unwrap_or(path).display()
             );
         }
-        let Ok(text) = std::fs::read_to_string(path) else {
+        let text = unused_batch
+            .as_ref()
+            .and_then(|b| b.texts().get(path))
+            .map(|t| Ok(t.to_string()))
+            .unwrap_or_else(|| std::fs::read_to_string(path));
+        let Ok(text) = text else {
             continue;
         };
         if let Some(php) = &php {
@@ -233,6 +275,29 @@ pub fn run(
             );
         }
     }
+    if let Some(batch) = &unused_batch {
+        for (path, diagnostic) in batch.diagnostics(&files, policy.as_ref()) {
+            let text = &batch.texts()[&path];
+            if let Some(mut item) = finding(&project, &path, text, &diagnostic, &profile) {
+                item.severity = diagnostic.severity;
+                findings.push(item);
+            }
+        }
+        if let Err(error) = batch.validate(&batch_token) {
+            let _ = writeln!(err, "rustphp inspect: {error}");
+            return 2;
+        }
+    }
+    findings.sort_by(|a, b| {
+        (&a.rel, a.line, a.column, &a.inspection, &a.message).cmp(&(
+            &b.rel,
+            b.line,
+            b.column,
+            &b.inspection,
+            &b.message,
+        ))
+    });
+    findings.dedup();
     if let Err(error) = report::write(
         args.format,
         &args.output,
