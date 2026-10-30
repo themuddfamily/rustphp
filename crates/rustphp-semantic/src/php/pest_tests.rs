@@ -190,3 +190,39 @@ fn scoped_configuration_chain_hooks_keep_their_declared_receiver() {
         Some(PhpType::named("Tests\\TestCase"))
     );
 }
+
+#[test]
+fn static_composer_vendor_directory_provenance_observes_unsaved_configuration() {
+    let source = MemorySource::new();
+    source.insert("/p/deps/pestphp/pest/src/Functions.php", DSL);
+    source.insert("/p/vendor/framework.php", FRAMEWORK);
+    source.insert(
+        "/p/composer.json",
+        r#"{"config":{"vendor-dir":"./cache/../deps"}}"#,
+    );
+    source.insert(
+        "/p/tests/Pest.php",
+        "<?php pest()->extend(Tests\\TestCase::class)->in('Feature');",
+    );
+    source.insert(
+        "/p/tests/Feature/HomeTest.php",
+        "<?php it('x',function(){});",
+    );
+    let db = PhpDb::new(Arc::new(source));
+    db.add_extension(Arc::new(Pest::new(Path::new("/p"))));
+    assert_eq!(
+        context(&db, "function()").unwrap().this_type,
+        Some(PhpType::named("Tests\\TestCase"))
+    );
+    db.set_overlay("/p/composer.json", r#"{"config":{"vendor-dir":"/p/deps"}}"#);
+    assert!(context(&db, "function()").is_some());
+    for invalid in [
+        r#"{"config":{"vendor-dir":"$VENDOR"}}"#,
+        r#"{"config":{"vendor-dir":false}}"#,
+        "{broken",
+        r#"{"config":{"vendor-dir":"other"}}"#,
+    ] {
+        db.set_overlay("/p/composer.json", invalid);
+        assert!(context(&db, "function()").is_none(), "{invalid}");
+    }
+}

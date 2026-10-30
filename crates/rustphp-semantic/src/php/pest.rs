@@ -27,13 +27,15 @@ impl Pest {
 }
 /// Resolve PHP imports and namespace fallback first; a same-named user function
 /// must never acquire a framework callback context.
-fn dsl(db: &PhpDb, root: &PhpSyntaxNode, call: &ast::FuncCall) -> Option<String> {
+fn dsl(db: &PhpDb, project: &Path, root: &PhpSyntaxNode, call: &ast::FuncCall) -> Option<String> {
     let name = call.name()?.text();
     let names = NameContext::at(root, call.syntax().text_range().start());
     let function =
         db.first_function(&names.resolve_function_or_constant(&name, NameRole::Function))?;
-    let path = function.location.path.to_string_lossy().replace('\\', "/");
-    if !path.contains("/vendor/pestphp/pest/src/") {
+    let vendor = config::vendor_directory(db, project)?;
+    let package = config::normalized(&vendor.join("pestphp/pest/src"))?;
+    let path = config::normalized(&function.location.path)?;
+    if !path.starts_with(package) || db.text(&function.location.path).is_none() {
         return None;
     }
     Some(function.fqn.rsplit('\\').next()?.to_ascii_lowercase())
@@ -61,7 +63,7 @@ impl PhpExtension for Pest {
         let call = argument.syntax().parent()?.parent()?;
         let parsed = db.parse(path)?;
         let root = parsed.syntax_node();
-        let kind = ast::FuncCall::cast(call.clone()).and_then(|c| dsl(db, &root, &c));
+        let kind = ast::FuncCall::cast(call.clone()).and_then(|c| dsl(db, &self.root, &root, &c));
         let position = argument
             .syntax()
             .parent()?
@@ -84,13 +86,13 @@ impl PhpExtension for Pest {
                 matches!(
                     c.name().map(|n| n.text().to_ascii_lowercase()).as_deref(),
                     Some("beforeeach" | "aftereach")
-                ) && config::chain(db, &root, c.syntax()).is_some()
+                ) && config::chain(db, &self.root, &root, c.syntax()).is_some()
             });
         if !allowed && !method_hook {
             return None;
         }
         let ty = if method_hook {
-            config::chain_context(db, &root, &call)?
+            config::chain_context(db, &self.root, &root, &call)?
         } else {
             config::context(db, &self.root, path)?
         };

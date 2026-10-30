@@ -8,9 +8,14 @@ pub(super) struct Binding {
     dynamic: bool,
 }
 /// Only literal DSL chains rooted in a resolved Pest function are accepted.
-pub(super) fn chain(db: &PhpDb, root: &PhpSyntaxNode, node: &PhpSyntaxNode) -> Option<Binding> {
+pub(super) fn chain(
+    db: &PhpDb,
+    project: &Path,
+    root: &PhpSyntaxNode,
+    node: &PhpSyntaxNode,
+) -> Option<Binding> {
     if let Some(call) = ast::FuncCall::cast(node.clone()) {
-        let name = dsl(db, root, &call)?;
+        let name = dsl(db, project, root, &call)?;
         if !matches!(name.as_str(), "uses" | "pest") {
             return None;
         }
@@ -21,7 +26,7 @@ pub(super) fn chain(db: &PhpDb, root: &PhpSyntaxNode, node: &PhpSyntaxNode) -> O
         return Some(result);
     }
     let call = ast::MethodCall::cast(node.clone())?;
-    let mut result = chain(db, root, call.object()?.syntax())?;
+    let mut result = chain(db, project, root, call.object()?.syntax())?;
     match call.name()?.text().to_ascii_lowercase().as_str() {
         "extend" | "use" | "uses" => classes(root, call.args(), &mut result),
         "in" => {
@@ -68,7 +73,7 @@ fn literal(text: &str) -> Option<String> {
     }
     Some(value.to_string())
 }
-fn normalized(path: &Path) -> Option<PathBuf> {
+pub(super) fn normalized(path: &Path) -> Option<PathBuf> {
     use std::path::Component;
     let mut result = PathBuf::new();
     for part in path.components() {
@@ -170,7 +175,7 @@ pub(super) fn context(db: &PhpDb, project: &Path, path: &Path) -> Option<PhpType
             }) {
                 continue;
             }
-            let Some(binding) = chain(db, &root, &node) else {
+            let Some(binding) = chain(db, project, &root, &node) else {
                 continue;
             };
             if binding.dynamic {
@@ -193,10 +198,11 @@ pub(super) fn context(db: &PhpDb, project: &Path, path: &Path) -> Option<PhpType
 }
 pub(super) fn chain_context(
     db: &PhpDb,
+    project: &Path,
     root: &PhpSyntaxNode,
     node: &PhpSyntaxNode,
 ) -> Option<PhpType> {
-    let binding = chain(db, root, node)?;
+    let binding = chain(db, project, root, node)?;
     if binding.dynamic {
         return None;
     }
@@ -234,4 +240,36 @@ fn selected_type(db: &PhpDb, selected: Vec<String>) -> Option<PhpType> {
     } else {
         PhpType::Intersection(types)
     })
+}
+
+/// Composer JSON is a static source input, including unsaved configuration.
+/// Expansion of environment variables, home aliases or malformed settings is
+/// deliberately not guessed. The caller additionally proves source admission.
+pub(super) fn vendor_directory(db: &PhpDb, project: &Path) -> Option<PathBuf> {
+    let Some(text) = db.text(&project.join("composer.json")) else {
+        return normalized(&project.join("vendor"));
+    };
+    if text.len() > 1024 * 1024 {
+        return None;
+    }
+    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    if !json.is_object() {
+        return None;
+    }
+    let vendor = match json.get("config") {
+        None => "vendor",
+        Some(config) => {
+            if !config.is_object() {
+                return None;
+            }
+            match config.get("vendor-dir") {
+                None => "vendor",
+                Some(value) => value.as_str()?,
+            }
+        }
+    };
+    if vendor.is_empty() || vendor.contains(['$', '~', '%', '\0']) {
+        return None;
+    }
+    normalized(&project.join(vendor))
 }
