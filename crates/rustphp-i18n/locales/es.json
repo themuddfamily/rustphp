@@ -2946,5 +2946,6 @@
   "Reindent existing markup and template block lines (changes rendered whitespace)": "Volver a sangrar las líneas existentes de marcado y bloques de plantilla (cambia los espacios renderizados)",
   "Outer data indent": "Sangría de datos externos",
   "Preserve mode keeps rendered text whitespace. Raw, verbatim and trim-marker regions always stay protected.": "El modo de conservación mantiene los espacios del texto renderizado. Las regiones raw, verbatim y con marcadores de recorte siempre permanecen protegidas.",
-  "Open Symfony Profiler": "Abrir el perfilador de Symfony"
+  "Open Symfony Profiler": "Abrir el perfilador de Symfony",
+  "Doctrine entity": "Entidad de Doctrine"
 }

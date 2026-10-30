@@ -2932,5 +2932,6 @@
   "Reindent existing markup and template block lines (changes rendered whitespace)": "Vorhandene Markup- und Vorlagenblockzeilen neu einrücken (ändert gerenderten Leerraum)",
   "Outer data indent": "Einzug der äußeren Daten",
   "Preserve mode keeps rendered text whitespace. Raw, verbatim and trim-marker regions always stay protected.": "Der Erhaltungsmodus bewahrt den Leerraum des gerenderten Textes. Raw-, Verbatim- und durch Trim-Markierungen gesteuerte Bereiche bleiben stets geschützt.",
-  "Open Symfony Profiler": "Symfony-Profiler öffnen"
+  "Open Symfony Profiler": "Symfony-Profiler öffnen",
+  "Doctrine entity": "Doctrine-Entität"
 }
