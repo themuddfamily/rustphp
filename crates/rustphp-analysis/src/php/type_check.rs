@@ -828,11 +828,21 @@ impl Cx<'_> {
         // Objects inside `SplObjectStorage`/`WeakMap`/`ArrayAccess` receivers are fine.
         if illegal && kind(node) == Some(N::ArrayDimFetch) {
             if let Some(base) = node.first_child() {
-                match self.value_type(&base) {
+                // Offset receiver facts are captured before writes. A plain
+                // local need not have a native parameter declaration to prove
+                // it currently holds an array; object receivers remain exempt.
+                let receiver = self
+                    .types(node)
+                    .offset_receivers
+                    .get(&node.text_range())
+                    .cloned()
+                    .or_else(|| self.type_of(&base));
+                match receiver {
                     Some(t)
-                        if t.members().iter().all(|m| {
-                            m.collection_view().is_some() || matches!(m, PhpType::Null)
-                        }) => {}
+                        if !t.members().is_empty()
+                            && t.members().iter().all(|m| {
+                                m.collection_view().is_some() || matches!(m, PhpType::Null)
+                            }) => {}
                     _ => return,
                 }
             }
