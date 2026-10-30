@@ -168,7 +168,10 @@ impl Workspace {
     }
     pub fn range(&self, path: &Path, php: TextRange) -> Option<TextRange> {
         match self.projections.get(path) {
-            Some(projection) => projection.host_range(php),
+            Some(projection) => projection
+                .service_binding(php)
+                .map(|binding| binding.host)
+                .or_else(|| projection.host_range(php)),
             None => Some(php),
         }
     }
@@ -354,6 +357,15 @@ impl Workspace {
             .ok_or("Select a PHP symbol inside Blade")?;
         let symbol = occurrences::symbol_at(&self.ws(), path, at, options.hierarchy)
             .ok_or("Nothing to rename")?;
+        if let Symbol::Variable { path, .. } = &symbol {
+            if self
+                .projections
+                .get(path)
+                .is_some_and(|projection| projection.unproven_service_bindings)
+            {
+                return Err("Cannot rename a variable while Blade service binding names are escaped or dynamic; no changes planned".into());
+            }
+        }
         let mut plan = rename::rename(&self.ws(), path, at, new_name, options)?;
         // Explicit aliases survive a target rename even when their spelling
         // equals the original short name (including case-only aliases).
@@ -431,7 +443,15 @@ impl Workspace {
                         return Err(format!("Rename would edit uncaptured {}", path.display()));
                     }
                     let mut unique = BTreeMap::new();
-                    for (range, text) in edits {
+                    for (range, mut text) in edits {
+                        let service = self
+                            .projections
+                            .get(&path)
+                            .and_then(|projection| projection.service_binding(range));
+                        if service.is_some() {
+                            let name=text.strip_prefix('$').filter(|name|super::is_identifier(name)&&*name!="this").ok_or("A Blade service binding requires a valid PHP variable replacement; no changes planned")?;
+                            text = name.to_string();
+                        }
                         let host=self.range(&path,range).ok_or_else(||format!("Rename would edit generated Blade syntax or cross fragments in {}; no changes planned",path.display()))?;
                         let key = (host.start(), host.end());
                         if unique.get(&key).is_some_and(|previous| previous != &text) {

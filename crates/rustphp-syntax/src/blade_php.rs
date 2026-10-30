@@ -8,10 +8,20 @@ pub struct Segment {
     pub host: TextRange,
     pub php: TextRange,
 }
+/// A raw quoted Blade service name and its analysis-only `$name` token.
+/// This logical mapping is not a copied edit: Rename must strip `$` explicitly.
+#[derive(Clone, Debug)]
+pub struct ServiceBinding {
+    pub host: TextRange,
+    pub php: TextRange,
+}
+
 #[derive(Clone, Debug)]
 pub struct Projection {
     pub text: String,
     pub segments: Vec<Segment>,
+    pub service_bindings: Vec<ServiceBinding>,
+    pub unproven_service_bindings: bool,
 }
 fn range(start: usize, end: usize) -> TextRange {
     TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32))
@@ -74,16 +84,39 @@ impl Projection {
         }
     }
     pub fn host_to_php(&self, offset: TextSize) -> Option<TextSize> {
+        if let Some(binding) = self
+            .service_bindings
+            .iter()
+            .rev()
+            .find(|binding| binding.host.contains_inclusive(offset))
+        {
+            return Some(binding.php.start() + TextSize::new(1) + (offset - binding.host.start()));
+        }
         self.segments
             .iter()
             .find(|s| s.host.contains_inclusive(offset))
             .map(|s| s.php.start() + (offset - s.host.start()))
     }
     pub fn php_to_host(&self, offset: TextSize) -> Option<TextSize> {
+        if let Some(binding) = self
+            .service_bindings
+            .iter()
+            .find(|binding| binding.php.contains_inclusive(offset))
+        {
+            let delta = u32::from(offset - binding.php.start())
+                .saturating_sub(1)
+                .min(u32::from(binding.host.len()));
+            return Some(binding.host.start() + TextSize::new(delta));
+        }
         self.segments
             .iter()
             .find(|s| s.php.contains_inclusive(offset))
             .map(|s| s.host.start() + (offset - s.php.start()))
+    }
+    pub fn service_binding(&self, php: TextRange) -> Option<&ServiceBinding> {
+        self.service_bindings
+            .iter()
+            .find(|binding| binding.php == php)
     }
     /// Only contiguous copied bytes may be edited or reported. Crossing a
     /// generated delimiter/another fragment is always rejected.
@@ -221,10 +254,17 @@ fn injected_service(inner: &str) -> Option<String> {
     if !identifier(&variable) {
         return None;
     }
-    let class = if let Some(class) = literal(args[1]) {
+    let class = service_class(args[1])?;
+    Some(format!(
+        "/** @var {class} ${variable} */ ${variable};\n{class}::class;\n"
+    ))
+}
+
+fn service_class(argument: &str) -> Option<String> {
+    let class = if let Some(class) = literal(argument) {
         format!("\\{}", class.trim_start_matches('\\'))
     } else {
-        args[1].trim().strip_suffix("::class")?.trim().to_string()
+        argument.trim().strip_suffix("::class")?.trim().to_string()
     };
     if class.is_empty()
         || !class
@@ -233,9 +273,7 @@ fn injected_service(inner: &str) -> Option<String> {
     {
         return None;
     }
-    Some(format!(
-        "/** @var {class} ${variable} */ ${variable};\n{class}::class;\n"
-    ))
+    Some(class)
 }
 
 struct Block {
@@ -255,6 +293,8 @@ pub fn project(source: &str, cancellation: Option<&CancellationToken>) -> Option
     let mut out = Projection {
         text: "<?php\n".into(),
         segments: Vec::new(),
+        service_bindings: Vec::new(),
+        unproven_service_bindings: false,
     };
     let mut blocks: Vec<Block> = Vec::new();
     let mut i = 0;
@@ -380,31 +420,78 @@ pub fn project(source: &str, cancellation: Option<&CancellationToken>) -> Option
                         out.generated("[");
                         out.copy(source, start, end);
                         out.generated("];\n");
-                        if let Some(statement) = injected_service(&source[start..end]) {
+                        let args = arguments(&source[start..end]);
+                        let raw_name = args.first().and_then(|arg| {
+                            let quote = arg.as_bytes().first()?;
+                            if !matches!(quote, b'\'' | b'"')
+                                || arg.len() < 2
+                                || arg.as_bytes().last() != Some(quote)
+                            {
+                                return None;
+                            }
+                            let name = &arg[1..arg.len() - 1];
+                            (identifier(name) && name != "this").then_some(name)
+                        });
+                        if let Some(name) = raw_name {
+                            let typed = injected_service(&source[start..end]);
+                            let statement = typed
+                                .clone()
+                                .unwrap_or_else(|| format!("/** @var mixed ${name} */ ${name};\n"));
                             let at = out.text.len();
                             out.generated(&statement);
-                            let args = arguments(&source[start..end]);
-                            if let Some(class) = args.get(1) {
-                                let from = class.as_ptr() as usize - source.as_ptr() as usize;
-                                let generated = out.text[at..].to_string();
-                                let first = generated.find("@var ").map(|i| i + 5).unwrap();
-                                let first_end = first + generated[first..].find(" $").unwrap();
-                                let second = generated[first_end..]
-                                    .find('\n')
-                                    .map(|i| first_end + i + 1)
-                                    .unwrap();
-                                let second_end =
-                                    second + generated[second..].find("::class").unwrap();
-                                out.words_from(
-                                    source,
-                                    range(from, from + class.len()),
-                                    range(at + first, at + first_end),
-                                );
-                                out.words_from(
-                                    source,
-                                    range(from, from + class.len()),
-                                    range(at + second, at + second_end),
-                                );
+                            let from = name.as_ptr() as usize - source.as_ptr() as usize;
+                            let variable = format!("${name}");
+                            for (offset, _) in statement.match_indices(&variable) {
+                                let after = offset + variable.len();
+                                if statement[after..].chars().next().is_some_and(|c| {
+                                    c == '_' || c.is_alphanumeric() || !c.is_ascii()
+                                }) {
+                                    continue;
+                                }
+                                out.service_bindings.push(ServiceBinding {
+                                    host: range(from, from + name.len()),
+                                    php: range(at + offset, at + after),
+                                });
+                            }
+                            if typed.is_some() {
+                                if let Some(class) = args.get(1) {
+                                    let from = class.as_ptr() as usize - source.as_ptr() as usize;
+                                    let first = statement.find("@var ").map(|i| i + 5).unwrap();
+                                    let first_end = first + statement[first..].find(" $").unwrap();
+                                    let second = statement[first_end..]
+                                        .find('\n')
+                                        .map(|i| first_end + i + 1)
+                                        .unwrap();
+                                    let second_end =
+                                        second + statement[second..].find("::class").unwrap();
+                                    out.words_from(
+                                        source,
+                                        range(from, from + class.len()),
+                                        range(at + first, at + first_end),
+                                    );
+                                    out.words_from(
+                                        source,
+                                        range(from, from + class.len()),
+                                        range(at + second, at + second_end),
+                                    );
+                                }
+                            }
+                        } else {
+                            out.unproven_service_bindings = true;
+                            // The service class can remain provable even when
+                            // its runtime variable name is transformed/dynamic.
+                            if let Some(argument) = args.get(1) {
+                                if let Some(class) = service_class(argument) {
+                                    let at = out.text.len();
+                                    out.generated(&format!("{class}::class;\n"));
+                                    let from =
+                                        argument.as_ptr() as usize - source.as_ptr() as usize;
+                                    out.words_from(
+                                        source,
+                                        range(from, from + argument.len()),
+                                        range(at, at + class.len()),
+                                    );
+                                }
                             }
                         }
                         consumed = true;

@@ -235,8 +235,7 @@ fn explicit_same_spelling_class_and_function_aliases_remain_bound_after_target_r
 }
 
 #[test]
-fn copied_annotation_variable_names_follow_php_local_rename_and_generated_service_bindings_refuse()
-{
+fn copied_annotation_and_proven_service_binding_names_follow_variable_rename() {
     let host = "@php $user=1; /** @var int $user */ @endphp {{ $user }}";
     let fixture = Fixture::new(&[("/p/a.blade.php", host)]);
     let view = fixture.view();
@@ -256,14 +255,102 @@ fn copied_annotation_variable_names_follow_php_local_rename_and_generated_servic
         ("/p/a.blade.php", host),
     ]);
     let view = fixture.view();
-    assert!(
-        view.rename(
+    let checked = view
+        .rename(
             Path::new("/p/a.blade.php"),
             at(host, "$user }}"),
             "account",
+            Default::default(),
+        )
+        .unwrap();
+    let after = fixture.after(&checked.plan, "/p/a.blade.php");
+    assert!(
+        after.contains("@inject('account','App\\User') {{ $account }}"),
+        "{after}"
+    );
+}
+
+#[test]
+fn service_binding_direct_selection_and_uses_keep_quotes_and_other_templates() {
+    let host = "@inject(\"metrics\",'App\\User') {{ $metrics }} @php $copy=$metrics; @endphp";
+    let other = "@inject('metrics','App\\User') {{ $metrics }}";
+    let fixture = Fixture::new(&[
+        ("/p/User.php", "<?php namespace App;class User{}"),
+        ("/p/a.blade.php", host),
+        ("/p/b.blade.php", other),
+    ]);
+    let view = fixture.view();
+    for caret in [at(host, "metrics\""), at(host, "$metrics }}")] {
+        let checked = view
+            .rename(
+                Path::new("/p/a.blade.php"),
+                caret,
+                "$account",
+                Default::default(),
+            )
+            .unwrap();
+        let after = fixture.after(&checked.plan, "/p/a.blade.php");
+        assert_eq!(
+            after,
+            "@inject(\"account\",'App\\User') {{ $account }} @php $copy=$account; @endphp"
+        );
+        assert!(checked
+            .plan
+            .edits_for(Path::new("/p/b.blade.php"))
+            .is_empty());
+        assert_eq!(
+            checked.inputs[Path::new("/p/a.blade.php")].as_deref(),
+            Some(host)
+        );
+    }
+}
+
+#[test]
+fn unproven_service_names_and_nonvariable_binding_edits_refuse_atomically() {
+    for host in [
+        "@inject(\"us\\x65r\",'App\\User') {{ $user }}",
+        "@inject($dynamic,'App\\User') {{ $user }}",
+        "@inject(('user'),'App\\User') {{ $user }}",
+    ] {
+        let fixture = Fixture::new(&[("/p/a.blade.php", host)]);
+        let view = fixture.view();
+        assert!(view
+            .rename(
+                Path::new("/p/a.blade.php"),
+                at(host, "$user }}"),
+                "account",
+                Default::default()
+            )
+            .is_err());
+    }
+    let host = "@inject('user', resolve_service()) {{ $user }}";
+    let fixture = Fixture::new(&[("/p/a.blade.php", host)]);
+    let view = fixture.view();
+    let binding = view.projections[Path::new("/p/a.blade.php")]
+        .service_bindings
+        .last()
+        .unwrap();
+    for invalid in ["account", "$bad-name", "$this", "$$dynamic"] {
+        let plan = PhpRefactoring {
+            title: "invalid".into(),
+            ops: vec![FileOp::Edit(
+                PathBuf::from("/p/a.blade.php"),
+                vec![(binding.php, invalid.into())],
+            )],
+            warnings: Vec::new(),
+        };
+        assert!(view.map_plan(plan).is_err(), "{invalid}");
+    }
+    assert!(view
+        .rename(
+            Path::new("/p/a.blade.php"),
+            at(host, "user'"),
+            "account",
             Default::default()
         )
-        .is_err(),
-        "A Blade binding requiring transformed string edits must not rename reads alone"
-    );
+        .unwrap()
+        .plan
+        .edits_for(Path::new("/p/a.blade.php"))
+        .iter()
+        .any(|(range, text)| &host[*range] == "user" && text == "account"));
 }
