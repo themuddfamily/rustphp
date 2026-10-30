@@ -62,6 +62,29 @@ fn unreachable_foreach_has_no_invented_value_fact() {
     .is_empty());
 }
 #[test]
+fn completion_only_nested_foreach_is_suppressed_but_live_labeled_and_callback_units_are_checked() {
+    assert!(ranges(
+        "<?php function f(){return;{foreach(42 as $v){}}}",
+        FOREACH_NON_ITERABLE
+    )
+    .is_empty());
+    assert_eq!(
+        ranges(
+            "<?php function f(){goto live;return;live:foreach(42 as $v){}}",
+            FOREACH_NON_ITERABLE
+        ),
+        ["42"]
+    );
+    assert_eq!(
+        ranges(
+            "<?php function f(){ $callback=function(){foreach(42 as $v){}}; }",
+            FOREACH_NON_ITERABLE
+        ),
+        ["42"]
+    );
+}
+
+#[test]
 fn loop_overwrite_reports_only_discarded_initial_plain_values() {
     let src="<?php foreach([1] as $key=>$value){$value=0;}foreach([1] as $v){$v=$v+1;}foreach([1] as &$v){$v=0;}foreach([1] as $v){echo $v;$v=0;}";
     assert_eq!(ranges(src, LOOP_VARIABLE_OVERWRITE), ["$value"]);

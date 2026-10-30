@@ -45,6 +45,9 @@ impl Cx<'_> {
         }
     }
     fn foreach_value(&mut self, node: &PhpSyntaxNode) {
+        if self.types(node).statement_is_reachable(node) == Some(false) {
+            return;
+        }
         let Some(expr) = ast::ForeachStmt::cast(node.clone()).and_then(|f| f.exprs().next()) else {
             return;
         };

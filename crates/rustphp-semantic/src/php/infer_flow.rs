@@ -257,6 +257,9 @@ impl Analyzer<'_> {
                 break;
             }
             reached[key.0] = true;
+            self.out
+                .statement_reachability
+                .insert(statement.text_range(), true);
             let prior = self.abrupt.len();
             let normal = match key.1.as_deref() {
                 Some(target) => self.resume_statement(statement, target, env),

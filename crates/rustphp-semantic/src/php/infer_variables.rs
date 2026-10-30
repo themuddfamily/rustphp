@@ -342,6 +342,7 @@ impl Analyzer<'_> {
     /// Retain completion types in dead code without inventing reportable reads
     /// or allowing its symbol-table mutations/abrupt edges into live paths.
     pub(super) fn unreachable_variable_body(&mut self, node: &PhpSyntaxNode, env: Env) {
+        let reachability = std::mem::take(&mut self.out.statement_reachability);
         let accesses = std::mem::take(&mut self.out.variable_accesses);
         let symbols = std::mem::take(&mut self.out.symbol_calls);
         let prior = self.abrupt.len();
@@ -351,6 +352,11 @@ impl Analyzer<'_> {
         self.symbol_aliases = aliases;
         self.out.variable_accesses = accesses;
         self.out.symbol_calls = symbols;
+        self.out.statement_reachability = reachability;
+        self.out
+            .statement_reachability
+            .entry(node.text_range())
+            .or_insert(false);
     }
     pub(super) fn require_present_root(&self, node: &PhpSyntaxNode, env: &mut Env) {
         let mut root = node.clone();

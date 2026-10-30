@@ -70,6 +70,10 @@ pub struct BodyTypes {
     pub exprs: FxHashMap<(TextRange, u16), PhpType>,
     /// Actual pre-access receivers, independent of assignment postconditions.
     pub offset_receivers: FxHashMap<TextRange, PhpType>,
+    /// Actual statement entry, independent of completion-only expression facts.
+    /// Missing entries remain unknown; false roots can contain independently
+    /// analyzed callable bodies and must not imply their runtime execution.
+    pub statement_reachability: FxHashMap<TextRange, bool>,
     /// The types of `return` statements.
     pub returns: Vec<PhpType>,
     /// The environment at the end of each statement (for completion of
@@ -81,6 +85,27 @@ pub struct BodyTypes {
 }
 
 impl BodyTypes {
+    /// Reachability within the current callable unit, never across its boundary.
+    pub fn statement_is_reachable(&self, node: &PhpSyntaxNode) -> Option<bool> {
+        for ancestor in node.ancestors() {
+            if let Some(reached) = self.statement_reachability.get(&ancestor.text_range()) {
+                return Some(*reached);
+            }
+            if matches!(
+                kind(&ancestor),
+                Some(
+                    N::FunctionDecl
+                        | N::MethodDecl
+                        | N::Closure
+                        | N::ArrowFunction
+                        | N::PropertyHook
+                )
+            ) {
+                break;
+            }
+        }
+        None
+    }
     pub fn type_of(&self, node: &PhpSyntaxNode) -> Option<&PhpType> {
         self.exprs.get(&(node.text_range(), node.kind().raw()))
     }
@@ -481,6 +506,7 @@ impl<'a> Analyzer<'a> {
             return None;
         }
         let range = node.text_range();
+        self.out.statement_reachability.insert(range, true);
         let result = self.stmt_inner(node, env);
         let result = result.map(|mut env| {
             self.apply_doc_vars(node, &mut env);
@@ -1881,14 +1907,8 @@ impl<'a> Analyzer<'a> {
         let mut facts = super::types::ArrayFacts::empty();
         for item in node.children().filter(|c| kind(c) == Some(N::ArrayItem)) {
             let parts = exprs(&item);
-            if tok(&item, T::AmpersandFollowedByVarOrVararg)
-                || tok(&item, T::AmpersandNotFollowedByVarOrVararg)
-            {
-                env.unknown_binding();
-                if let Some(name) = parts.last().and_then(var_name) {
-                    env.expose(name);
-                }
-            }
+            let reference = tok(&item, T::AmpersandFollowedByVarOrVararg)
+                || tok(&item, T::AmpersandNotFollowedByVarOrVararg);
             if tok(&item, T::DoubleArrow) && parts.len() == 2 {
                 let key = self.expr(&parts[0], env);
                 if key == PhpType::Never {
@@ -1919,6 +1939,14 @@ impl<'a> Analyzer<'a> {
                     }
                 } else {
                     facts = facts.write(None, value);
+                }
+            }
+            // Forming a reference happens after evaluating its place. Preserve
+            // the actual receiver facts, but widen subsequent reads as before.
+            if reference {
+                env.unknown_binding();
+                if let Some(name) = parts.last().and_then(var_name) {
+                    env.expose(name);
                 }
             }
         }

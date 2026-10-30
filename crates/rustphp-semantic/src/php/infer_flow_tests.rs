@@ -234,3 +234,28 @@ fn catch_entry_does_not_bind_an_exception_and_can_jump_back_into_try() {
     assert_eq!(returns("<?php function subject() {$e=1; goto handler; try {} catch(Throwable $e) {handler:return $e;}}"),PhpType::IntLiteral(1));
     assert_eq!(returns("<?php function subject() {$x=1; goto handler; try {again:return $x;} catch(Throwable $e) {handler:$x='s'; goto again;} finally {$seen=true;}}"),PhpType::StringLiteral("s".into()));
 }
+
+#[test]
+fn statement_reachability_is_separate_from_dead_code_completion_types() {
+    let source = "<?php function subject(){foreach([1] as $live){}return;{foreach(42 as $dead){}}}";
+    let db = database(source);
+    let path = Path::new("/project/flow.php");
+    let root = db.parse(path).unwrap().syntax_node();
+    let unit = crate::php::query::unit_at(
+        &db,
+        path,
+        &root,
+        TextSize::new(source.find("foreach").unwrap() as u32),
+    );
+    let loops = root
+        .descendants()
+        .filter(|node| kind(node) == Some(N::ForeachStmt))
+        .collect::<Vec<_>>();
+    assert_eq!(unit.types.statement_is_reachable(&loops[0]), Some(true));
+    assert_eq!(unit.types.statement_is_reachable(&loops[1]), Some(false));
+    let literal = loops[1].children().find_map(ast::Expr::cast).unwrap();
+    assert_eq!(
+        unit.types.type_of(literal.syntax()),
+        Some(&PhpType::IntLiteral(42))
+    );
+}
