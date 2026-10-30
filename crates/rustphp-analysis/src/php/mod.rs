@@ -13,6 +13,7 @@
 //! spread or named arguments, are not judged.
 
 pub mod composer;
+mod declaration_rules;
 mod doc;
 mod generic_variance;
 mod immutable;
@@ -432,6 +433,7 @@ impl<'a> Cx<'a> {
             ) {
                 self.expected_parameter_value(node);
             }
+            self.declaration_rules(node);
             self.type_checks(node);
             self.smells(node);
             self.probable_bugs(node);
