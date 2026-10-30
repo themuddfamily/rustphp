@@ -1388,9 +1388,12 @@ mod tests {
         for selected in ["Fixture PHP A", "Fixture PHP B", ""] {
             app.php_tests.settings = Some((root.to_path_buf(), settings.clone()));
             app.php_tests.settings_interpreter = selected.into();
-            let _ = ctx.run_ui(Default::default(), |ui| {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
                 egui::CentralPanel::default().show(ui, |ui| app.page_php_test_frameworks(ui));
             });
+            // This headless fixture has no renderer to upload/free the atlas.
+            // Retire its payload before assertions can unwind the output.
+            output.textures_delta.clear();
             assert_eq!(app.php_tests.settings.as_ref().unwrap().1, settings);
         }
         assert_eq!(
