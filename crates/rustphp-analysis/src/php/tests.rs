@@ -1572,3 +1572,28 @@ function reference(&$value) {}
         );
     }
 }
+
+#[test]
+fn redundant_casts_preserve_literal_kinds_and_collection_facts() {
+    let path = PathBuf::from("/redundant-literal-casts.php");
+    let code = "<?php $a=(int) 42; $b=(float) 1.5; $c=(string) 'text'; $d=(bool) true; $e=(array) [1]; $f=(float) 42; $g=(int) '42';";
+    let db = db_with(&[(path.clone(), code.into())]);
+    let problems = inspect(&db, &path);
+    let casts: Vec<_> = problems
+        .iter()
+        .filter(|problem| problem.diagnostic.code == REDUNDANT_CAST)
+        .collect();
+    assert_eq!(casts.len(), 5, "{}", render(code, &problems));
+    let replacements: Vec<_> = casts
+        .iter()
+        .map(|problem| {
+            assert_eq!(problem.fixes.len(), 1);
+            assert_eq!(problem.fixes[0].title, "Remove the cast");
+            let (range, replacement) = &problem.fixes[0].edits[0];
+            let original = &code[usize::from(range.start())..usize::from(range.end())];
+            assert!(original.ends_with(replacement.as_str()));
+            replacement.as_str()
+        })
+        .collect();
+    assert_eq!(replacements, ["42", "1.5", "'text'", "true", "[1]"]);
+}

@@ -79,11 +79,14 @@ impl Cx<'_> {
         let Some(ty) = self.type_of(operand.syntax()) else {
             return;
         };
+        // Literal/range refinements retain the same runtime scalar kind.
+        // Compare that kind without discarding the original array facts below.
+        let scalar = ty.base_type();
         let same = match op.kind().token() {
-            Some(T::IntCast) => ty == PhpType::Int,
-            Some(T::DoubleCast) => ty == PhpType::Float,
-            Some(T::StringCast) => ty == PhpType::String,
-            Some(T::BoolCast) => ty == PhpType::Bool,
+            Some(T::IntCast) => scalar == PhpType::Int,
+            Some(T::DoubleCast) => scalar == PhpType::Float,
+            Some(T::StringCast) => scalar == PhpType::String,
+            Some(T::BoolCast) => matches!(scalar, PhpType::Bool | PhpType::True | PhpType::False),
             Some(T::ArrayCast) => matches!(
                 ty,
                 PhpType::Collection(_) | PhpType::Array { .. } | PhpType::Shape(_)
