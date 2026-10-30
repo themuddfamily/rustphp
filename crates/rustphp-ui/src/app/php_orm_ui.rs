@@ -118,6 +118,22 @@ impl IdeApp {
                     priority: 0,
                 })
                 .collect(),
+            OrmTarget::DoctrineEntity => self
+                .orm_ui
+                .doctrine
+                .as_ref()
+                .map(|d| d.entity_names(&db, &ctx.prefix))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|name| CompletionItem {
+                    label: name.as_str().into(),
+                    insert: name.replace('\\', "\\\\"),
+                    detail: tr_static("Doctrine entity").into(),
+                    kind: CompletionKind::Class,
+                    caret_offset: None,
+                    priority: 0,
+                })
+                .collect(),
             OrmTarget::DoctrineField(entity) => self
                 .orm_ui
                 .doctrine
@@ -152,8 +168,18 @@ impl IdeApp {
                 })
                 .unwrap_or_default(),
         };
-        items.retain(|it| it.insert.to_lowercase().contains(&lower));
-        items.sort_by_key(|it| !it.insert.to_lowercase().starts_with(&lower));
+        items.retain(|it| {
+            it.insert
+                .replace("\\\\", "\\")
+                .to_lowercase()
+                .contains(&lower)
+        });
+        items.sort_by_key(|it| {
+            !it.insert
+                .replace("\\\\", "\\")
+                .to_lowercase()
+                .starts_with(&lower)
+        });
         if items.is_empty() {
             return explicit;
         }
@@ -188,13 +214,16 @@ impl IdeApp {
         let offset = usize::from(offset);
         let text = self.tabs[i].state.doc.text();
         // The whole name under the caret, not just the typed prefix.
-        let end = text[offset..]
-            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .map_or(text.len(), |n| offset + n);
         let Some(ctx) = self.orm_context_at(offset) else {
             return false;
         };
-        let name = &text[usize::from(ctx.range.start())..end];
+        let entity_name = matches!(ctx.target, OrmTarget::DoctrineEntity);
+        let end = text[offset..]
+            .find(|c: char| !(c.is_alphanumeric() || c == '_' || entity_name && c == '\\'))
+            .map_or(text.len(), |n| offset + n);
+        let raw_name = &text[usize::from(ctx.range.start())..end];
+        let decoded_name = raw_name.replace("\\\\", "\\");
+        let name = decoded_name.as_str();
         let db = self.php_db();
         let target = match &ctx.target {
             OrmTarget::EloquentColumn(model) => self.orm_ui.eloquent.as_ref().and_then(|e| {
@@ -203,6 +232,9 @@ impl IdeApp {
                     .find(|c| c.name == name)
                     .map(|c| (c.file, c.range))
             }),
+            OrmTarget::DoctrineEntity => db
+                .declared_class(name)
+                .map(|c| (c.location.path.clone(), c.location.range)),
             OrmTarget::DoctrineField(entity) => self
                 .orm_ui
                 .doctrine

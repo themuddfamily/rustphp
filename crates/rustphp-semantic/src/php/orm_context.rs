@@ -22,6 +22,8 @@ pub enum OrmTarget {
     EloquentColumn(String),
     /// A field of the Doctrine entity (FQN).
     DoctrineField(String),
+    /// A fully qualified entity class in a static DQL declaration.
+    DoctrineEntity,
 }
 
 /// A field-name string at the caret.
@@ -144,6 +146,28 @@ pub fn orm_context(
     }
     let (method, receiver) = call_parts(&call)?;
     let lower = method.to_ascii_lowercase();
+    // Static DQL belongs to this literal/query, never aliases borrowed from
+    // other builder calls in the enclosing PHP function.
+    if lower == "createquery" && !in_array && is_first {
+        let doctrine = doctrine?;
+        let ty = receiver_type(db, path, &root, &call, &receiver)?;
+        if !Doctrine::is_query_manager(db, &ty) {
+            return None;
+        }
+        let (decoded, map) = super::doctrine::dql::literal(&text)?;
+        let raw = offset - usize::from(range.start());
+        let caret = map.iter().position(|&boundary| boundary == raw)?;
+        let ctx = super::doctrine::dql::context(db, doctrine, &decoded, caret)?;
+        let start = usize::from(range.start()) + *map.get(ctx.start)?;
+        return Some(OrmContext {
+            target: match ctx.target {
+                super::doctrine::dql::Target::Entity => OrmTarget::DoctrineEntity,
+                super::doctrine::dql::Target::Field(entity) => OrmTarget::DoctrineField(entity),
+            },
+            range: TextRange::new(TextSize::new(start as u32), TextSize::new(offset as u32)),
+            prefix: ctx.prefix,
+        });
+    }
     // Doctrine criteria: `findBy(['field' => …])`.
     if in_array {
         let doctrine = doctrine?;
@@ -338,5 +362,61 @@ mod tests {
         );
         assert_eq!(ctx.prefix, "ti");
         assert_eq!(&text[ctx.range], "ti");
+    }
+}
+
+#[cfg(test)]
+mod static_dql_tests {
+    use super::*;
+    use crate::php::db::MemorySource;
+    use std::sync::Arc;
+    #[test]
+    fn native_context_uses_query_literal_aliases_and_exact_escaped_ranges() {
+        let source = MemorySource::new();
+        source.insert("/vendor/Manager.php", "<?php namespace Doctrine\\ORM; interface EntityManagerInterface { public function createQuery(string $q); }");
+        source.insert("/src/User.php", "<?php namespace App\\Entity; use Doctrine\\ORM\\Mapping as ORM; #[ORM\\Entity] class User { #[ORM\\Column] public string $name; }");
+        let db = PhpDb::new(Arc::new(source));
+        let doctrine = Doctrine::new(Path::new("/no-dql-files"));
+        let path = Path::new("/src/Controller.php");
+        let src = r#"<?php function f(\Doctrine\ORM\EntityManagerInterface $em) {
+$em->createQuery('SELECT u.na FROM App\\Entity\\User u');
+$em->createQuery("SELECT u.na FROM App\\Entity\\User u");
+$em->createQuery('SELECT u.na FROM Missing u');
+$em->createQuery('SELECT u FROM App\\Entity\\Us');
+$other->createQuery('SELECT u.na FROM App\\Entity\\User u');
+}"#;
+        db.set_overlay(path, src);
+        let first = src.find("u.na").unwrap() + 4;
+        let ctx = orm_context(&db, path, first, None, Some(&doctrine)).unwrap();
+        assert_eq!(
+            ctx.target,
+            OrmTarget::DoctrineField(r"App\Entity\User".into())
+        );
+        assert_eq!(&src[ctx.range], "na");
+        let second = src[first..].find("u.na").unwrap() + first + 4;
+        assert_eq!(
+            orm_context(&db, path, second, None, Some(&doctrine))
+                .unwrap()
+                .target,
+            ctx.target
+        );
+        let missing = src.find("SELECT u.na FROM Missing").unwrap() + "SELECT u.na".len();
+        assert!(orm_context(&db, path, missing, None, Some(&doctrine)).is_none());
+        let at = src.find("Entity\\\\Us'").unwrap() + "Entity\\\\Us".len();
+        let ctx = orm_context(&db, path, at, None, Some(&doctrine)).unwrap();
+        assert_eq!(ctx.target, OrmTarget::DoctrineEntity);
+        assert_eq!(&src[ctx.range], r"App\\Entity\\Us");
+        assert_eq!(ctx.prefix, r"App\Entity\Us");
+        assert_eq!(
+            doctrine.entity_names(&db, r"App\Entity\Us"),
+            vec![r"App\Entity\User"]
+        );
+        let other = src.rfind("u.na").unwrap() + 4;
+        assert!(orm_context(&db, path, other, None, Some(&doctrine)).is_none());
+        let changed =
+            r"<?php $em = new stdClass; $em->createQuery('SELECT u.na FROM App\Entity\User u');";
+        db.set_overlay(path, changed);
+        let caret = changed.find("u.na").unwrap() + 4;
+        assert!(orm_context(&db, path, caret, None, Some(&doctrine)).is_none());
     }
 }
