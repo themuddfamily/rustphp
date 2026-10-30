@@ -71,16 +71,28 @@ fn tags(doc: &str, start: TextSize, names: &NameContext) -> Vec<Tag> {
         let parsed = phpdoc::parse(&format!("/**\n * {}\n */", tag.text), names);
         if tag.returns {
             tag.ty = parsed.return_type;
+        } else if let Some(at) = param_variable(&tag.text) {
+            // Bound the type at its declaration variable. Parameter prose and
+            // callable-internal variables are not part of that type contract.
+            let end = tag.text[at + 1..]
+                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .map_or(tag.text.len(), |len| at + 1 + len);
+            tag.name = Some(tag.text[at + 1..end].to_owned());
+            if let Some(label_end) = tag.text.find(char::is_whitespace) {
+                let input = tag.text[label_end..at]
+                    .trim()
+                    .trim_end_matches(['&', '.'])
+                    .trim_end();
+                tag.ty = rustphp_semantic::php::types::parse_doc_type_str(input, names);
+            }
+            // The shared parser handles signatures whose variable boundary is
+            // ambiguous to the lightweight declaration scanner.
+            if tag.ty.is_none() {
+                tag.ty = parsed.params.into_iter().next().map(|(_, ty)| ty);
+            }
         } else if let Some((name, ty)) = parsed.params.into_iter().next() {
             tag.name = Some(name);
             tag.ty = Some(ty);
-        } else if let Some(at) = param_variable(&tag.text) {
-            tag.name = Some(
-                tag.text[at + 1..]
-                    .chars()
-                    .take_while(|c| c.is_alphanumeric() || *c == '_')
-                    .collect(),
-            );
         }
     }
     result
@@ -287,4 +299,20 @@ impl Cx<'_> {
             self.problem(DOC_SIGNATURE_MISMATCH, range, message);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn parameter_contract_reader_keeps_names_types_and_descriptions_separate() {
+    let names = rustphp_semantic::php::names::NameContext::default();
+    let tags = tags(
+        "/**\n * @param int $second second description\n * @param string $first first description\n * @return string return explanation\n */",
+        rustphp_core::TextSize::new(0),
+        &names,
+    );
+    assert_eq!(tags.len(), 3);
+    assert_eq!(tags[0].name.as_deref(), Some("second"));
+    assert_eq!(tags[0].ty, Some(rustphp_semantic::php::PhpType::Int));
+    assert_eq!(tags[1].name.as_deref(), Some("first"));
+    assert_eq!(tags[1].ty, Some(rustphp_semantic::php::PhpType::String));
 }
