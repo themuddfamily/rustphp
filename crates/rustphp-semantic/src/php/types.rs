@@ -729,6 +729,19 @@ pub fn check_template_variance(
             }
             return;
         }
+        // Cardinality/list facts wrap the same structural array; the wrapper
+        // contributes neither a type-path segment nor a variance change.
+        if let PhpType::Collection(facts) = ty {
+            visit(
+                &facts.array,
+                position,
+                polarity,
+                templates,
+                argument_variance,
+                path,
+                out,
+            );
+        }
         let mut descend = |child: &PhpType, variance, segment| {
             path.push(segment);
             visit(
@@ -794,11 +807,6 @@ pub fn check_template_variance(
                 );
             }
             PhpType::Collection(facts) => {
-                descend(
-                    &facts.array,
-                    TemplateVariance::Covariant,
-                    TemplateTypePath::ArrayValue,
-                );
                 if let Some((k, v)) = &facts.tail {
                     descend(k, TemplateVariance::Covariant, TemplateTypePath::ArrayKey);
                     descend(v, TemplateVariance::Covariant, TemplateTypePath::ArrayValue);
@@ -1852,7 +1860,7 @@ mod tests {
         assert_eq!(t("?Model"), "\\Illuminate\\Database\\Eloquent\\Model|null");
         assert_eq!(t("User[]"), "array<\\App\\User>");
         assert_eq!(t("array<int, \\Foo\\Bar>"), "array<int, \\Foo\\Bar>");
-        assert_eq!(t("list<string>"), "array<int, string>");
+        assert_eq!(t("list<string>"), "list<string>");
         assert_eq!(t("Collection<TKey, T>"), "\\App\\Collection<TKey, T>");
         assert_eq!(
             t("array{id: int, name?: string, 0: bool}"),
@@ -1911,6 +1919,29 @@ mod tests {
                 TemplateTypePath::ArrayValue,
             ]
         );
+    }
+
+    #[test]
+    fn collection_facts_preserve_structural_variance_paths() {
+        let templates = [("T".into(), TemplateVariance::Covariant)];
+        let lookup = |_: &str, _: usize| None;
+        for (text, expected) in [
+            ("non-empty-list<T>", vec![TemplateTypePath::ArrayValue]),
+            (
+                "array{value:T}",
+                vec![TemplateTypePath::ShapeField("value".into())],
+            ),
+            (
+                "list<list<T>>",
+                vec![TemplateTypePath::ArrayValue, TemplateTypePath::ArrayValue],
+            ),
+        ] {
+            let ty = parse_doc_type_str(text, &Ns).unwrap();
+            let errors =
+                check_template_variance(&ty, TemplateTypePosition::Parameter, &templates, &lookup);
+            assert_eq!(errors.len(), 1, "{text}");
+            assert_eq!(errors[0].path, expected, "{text}");
+        }
     }
 
     #[test]
