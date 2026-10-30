@@ -185,6 +185,9 @@ enum EvalTarget {
     Log,
 }
 
+/// Paused-stop epoch, copy intent, and the exact encoded scalar result.
+pub type FullValueReply = (u64, bool, Result<(String, String, usize), String>);
+
 pub struct DebugSession {
     pub id: u64,
     pub name: String,
@@ -218,7 +221,7 @@ pub struct DebugSession {
     /// Incremented on every suspension; variable references are only valid within one.
     pub stop_epoch: u64,
     /// Exact paused-stop scalar result; encoding is explicit, never display text.
-    pub full_value: Option<(u64, bool, Result<(String, String, usize), String>)>,
+    pub full_value: Option<FullValueReply>,
     pub started: Instant,
     pub protocol: crate::protocol::ProtocolState,
     pub backend: crate::backend_workspace::BackendWorkspace,
