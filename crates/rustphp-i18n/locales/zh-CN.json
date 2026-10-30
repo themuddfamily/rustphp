@@ -2903,5 +2903,7 @@
   "Format embedded PHP with PHP code style": "按 PHP 代码样式格式化嵌入的 PHP",
   "Format outer HTML/XML tag whitespace": "格式化外层 HTML/XML 标签中的空白",
   "Rendered text, comments, raw regions and whitespace-control markers are preserved.": "保留渲染文本、注释、raw 区域和空白控制标记。",
-  "Native template preview": "原生模板预览"
+  "Native template preview": "原生模板预览",
+  "Blade": "Blade",
+  "Twig": "Twig"
 }

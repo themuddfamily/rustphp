@@ -2903,5 +2903,7 @@
   "Format embedded PHP with PHP code style": "埋め込み PHP を PHP コードスタイルで整形",
   "Format outer HTML/XML tag whitespace": "外側の HTML/XML タグ内の空白を整形",
   "Rendered text, comments, raw regions and whitespace-control markers are preserved.": "表示テキスト、コメント、raw 領域、空白制御マーカーは保持されます。",
-  "Native template preview": "ネイティブテンプレートプレビュー"
+  "Native template preview": "ネイティブテンプレートプレビュー",
+  "Blade": "Blade",
+  "Twig": "Twig"
 }

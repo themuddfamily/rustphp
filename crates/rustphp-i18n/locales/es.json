@@ -2931,5 +2931,7 @@
   "Format embedded PHP with PHP code style": "Formatear PHP incrustado con el estilo de código PHP",
   "Format outer HTML/XML tag whitespace": "Formatear espacios en etiquetas HTML/XML externas",
   "Rendered text, comments, raw regions and whitespace-control markers are preserved.": "Se conservan el texto renderizado, los comentarios, las regiones raw y los marcadores de control de espacios.",
-  "Native template preview": "Vista previa nativa de plantilla"
+  "Native template preview": "Vista previa nativa de plantilla",
+  "Blade": "Blade",
+  "Twig": "Twig"
 }

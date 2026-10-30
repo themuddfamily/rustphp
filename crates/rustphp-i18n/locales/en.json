@@ -2917,5 +2917,7 @@
   "Format embedded PHP with PHP code style": "Format embedded PHP with PHP code style",
   "Format outer HTML/XML tag whitespace": "Format outer HTML/XML tag whitespace",
   "Rendered text, comments, raw regions and whitespace-control markers are preserved.": "Rendered text, comments, raw regions and whitespace-control markers are preserved.",
-  "Native template preview": "Native template preview"
+  "Native template preview": "Native template preview",
+  "Blade": "Blade",
+  "Twig": "Twig"
 }

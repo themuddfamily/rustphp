@@ -2917,5 +2917,7 @@
   "Format embedded PHP with PHP code style": "Eingebettetes PHP mit PHP-Codestil formatieren",
   "Format outer HTML/XML tag whitespace": "Leerraum in äußeren HTML/XML-Tags formatieren",
   "Rendered text, comments, raw regions and whitespace-control markers are preserved.": "Gerenderter Text, Kommentare, Raw-Bereiche und Markierungen zur Leerraumsteuerung bleiben erhalten.",
-  "Native template preview": "Native Vorlagenvorschau"
+  "Native template preview": "Native Vorlagenvorschau",
+  "Blade": "Blade",
+  "Twig": "Twig"
 }
