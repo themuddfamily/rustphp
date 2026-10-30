@@ -12,6 +12,9 @@
 
 #[path = "zend_breakpoints.rs"]
 mod breakpoint_wire;
+#[path = "zend_frames.rs"]
+mod captured_wire;
+use std::sync::Arc;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
@@ -46,6 +49,7 @@ pub mod msg {
     pub const EVAL_REQUEST: u16 = 31;
     pub const GET_VARIABLE_VALUE_REQUEST: u16 = 32;
     pub const GET_CALL_STACK_REQUEST: u16 = 34;
+    pub const GET_STACK_VARIABLE_VALUE_REQUEST: u16 = 35;
     pub const SET_PROTOCOL_REQUEST: u16 = 10000;
     /// Responses are the request type + 1000.
     pub const RESPONSE_OFFSET: u16 = 1000;
@@ -460,6 +464,19 @@ fn replace_value(
     Some(())
 }
 
+#[derive(Clone)]
+struct CapturedFrame {
+    layer: usize,
+    values: Vec<(String, Arc<captured_wire::Value>)>,
+}
+#[derive(Clone)]
+struct CapturedHandle {
+    frame: i64,
+    root: String,
+    path: Vec<String>,
+    value: Option<Arc<captured_wire::Value>>,
+}
+
 /// [`DebugBackend`] over a Zend Debugger connection.
 pub struct ZendBackend {
     stream: TcpStream,
@@ -473,6 +490,10 @@ pub struct ZendBackend {
     handles: HashMap<i64, Vec<Property>>,
     origins: HashMap<i64, ContainerOrigin>,
     locals: Vec<(String, PhpValue)>,
+    captured_frames: HashMap<i64, CapturedFrame>,
+    captured_handles: HashMap<i64, CapturedHandle>,
+    last_stop: Option<breakpoint_wire::ReadyLocation>,
+    captured_bytes: usize,
     next_handle: i64,
     paused: bool,
     frame_base: i64,
@@ -517,6 +538,10 @@ impl ZendBackend {
             handles: HashMap::new(),
             origins: HashMap::new(),
             locals: Vec::new(),
+            captured_frames: HashMap::new(),
+            captured_handles: HashMap::new(),
+            last_stop: None,
+            captured_bytes: 0,
             next_handle: 1,
             paused: false,
             frame_base: 0,
@@ -578,6 +603,9 @@ impl ZendBackend {
         self.handles.clear();
         self.origins.clear();
         self.locals.clear();
+        self.captured_frames.clear();
+        self.captured_handles.clear();
+        self.captured_bytes = 0;
     }
     fn require_current_frame(&self, frame: Option<i64>) -> anyhow::Result<()> {
         anyhow::ensure!(
@@ -598,13 +626,103 @@ impl ZendBackend {
     }
     fn handle(&mut self, children: Vec<Property>) -> anyhow::Result<i64> {
         anyhow::ensure!(
-            self.handles.len() < 4096 && self.next_handle < i32::MAX as i64,
+            self.handles.len() + self.captured_handles.len() < 4096
+                && self.next_handle < i32::MAX as i64,
             "Zend Debugger variable reference limit reached"
         );
         let reference = self.next_handle;
         self.next_handle += 1;
         self.handles.insert(reference, children);
         Ok(reference)
+    }
+
+    fn captured_handle(&mut self, handle: CapturedHandle) -> anyhow::Result<i64> {
+        anyhow::ensure!(
+            self.handles.len() + self.captured_handles.len() < 4096
+                && self.next_handle < i32::MAX as i64,
+            "Zend variable reference limit reached"
+        );
+        let id = self.next_handle;
+        self.next_handle += 1;
+        self.captured_handles.insert(id, handle);
+        Ok(id)
+    }
+    fn captured_variables(
+        &mut self,
+        reference: i64,
+        handle: CapturedHandle,
+    ) -> anyhow::Result<Vec<VariableInfo>> {
+        let frame = self
+            .captured_frames
+            .get(&handle.frame)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("stale captured frame reference"))?;
+        let entries = if let Some(mut value) = handle.value.clone() {
+            if value.children.is_none() && value.count > 0 {
+                let fields = captured_wire::expansion(frame.layer, &handle.root, &handle.path)?;
+                let (_, payload) = self.request(msg::GET_STACK_VARIABLE_VALUE_REQUEST, fields)?;
+                self.require_current_frame(None)?;
+                anyhow::ensure!(
+                    self.captured_frames.contains_key(&handle.frame)
+                        && self.captured_handles.contains_key(&reference),
+                    "captured frame changed during expansion"
+                );
+                self.captured_bytes = self.captured_bytes.saturating_add(payload.len());
+                anyhow::ensure!(
+                    self.captured_bytes <= 32 * 1024 * 1024,
+                    "Zend captured expansion budget exceeded; refresh stack"
+                );
+                let expanded = captured_wire::expanded(&payload)?;
+                anyhow::ensure!(
+                    value.same_container(&expanded) && expanded.children.is_some(),
+                    "captured container changed or remained truncated"
+                );
+                value = expanded;
+                self.captured_handles.get_mut(&reference).unwrap().value = Some(value.clone());
+            }
+            value.children.clone().unwrap_or_default()
+        } else {
+            frame.values
+        };
+        entries
+            .into_iter()
+            .map(|(name, value)| {
+                let root = if handle.value.is_none() {
+                    name.clone()
+                } else {
+                    handle.root.clone()
+                };
+                let mut path = handle.path.clone();
+                if handle.value.is_some() {
+                    path.push(name.clone());
+                }
+                anyhow::ensure!(path.len() <= 32, "captured value path exceeds 32 keys");
+                let display = if handle.value.is_none() && !name.starts_with('$') {
+                    format!("${name}")
+                } else {
+                    name
+                };
+                let p = value.property(&display);
+                let child = if value.count > 0 {
+                    self.captured_handle(CapturedHandle {
+                        frame: handle.frame,
+                        root,
+                        path,
+                        value: Some(value),
+                    })?
+                } else {
+                    0
+                };
+                Ok(VariableInfo {
+                    name: display,
+                    value: p.display(),
+                    kind: p.type_label(),
+                    evaluate_name: None,
+                    children: p.numchildren,
+                    reference: child,
+                })
+            })
+            .collect()
     }
 
     fn variable(&mut self, p: Property) -> anyhow::Result<VariableInfo> {
@@ -717,6 +835,7 @@ impl ZendBackend {
                     0
                 };
                 let location = breakpoint_wire::ready_location(&payload);
+                self.last_stop = location.clone();
                 let previous_step = self.stepping.take();
                 let reason = if std::mem::take(&mut self.pause_requested) {
                     "pause"
@@ -942,52 +1061,94 @@ impl DebugBackend for ZendBackend {
 
     fn stack(&mut self) -> anyhow::Result<Vec<FrameInfo>> {
         self.require_current_frame(None)?;
+        let generation = self.frame_base;
         let (_, payload) = self.request(msg::GET_CALL_STACK_REQUEST, Writer::default())?;
-        let mut fields = Reader::new(&payload);
-        let count = fields.int().unwrap_or(0).max(0);
+        self.require_current_frame(None)?;
         anyhow::ensure!(
-            self.paused && self.frame_base > 0,
-            "Zend Debugger stack requires a current paused stop"
+            generation > 0 && generation == self.frame_base,
+            "Zend stack stop changed"
         );
-        anyhow::ensure!(
-            count <= 4096,
-            "Zend Debugger stack exceeds the supported frame limit"
-        );
-        let mut layers = Vec::new();
-        for _ in 0..count {
-            let called_file = fields.string().unwrap_or_default();
-            let called_line = fields.int().unwrap_or(0);
-            let called_function = fields.string().unwrap_or_default();
-            let _caller_file = fields.string();
-            let _caller_line = fields.int();
-            let _caller_function = fields.string();
-            let params = fields.int().unwrap_or(0).max(0);
-            for _ in 0..params {
-                let _ = fields.string();
-                let _ = fields.string();
-            }
-            layers.push((called_file, called_line, called_function));
-        }
-        // The engine lists the outermost layer first.
-        Ok(layers
-            .into_iter()
-            .rev()
-            .enumerate()
-            .map(|(i, (file, line, function))| FrameInfo {
-                id: self.frame_base + i as i64,
-                name: if function.is_empty() {
+        let layers = captured_wire::stack(&payload)?;
+        self.captured_frames.clear();
+        self.captured_handles.clear();
+        self.captured_bytes = payload.len();
+        // ContextManager uses READY for the top; caller i describes frame n-i,
+        // whose captured values belong to native layer i-1. Only caller lines
+        // are zero based. READY lines already follow the backend's 1-based API.
+        // https://raw.githubusercontent.com/eclipse-pdt/pdt/763c2a80879ad9fc1c3f712efbb6da2998224179/plugins/org.eclipse.php.debug.core/src/org/eclipse/php/internal/debug/core/zend/model/ContextManager.java
+        let (file, line) = self
+            .last_stop
+            .as_ref()
+            .map(|s| (s.file.as_str(), s.line))
+            .unwrap_or((&self.script, 0));
+        let mut frames = vec![FrameInfo {
+            id: generation,
+            name: layers
+                .last()
+                .filter(|_| layers.len() > 1)
+                .map(|l| l.called_function.clone())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| "{main}".into()),
+            path: self.mapper.to_local(&super::mapping::path_to_uri(file)),
+            line,
+            code_uri: None,
+        }];
+        for i in (1..layers.len()).rev() {
+            let layer = &layers[i];
+            let id = generation + (layers.len() - i) as i64;
+            frames.push(FrameInfo {
+                id,
+                name: if layer.caller_function.is_empty() {
                     "{main}".into()
                 } else {
-                    function
+                    layer.caller_function.clone()
                 },
-                path: self.mapper.to_local(&super::mapping::path_to_uri(&file)),
-                line: line.max(0) as usize,
+                path: self
+                    .mapper
+                    .to_local(&super::mapping::path_to_uri(&layer.caller_file)),
+                line: usize::try_from(layer.caller_line)
+                    .ok()
+                    .and_then(|n| n.checked_add(1))
+                    .unwrap_or(0),
                 code_uri: None,
-            })
-            .collect())
+            });
+            self.captured_frames.insert(
+                id,
+                CapturedFrame {
+                    layer: i - 1,
+                    values: layers[i - 1].values.clone(),
+                },
+            );
+        }
+        Ok(frames)
     }
 
     fn scopes(&mut self, frame: i64) -> anyhow::Result<Vec<ScopeInfo>> {
+        if frame != self.frame_base {
+            self.require_current_frame(None)?;
+            anyhow::ensure!(
+                frame > self.frame_base && frame < self.frame_base + 4096,
+                "stale captured frame"
+            );
+            if !self.captured_frames.contains_key(&frame) {
+                self.stack()?;
+            }
+            anyhow::ensure!(
+                self.captured_frames.contains_key(&frame),
+                "unknown captured frame"
+            );
+            let reference = self.captured_handle(CapturedHandle {
+                frame,
+                root: String::new(),
+                path: Vec::new(),
+                value: None,
+            })?;
+            return Ok(vec![ScopeInfo {
+                name: "Captured frame values".into(),
+                reference,
+                expensive: false,
+            }]);
+        }
         self.require_current_frame(Some(frame))?;
         let PhpValue::Array(locals) = self.eval_value("get_defined_vars()")? else {
             anyhow::bail!("Zend Debugger returned an invalid local scope");
@@ -1013,6 +1174,9 @@ impl DebugBackend for ZendBackend {
 
     fn variables(&mut self, reference: i64) -> anyhow::Result<Vec<VariableInfo>> {
         self.require_current_frame(None)?;
+        if let Some(handle) = self.captured_handles.get(&reference).cloned() {
+            return self.captured_variables(reference, handle);
+        }
         anyhow::ensure!(
             self.handles.contains_key(&reference),
             "stale variables reference {reference}"
@@ -1135,6 +1299,8 @@ impl DebugBackend for ZendBackend {
             anyhow::anyhow!("Zend Debugger writes require captured plain locals or array keys")
         })?;
         let expression = path.assignment(value)?;
+        self.captured_frames.clear();
+        self.captured_handles.clear();
         let assigned = match self.eval_value(&expression) {
             Ok(value) => value,
             Err(error) => {
@@ -1428,23 +1594,60 @@ mod tests {
                         .unwrap();
                     }
                     msg::GET_CALL_STACK_REQUEST => {
+                        // Official caller-first fields; captured values belong to
+                        // the PREVIOUS layer of the displayed caller frame.
                         let w = Writer::default()
-                            .int(2)
+                            .int(3)
+                            .string("")
+                            .int(0)
+                            .string("")
                             .string(&script)
-                            .int(9)
-                            .string("")
-                            .string("")
                             .int(0)
+                            .string("{main}")
+                            .int(1)
+                            .string("outer")
+                            .string("i:99;")
+                            .string(&script)
+                            .int(1)
                             .string("")
-                            .int(0)
+                            .string(&script)
+                            .int(2)
+                            .string("middle")
+                            .int(1)
+                            .string("captured")
+                            .string("a:2;")
+                            .string(&script)
+                            .int(8)
+                            .string("")
                             .string(&script)
                             .int(4)
                             .string("add")
-                            .string(&script)
-                            .int(9)
-                            .string("")
                             .int(0);
                         respond(&mut s, kind, id, w);
+                    }
+                    msg::GET_STACK_VARIABLE_VALUE_REQUEST => {
+                        if let Some((status, value)) = replies.pop_front() {
+                            respond(
+                                &mut s,
+                                kind,
+                                id,
+                                Writer::default().int(status).string(&value),
+                            );
+                            continue;
+                        }
+                        assert_eq!(r.int(), Some(1));
+                        assert_eq!(r.string().as_deref(), Some("captured"));
+                        assert_eq!(r.int(), Some(1));
+                        let count = r.int().unwrap();
+                        let value = if count == 0 {
+                            "a:2:{s:3:\"key\";O:1:\"C\":1;s:4:\"text\";s:5:\"hello\";}"
+                        } else {
+                            assert_eq!(count, 1);
+                            assert_eq!(r.string().as_deref(), Some("key"));
+                            "O:1:\"C\":1:{s:7:\"*::prop\";i:7;}"
+                        };
+                        assert!(r.0.is_empty());
+                        respond(&mut s, kind, id, Writer::default().int(0).string(value));
                     }
                     msg::EVAL_REQUEST => {
                         let expr = r.string().unwrap();
@@ -1563,6 +1766,99 @@ mod tests {
             engine,
         )
     }
+    #[test]
+    fn captured_outer_values_use_native_owner_layer_and_stay_read_only() {
+        let (mut backend, engine, wire) = wire_fixture(0);
+        backend.configuration_done().unwrap();
+        wait(&mut backend);
+        let frames = backend.stack().unwrap();
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[0].line, 4); // READY is already one based.
+        assert_eq!(frames[1].line, 9); // Caller 8 is zero based.
+        assert_eq!(frames[2].line, 2);
+        let outermost = backend.scopes(frames[2].id).unwrap().remove(0);
+        let outermost = backend.variables(outermost.reference).unwrap();
+        assert_eq!(
+            (outermost[0].name.as_str(), outermost[0].value.as_str()),
+            ("$outer", "99")
+        );
+        let outer = frames[1].id;
+        let scope = backend.scopes(outer).unwrap().remove(0);
+        assert_eq!(scope.name, "Captured frame values");
+        let root = backend.variables(scope.reference).unwrap().remove(0);
+        assert_eq!(root.name, "$captured");
+        assert_eq!(root.children, 2);
+        assert!(root.evaluate_name.is_none());
+        assert!(backend.evaluate("1", Some(outer), "watch").is_err());
+        assert!(backend.completions(Some(outer), "$cap").is_empty());
+        assert!(backend.set_variable(root.reference, "key", "42").is_err());
+        let children = backend.variables(root.reference).unwrap();
+        assert_eq!(children[0].name, "key");
+        assert_eq!(children[1].value, "\"hello\"");
+        let object = backend.variables(children[0].reference).unwrap();
+        assert_eq!(object[0].name, "*::prop");
+        assert_eq!(object[0].value, "7");
+        assert!(object[0].evaluate_name.is_none());
+        backend.resume(Resume::StepOver).unwrap();
+        wait(&mut backend);
+        assert!(backend.variables(root.reference).is_err());
+        assert!(backend.scopes(outer).is_err());
+        backend.resume(Resume::StepInto).unwrap();
+        wait(&mut backend);
+        let fallback = backend.stack().unwrap();
+        assert_eq!(fallback[0].line, 0);
+        assert_eq!(
+            fallback[0].path.as_deref(),
+            Some(Path::new("/fixture/script.php"))
+        );
+        backend.disconnect(true);
+        let requests = engine.join().unwrap();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|id| **id == msg::GET_STACK_VARIABLE_VALUE_REQUEST)
+                .count(),
+            2
+        );
+        assert!(!requests.contains(&msg::EVAL_REQUEST));
+        // Requests have exact layer/root/depth/raw path, independently checked
+        // by the scripted engine; no selected-frame eval fallback is emitted.
+        assert_eq!(
+            wire.try_iter()
+                .filter(|(id, _)| *id == msg::GET_STACK_VARIABLE_VALUE_REQUEST)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn captured_native_failures_never_fall_back_to_frame_evaluation() {
+        for reply in [
+            (7, "a:2;".to_owned()),
+            (0, "a:2:{".to_owned()),
+            (0, "O:1:\"C\":2;".to_owned()),
+        ] {
+            let (mut backend, engine, evals) = scripted_fixture(vec![reply]);
+            backend.configuration_done().unwrap();
+            wait(&mut backend);
+            let frames = backend.stack().unwrap();
+            let scope = backend.scopes(frames[1].id).unwrap().remove(0);
+            let root = backend.variables(scope.reference).unwrap().remove(0);
+            assert!(backend.variables(root.reference).is_err());
+            assert!(evals.is_empty());
+            backend.disconnect(true);
+            let requests = engine.join().unwrap();
+            assert_eq!(
+                requests
+                    .iter()
+                    .filter(|kind| **kind == msg::GET_STACK_VARIABLE_VALUE_REQUEST)
+                    .count(),
+                1
+            );
+            assert!(!requests.contains(&msg::EVAL_REQUEST));
+        }
+    }
+
     fn assignment_statements(expression: &str) -> String {
         let marker = "eval(\\base64_decode('";
         let start = expression.find(marker).unwrap() + marker.len();
@@ -1732,7 +2028,7 @@ mod tests {
         let (mut backend, engine) = connected_fixture();
         backend.configuration_done().unwrap();
         wait(&mut backend);
-        assert!(backend.scopes(2).is_err());
+        assert!(backend.scopes(i64::MAX).is_err());
         assert!(backend.evaluate("$a", Some(2), "repl").is_err());
         let root = backend.scopes(1).unwrap()[0].reference;
         let variables = backend.variables(root).unwrap();
