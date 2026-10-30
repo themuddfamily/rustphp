@@ -702,6 +702,7 @@ fn expand_env_refs(s: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
 /// (`tests/test_x.py`, absolute under `project_root` or relative to it)
 /// become dotted names (`tests.test_x.Case.test_a`); dotted names stay as
 /// they are.
+#[cfg(feature = "python")]
 pub fn unittest_cli_target(target: &str, project_root: &Path) -> String {
     let (file_part, rest) = match target.split_once("::") {
         Some((f, r)) => (f, Some(r)),
@@ -734,6 +735,7 @@ pub fn unittest_cli_target(target: &str, project_root: &Path) -> String {
 /// package when DIR is one (its modules then import as the Test Runner
 /// imports them); anything else is a test name (see [`unittest_cli_target`]).
 /// A directory used to be passed as a module name, which runs no tests.
+#[cfg(feature = "python")]
 pub fn unittest_cli_args(target: &str, project_root: &Path) -> Vec<String> {
     let target = target.trim();
     if target.is_empty() {
@@ -1401,6 +1403,7 @@ mod tests {
         assert_eq!(RunConfig::unique_name("a (b)", &["a (b)"]), "a (b) (1)");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn unittest_targets_for_the_command_line() {
         let root = Path::new("/proj");
@@ -1427,6 +1430,7 @@ mod tests {
         assert_eq!(unittest_cli_target("tests", root), "tests");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn unittest_directories_are_discovered() {
         let dir = tempfile::tempdir().unwrap();
