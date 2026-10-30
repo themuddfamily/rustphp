@@ -330,7 +330,7 @@ fn wire_hex(bytes: &[u8]) -> String {
     out
 }
 fn unwire_hex(text: &str) -> Result<Vec<u8>, String> {
-    if text.len() > MAX_WIRE_BYTES * 2 || text.len() % 2 != 0 {
+    if text.len() > MAX_WIRE_BYTES * 2 || !text.len().is_multiple_of(2) {
         return Err("Invalid PHP preview response size".into());
     }
     let digit = |b: u8| match b {
@@ -339,7 +339,9 @@ fn unwire_hex(text: &str) -> Result<Vec<u8>, String> {
         _ => None,
     };
     text.as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             digit(pair[0])
                 .zip(digit(pair[1]))
@@ -464,8 +466,8 @@ impl RemoteRelay {
     ) -> Result<Self, String> {
         use std::io::{BufRead, Read, Write};
         use std::sync::{
-            atomic::{AtomicBool, AtomicU64, Ordering},
             Arc,
+            atomic::{AtomicBool, AtomicU64, Ordering},
         };
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let mut command = line.to_command();
@@ -550,7 +552,7 @@ impl RemoteRelay {
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout)
                     if std::time::Instant::now() < deadline =>
                 {
-                    continue
+                    continue;
                 }
                 result => break result,
             }
@@ -617,11 +619,11 @@ impl RemoteRelay {
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout)
                             if std::time::Instant::now() < deadline =>
                         {
-                            continue
+                            continue;
                         }
                         result => {
                             break result
-                                .map_err(|_| "PHP preview transport timed out".to_string())??
+                                .map_err(|_| "PHP preview transport timed out".to_string())??;
                         }
                     }
                 };
@@ -1046,10 +1048,11 @@ mod tests {
         );
         let line = remote_command(&interpreter, root, state, 43123, true).unwrap();
         assert_eq!(line.program, Path::new("docker"));
-        assert!(line
-            .args
-            .windows(2)
-            .any(|part| part == ["-p", "127.0.0.1:43123:43123"]));
+        assert!(
+            line.args
+                .windows(2)
+                .any(|part| part == ["-p", "127.0.0.1:43123:43123"])
+        );
         assert!(line.args.iter().any(|arg| arg == "/opt/project"));
         assert!(line.args.windows(2).any(|part| part[0] == "--name"
             && part[1].starts_with("rustphp-preview-")
@@ -1057,14 +1060,16 @@ mod tests {
         assert!(line.args.windows(2).any(|part| part[0] == "-v"
             && part[1].starts_with("/state/preview:/tmp/rustphp-preview-")
             && part[1].ends_with("-43123:ro")));
-        assert!(line
-            .args
-            .windows(2)
-            .any(|part| part == ["-e", "RUSTPHP_PREVIEW_RELOAD=1"]));
-        assert!(line
-            .args
-            .last()
-            .is_some_and(|arg| arg.ends_with("-43123/router.php")));
+        assert!(
+            line.args
+                .windows(2)
+                .any(|part| part == ["-e", "RUSTPHP_PREVIEW_RELOAD=1"])
+        );
+        assert!(
+            line.args
+                .last()
+                .is_some_and(|arg| arg.ends_with("-43123/router.php"))
+        );
     }
 
     #[test]
@@ -1111,14 +1116,16 @@ mod tests {
             .push(PathMapping::new(root, "/srv/php"));
         let line = remote_command(&interpreter, root, state, 43123, false).unwrap();
         assert_eq!(line.args[0], "compose");
-        assert!(line
-            .args
-            .windows(2)
-            .any(|part| part == ["-p", "127.0.0.1:43123:43123"]));
-        assert!(line
-            .args
-            .windows(2)
-            .any(|part| part == ["-e", "RUSTPHP_PREVIEW_RELOAD=0"]));
+        assert!(
+            line.args
+                .windows(2)
+                .any(|part| part == ["-p", "127.0.0.1:43123:43123"])
+        );
+        assert!(
+            line.args
+                .windows(2)
+                .any(|part| part == ["-e", "RUSTPHP_PREVIEW_RELOAD=0"])
+        );
         assert!(line.args.windows(2).any(|part| part == ["--", "web"]));
         assert!(line.args.iter().any(|arg| arg == "/srv/php"));
         interpreter.target = PhpTarget::Compose(ComposeTarget {
@@ -1126,9 +1133,11 @@ mod tests {
             mode: ComposeMode::Exec,
             ..Default::default()
         });
-        assert!(remote_command(&interpreter, root, state, 43123, false)
-            .unwrap_err()
-            .contains("Exec cannot publish a port"));
+        assert!(
+            remote_command(&interpreter, root, state, 43123, false)
+                .unwrap_err()
+                .contains("Exec cannot publish a port")
+        );
         let relay = relayed_command(&interpreter, root, false).unwrap();
         assert!(relay.args.iter().any(|arg| arg == "exec"));
         assert!(!relay.args.iter().any(|arg| arg == "--publish"));
@@ -1167,10 +1176,12 @@ mod tests {
                 .path_mappings
                 .push(PathMapping::new(root, "/srv/selected app"));
             let line = relayed_command(&interpreter, root, true).unwrap();
-            assert!(!line
-                .args
-                .iter()
-                .any(|a| a == "--publish" || a == "--publish-all" || a == "-L"));
+            assert!(
+                !line
+                    .args
+                    .iter()
+                    .any(|a| a == "--publish" || a == "--publish-all" || a == "-L")
+            );
             match target {
                 PhpTarget::Compose(_) => {
                     assert_eq!(line.program, Path::new("docker"));
@@ -1206,11 +1217,13 @@ mod tests {
         let response = b"HTTP/1.1 201 Created\r\nContent-Type: application/octet-stream\r\nX-Preview: preserved\r\nContent-Length: 4\r\nConnection: close\r\n\r\n\0\xffAB";
         let line = CommandLine {
             program: "/bin/sh".into(),
-            args: vec![concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/tests/fixtures/php-preview/fake-transport.sh"
-            )
-            .into()],
+            args: vec![
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/php-preview/fake-transport.sh"
+                )
+                .into(),
+            ],
             cwd: Some(dir.path().into()),
             env: vec![
                 ("PREVIEW_LOG".into(), log.to_string_lossy().into_owned()),
@@ -1240,9 +1253,11 @@ mod tests {
         malformed.read_to_string(&mut rejected).unwrap();
         assert!(rejected.starts_with("HTTP/1.1 400"), "{rejected}");
         assert_eq!(fixture_http(port, "/binary.php"), response);
-        assert!(std::fs::read_to_string(&log)
-            .unwrap()
-            .contains("\"revision\":7"));
+        assert!(
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .contains("\"revision\":7")
+        );
         let pid: i32 = std::fs::read_to_string(log.with_extension("pid"))
             .unwrap()
             .trim()
@@ -1356,9 +1371,11 @@ mod tests {
         );
         assert!(body.contains("<script>"));
         let binary = fixture_http(host_port, "/binary.php");
-        assert!(binary
-            .windows(b"X-Test: kept".len())
-            .any(|w| w == b"X-Test: kept"));
+        assert!(
+            binary
+                .windows(b"X-Test: kept".len())
+                .any(|w| w == b"X-Test: kept")
+        );
         assert!(binary.ends_with(b"\0\xffAB"), "{binary:?}");
         relay
             .revision

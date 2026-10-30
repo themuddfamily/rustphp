@@ -2,9 +2,9 @@
 //! no call relationships; preserve that limitation in the report model.
 //! Format/units: upstream spx_reporter_fp.c, spx_metric.c and spx_fmt.c.
 use super::{
-    metric_unit, FunctionStats, ProfileMetric, ProfileReport, TimeMetric, MAX_FUNCTIONS, MAX_REPORT,
+    FunctionStats, MAX_FUNCTIONS, MAX_REPORT, ProfileMetric, ProfileReport, TimeMetric, metric_unit,
 };
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeMap, HashSet};
 
 fn key(label: &str) -> &str {
@@ -140,7 +140,7 @@ pub fn parse_flat(text: &str) -> Result<ProfileReport> {
             && header[header.len() - 1] == "Function",
         "Invalid SPX flat table headers"
     );
-    for pair in header[..header.len() - 2].chunks_exact(2) {
+    for pair in header[..header.len() - 2].as_chunks::<2>().0 {
         ensure!(
             pair == ["Inc.", "Exc."],
             "Invalid SPX inclusive/exclusive headers"
