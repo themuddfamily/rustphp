@@ -157,7 +157,20 @@ fn type_prefix(text: &str) -> &str {
             '$' | '=' if depth == 0 => return &text[..i],
             c if c.is_whitespace() && depth == 0 => {
                 let next = text[i..].trim_start();
-                if !next.starts_with(['|', '&']) && !text[..i].trim_end().ends_with(['|', '&']) {
+                let previous = text[..i].trim_end();
+                // Callable return types live after their parameter parentheses,
+                // at depth zero: whitespace on either side of `:` is still
+                // inside the type, not the start of a parameter name/prose.
+                let after_callable_colon = previous
+                    .strip_suffix(':')
+                    .is_some_and(|head| head.trim_end().ends_with(')'));
+                let before_callable_colon =
+                    previous.ends_with(')') && next.starts_with(':') && !next.starts_with("::");
+                if !next.starts_with(['|', '&'])
+                    && !previous.ends_with(['|', '&'])
+                    && !after_callable_colon
+                    && !before_callable_colon
+                {
                     return &text[..i];
                 }
             }
@@ -399,6 +412,32 @@ class Holder {}
                 ("Other\\Result", "Result"),
                 ("Vendor\\Model", "Alias"),
                 ("Vendor\\Model", "Alias"),
+            ]
+        );
+    }
+
+    #[test]
+    fn callable_parameter_return_types_span_colon_whitespace_without_default_references() {
+        let source = r#"<?php
+namespace App;
+use Vendor\Model as Alias;
+/**
+ * @method void accept(callable(Alias): Result $first = DefaultOnly::factory(), \Closure(Alias) : Result $second = 'NotAType')
+ */
+class Holder {}
+"#;
+        let refs = parse_scan(source).doc_types;
+        let actual: Vec<_> = refs
+            .iter()
+            .map(|r| (r.fqn.as_str(), &source[r.start as usize..r.end as usize]))
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                ("Vendor\\Model", "Alias"),
+                ("App\\Result", "Result"),
+                ("Vendor\\Model", "Alias"),
+                ("App\\Result", "Result"),
             ]
         );
     }
