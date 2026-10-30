@@ -14,6 +14,7 @@
 
 pub mod composer;
 mod doc;
+mod generic_variance;
 mod immutable;
 pub mod injections;
 pub mod intentions;
@@ -428,6 +429,7 @@ impl<'a> Cx<'a> {
             self.smells(node);
             self.language_level(node);
             self.doc_checks(node);
+            self.generic_variance_checks(node);
             self.style(node);
             self.security(node);
         }
