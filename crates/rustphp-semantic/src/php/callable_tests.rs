@@ -82,13 +82,12 @@ fn phpdoc_preserves_nested_named_optional_variadic_reference_and_return_contract
         *signature.return_type,
         PhpType::array(PhpType::Int, PhpType::String)
     );
-    assert_eq!(
+    assert!(
         parse("callable(int&, string=): bool")
             .callable_signature()
             .unwrap()
             .params[0]
-            .by_ref,
-        true
+            .by_ref
     );
     assert_eq!(parse("callable"), PhpType::Callable);
     assert_eq!(parse("\\Closure"), PhpType::named("Closure"));
