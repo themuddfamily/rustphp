@@ -51,6 +51,32 @@ impl HttpResponse {
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
+
+    /// Symfony publishes the actual profiler route in this response header,
+    /// including custom prefixes and the authority after redirects. A token
+    /// alone does not establish the application's profiler route.
+    pub fn symfony_profiler_url(&self) -> Option<String> {
+        if self.error.is_some() || self.status == 0 {
+            return None;
+        }
+        let mut links = self
+            .headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("X-Debug-Token-Link"));
+        let (_, value) = links.next()?;
+        if links.next().is_some() || value.chars().any(char::is_control) {
+            return None;
+        }
+        let url = url::Url::parse(value.trim()).ok()?;
+        if !matches!(url.scheme(), "http" | "https")
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return None;
+        }
+        Some(url.into())
+    }
 }
 
 fn error_response(error: String, elapsed: Duration) -> HttpResponse {
@@ -421,5 +447,74 @@ mod tests {
         assert!(resp.size > 0);
         assert!(resp.header("content-type").is_some());
         assert!(resp.is_success());
+    }
+}
+
+#[cfg(test)]
+mod symfony_profiler_tests {
+    use super::HttpResponse;
+
+    #[test]
+    fn response_header_preserves_custom_profiler_origin_and_route() {
+        let response = HttpResponse {
+            status: 500,
+            headers: vec![
+                ("Content-Type".into(), "application/json".into()),
+                (
+                    "x-debug-token-link".into(),
+                    "https://debug.example.test:8443/app/custom-profiler/abc?panel=exception"
+                        .into(),
+                ),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            response.symfony_profiler_url().as_deref(),
+            Some("https://debug.example.test:8443/app/custom-profiler/abc?panel=exception")
+        );
+    }
+
+    #[test]
+    fn token_alone_does_not_guess_an_application_route() {
+        let response = HttpResponse {
+            status: 200,
+            headers: vec![("X-Debug-Token".into(), "abc123".into())],
+            ..Default::default()
+        };
+        assert!(response.symfony_profiler_url().is_none());
+    }
+
+    #[test]
+    fn ambiguous_or_non_browser_headers_do_not_offer_an_action() {
+        for value in [
+            "javascript:alert(1)",
+            "file:///tmp/report",
+            "/_profiler/abc",
+            "https://user:password@example.test/_profiler/abc",
+            "https://example.test/_profiler/abc\n",
+        ] {
+            let response = HttpResponse {
+                status: 200,
+                headers: vec![("X-Debug-Token-Link".into(), value.into())],
+                ..Default::default()
+            };
+            assert!(response.symfony_profiler_url().is_none(), "{value:?}");
+        }
+        let mut response = HttpResponse {
+            status: 200,
+            headers: vec![(
+                "X-Debug-Token-Link".into(),
+                "http://localhost/_profiler/abc".into(),
+            )],
+            ..Default::default()
+        };
+        response.headers.push((
+            "x-debug-token-link".into(),
+            "https://other.test/_profiler/abc".into(),
+        ));
+        assert!(response.symfony_profiler_url().is_none());
+        response.headers.pop();
+        response.error = Some("response transfer failed".into());
+        assert!(response.symfony_profiler_url().is_none());
     }
 }

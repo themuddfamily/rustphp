@@ -2945,5 +2945,6 @@
   "Format configured outer data language": "Formater le langage de données externe configuré",
   "Reindent existing markup and template block lines (changes rendered whitespace)": "Réindenter les lignes de balisage et de blocs de modèle existantes (modifie les espaces rendus)",
   "Outer data indent": "Retrait des données externes",
-  "Preserve mode keeps rendered text whitespace. Raw, verbatim and trim-marker regions always stay protected.": "Le mode de préservation conserve les espaces du texte rendu. Les régions raw, verbatim et à marqueurs de suppression d’espaces restent toujours protégées."
+  "Preserve mode keeps rendered text whitespace. Raw, verbatim and trim-marker regions always stay protected.": "Le mode de préservation conserve les espaces du texte rendu. Les régions raw, verbatim et à marqueurs de suppression d’espaces restent toujours protégées.",
+  "Open Symfony Profiler": "Ouvrir le profileur Symfony"
 }

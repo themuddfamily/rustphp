@@ -2917,5 +2917,6 @@
   "Format configured outer data language": "設定された外側のデータ言語を整形",
   "Reindent existing markup and template block lines (changes rendered whitespace)": "既存のマークアップとテンプレートブロック行を再インデント（表示される空白が変わります）",
   "Outer data indent": "外側のデータのインデント",
-  "Preserve mode keeps rendered text whitespace. Raw, verbatim and trim-marker regions always stay protected.": "保持モードでは表示テキストの空白が維持されます。raw、verbatim、空白除去マーカーの領域は常に保護されます。"
+  "Preserve mode keeps rendered text whitespace. Raw, verbatim and trim-marker regions always stay protected.": "保持モードでは表示テキストの空白が維持されます。raw、verbatim、空白除去マーカーの領域は常に保護されます。",
+  "Open Symfony Profiler": "Symfony Profiler を開く"
 }
