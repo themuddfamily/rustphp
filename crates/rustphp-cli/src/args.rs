@@ -182,7 +182,7 @@ pub struct FormatArgs {
     pub settings: Option<PathBuf>,
     /// `-r|-R`: descend into subdirectories.
     pub recursive: bool,
-    /// `-m|-mask <masks>`: comma-separated file name masks (default: Python files).
+    /// `-m|-mask <masks>`: comma-separated file masks (PHP and templates by default).
     pub masks: Vec<String>,
     /// `-charset <name>`: read and write files in this encoding.
     pub charset: Option<String>,

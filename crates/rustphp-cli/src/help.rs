@@ -163,17 +163,17 @@ const FORMAT: &str = "\
 Usage: rustphp format [-h] [-s|-settings <file>] [-r|-R] [-m|-mask <masks>]
                      [-charset <name>] [-d|-dry] [-allowDefaults] <path> ...
 
-Reformats Python files with RustPHP's formatter (Code › Reformat Code) without
-opening a window.
+Reformats PHP, Blade and Twig files with the native formatter (Code › Reformat Code)
+without opening a window.
 
   -h, -help          Show this help.
-  -s, -settings      Code style to use instead of the project's: a RustPHP settings
-                     file (settings.json or an exported settings file), a rustphp
-                     code style scheme (.xml) or a pyproject.toml.
-  -r, -R             Process directories recursively (skipping excluded folders,
-                     virtual environments, caches and .gitignore'd files).
-  -m, -mask          Comma-separated file name masks, e.g. '*.py,*.pyi,bin/*'.
-                     Default: Python files (*.py, *.pyi).
+  -s, -settings      Code style to use instead of the project's: RustPHP settings
+                     JSON or .editorconfig. PHP XML schemes also configure PHP
+                     files and embedded PHP in Blade.
+  -r, -R             Process directories recursively, skipping excluded folders,
+                     caches and .gitignore'd files.
+  -m, -mask          Comma-separated file name masks, e.g. '*.php,*.twig'.
+                     Default: {format_masks}.
   -charset           Read and write files in this encoding (UTF-8, UTF-16LE,
                      UTF-16BE, ISO-8859-1). Default: detected per file.
   -d, -dry           Only report: nothing is written.
@@ -181,10 +181,8 @@ opening a window.
                      (otherwise they are skipped).
 
 The code style is the IDE's (Settings › Editor › Code Style) with .editorconfig
-applied per file; when Settings › Code Style selects Black or Ruff as the formatter,
-the [tool.black] or [tool.ruff] table of the nearest pyproject.toml is used instead.
-A file belongs to a project when a folder above it has .rustphp, .idea, .git,
-pyproject.toml, setup.py or setup.cfg.
+applied per file. Templates use their configured data language and Blade custom
+directives. PHP projects are recognized by composer.json or IDE/VCS project folders.
 
 Exit status: 0 on success; 1 when -dry finds a file that needs reformatting;
 2 for invalid arguments, missing paths or files that cannot be formatted.
@@ -327,10 +325,10 @@ pub fn usage(command: Option<&str>) -> String {
         Some(_) => MAIN,
     };
     text.replace("{version}", VERSION)
+        .replace("{format_masks}", &crate::format::DEFAULT_MASKS.join(", "))
 }
 
-/// [`usage`] for a build that leaves out the `hidden` commands (the PHP-only
-/// `rustphp` binary hides `lsp`, `format` and `inspect`): their usage lines are
+/// [`usage`] for a distribution that leaves out the `hidden` commands: usage lines are
 /// dropped from the main help, and asking for one of them shows the main help.
 pub fn usage_hiding(command: Option<&str>, hidden: &[&str]) -> String {
     let command = command.filter(|c| !hidden.contains(c));
