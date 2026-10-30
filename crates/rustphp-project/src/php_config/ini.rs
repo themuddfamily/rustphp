@@ -54,13 +54,11 @@ impl Directive {
     }
 
     pub fn default_for(&self, context: DirectiveContext<'_>) -> &str {
-        if self.name == "opcache.jit_hot_loop"
-            && context.version_id.is_some_and(|version| version >= 80500)
-        {
-            "61"
-        } else {
-            &self.default
-        }
+        ini_versions::default_value(&self.name, context.version_id).unwrap_or(&self.default)
+    }
+
+    pub fn access_for(&self, context: DirectiveContext<'_>) -> &str {
+        ini_versions::access(&self.name, context.version_id).unwrap_or(&self.access)
     }
 
     /// Context-aware defaults and lifecycle notes, without mutating the shared catalog.
@@ -74,14 +72,18 @@ impl Directive {
         out.push_str(&format!(
             "\n\nDefault: `{}` · Changeable: {}",
             if default.is_empty() { "\"\"" } else { default },
-            match self.access.as_str() {
+            match self.access_for(context) {
                 "system" => "php.ini only",
                 "perdir" => "php.ini, .user.ini, .htaccess",
-                "user" => "ini_set()",
+                "user" => ".user.ini, ini_set()",
                 _ => "anywhere",
             }
         ));
         if let Some(note) = ini_versions::deprecation(&self.name, context.version_id) {
+            out.push_str("\n\n");
+            out.push_str(note);
+        }
+        if let Some(note) = ini_versions::lifecycle_note(&self.name, context.version_id) {
             out.push_str("\n\n");
             out.push_str(note);
         }
@@ -140,7 +142,7 @@ impl<'a> DirectiveContext<'a> {
     }
 
     fn unavailable(&self, directive: &Directive) -> Option<String> {
-        if self.user_ini && !matches!(directive.access.as_str(), "all" | "perdir") {
+        if self.user_ini && !matches!(directive.access_for(*self), "all" | "perdir" | "user") {
             return Some("cannot be set in .user.ini".into());
         }
         if let Some(current) = self.version_id {
@@ -455,6 +457,9 @@ fn kind_for(name: &str, default: &str) -> ValueKind {
         "max_memory_limit" => return ValueKind::Size,
         "memory_hard_limit_percent" => return ValueKind::Integer,
         _ => {}
+    }
+    if name == "session.hash_function" {
+        return ValueKind::Text;
     }
     if name == "mbstring.func_overload" {
         return ValueKind::Integer;
@@ -874,6 +879,25 @@ pub fn validate_for(text: &str, context: DirectiveContext<'_>) -> Vec<IniProblem
                             error: false,
                         });
                     }
+                    if let Some(note) = ini_versions::ineffective(&d.name, context.version_id) {
+                        problems.push(IniProblem {
+                            range: e.name_range.clone(),
+                            message: note.into(),
+                            error: false,
+                        });
+                    }
+                    if let Some(note) = ini_versions::conditional_deprecation(
+                        &d.name,
+                        context.version_id,
+                        text.get(e.value_range.clone()).unwrap_or(&e.value),
+                        context.sapi,
+                    ) {
+                        problems.push(IniProblem {
+                            range: e.value_range.clone(),
+                            message: note.into(),
+                            error: false,
+                        });
+                    }
                     if context.version_id.is_some_and(|version| version >= 80500) {
                         let module = e
                             .value
@@ -888,17 +912,6 @@ pub fn validate_for(text: &str, context: DirectiveContext<'_>) -> Vec<IniProblem
                             )
                         {
                             problems.push(IniProblem{range:e.value_range.clone(),message:"OPcache is built into PHP 8.5; remove its zend_extension loading directive".into(),error:false});
-                        }
-                        if name.eq_ignore_ascii_case("register_argc_argv")
-                            && context
-                                .sapi
-                                .is_some_and(|sapi| sapi != "cli" && sapi != "phpdbg")
-                            && matches!(
-                                e.value.to_ascii_lowercase().as_str(),
-                                "1" | "on" | "yes" | "true"
-                            )
-                        {
-                            problems.push(IniProblem{range:e.value_range.clone(),message:"Deriving argc/argv from the query string is deprecated for non-CLI SAPIs in PHP 8.5".into(),error:false});
                         }
                     }
                 }
@@ -1446,7 +1459,12 @@ mod tests {
                 .any(|item| item.label == name));
             let legacy = directive_at_for(&text, 2, old).unwrap();
             assert!(legacy.documentation().contains("removed in PHP 8.0"));
-            assert!(validate_for(&text, old).is_empty(), "{name}");
+            assert!(
+                validate_for(&text, old)
+                    .iter()
+                    .any(|problem| problem.message.contains("Deprecated in PHP 7.2")),
+                "{name}"
+            );
 
             info.version_id = 80000;
             let current = DirectiveContext::for_probe(&info, Path::new("php.ini"));
@@ -1475,7 +1493,9 @@ mod tests {
             ..Default::default()
         };
         let old = DirectiveContext::for_probe(&info, Path::new(".user.ini"));
-        assert!(validate_for("track_errors=On", old).is_empty());
+        assert!(validate_for("track_errors=On", old)
+            .iter()
+            .any(|problem| problem.message.contains("Deprecated in PHP 7.2")));
         assert!(validate_for("mbstring.func_overload=2", old)[0]
             .message
             .contains("cannot be set in .user.ini"));
@@ -1510,3 +1530,7 @@ mod tests {
 #[cfg(test)]
 #[path = "ini_php85_tests.rs"]
 mod php85_tests;
+
+#[cfg(test)]
+#[path = "ini_history_tests.rs"]
+mod history_tests;
