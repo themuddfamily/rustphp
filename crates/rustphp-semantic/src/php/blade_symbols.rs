@@ -460,12 +460,12 @@ mod tests {
             .iter()
             .all(|s| s.path == Path::new("/views/layout.blade.php")));
         let partial = "@yield('scr";
-        let context = context(partial, ts(partial.len())).unwrap();
+        let context = super::context(partial, ts(partial.len())).unwrap();
         assert!(graph
             .names(Path::new("/views/layout.blade.php"), &context)
             .is_empty()); // sections and stacks stay distinct
         let partial = "@stack('scr";
-        let context = context(partial, ts(partial.len())).unwrap();
+        let context = super::context(partial, ts(partial.len())).unwrap();
         assert_eq!(
             graph.names(Path::new("/views/layout.blade.php"), &context),
             vec!["scripts"]
@@ -491,10 +491,10 @@ mod tests {
                 .len(),
             1
         );
-        assert!(context("@yield($dynamic)", ts(12)).is_none());
-        assert!(context("@yield('x' . $suffix)", ts(9)).is_none());
+        assert!(super::context("@yield($dynamic)", ts(12)).is_none());
+        assert!(super::context("@yield('x' . $suffix)", ts(9)).is_none());
         let quoted = "@section('it\\'s')";
-        let context = context(quoted, ts(quoted.len() - 2)).unwrap();
+        let context = super::context(quoted, ts(quoted.len() - 2)).unwrap();
         assert_eq!(encode("it's", context.quote), "it\\'s");
     }
     #[test]
@@ -509,7 +509,7 @@ mod tests {
             ),
         ]);
         let graph = Workspace::capture(Path::new("/views"), &files);
-        let context = context(a, ts(a.len() - 2)).unwrap();
+        let context = super::context(a, ts(a.len() - 2)).unwrap();
         let names = graph.names(Path::new("/views/a.blade.php"), &context);
         assert!(names.contains(&"base".to_string()));
         assert!(!names.contains(&"sibling".to_string()));
