@@ -331,7 +331,7 @@ impl Eloquent {
                                 class
                                     .templates
                                     .iter()
-                                    .map(|name| {
+                                    .map(|(name, _)| {
                                         if name == "TKey" {
                                             key.clone()
                                         } else if matches!(name.as_str(), "TModel" | "TValue") {
@@ -428,24 +428,8 @@ impl Eloquent {
             }
             "keys" => generic(SUPPORT, vec![PhpType::Int, key]),
             "modelkeys" if eloquent => {
-                let primary = value
-                    .class_names()
-                    .first()
-                    .and_then(|name| db.class(name))
-                    .and_then(|class| db.text(&class.location.path).map(|text| (class, text)))
-                    .and_then(|(class, text)| {
-                        let t = Toks::new(&text);
-                        (0..t.len())
-                            .find(|&i| {
-                                t.is(i, T::Variable)
-                                    && t.text(i) == "$primaryKey"
-                                    && t.is(i + 1, T::Eq)
-                            })
-                            .and_then(|i| t.string(i + 2).map(|(key, _)| key))
-                    })
-                    .unwrap_or_else(|| "id".into());
-                let ty = db
-                    .member(&value, MemberKind::Property, &primary)
+                let ty = primary_key(db, &value)
+                    .and_then(|primary| db.member(&value, MemberKind::Property, &primary))
                     .map(|property| property.ty.without_null())
                     .filter(PhpType::is_known)
                     .unwrap_or_else(|| PhpType::union([PhpType::Int, PhpType::String]));
@@ -507,6 +491,27 @@ impl Eloquent {
             _ => return None,
         })
     }
+}
+
+pub(super) fn primary_key(db: &PhpDb, receiver: &PhpType) -> Option<String> {
+    if native_override(db, receiver, "getKeyName") {
+        return None;
+    }
+    let Some(property) = db.member(receiver, MemberKind::Property, "primaryKey") else {
+        return Some("id".into());
+    };
+    let parsed = db.parse(&property.location.path)?;
+    let item = parsed
+        .syntax_node()
+        .covering_element(property.location.range)
+        .ancestors()
+        .find_map(ast::PropertyItem::cast)?;
+    let value = item.default()?;
+    let names =
+        crate::php::names::NameContext::at(&parsed.syntax_node(), property.location.range.start());
+    db.evaluate_constant_expression(value.syntax(), &names, Some(&property.class.fqn))
+        .literal_string()
+        .map(str::to_string)
 }
 
 pub(super) fn native_override(db: &PhpDb, receiver: &PhpType, name: &str) -> bool {

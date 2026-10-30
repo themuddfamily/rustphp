@@ -2181,7 +2181,6 @@ impl<'a> Analyzer<'a> {
             node,
             super::meta::Called::Function(func.fqn.clone()),
             &arg_types,
-            node,
         ) {
             return ty;
         }

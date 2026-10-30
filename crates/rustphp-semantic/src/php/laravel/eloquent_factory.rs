@@ -394,7 +394,7 @@ fn factory_mode(
             if name.name().eq_ignore_ascii_case("factory")
                 && db.is_subclass(&fqn, MODEL)
                 && extension
-                    .factory_for_model(db, &PhpType::named(fqn))
+                    .factory_for_model(db, &PhpType::named(&fqn))
                     .is_some()
             {
                 literal_count(&receiver, true)

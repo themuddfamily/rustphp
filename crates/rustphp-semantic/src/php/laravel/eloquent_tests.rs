@@ -98,6 +98,28 @@ fn users() -> PhpType {
     generic(COLLECTION, vec![PhpType::Int, user()])
 }
 #[test]
+fn collection_keys_follow_the_declaring_property_and_inherited_default() {
+    let code = "<?php $keys=\\App\\Models\\User::get()->modelKeys();$keys;";
+    let (dir, db, _) = database(code);
+    db.set_overlay(
+        dir.path().join("app/Models/Models.php"),
+        r#"<?php namespace App\Models;
+class Unrelated extends \Illuminate\Database\Eloquent\Model {protected $primaryKey='wrong';}
+class BaseUser extends \Illuminate\Database\Eloquent\Model {protected $primaryKey='uuid';}
+/** @property string $uuid */ class User extends BaseUser {}
+class DynamicKey extends BaseUser {protected $primaryKey=UNKNOWN_KEY;}
+class OverrideKey extends BaseUser {public function getKeyName():string{return 'other';}}
+"#,
+    );
+    assert_eq!(query::primary_key(&db, &user()).as_deref(), Some("uuid"));
+    assert_eq!(
+        inferred(&db, dir.path(), code, "$keys;"),
+        generic(query::SUPPORT, vec![PhpType::Int, PhpType::String])
+    );
+    assert!(query::primary_key(&db, &PhpType::named("App\\Models\\DynamicKey")).is_none());
+    assert!(query::primary_key(&db, &PhpType::named("App\\Models\\OverrideKey")).is_none());
+}
+#[test]
 fn builder_scopes_are_bound_inherited_and_visible_to_native_member_and_signature_consumers() {
     let code="<?php $builder=\\App\\Models\\User::where('name','x')->active()->published()->popular();$builder;$counter=0;$builder->configured('label',$counter);$native=$builder->collision();$native;$related=(new \\App\\Models\\User())->posts()->reviewed()->first();$related;";
     let (dir, db, _) = database(code);
