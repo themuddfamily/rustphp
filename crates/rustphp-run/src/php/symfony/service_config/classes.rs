@@ -38,8 +38,8 @@ pub(in crate::php::symfony) fn resolve(
         format!("{namespace}\\{name}")
     }
 }
-pub(in crate::php::symfony) fn function_name<'a>(
-    raw: &'a str,
+pub(in crate::php::symfony) fn function_name(
+    raw: &str,
     namespace: &str,
     aliases: &BTreeMap<String, String>,
 ) -> Option<String> {
@@ -148,7 +148,7 @@ fn attributes(
     path: &Path,
     namespace: &str,
     aliases: &BTreeMap<String, String>,
-) -> Vec<(String, Vec<(Option<String>, ConfigValue)>)> {
+) -> Vec<ConfigInvocation> {
     groups
         .flat_map(|g| g.attributes().collect::<Vec<_>>())
         .filter_map(|attribute| {

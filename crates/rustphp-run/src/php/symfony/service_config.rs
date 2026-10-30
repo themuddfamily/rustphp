@@ -16,21 +16,23 @@ use std::{
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
 };
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConfigValue {
     Literal(String),
-    Reference { id: String, optional: bool },
+    Reference {
+        id: String,
+        optional: bool,
+    },
     Parameter(String),
     Env(String),
-    Tagged { tag: String, locator: bool },
+    Tagged {
+        tag: String,
+        locator: bool,
+    },
     Array(Vec<(Option<String>, ConfigValue)>),
     Null,
+    #[default]
     Unknown,
-}
-impl Default for ConfigValue {
-    fn default() -> Self {
-        Self::Unknown
-    }
 }
 impl ConfigValue {
     fn string(&self) -> Option<&str> {
@@ -68,6 +70,10 @@ impl ConfigValue {
         }
     }
 }
+pub type ConfigArguments = Vec<(Option<String>, ConfigValue)>;
+pub type ConfigInvocation = (String, ConfigArguments);
+pub type ServiceAlias = (Option<String>, bool, Vec<String>, Option<String>);
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Definition {
@@ -81,10 +87,10 @@ pub struct Definition {
     pub decorated: Option<String>,
     pub inner: Option<String>,
     pub priority: i64,
-    pub arguments: Vec<(Option<String>, ConfigValue)>,
+    pub arguments: ConfigArguments,
     pub binds: BTreeMap<String, ConfigValue>,
     pub properties: BTreeMap<String, ConfigValue>,
-    pub calls: Vec<(String, Vec<(Option<String>, ConfigValue)>)>,
+    pub calls: Vec<ConfigInvocation>,
     pub factory: ConfigValue,
     pub discovered: bool,
     pub excluded: bool,
@@ -119,7 +125,7 @@ pub struct Class {
     pub decoration: Option<(String, i64)>,
     pub when: Vec<String>,
     pub when_not: Vec<String>,
-    pub aliases: Vec<(Option<String>, bool, Vec<String>, Option<String>)>,
+    pub aliases: Vec<ServiceAlias>,
     pub tags: Vec<String>,
     pub location: Location,
 }

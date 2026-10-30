@@ -161,10 +161,8 @@ impl Parser {
                             }
                         }
                     }
-                    if self.eat("use") {
-                        if self.eat("(") {
-                            self.args(")");
-                        }
+                    if self.eat("use") && self.eat("(") {
+                        self.args(")");
                     }
                     while !self.token().is_empty() && self.token() != "{" && self.token() != "=>" {
                         self.at += 1;
@@ -1184,9 +1182,9 @@ pub(super) fn annotations(
                             inventory.incomplete = true;
                             Vec::new()
                         });
-                        name_prefix = annotation_value(&args, "name").unwrap_or_default();
-                        class_env = annotation_value(&args, "env");
-                        class_methods = annotation_methods(&args);
+                        name_prefix = annotation_value(args, "name").unwrap_or_default();
+                        class_env = annotation_value(args, "env");
+                        class_methods = annotation_methods(args);
                     }
                 }
             }
