@@ -943,6 +943,24 @@ impl<'a> Analyzer<'a> {
                 env: env.clone(),
             });
         }
+        let ty = if ty.contains_dependent() {
+            self.db.evaluate_dependent_type(
+                &ty,
+                &super::types::DependentContext {
+                    receiver: self.class.as_ref().map(|class| class.self_type()),
+                    lexical_class: self.class.as_ref().map(|class| class.fqn.clone()),
+                    preserve_unbound: true,
+                    ..Default::default()
+                },
+            )
+        } else {
+            ty
+        };
+        if let Some(name) = var_name(node) {
+            if env.get(&name).is_some_and(PhpType::contains_dependent) {
+                env.insert(name, ty.clone());
+            }
+        }
         self.record_type((node.text_range(), node.kind().raw()), ty.clone());
         ty
     }
