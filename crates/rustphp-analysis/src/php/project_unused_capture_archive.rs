@@ -100,13 +100,13 @@ pub(super) fn capture(
     let archive = PharArchive::parse_with_limits(path, bytes, limits)
         .map_err(|e| invalid(path, format!("Phar inventory unavailable: {e}")))?;
     check(reader.token)?;
-    if matches!(
-        archive.signature(),
-        PharSignature::Invalid(_) | PharSignature::Unchecked(_)
-    ) {
+    // Source inventory never executes or authenticates an archive. An
+    // unchecked legacy/OpenSSL signature does not hide fully decoded sources;
+    // entry CRCs and exact frozen bytes still apply. Do not call it verified.
+    if matches!(archive.signature(), PharSignature::Invalid(_)) {
         return Err(invalid(
             path,
-            "Invalid/unsupported Phar signature prevents complete archive inventory",
+            "Invalid Phar signature prevents complete archive inventory",
         ));
     }
     if archive.stub().contains('\u{fffd}')

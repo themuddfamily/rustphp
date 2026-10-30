@@ -1354,3 +1354,49 @@ fn explicit_phar_alias_include_is_resolved_only_from_frozen_inventory() {
         .iter()
         .any(|(_, p)| p.diagnostic.message.contains("unused_with_alias")));
 }
+
+#[test]
+fn unchecked_archive_authentication_does_not_hide_crc_checked_frozen_sources() {
+    let dir = tiny();
+    let path = dir.path().join("tools/legacy.phar");
+    let mut bytes = rustphp_index::php::phar::tests_support::build_phar(&[(
+        "src/Legacy.php",
+        "<?php function legacy_archive_source() {}",
+        false,
+    )]);
+    // Deliberately unchecked MD5-shaped signature: this test asserts source
+    // inventory, never successful execution or signature authentication.
+    bytes.truncate(bytes.len() - 40);
+    bytes.extend_from_slice(&[0u8; 16]);
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    bytes.extend_from_slice(b"GBMB");
+    let archive = rustphp_index::php::phar::PharArchive::parse(&path, bytes.clone()).unwrap();
+    assert!(matches!(
+        archive.signature(),
+        rustphp_index::php::phar::PharSignature::Unchecked(_)
+    ));
+    phar_file(dir.path(), "tools/legacy.phar", &bytes);
+    let captured = get(dir.path());
+    assert!(captured
+        .snapshot
+        .files
+        .iter()
+        .any(|file| file.text.contains("legacy_archive_source")));
+    captured
+        .validate(
+            &ProjectScope::new(dir.path()),
+            &BTreeMap::new(),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    let last_source = bytes.len() - 25;
+    bytes[last_source] ^= 1;
+    phar_file(dir.path(), "tools/legacy.phar", &bytes);
+    let error = capture(
+        &ProjectScope::new(dir.path()),
+        BTreeMap::new(),
+        &CancellationToken::new(),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, CaptureErrorKind::InvalidSource);
+}
