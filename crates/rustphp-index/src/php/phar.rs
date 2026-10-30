@@ -23,6 +23,56 @@ const MAX_METADATA_BYTES: usize = 1024 * 1024;
 const ZLIB: u32 = 0x0000_1000;
 const BZIP2: u32 = 0x0000_2000;
 
+/// Physical container framing, independent of filename or outer compression.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PharContainerKind {
+    Native,
+    Tar,
+    Zip,
+}
+
+/// Bounds for inert archive inspection. Custom bounds can tighten the native
+/// safety ceilings; they never enable execution or metadata deserialization.
+/// `max_archive_bytes` bounds both supplied and outer-inflated bytes;
+/// `max_total_bytes` bounds declared decoded entries (including TAR links),
+/// native stub/alias/metadata and ZIP comments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PharReadLimits {
+    pub max_archive_bytes: usize,
+    pub max_entry_bytes: usize,
+    pub max_total_bytes: u64,
+    pub max_entries: usize,
+    /// Individual stub, alias and opaque metadata payload bounds.
+    pub max_metadata_bytes: usize,
+}
+impl Default for PharReadLimits {
+    fn default() -> Self {
+        Self {
+            max_archive_bytes: MAX_ARCHIVE_BYTES,
+            max_entry_bytes: MAX_ENTRY_BYTES,
+            max_total_bytes: MAX_TOTAL_BYTES,
+            max_entries: MAX_ENTRIES,
+            max_metadata_bytes: MAX_METADATA_BYTES,
+        }
+    }
+}
+impl PharReadLimits {
+    fn effective(self) -> Self {
+        Self {
+            max_archive_bytes: self.max_archive_bytes.min(MAX_ARCHIVE_BYTES),
+            max_entry_bytes: self.max_entry_bytes.min(MAX_ENTRY_BYTES),
+            max_total_bytes: self.max_total_bytes.min(MAX_TOTAL_BYTES),
+            max_entries: self.max_entries.min(MAX_ENTRIES),
+            max_metadata_bytes: self
+                .max_metadata_bytes
+                .min(MAX_METADATA_BYTES)
+                .min(self.max_entry_bytes)
+                .min(self.max_archive_bytes)
+                .min(usize::try_from(self.max_total_bytes).unwrap_or(usize::MAX)),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PharEntry {
     /// Path inside the archive (`src/Composer/Composer.php`).
@@ -35,9 +85,14 @@ pub struct PharEntry {
     /// Offset of the entry's data in the archive file.
     offset: u64,
     directory: bool,
+    metadata_bytes: Vec<u8>,
 }
 
 impl PharEntry {
+    /// Exact inert metadata bytes; never PHP-unserialized.
+    pub fn raw_metadata(&self) -> &[u8] {
+        &self.metadata_bytes
+    }
     pub fn compression(&self) -> &'static str {
         if self.flags & ZLIB != 0 {
             "gzip"
@@ -72,6 +127,9 @@ pub struct PharArchive {
     alias: String,
     /// Global metadata (PHP `serialize()` format), raw.
     metadata: String,
+    metadata_bytes: Vec<u8>,
+    limits: PharReadLimits,
+    container_kind: PharContainerKind,
     api: String,
     /// Global manifest flags (signature present, default compression).
     pub flags: u32,
@@ -152,8 +210,8 @@ struct Cursor<'a> {
     bytes: &'a [u8],
     at: usize,
 }
-impl Cursor<'_> {
-    fn take(&mut self, count: usize) -> Result<&[u8], PharError> {
+impl<'a> Cursor<'a> {
+    fn take(&mut self, count: usize) -> Result<&'a [u8], PharError> {
         let end = self
             .at
             .checked_add(count)
@@ -170,12 +228,12 @@ impl Cursor<'_> {
     fn u16_be(&mut self) -> Result<u16, PharError> {
         Ok(u16::from_be_bytes(self.take(2)?.try_into().unwrap()))
     }
-    fn string(&mut self) -> Result<String, PharError> {
+    fn raw_string(&mut self, limit: usize) -> Result<&'a [u8], PharError> {
         let length = self.u32()? as usize;
-        if length > MAX_METADATA_BYTES {
-            return Err(format("Phar metadata exceeds the 1 MiB limit"));
+        if length > limit {
+            return Err(format("Phar metadata exceeds the configured byte limit"));
         }
-        Ok(String::from_utf8_lossy(self.take(length)?).into_owned())
+        self.take(length)
     }
 }
 
@@ -187,17 +245,28 @@ impl PharArchive {
     }
 
     pub fn parse(path: &Path, bytes: Vec<u8>) -> Result<PharArchive, PharError> {
-        if bytes.len() > MAX_ARCHIVE_BYTES {
-            return Err(format("Phar exceeds the 256 MiB archive limit"));
+        Self::parse_with_limits(path, bytes, PharReadLimits::default())
+    }
+
+    /// Parse exactly the caller's captured bytes, applying limits before any
+    /// container inflation, entry materialization or metadata allocation.
+    pub fn parse_with_limits(
+        path: &Path,
+        bytes: Vec<u8>,
+        limits: PharReadLimits,
+    ) -> Result<PharArchive, PharError> {
+        let limits = limits.effective();
+        if bytes.len() > limits.max_archive_bytes {
+            return Err(format("Phar exceeds the configured archive byte limit"));
         }
-        let (bytes, outer_flags) = containers::unwrap(bytes)?;
+        let (bytes, outer_flags) = containers::unwrap_with_limits(bytes, limits)?;
         if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
-            let mut archive = containers::zip(path, bytes)?;
+            let mut archive = containers::zip_with_limits(path, bytes, limits)?;
             archive.flags |= outer_flags;
             return Ok(archive);
         }
         if containers::is_tar(&bytes) {
-            let mut archive = containers::tar(path, bytes)?;
+            let mut archive = containers::tar_with_limits(path, bytes, limits)?;
             archive.flags |= outer_flags;
             return Ok(archive);
         }
@@ -218,10 +287,14 @@ impl PharArchive {
         } else if bytes[at..].starts_with(b"\n") {
             at += 1;
         }
-        if at > MAX_METADATA_BYTES {
-            return Err(format("Phar loader stub exceeds the 1 MiB limit"));
+        if at > limits.max_metadata_bytes {
+            return Err(format(
+                "Phar loader stub exceeds the configured metadata limit",
+            ));
         }
-        let stub = String::from_utf8_lossy(&bytes[..at]).into_owned();
+        let mut total = 0u64;
+        containers::materialized(at as u64, &mut total, limits)?;
+        let stub = containers::text_with_limit(&bytes[..at], limits.max_metadata_bytes)?;
         let mut cursor = Cursor { bytes: &bytes, at };
         let manifest_length = cursor.u32()? as usize;
         let data_start = at
@@ -233,17 +306,18 @@ impl PharArchive {
         let count = cursor.u32()?;
         let api = cursor.u16_be()?;
         let flags = cursor.u32()?;
-        let alias = cursor.string()?;
-        let metadata = cursor.string()?;
-        if alias.len() > MAX_METADATA_BYTES || metadata.len() > MAX_METADATA_BYTES {
-            return Err(format("Phar metadata exceeds the 1 MiB limit"));
-        }
-        if count as usize > MAX_ENTRIES || count as usize > manifest_length / 24 + 1 {
+        if count as usize > limits.max_entries || count as usize > manifest_length / 24 + 1 {
             return Err(format("Implausible Phar entry count"));
         }
+        let alias_bytes = cursor.raw_string(limits.max_metadata_bytes)?;
+        containers::materialized(alias_bytes.len() as u64, &mut total, limits)?;
+        let alias = containers::text_with_limit(alias_bytes, limits.max_metadata_bytes)?;
+        let metadata_raw = cursor.raw_string(limits.max_metadata_bytes)?;
+        containers::materialized(metadata_raw.len() as u64, &mut total, limits)?;
+        let metadata_bytes = metadata_raw.to_vec();
+        let metadata = containers::text_with_limit(&metadata_bytes, limits.max_metadata_bytes)?;
         let mut entries = Vec::with_capacity(count as usize);
         let mut offset = data_start as u64;
-        let mut total = 0u64;
         let mut names = std::collections::HashSet::new();
         for _ in 0..count {
             let name_length = cursor.u32()? as usize;
@@ -259,11 +333,14 @@ impl PharArchive {
             let crc32 = cursor.u32()?;
             let entry_flags = cursor.u32()?;
             let metadata_length = cursor.u32()? as usize;
-            if metadata_length > MAX_METADATA_BYTES {
-                return Err(format("Phar entry metadata exceeds the 1 MiB limit"));
+            if metadata_length > limits.max_metadata_bytes {
+                return Err(format(
+                    "Phar entry metadata exceeds the configured metadata limit",
+                ));
             }
-            cursor.take(metadata_length)?;
-            containers::budget(size as u64, &mut total)?;
+            containers::budget_with_limits(size as u64, &mut total, limits)?;
+            containers::materialized(metadata_length as u64, &mut total, limits)?;
+            let metadata_bytes = cursor.take(metadata_length)?.to_vec();
             if entry_flags & (ZLIB | BZIP2) == 0 && size != compressed_size {
                 return Err(format("Stored Phar entry sizes differ"));
             }
@@ -275,6 +352,7 @@ impl PharArchive {
             }
             entries.push(PharEntry {
                 directory: name.ends_with('/'),
+                metadata_bytes,
                 name,
                 size,
                 compressed_size,
@@ -305,6 +383,9 @@ impl PharArchive {
             stub,
             alias,
             metadata,
+            metadata_bytes,
+            limits,
+            container_kind: PharContainerKind::Native,
             api: format!("{}.{}.{}", api >> 12, (api >> 8) & 0xF, (api >> 4) & 0xF),
             flags: flags | outer_flags,
             entries,
@@ -312,6 +393,14 @@ impl PharArchive {
         })
     }
 
+    /// TAR/ZIP containers reserve `.phar/*` control records; native manifest
+    /// members with these names remain ordinary entries.
+    pub fn container_kind(&self) -> PharContainerKind {
+        self.container_kind
+    }
+    pub fn is_container_phar(&self) -> bool {
+        self.container_kind != PharContainerKind::Native
+    }
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -321,6 +410,10 @@ impl PharArchive {
     }
     pub fn alias(&self) -> &str {
         &self.alias
+    }
+    /// Exact inert archive metadata, including non-UTF-8 bytes.
+    pub fn raw_metadata(&self) -> &[u8] {
+        &self.metadata_bytes
     }
     pub fn metadata(&self) -> &str {
         &self.metadata
@@ -353,7 +446,8 @@ impl PharArchive {
             .bytes
             .get(start..end)
             .ok_or_else(|| format("Phar entry data exceeds the file"))?;
-        let data = containers::decode(raw, entry.size as usize, entry.flags)?;
+        let data =
+            containers::decode_with_limits(raw, entry.size as usize, entry.flags, self.limits)?;
         if data.len() != entry.size as usize {
             return Err(format(format!("{}: size mismatch", entry.name)));
         }
@@ -477,6 +571,61 @@ fn signature(bytes: &[u8], flags: u32) -> PharSignature {
 #[doc(hidden)]
 pub mod tests_support {
     use super::*;
+    /// Minimal stored ZIP Phar fixture, with an inert stub; no tool execution.
+    #[doc(hidden)]
+    pub fn build_zip_phar(entries: &[(&str, &str)]) -> Vec<u8> {
+        let mut local = Vec::new();
+        let mut central = Vec::new();
+        let stub = "<?php __HALT_COMPILER();";
+        let all = std::iter::once((".phar/stub.php", stub)).chain(entries.iter().copied());
+        for (name, text) in all {
+            let mut crc = flate2::Crc::new();
+            crc.update(text.as_bytes());
+            let offset = local.len() as u32;
+            local.extend(b"PK\x03\x04");
+            for n in [20u16, 0, 0, 0, 0] {
+                local.extend(n.to_le_bytes());
+            }
+            for n in [crc.sum(), text.len() as u32, text.len() as u32] {
+                local.extend(n.to_le_bytes());
+            }
+            local.extend((name.len() as u16).to_le_bytes());
+            local.extend(0u16.to_le_bytes());
+            local.extend(name.as_bytes());
+            local.extend(text.as_bytes());
+            central.extend(b"PK\x01\x02");
+            for n in [20u16, 20, 0, 0, 0, 0] {
+                central.extend(n.to_le_bytes());
+            }
+            for n in [crc.sum(), text.len() as u32, text.len() as u32] {
+                central.extend(n.to_le_bytes());
+            }
+            central.extend((name.len() as u16).to_le_bytes());
+            for n in [0u16; 4] {
+                central.extend(n.to_le_bytes());
+            }
+            central.extend(0u32.to_le_bytes());
+            central.extend(offset.to_le_bytes());
+            central.extend(name.as_bytes());
+        }
+        let start = local.len() as u32;
+        let length = central.len() as u32;
+        local.extend(central);
+        local.extend(b"PK\x05\x06");
+        for n in [
+            0u16,
+            0,
+            (entries.len() + 1) as u16,
+            (entries.len() + 1) as u16,
+        ] {
+            local.extend(n.to_le_bytes());
+        }
+        local.extend(length.to_le_bytes());
+        local.extend(start.to_le_bytes());
+        local.extend(0u16.to_le_bytes());
+        local
+    }
+
     /// Writes an actual uncompressed USTAR Phar with its reserved stub and a
     /// PHP-format SHA-256 signature. Fixture data only; no archive execution.
     #[doc(hidden)]
