@@ -1,3 +1,5 @@
+#[path = "project_unused_anonymous.rs"]
+mod anonymous;
 use super::*;
 use rustphp_semantic::php::{
     model::{Location, Visibility},
@@ -33,6 +35,7 @@ pub(super) struct Graph<'a> {
     class_members: Vec<Vec<usize>>,
     roots: HashSet<usize>,
     opaque: HashSet<usize>,
+    anonymous: anonymous::State,
     source_paths: HashSet<PathBuf>,
     paths: super::paths::Rules<'a>,
     relative_includes: HashSet<usize>,
@@ -53,6 +56,7 @@ impl<'a> Graph<'a> {
             class_members: Vec::new(),
             roots: HashSet::new(),
             opaque: HashSet::new(),
+            anonymous: anonymous::State::default(),
             paths: super::paths::Rules::new(snapshot).expect("validated source identities"),
             source_paths: snapshot
                 .files
@@ -102,6 +106,7 @@ impl<'a> Graph<'a> {
                     node.kind().node(),
                     Some(
                         N::ClassDecl
+                            | N::AnonymousClass
                             | N::InterfaceDecl
                             | N::TraitDecl
                             | N::EnumDecl
@@ -255,6 +260,7 @@ impl<'a> Graph<'a> {
                     )?;
                 }
             }
+            self.add_anonymous_declarations(file, &root, &model)?;
             for function in &model.functions {
                 self.declaration(
                     file,
@@ -285,14 +291,18 @@ impl<'a> Graph<'a> {
         self.class_members = vec![Vec::new(); count];
         let mut lookup: HashMap<String, Vec<usize>> = HashMap::new();
         for (index, decl) in self.declarations.iter().enumerate() {
-            lookup
-                .entry(decl.name.to_ascii_lowercase())
-                .or_default()
-                .push(index);
-            lookup
-                .entry(decl.symbol.trim_start_matches('\\').to_ascii_lowercase())
-                .or_default()
-                .push(index);
+            if decl.kind != Kind::Class || self.external_symbol_allowed(index) {
+                lookup
+                    .entry(decl.name.to_ascii_lowercase())
+                    .or_default()
+                    .push(index);
+            }
+            if self.external_symbol_allowed(index) {
+                lookup
+                    .entry(decl.symbol.trim_start_matches('\\').to_ascii_lowercase())
+                    .or_default()
+                    .push(index);
+            }
             if let Some(class) = decl.class {
                 self.class_members[class].push(index);
                 self.edges[index].insert(class);
@@ -327,7 +337,10 @@ impl<'a> Graph<'a> {
                     .declarations
                     .iter()
                     .enumerate()
-                    .filter(|(_, d)| d.symbol.to_ascii_lowercase().starts_with(prefix))
+                    .filter(|(index, d)| {
+                        self.external_symbol_allowed(*index)
+                            && d.symbol.to_ascii_lowercase().starts_with(prefix)
+                    })
                     .map(|(i, _)| i)
                     .collect::<Vec<_>>();
                 for index in targets {
@@ -336,7 +349,9 @@ impl<'a> Graph<'a> {
                 }
             } else if let Some(found) = lookup.get(&name) {
                 for &index in found {
-                    self.root_entry(index)?;
+                    if self.external_symbol_allowed(index) {
+                        self.root_entry(index)?;
+                    }
                 }
             }
         }
@@ -345,7 +360,9 @@ impl<'a> Graph<'a> {
             for word in words(reference) {
                 if let Some(targets) = lookup.get(&word) {
                     for &target in targets {
-                        self.root_entry(target)?;
+                        if self.external_symbol_allowed(target) {
+                            self.root_entry(target)?;
+                        }
                     }
                 }
             }
@@ -364,6 +381,7 @@ impl<'a> Graph<'a> {
                 self.roots.insert(index);
             }
         }
+        self.finish_anonymous_declarations()?;
         self.build_segments()?;
         let declaration_names = self
             .declarations
@@ -375,6 +393,7 @@ impl<'a> Graph<'a> {
             let root = self.db.parse(&input.path)?.syntax_node();
             let top = count + file;
             self.roots.insert(top);
+            self.anonymous_creation_edges(file, &root, top)?;
             for element in root.descendants_with_tokens() {
                 self.tick()?;
                 let Some(token) = element.into_token() else {
@@ -409,6 +428,15 @@ impl<'a> Graph<'a> {
                 ) {
                     continue;
                 }
+                if let anonymous::Reference::Targets(targets) =
+                    self.anonymous_reference(file, &root, &token)?
+                {
+                    for target in targets {
+                        self.tick()?;
+                        self.edges[owner].insert(target);
+                    }
+                    continue;
+                }
                 for word in words(token.text()) {
                     if let Some(targets) = lookup.get(&word) {
                         for &target in targets {
@@ -429,6 +457,7 @@ impl<'a> Graph<'a> {
             for node in root.descendants() {
                 self.tick()?;
                 let owner = self.owner(file, node.text_range()).unwrap_or(top);
+                let anonymous_handled = self.anonymous_dispatch(file, &root, &node, owner)?;
                 if node.kind().node() == Some(N::IncludeExpr) {
                     let value = node
                         .children()
@@ -511,10 +540,12 @@ impl<'a> Graph<'a> {
                     }
                 }
                 if let Some(call) = ast::FuncCall::cast(node.clone()) {
-                    if call.name().is_none() || include_context_mutator(&call, &root) {
+                    if (!anonymous_handled && call.name().is_none())
+                        || include_context_mutator(&call, &root)
+                    {
                         self.include_mutators.insert(owner);
                     }
-                    if call.name().is_none() {
+                    if !anonymous_handled && call.name().is_none() {
                         self.expose(owner, None, 0)?;
                         if let Some(scope) = self.class_scope(owner) {
                             self.expose(owner, Some(&scope), 1)?;
@@ -647,6 +678,7 @@ impl<'a> Graph<'a> {
                 }
             }
         }
+        self.finalize_anonymous_initializers()?;
         Some(())
     }
     fn class_scope(&self, owner: usize) -> Option<String> {
@@ -828,7 +860,7 @@ impl<'a> Graph<'a> {
                         ID,
                         format!(
                             "Declaration '{}' is unreachable from known project entry points",
-                            decl.symbol
+                            self.display_symbol(index)
                         ),
                     ),
                     fixes: Vec::new(),
