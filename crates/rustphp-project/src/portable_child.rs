@@ -231,7 +231,7 @@ pub(super) fn supervised_status(
     supervised_observed(command, cancel, deadline, output_limit, |_| {})
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, target_os = "linux", feature = "python"))]
 pub(super) fn supervised_with_owned_pid(
     command: &mut Command,
     cancel: &CancellationToken,

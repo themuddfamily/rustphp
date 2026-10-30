@@ -836,7 +836,7 @@ mod tests {
         assert!(!found.is_empty());
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "python"))]
     #[test]
     fn finds_tool_managed_envs_and_keeps_distinct_venvs() {
         let root = std::env::temp_dir().join(format!("rustphp-interp-{}", std::process::id()));
