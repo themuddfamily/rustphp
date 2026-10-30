@@ -343,9 +343,15 @@ pub(super) fn closed_dispatch(cx: &mut Cx<'_>, call: &PhpSyntaxNode) -> bool {
             }) && cx.callee(call).is_some()
         }
         Some(N::MethodCall) => {
-            let Some(receiver) = call.first_child() else {
+            let Some(mut receiver) = call.first_child() else {
                 return false;
             };
+            while kind(&receiver) == Some(N::ParenExpr) {
+                let Some(inner) = receiver.children().find_map(Expr::cast) else {
+                    return false;
+                };
+                receiver = inner.syntax().clone();
+            }
             if kind(&receiver) == Some(N::NewExpr)
                 && receiver.first_child().is_some_and(|n| {
                     kind(&n) == Some(N::Name)
@@ -572,7 +578,12 @@ pub(super) fn coalesce_assign(cx: &mut Cx<'_>, node: &PhpSyntaxNode) -> Option<P
             let index = target.syntax().children().nth(1)?;
             kind(&base) == Some(N::Variable)
                 && stable_key(&index)
-                && array_variable(cx, &base, node)
+                // Writes need not record an expression type for their target.
+                // The identical coalescing read is evaluated and carries the
+                // actual pre-write collection fact.
+                && lhs.syntax().first_child().is_some_and(|read_base| {
+                    array_variable(cx, &read_base, node)
+                })
         }
         _ => false, // hooks, magic access, readonly, ArrayAccess and effectful lvalues
     };

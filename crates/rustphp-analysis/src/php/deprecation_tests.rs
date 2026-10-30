@@ -97,3 +97,27 @@ fn unsafe_replacement_is_a_diagnostic_without_a_quickfix() {
         .unwrap();
     assert!(deprecated.fixes.is_empty());
 }
+
+#[test]
+fn replacement_intention_owns_forward_call_boundary_and_retains_token_end() {
+    let declarations = r#"<?php namespace Api; function modern($value) {} #[\rustphp\rustphp\Deprecated(replacement:'modern(%parametersList%)')] function old($value) {}"#;
+    let source = "<?php namespace App; use function Api\\old as alias;alias(effect());";
+    let db = db(declarations, source);
+    let start = source.rfind("alias(").unwrap();
+    for at in [start, start + "alias".len()] {
+        let intentions = intentions_at(
+            &db,
+            Path::new("/project/use.php"),
+            rustphp_core::TextSize::new(at as u32),
+            &Options::default(),
+            &|_| vec![],
+        );
+        assert!(
+            intentions.iter().any(|i| i
+                .edits
+                .iter()
+                .any(|(_, value)| value == "\\Api\\modern(effect())")),
+            "caret {at}: {intentions:?}"
+        );
+    }
+}

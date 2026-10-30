@@ -231,14 +231,21 @@ pub fn intentions_at(
 
 fn token_at(root: &PhpSyntaxNode, offset: TextSize) -> Option<PhpSyntaxToken> {
     let at = rustphp_syntax::php::query::token_at_offset(root, offset);
-    let mut best = None;
+    let mut significant = None;
+    let mut trivia = None;
     for t in at {
-        if !t.kind().is_trivia() {
+        if t.kind().is_trivia() {
+            trivia = Some(t);
+        } else if t.text_range().contains(offset) {
+            // At a shared boundary the token beginning here owns the caret;
+            // the previous punctuation must not select an unrelated statement.
             return Some(t);
+        } else {
+            significant = Some(t);
         }
-        best = Some(t);
     }
-    best
+    // At the end of a token followed by whitespace/EOF, retain that token.
+    significant.or(trivia)
 }
 
 fn ancestor<A: PhpAstNode>(node: &PhpSyntaxNode) -> Option<A> {
