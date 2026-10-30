@@ -332,34 +332,9 @@ impl IdeApp {
         let text = tab.state.doc.text();
         let caret = usize::from(tab.state.primary().head());
         let language = tab.state.language;
-        let semantic = if language == Language::Twig {
-            self.twig_semantic_completion(index, &text, caret)
-        } else {
-            None
-        };
         let proposals = match language {
             Language::Blade => blade_completions(&text, caret, &views_dir(&path, &root)),
-            _ => {
-                let builtin = twig_completions(&text, caret, &template_dirs(&path, &root));
-                match (semantic, builtin) {
-                    (Some(mut semantic), Some(builtin)) if semantic.start == builtin.start => {
-                        let additional = builtin
-                            .items
-                            .into_iter()
-                            .filter(|(name, _, _)| {
-                                !semantic
-                                    .items
-                                    .iter()
-                                    .any(|(existing, _, _)| existing == name)
-                            })
-                            .collect::<Vec<_>>();
-                        semantic.items.extend(additional);
-                        Some(semantic)
-                    }
-                    (Some(semantic), _) if !semantic.items.is_empty() => Some(semantic),
-                    (_, builtin) => builtin,
-                }
-            }
+            _ => self.twig_semantic_completion(index, &text, caret),
         };
         let Some(proposals) = proposals else {
             return false;

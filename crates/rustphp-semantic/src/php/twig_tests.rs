@@ -21,6 +21,7 @@ fn with_project(php: &str, templates: &[(&str, &str)], run: impl FnOnce(&TwigPro
         php_files: &[path],
         templates: &templates,
         roots: &[PathBuf::from("/project/templates")],
+        loader:None,
         cancellation: None,
     })
 }
