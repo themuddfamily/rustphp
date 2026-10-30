@@ -413,6 +413,15 @@ fn php_quick_fix_uses_native_inspection_ranges_and_filters_kinds() {
     assert_eq!(fix["kind"], "quickfix");
     assert_eq!(fix["edit"]["changes"][&uri][0]["newText"], "42");
     assert_eq!(fix["diagnostics"][0]["source"], "rustphp");
+    assert_eq!(fix["diagnostics"][0]["code"], "PhpRedundantCastInspection");
+    assert_eq!(
+        fix["diagnostics"][0]["range"],
+        json!({"start": {"line": 1, "character": 9}, "end": {"line": 1, "character": 14}})
+    );
+    assert_eq!(
+        fix["edit"]["changes"][&uri][0]["range"],
+        json!({"start": {"line": 1, "character": 9}, "end": {"line": 1, "character": 17}})
+    );
     let mut params = params;
     params["context"]["only"] = json!(["refactor"]);
     let actions = client.request("textDocument/codeAction", params);
