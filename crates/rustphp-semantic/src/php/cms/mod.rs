@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub mod drupal;
+pub mod drupal_native;
 pub mod magento;
 pub mod scan;
 pub mod wordpress;

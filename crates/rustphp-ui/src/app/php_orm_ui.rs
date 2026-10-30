@@ -77,6 +77,11 @@ impl IdeApp {
         if let Some(container) = self.symfony_semantic_extension() {
             out.push(container);
         }
+        if let Some(project) = self.drupal_project() {
+            out.push(Arc::new(
+                rustphp_semantic::php::cms::drupal_native::DrupalContext::new(project),
+            ));
+        }
         out
     }
 
