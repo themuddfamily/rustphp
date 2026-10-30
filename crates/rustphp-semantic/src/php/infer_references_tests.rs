@@ -1,7 +1,14 @@
 use super::*;
 use crate::php::{query, MemorySource};
 use std::path::Path;
+// Cursor queries return the innermost expression: put an offset probe on
+// its closing bracket, rather than on the array variable (the container).
 fn inferred(source: &str) -> PhpType {
+    assert_eq!(
+        source.matches("/*query*/").count(),
+        1,
+        "one explicit probe per fixture"
+    );
     let offset = source.find("/*query*/").unwrap();
     let source = source.replace("/*query*/", "");
     let files = MemorySource::new();
@@ -46,11 +53,11 @@ fn local_reference_cells_write_through_rebind_and_detach_without_copying_values(
         assert_eq!(inferred(source), expected, "{source}");
     }
     assert_eq!(
-        inferred("<?php $a=['x'=>1];$c=&$a;$b=&$a['x'];unset($a);$b=3;/*query*/$c['x'];"),
+        inferred("<?php $a=['x'=>1];$c=&$a;$b=&$a['x'];unset($a);$b=3;$c['x'/*query*/];"),
         PhpType::IntLiteral(3)
     );
     assert_eq!(
-        inferred("<?php $a=['x'=>1];$c=&$a;$b=&$a['x'];$d=[];$c=&$d;$b=3;/*query*/$a['x'];"),
+        inferred("<?php $a=['x'=>1];$c=&$a;$b=&$a['x'];$d=[];$c=&$d;$b=3;$a['x'/*query*/];"),
         PhpType::IntLiteral(3)
     );
 }
@@ -98,11 +105,11 @@ fn branch_joins_retain_possible_alias_correlations_and_must_aliases() {
 fn literal_element_cells_survive_aliases_but_detach_when_the_container_or_slot_is_replaced() {
     for (source, expected) in [
         (
-            "<?php $a=['x'=>1,'y'=>2];$b=&$a['x'];$b=3;/*query*/$a['x'];",
+            "<?php $a=['x'=>1,'y'=>2];$b=&$a['x'];$b=3;$a['x'/*query*/];",
             PhpType::IntLiteral(3),
         ),
         (
-            "<?php $a=['x'=>1,'y'=>2];$b=&$a['x'];$b=3;/*query*/$a['y'];",
+            "<?php $a=['x'=>1,'y'=>2];$b=&$a['x'];$b=3;$a['y'/*query*/];",
             PhpType::IntLiteral(2),
         ),
         (
@@ -114,15 +121,15 @@ fn literal_element_cells_survive_aliases_but_detach_when_the_container_or_slot_i
             PhpType::IntLiteral(3),
         ),
         (
-            "<?php $a=['x'=>1];$b=&$a['x'];$a=[];$b=3;/*query*/$a['x'];",
+            "<?php $a=['x'=>1];$b=&$a['x'];$a=[];$b=3;$a['x'/*query*/];",
             PhpType::Null,
         ),
         (
-            "<?php $a=['x'=>1];$c=&$a;$b=&$a['x'];$c=[];$b=3;/*query*/$a['x'];",
+            "<?php $a=['x'=>1];$c=&$a;$b=&$a['x'];$c=[];$b=3;$a['x'/*query*/];",
             PhpType::Null,
         ),
         (
-            "<?php $a=['x'=>1];$b=&$a['x'];unset($a['x']);$b=3;/*query*/$a['x'];",
+            "<?php $a=['x'=>1];$b=&$a['x'];unset($a['x']);$b=3;$a['x'/*query*/];",
             PhpType::Null,
         ),
         (
@@ -179,7 +186,7 @@ fn alias_graph_join_is_stable_and_never_appears_in_variable_completion_keys() {
 
 #[test]
 fn nested_literal_slots_keep_sibling_fields_and_catch_argument_writes() {
-    assert_eq!(inferred("<?php $a=['nested'=>['x'=>1,'y'=>2],'other'=>9];$b=&$a['nested']['x'];$b=3;/*query*/$a['nested']['y'];"),PhpType::IntLiteral(2));
+    assert_eq!(inferred("<?php $a=['nested'=>['x'=>1,'y'=>2],'other'=>9];$b=&$a['nested']['x'];$b=3;$a['nested']['y'/*query*/];"),PhpType::IntLiteral(2));
     assert_eq!(inferred("<?php $a=1;$b=&$a;try {consume($b=2,throw new Boom());$b=9;}catch(Throwable $e){/*query*/$a;}"),PhpType::IntLiteral(2));
     assert_eq!(
         inferred("<?php $a=1;$b=&$a;try {unknown();}finally{$b=4;}/*query*/$a;"),
@@ -195,7 +202,7 @@ fn copying_reference_bearing_arrays_and_passing_them_by_value_cannot_hide_writes
     );
     assert_eq!(inferred("<?php function consume($copy):void {} $a=['x'=>1];$b=&$a['x'];consume($a);/*query*/$b;"),PhpType::Mixed);
     assert_eq!(
-        inferred("<?php $a=['x'=>1];$b=&$a['x'];$a=$a;$b=2;/*query*/$a['x'];"),
+        inferred("<?php $a=['x'=>1];$b=&$a['x'];$a=$a;$b=2;$a['x'/*query*/];"),
         PhpType::IntLiteral(2)
     );
     assert_eq!(
