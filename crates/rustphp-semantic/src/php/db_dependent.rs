@@ -455,16 +455,7 @@ impl Evaluation<'_> {
                     } => {
                         let raw_subject = subject.clone();
                         let subject = self.ty(subject, context, depth + 1);
-                        let mut resolved_target = self.ty(target, context, depth + 1);
-                        if matches!(target,P::Dependent(operator) if matches!(operator.as_ref(),DependentType::ClassConstant{..}))
-                            && matches!(&resolved_target,P::Named{fqn,..} if self.db.class(fqn).is_some_and(|class|class.kind==ClassKind::Enum))
-                        {
-                            resolved_target = P::dependent(DependentType::Opaque {
-                                spelling: target.to_string(),
-                                base: resolved_target,
-                            });
-                        }
-                        let target = resolved_target;
+                        let target = self.ty(target, context, depth + 1);
                         if context.preserve_unbound
                             && (subject.has_unbound_dependent() || target.has_unbound_dependent())
                         {
@@ -522,6 +513,34 @@ impl Evaluation<'_> {
                     }
                     _ => return P::Mixed,
                 };
+                if let DependentType::ValueOf(P::Union(items)) = &mapped {
+                    return P::union(items.iter().map(|item| {
+                        self.ty(
+                            &P::dependent(DependentType::ValueOf(item.clone())),
+                            context,
+                            depth + 1,
+                        )
+                    }));
+                }
+                if let DependentType::ValueOf(P::EnumCase { fqn, case }) = &mapped {
+                    if let Some(class) = self.db.class(fqn) {
+                        if class.kind == ClassKind::Enum && class.backing.is_some() {
+                            if let Some(constant) = class
+                                .constants
+                                .iter()
+                                .find(|c| c.is_case && c.name == *case)
+                            {
+                                return self.constant_value(
+                                    &constant.location,
+                                    Some(&class.fqn),
+                                    context,
+                                    depth + 1,
+                                );
+                            }
+                        }
+                    }
+                    return P::Mixed;
+                }
                 if let DependentType::ValueOf(P::Named { fqn, .. }) = &mapped {
                     if let Some(class) = self.db.class(fqn) {
                         if class.kind == ClassKind::Enum && class.backing.is_some() {
@@ -649,6 +668,9 @@ impl Evaluation<'_> {
             return None;
         }
         use PhpType as P;
+        if let Some(result) = self.db.enum_case_compatible(value, target) {
+            return Some(result);
+        }
         if matches!(target, P::Mixed) {
             return Some(true);
         }
@@ -979,7 +1001,7 @@ impl Evaluation<'_> {
                 return PhpType::Mixed;
             }
             if constant.kind == MemberKind::EnumCase {
-                values.push(PhpType::named(&constant.class.fqn));
+                values.push(constant.ty);
             } else {
                 values.push(self.constant_value(
                     &constant.location,

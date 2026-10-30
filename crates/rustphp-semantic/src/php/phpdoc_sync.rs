@@ -229,6 +229,13 @@ fn compatible(db: &PhpDb, doc: &PhpType, native: &PhpType, depth: usize) -> Rela
         }
         return Relation::Unknown;
     }
+    if let Some(relation) = db.enum_case_compatible(doc, native) {
+        return if relation {
+            Relation::Yes
+        } else {
+            Relation::No
+        };
+    }
     if let Some(relation) = super::super::types::scalar_compatible(doc, native) {
         return if relation {
             Relation::Yes

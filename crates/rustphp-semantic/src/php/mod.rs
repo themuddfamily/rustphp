@@ -45,3 +45,9 @@ mod call_coercion;
 #[cfg(test)]
 #[path = "call_coercion_tests.rs"]
 mod call_coercion_tests;
+
+#[cfg(test)]
+#[path = "enum_case_tests.rs"]
+mod enum_case_tests;
+#[path = "enum_types.rs"]
+mod enum_types;

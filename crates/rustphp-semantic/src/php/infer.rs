@@ -23,6 +23,8 @@
 mod arrays;
 #[path = "infer_callable.rs"]
 pub(crate) mod callable;
+#[path = "infer_enums.rs"]
+mod enums;
 #[path = "infer_scalar.rs"]
 mod scalar_inference;
 #[path = "infer_templates.rs"]
@@ -671,6 +673,9 @@ impl<'a> Analyzer<'a> {
                     return (env.clone(), env);
                 };
                 if let Some(operator) = op {
+                    if let Some(narrowed) = self.enum_narrow(a, b, operator, &env) {
+                        return narrowed;
+                    }
                     if let Some(narrowed) = self.scalar_comparison(a, b, operator, &env) {
                         return narrowed;
                     }
@@ -767,7 +772,9 @@ impl<'a> Analyzer<'a> {
                     .members()
                     .into_iter()
                     .filter(|m| match m {
-                        PhpType::Named { fqn, .. } => self.db.is_subclass(fqn, &target_name),
+                        PhpType::Named { fqn, .. } | PhpType::EnumCase { fqn, .. } => {
+                            self.db.is_subclass(fqn, &target_name)
+                        }
                         PhpType::CallableSignature(signature) => {
                             signature.is_closure && target_name.eq_ignore_ascii_case("Closure")
                         }
@@ -786,7 +793,7 @@ impl<'a> Analyzer<'a> {
                 if current.is_known() {
                     f_env.insert(
                         key,
-                        current.without(|m| matches!(m, PhpType::Named { fqn, .. } if self.db.is_subclass(fqn, &target_name)) || m.callable_signature().is_some_and(|s|s.is_closure&&target_name.eq_ignore_ascii_case("Closure"))),
+                        current.without(|m| matches!(m, PhpType::Named { fqn, .. } | PhpType::EnumCase{fqn,..} if self.db.is_subclass(fqn, &target_name)) || m.callable_signature().is_some_and(|s|s.is_closure&&target_name.eq_ignore_ascii_case("Closure"))),
                     );
                 }
                 (t_env, f_env)
@@ -845,6 +852,7 @@ impl<'a> Analyzer<'a> {
                         matches!(
                             t,
                             PhpType::Named { .. }
+                                | PhpType::EnumCase { .. }
                                 | PhpType::Object
                                 | PhpType::ObjectShape(_)
                                 | PhpType::Intersection(_)
@@ -1409,7 +1417,10 @@ impl<'a> Analyzer<'a> {
             N::Closure | N::ArrowFunction => self.closure_type(node, env, None),
             N::MatchExpr => {
                 if let Some(subject) = parts.first() {
-                    self.expr(subject, env);
+                    let ty = self.expr(subject, env);
+                    if let Some(ty) = self.enum_match(node, subject, &ty, env) {
+                        return ty;
+                    }
                 }
                 let mut arms = Vec::new();
                 if let Some(list) = node.children().find(|c| kind(c) == Some(N::MatchArmList)) {
@@ -1504,6 +1515,9 @@ impl<'a> Analyzer<'a> {
             _ => self.expr(b, env),
         };
         if let Some(operator) = op {
+            if let Some(result) = enums::enum_compare(&lhs, &rhs, operator) {
+                return result;
+            }
             if let Some(result) = scalar_inference::float_arithmetic(&lhs, &rhs, operator) {
                 return result;
             }
@@ -1855,6 +1869,9 @@ impl<'a> Analyzer<'a> {
         call: &PhpSyntaxNode,
         env: &mut Env,
     ) -> PhpType {
+        if let Some(ty) = self.db.enum_builtin_call(receiver, name, args, call) {
+            return ty;
+        }
         if name.eq_ignore_ascii_case("__invoke") && receiver.callable_signature().is_some() {
             self.invalidate_callable_references(receiver, call, env);
             return self.invoke_callable(receiver, call, args);
@@ -1946,7 +1963,7 @@ impl<'a> Analyzer<'a> {
             Some(N::Name) => self.class_name_type(class),
             _ => match self.expr(class, env) {
                 PhpType::ClassString(Some(t)) => *t,
-                t @ PhpType::Named { .. } => t,
+                t @ (PhpType::Named { .. } | PhpType::EnumCase { .. }) => t,
                 _ => PhpType::Mixed,
             },
         }
