@@ -1,14 +1,14 @@
 //! Native signature transfer, deliberately independent of PHPDoc-effective types.
-use super::{kind, Candidate, ClassFacts};
+use super::{Candidate, ClassFacts, kind};
 use crate::php::{
     db::PhpDb,
     model::{ClassKind, MethodInfo, Visibility},
     names::{NameContext, NameRole},
-    types::{keyword_type, PhpType},
+    types::{PhpType, keyword_type},
 };
 use rustphp_syntax::php::{
-    ast::{FunctionLike, PhpAstNode},
     PhpNodeKind as N, PhpSyntaxNode,
+    ast::{FunctionLike, PhpAstNode},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -557,7 +557,7 @@ mod tests {
     use super::*;
     use crate::php::{
         db::MemorySource,
-        generate::{candidates, class_at, GenerateOptions},
+        generate::{GenerateOptions, candidates, class_at},
     };
     use rustphp_core::TextSize;
     use std::sync::Arc;
@@ -575,7 +575,10 @@ mod tests {
     }
     #[test]
     fn native_types_ignore_rich_docs_and_rebind_imports_self_parent_defaults() {
-        let (db, facts) = setup("<?php namespace Lib; use Vendor\\Item as Alias; use const Vendor\\LIMIT as CAP; class Ancestor {} abstract class Base extends Ancestor { /** @param list<Alias> $items @param non-empty-string $text */ abstract protected function &load(array $items, $text, ?Alias &$item = null, self $same = new self(), parent $up = new parent(), string $label = 'a  b', int $limit = CAP): self; }", "<?php namespace App; use Lib\\Base; class Child extends Base {} ");
+        let (db, facts) = setup(
+            "<?php namespace Lib; use Vendor\\Item as Alias; use const Vendor\\LIMIT as CAP; class Ancestor {} abstract class Base extends Ancestor { /** @param list<Alias> $items @param non-empty-string $text */ abstract protected function &load(array $items, $text, ?Alias &$item = null, self $same = new self(), parent $up = new parent(), string $label = 'a  b', int $limit = CAP): self; }",
+            "<?php namespace App; use Lib\\Base; class Child extends Base {} ",
+        );
         // Constants are resolved without evaluating application PHP.
         db.set_overlay(
             "/p/Constants.php",
@@ -617,7 +620,10 @@ mod tests {
     }
     #[test]
     fn hierarchy_method_keeps_lexical_owner_not_child_binding() {
-        let (db, facts) = setup("<?php namespace Lib; class Root {} class Base extends Root { public function identity(self $value, parent $other): static { return $this; } } class Middle extends Base {}", "<?php namespace App; class Child extends \\Lib\\Middle {} ");
+        let (db, facts) = setup(
+            "<?php namespace Lib; class Root {} class Base extends Root { public function identity(self $value, parent $other): static { return $this; } } class Middle extends Base {}",
+            "<?php namespace App; class Child extends \\Lib\\Middle {} ",
+        );
         let chosen = candidates(&db, &facts, false);
         let native = &chosen
             .iter()
@@ -632,7 +638,10 @@ mod tests {
     }
     #[test]
     fn defaults_keep_reference_variadics_arrays_and_magic_source_context() {
-        let (db,facts) = setup("<?php namespace Lib; abstract class Base { abstract public function &values(&$first, array $options = ['x' => 'a  b', 'dir' => __DIR__, 'class' => __CLASS__], &...$rest); }", "<?php class Child extends \\Lib\\Base {} ");
+        let (db, facts) = setup(
+            "<?php namespace Lib; abstract class Base { abstract public function &values(&$first, array $options = ['x' => 'a  b', 'dir' => __DIR__, 'class' => __CLASS__], &...$rest); }",
+            "<?php class Child extends \\Lib\\Base {} ",
+        );
         let chosen = candidates(&db, &facts, true);
         let native = &chosen[0].native;
         assert_eq!(native.params[0].render(), "&$first");
@@ -644,7 +653,10 @@ mod tests {
     }
     #[test]
     fn checked_constructor_renames_collisions_orders_optionals_and_expands_hierarchy() {
-        let (db,facts) = setup("<?php namespace Lib; class Base { public function __construct(int &$id, string $label = 'a  b', ...$rest) {} } class Middle extends Base {}", "<?php class Child extends \\Lib\\Middle { private int $id; private string $m_label; private string $label; } ");
+        let (db, facts) = setup(
+            "<?php namespace Lib; class Base { public function __construct(int &$id, string $label = 'a  b', ...$rest) {} } class Middle extends Base {}",
+            "<?php class Child extends \\Lib\\Middle { private int $id; private string $m_label; private string $label; } ",
+        );
         let options = GenerateOptions {
             parent_call: true,
             prefixes: vec!["m_".into()],
@@ -659,14 +671,10 @@ mod tests {
             &|_, _| None,
         )
         .unwrap();
-        let code = edits
-            .last()
-            .unwrap()
-            .1
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(code.contains("int &$id2, int $id, string $label, string $label2, string $label3 = 'a  b', ...$rest"), "{code}");
+        let raw_code = &edits.last().unwrap().1;
+        assert!(raw_code.contains("'a  b'"), "literal bytes: {raw_code}");
+        let code = raw_code.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(code.contains("int &$id2, int $id, string $label, string $label2, string $label3 = 'a b', ...$rest"), "{code}");
         assert!(
             code.contains("parent::__construct($id2, $label3, ...$rest);"),
             "{code}"
@@ -703,44 +711,55 @@ mod tests {
             "<?php class Base {}",
             "<?php class Child extends Base { public function __construct() {} }",
         );
-        assert!(constructor_checked(
-            &db,
-            &facts,
-            &[],
-            &GenerateOptions::default(),
-            (8, 1),
-            &|_, _| None
-        )
-        .is_err());
+        assert!(
+            constructor_checked(
+                &db,
+                &facts,
+                &[],
+                &GenerateOptions::default(),
+                (8, 1),
+                &|_, _| None
+            )
+            .is_err()
+        );
     }
     #[test]
     fn version_guards_union_intersection_override_and_legacy_accessors() {
-        let (db,facts)=setup("<?php abstract class Base { abstract public function union(int|string $value): mixed; abstract public function intersection(A&B $value): never; }", "<?php class Child extends Base { private $value; }");
+        let (db, facts) = setup(
+            "<?php abstract class Base { abstract public function union(int|string $value): mixed; abstract public function intersection(A&B $value): never; }",
+            "<?php class Child extends Base { private $value; }",
+        );
         let class = db.class("Base").unwrap();
-        assert!(native_method_signature(
-            &db,
-            "Base",
-            class.method("union").unwrap(),
-            &facts.names,
-            (7, 4)
-        )
-        .is_err());
-        assert!(native_method_signature(
-            &db,
-            "Base",
-            class.method("intersection").unwrap(),
-            &facts.names,
-            (8, 0)
-        )
-        .is_err());
-        assert!(native_method_signature(
-            &db,
-            "Base",
-            class.method("intersection").unwrap(),
-            &facts.names,
-            (8, 1)
-        )
-        .is_ok());
+        assert!(
+            native_method_signature(
+                &db,
+                "Base",
+                class.method("union").unwrap(),
+                &facts.names,
+                (7, 4)
+            )
+            .is_err()
+        );
+        assert!(
+            native_method_signature(
+                &db,
+                "Base",
+                class.method("intersection").unwrap(),
+                &facts.names,
+                (8, 0)
+            )
+            .is_err()
+        );
+        assert!(
+            native_method_signature(
+                &db,
+                "Base",
+                class.method("intersection").unwrap(),
+                &facts.names,
+                (8, 1)
+            )
+            .is_ok()
+        );
         let options = GenerateOptions {
             fluent: true,
             promoted: true,
@@ -787,16 +806,21 @@ mod tests {
     }
     #[test]
     fn private_constants_are_refused() {
-        let (db,facts)=setup("<?php class Base { private const VALUE=1; public function run($value = self::VALUE) {} }", "<?php class Child extends Base {}");
+        let (db, facts) = setup(
+            "<?php class Base { private const VALUE=1; public function run($value = self::VALUE) {} }",
+            "<?php class Child extends Base {}",
+        );
         let class = db.class("Base").unwrap();
-        assert!(native_method_signature(
-            &db,
-            "Base",
-            class.method("run").unwrap(),
-            &facts.names,
-            (8, 4)
-        )
-        .is_err());
+        assert!(
+            native_method_signature(
+                &db,
+                "Base",
+                class.method("run").unwrap(),
+                &facts.names,
+                (8, 4)
+            )
+            .is_err()
+        );
     }
 }
 
@@ -836,7 +860,7 @@ mod snapshot_tests {
     use super::*;
     use crate::php::{
         db::MemorySource,
-        generate::{candidates, class_at, GenerateOptions},
+        generate::{GenerateOptions, candidates, class_at},
     };
     use std::sync::Arc;
     #[test]
@@ -897,41 +921,47 @@ mod snapshot_tests {
             ..Default::default()
         };
         for (getters, setters) in [(true, false), (false, true), (true, true)] {
-            assert!(accessors_checked(
+            assert!(
+                accessors_checked(
+                    &facts,
+                    &["m_name".into(), "name".into()],
+                    getters,
+                    setters,
+                    &options,
+                    (8, 4),
+                    &|_, _| None
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            accessors_checked(
                 &facts,
-                &["m_name".into(), "name".into()],
-                getters,
-                setters,
+                &["m_name".into()],
+                true,
+                true,
                 &options,
                 (8, 4),
                 &|_, _| None
             )
-            .is_err());
-        }
-        assert!(accessors_checked(
-            &facts,
-            &["m_name".into()],
-            true,
-            true,
-            &options,
-            (8, 4),
-            &|_, _| None
-        )
-        .is_ok());
+            .is_ok()
+        );
     }
     #[test]
     fn legacy_custom_template_with_a_dangling_return_colon_is_refused() {
         let text = "<?php class Child { private $value; }";
         let facts = class_at(text, rustphp_core::TextSize::new(13), "    ").unwrap();
-        assert!(accessors_checked(
-            &facts,
-            &["value".into()],
-            false,
-            true,
-            &GenerateOptions::default(),
-            (5, 6),
-            &|_, _| Some("public function setValue($value): { $this->value = $value; }".into())
-        )
-        .is_err());
+        assert!(
+            accessors_checked(
+                &facts,
+                &["value".into()],
+                false,
+                true,
+                &GenerateOptions::default(),
+                (5, 6),
+                &|_, _| Some("public function setValue($value): { $this->value = $value; }".into())
+            )
+            .is_err()
+        );
     }
 }
