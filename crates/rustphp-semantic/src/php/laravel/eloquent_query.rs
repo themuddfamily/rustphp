@@ -509,7 +509,9 @@ pub(super) fn primary_key(db: &PhpDb, receiver: &PhpType) -> Option<String> {
     let value = item.default()?;
     let names =
         crate::php::names::NameContext::at(&parsed.syntax_node(), property.location.range.start());
-    db.evaluate_constant_expression(value.syntax(), &names, Some(&property.class.fqn))
+    let receiver = PhpType::named(&property.class.fqn);
+    let context = db.dependent_context(Some(&property.location), Some(&receiver));
+    db.evaluate_constant_expression(value.syntax(), &names, &context)
         .literal_string()
         .map(str::to_string)
 }
