@@ -15,6 +15,12 @@ fn resolved(path: &Path) -> Option<PathBuf> {
                 return Some(existing);
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // A dangling symlink is an existing filesystem entry, not a
+                // new logical target. Reconstructing its name under the
+                // parent would erase the unresolved physical destination.
+                if std::fs::symlink_metadata(at).is_ok() {
+                    return None;
+                }
                 missing.push(at.file_name()?.to_os_string());
                 at = at.parent()?;
             }
@@ -110,6 +116,22 @@ mod tests {
                 &project.join("linked/New.php"),
                 Some(&project),
                 &[("App".into(), project.join("linked"))],
+                None
+            ));
+            std::os::unix::fs::symlink(external.join("Missing.php"), project.join("Dangling.php"))
+                .unwrap();
+            assert!(!writable_target(
+                &project.join("Dangling.php"),
+                Some(&project),
+                &[],
+                None
+            ));
+            std::os::unix::fs::symlink(external.join("missing-dir"), project.join("dangling-dir"))
+                .unwrap();
+            assert!(!writable_target(
+                &project.join("dangling-dir/New.php"),
+                Some(&project),
+                &[],
                 None
             ));
             std::fs::write(external.join("Old.php"), "<?php class Old {}\n").unwrap();
