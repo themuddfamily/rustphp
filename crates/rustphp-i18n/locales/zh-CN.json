@@ -3048,5 +3048,9 @@
   "Caret must be inside a complete supported string or heredoc": "插入符必须位于完整且受支持的字符串或 heredoc 内",
   "Language injection requires a PHP or Python string": "语言注入需要 PHP 或 Python 字符串",
   "Language injection requires a PHP string": "语言注入需要 PHP 字符串",
-  "PHP language injection context": "PHP 语言注入上下文"
+  "PHP language injection context": "PHP 语言注入上下文",
+  "Place the caret on a function, method or closure": "请将插入符放在函数、方法或闭包上",
+  "Native PHP call hierarchy is partial; query limits were reached": "原生 PHP 调用层次结构仅包含部分结果；已达到查询限制",
+  "Dynamic or unresolved calls are omitted": "已省略动态调用或未解析的调用",
+  "PHP sources changed; refresh the call hierarchy": "PHP 源代码已更改；请刷新调用层次结构"
 }

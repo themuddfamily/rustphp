@@ -3048,5 +3048,9 @@
   "Caret must be inside a complete supported string or heredoc": "캐럿이 지원되는 완전한 문자열 또는 heredoc 안에 있어야 합니다",
   "Language injection requires a PHP or Python string": "언어 주입에는 PHP 또는 Python 문자열이 필요합니다",
   "Language injection requires a PHP string": "언어 주입에는 PHP 문자열이 필요합니다",
-  "PHP language injection context": "PHP 언어 주입 컨텍스트"
+  "PHP language injection context": "PHP 언어 주입 컨텍스트",
+  "Place the caret on a function, method or closure": "함수, 메서드 또는 클로저에 캐럿을 놓으세요",
+  "Native PHP call hierarchy is partial; query limits were reached": "쿼리 제한에 도달하여 네이티브 PHP 호출 계층 구조가 일부만 표시됩니다",
+  "Dynamic or unresolved calls are omitted": "동적 호출이나 해석되지 않은 호출은 생략됩니다",
+  "PHP sources changed; refresh the call hierarchy": "PHP 소스가 변경되었습니다. 호출 계층 구조를 새로 고치세요"
 }
