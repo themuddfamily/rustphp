@@ -87,14 +87,34 @@ try{
  if(!function_exists('json_decode')||!function_exists('proc_open')||!function_exists('posix_setsid')||!function_exists('posix_kill'))throw new Exception('Container execution requires PHP JSON/proc_open/POSIX support');
  if(posix_getpgrp()!==getmypid()&&@posix_setsid()===-1)throw new Exception('Cannot own container execution process group');$owned=posix_getpgrp()===getmypid();if(!$owned)throw new Exception('Container execution process group was not isolated');
  $line=fgets(STDIN,1048577);if($line===false||strlen($line)>1048576||substr($line,-1)!=="\n")throw new Exception('Invalid container launch frame');$c=json_decode($line,true);if(!is_array($c)||!isset($c['argv'])||!is_array($c['argv'])||count($c['argv'])===0)throw new Exception('Invalid container launch arguments');
+ // Probe only after an authorized execution enters this guard. The shell and
+ // every descendant stay in the owned group; timeout/error kills that group.
+ $environment=isset($c['env'])?$c['env']:array();$ownerFrames='';
+ if(isset($c['probe'])&&$c['probe']!=='none'){
+  if(!function_exists('posix_getpwuid')||!function_exists('posix_geteuid'))throw new Exception('Dev Container user environment probe requires POSIX account lookup');
+  $account=posix_getpwuid(posix_geteuid());$shell=is_array($account)&&isset($account['shell'])?$account['shell']:'';
+  if($shell===''||$shell[0]!=='/'||preg_match('/[\x00-\x1f\x7f]/',$shell))throw new Exception('Cannot determine Dev Container user default shell');
+  $mode=$c['probe'];$flags=$mode==='interactiveShell'?'-ic':($mode==='loginShell'?'-lc':($mode==='loginInteractiveShell'?'-lic':null));if($flags===null)throw new Exception('Invalid Dev Container user environment probe');
+  if(isset($account['dir']))$environment['HOME']=$account['dir'];if(isset($account['name'])){$environment['USER']=$account['name'];$environment['LOGNAME']=$account['name'];}$environment['SHELL']=$shell;
+  $quote=function($text){return "'".str_replace("'","'\"'\"'",$text)."'";};
+  $probeCommand='exec '.$quote($shell).' '.$flags.' '.$quote("printf '\\000RUSTPHP_ENV\\000'; env -0");
+  $child=@proc_open($probeCommand,array(0=>array('pipe','r'),1=>array('pipe','w'),2=>array('pipe','w')),$pipes,isset($c['cwd'])?$c['cwd']:null,$environment);if(!is_resource($child))throw new Exception('Cannot launch Dev Container user environment probe');
+  fclose($pipes[0]);unset($pipes[0]);stream_set_blocking(STDIN,false);stream_set_blocking($pipes[1],false);stream_set_blocking($pipes[2],false);$output='';$total=0;$deadline=microtime(true)+10;$status=null;
+  while(true){$incoming=fread(STDIN,8192);if($incoming===false||($incoming===''&&feof(STDIN)))throw new Exception('Container execution owner disconnected during environment probe');$ownerFrames.=$incoming;if(strlen($ownerFrames)>1048576)throw new Exception('Container input during environment probe exceeds bound');foreach(array(1,2) as $i){$chunk=stream_get_contents($pipes[$i],8192);if($chunk!==false){$total+=strlen($chunk);if($total>1048576)throw new Exception('Dev Container user environment probe exceeds output bound');if($i===1)$output.=$chunk;}}$status=proc_get_status($child);if(!$status['running'])break;if(microtime(true)>$deadline)throw new Exception('Dev Container user environment probe timed out');usleep(10000);}
+  foreach(array(1,2) as $i){$chunk=stream_get_contents($pipes[$i],1048577);if($chunk!==false){$total+=strlen($chunk);if($i===1)$output.=$chunk;}fclose($pipes[$i]);}if($total>1048576)throw new Exception('Dev Container user environment probe exceeds output bound');$pipes=array();proc_close($child);$child=null;
+  if($status['exitcode']!==0)throw new Exception('Dev Container user environment probe failed');
+  $marker="\0RUSTPHP_ENV\0";$at=strrpos($output,$marker);if($at===false)throw new Exception('Dev Container user environment probe returned invalid output');
+  foreach(explode("\0",substr($output,$at+strlen($marker))) as $entry){$eq=strpos($entry,'=');if($eq!==false&&$eq>0)$environment[substr($entry,0,$eq)]=substr($entry,$eq+1);}
+ }
+ if(isset($c['remote_env']))foreach($c['remote_env'] as $key=>$value){if($value===null)unset($environment[$key]);else $environment[$key]=$value;}
  $words=array();foreach($c['argv'] as $arg){if(!is_string($arg)||strpos($arg,"\0")!==false)throw new Exception('Invalid container command argument');$words[]="'".str_replace("'", "'\"'\"'", $arg)."'";}
- $child=@proc_open('exec '.implode(' ',$words),array(0=>array('pipe','r'),1=>array('pipe','w'),2=>array('pipe','w')),$pipes,isset($c['cwd'])?$c['cwd']:null,isset($c['env'])?$c['env']:null);if(!is_resource($child))throw new Exception('Cannot launch the owned container process');
- foreach($pipes as $pipe)stream_set_blocking($pipe,false);stream_set_blocking(STDIN,false);$buffer='';$input='';$eof=false;$lease=microtime(true);$exit=null;
+ $child=@proc_open('exec '.implode(' ',$words),array(0=>array('pipe','r'),1=>array('pipe','w'),2=>array('pipe','w')),$pipes,isset($c['cwd'])?$c['cwd']:null,$environment);if(!is_resource($child))throw new Exception('Cannot launch the owned container process');
+ foreach($pipes as $pipe)stream_set_blocking($pipe,false);stream_set_blocking(STDIN,false);$buffer=$ownerFrames;$input='';$eof=false;$lease=microtime(true);$exit=null;
  while(true){
   $s=proc_get_status($child);if(!$s['running']){$exit=$s['exitcode']>=0?$s['exitcode']:(!empty($s['signaled'])?128+(int)$s['termsig']:125);foreach(array(1,2) as $i){for($j=0;$j<128;$j++){$out=stream_get_contents($pipes[$i],8192);if($out===false||$out==='')break;$send($i===1?'stdout':'stderr',bin2hex($out));}}break;}
   if(microtime(true)-$lease>15)throw new Exception('Container execution owner lease expired');
   $read=array(STDIN);foreach(array(1,2) as $i)if(!feof($pipes[$i]))$read[]=$pipes[$i];$write=$input!==''&&isset($pipes[0])?array($pipes[0]):array();$except=array();if(@stream_select($read,$write,$except,0,200000)===false)throw new Exception('Container execution channel failed');
-  foreach($read as $pipe){if($pipe===STDIN){$chunk=fread(STDIN,8192);if($chunk===false||($chunk===''&&feof(STDIN)))throw new Exception('Container execution owner disconnected');$buffer.=$chunk;if(strlen($buffer)>32768)throw new Exception('Container input frame exceeds bound');while(($at=strpos($buffer,"\n"))!==false){$frame=json_decode(substr($buffer,0,$at),true);$buffer=substr($buffer,$at+1);if(!is_array($frame)||!isset($frame['kind']))throw new Exception('Invalid container input frame');$lease=microtime(true);if($frame['kind']==='input'){$decoded=@hex2bin($frame['data']);if($decoded===false||$eof||strlen($input)+strlen($decoded)>65536)throw new Exception('Container input exceeds bound');$input.=$decoded;}elseif($frame['kind']==='eof'){$eof=true;}elseif($frame['kind']!=='heartbeat')throw new Exception('Unknown container input frame');}}else{$out=fread($pipe,8192);if($out!==false&&$out!=='')$send($pipe===$pipes[1]?'stdout':'stderr',bin2hex($out));}}
+  foreach($read as $pipe){if($pipe===STDIN){$chunk=fread(STDIN,8192);if($chunk===false||($chunk===''&&feof(STDIN)))throw new Exception('Container execution owner disconnected');$buffer.=$chunk;if(strlen($buffer)>1048576)throw new Exception('Container input frame exceeds bound');while(($at=strpos($buffer,"\n"))!==false){$frame=json_decode(substr($buffer,0,$at),true);$buffer=substr($buffer,$at+1);if(!is_array($frame)||!isset($frame['kind']))throw new Exception('Invalid container input frame');$lease=microtime(true);if($frame['kind']==='input'){$decoded=@hex2bin($frame['data']);if($decoded===false||$eof||strlen($input)+strlen($decoded)>65536)throw new Exception('Container input exceeds bound');$input.=$decoded;}elseif($frame['kind']==='eof'){$eof=true;}elseif($frame['kind']!=='heartbeat')throw new Exception('Unknown container input frame');}}else{$out=fread($pipe,8192);if($out!==false&&$out!=='')$send($pipe===$pipes[1]?'stdout':'stderr',bin2hex($out));}}
   if($input!==''&&$write){$n=@fwrite($pipes[0],$input);if($n===false)throw new Exception('Container input write failed');$input=substr($input,$n);}if($eof&&$input===''&&isset($pipes[0])){fclose($pipes[0]);unset($pipes[0]);}
  }
  $send('exit',(string)max(0,(int)$exit));
@@ -152,8 +172,21 @@ fn helper(spec: Launch) -> Result<i32, String> {
                 .map(|(key, value)| (key.into(), value.into()))
         })
         .collect();
+    let remote_env = spec
+        .target
+        .devcontainer_environment
+        .as_ref()
+        .map(|settings| settings.resolve(&spec.target, &env, |name| std::env::var(name).ok()))
+        .transpose()?
+        .unwrap_or_default();
+    let probe = spec
+        .target
+        .devcontainer_environment
+        .as_ref()
+        .map(|settings| settings.user_env_probe.as_str())
+        .unwrap_or("none");
     let config =
-        serde_json::to_vec(&serde_json::json!({"argv":spec.argv,"cwd":spec.cwd,"env":env}))
+        serde_json::to_vec(&serde_json::json!({"argv":spec.argv,"cwd":spec.cwd,"env":env,"remote_env":remote_env,"probe":probe}))
             .map_err(|_| "Cannot encode container input")?;
     if config.len() > 1048576 {
         return Err("Container launch environment exceeds 1 MiB".into());
@@ -366,6 +399,7 @@ mod tests {
             workspace_root: "/app".into(),
             workspace_local: "/project".into(),
             control_php: "php".into(),
+            devcontainer_environment: None,
         }
     }
     #[test]
@@ -403,6 +437,42 @@ mod tests {
         assert!(!GUARD.contains("docker stop"));
         assert!(!GUARD.contains("docker rm"));
         assert!(!GUARD.contains("??"));
+    }
+    #[test]
+    fn devcontainer_probe_is_bounded_owned_and_keeps_explicit_environment_last() {
+        assert!(GUARD.contains("posix_getpwuid(posix_geteuid())"));
+        assert!(GUARD.contains("microtime(true)+10"));
+        assert!(GUARD.contains("$total>1048576"));
+        assert!(GUARD.contains("owner disconnected during environment probe"));
+        assert!(GUARD.contains("$buffer=$ownerFrames"));
+        assert!(
+            GUARD.find("$c['remote_env']").unwrap()
+                < GUARD
+                    .find("Cannot launch the owned container process")
+                    .unwrap()
+        );
+        let target = target();
+        let (environment, _) = super::super::devcontainer_environment::Environment::from_layers(&[
+            serde_json::json!({"remoteEnv":{"PATH":"${containerEnv:PATH}:/tools", "TOKEN":"${localEnv:TOKEN:missing}", "WORK":"${containerWorkspaceFolder}","REMOVE":null},"userEnvProbe":"none"})
+        ]).unwrap();
+        let values = environment
+            .resolve(&target, &[("PATH".into(), "/bin".into())].into(), |name| {
+                (name == "TOKEN").then(|| "not-persisted".into())
+            })
+            .unwrap();
+        assert_eq!(values["PATH"].as_deref(), Some("/bin:/tools"));
+        assert_eq!(values["TOKEN"].as_deref(), Some("not-persisted"));
+        assert_eq!(values["WORK"].as_deref(), Some("/app"));
+        assert_eq!(values["REMOVE"], None);
+        assert!(!serde_json::to_string(&environment)
+            .unwrap()
+            .contains("not-persisted"));
+        let bad = super::super::devcontainer_environment::Environment::from_layers(&[
+            serde_json::json!({"remoteEnv":{"X":"${unknown:VALUE}"}}),
+        ])
+        .unwrap()
+        .0;
+        assert!(bad.resolve(&target, &Default::default(), |_| None).is_err());
     }
     #[test]
     fn binary_frames_roundtrip_and_reject_unbounded_or_invalid_data() {

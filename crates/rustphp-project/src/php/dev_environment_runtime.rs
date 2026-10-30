@@ -267,6 +267,7 @@ pub fn candidates(
                 .as_str()
                 .filter(|user| !user.is_empty())
                 .map(str::to_string);
+            let mut execution_environment = None;
             let service = match environment.kind {
                 DevEnvironmentKind::Sail => continue,
                 DevEnvironmentKind::Ddev => {
@@ -316,27 +317,32 @@ pub fn candidates(
                     if !config_path.is_some_and(|path| same_path(&path, &environment.config)) {
                         continue;
                     }
-                    if let Some(metadata) = labels["devcontainer.metadata"]
-                        .as_str()
-                        .filter(|metadata| metadata.len() <= 65536)
-                    {
-                        if let Ok(metadata) = serde_json::from_str::<serde_json::Value>(metadata) {
-                            for item in metadata.as_array().into_iter().flatten() {
-                                if let Some(value) = item["remoteUser"].as_str() {
-                                    user = Some(value.into());
-                                }
-                            }
+                    let mut layers = Vec::new();
+                    if let Some(metadata) = labels["devcontainer.metadata"].as_str() {
+                        if metadata.len() > 65536 {
+                            return Err("Dev Container metadata exceeds bounds".into());
+                        }
+                        let metadata: serde_json::Value = serde_json::from_str(metadata)
+                            .map_err(|_| "Invalid Dev Container metadata")?;
+                        match metadata {
+                            serde_json::Value::Array(items) => layers.extend(items),
+                            serde_json::Value::Object(_) => layers.push(metadata),
+                            _ => return Err("Invalid Dev Container metadata".into()),
                         }
                     }
                     let text = super::dev_environments::read_configuration(&environment.config)
                         .ok_or("Cannot read bounded Dev Container configuration")?;
                     let config = jsonc(&text)?;
-                    if let Some(value) = config["remoteUser"].as_str() {
+                    layers.push(config.clone());
+                    let (settings, selected_user) =
+                        super::devcontainer_environment::Environment::from_layers(&layers)?;
+                    if let Some(value) = selected_user {
                         if value.contains("${") {
-                            return Err("Resolve the Dev Container remoteUser explicitly in CLI Interpreters".into());
+                            return Err("Resolve the Dev Container execution user explicitly in CLI Interpreters".into());
                         }
-                        user = Some(value.into());
+                        user = Some(value);
                     }
+                    execution_environment = Some(settings);
                     if let Some(folder) = config["workspaceFolder"].as_str() {
                         let folder = expand_workspace(folder, root, &mapped)?;
                         if !(folder == mapped || folder.starts_with(&format!("{mapped}/"))) {
@@ -361,6 +367,7 @@ pub fn candidates(
                 workspace_root: mapped.clone(),
                 workspace_local: root.to_path_buf(),
                 control_php: "php".into(),
+                devcontainer_environment: execution_environment,
             };
             target.validate()?;
             let mut interpreter = PhpInterpreter::remote(
@@ -492,6 +499,18 @@ mod tests {
             };
             assert_eq!(target.container_id, "a".repeat(64));
             assert_eq!(target.workspace_root, "/workspace");
+            if kind == DevEnvironmentKind::DevContainer {
+                assert_eq!(
+                    target
+                        .devcontainer_environment
+                        .as_ref()
+                        .unwrap()
+                        .user_env_probe,
+                    "loginInteractiveShell"
+                );
+            } else {
+                assert!(target.devcontainer_environment.is_none());
+            }
             assert_eq!(
                 target.user.as_deref(),
                 Some(match kind {

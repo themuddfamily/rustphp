@@ -654,6 +654,7 @@ mod existing_container_planning_tests {
             workspace_root: "/app".into(),
             workspace_local: "/project".into(),
             control_php: "php".into(),
+            devcontainer_environment: None,
         };
         let interpreter =
             PhpInterpreter::remote("existing", PhpTarget::ContainerExec(target), "php");

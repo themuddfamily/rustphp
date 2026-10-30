@@ -429,9 +429,14 @@ pub struct ContainerExecTarget {
     pub workspace_root: String,
     pub workspace_local: PathBuf,
     pub control_php: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub devcontainer_environment: Option<super::devcontainer_environment::Environment>,
 }
 impl ContainerExecTarget {
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(environment) = &self.devcontainer_environment {
+            environment.validate()?;
+        }
         if self.container_id.len() != 64
             || !self
                 .container_id

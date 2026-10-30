@@ -6,6 +6,7 @@ pub mod container_exec;
 pub mod credentials;
 pub mod dev_environment_runtime;
 pub mod dev_environments;
+pub mod devcontainer_environment;
 pub mod discovery;
 pub mod language_level;
 pub mod model;
