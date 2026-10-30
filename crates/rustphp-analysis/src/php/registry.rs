@@ -28,6 +28,8 @@ pub const UNDEFINED_CONSTANT: &str = "PhpUndefinedConstantInspection";
 pub const UNDEFINED_METHOD: &str = "PhpUndefinedMethodInspection";
 pub const UNDEFINED_FIELD: &str = "PhpUndefinedFieldInspection";
 pub const UNDEFINED_VARIABLE: &str = "PhpUndefinedVariableInspection";
+pub const POSSIBLY_UNDEFINED_VARIABLE: &str = "PhpPossiblyUndefinedVariableInspection";
+pub const UNDEFINED_GOTO_LABEL: &str = "PhpUndefinedGotoLabelInspection";
 pub const MULTIPLE_CLASS_DECLARATIONS: &str = "PhpMultipleClassDeclarationsInspection";
 pub const ARGUMENT_COUNT: &str = "PhpParamsInspection";
 pub const VOID_RESULT_USED: &str = "PhpVoidFunctionResultUsedInspection";
@@ -143,7 +145,11 @@ pub static PHP_REGISTRY: &[Inspection] = &[
     php!("PhpUndefinedFieldInspection", "Undefined field", "PHP|Undefined symbols", Warning,
         "<p>Reports reading a property of a value of a known class type that the class hierarchy does not declare (also through <code>@property</code>), when no <code>__get</code> handles it.</p>"),
     php!("PhpUndefinedVariableInspection", "Undefined variable", "PHP|Undefined symbols", Error,
-        "<p>Reports a variable that is read in a function but never assigned, passed in, imported with <code>use</code>/<code>global</code>/<code>static</code> or created by reference there. Functions using <code>extract()</code>, <code>$$name</code>, <code>include</code> or <code>get_defined_vars()</code> are skipped.</p>"),
+        "<p>Reports a variable read before a binding is established in its current function context. Quiet reads and unresolved dynamic symbol-table effects are treated conservatively.</p>"),
+    php!("PhpPossiblyUndefinedVariableInspection", "Possibly undefined variable", "PHP|Undefined symbols", Warning,
+        "<p>Reports a variable read whose binding is established on only some incoming control-flow paths.</p>"),
+    php!("PhpUndefinedGotoLabelInspection", "Undefined goto label", "PHP|Undefined symbols", Error,
+        "<p>Reports a goto whose case-sensitive target label is absent from the same file and function context.</p>"),
     php!("PhpMultipleClassDeclarationsInspection", "Multiple class declarations", "PHP|Undefined symbols", WeakWarning,
         "<p>Reports a project class whose name another project file declares as well; navigation and analysis may pick either.</p>"),
     php!("PhpParamsInspection", "Invalid argument count", "PHP|Type compatibility", Error,
