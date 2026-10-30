@@ -2998,5 +2998,20 @@
   "Go to super method": "スーパーメソッドへ移動",
   "Go to implementations": "実装へ移動",
   "Open code review comment": "コードレビューのコメントを開く",
-  "Show context actions": "コンテキストアクションの表示"
+  "Show context actions": "コンテキストアクションの表示",
+  "Open a project to configure Twig.": "Twig を設定するにはプロジェクトを開いてください。",
+  "Twig native intelligence": "Twig のネイティブコード解析",
+  "Template roots and namespaces come from Symfony configuration and statically resolved Twig loaders.": "テンプレートのルートと名前空間は、Symfony の設定と静的に解決された Twig ローダーから取得します。",
+  "The environment override selects which source configuration is used for completion and navigation. It does not change or run the application.": "環境の上書き設定では、補完とナビゲーションに使用するソース設定を選択します。アプリケーションの変更や実行は行いません。",
+  "Environment override": "環境の上書き",
+  "Automatic from project configuration": "プロジェクト設定から自動選択",
+  "Leave empty to follow captured APP_ENV values. Conflicting environment configurations remain unresolved when no environment is known.": "取得した APP_ENV の値を使用するには空欄にしてください。環境が不明な場合、競合する環境設定は未解決のままになります。",
+  "Save the open Twig settings document before using this page.": "このページを使用する前に、開いている Twig 設定ドキュメントを保存してください。",
+  "Save Twig settings": "Twig 設定を保存",
+  "Reload Twig settings": "Twig 設定を再読み込み",
+  "Project configuration": "プロジェクト設定",
+  "Open Twig settings file": "Twig 設定ファイルを開く",
+  "Twig code style…": "Twig コードスタイル…",
+  "Twig settings saved.": "Twig 設定を保存しました。",
+  "Unreachable project declaration": "到達不能なプロジェクト宣言"
 }

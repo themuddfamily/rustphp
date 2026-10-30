@@ -3012,5 +3012,20 @@
   "Go to super method": "Gehe zu Supermethode",
   "Go to implementations": "Zu Implementierungen",
   "Open code review comment": "Code-Review-Kommentar öffnen",
-  "Show context actions": "Kontextaktionen anzeigen"
+  "Show context actions": "Kontextaktionen anzeigen",
+  "Open a project to configure Twig.": "Öffnen Sie ein Projekt, um Twig zu konfigurieren.",
+  "Twig native intelligence": "Native Twig-Codeanalyse",
+  "Template roots and namespaces come from Symfony configuration and statically resolved Twig loaders.": "Template-Stammverzeichnisse und Namespaces werden aus der Symfony-Konfiguration und statisch aufgelösten Twig-Loadern ermittelt.",
+  "The environment override selects which source configuration is used for completion and navigation. It does not change or run the application.": "Die Umgebungsüberschreibung legt fest, welche Quellkonfiguration für Vervollständigung und Navigation verwendet wird. Sie verändert die Anwendung nicht und führt sie nicht aus.",
+  "Environment override": "Umgebung überschreiben",
+  "Automatic from project configuration": "Automatisch aus der Projektkonfiguration",
+  "Leave empty to follow captured APP_ENV values. Conflicting environment configurations remain unresolved when no environment is known.": "Leer lassen, um die erfassten APP_ENV-Werte zu verwenden. Widersprüchliche Umgebungskonfigurationen bleiben unaufgelöst, wenn keine Umgebung bekannt ist.",
+  "Save the open Twig settings document before using this page.": "Speichern Sie das geöffnete Twig-Einstellungsdokument, bevor Sie diese Seite verwenden.",
+  "Save Twig settings": "Twig-Einstellungen speichern",
+  "Reload Twig settings": "Twig-Einstellungen neu laden",
+  "Project configuration": "Projektkonfiguration",
+  "Open Twig settings file": "Twig-Einstellungsdatei öffnen",
+  "Twig code style…": "Twig-Codestil…",
+  "Twig settings saved.": "Twig-Einstellungen gespeichert.",
+  "Unreachable project declaration": "Nicht erreichbare Projektdeklaration"
 }

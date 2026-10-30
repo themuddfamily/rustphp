@@ -3026,5 +3026,20 @@
   "Go to super method": "Ir al supermétodo",
   "Go to implementations": "Ir a las implementaciones",
   "Open code review comment": "Abrir comentario de revisión de código",
-  "Show context actions": "Mostrar acciones contextuales"
+  "Show context actions": "Mostrar acciones contextuales",
+  "Open a project to configure Twig.": "Abra un proyecto para configurar Twig.",
+  "Twig native intelligence": "Análisis de código nativo de Twig",
+  "Template roots and namespaces come from Symfony configuration and statically resolved Twig loaders.": "Las raíces y los espacios de nombres de las plantillas se obtienen de la configuración de Symfony y de los cargadores de Twig resueltos estáticamente.",
+  "The environment override selects which source configuration is used for completion and navigation. It does not change or run the application.": "La sustitución del entorno selecciona la configuración fuente usada para completar código y navegar. No modifica ni ejecuta la aplicación.",
+  "Environment override": "Sustituir entorno",
+  "Automatic from project configuration": "Automático desde la configuración del proyecto",
+  "Leave empty to follow captured APP_ENV values. Conflicting environment configurations remain unresolved when no environment is known.": "Déjelo vacío para usar los valores de APP_ENV capturados. Las configuraciones de entorno en conflicto quedan sin resolver si no se conoce el entorno.",
+  "Save the open Twig settings document before using this page.": "Guarde el documento de configuración de Twig abierto antes de usar esta página.",
+  "Save Twig settings": "Guardar configuración de Twig",
+  "Reload Twig settings": "Recargar configuración de Twig",
+  "Project configuration": "Configuración del proyecto",
+  "Open Twig settings file": "Abrir archivo de configuración de Twig",
+  "Twig code style…": "Estilo de código de Twig…",
+  "Twig settings saved.": "Configuración de Twig guardada.",
+  "Unreachable project declaration": "Declaración de proyecto inalcanzable"
 }
