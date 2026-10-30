@@ -223,10 +223,21 @@ impl IdeApp {
         }
         let mut template_overlays = BTreeMap::new();
         let (mut configs, config_complete) = read_configs(&root);
+        let settings_path = rustphp_project::php::twig::TwigSettings::path(&root);
+        let mut twig_settings = rustphp_project::php::twig::TwigSettings::read(&root);
         for tab in &self.tabs {
             let Some(path) = &tab.state.path else {
                 continue;
             };
+            if path == &settings_path {
+                twig_settings = if usize::from(tab.state.doc.len())
+                    > rustphp_project::php::twig::MAX_SETTINGS_BYTES
+                {
+                    Err("Twig settings exceed 64 KiB".into())
+                } else {
+                    rustphp_project::php::twig::TwigSettings::parse(&tab.state.doc.text())
+                };
+            }
             if usize::from(tab.state.doc.len()) > 2 * 1024 * 1024 {
                 continue;
             }
@@ -261,10 +272,13 @@ impl IdeApp {
             db: &db,
             php_files: &php_files,
             configs: &configs,
-            environment: None,
+            environment: twig_settings
+                .as_ref()
+                .ok()
+                .and_then(|s| s.environment.as_deref()),
             cancellation: None,
         });
-        if !config_complete {
+        if !config_complete || twig_settings.is_err() {
             loader.mark_incomplete();
         }
         if loader.configured {
@@ -531,5 +545,101 @@ mod loader_tests {
             std::fs::read_to_string(root.join("config/packages/twig.yaml")).unwrap(),
             "twig:\n  paths: {admin: Admin}\n"
         );
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+    use rustphp_project::php::twig::TwigSettings;
+    #[test]
+    fn saved_and_unsaved_environment_overrides_select_real_loader_roots_and_invalid_overlay_fails_closed(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for path in ["templates", "dev", "prod", "config/packages"] {
+            std::fs::create_dir_all(root.join(path)).unwrap();
+        }
+        std::fs::write(root.join("dev/card.twig"), "dev").unwrap();
+        std::fs::write(root.join("prod/card.twig"), "prod").unwrap();
+        let host = "{% include '@Area/card.twig' %}";
+        let view = root.join("templates/page.twig");
+        std::fs::write(&view, host).unwrap();
+        std::fs::write(root.join("config/packages/twig.yaml"),"when@dev:\n  twig:\n    paths: {dev: Area}\nwhen@prod:\n  twig:\n    paths: {prod: Area}\n").unwrap();
+        let baseline = TwigSettings {
+            environment: Some("dev".into()),
+            ..Default::default()
+        }
+        .save_checked(root, None)
+        .unwrap();
+        let mut settings = Settings::default();
+        settings.php_language_server.automatic = false;
+        settings.php_language_server.engine = rustphp_settings::php_language_server::Engine::Native;
+        let mut app = IdeApp::new(settings, Some(root.into()));
+        app.open_file(&view);
+        let i = app.active.unwrap();
+        let snapshot = app.twig_snapshot(i).unwrap();
+        assert_eq!(
+            snapshot
+                .loader
+                .resolve("@Area/card.twig", &snapshot.templates)
+                .unwrap()
+                .0,
+            root.join("dev/card.twig")
+        );
+        let path = TwigSettings::path(root);
+        app.open_file(&path);
+        let json = app.active.unwrap();
+        app.tabs[json].state.doc = rustphp_text::Document::new("{\"environment\":\"prod\"}");
+        let snapshot = app.twig_snapshot(i).unwrap();
+        assert_eq!(
+            snapshot
+                .loader
+                .resolve("@Area/card.twig", &snapshot.templates)
+                .unwrap()
+                .0,
+            root.join("prod/card.twig")
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), baseline);
+        app.tabs[json].state.doc = rustphp_text::Document::new("{\"environment\":\"../dev\"}");
+        let snapshot = app.twig_snapshot(i).unwrap();
+        assert!(snapshot.loader.configured);
+        assert!(snapshot
+            .loader
+            .resolve("@Area/card.twig", &snapshot.templates)
+            .is_none());
+        assert!(snapshot.loader.all_roots().is_empty());
+    }
+    #[test]
+    fn absent_override_preserves_automatic_captured_app_env_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for path in ["templates", "dev", "config/packages"] {
+            std::fs::create_dir_all(root.join(path)).unwrap();
+        }
+        std::fs::write(root.join("dev/card.twig"), "dev").unwrap();
+        std::fs::write(root.join(".env"), "APP_ENV=dev\n").unwrap();
+        std::fs::write(
+            root.join("config/packages/twig.yaml"),
+            "when@dev:\n  twig:\n    paths: {dev: Area}\n",
+        )
+        .unwrap();
+        let view = root.join("templates/page.twig");
+        std::fs::write(&view, "{% include '@Area/card.twig' %}").unwrap();
+        let mut settings = Settings::default();
+        settings.php_language_server.automatic = false;
+        let mut app = IdeApp::new(settings, Some(root.into()));
+        app.open_file(&view);
+        let i = app.active.unwrap();
+        let snapshot = app.twig_snapshot(i).unwrap();
+        assert_eq!(
+            snapshot
+                .loader
+                .resolve("@Area/card.twig", &snapshot.templates)
+                .unwrap()
+                .0,
+            root.join("dev/card.twig")
+        );
+        assert!(!TwigSettings::path(root).exists());
     }
 }
