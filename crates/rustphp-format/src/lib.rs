@@ -49,6 +49,7 @@ pub mod fragments;
 pub mod imports;
 pub mod php;
 pub mod php_preview;
+pub mod template;
 #[cfg(feature = "python")]
 pub mod python_style;
 pub mod style_policy;

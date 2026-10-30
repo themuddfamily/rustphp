@@ -1,4 +1,6 @@
 //! Code Style scheme management and shared formatter preferences.
+#[path = "template_code_style_ui.rs"]
+mod templates;
 use super::*;
 use crate::a11y::AccessibleCombo;
 use rustphp_settings::code_style_schemes::Scheme;
@@ -198,6 +200,8 @@ impl IdeApp {
         ui.horizontal(|ui| {
             for language in [
                 "Python",
+                "Blade",
+                "Twig",
                 "JSON",
                 "YAML",
                 "HTML",
@@ -213,6 +217,10 @@ impl IdeApp {
             }
         });
         let language = self.settings_ui.code_style.language.clone();
+        if matches!(language.as_str(), "Blade" | "Twig") {
+            self.template_code_style_page(ui, &language);
+            return false;
+        }
         if language == "Python" {
             return true;
         }

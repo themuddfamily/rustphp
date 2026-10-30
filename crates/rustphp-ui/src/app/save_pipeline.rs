@@ -315,6 +315,28 @@ impl IdeApp {
                 }
             }
         }
+        if transforms_allowed
+            && style.format_on_save
+            && matches!(tab.state.language, Language::Blade | Language::Twig)
+        {
+            let source = candidate.text();
+            let range = (!style.format_whole_file_on_save && carets[0].has_selection())
+                .then(|| carets[0].range());
+            let edits = self
+                .template_candidate_edits(&source, Some(&path), tab.state.language, range)
+                .map_err(anyhow::Error::msg)?;
+            if !edits.is_empty() {
+                stage(
+                    &mut candidate,
+                    &mut carets,
+                    &mut stages,
+                    edits
+                        .into_iter()
+                        .map(|e| Edit::replace(e.range, e.text))
+                        .collect(),
+                )?;
+            }
+        }
         // PHP uses its native formatter; the Python candidate path below is
         // available only when the optional Python subsystem is enabled.
         if transforms_allowed && style.format_on_save && tab.state.language == Language::Php {
