@@ -2987,5 +2987,6 @@
   "Trust the project before running Doctrine migrations": "Accordez votre confiance au projet avant d’exécuter les migrations Doctrine",
   "Unknown nullability": "Nullabilité inconnue",
   "Use cached database schemas for Eloquent": "Utiliser les schémas de base de données en cache pour Eloquent",
-  "Uses cached introspection only. Refresh the database catalog to update types.": "Utilise uniquement l’introspection en cache. Actualisez le catalogue de la base de données pour mettre à jour les types."
+  "Uses cached introspection only. Refresh the database catalog to update types.": "Utilise uniquement l’introspection en cache. Actualisez le catalogue de la base de données pour mettre à jour les types.",
+  "Select a namespace to use unqualified table names.": "Sélectionnez un espace de noms pour utiliser des noms de table non qualifiés."
 }

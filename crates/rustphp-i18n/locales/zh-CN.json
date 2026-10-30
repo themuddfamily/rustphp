@@ -2959,5 +2959,6 @@
   "Trust the project before running Doctrine migrations": "请先信任此项目，再运行 Doctrine 迁移",
   "Unknown nullability": "可空性未知",
   "Use cached database schemas for Eloquent": "为 Eloquent 使用缓存的数据库架构",
-  "Uses cached introspection only. Refresh the database catalog to update types.": "仅使用缓存的内省信息。请刷新数据库目录以更新类型。"
+  "Uses cached introspection only. Refresh the database catalog to update types.": "仅使用缓存的内省信息。请刷新数据库目录以更新类型。",
+  "Select a namespace to use unqualified table names.": "选择命名空间以使用不带限定的表名。"
 }
