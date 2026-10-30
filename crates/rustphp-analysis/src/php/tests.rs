@@ -4,7 +4,7 @@
 //! line; `RUSTPHP_UPDATE_GOLDEN=1` rewrites them). `clean.php` must have none.
 
 use super::*;
-use rustphp_semantic::php::MemorySource;
+use rustphp_semantic::php::{MemorySource, PhpSource};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -24,17 +24,105 @@ fn stub_dir() -> &'static Path {
     })
 }
 
+// The fixture owns these exact inserted texts, so stub provenance is explicit
+// rather than inferred from a directory spelling (including project overrides).
+struct FixtureSource {
+    source: MemorySource,
+    project_paths: std::collections::BTreeSet<PathBuf>,
+}
+impl rustphp_semantic::php::PhpSource for FixtureSource {
+    fn origin(&self, path: &Path) -> Option<rustphp_semantic::php::db::SymbolScope> {
+        self.source.read(path)?;
+        Some(if self.project_paths.contains(path) {
+            rustphp_semantic::php::db::SymbolScope::Project
+        } else {
+            rustphp_semantic::php::db::SymbolScope::Runtime
+        })
+    }
+    fn class_files(&self, fqn: &str) -> Vec<PathBuf> {
+        self.source.class_files(fqn)
+    }
+    fn function_files(&self, fqn: &str) -> Vec<PathBuf> {
+        self.source.function_files(fqn)
+    }
+    fn constant_files(&self, fqn: &str) -> Vec<PathBuf> {
+        self.source.constant_files(fqn)
+    }
+    fn namespace_files(
+        &self,
+        namespace: &str,
+    ) -> Option<rustphp_semantic::php::db::NamespaceFiles> {
+        self.source.namespace_files(namespace)
+    }
+    fn read(&self, path: &Path) -> Option<Arc<str>> {
+        self.source.read(path)
+    }
+    fn symbols(&self, first: &str, limit: usize) -> Vec<rustphp_semantic::php::db::SymbolEntry> {
+        self.source.symbols(first, limit)
+    }
+    fn direct_subtypes(&self, fqn: &str) -> Vec<String> {
+        self.source.direct_subtypes(fqn)
+    }
+    fn meta_files(&self) -> Vec<PathBuf> {
+        self.source.meta_files()
+    }
+}
+
 fn db_with(files: &[(PathBuf, String)]) -> PhpDb {
     let source = MemorySource::new();
     for dir in [
-        "Core", "standard", "SPL", "date", "pcre", "json", "random", "curl",
+        "Core", "standard", "SPL", "date", "pcre", "json", "random", "curl", "mbstring",
     ] {
         source.insert_dir(&stub_dir().join(dir));
     }
     for (path, text) in files {
         source.insert(path.clone(), text);
     }
-    PhpDb::new(Arc::new(source))
+    PhpDb::new(Arc::new(FixtureSource {
+        source,
+        project_paths: files.iter().map(|(path, _)| path.clone()).collect(),
+    }))
+}
+
+#[test]
+fn deprecation_fixture_provenance_and_replacement_targets_are_explicit() {
+    use rustphp_semantic::php::db::SymbolScope;
+    let path = PathBuf::from("/project/deprecated.php");
+    let source = "<?php utf8_encode('value');";
+    let db = db_with(&[(path.clone(), source.into())]);
+    let deprecated = db.first_function(&["utf8_encode".into()]).unwrap();
+    assert_eq!(
+        db.source().origin(&deprecated.location.path),
+        Some(SymbolScope::Runtime)
+    );
+    assert!(db.first_function(&["mb_convert_encoding".into()]).is_some());
+    let problems = inspect_with(
+        &db,
+        &path,
+        &Options {
+            level: Some((8, 4)),
+            ..Default::default()
+        },
+    );
+    let problem = problems
+        .iter()
+        .find(|p| p.diagnostic.code == DEPRECATED)
+        .unwrap();
+    assert!(problem.diagnostic.message.contains("since PHP 8.2"));
+    assert!(problem.fixes.iter().any(|fix| fix
+        .edits
+        .iter()
+        .any(|(_, value)| value == "\\mb_convert_encoding('value', 'UTF-8', 'ISO-8859-1')")));
+
+    let override_path = deprecated.location.path;
+    let overridden = db_with(&[(
+        override_path.clone(),
+        "<?php function utf8_encode($value) {}".into(),
+    )]);
+    assert_eq!(
+        overridden.source().origin(&override_path),
+        Some(SymbolScope::Project)
+    );
 }
 
 fn render(text: &str, problems: &[Problem]) -> String {
