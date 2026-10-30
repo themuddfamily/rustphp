@@ -69,6 +69,10 @@ class LanguageGateTests(unittest.TestCase):
             (root / "linked.php").symlink_to(root / "example.py")
             with self.assertRaises(ValueError):
                 quality.admitted_corpus(str(root))
+            # Isolate the empty-component contract from the independently
+            # invalid corpus above: the first declared root must be valid.
+            (root / "valid.php").write_text("<?php $value = 1;\n", encoding="utf-8")
+            self.assertEqual(quality.admitted_corpus(str(root)), [str(root)])
             with self.assertRaisesRegex(ValueError, "empty corpus path component"):
                 quality.admitted_corpus(str(root) + os.pathsep)
 
