@@ -152,7 +152,9 @@ pub struct PhpIndex {
     by_fqn: FxHashMap<String, Vec<(u32, u32)>>,
 }
 
-const FORMAT: &str = "rustphp-php-index-7";
+// Earlier readers could persist only the supported subset of an archive
+// (e.g. omit bzip2 entries). Those caches must not hide newly supported PHP.
+const FORMAT: &str = "rustphp-php-index-8";
 
 fn key(symbol: &PhpSymbol) -> String {
     match symbol.kind {
