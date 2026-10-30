@@ -1,6 +1,8 @@
 //! Magento 2 and Joomla! (roadmap §8.3, *opt*): detection, Magento module
 //! structure, and class references in `di.xml` / `events.xml` / layout XML
 //! (preferences, plugins, types, virtual types, observers, object arguments).
+pub mod di;
+
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
