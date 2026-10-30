@@ -586,7 +586,9 @@ fn decoded_php_tokens(tokens: &Value) -> Vec<(u32, u32, u32, u32, u32)> {
     tokens["data"]
         .as_array()
         .unwrap()
-        .chunks_exact(5)
+        .as_chunks::<5>()
+        .0
+        .iter()
         .map(|token| {
             let delta = token[0].as_u64().unwrap() as u32;
             line += delta;

@@ -618,9 +618,18 @@ fn handle_inner(
                 json!({"position": index.position(h.offset, enc), "label": h.label, "kind": if parameter { 2 } else { 1 }, "paddingRight": parameter})
             }).collect::<Vec<_>>()))
         }
-        "textDocument/codeAction" => {
-            code_actions(state, docs, &db, &path, &index, enc, params, cancellation)
-        }
+        "textDocument/codeAction" => code_actions(
+            state,
+            docs,
+            &db,
+            CodeActionRequest {
+                path: &path,
+                index: &index,
+                enc,
+                params,
+                cancellation,
+            },
+        ),
         // Python-only features have no PHP counterpart yet: empty answers.
         "textDocument/foldingRange"
         | "textDocument/selectionRange"
@@ -816,16 +825,28 @@ pub fn workspace_symbols(
     json!(out)
 }
 
+/// Immutable source coordinates and task cancellation for a code-action request.
+struct CodeActionRequest<'a> {
+    path: &'a Path,
+    index: &'a LineIndex,
+    enc: Encoding,
+    params: &'a Value,
+    cancellation: Option<&'a rustphp_core::CancellationToken>,
+}
+
 fn code_actions(
     state: &PhpState,
     docs: &HashMap<PathBuf, Doc>,
     db: &PhpDb,
-    path: &Path,
-    index: &LineIndex,
-    enc: Encoding,
-    params: &Value,
-    cancellation: Option<&rustphp_core::CancellationToken>,
+    request: CodeActionRequest<'_>,
 ) -> HResult<Value> {
+    let CodeActionRequest {
+        path,
+        index,
+        enc,
+        params,
+        cancellation,
+    } = request;
     let requested: lsp_types::Range =
         serde_json::from_value(params.get("range").cloned().unwrap_or(Value::Null))
             .map_err(|e| LspError::invalid_params(e.to_string()))?;
@@ -900,15 +921,19 @@ fn code_actions(
         .map(|r| (r.prefix.clone(), r.dir.clone()))
         .collect::<Vec<_>>();
     out.extend(crate::php_actions::intentions(
-        db,
-        docs,
-        path,
-        enc,
-        range,
-        params,
-        &options,
-        state.action_root.read().as_deref(),
-        &roots,
+        crate::php_actions::EditContext {
+            db,
+            docs,
+            enc,
+            options: &options,
+        },
+        crate::php_actions::IntentionRequest {
+            path,
+            range,
+            params,
+            root: state.action_root.read().as_deref(),
+            roots: &roots,
+        },
     ));
     Ok(json!(out))
 }

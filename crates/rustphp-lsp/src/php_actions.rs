@@ -126,16 +126,37 @@ pub fn text_edit(
     })
 }
 
+/// Frozen document snapshots and negotiated workspace-edit protocol options.
+#[derive(Clone, Copy)]
+pub struct EditContext<'a> {
+    pub db: &'a PhpDb,
+    pub docs: &'a HashMap<PathBuf, Doc>,
+    pub enc: Encoding,
+    pub options: &'a Options,
+}
+
+/// Source selection and ownership roots for one intention request.
+pub struct IntentionRequest<'a> {
+    pub path: &'a Path,
+    pub range: TextRange,
+    pub params: &'a Value,
+    pub root: Option<&'a Path>,
+    pub roots: &'a [(String, PathBuf)],
+}
+
 fn intention_edit(
-    db: &PhpDb,
-    docs: &HashMap<PathBuf, Doc>,
-    enc: Encoding,
-    options: &Options,
+    context: EditContext<'_>,
     path: &Path,
     root: &Path,
     vendor: Option<&Path>,
     intention: PhpIntention,
 ) -> Option<Value> {
+    let EditContext {
+        db,
+        docs,
+        enc,
+        options,
+    } = context;
     let mut edits = BTreeMap::new();
     if !intention.edits.is_empty() {
         edits.insert(path.to_path_buf(), intention.edits);
@@ -172,17 +193,17 @@ fn intention_edit(
     Some(edit)
 }
 
-pub fn intentions(
-    db: &PhpDb,
-    docs: &HashMap<PathBuf, Doc>,
-    path: &Path,
-    enc: Encoding,
-    range: TextRange,
-    params: &Value,
-    options: &Options,
-    root: Option<&Path>,
-    roots: &[(String, PathBuf)],
-) -> Vec<Value> {
+pub fn intentions(context: EditContext<'_>, request: IntentionRequest<'_>) -> Vec<Value> {
+    let EditContext {
+        db, docs, options, ..
+    } = context;
+    let IntentionRequest {
+        path,
+        range,
+        params,
+        root,
+        roots,
+    } = request;
     let kind = "refactor.rewrite";
     if !allowed(params, kind) {
         return Vec::new();
@@ -236,7 +257,7 @@ pub fn intentions(
             return None;
         }
         let title = intention.title.clone();
-        let edit = intention_edit(db, docs, enc, options, path, root, vendor, intention)?;
+        let edit = intention_edit(context, path, root, vendor, intention)?;
         Some(json!({"title": title, "kind": kind, "edit": edit}))
     })
     .collect()
