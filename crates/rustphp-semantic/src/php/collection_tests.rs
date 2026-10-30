@@ -162,7 +162,7 @@ fn conditional_collections_and_unknown_reference_mutations_are_conservative() {
     let code="<?php /**\n * @template T\n * @param T $x\n * @return (T is non-empty-list<int> ? true : false)\n */ function check($x){return array_is_list($x)&&count($x)>0;} $a=check([1]);$a; $b=check([]);$b; function change(array &$a){$a['x']=1;}$c=[1];change($c);$c;";
     assert_eq!(inferred(code, "$a;"), P::True);
     assert_eq!(inferred(code, "$b;"), P::False);
-    assert_eq!(facts(code, "$c;").list, L::Unknown);
+    assert_eq!(inferred(code, "$c;"), P::Mixed);
     let shadow =
         "<?php namespace X;function array_values($a){return 'shadow';}$a=array_values([1]);$a;";
     assert_eq!(inferred(shadow, "$a;"), P::StringLiteral("shadow".into()));

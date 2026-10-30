@@ -1770,7 +1770,7 @@ impl<'a> Analyzer<'a> {
                 })
                 .unwrap_or(PhpType::Mixed);
         };
-        self.invalidate_array_references(node, &func.params, env);
+        self.invalidate_argument_references(node, &func.params, env);
         if let Some(t) = self.db.extension_call_type(
             &Callee::Function(func.fqn.trim_start_matches('\\')),
             literal.as_deref(),
@@ -1866,7 +1866,7 @@ impl<'a> Analyzer<'a> {
         let Some(method) = &member.method else {
             return member.ty;
         };
-        self.invalidate_array_references(call, &method.params, env);
+        self.invalidate_argument_references(call, &method.params, env);
         let mut args = args.to_vec();
         let bindings = self
             .db

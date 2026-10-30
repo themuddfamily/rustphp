@@ -165,3 +165,23 @@ $result=apply(1,fn($value)=>$value);$result;
 "#;
     assert_eq!(inferred(code, "$result;"), float(1.0));
 }
+
+#[test]
+fn known_reference_calls_invalidate_caller_facts_without_affecting_by_value_calls() {
+    let code = r#"<?php declare(strict_types=1);
+function rebind(float &$value){$value=2.0;}
+function byValue(float $value){$value=2.0;}
+class RefCalls{public function change(float &$value){$value=2.0;}}
+$a=1;rebind(value:$a);$a;$after=($a===1);$after;
+$b=1;(new RefCalls)->change(value:$b);$b;
+$c=1;$pointer=rebind(...);$pointer($c);$c;
+$d=1;byValue($d);$d;$unchanged=($d===1.0);$unchanged;
+$items=[1];rebind($items[0]);$items;
+"#;
+    for marker in ["$a;", "$b;", "$c;", "$items;"] {
+        assert_eq!(inferred(code, marker), P::Mixed, "{marker}");
+    }
+    assert_eq!(inferred(code, "$after;"), P::Bool);
+    assert_eq!(inferred(code, "$d;"), P::IntLiteral(1));
+    assert_eq!(inferred(code, "$unchanged;"), P::False);
+}
