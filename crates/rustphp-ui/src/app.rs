@@ -313,6 +313,7 @@ mod php_plugin_ui;
 mod php_project_ui;
 mod php_quality_ui;
 mod php_refactor_ui;
+mod php_related_navigation;
 mod php_run_ui;
 mod php_save_commit_ui;
 mod php_settings_ui;
@@ -634,6 +635,7 @@ enum ChoiceKind {
     SelectIn,
     /// Show Usages, Go to Test, Go to Type Declaration (rows in `navigation::NavState`).
     Nav,
+    PhpRelated,
     QuickList,
     SwitchTask,
     LoadContext,
@@ -1340,6 +1342,7 @@ pub struct IdeApp {
     frontend: frontend_ui::Frontend,
     /// PHPUnit / Pest: pending coverage import, Create Test dialog, settings page.
     php_tests: php_test_ui::PhpTests,
+    php_related: php_related_navigation::State,
     php_language_injections: php_language_injections_ui::PhpInjectionState,
     php_call_hierarchy: Option<php_hierarchy_ui::PhpCallHierarchySnapshot>,
     /// PHP quality tools: settings, on-the-fly analyses.
@@ -1639,6 +1642,7 @@ impl IdeApp {
             cms: Default::default(),
             frontend: Default::default(),
             php_tests: Default::default(),
+            php_related: Default::default(),
             php_language_injections: Default::default(),
             php_call_hierarchy: None,
             php_quality: Default::default(),
@@ -5507,6 +5511,7 @@ impl IdeApp {
         let active = self.active;
         let is_bookmark_choice = matches!(choice.kind, ChoiceKind::Bookmarks);
         match choice.kind {
+            ChoiceKind::PhpRelated => self.apply_php_related_choice(idx),
             ChoiceKind::Surround => {
                 let Some(i) = active else { return };
                 let tab = &self.tabs[i];
@@ -14183,6 +14188,7 @@ impl eframe::App for IdeApp {
         self.cms_popups_ui(&ctx);
         self.poll_php_debug(&ctx);
         self.poll_php_test_coverage();
+        self.poll_php_related(&ctx);
         self.poll_php_language_injections();
         if self.php_language_injections_pending() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
