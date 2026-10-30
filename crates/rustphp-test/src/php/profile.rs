@@ -219,7 +219,7 @@ pub fn load_remote_report(
     let remote = remote_directory(directory)?;
     let manifest = remote_helper(interpreter, root,
         "$d=$argv[1];$r=[];$n=0;$total=0;foreach(new DirectoryIterator($d) as $f){if(++$n>1024){exit(3);}if($f->isDot()){continue;} $name=$f->getFilename();if(!str_starts_with($name,'cachegrind.out.')){continue;}if($f->isLink()||!$f->isFile()||strlen($name)>200||!preg_match('/^cachegrind\\.out\\.[A-Za-z0-9.%-]+$/D',$name)){exit(4);} $total+=$f->getSize();if(count($r)>=64||$total>67108864){exit(5);}$r[]=$name;}sort($r);echo json_encode($r,JSON_THROW_ON_ERROR);",
-        &[remote.clone()], 16 * 1024, cancelled)?;
+        std::slice::from_ref(&remote), 16 * 1024, cancelled)?;
     let names: Vec<String> = serde_json::from_slice(&manifest)?;
     ensure!(
         !names.is_empty() && names.len() <= 64,

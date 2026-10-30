@@ -479,9 +479,9 @@ pub(crate) fn start(
                 .collect()
         })
         .unwrap_or_default();
-    if php_options.profile_dir.is_some() {
+    if let Some(directory) = &php_options.profile_dir {
         profile::validate(framework, &php_options, extra_args)?;
-        std::fs::create_dir_all(php_options.profile_dir.as_ref().unwrap())?;
+        std::fs::create_dir_all(directory)?;
     }
     let xdebug_loaded = (php_options.profile_dir.is_some()
         || php_options.coverage == Some(CoverageDriver::Xdebug)
