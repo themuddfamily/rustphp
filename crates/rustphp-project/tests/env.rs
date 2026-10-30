@@ -1,3 +1,6 @@
+#![cfg(feature = "python")]
+//! Positive Python path and virtual-environment activation contracts.
+//! Feature-off behavior remains covered by env::feature_off_tests.
 use std::path::{Path, PathBuf};
 
 use rustphp_project::{
