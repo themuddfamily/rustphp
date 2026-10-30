@@ -32,6 +32,20 @@ pub(super) fn candidate(path: &Path, bytes: &[u8]) -> bool {
             .windows(b"__HALT_COMPILER();".len())
             .any(|b| b == b"__HALT_COMPILER();")
 }
+/// Explicit PHP tags distinguish extensionless executable members from XML
+/// processing instructions. Documentation remains external-reference data.
+pub(super) fn has_php_tag(text: &str) -> bool {
+    if text.contains("<?=") {
+        return true;
+    }
+    let bytes = text.as_bytes();
+    bytes.windows(5).enumerate().any(|(at, tag)| {
+        tag.eq_ignore_ascii_case(b"<?php")
+            && bytes
+                .get(at + 5)
+                .is_none_or(|next| next.is_ascii_whitespace())
+    })
+}
 fn invalid(path: &Path, message: impl Into<String>) -> CaptureError {
     error(CaptureErrorKind::InvalidSource, Some(path.into()), message)
 }

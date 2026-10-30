@@ -1400,3 +1400,57 @@ fn unchecked_archive_authentication_does_not_hide_crc_checked_frozen_sources() {
     .unwrap_err();
     assert_eq!(error.kind, CaptureErrorKind::InvalidSource);
 }
+
+#[test]
+fn archived_xml_and_documentation_are_not_executed_as_php_sources() {
+    let dir = tiny();
+    let bytes = rustphp_index::php::phar::tests_support::build_phar(&[
+        ("phpunit.xml", "<?xml version=\"1.0\"?><phpunit/>", false),
+        (
+            "README.md",
+            "# Example\n```php\n<?php this deliberately is not valid PHP\n```",
+            false,
+        ),
+        (
+            "bin/runner",
+            "inline output <?php function archived_runner() {}",
+            false,
+        ),
+    ]);
+    phar_file(dir.path(), "tools/documented.phar", &bytes);
+    let captured = get(dir.path());
+    assert!(captured
+        .texts
+        .keys()
+        .any(|path| path.to_string_lossy().ends_with("/phpunit.xml")));
+    assert!(captured
+        .texts
+        .keys()
+        .any(|path| path.to_string_lossy().ends_with("/README.md")));
+    assert!(!captured.snapshot.files.iter().any(|file| file
+        .path
+        .to_string_lossy()
+        .ends_with("/phpunit.xml")
+        || file.path.to_string_lossy().ends_with("/README.md")));
+    assert!(captured
+        .snapshot
+        .files
+        .iter()
+        .any(|file| file.path.to_string_lossy().ends_with("/bin/runner")));
+    write(
+        dir.path(),
+        "src/include-doc.php",
+        "<?php include 'phar://tool.phar/README.md';",
+    );
+    // A reachable attempt to execute a data member is unresolved, never proof
+    // that the documentation contains no additional PHP declarations.
+    let captured = get(dir.path());
+    assert_eq!(
+        super::super::project_unused::inspect_snapshot_detailed(
+            &captured.snapshot,
+            &CancellationToken::new()
+        )
+        .unwrap_err(),
+        super::super::project_unused::UnavailableReason::DynamicExposure
+    );
+}

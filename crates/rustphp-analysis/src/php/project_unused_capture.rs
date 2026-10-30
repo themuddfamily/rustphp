@@ -1392,10 +1392,12 @@ pub fn capture(
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let template =
             name.ends_with(".blade.php") || matches!(ext.as_str(), "twig" | "latte" | "tpl");
+        let documentation = matches!(ext.as_str(), "md" | "markdown" | "rst" | "phpt");
         let php = !template
+            && !documentation
             && (rustphp_syntax::php::is_php_file(name)
                 || captured_archives.contains(&path)
-                || (archive::virtual_path(&path) && text.contains("<?"))
+                || (archive::virtual_path(&path) && archive::has_php_tag(&text))
                 || text
                     .trim_start()
                     .get(..5)
