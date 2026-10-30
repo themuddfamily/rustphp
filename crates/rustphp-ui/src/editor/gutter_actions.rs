@@ -6,6 +6,7 @@ pub enum Kind {
     Super,
     Implementations,
     QuickFix,
+    MagentoDi,
     ReviewComment(u64),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +31,7 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, id: Id, intent: Intent, color: Color
         Kind::Implementations => ("↓", "Go to implementations"),
         Kind::ReviewComment(_) => ("☵", "Open code review comment"),
         Kind::QuickFix => ("💡", "Show context actions"),
+        Kind::MagentoDi => ("◆", "Magento DI declarations"),
     };
     ui.painter().with_clip_rect(rect).text(
         rect.center(),
@@ -38,6 +40,7 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, id: Id, intent: Intent, color: Color
         egui::FontId::proportional(13.0),
         color,
     );
+    let label = crate::i18n::tr_static(label);
     crate::a11y::button(&response, label);
     response.clone().on_hover_text(label);
     Output {
