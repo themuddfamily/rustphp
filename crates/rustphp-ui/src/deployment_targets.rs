@@ -307,6 +307,7 @@ if ui.button("Use Compose interpreter").clicked(){image_interpreter=Some(true);}
     }
 }
 impl DeployUi {
+    #[cfg(feature = "python")]
     fn prepare_container_interpreter(
         &mut self,
         root: &Path,
@@ -375,6 +376,7 @@ impl DeployUi {
     }
 }
 impl DeployUi {
+    #[cfg(feature = "python")]
     fn prepare_image_interpreter(
         &mut self,
         root: &Path,
@@ -458,6 +460,48 @@ impl DeployUi {
                     }
                 }
             },
+        );
+    }
+}
+
+#[cfg(not(feature = "python"))]
+impl DeployUi {
+    fn prepare_container_interpreter(
+        &mut self,
+        _: &Path,
+        _: Option<Docker>,
+        _: String,
+        _: String,
+        _: Option<String>,
+    ) {
+        self.python_interpreter_unavailable();
+    }
+    fn prepare_image_interpreter(&mut self, _: &Path, _: Docker, _: DockerArguments, _: bool) {
+        self.python_interpreter_unavailable();
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod native_interpreter_setup_tests {
+    use super::*;
+
+    #[test]
+    fn target_interpreter_setup_reports_unsupported_without_a_job() {
+        let mut ui = DeployUi::default();
+        ui.prepare_container_interpreter(
+            Path::new("/missing/project"),
+            None,
+            "must-not-launch".into(),
+            "must-not-execute".into(),
+            Some("must-not-run-vagrant".into()),
+        );
+        assert!(ui.jobs.is_empty());
+        assert!(ui.root.is_none());
+        assert!(ui.console_open);
+        assert!(
+            ui.log
+                .iter()
+                .any(|line| line.contains("requires Python support"))
         );
     }
 }

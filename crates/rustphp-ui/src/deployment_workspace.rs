@@ -559,6 +559,7 @@ impl DeployUi {
     }
 }
 impl DeployUi {
+    #[cfg(feature = "python")]
     pub fn prepare_interpreter(&mut self, root: &Path, server: Server) {
         self.capture_root(root);
         let root = root.to_path_buf();
@@ -625,6 +626,7 @@ impl DeployUi {
                 )),
                 Err(error) => events.push(DeployEvent::Status(error.to_string())),
             },
+            #[cfg(feature = "python")]
             "Use SSH interpreter" => {
                 events.push(DeployEvent::Interpreter(Box::new(server), root.into()))
             }
@@ -639,9 +641,17 @@ impl DeployUi {
                 });
                 self.plan(root, server, config.excluded, SyncDirection::Both);
             }
+            #[cfg(feature = "python")]
             "Upload helpers" => {
                 let root = root.to_path_buf();
                 self.spawn(format!("Upload helpers to {}",server.name),move||{let operation=(||->anyhow::Result<()>{let t=transport(&server)?;let local=root.join(".rustphp").join("deployment-helper.py");std::fs::create_dir_all(local.parent().unwrap())?;std::fs::write(&local,"import json, os, sys\ndef metadata():\n    return {'cwd': os.getcwd(), 'path': sys.path, 'executable': sys.executable}\nif __name__ == '__main__':\n    print(json.dumps(metadata()))\n")?;let directory=rustphp_deploy::join_remote(&server.root_path,&server.options.helper_directory);t.mkdirs(&directory)?;t.upload(&local,&rustphp_deploy::join_remote(&directory,"rustphp_deployment.py"))?;Ok(())})();match operation{Ok(())=>JobResult::Message("Remote interpreter helpers uploaded".into(),false),Err(error)=>JobResult::Message(format!("Helper upload failed: {error}"),false)}});
+            }
+            #[cfg(not(feature = "python"))]
+            "Use SSH interpreter" | "Upload helpers" => {
+                self.python_interpreter_unavailable();
+                events.push(DeployEvent::Status(
+                    "Python interpreter setup requires Python support in this build".into(),
+                ));
             }
             "Run SSH external tool" => {
                 let command = self.extra.external_command.clone();
@@ -805,8 +815,10 @@ mod fixtures {
             remote_cache(root, "server-a", "/srv/a.py"),
             remote_cache(root, "server-b", "/srv/a.py")
         );
-        assert!(remote_cache(root, "server-a", "/srv/a.py")
-            .starts_with(root.join(".rustphp/remote-edit")));
+        assert!(
+            remote_cache(root, "server-a", "/srv/a.py")
+                .starts_with(root.join(".rustphp/remote-edit"))
+        );
     }
     #[test]
     fn local_save_events_coalesce_before_external_upload() {
@@ -819,5 +831,17 @@ mod fixtures {
         assert!(ui.pending_transfers().iter().any(|(id, _, _)| *id == 0));
         assert!(ui.stop_transfer(0));
         assert!(ui.extra.external.is_empty());
+    }
+}
+
+#[cfg(not(feature = "python"))]
+impl DeployUi {
+    fn python_interpreter_unavailable(&mut self) {
+        self.log
+            .push("Python interpreter setup requires Python support in this build".into());
+        self.console_open = true;
+    }
+    pub fn prepare_interpreter(&mut self, _: &Path, _: Server) {
+        self.python_interpreter_unavailable();
     }
 }
