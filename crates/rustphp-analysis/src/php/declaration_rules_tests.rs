@@ -410,7 +410,7 @@ fn anonymous_classes_reuse_final_override_and_abstract_method_checks() {
     ));
     assert!(has("<?php class Base{public function f(){}}$a=new class extends Base{protected function f(){}};",VISIBILITY_WEAKENING));
     assert!(has(
-        "<?php $a=new class{#[\Override]function absent(){}};",
+        r"<?php $a=new class{#[\Override]function absent(){}};",
         OVERRIDE_WITHOUT_PARENT
     ));
     assert!(has(
