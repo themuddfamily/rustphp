@@ -15,6 +15,8 @@ use super::mapping::PathMapper;
 
 #[path = "dbgp_evaluate.rs"]
 mod frame_evaluation;
+#[path = "dbgp_full_value.rs"]
+mod full_values;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -210,6 +212,14 @@ pub trait DebugBackend: Send {
     /// Exception of the current stop: `(id, description)`.
     fn exception_info(&self) -> Option<(String, String)>;
     /// Source text of a file the engine runs (for unmapped files).
+    fn full_value(
+        &mut self,
+        _container: Option<i64>,
+        _name: &str,
+        _frame: Option<i64>,
+    ) -> anyhow::Result<serde_json::Value> {
+        anyhow::bail!("Full scalar retrieval is unavailable for this debugger backend")
+    }
     fn source(&mut self, path: &Path) -> anyhow::Result<String>;
     /// Source of code that is no file (eval'd code) by its engine URI.
     fn source_uri(&mut self, uri: &str) -> anyhow::Result<String> {
@@ -288,6 +298,8 @@ pub struct DbgpBackend {
     handles: HashMap<i64, Handle>,
     next_handle: i64,
     property_contexts: HashMap<(u32, String), u32>,
+    scalar_sizes: HashMap<(u32, String), usize>,
+    scalar_children: HashMap<(i64, String), (u32, u32, String, usize)>,
     running: Option<(u64, Resume)>,
     first_run: bool,
     /// A pause was requested: the next break is reported as `pause`.
@@ -438,6 +450,8 @@ impl DbgpBackend {
             handles: HashMap::new(),
             next_handle: 1,
             property_contexts: HashMap::new(),
+            scalar_sizes: HashMap::new(),
+            scalar_children: HashMap::new(),
             running: None,
             first_run: true,
             pause_requested: false,
@@ -491,6 +505,12 @@ impl DbgpBackend {
                 .and_modify(|c| *c = (*c).min(context))
                 .or_insert(context);
         }
+        if property.kind == "string" && !property.fullname.is_empty() {
+            if let Some(size) = property.size {
+                self.scalar_sizes
+                    .insert((depth, property.fullname.clone()), size);
+            }
+        }
         let reference = if property.has_children || property.numchildren > 0 {
             if property.fullname.is_empty() {
                 // Expression results: only the children that came with them.
@@ -515,7 +535,20 @@ impl DbgpBackend {
         };
         VariableInfo {
             name,
-            value: property.display(),
+            value: if property.kind == "string"
+                && property.size.is_some_and(|size| {
+                    size > property
+                        .received_bytes
+                        .unwrap_or_else(|| property.value.as_ref().map_or(0, |v| v.len()))
+                }) {
+                format!(
+                    "{} … [truncated; {} bytes total]",
+                    property.display(),
+                    property.size.unwrap()
+                )
+            } else {
+                property.display()
+            },
             kind: property.type_label(),
             reference,
             evaluate_name: (!property.fullname.is_empty()).then(|| property.fullname.clone()),
@@ -595,6 +628,8 @@ impl DbgpBackend {
     fn continuation_finished(&mut self, response: Response, how: Resume) {
         self.handles.clear();
         self.property_contexts.clear();
+        self.scalar_sizes.clear();
+        self.scalar_children.clear();
         self.function_names = None;
         match response.status.as_deref() {
             Some("break") => {
@@ -667,6 +702,8 @@ impl DbgpBackend {
             self.ended = true;
             self.handles.clear();
             self.property_contexts.clear();
+            self.scalar_sizes.clear();
+            self.scalar_children.clear();
             self.function_names = None;
             self.events.push_back(BackendEvent::Terminated);
         }
@@ -910,6 +947,8 @@ impl DebugBackend for DbgpBackend {
         anyhow::ensure!(!self.ended, "the PHP script has finished");
         self.handles.clear();
         self.property_contexts.clear();
+        self.scalar_sizes.clear();
+        self.scalar_children.clear();
         self.function_names = None;
         self.exception = None;
         let name = match how {
@@ -1184,6 +1223,28 @@ impl DebugBackend for DbgpBackend {
             ),
             Handle::Inline(children) => return Ok(self.inline_children(children)),
         };
+        for property in &properties {
+            if self.scalar_children.len() >= 100_000 {
+                break;
+            }
+            if property.kind == "string" && !property.fullname.is_empty() {
+                if let Some(size) = property.size {
+                    let name = if property
+                        .facet
+                        .as_deref()
+                        .is_some_and(|f| f.contains("static"))
+                    {
+                        format!("::{}", property.name)
+                    } else {
+                        property.name.clone()
+                    };
+                    self.scalar_children.insert(
+                        (reference, name),
+                        (depth, context, property.fullname.clone(), size),
+                    );
+                }
+            }
+        }
         Ok(properties
             .into_iter()
             .map(|p| self.variable(p, depth, context))
@@ -1256,6 +1317,14 @@ impl DebugBackend for DbgpBackend {
         self.exception.clone()
     }
 
+    fn full_value(
+        &mut self,
+        container: Option<i64>,
+        name: &str,
+        frame: Option<i64>,
+    ) -> anyhow::Result<Value> {
+        self.retrieve_full_value(container, name, frame)
+    }
     fn source_uri(&mut self, uri: &str) -> anyhow::Result<String> {
         let response = self.call(Command::new("source").arg('f', uri))?;
         Ok(response.text.unwrap_or_default())

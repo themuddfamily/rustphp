@@ -28,12 +28,16 @@ fn engine(with_this: bool) -> (DbgpBackend, std::thread::JoinHandle<Vec<String>>
                 "feature_get"=>"line call exception".to_string(),
                 "stack_get"=>if command.contains("-d 1"){r#"<stack level="1" filename="file:///test.php" lineno="3" where="caller"/>"#.into()}else{String::new()},
                 "context_names"=>r#"<context name="Locals" id="0"/>"#.into(),
-                "context_get"=>if with_this&&command.contains("-c 0"){r#"<property name="$this" fullname="$this" type="object" classname="C" children="0"/>"#.into()}else{r#"<property name="$local" fullname="$local" type="int">2</property>"#.into()},
-                "property_get"=>if command.contains("missing"){r#"<error code="300"><message>Missing outer property</message></error>"#.into()}else{r#"<property name="$array" fullname="$array" type="array" children="1" numchildren="1" page="0" pagesize="100"><property name="key" fullname="$array['key']" type="int">42</property></property>"#.into()},
+                "context_get"=>if with_this&&command.contains("-c 0"){r#"<property name="$this" fullname="$this" type="object" classname="C" children="0"/>"#.into()}else{r#"<property name="$local" fullname="$local" type="int">2</property><property name="$scalar" fullname="$scalar" type="string" size="70000">head</property>"#.into()},
+                "property_get"=>if command.contains("oversized") {r#"<property name="$oversized" fullname="$oversized" type="string" size="8388609">head</property>"#.into()} else if command.contains("scalar") {r#"<property name="$scalar" fullname="$scalar" type="string" size="70000">head</property>"#.into()} else if command.contains("missing"){r#"<error code="300"><message>Missing outer property</message></error>"#.into()}else{r#"<property name="$array" fullname="$array" type="array" children="1" numchildren="1" page="0" pagesize="100"><property name="key" fullname="$array['key']" type="int">42</property></property>"#.into()},
                 "eval"=>r#"<property name="result" fullname="falseIdentity" type="array" children="1" numchildren="1"><property name="child" fullname="$currentWrong" type="array" children="1" numchildren="1"><property name="leaf" fullname="$currentWrong['leaf']" type="int">7</property></property></property>"#.into(),
                 _=>String::new(),
             };
-            let response = if name == "run" {
+            let response = if name == "property_value" {
+                format!(
+                    r#"<response command="property_value" transaction_id="{tid}" encoding="base64" size="9">cmF3CnZhbHVl</response>"#
+                )
+            } else if name == "run" {
                 format!(
                     r#"<response command="run" transaction_id="{tid}" status="break" reason="ok"/>"#
                 )
@@ -186,4 +190,78 @@ fn hover_lookup_failure_does_not_execute_a_magic_property_fallback() {
         .unwrap()
         .iter()
         .any(|c| c.starts_with("eval ")));
+}
+
+#[test]
+fn full_scalar_reads_exact_unquoted_bytes_from_the_selected_frame_without_eval() {
+    let (mut backend, worker) = engine(false);
+    let initial = backend.evaluate("$scalar", Some(2), "watch").unwrap();
+    assert!(initial.value.contains("truncated"));
+    let full = backend.full_value(None, "$scalar", Some(2)).unwrap();
+    assert_eq!(full["value"], "raw\nvalue");
+    assert_eq!(full["encoding"], "utf-8");
+    assert_eq!(full["byteLength"], 9);
+    assert!(backend.full_value(None, "$scalar", Some(1)).is_err());
+    assert!(backend.full_value(None, "$unrecorded", Some(2)).is_err());
+    drop(backend);
+    let commands = worker.join().unwrap();
+    let reads: Vec<_> = commands
+        .iter()
+        .filter(|c| c.starts_with("property_value"))
+        .collect();
+    assert_eq!(reads.len(), 1);
+    assert!(reads[0].contains("-d 1"));
+    assert!(reads[0].contains("-c 0"));
+    assert!(reads[0].contains("-m 8388608"));
+    assert!(!commands.iter().any(|c| c.starts_with("eval ")));
+}
+#[test]
+fn full_scalar_refuses_large_unknown_inline_running_and_stale_provenance() {
+    let (mut backend, worker) = engine(false);
+    backend.evaluate("$oversized", Some(2), "watch").unwrap();
+    assert!(backend.full_value(None, "$oversized", Some(2)).is_err());
+    let inline = backend.evaluate("make_array()", Some(1), "repl").unwrap();
+    assert!(backend
+        .full_value(Some(inline.reference), "child", Some(1))
+        .is_err());
+    backend.evaluate("$scalar", Some(2), "watch").unwrap();
+    backend.resume(Resume::Continue).unwrap();
+    assert!(backend.full_value(None, "$scalar", Some(2)).is_err());
+    backend.poll_events(Duration::from_secs(1));
+    assert!(backend.full_value(None, "$scalar", Some(2)).is_err());
+    drop(backend);
+    assert!(!worker
+        .join()
+        .unwrap()
+        .iter()
+        .any(|c| c.starts_with("property_value")));
+}
+
+#[test]
+fn full_scalar_bridge_uses_only_captured_container_child_identity() {
+    let (mut backend, worker) = engine(false);
+    let scope = backend.scopes(2).unwrap().remove(0);
+    backend.variables(scope.reference).unwrap();
+    let mut sources = Vec::new();
+    let result = super::super::super::bridge::handle(
+        "rustphp/fullValue",
+        &json!({"container":scope.reference,"name":"$scalar","frameId":2}),
+        &mut backend,
+        "fixture",
+        &mut sources,
+    )
+    .unwrap();
+    assert_eq!(result["value"], "raw\nvalue");
+    assert!(backend
+        .full_value(Some(scope.reference), "$not_in_container", Some(2))
+        .is_err());
+    drop(backend);
+    let commands = worker.join().unwrap();
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|c| c.starts_with("property_value"))
+            .count(),
+        1
+    );
 }

@@ -162,6 +162,9 @@ impl PacketReader {
             .ok()
             .and_then(|s| s.trim().parse().ok())
             .ok_or_else(|| "DBGp: invalid packet length".to_string())?;
+        if length > 12 * 1024 * 1024 {
+            return Err("DBGp packet exceeds 12 MiB limit".into());
+        }
         let start = nul + 1;
         if self.buffer.len() < start + length + 1 {
             return Ok(None);
@@ -218,6 +221,8 @@ pub struct Property {
     pub pagesize: usize,
     /// String length (`size`).
     pub size: Option<usize>,
+    /// Byte count before lossy UTF-8 display conversion.
+    pub received_bytes: Option<usize>,
     /// The decoded scalar value.
     pub value: Option<String>,
     pub children: Vec<Property>,
@@ -271,6 +276,8 @@ pub struct BreakpointInfo {
 /// A `<response>` packet.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Response {
+    /// Exact bytes of property_value, never a lossy display conversion.
+    pub value_bytes: Option<Vec<u8>>,
     pub command: String,
     pub transaction_id: u64,
     pub status: Option<String>,
@@ -372,6 +379,19 @@ fn parse_property(node: roxmltree::Node) -> Property {
         page: number("page").unwrap_or(0),
         pagesize: number("pagesize").unwrap_or(0),
         size: number("size"),
+        received_bytes: {
+            let v = child("value").unwrap_or(node);
+            let raw: String = v
+                .children()
+                .filter(|c| c.is_text())
+                .filter_map(|c| c.text())
+                .collect();
+            if attr(v, "encoding").as_deref() == Some("base64") {
+                base64_decode(raw.trim()).map(|b| b.len())
+            } else {
+                Some(raw.len())
+            }
+        },
         value,
         children: node
             .children()
@@ -397,6 +417,9 @@ fn parse_breakpoint(node: roxmltree::Node) -> BreakpointInfo {
 
 /// Parses one packet body.
 pub fn parse_packet(xml: &str) -> Result<Packet, String> {
+    if xml.len() > 12 * 1024 * 1024 {
+        return Err("DBGp XML exceeds 12 MiB limit".into());
+    }
     let document = roxmltree::Document::parse_with_options(
         xml,
         roxmltree::ParsingOptions {
@@ -453,6 +476,51 @@ pub fn parse_packet(xml: &str) -> Result<Packet, String> {
                 text: node_text(root),
                 ..Default::default()
             };
+            if response.command == "property_value"
+                && !root
+                    .children()
+                    .any(|n| n.is_element() && n.tag_name().name() == "error")
+            {
+                let raw: String = root
+                    .children()
+                    .filter(|n| n.is_text())
+                    .filter_map(|n| n.text())
+                    .collect();
+                if raw.len() > 12 * 1024 * 1024 {
+                    return Err("Scalar response exceeds encoded limit".into());
+                }
+                let declared = response
+                    .attr("size")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .ok_or_else(|| "Scalar response has no valid byte length".to_string())?;
+                if declared > 8 * 1024 * 1024 {
+                    return Err("Scalar exceeds 8 MiB decoded limit".into());
+                }
+                if attr(root, "encoding").as_deref() == Some("base64") {
+                    let data = raw
+                        .bytes()
+                        .filter(|b| !b.is_ascii_whitespace() && *b != b'=')
+                        .count();
+                    if data * 6 / 8 != declared {
+                        return Err("Scalar encoded length disagrees with byte length".into());
+                    }
+                } else if raw.len() != declared {
+                    return Err("Scalar response is incomplete".into());
+                }
+                response.value_bytes =
+                    Some(if attr(root, "encoding").as_deref() == Some("base64") {
+                        base64_decode(raw.trim())
+                            .ok_or_else(|| "Invalid scalar base64".to_string())?
+                    } else {
+                        if !attr(root, "encoding")
+                            .as_deref()
+                            .is_none_or(|e| e == "none" || e == "utf-8")
+                        {
+                            return Err("Unsupported scalar encoding".into());
+                        }
+                        raw.into_bytes()
+                    });
+            }
             for node in root.children().filter(|c| c.is_element()) {
                 match node.tag_name().name() {
                     "error" => {
@@ -673,5 +741,39 @@ mod tests {
         );
         assert!(parse_packet("<bogus/>").is_err());
         assert!(parse_packet("not xml").is_err());
+    }
+}
+
+#[cfg(test)]
+mod full_scalar_tests {
+    use super::*;
+    #[test]
+    fn binary_payload_remains_exact_despite_lossy_display_text() {
+        let Packet::Response(response)=parse_packet(r#"<response command="property_value" transaction_id="1" size="3" encoding="base64">/wBh</response>"#).unwrap() else {panic!()};
+        assert_eq!(response.value_bytes, Some(vec![255, 0, b'a']));
+    }
+    #[test]
+    fn malformed_encoding_and_packet_lengths_fail_before_waiting_for_payload() {
+        assert!(parse_packet(
+            r#"<response command="property_value" encoding="base64">!</response>"#
+        )
+        .is_err());
+        assert!(parse_packet(
+            r#"<response command="property_value" encoding="rot13">abc</response>"#
+        )
+        .is_err());
+        let mut reader = PacketReader::default();
+        reader.push(b"16777217\0");
+        assert!(reader.next_packet().is_err());
+    }
+    #[test]
+    fn empty_string_is_an_exact_empty_value() {
+        let Packet::Response(r) = parse_packet(
+            r#"<response command="property_value" size="0" encoding="base64"></response>"#,
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(r.value_bytes, Some(Vec::new()));
     }
 }
