@@ -10,7 +10,7 @@
 //! for PHP 8.4 here, so the client is tested against a protocol-level fake
 //! engine (`tests` below), not a real one.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -139,13 +139,21 @@ pub fn unserialize(text: &str) -> Option<PhpValue> {
     let mut parser = Unserializer {
         bytes: text.as_bytes(),
         at: 0,
+        remaining: 100_000,
+        depth: 0,
     };
-    parser.value()
+    if text.len() > 8 * 1024 * 1024 {
+        return None;
+    }
+    let value = parser.value()?;
+    (parser.at == parser.bytes.len()).then_some(value)
 }
 
 struct Unserializer<'a> {
     bytes: &'a [u8],
     at: usize,
+    remaining: usize,
+    depth: usize,
 }
 
 impl Unserializer<'_> {
@@ -161,12 +169,23 @@ impl Unserializer<'_> {
     fn string_body(&mut self) -> Option<String> {
         let len: usize = self.until(b':')?.parse().ok()?;
         self.expect(b'"')?;
-        let bytes = self.bytes.get(self.at..self.at + len)?;
-        self.at += len;
+        let end = self.at.checked_add(len)?;
+        let bytes = self.bytes.get(self.at..end)?;
+        self.at = end;
         self.expect(b'"')?;
-        Some(String::from_utf8_lossy(bytes).into_owned())
+        String::from_utf8(bytes.to_vec()).ok()
     }
     fn value(&mut self) -> Option<PhpValue> {
+        if self.depth >= 64 || self.remaining == 0 {
+            return None;
+        }
+        self.remaining -= 1;
+        self.depth += 1;
+        let value = self.value_inner();
+        self.depth -= 1;
+        value
+    }
+    fn value_inner(&mut self) -> Option<PhpValue> {
         let tag = *self.bytes.get(self.at)?;
         self.at += 1;
         if tag == b'N' {
@@ -303,6 +322,123 @@ fn quoted_key(key: &str) -> String {
     format!("'{}'", key.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ArrayKey {
+    Integer(i64),
+    String(String),
+}
+impl ArrayKey {
+    fn from_value(value: &PhpValue) -> Option<Self> {
+        match value {
+            PhpValue::Int(value) => Some(Self::Integer(*value)),
+            PhpValue::String(value) => Some(Self::String(value.clone())),
+            _ => None,
+        }
+    }
+    fn source(&self) -> String {
+        match self {
+            Self::Integer(value) => value.to_string(),
+            Self::String(value) if value.contains('\0') => format!(
+                "\\base64_decode({})",
+                quoted_key(&super::dbgp::base64_encode(value.as_bytes()))
+            ),
+            Self::String(value) => quoted_key(value),
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ArrayPath {
+    root: String,
+    keys: Vec<ArrayKey>,
+}
+impl ArrayPath {
+    fn source(&self) -> String {
+        let mut source = self.root.clone();
+        for key in &self.keys {
+            source.push_str(&format!("[{}]", key.source()));
+        }
+        source
+    }
+    fn prefix_of(&self, other: &Self) -> bool {
+        self.root == other.root && other.keys.starts_with(&self.keys)
+    }
+    fn assignment(&self, value: &str) -> String {
+        if self.keys.is_empty() {
+            return format!("({} = ({value}))", self.root);
+        }
+        // The argument evaluates the RHS once in the original frame. Only then
+        // does the closure inspect the current root/containers and perform a
+        // plain-array write. No ArrayAccess, property access or user expression
+        // is used to identify the destination.
+        let parameter = if self.root == "$__rustphp_value" {
+            "$__rustphp_assigned"
+        } else {
+            "$__rustphp_value"
+        };
+        let mut current = self.root.clone();
+        let mut guards = vec![format!("isset({current})")];
+        for key in &self.keys {
+            guards.push(format!("\\is_array({current})"));
+            guards.push(format!("\\array_key_exists({}, {current})", key.source()));
+            current.push_str(&format!("[{}]", key.source()));
+        }
+        let guard = guards.join(" && ");
+        format!("(({guard}) ? \\call_user_func(function ({parameter}) use (&{}) {{ if (!({guard})) {{ return array(false, null); }} return array(true, ({current} = {parameter})); }}, ({value})) : array(false, null))", self.root)
+    }
+}
+#[derive(Clone, Debug)]
+enum ContainerOrigin {
+    Locals,
+    Array(ArrayPath),
+}
+fn writable_local(name: &str) -> bool {
+    simple_local(name)
+        && !matches!(
+            name,
+            "$this"
+                | "$GLOBALS"
+                | "$_SERVER"
+                | "$_GET"
+                | "$_POST"
+                | "$_FILES"
+                | "$_COOKIE"
+                | "$_SESSION"
+                | "$_REQUEST"
+                | "$_ENV"
+        )
+}
+fn value_at<'a>(locals: &'a [(String, PhpValue)], path: &ArrayPath) -> Option<&'a PhpValue> {
+    let mut value = &locals.iter().find(|(name, _)| name == &path.root)?.1;
+    for key in &path.keys {
+        let PhpValue::Array(items) = value else {
+            return None;
+        };
+        value = &items
+            .iter()
+            .find(|(candidate, _)| ArrayKey::from_value(candidate).as_ref() == Some(key))?
+            .1;
+    }
+    Some(value)
+}
+fn replace_value(
+    locals: &mut [(String, PhpValue)],
+    path: &ArrayPath,
+    assigned: PhpValue,
+) -> Option<()> {
+    let mut value = &mut locals.iter_mut().find(|(name, _)| name == &path.root)?.1;
+    for key in &path.keys {
+        let PhpValue::Array(items) = value else {
+            return None;
+        };
+        value = &mut items
+            .iter_mut()
+            .find(|(candidate, _)| ArrayKey::from_value(candidate).as_ref() == Some(key))?
+            .1;
+    }
+    *value = assigned;
+    Some(())
+}
+
 /// [`DebugBackend`] over a Zend Debugger connection.
 pub struct ZendBackend {
     stream: TcpStream,
@@ -314,7 +450,8 @@ pub struct ZendBackend {
     breakpoints: HashMap<PathBuf, Vec<i32>>,
     /// Values handed out: reference → children.
     handles: HashMap<i64, Vec<Property>>,
-    writable_locals: HashSet<i64>,
+    origins: HashMap<i64, ContainerOrigin>,
+    locals: Vec<(String, PhpValue)>,
     next_handle: i64,
     paused: bool,
     frame_base: i64,
@@ -356,7 +493,8 @@ impl ZendBackend {
             mapper,
             breakpoints: HashMap::new(),
             handles: HashMap::new(),
-            writable_locals: HashSet::new(),
+            origins: HashMap::new(),
+            locals: Vec::new(),
             next_handle: 1,
             paused: false,
             frame_base: 0,
@@ -415,12 +553,22 @@ impl ZendBackend {
 
     fn invalidate_handles(&mut self) {
         self.handles.clear();
-        self.writable_locals.clear();
+        self.origins.clear();
+        self.locals.clear();
     }
     fn require_current_frame(&self, frame: Option<i64>) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.paused && !self.ended,
             "Zend Debugger evaluation requires a paused script"
+        );
+        anyhow::ensure!(
+            !self.queued.iter().any(|(kind, _)| matches!(
+                *kind,
+                msg::READY_NOTIFICATION
+                    | msg::SCRIPT_ENDED_NOTIFICATION
+                    | msg::CLOSE_SESSION_NOTIFICATION
+            )),
+            "Zend Debugger stop changed before its pending notifications were processed"
         );
         anyhow::ensure!(frame.is_none_or(|frame|frame==self.frame_base && frame>0),"Zend Debugger cannot evaluate the requested non-current or stale stack frame; only the current top frame is supported");
         Ok(())
@@ -437,10 +585,23 @@ impl ZendBackend {
     }
 
     fn variable(&mut self, p: Property) -> anyhow::Result<VariableInfo> {
+        self.variable_with_path(p, None)
+    }
+    fn variable_with_path(
+        &mut self,
+        p: Property,
+        path: Option<ArrayPath>,
+    ) -> anyhow::Result<VariableInfo> {
         let reference = if p.children.is_empty() {
             0
         } else {
-            self.handle(p.children.clone())?
+            let reference = self.handle(p.children.clone())?;
+            if p.kind == "array" {
+                if let Some(path) = path {
+                    self.origins.insert(reference, ContainerOrigin::Array(path));
+                }
+            }
+            reference
         };
         Ok(VariableInfo {
             value: p.display(),
@@ -452,11 +613,59 @@ impl ZendBackend {
         })
     }
 
+    fn origin_values(
+        &self,
+        origin: &ContainerOrigin,
+    ) -> anyhow::Result<Vec<(Property, Option<ArrayPath>)>> {
+        let values = match origin {
+            ContainerOrigin::Locals => self
+                .locals
+                .iter()
+                .map(|(name, value)| {
+                    let path = writable_local(name).then(|| ArrayPath {
+                        root: name.clone(),
+                        keys: Vec::new(),
+                    });
+                    (
+                        value.to_property(name, path.as_ref().map_or("", |_| name)),
+                        path,
+                    )
+                })
+                .collect(),
+            ContainerOrigin::Array(parent) => {
+                let Some(PhpValue::Array(items)) = value_at(&self.locals, parent) else {
+                    anyhow::bail!("Captured Zend array reference is stale");
+                };
+                anyhow::ensure!(
+                    parent.keys.len() < 32,
+                    "Zend writable array path exceeds 32 levels"
+                );
+                items
+                    .iter()
+                    .map(|(key, value)| {
+                        let name = key_text(key);
+                        let path = ArrayKey::from_value(key).map(|key| {
+                            let mut path = parent.clone();
+                            path.keys.push(key);
+                            path
+                        });
+                        let source = path.as_ref().map(ArrayPath::source).unwrap_or_default();
+                        (value.to_property(&name, &source), path)
+                    })
+                    .collect()
+            }
+        };
+        Ok(values)
+    }
+
     fn eval_value(&mut self, expression: &str) -> anyhow::Result<PhpValue> {
+        let frame = self.frame_base;
+        self.require_current_frame(Some(frame))?;
         let (_, payload) = self.request(
             msg::EVAL_REQUEST,
             Writer::default().string(&format!("serialize({expression})")),
         )?;
+        self.require_current_frame(Some(frame))?;
         let mut fields = Reader::new(&payload);
         let status = fields.int().unwrap_or(-1);
         let result = fields.string().unwrap_or_default();
@@ -528,6 +737,7 @@ impl DebugBackend for ZendBackend {
         super::backend::BackendCapabilities {
             evaluate_for_hovers: true,
             set_variable: true,
+            completions: true,
             ..Default::default()
         }
     }
@@ -703,20 +913,18 @@ impl DebugBackend for ZendBackend {
         let PhpValue::Array(locals) = self.eval_value("get_defined_vars()")? else {
             anyhow::bail!("Zend Debugger returned an invalid local scope");
         };
-        let children = locals
-            .iter()
-            .map(|(key, value)| {
-                let name = format!("${}", key_text(key));
-                let fullname = if simple_local(&name) {
-                    name.clone()
-                } else {
-                    String::new()
-                };
-                value.to_property(&name, &fullname)
-            })
+        self.invalidate_handles();
+        self.locals = locals
+            .into_iter()
+            .map(|(key, value)| (format!("${}", key_text(&key)), value))
+            .collect();
+        let children = self
+            .origin_values(&ContainerOrigin::Locals)?
+            .into_iter()
+            .map(|(property, _)| property)
             .collect();
         let reference = self.handle(children)?;
-        self.writable_locals.insert(reference);
+        self.origins.insert(reference, ContainerOrigin::Locals);
         Ok(vec![ScopeInfo {
             name: "Locals".into(),
             reference,
@@ -726,12 +934,77 @@ impl DebugBackend for ZendBackend {
 
     fn variables(&mut self, reference: i64) -> anyhow::Result<Vec<VariableInfo>> {
         self.require_current_frame(None)?;
-        let children = self
-            .handles
-            .get(&reference)
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("stale variables reference {reference}"))?;
+        anyhow::ensure!(
+            self.handles.contains_key(&reference),
+            "stale variables reference {reference}"
+        );
+        if let Some(origin) = self.origins.get(&reference).cloned() {
+            return self
+                .origin_values(&origin)?
+                .into_iter()
+                .map(|(property, path)| self.variable_with_path(property, path))
+                .collect();
+        }
+        let children = self.handles.get(&reference).cloned().unwrap();
         children.into_iter().map(|p| self.variable(p)).collect()
+    }
+
+    fn completions(&mut self, frame: Option<i64>, prefix: &str) -> Vec<String> {
+        if self.require_current_frame(frame).is_err()
+            || prefix.len() > 512
+            || !prefix
+                .chars()
+                .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$' | '\\'))
+        {
+            return Vec::new();
+        }
+        let variable = prefix.starts_with('$');
+        let leading_namespace = prefix.starts_with('\\');
+        let query = if variable {
+            &prefix[1..]
+        } else {
+            prefix.trim_start_matches('\\')
+        };
+        if query.contains('$') {
+            return Vec::new();
+        }
+        let names = if variable {
+            "\\array_keys(\\get_defined_vars())"
+        } else {
+            "\\call_user_func(function ($functions) { return \\array_merge($functions['user'], $functions['internal'], \\get_declared_classes()); }, \\get_defined_functions())"
+        };
+        let expression = format!("\\call_user_func(function ($names) {{ $matches = array(); foreach ($names as $name) {{ if (\\is_string($name) && \\strlen($name) <= 512 && \\strncasecmp($name, {}, {}) === 0) {{ $matches[] = $name; if (\\count($matches) >= 200) {{ break; }} }} }} return $matches; }}, {names})", quoted_key(query), query.len());
+        let Ok(PhpValue::Array(values)) = self.eval_value(&expression) else {
+            return Vec::new();
+        };
+        let mut candidates: Vec<_> = values
+            .into_iter()
+            .take(200)
+            .filter_map(|(_, value)| {
+                let PhpValue::String(name) = value else {
+                    return None;
+                };
+                if name.len() > 512
+                    || !name
+                        .chars()
+                        .all(|ch| ch.is_alphanumeric() || ch == '_' || !variable && ch == '\\')
+                {
+                    return None;
+                }
+                let name = if variable {
+                    format!("${name}")
+                } else if leading_namespace {
+                    format!("\\{name}")
+                } else {
+                    name
+                };
+                (name.to_lowercase().starts_with(&prefix.to_lowercase()) && name != prefix)
+                    .then_some(name)
+            })
+            .collect();
+        candidates.sort();
+        candidates.dedup();
+        candidates
     }
 
     fn evaluate(
@@ -741,7 +1014,11 @@ impl DebugBackend for ZendBackend {
         _context: &str,
     ) -> anyhow::Result<VariableInfo> {
         self.require_current_frame(frame)?;
-        let value = self.eval_value(expression)?;
+        let result = self.eval_value(expression);
+        // Explicit evaluation may mutate locals. Previously captured writable
+        // handles must be recaptured, never reused for an unrelated new value.
+        self.invalidate_handles();
+        let value = result?;
         let property = value.to_property(expression, expression);
         self.variable(property)
     }
@@ -753,29 +1030,81 @@ impl DebugBackend for ZendBackend {
         value: &str,
     ) -> anyhow::Result<VariableInfo> {
         self.require_current_frame(None)?;
-        anyhow::ensure!(self.writable_locals.contains(&reference),"Zend Debugger can set only captured current-frame locals; nested or stale variables references are not supported");
-        let property = self
-            .handles
-            .get(&reference)
-            .and_then(|children| children.iter().find(|property| property.name == name))
-            .cloned()
-            .ok_or_else(|| {
-                anyhow::anyhow!("Variable does not belong to the requested Zend scope")
-            })?;
         anyhow::ensure!(
-            simple_local(&property.fullname),
-            "Zend Debugger cannot safely assign this captured variable name"
+            value.len() <= 64 * 1024 && !value.contains('\0'),
+            "Zend value expression exceeds capture limits"
         );
-        let assigned = self.eval_value(&format!("({} = ({value}))", property.fullname))?;
-        let updated = assigned.to_property(&property.name, &property.fullname);
-        if let Some(slot) = self
-            .handles
-            .get_mut(&reference)
-            .and_then(|children| children.iter_mut().find(|candidate| candidate.name == name))
-        {
-            *slot = updated.clone();
+        let origin = self
+            .origins
+            .get(&reference)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("Zend destination is read-only or stale"))?;
+        let candidates = self.origin_values(&origin)?;
+        anyhow::ensure!(
+            candidates
+                .iter()
+                .filter(|(property, _)| property.name == name)
+                .count()
+                == 1,
+            "Zend destination is absent or ambiguous"
+        );
+        let (property, path) = candidates
+            .into_iter()
+            .find(|(property, _)| property.name == name)
+            .unwrap();
+        let path = path.ok_or_else(|| {
+            anyhow::anyhow!("Zend Debugger writes require captured plain locals or array keys")
+        })?;
+        let assigned = match self.eval_value(&path.assignment(value)) {
+            Ok(value) => value,
+            Err(error) => {
+                self.invalidate_handles();
+                return Err(error);
+            }
+        };
+        let assigned = if path.keys.is_empty() {
+            assigned
+        } else {
+            // A structured result reports a changed container without throwing
+            // an exception into the debuggee or invoking an application handler.
+            let PhpValue::Array(parts) = assigned else {
+                self.invalidate_handles();
+                anyhow::bail!("Invalid Zend array write response");
+            };
+            let success = parts
+                .iter()
+                .find(|(key, _)| *key == PhpValue::Int(0))
+                .map(|(_, value)| value);
+            let value = parts
+                .iter()
+                .find(|(key, _)| *key == PhpValue::Int(1))
+                .map(|(_, value)| value.clone());
+            if parts.len() != 2 || success != Some(&PhpValue::Bool(true)) || value.is_none() {
+                self.invalidate_handles();
+                anyhow::bail!("Captured Zend array destination changed; refresh its variables");
+            }
+            value.unwrap()
+        };
+        // Refresh the captured value/subtree, then retire references at or
+        // below that subtree. Their identities must never refer to new values.
+        anyhow::ensure!(
+            replace_value(&mut self.locals, &path, assigned.clone()).is_some(),
+            "Captured Zend destination changed"
+        );
+        let stale: Vec<_> = self
+            .origins
+            .iter()
+            .filter_map(|(reference, origin)| match origin {
+                ContainerOrigin::Array(child) if path.prefix_of(child) => Some(*reference),
+                _ => None,
+            })
+            .collect();
+        for reference in stale {
+            self.origins.remove(&reference);
+            self.handles.remove(&reference);
         }
-        self.variable(updated)
+        let updated = assigned.to_property(&property.name, &path.source());
+        self.variable_with_path(updated, Some(path))
     }
 
     fn exception_info(&self) -> Option<(String, String)> {
@@ -886,6 +1215,14 @@ mod tests {
 
     /// A fake Zend Debugger engine speaking the protocol over a socket.
     fn fake_engine(port: u16, script: &str) -> std::thread::JoinHandle<Vec<u16>> {
+        fake_engine_scripted(port, script, None, VecDeque::new())
+    }
+    fn fake_engine_scripted(
+        port: u16,
+        script: &str,
+        recorded: Option<crossbeam_channel::Sender<String>>,
+        mut replies: VecDeque<(i32, String)>,
+    ) -> std::thread::JoinHandle<Vec<u16>> {
         let script = script.to_string();
         std::thread::spawn(move || {
             let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -959,12 +1296,40 @@ mod tests {
                     }
                     msg::EVAL_REQUEST => {
                         let expr = r.string().unwrap();
+                        if let Some(recorded) = &recorded {
+                            recorded.send(expr.clone()).unwrap();
+                        }
+                        if let Some((status, value)) = replies.pop_front() {
+                            let as_php = format!("s:{}:\"{}\";", value.len(), value);
+                            respond(
+                                &mut s,
+                                kind,
+                                id,
+                                Writer::default().int(status).string(&as_php),
+                            );
+                            continue;
+                        }
                         let value = match expr.as_str() {
                             "serialize(get_defined_vars())" => {
                                 r#"a:2:{s:1:"a";i:2;s:5:"items";a:1:{i:0;s:1:"x";}}"#
                             }
                             "serialize($a + 1)" => "i:3;",
                             "serialize(($a = (3)))" => "i:3;",
+                            value
+                                if value.contains("array(true,")
+                                    && value.contains("array_key_exists") =>
+                            {
+                                "a:2:{i:0;b:1;i:1;i:3;}"
+                            }
+                            value
+                                if value.contains("$matches = array()")
+                                    && value.contains("get_defined_vars") =>
+                            {
+                                r#"a:3:{i:0;s:1:"a";i:1;s:5:"apple";i:2;s:5:"items";}"#
+                            }
+                            value if value.contains("$matches = array()") => {
+                                r#"a:2:{i:0;s:9:"App\Thing";i:1;s:6:"strlen";}"#
+                            }
                             _ => "N;",
                         };
                         let as_php = format!("s:{}:\"{}\";", value.len(), value);
@@ -1017,6 +1382,28 @@ mod tests {
         (
             ZendBackend::handshake(stream, PathMapper::default()).unwrap(),
             engine,
+        )
+    }
+    fn scripted_fixture(
+        replies: Vec<(i32, String)>,
+    ) -> (
+        ZendBackend,
+        std::thread::JoinHandle<Vec<u16>>,
+        crossbeam_channel::Receiver<String>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (send, recorded) = crossbeam_channel::unbounded();
+        let engine = fake_engine_scripted(
+            listener.local_addr().unwrap().port(),
+            "/fixture/script.php",
+            Some(send),
+            replies.into(),
+        );
+        let (stream, _) = listener.accept().unwrap();
+        (
+            ZendBackend::handshake(stream, PathMapper::default()).unwrap(),
+            engine,
+            recorded,
         )
     }
     #[test]
@@ -1094,13 +1481,13 @@ mod tests {
             "supportsHitConditionalBreakpoints",
             "supportsLogPoints",
             "supportsFunctionBreakpoints",
-            "supportsCompletionsRequest",
             "supportsExceptionInfoRequest",
         ] {
             assert_eq!(capabilities[name], false, "{name}");
         }
         assert_eq!(capabilities["supportsEvaluateForHovers"], true);
         assert_eq!(capabilities["supportsSetVariable"], true);
+        assert_eq!(capabilities["supportsCompletionsRequest"], true);
         assert!(super::super::bridge::handle(
             "evaluate",
             &serde_json::json!({"expression":"$a", "frameId":2}),
@@ -1117,14 +1504,15 @@ mod tests {
             &mut sources
         )
         .is_err());
-        assert!(super::super::bridge::handle(
+        let completion = super::super::bridge::handle(
             "completions",
             &serde_json::json!({"text":"$a"}),
             &mut backend,
             "Zend",
-            &mut sources
+            &mut sources,
         )
-        .is_err());
+        .unwrap();
+        assert!(completion["targets"].as_array().unwrap().is_empty());
         backend.disconnect(true);
         assert!(!engine.join().unwrap().contains(&msg::EVAL_REQUEST));
     }
@@ -1148,7 +1536,8 @@ mod tests {
                 .as_deref(),
             Some("$items[0]")
         );
-        assert!(backend.set_variable(nested, "0", "3").is_err());
+        assert_eq!(backend.set_variable(nested, "0", "3").unwrap().value, "3");
+        assert_eq!(backend.variables(nested).unwrap()[0].value, "3");
         assert!(backend.set_variable(root, "$not_captured", "3").is_err());
         assert!(backend.variables(i64::MIN).is_err());
         assert_eq!(backend.set_variable(root, "$a", "3").unwrap().value, "3");
@@ -1178,7 +1567,7 @@ mod tests {
                 .iter()
                 .filter(|message| **message == msg::EVAL_REQUEST)
                 .count(),
-            3
+            4
         );
     }
 
@@ -1240,5 +1629,224 @@ mod tests {
         let seen = engine.join().unwrap();
         assert!(seen.contains(&msg::SET_PROTOCOL_REQUEST));
         assert!(seen.contains(&msg::START_REQUEST));
+    }
+
+    #[test]
+    fn zend_completions_use_current_frame_prefix_and_multiline_dap_position() {
+        let (mut backend, engine) = connected_fixture();
+        assert!(backend.completions(None, "$a").is_empty());
+        backend.configuration_done().unwrap();
+        wait(&mut backend);
+        assert_eq!(backend.completions(Some(1), "$a"), ["$apple"]);
+        assert_eq!(backend.completions(Some(1), "\\App"), ["\\App\\Thing"]);
+        assert!(backend.completions(Some(2), "$a").is_empty());
+        assert!(backend.completions(Some(1), "$a'); malicious()").is_empty());
+        assert!(backend.completions(Some(1), &"a".repeat(513)).is_empty());
+        let mut sources = Vec::new();
+        let response = super::super::bridge::handle(
+            "completions",
+            &serde_json::json!({
+                "text": "ignored();\n$aTrailing", "line": 2, "column": 3, "frameId": 1,
+            }),
+            &mut backend,
+            "Zend",
+            &mut sources,
+        )
+        .unwrap();
+        assert_eq!(response["targets"][0]["label"], "$apple");
+        backend
+            .queued
+            .push_back((msg::READY_NOTIFICATION, Vec::new()));
+        assert!(backend.completions(Some(1), "$a").is_empty());
+        backend.disconnect(true);
+        let requests = engine.join().unwrap();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|kind| **kind == msg::EVAL_REQUEST)
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn zend_array_writes_keep_typed_keys_evaluate_rhs_once_and_refresh_subtrees() {
+        let key = "a'\\b";
+        let locals = format!("a:2:{{s:5:\"items\";a:1:{{s:{}:\"{}\";a:1:{{i:-2;i:7;}}}}s:3:\"box\";O:8:\"stdClass\":1:{{s:5:\"child\";a:1:{{i:0;i:1;}}}}}}", key.len(), key);
+        let replacement = "a:1:{s:3:\"new\";a:1:{i:0;i:11;}}".to_owned();
+        let (mut backend, engine, expressions) = scripted_fixture(vec![
+            (0, locals.clone()),
+            (0, "a:2:{i:0;b:1;i:1;i:9;}".into()),
+            (
+                0,
+                "O:8:\"stdClass\":1:{s:5:\"child\";a:1:{i:0;i:1;}}".into(),
+            ),
+            (0, locals),
+            (0, replacement),
+        ]);
+        backend.configuration_done().unwrap();
+        wait(&mut backend);
+        let root = backend.scopes(1).unwrap()[0].reference;
+        let object_reference = backend
+            .variables(root)
+            .unwrap()
+            .into_iter()
+            .find(|v| v.name == "$box")
+            .unwrap()
+            .reference;
+        let object_array = backend.variables(object_reference).unwrap()[0].reference;
+        assert!(backend
+            .set_variable(object_array, "0", "unexpected()")
+            .is_err());
+        let items = backend
+            .variables(root)
+            .unwrap()
+            .into_iter()
+            .find(|v| v.name == "$items")
+            .unwrap()
+            .reference;
+        let nested = backend.variables(items).unwrap()[0].reference;
+        assert_eq!(backend.variables(nested).unwrap()[0].name, "-2");
+        assert!(backend
+            .set_variable(nested, "-2", &"1".repeat(64 * 1024 + 1))
+            .is_err());
+        assert_eq!(
+            backend
+                .set_variable(nested, "-2", "$count++")
+                .unwrap()
+                .value,
+            "9"
+        );
+        assert_eq!(backend.variables(nested).unwrap()[0].value, "9");
+        let object = backend
+            .evaluate("$box", Some(1), "watch")
+            .unwrap()
+            .reference;
+        let readonly_array = backend.variables(object).unwrap()[0].reference;
+        assert!(backend
+            .set_variable(readonly_array, "0", "unexpected()")
+            .is_err());
+        assert!(backend
+            .set_variable(root, "$items", "unexpected()")
+            .is_err());
+        let root = backend.scopes(1).unwrap()[0].reference;
+        let old_items = backend
+            .variables(root)
+            .unwrap()
+            .into_iter()
+            .find(|v| v.name == "$items")
+            .unwrap()
+            .reference;
+        let assigned = backend
+            .set_variable(root, "$items", "array('new' => array(11))")
+            .unwrap();
+        assert!(backend.variables(old_items).is_err());
+        let fresh = backend.variables(assigned.reference).unwrap();
+        assert_eq!(fresh[0].name, "new");
+        assert_eq!(
+            backend.variables(fresh[0].reference).unwrap()[0].value,
+            "11"
+        );
+        backend.resume(Resume::StepOver).unwrap();
+        wait(&mut backend);
+        assert!(backend
+            .set_variable(fresh[0].reference, "0", "unexpected()")
+            .is_err());
+        backend.disconnect(true);
+        engine.join().unwrap();
+        let expressions: Vec<_> = expressions.try_iter().collect();
+        assert_eq!(expressions.len(), 5);
+        let nested_write = &expressions[1];
+        assert_eq!(nested_write.matches("$count++").count(), 1);
+        let path = ArrayPath {
+            root: "$items".into(),
+            keys: vec![ArrayKey::String(key.into()), ArrayKey::Integer(-2)],
+        };
+        assert_eq!(
+            nested_write,
+            &format!("serialize({})", path.assignment("$count++"))
+        );
+        assert!(nested_write.contains("\\is_array($items)"));
+        assert!(nested_write.contains("\\array_key_exists(-2,"));
+        assert!(!nested_write.contains("->"));
+        assert!(expressions
+            .iter()
+            .all(|expression| !expression.contains("unexpected()")));
+    }
+
+    #[test]
+    fn changed_array_container_error_retires_writable_provenance() {
+        let (mut backend, engine, expressions) = scripted_fixture(vec![
+            (0, "a:1:{s:5:\"items\";a:1:{i:0;i:1;}}".into()),
+            (0, "a:2:{i:0;b:0;i:1;N;}".into()),
+        ]);
+        backend.configuration_done().unwrap();
+        wait(&mut backend);
+        let root = backend.scopes(1).unwrap()[0].reference;
+        let items = backend.variables(root).unwrap()[0].reference;
+        assert!(backend
+            .set_variable(items, "0", "change_container_once()")
+            .is_err());
+        assert!(backend.set_variable(items, "0", "must_not_run()").is_err());
+        backend.disconnect(true);
+        engine.join().unwrap();
+        let expressions: Vec<_> = expressions.try_iter().collect();
+        assert_eq!(expressions.len(), 2);
+        assert_eq!(expressions[1].matches("change_container_once()").count(), 1);
+        assert!(expressions[1].contains("return array(false, null)"));
+        assert!(expressions
+            .iter()
+            .all(|expression| !expression.contains("must_not_run")));
+    }
+
+    #[test]
+    fn serialized_capture_rejects_trailing_invalid_or_unbounded_key_data() {
+        assert!(unserialize("i:1;trailing").is_none());
+        let depth = format!("{}i:1;{}", "a:1:{i:0;".repeat(65), "}".repeat(65));
+        assert!(unserialize(&depth).is_none());
+        let mut parser = Unserializer {
+            bytes: b"s:1:\"\xff\";",
+            at: 0,
+            remaining: 100,
+            depth: 0,
+        };
+        assert!(parser.value().is_none());
+    }
+    #[test]
+    fn typed_array_paths_escape_binary_and_quoted_keys_without_expression_parsing() {
+        let key = ArrayKey::String("a'\\b\0tail".into());
+        assert!(!key.source().contains('\0'));
+        assert!(key.source().starts_with("\\base64_decode("));
+        let path = ArrayPath {
+            root: "$items".into(),
+            keys: vec![key, ArrayKey::Integer(-7)],
+        };
+        let expression = path.assignment("side_effect_once()");
+        assert_eq!(expression.matches("side_effect_once()").count(), 1);
+        assert!(expression.contains("use (&$items)"));
+        assert!(expression.contains("\\array_key_exists(-7,"));
+    }
+    #[test]
+    fn zend_completion_response_is_bounded_even_if_engine_ignores_its_limit() {
+        let values = (0..240)
+            .map(|i| {
+                let name = format!("prefix_{i}");
+                format!("i:{i};s:{}:\"{name}\";", name.len())
+            })
+            .collect::<String>();
+        let (mut backend, engine, expressions) =
+            scripted_fixture(vec![(0, format!("a:240:{{{values}}}"))]);
+        backend.configuration_done().unwrap();
+        wait(&mut backend);
+        let candidates = backend.completions(Some(1), "prefix_");
+        assert_eq!(candidates.len(), 200);
+        assert!(candidates
+            .iter()
+            .all(|candidate| candidate.starts_with("prefix_")));
+        backend.disconnect(true);
+        engine.join().unwrap();
+        let expressions: Vec<_> = expressions.try_iter().collect();
+        assert_eq!(expressions.len(), 1);
+        assert!(expressions[0].contains("count($matches) >= 200"));
     }
 }
