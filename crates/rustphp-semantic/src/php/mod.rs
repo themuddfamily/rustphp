@@ -25,6 +25,7 @@ pub mod meta;
 pub mod model;
 pub mod names;
 pub mod orm_context;
+pub mod pest;
 pub mod phpdoc;
 pub mod phpdoc_gen;
 pub mod postfix;
