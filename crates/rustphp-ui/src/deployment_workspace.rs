@@ -804,6 +804,18 @@ impl DeployUi {
         );
     }
 }
+#[cfg(not(feature = "python"))]
+impl DeployUi {
+    fn python_interpreter_unavailable(&mut self) {
+        self.log
+            .push("Python interpreter setup requires Python support in this build".into());
+        self.console_open = true;
+    }
+    pub fn prepare_interpreter(&mut self, _: &Path, _: Server) {
+        self.python_interpreter_unavailable();
+    }
+}
+
 #[cfg(test)]
 mod fixtures {
     use super::*;
@@ -831,17 +843,5 @@ mod fixtures {
         assert!(ui.pending_transfers().iter().any(|(id, _, _)| *id == 0));
         assert!(ui.stop_transfer(0));
         assert!(ui.extra.external.is_empty());
-    }
-}
-
-#[cfg(not(feature = "python"))]
-impl DeployUi {
-    fn python_interpreter_unavailable(&mut self) {
-        self.log
-            .push("Python interpreter setup requires Python support in this build".into());
-        self.console_open = true;
-    }
-    pub fn prepare_interpreter(&mut self, _: &Path, _: Server) {
-        self.python_interpreter_unavailable();
     }
 }

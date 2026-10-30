@@ -16,7 +16,7 @@
 use crate::a11y::DialogWindow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{Receiver, channel};
 
 use egui::{Align2, RichText, Vec2};
 use rustphp_deploy::{
@@ -51,6 +51,7 @@ enum JobResult {
     RemoteSaved(PathBuf, u64),
     TargetOutput(u64, String, String),
     SshResolved(String, rustphp_deploy::ssh_config::Resolved),
+    #[cfg(feature = "python")]
     InterpreterReady(rustphp_project::Interpreter, PathBuf),
     Newer(PathBuf, Server, Vec<PathBuf>, Vec<String>),
     Edited(Server, PathBuf, String, PathBuf, u64),
@@ -788,6 +789,7 @@ impl DeployUi {
                         server.options.jump_host = resolved.proxy_jump;
                     }
                 }
+                #[cfg(feature = "python")]
                 JobResult::InterpreterReady(interpreter, root) => {
                     events.push(DeployEvent::InterpreterReady(interpreter, root))
                 }
@@ -1568,8 +1570,8 @@ mod tests {
     use rustphp_secrets::{
         Backend as _, EncryptedFile, PasswordSettings, PasswordStorage, Safe, SafeConfig,
     };
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
     const KEY: &str = "deployment/ftp://bob@ftp.example.com:21";
@@ -1730,7 +1732,11 @@ mod tests {
 
     #[test]
     fn a_locked_database_asks_for_the_master_password_and_never_falls_back_to_plain_text() {
-        if crate::netsec::isolated_unlock_test("deploy_ui::tests::a_locked_database_asks_for_the_master_password_and_never_falls_back_to_plain_text") { return; }
+        if crate::netsec::isolated_unlock_test(
+            "deploy_ui::tests::a_locked_database_asks_for_the_master_password_and_never_falls_back_to_plain_text",
+        ) {
+            return;
+        }
         let _g = crate::netsec::safe_test_lock();
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = DeploymentConfig::default();

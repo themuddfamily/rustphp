@@ -222,6 +222,7 @@ pub(super) struct NewProjectState {
     /// Create the environment with uv (`uv venv --seed`) instead of `python -m venv`.
     pub use_uv: bool,
     /// `uv` found on PATH.
+    #[cfg(feature = "python")]
     pub uv: Option<PathBuf>,
     /// `--system-site-packages`.
     pub inherit_site_packages: bool,
@@ -246,6 +247,7 @@ impl NewProjectState {
         // environment: its projects are created without one.
         let python = crate::PYTHON;
         let rx = python.then(|| rustphp_project::interpreter::discovery_receiver(None, true, None));
+        #[cfg(feature = "python")]
         let uv = python
             .then(|| super::project_setup::find_on_path("uv"))
             .flatten();
@@ -259,6 +261,7 @@ impl NewProjectState {
             },
             create_venv: python,
             use_uv: false,
+            #[cfg(feature = "python")]
             uv,
             inherit_site_packages: false,
             base_interpreter: None,
@@ -1502,6 +1505,7 @@ mod tests {
             kind: ProjectKind::Pure,
             create_venv: false,
             use_uv: false,
+            #[cfg(feature = "python")]
             uv: None,
             inherit_site_packages: false,
             base_interpreter: None,
@@ -1631,6 +1635,7 @@ mod tests {
             kind,
             create_venv: false,
             use_uv: false,
+            #[cfg(feature = "python")]
             uv: None,
             inherit_site_packages: false,
             base_interpreter: None,
@@ -1688,10 +1693,11 @@ mod tests {
             let target = parent.path().join("must-not-create");
             let state = captured_wizard(parent.path(), "must-not-create", kind);
             let mut app = IdeApp::new(Settings::default(), None);
-            assert!(app
-                .create_project(&target, &state)
-                .unwrap_err()
-                .contains("requires Python support"));
+            assert!(
+                app.create_project(&target, &state)
+                    .unwrap_err()
+                    .contains("requires Python support")
+            );
             assert!(!target.exists());
             assert!(app.pending_venv.is_none());
             assert!(app.project.is_none());
@@ -1713,7 +1719,7 @@ mod tests {
 #[cfg(test)]
 mod clone_tests {
     use super::{
-        clone_dir_name, clone_prior, finish_abandoned_clone, remove_partial_clone, ClonePrior,
+        ClonePrior, clone_dir_name, clone_prior, finish_abandoned_clone, remove_partial_clone,
     };
     use std::time::{Duration, Instant};
 
