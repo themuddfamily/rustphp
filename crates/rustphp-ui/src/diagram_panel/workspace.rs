@@ -370,6 +370,7 @@ impl DiagramPanel {
                 ("UML from active file", 0),
                 ("Django project models", 1),
                 ("ER from selected database", 2),
+                ("Doctrine Entity Diagram", 3),
             ]
             .into_iter()
             .filter(|(_, request)| *request != 1 || cfg!(feature = "python"))
