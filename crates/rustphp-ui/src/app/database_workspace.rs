@@ -15,16 +15,30 @@ impl IdeApp {
         };
         let tab = &mut self.tabs[index];
         let path = tab.state.path.clone();
+        let mut runtime_labels = std::collections::BTreeMap::new();
         let sql = if let Some(injection) = tab.state.current_injection() {
             if injection.language != crate::editor::language_injections::Language::Sql {
                 self.set_status("Caret is not in an injected SQL string");
                 return;
             }
-            match crate::editor::language_injections::Fragment::open(&tab.state, injection) {
-                Ok(fragment) => fragment.text,
-                Err(e) => {
-                    self.set_status(e);
-                    return;
+            if let Some(php) = &injection.php {
+                match rustphp_analysis::php::injections::sql_runtime(&tab.state.doc.text(), php) {
+                    Ok((sql, labels)) => {
+                        runtime_labels = labels;
+                        sql
+                    }
+                    Err(error) => {
+                        self.set_status(error);
+                        return;
+                    }
+                }
+            } else {
+                match crate::editor::language_injections::Fragment::open(&tab.state, injection) {
+                    Ok(fragment) => fragment.text,
+                    Err(e) => {
+                        self.set_status(e);
+                        return;
+                    }
                 }
             }
         } else {
@@ -45,7 +59,10 @@ impl IdeApp {
         self.db_panel.load(&root);
         self.db_panel
             .set_database_execution_allowed(!self.safe_mode);
-        match self.db_panel.open_scoped_sql(path.as_deref(), sql) {
+        match self
+            .db_panel
+            .open_scoped_sql_labeled(path.as_deref(), sql, runtime_labels)
+        {
             Ok(()) => self.bottom = Some(BottomTool::Database),
             Err(e) => self.set_status(e),
         }

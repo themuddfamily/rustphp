@@ -622,67 +622,247 @@ pub fn highlight_text(source: &str, injection: &PhpInjection) -> String {
     String::from_utf8(text).unwrap_or_default()
 }
 
-/// The runtime text of the injection (escapes decoded, heredoc indentation
-/// removed); interpolations become `?` placeholders.
-pub fn decode(source: &str, injection: &PhpInjection) -> String {
+/// A decoded runtime fragment retains unknown PHP values separately from bytes.
+#[derive(Clone, Debug)]
+pub struct RuntimeFragment {
+    pub text: String,
+    pub holes: Vec<(std::ops::Range<usize>, String)>,
+}
+
+/// Decode PHP bytes without executing PHP. Non UTF-8 strings cannot be submitted
+/// to the Unicode SQL console and are rejected rather than replaced lossily.
+pub fn decode_runtime(source: &str, injection: &PhpInjection) -> Result<RuntimeFragment, String> {
     let start = usize::from(injection.content.start());
-    let raw = &source[start..usize::from(injection.content.end())];
-    let mut out = String::new();
-    let mut i = 0usize;
-    let bytes = raw.as_bytes();
-    let mut interpolations = injection.interpolations.iter().peekable();
+    let raw = source
+        .get(start..usize::from(injection.content.end()))
+        .ok_or("PHP literal is no longer current")?;
+    let mut out = Vec::new();
+    let mut holes = Vec::new();
+    let mut i = 0;
+    let mut line_start = true;
+    let mut indent_style = None;
+    let mut ranges = injection.interpolations.iter().peekable();
     while i < raw.len() {
-        if let Some(r) = interpolations.peek() {
-            let from = usize::from(r.start()).saturating_sub(start);
-            if i >= from {
-                out.push('?');
-                i = usize::from(r.end()).saturating_sub(start).max(i + 1);
-                interpolations.next();
+        if line_start && injection.heredoc_indent > 0 {
+            let from = i;
+            while i < raw.len() && matches!(raw.as_bytes()[i], b' ' | b'\t') {
+                i += 1;
+            }
+            let whitespace = &raw[from..i];
+            let blank = i == raw.len() || matches!(raw.as_bytes()[i], b'\r' | b'\n');
+            if !blank && whitespace.len() < injection.heredoc_indent {
+                return Err("Invalid PHP heredoc indentation".into());
+            }
+            let strip = whitespace.len().min(injection.heredoc_indent);
+            if whitespace[..strip].contains(' ') && whitespace[..strip].contains('\t') {
+                return Err("Mixed PHP heredoc indentation".into());
+            }
+            if strip > 0 {
+                let style = whitespace.as_bytes()[0];
+                if indent_style.is_some_and(|expected| expected != style) {
+                    return Err("Mixed PHP heredoc indentation".into());
+                }
+                indent_style = Some(style);
+            }
+            out.extend_from_slice(&whitespace.as_bytes()[strip..]);
+            line_start = false;
+            if i == raw.len() {
+                break;
+            }
+        }
+        if let Some(range) = ranges.peek() {
+            if i == usize::from(range.start()).saturating_sub(start) {
+                let end = usize::from(range.end()).saturating_sub(start);
+                let expression = raw.get(i..end).ok_or("Invalid PHP interpolation range")?;
+                let at = out.len();
+                // A stand-in exists only in this result; its range is authoritative.
+                out.push(b'?');
+                holes.push((at..at + 1, expression.to_owned()));
+                i = end;
+                ranges.next();
                 continue;
             }
         }
-        let c = raw[i..].chars().next().unwrap();
-        if c == '\\' && i + 1 < raw.len() {
-            let next = bytes[i + 1] as char;
-            let decoded = match injection.kind {
-                LiteralKind::Single => match next {
-                    '\\' | '\'' => Some(next),
-                    _ => None,
-                },
-                LiteralKind::Nowdoc => None,
-                LiteralKind::Double | LiteralKind::Heredoc => match next {
-                    'n' => Some('\n'),
-                    't' => Some('\t'),
-                    'r' => Some('\r'),
-                    'v' => Some('\u{b}'),
-                    'e' => Some('\u{1b}'),
-                    'f' => Some('\u{c}'),
-                    '\\' | '$' => Some(next),
-                    '"' if injection.kind == LiteralKind::Double => Some('"'),
-                    _ => None,
-                },
+        let b = raw.as_bytes()[i];
+        if b == b'\\' && i + 1 < raw.len() && injection.kind != LiteralKind::Nowdoc {
+            let next = raw.as_bytes()[i + 1];
+            let double = matches!(injection.kind, LiteralKind::Double | LiteralKind::Heredoc);
+            let simple = match next {
+                b'\\' => Some(b'\\'),
+                b'\'' if injection.kind == LiteralKind::Single => Some(b'\''),
+                b'$' if double => Some(b'$'),
+                b'"' if injection.kind == LiteralKind::Double => Some(b'"'),
+                b'n' if double => Some(b'\n'),
+                b'r' if double => Some(b'\r'),
+                b't' if double => Some(b'\t'),
+                b'v' if double => Some(11),
+                b'e' if double => Some(27),
+                b'f' if double => Some(12),
+                _ => None,
             };
-            if let Some(d) = decoded {
-                out.push(d);
+            if let Some(value) = simple {
+                out.push(value);
                 i += 2;
                 continue;
             }
+            if double && (next == b'x' || next.is_ascii_digit() && next < b'8') {
+                let radix = if next == b'x' { 16 } else { 8 };
+                let from = i + if radix == 16 { 2 } else { 1 };
+                let mut end = from;
+                let mut value = 0u32;
+                while end < raw.len() && end - from < if radix == 16 { 2 } else { 3 } {
+                    let Some(digit) = (raw.as_bytes()[end] as char).to_digit(radix) else {
+                        break;
+                    };
+                    value = value * radix + digit;
+                    end += 1;
+                }
+                if end > from {
+                    out.push(value as u8);
+                    i = end;
+                    continue;
+                }
+            }
+            if double && raw[i..].starts_with("\\u{") {
+                let from = i + 3;
+                let end = raw[from..]
+                    .find('}')
+                    .map(|n| from + n)
+                    .ok_or("Invalid PHP Unicode escape")?;
+                let value = u32::from_str_radix(&raw[from..end], 16)
+                    .ok()
+                    .and_then(char::from_u32)
+                    .ok_or("Invalid PHP Unicode escape")?;
+                let mut bytes = [0; 4];
+                out.extend_from_slice(value.encode_utf8(&mut bytes).as_bytes());
+                i = end + 1;
+                continue;
+            }
         }
-        out.push(c);
-        i += c.len_utf8();
+        out.push(b);
+        i += 1;
+        line_start = b == b'\n';
     }
-    if injection.heredoc_indent > 0 {
-        let indent = injection.heredoc_indent;
-        out = out
-            .split('\n')
-            .map(|line| {
-                let strip = line.len() - line.trim_start_matches([' ', '\t']).len();
-                &line[strip.min(indent)..]
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+    if ranges.next().is_some() {
+        return Err("Invalid PHP interpolation range".into());
     }
-    out
+    let text = String::from_utf8(out).map_err(|_| "PHP string contains non UTF-8 bytes")?;
+    Ok(RuntimeFragment { text, holes })
+}
+
+/// Display decoding. Execution must use `decode_runtime` and its hole metadata.
+pub fn decode(source: &str, injection: &PhpInjection) -> String {
+    decode_runtime(source, injection)
+        .map(|fragment| fragment.text)
+        .unwrap_or_default()
+}
+
+/// Turn supported PHP value interpolations into explicit named SQL parameters.
+/// Whole quoted SQL values are prompted so prefixes and suffixes stay visible.
+pub fn sql_runtime(
+    source: &str,
+    injection: &PhpInjection,
+) -> Result<(String, std::collections::BTreeMap<String, String>), String> {
+    let runtime = decode_runtime(source, injection)?;
+    let text = &runtime.text;
+    if !runtime.holes.is_empty() && text.contains('\\') {
+        return Err(
+            "PHP interpolation with dialect-dependent SQL escapes requires an explicit SQL query"
+                .into(),
+        );
+    }
+    let mut replacements = Vec::<(std::ops::Range<usize>, String)>::new();
+    let mut i = 0;
+    while i < text.len() {
+        let b = text.as_bytes()[i];
+        if b == b'\'' {
+            let start = i;
+            i += 1;
+            loop {
+                if i >= text.len() {
+                    return Err("Unclosed SQL string in PHP fragment".into());
+                }
+                if text.as_bytes()[i] == b'\\' {
+                    i = (i + 2).min(text.len());
+                    continue;
+                }
+                if text.as_bytes()[i] == b'\'' {
+                    i += 1;
+                    if text.as_bytes().get(i) == Some(&b'\'') {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                i += 1;
+            }
+            let contained: Vec<_> = runtime
+                .holes
+                .iter()
+                .filter(|(r, _)| start <= r.start && r.end <= i)
+                .collect();
+            if !contained.is_empty() {
+                let mut label = text[start..i].to_owned();
+                for (r, expression) in contained.into_iter().rev() {
+                    label.replace_range(r.start - start..r.end - start, expression);
+                }
+                // SQL dialect prefixes (E'', N'', etc.) change literal meaning;
+                // do not leave a prefix attached to a parameter.
+                if start > 0
+                    && (text.as_bytes()[start - 1].is_ascii_alphanumeric()
+                        || text.as_bytes()[start - 1] == b'_')
+                {
+                    return Err(
+                        "PHP interpolation in a prefixed SQL string requires an explicit SQL query"
+                            .into(),
+                    );
+                }
+                replacements.push((start..i, label));
+            }
+            continue;
+        }
+        if matches!(b, b'"' | b'`' | b'[')
+            || text[i..].starts_with("--")
+            || text[i..].starts_with("/*")
+            || b == b'$'
+            || b == b'#'
+        {
+            // Avoid interpreting dialect identifiers, comments, dollar quotes or
+            // alternate string forms as ordinary value expressions.
+            if runtime.holes.iter().any(|(r, _)| r.start >= i) {
+                return Err("PHP interpolation in SQL identifiers, comments or dialect quoting requires an explicit SQL query".into());
+            }
+        }
+        if let Some((range, expression)) = runtime.holes.iter().find(|(r, _)| r.start == i) {
+            let before = text[..i].trim_end();
+            let after = &text[range.end..];
+            let value_context = before.ends_with(['=', '<', '>', '!'])
+                || before.to_ascii_uppercase().ends_with("VALUES (");
+            let value_end = after.is_empty()
+                || after.starts_with([',', ')', ';'])
+                || after.starts_with(char::is_whitespace);
+            if !value_context || !value_end {
+                return Err("PHP interpolation changes SQL structure; write an explicit SQL query with value parameters".into());
+            }
+            replacements.push((range.clone(), expression.clone()));
+            i = range.end;
+            continue;
+        }
+        // Advance by a character, preserving UTF-8 boundaries for slicing.
+        i += text[i..].chars().next().unwrap().len_utf8();
+    }
+    let mut sql = text.clone();
+    let mut labels = std::collections::BTreeMap::new();
+    for (index, (range, label)) in replacements.into_iter().enumerate().rev() {
+        let name = format!("php_value_{}", index + 1);
+        if text.contains(&name) {
+            return Err("PHP runtime parameter name conflicts with SQL text".into());
+        }
+        sql.replace_range(range, &format!(":{name}"));
+        labels.insert(format!(":{name}"), label.clone());
+        labels.insert(name, label);
+    }
+    Ok((sql, labels))
 }
 
 /// Encodes `text` back into the host literal's content (`None` when it
@@ -878,5 +1058,90 @@ impostor('ordinary string');
         let blanked = highlight_text(source, &found[1]);
         assert_eq!(blanked.len(), usize::from(found[1].content.len()));
         assert!(blanked.contains("id = ___ AND"));
+    }
+    fn runtime_fixture(raw: &str, kind: LiteralKind, expressions: &[&str]) -> PhpInjection {
+        let mut from = 0;
+        let interpolations = expressions
+            .iter()
+            .map(|expression| {
+                let start = from + raw[from..].find(expression).unwrap();
+                from = start + expression.len();
+                TextRange::new(TextSize::from(start as u32), TextSize::from(from as u32))
+            })
+            .collect();
+        PhpInjection {
+            literal: TextRange::new(0.into(), TextSize::from(raw.len() as u32)),
+            content: TextRange::new(0.into(), TextSize::from(raw.len() as u32)),
+            language: "sql".into(),
+            verbose: false,
+            interpolations,
+            kind,
+            heredoc_indent: 0,
+        }
+    }
+
+    #[test]
+    fn runtime_bytes_and_holes_remain_distinct() {
+        let raw = r"SELECT '\x3f', '\077', '\u{1f600}', '$name', '?' WHERE id = $id";
+        let injection = runtime_fixture(raw, LiteralKind::Double, &["$name", "$id"]);
+        let decoded = decode_runtime(raw, &injection).unwrap();
+        assert_eq!(decoded.text, "SELECT '?', '?', '😀', '?', '?' WHERE id = ?");
+        assert_eq!(decoded.holes.len(), 2);
+        let (sql, labels) = sql_runtime(raw, &injection).unwrap();
+        assert_eq!(
+            sql,
+            "SELECT '?', '?', '😀', :php_value_1, '?' WHERE id = :php_value_2"
+        );
+        assert_eq!(labels["php_value_1"], "'$name'");
+        assert_eq!(labels["php_value_2"], "$id");
+        let invalid = r"SELECT '\xff'";
+        assert!(
+            decode_runtime(invalid, &runtime_fixture(invalid, LiteralKind::Double, &[])).is_err()
+        );
+    }
+
+    #[test]
+    fn sql_interpolated_strings_prompt_the_complete_value() {
+        let raw = "SELECT * FROM t WHERE name = 'prefix $name / $name suffix' AND id = $id";
+        let injection = runtime_fixture(raw, LiteralKind::Double, &["$name", "$name", "$id"]);
+        let (sql, labels) = sql_runtime(raw, &injection).unwrap();
+        assert_eq!(
+            sql,
+            "SELECT * FROM t WHERE name = :php_value_1 AND id = :php_value_2"
+        );
+        assert_eq!(labels["php_value_1"], "'prefix $name / $name suffix'");
+        for raw in [
+            "SELECT * FROM $table",
+            "SELECT * FROM t ORDER BY $column",
+            "SELECT 1 -- $comment",
+            "SELECT \"$column\" FROM t",
+        ] {
+            let expression = if raw.contains("$table") {
+                "$table"
+            } else if raw.contains("$comment") {
+                "$comment"
+            } else {
+                "$column"
+            };
+            assert!(sql_runtime(
+                raw,
+                &runtime_fixture(raw, LiteralKind::Double, &[expression])
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn heredoc_indent_applies_before_escape_decoding() {
+        let raw = "    SELECT\\n    still_on_same_source_line\n    FROM t";
+        let mut injection = runtime_fixture(raw, LiteralKind::Heredoc, &[]);
+        injection.heredoc_indent = 4;
+        assert_eq!(
+            decode_runtime(raw, &injection).unwrap().text,
+            "SELECT\n    still_on_same_source_line\nFROM t"
+        );
+        let raw = "  SELECT 1";
+        injection.content = TextRange::new(0.into(), TextSize::from(raw.len() as u32));
+        assert!(decode_runtime(raw, &injection).is_err());
     }
 }
