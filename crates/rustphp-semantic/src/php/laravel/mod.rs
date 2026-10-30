@@ -10,6 +10,7 @@ pub mod context;
 pub mod eloquent;
 pub mod facades;
 pub mod keys;
+pub mod livewire;
 pub mod meta;
 pub mod routes;
 pub mod settings;

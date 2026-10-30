@@ -82,7 +82,7 @@ impl IdeApp {
         let custom = rustphp_project::php::blade::BladeSettings::load(&self.project_root())
             .custom_directives;
         self.tabs[i].state.set_blade_directives(custom.clone());
-        Session::with_directives(
+        let mut session = Session::with_directives(
             db.source().clone(),
             &path,
             &text,
@@ -90,7 +90,9 @@ impl IdeApp {
             extensions,
             &custom,
             cancellation,
-        )
+        )?;
+        self.livewire_seed_session(i, &mut session, cancellation);
+        Some(session)
     }
     fn active_blade(&self) -> Option<usize> {
         self.active
@@ -101,6 +103,9 @@ impl IdeApp {
             return false;
         };
         let caret = self.tabs[i].state.primary().head();
+        if self.livewire_completion(i, explicit) {
+            return true;
+        }
         let Some(session) = self.blade_session(i, None) else {
             return false;
         };
@@ -134,6 +139,9 @@ impl IdeApp {
         true
     }
     pub(in crate::app) fn blade_php_documentation(&mut self, i: usize, caret: TextSize) -> bool {
+        if self.livewire_documentation(i, caret) {
+            return true;
+        }
         let Some(session) = self.blade_session(i, None) else {
             return false;
         };
@@ -188,6 +196,9 @@ impl IdeApp {
         let Some(i) = self.active_blade() else {
             return false;
         };
+        if self.livewire_navigation(i, offset, type_only) {
+            return true;
+        }
         let Some(session) = self.blade_session(i, None) else {
             return false;
         };
@@ -213,6 +224,9 @@ impl IdeApp {
                     .and_then(|node| {
                         crate::app::php_navigation_ui::variable_definition(&node, &name)
                     })
+                    .filter(|range| {
+                        range.start() <= php && session.projection.host_range(*range).is_some()
+                    })
                     .map(|range| rustphp_semantic::php::model::Location {
                         path: session.path.clone(),
                         range,
@@ -235,7 +249,16 @@ impl IdeApp {
                 }),
             }
         }
-        .and_then(|location| session.location(location));
+        .and_then(|location| session.location(location))
+        .or_else(|| {
+            if type_only {
+                return None;
+            }
+            match session.resolve(offset) {
+                Some(Resolved::Variable { name, .. }) => self.livewire_variable_location(i, &name),
+                _ => None,
+            }
+        });
         if let Some(location) = location {
             self.navigate_to(&location.path, location.range);
         } else {

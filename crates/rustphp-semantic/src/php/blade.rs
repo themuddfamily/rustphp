@@ -55,6 +55,29 @@ impl Session {
             projection,
         })
     }
+    /// Supply proven renderer variables in this request's private projection.
+    /// Source mappings remain copied host bytes only; these are not definitions
+    /// for Rename/refactoring. Providers keep backing declaration locations.
+    pub fn seed_context(&mut self, bindings: &[(String, PhpType)]) {
+        let mut php = String::new();
+        for (name, ty) in bindings.iter().take(512) {
+            if name.is_empty()
+                || !name.bytes().enumerate().all(|(i, b)| {
+                    b == b'_' || b.is_ascii_alphabetic() || i > 0 && b.is_ascii_digit()
+                })
+            {
+                continue;
+            }
+            let ty = ty.to_string();
+            if ty.contains("*/") || ty.contains(['\n', '\r']) {
+                continue;
+            }
+            php.push_str(&format!("/** @var {ty} ${name} */ ${name};\n"));
+        }
+        if self.projection.prepend_context(&php) {
+            self.db.set_overlay(&self.path, &self.projection.text);
+        }
+    }
     pub fn offset(&self, host: TextSize) -> Option<TextSize> {
         self.projection.host_to_php(host)
     }
