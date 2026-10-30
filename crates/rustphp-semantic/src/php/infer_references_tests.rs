@@ -210,3 +210,28 @@ fn copying_reference_bearing_arrays_and_passing_them_by_value_cannot_hide_writes
         PhpType::Mixed
     );
 }
+
+#[test]
+fn array_reference_formation_records_receiver_before_conservative_alias_invalidation() {
+    let source = "<?php class C {public $value;} function f(C $c){$list=[&$c->value];echo $c;}";
+    let files = MemorySource::new();
+    files.insert("/references.php", source);
+    let db = PhpDb::new(Arc::new(files));
+    let path = Path::new("/references.php");
+    assert_eq!(
+        query::type_at(
+            &db,
+            path,
+            TextSize::new(source.find("$c->value").unwrap() as u32)
+        ),
+        Some(PhpType::named("C"))
+    );
+    assert_eq!(
+        query::type_at(
+            &db,
+            path,
+            TextSize::new(source.rfind("$c;").unwrap() as u32)
+        ),
+        Some(PhpType::Mixed)
+    );
+}

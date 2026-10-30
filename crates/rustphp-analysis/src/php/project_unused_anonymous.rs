@@ -157,6 +157,20 @@ impl Graph<'_> {
                     },
                     root,
                 )?;
+                // Ordinary storage locations include their initializer, unlike
+                // the variable token. Never treat the declaration itself as a
+                // read of another case-insensitively matching member.
+                if let Some(item) = root
+                    .covering_element(property.location.range)
+                    .ancestors()
+                    .find_map(rustphp_syntax::php::ast::PropertyItem::cast)
+                {
+                    if let Some(variable) = item.variable() {
+                        self.anonymous
+                            .skip_tokens
+                            .insert((file, variable.text_range()));
+                    }
+                }
                 // A promoted property has a full parameter location; owning
                 // its declaration must not swallow its whole constructor.
                 if let Some(parameter) = root

@@ -249,3 +249,14 @@ fn frozen_overlay_updates_recompute_physical_liveness_and_dependency_provenance_
         .contains("::changed'")
         || problem.diagnostic.message.contains("vendorOnly")));
 }
+
+#[test]
+fn storage_declaration_tokens_do_not_read_case_colliding_constants_but_initializer_fetches_do() {
+    let found = messages("<?php $object=new class {private int $collision=1;private const COLLISION=2;private int $initialized=self::NEEDED;private const NEEDED=3;public function live(){}};$object->live();");
+    assert!(
+        has(&found, "$collision") && has(&found, "COLLISION"),
+        "{found:?}"
+    );
+    assert!(has(&found, "$initialized"), "{found:?}");
+    assert!(!has(&found, "NEEDED"), "{found:?}");
+}
