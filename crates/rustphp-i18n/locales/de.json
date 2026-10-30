@@ -1925,7 +1925,7 @@
   "Destination": "Ziel",
   "<No interpreter>": "<Kein Interpreter>",
   "Abstract": "Abstrakt",
-  "Add from composer": "Aus Composer hinzufügen",
+  "Add from composer": "Aus composer hinzufügen",
   "Add mapping": "Zuordnung hinzufügen",
   "Add option": "Option hinzufügen",
   "Adds composer.json include-path entries and the installed vendor packages": "Fügt die include-path-Einträge aus composer.json und die installierten vendor-Pakete hinzu",

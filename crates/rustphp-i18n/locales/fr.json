@@ -1939,7 +1939,7 @@
   "Destination": "Destination",
   "<No interpreter>": "<Aucun interpréteur>",
   "Abstract": "Abstraite",
-  "Add from composer": "Ajouter depuis Composer",
+  "Add from composer": "Ajouter depuis composer",
   "Add mapping": "Ajouter un mappage",
   "Add option": "Ajouter une option",
   "Adds composer.json include-path entries and the installed vendor packages": "Ajoute les entrées include-path de composer.json et les paquets vendor installés",

@@ -1911,7 +1911,7 @@
   "Destination": "대상",
   "<No interpreter>": "<인터프리터 없음>",
   "Abstract": "추상",
-  "Add from composer": "Composer에서 추가",
+  "Add from composer": "composer에서 추가",
   "Add mapping": "매핑 추가",
   "Add option": "옵션 추가",
   "Adds composer.json include-path entries and the installed vendor packages": "composer.json의 include-path 항목과 설치된 vendor 패키지를 추가합니다",
