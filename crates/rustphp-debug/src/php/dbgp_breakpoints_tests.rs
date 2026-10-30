@@ -51,7 +51,7 @@ fn engine(
         write!(stream, "{}\0{init}\0", init.len()).unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut commands = Vec::new();
-        let mut rows = HashMap::new();
+        let mut rows: HashMap<String, Row> = HashMap::new();
         for (id, kind) in [
             ("201", "call"),
             ("202", "watch"),
