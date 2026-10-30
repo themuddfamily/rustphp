@@ -13,6 +13,9 @@ use super::connection::DbgpConnection;
 use super::dbgp::{Command, Packet, Property, Response};
 use super::mapping::PathMapper;
 
+#[path = "dbgp_evaluate.rs"]
+mod frame_evaluation;
+
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How execution continues.
@@ -282,7 +285,9 @@ pub struct DbgpBackend {
     breakpoints: HashMap<PathBuf, Vec<SetBreakpoint>>,
     exception_ids: Vec<String>,
     contexts: Option<Vec<(String, u32)>>,
-    handles: Vec<Handle>,
+    handles: HashMap<i64, Handle>,
+    next_handle: i64,
+    property_contexts: HashMap<(u32, String), u32>,
     running: Option<(u64, Resume)>,
     first_run: bool,
     /// A pause was requested: the next break is reported as `pause`.
@@ -430,7 +435,9 @@ impl DbgpBackend {
             breakpoints: HashMap::new(),
             exception_ids: Vec::new(),
             contexts: None,
-            handles: Vec::new(),
+            handles: HashMap::new(),
+            next_handle: 1,
+            property_contexts: HashMap::new(),
             running: None,
             first_run: true,
             pause_requested: false,
@@ -465,15 +472,25 @@ impl DbgpBackend {
     }
 
     fn handle(&mut self, handle: Handle) -> i64 {
-        self.handles.push(handle);
-        self.handles.len() as i64
-    }
-
-    fn depth_of(frame: Option<i64>) -> u32 {
-        frame.map(|f| (f - 1).max(0) as u32).unwrap_or(0)
+        if self.handles.len() >= 100_000 {
+            return 0;
+        }
+        let Some(next) = self.next_handle.checked_add(1) else {
+            return 0;
+        };
+        let id = self.next_handle;
+        self.next_handle = next;
+        self.handles.insert(id, handle);
+        id
     }
 
     fn variable(&mut self, property: Property, depth: u32, context: u32) -> VariableInfo {
+        if !property.fullname.is_empty() {
+            self.property_contexts
+                .entry((depth, property.fullname.clone()))
+                .and_modify(|c| *c = (*c).min(context))
+                .or_insert(context);
+        }
         let reference = if property.has_children || property.numchildren > 0 {
             if property.fullname.is_empty() {
                 // Expression results: only the children that came with them.
@@ -577,6 +594,8 @@ impl DbgpBackend {
     /// The answer to an asynchronous `run` / `step_*`.
     fn continuation_finished(&mut self, response: Response, how: Resume) {
         self.handles.clear();
+        self.property_contexts.clear();
+        self.function_names = None;
         match response.status.as_deref() {
             Some("break") => {
                 let location = response.location.clone();
@@ -646,6 +665,9 @@ impl DbgpBackend {
     fn end(&mut self) {
         if !self.ended {
             self.ended = true;
+            self.handles.clear();
+            self.property_contexts.clear();
+            self.function_names = None;
             self.events.push_back(BackendEvent::Terminated);
         }
     }
@@ -887,6 +909,8 @@ impl DebugBackend for DbgpBackend {
     fn resume(&mut self, how: Resume) -> anyhow::Result<()> {
         anyhow::ensure!(!self.ended, "the PHP script has finished");
         self.handles.clear();
+        self.property_contexts.clear();
+        self.function_names = None;
         self.exception = None;
         let name = match how {
             Resume::Continue => "run",
@@ -1050,7 +1074,12 @@ impl DebugBackend for DbgpBackend {
     }
 
     fn completions(&mut self, frame: Option<i64>, prefix: &str) -> Vec<String> {
-        let depth = Self::depth_of(frame);
+        let Ok(depth) = self.query_depth(frame) else {
+            return Vec::new();
+        };
+        if self.validate_depth(depth).is_err() {
+            return Vec::new();
+        }
         let mut out: Vec<String> = Vec::new();
         if prefix.starts_with('$') {
             for context in [0u32, 1] {
@@ -1061,9 +1090,6 @@ impl DebugBackend for DbgpBackend {
                 ) {
                     out.extend(response.properties.into_iter().map(|p| p.name));
                 }
-            }
-            if !out.iter().any(|n| n == "$this") {
-                out.push("$this".into());
             }
         } else {
             if self.function_names.is_none() {
@@ -1114,7 +1140,8 @@ impl DebugBackend for DbgpBackend {
     }
 
     fn scopes(&mut self, frame: i64) -> anyhow::Result<Vec<ScopeInfo>> {
-        let depth = Self::depth_of(Some(frame));
+        let depth = self.query_depth(Some(frame))?;
+        self.validate_depth(depth)?;
         if self.contexts.is_none() {
             let response = self.call(Command::new("context_names").arg('d', depth.to_string()))?;
             self.contexts = Some(response.contexts);
@@ -1131,9 +1158,11 @@ impl DebugBackend for DbgpBackend {
     }
 
     fn variables(&mut self, reference: i64) -> anyhow::Result<Vec<VariableInfo>> {
-        let handle = usize::try_from(reference - 1)
-            .ok()
-            .and_then(|i| self.handles.get(i).cloned())
+        self.query_depth(None)?;
+        let handle = self
+            .handles
+            .get(&reference)
+            .cloned()
             .ok_or_else(|| anyhow::anyhow!("stale variables reference {reference}"))?;
         let (properties, depth, context) = match handle {
             Handle::Context { depth, context } => {
@@ -1153,7 +1182,7 @@ impl DebugBackend for DbgpBackend {
                 depth,
                 context,
             ),
-            Handle::Inline(children) => (children, 0, 0),
+            Handle::Inline(children) => return Ok(self.inline_children(children)),
         };
         Ok(properties
             .into_iter()
@@ -1167,35 +1196,7 @@ impl DebugBackend for DbgpBackend {
         frame: Option<i64>,
         context: &str,
     ) -> anyhow::Result<VariableInfo> {
-        let depth = Self::depth_of(frame);
-        let expression = expression.trim();
-        // A variable path is read in the selected frame (eval only sees the top one).
-        let simple = expression.starts_with('$') && !expression.contains(['(', ';', '=', ' '])
-            || context == "hover" && expression.starts_with('$');
-        if simple {
-            let response = self.call(
-                Command::new("property_get")
-                    .arg('d', depth.to_string())
-                    .arg('n', expression),
-            );
-            if let Ok(response) = response {
-                if let Some(mut property) = response.properties.into_iter().next() {
-                    property.name = expression.to_string();
-                    return Ok(self.variable(property, depth, 0));
-                }
-            }
-        }
-        let response = self.call(Command::new("eval").data(expression))?;
-        let mut property = response
-            .properties
-            .into_iter()
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("no result"))?;
-        property.name = expression.to_string();
-        property.fullname.clear();
-        let mut info = self.variable(property, depth, 0);
-        info.evaluate_name = Some(expression.to_string());
-        Ok(info)
+        self.evaluate_in_frame(expression, frame, context)
     }
 
     fn set_variable(
@@ -1204,9 +1205,11 @@ impl DebugBackend for DbgpBackend {
         name: &str,
         value: &str,
     ) -> anyhow::Result<VariableInfo> {
-        let handle = usize::try_from(reference - 1)
-            .ok()
-            .and_then(|i| self.handles.get(i).cloned())
+        self.query_depth(None)?;
+        let handle = self
+            .handles
+            .get(&reference)
+            .cloned()
             .ok_or_else(|| anyhow::anyhow!("stale variables reference {reference}"))?;
         let (depth, context, fullname) = match handle {
             Handle::Context { depth, context } => (depth, context, name.to_string()),
