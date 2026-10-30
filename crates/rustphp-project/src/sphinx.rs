@@ -1,10 +1,13 @@
 //! Sphinx/Docutils launches and captured extension registries. No shell commands.
-use crate::{RunConfig, RunConfigKind};
+use crate::RunConfig;
+#[cfg(feature = "python")]
+use crate::RunConfigKind;
 use rustphp_settings::sphinx::SphinxSettings;
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+#[cfg(feature = "python")]
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -15,11 +18,13 @@ fn resolve(root: &Path, path: &Path) -> PathBuf {
         root.join(path)
     }
 }
+#[cfg(feature = "python")]
 fn quote(value: &str) -> String {
     // RunConfig's parser concatenates adjacent quoted segments; backslashes
     // are literal (important for Windows paths), not shell escape characters.
     format!("\"{}\"", value.replace('"', "\"'\"'\""))
 }
+#[cfg(feature = "python")]
 pub fn build_configuration(root: &Path, prefs: &SphinxSettings) -> Result<RunConfig, String> {
     let cwd = prefs
         .working_directory(root)
@@ -72,6 +77,7 @@ pub fn build_configuration(root: &Path, prefs: &SphinxSettings) -> Result<RunCon
         ..Default::default()
     })
 }
+#[cfg(feature = "python")]
 pub fn docutils_configuration(
     source: &Path,
     output: &Path,
@@ -128,6 +134,7 @@ pub struct Registry {
     pub roles: Vec<String>,
     pub references: Vec<String>,
 }
+#[cfg(feature = "python")]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct RegistryKey {
     source: PathBuf,
@@ -135,10 +142,14 @@ struct RegistryKey {
     python: PathBuf,
     revision: u64,
 }
+#[cfg(feature = "python")]
 type Cache = HashMap<RegistryKey, (Instant, Registry)>;
+#[cfg(feature = "python")]
 static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+#[cfg(feature = "python")]
 static ACTIVE: Mutex<bool> = Mutex::new(false);
 /// Returns captured custom directives/roles; starts at most one trusted worker.
+#[cfg(feature = "python")]
 pub fn registry(
     root: &Path,
     python: &Path,
@@ -236,6 +247,7 @@ pub fn registry(
         });
     Registry::default()
 }
+#[cfg(feature = "python")]
 const REGISTRY: &str = r#"
 import sys,json,pathlib,itertools
 result={'directives':[],'roles':[],'references':[]};root=pathlib.Path(sys.argv[1]);conf=pathlib.Path(sys.argv[3])
@@ -260,7 +272,7 @@ except Exception:pass
 for key in result:result[key]=sorted(set(value for value in result[key] if len(value)<=256))[:2048]
 print('RUSTPHP_RST:'+json.dumps(result))
 "#;
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     #[test]
@@ -343,5 +355,45 @@ mod tests {
             panic!()
         };
         assert_eq!(args[2], source.to_string_lossy());
+    }
+}
+
+/// Building Python documentation requires the optional Python feature.
+#[cfg(not(feature = "python"))]
+pub fn build_configuration(_: &Path, _: &SphinxSettings) -> Result<RunConfig, String> {
+    Err("Sphinx requires Python support in this build".into())
+}
+#[cfg(not(feature = "python"))]
+pub fn docutils_configuration(_: &Path, _: &Path, _: &Path) -> Result<RunConfig, String> {
+    Err("Docutils requires Python support in this build".into())
+}
+/// No cache, task, scratch directory or helper process exists without Python.
+#[cfg(not(feature = "python"))]
+pub fn registry(_: &Path, _: &Path, _: u64, _: bool, _: &SphinxSettings) -> Registry {
+    Registry::default()
+}
+#[cfg(all(test, not(feature = "python")))]
+mod feature_off_tests {
+    use super::*;
+    #[test]
+    fn trusted_registry_and_launch_configuration_still_cannot_execute() {
+        let root = Path::new(".");
+        let preferences = SphinxSettings::default();
+        let registry = registry(root, root, 1, true, &preferences);
+        assert!(
+            registry.directives.is_empty()
+                && registry.roles.is_empty()
+                && registry.references.is_empty()
+        );
+        assert!(
+            build_configuration(root, &preferences)
+                .unwrap_err()
+                .contains("requires Python support")
+        );
+        assert!(
+            docutils_configuration(root, root, root)
+                .unwrap_err()
+                .contains("requires Python support")
+        );
     }
 }
