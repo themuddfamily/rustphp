@@ -58,11 +58,13 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 fn unhex(text: &str) -> Result<Vec<u8>, String> {
-    if text.len() > 16384 || text.len() % 2 != 0 {
+    if text.len() > 16384 || !text.len().is_multiple_of(2) {
         return Err("Invalid container output frame size".into());
     }
     text.as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             let digit = |b: u8| match b {
                 b'0'..=b'9' => Some(b - b'0'),
@@ -299,10 +301,7 @@ fn helper(mut spec: Launch) -> Result<i32, String> {
         let mut stdin = std::io::stdin().lock();
         let mut bytes = [0; 4096];
         loop {
-            let count = match stdin.read(&mut bytes) {
-                Ok(count) => count,
-                Err(_) => 0,
-            };
+            let count = stdin.read(&mut bytes).unwrap_or_default();
             let frame = if count == 0 {
                 serde_json::json!({"kind":"eof"})
             } else {
