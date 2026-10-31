@@ -695,6 +695,9 @@ fn real_phpactor_diagnostics_definition_references_completion_actions_and_rename
     let mut settings = Settings::default();
     settings.trust_project(&project);
     let php = &mut settings.php_language_server;
+    // This test exercises the server's diagnostics, not the native ones (the
+    // IDE drops the server's PHP diagnostics while native inspections own them).
+    php.native_inspections = false;
     php.engine = Engine::Phpactor;
     php.phpactor_path = phpactor.display().to_string();
     // A not-yet-existing index directory: the IDE creates it at start.
