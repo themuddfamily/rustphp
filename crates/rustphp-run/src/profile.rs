@@ -821,6 +821,19 @@ mod remote_xdebug_tests {
     }
 }
 
+/// Python profiling is unavailable without the `python` feature. Native
+/// Xdebug launch and profile report operations remain available.
+#[cfg(not(feature = "python"))]
+pub fn run_with_profiler_opts(
+    _id: u64,
+    _cfg: &RunConfig,
+    _interpreter: Option<&Interpreter>,
+    _project_root: &Path,
+    _options: &ProfileOptions,
+) -> anyhow::Result<ProfileRun> {
+    anyhow::bail!("Python profiling requires the python feature")
+}
+
 #[cfg(test)]
 mod protocol_framing_tests {
     use super::*;
@@ -1000,17 +1013,4 @@ mod protocol_framing_tests {
             "no protocol chunk or continuation may leak to the console: {output:?}"
         );
     }
-}
-
-/// Python profiling is unavailable without the `python` feature. Native
-/// Xdebug launch and profile report operations remain available.
-#[cfg(not(feature = "python"))]
-pub fn run_with_profiler_opts(
-    _id: u64,
-    _cfg: &RunConfig,
-    _interpreter: Option<&Interpreter>,
-    _project_root: &Path,
-    _options: &ProfileOptions,
-) -> anyhow::Result<ProfileRun> {
-    anyhow::bail!("Python profiling requires the python feature")
 }

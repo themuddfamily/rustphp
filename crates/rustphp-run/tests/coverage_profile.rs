@@ -70,6 +70,7 @@ fn interpreter(path: &Path) -> Interpreter {
     }
 }
 
+#[cfg(feature = "python")]
 const SCRIPT: &str = r#"import sys
 
 
