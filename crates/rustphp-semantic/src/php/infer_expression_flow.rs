@@ -463,6 +463,29 @@ impl Analyzer<'_> {
                 if compared == PhpType::Never {
                     continue;
                 }
+                // `match (true) { cond => … }`: a boolean arm matches exactly
+                // when its condition is truthy, so the condition narrows the
+                // arm like an `if` and its negation narrows the later arms.
+                if subject_type == PhpType::True
+                    && compared
+                        .members()
+                        .iter()
+                        .all(|m| matches!(m, PhpType::Bool | PhpType::True | PhpType::False))
+                {
+                    let (yes, no) = self.narrow(condition.syntax(), pending.clone());
+                    if compared.truthy() != PhpType::Never {
+                        let mut branch = yes;
+                        let result = self.expr(body.syntax(), &mut branch);
+                        if result != PhpType::Never {
+                            types.push(result);
+                            exits.push(Some(branch));
+                        }
+                    }
+                    if compared.falsey() != PhpType::Never {
+                        remaining = Some((subject_type, no));
+                    }
+                    continue;
+                }
                 let mut matched = Vec::new();
                 let mut unmatched = Vec::new();
                 for candidate in subject_type.members() {

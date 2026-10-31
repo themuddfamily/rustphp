@@ -259,3 +259,237 @@ fn statement_reachability_is_separate_from_dead_code_completion_types() {
         Some(&PhpType::IntLiteral(42))
     );
 }
+
+// ----- PHPStan/Psalm call assertion contracts -----------------------------------------
+
+const ASSERTION_LIBRARY: &str = r#"
+class Foo { public function id(): int { return 1; } }
+class Bar {}
+/** @phpstan-assert Foo $value */
+function assertFoo(mixed $value): void {}
+/** @psalm-assert-if-true Foo $value */
+function isFoo(mixed $value): bool { return $value instanceof Foo; }
+/** @phpstan-assert-if-false null $value */
+function filled(mixed $value): bool { return $value !== null; }
+/** @psalm-assert-if-true !null $x */
+function present(mixed $x): bool { return $x !== null; }
+/**
+ * @phpstan-assert-if-true Foo $value
+ * @phpstan-assert-if-false Bar $value
+ */
+function fooOrBar(mixed $value): bool { return $value instanceof Foo; }
+class Checker {
+    public ?Foo $state = null;
+    /** @phpstan-assert Foo $subject */
+    public function ensure(mixed $subject): void {}
+    /** @phpstan-assert-if-true !null $this->state */
+    public function loaded(): bool { return $this->state !== null; }
+    /** @psalm-assert-if-true Loaded $this */
+    public function isLoaded(): bool { return $this instanceof Loaded; }
+    /** @phpstan-assert Foo $subject */
+    public static function check(mixed $subject): void {}
+}
+class Loaded extends Checker {}
+"#;
+
+fn with_library(body: &str) -> String {
+    format!("<?php {ASSERTION_LIBRARY}\n{body}")
+}
+
+#[test]
+fn completed_call_assertions_narrow_parameter_arguments() {
+    assert_eq!(
+        returns(&with_library(
+            "function subject(mixed $v) {assertFoo($v); return $v;}"
+        )),
+        PhpType::named("\\Foo")
+    );
+    assert_eq!(
+        returns(&with_library(
+            "function subject(Foo|Bar|null $v) {assertFoo($v); return $v;}"
+        )),
+        PhpType::named("\\Foo")
+    );
+    assert_eq!(
+        returns(&with_library(
+            "function subject(mixed $v) {$c = new Checker(); $c->ensure($v); return $v;}"
+        )),
+        PhpType::named("\\Foo")
+    );
+    assert_eq!(
+        returns(&with_library(
+            "function subject(mixed $v) {Checker::check($v); return $v;}"
+        )),
+        PhpType::named("\\Foo")
+    );
+    assert_eq!(
+        returns(&with_library(
+            "function subject(mixed $v) {assertFoo(value: $v); return $v;}"
+        )),
+        PhpType::named("\\Foo")
+    );
+}
+
+#[test]
+fn call_assertions_skip_unsupported_arguments_and_abrupt_paths() {
+    // Spread, non-place and mismatched-name arguments never narrow anything.
+    assert_eq!(
+        returns(&with_library(
+            "function subject(mixed $v, array $a) {assertFoo(...$a); return $v;}"
+        )),
+        PhpType::Mixed
+    );
+    assert_eq!(
+        returns(&with_library(
+            "function subject(mixed $v) {assertFoo(other: $v); return $v;}"
+        )),
+        PhpType::Mixed
+    );
+    assert_eq!(
+        returns(&with_library(
+            "function subject(mixed $v) {assertFoo($v->field); return $v;}"
+        )),
+        PhpType::Mixed
+    );
+    // Inside `try`, the handler still sees the pre-call type.
+    assert_union_eq!(
+        returns(&with_library(
+            "function subject(Foo|Bar $v) {try {assertFoo($v);} catch (Throwable $e) {return $v;} return $v;}"
+        )),
+        PhpType::union([PhpType::named("\\Foo"), PhpType::named("\\Bar")])
+    );
+}
+
+#[test]
+fn conditional_assertions_narrow_if_branches_and_early_returns() {
+    assert_eq!(
+        returns(&with_library(
+            "function subject(mixed $v) {if (isFoo($v)) {return $v;} return 1;}"
+        )),
+        PhpType::union([PhpType::named("\\Foo"), PhpType::IntLiteral(1)])
+    );
+    // Early return on the false branch keeps the asserted type afterwards.
+    assert_eq!(
+        returns(&with_library(
+            "function subject(mixed $v) {if (!isFoo($v)) {return 1;} return $v;}"
+        )),
+        PhpType::union([PhpType::IntLiteral(1), PhpType::named("\\Foo")])
+    );
+    // The implicit negation of `-if-true` removes proven members only.
+    assert_eq!(
+        returns(&with_library(
+            "function subject(Foo|Bar $v) {if (isFoo($v)) {return 1;} return $v;}"
+        )),
+        PhpType::union([PhpType::IntLiteral(1), PhpType::named("\\Bar")])
+    );
+    assert_eq!(
+        returns(&with_library(
+            "function subject(mixed $v) {if (isFoo($v)) {return 1;} return $v;}"
+        )),
+        PhpType::union([PhpType::IntLiteral(1), PhpType::Mixed])
+    );
+    // `-if-false null` narrows the false branch and removes null on the true branch.
+    assert_eq!(
+        returns(&with_library(
+            "function subject(?Foo $v) {if (filled($v)) {return $v;} return $v;}"
+        )),
+        PhpType::union([PhpType::named("\\Foo"), PhpType::Null])
+    );
+    assert_eq!(
+        returns(&with_library(
+            "function subject(?Foo $v) {if (!filled($v)) {return 2;} return $v;}"
+        )),
+        PhpType::union([PhpType::IntLiteral(2), PhpType::named("\\Foo")])
+    );
+    // `!null` on the true branch.
+    assert_eq!(
+        returns(&with_library(
+            "function subject(?Foo $v) {if (present($v)) {return $v;} return 3;}"
+        )),
+        PhpType::union([PhpType::named("\\Foo"), PhpType::IntLiteral(3)])
+    );
+    // Explicit `-if-false` wins over the implicit negation of `-if-true`.
+    assert_eq!(
+        returns(&with_library(
+            "function subject(mixed $v) {if (fooOrBar($v)) {return $v;} return $v;}"
+        )),
+        PhpType::union([PhpType::named("\\Foo"), PhpType::named("\\Bar")])
+    );
+    // `&&` composes with other narrowing.
+    assert_eq!(
+        returns(&with_library(
+            "function subject(mixed $v, mixed $w) {if (isFoo($v) && $w instanceof Bar) {return $v;} return 0;}"
+        )),
+        PhpType::union([PhpType::named("\\Foo"), PhpType::IntLiteral(0)])
+    );
+    assert_eq!(
+        returns(&with_library(
+            "function subject(mixed $v, mixed $w) {if ($w instanceof Bar && isFoo($v)) {return $v;} return 0;}"
+        )),
+        PhpType::union([PhpType::named("\\Foo"), PhpType::IntLiteral(0)])
+    );
+}
+
+#[test]
+fn conditional_assertions_narrow_ternaries_match_true_and_assert_statements() {
+    assert_eq!(
+        returns(&with_library(
+            "function subject(mixed $v) {return isFoo($v) ? $v : null;}"
+        )),
+        PhpType::union([PhpType::named("\\Foo"), PhpType::Null])
+    );
+    assert_eq!(
+        returns(&with_library(
+            "function subject(Foo|Bar $v) {return match (true) {isFoo($v) => $v, default => $v};}"
+        )),
+        PhpType::union([PhpType::named("\\Foo"), PhpType::named("\\Bar")])
+    );
+    assert_eq!(
+        returns(&with_library(
+            "function subject(mixed $v) {return match (true) {isFoo($v) => $v->id(), default => 's'};}"
+        )),
+        PhpType::union([PhpType::Int, PhpType::StringLiteral("s".into())])
+    );
+    // `match (true)` also narrows native conditions and their negations.
+    assert_eq!(
+        returns(&with_library(
+            "function subject(Foo|Bar $v) {return match (true) {$v instanceof Foo => 1, default => $v};}"
+        )),
+        PhpType::union([PhpType::IntLiteral(1), PhpType::named("\\Bar")])
+    );
+    assert_eq!(
+        returns(&with_library(
+            "function subject(mixed $v) {assert(isFoo($v)); return $v;}"
+        )),
+        PhpType::named("\\Foo")
+    );
+}
+
+#[test]
+fn receiver_assertions_narrow_the_object_and_its_properties() {
+    assert_eq!(
+        returns(&with_library(
+            "function subject(Checker $c) {if ($c->loaded()) {return $c->state;} return 0;}"
+        )),
+        PhpType::union([PhpType::named("\\Foo"), PhpType::IntLiteral(0)])
+    );
+    assert_eq!(
+        returns(&with_library(
+            "function subject(Checker $c) {if (!$c->loaded()) {return 0;} return $c->state;}"
+        )),
+        PhpType::union([PhpType::IntLiteral(0), PhpType::named("\\Foo")])
+    );
+    assert_eq!(
+        returns(&with_library(
+            "function subject(Checker $c) {if ($c->isLoaded()) {return $c;} return 0;}"
+        )),
+        PhpType::union([PhpType::named("\\Loaded"), PhpType::IntLiteral(0)])
+    );
+    // A property-fetch receiver is not a proven storage location.
+    assert_eq!(
+        returns(&with_library(
+            "class Holder {public Checker $c;} function subject(Holder $h) {if ($h->c->isLoaded()) {return $h->c;} return 0;}"
+        )),
+        PhpType::union([PhpType::named("\\Checker"), PhpType::IntLiteral(0)])
+    );
+}
