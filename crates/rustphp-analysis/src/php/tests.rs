@@ -1700,3 +1700,6 @@ fn redundant_casts_preserve_literal_kinds_and_collection_facts() {
 
 #[path = "generic_collection_contract_tests.rs"]
 mod generic_collection_contract_tests;
+
+#[path = "generic_defaults_variance_tests.rs"]
+mod generic_defaults_variance_tests;

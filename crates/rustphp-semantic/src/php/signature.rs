@@ -27,6 +27,9 @@ pub(crate) struct CallParameterContext<'a> {
     pub templates: &'a [String],
     pub native: &'a [Option<PhpType>],
     pub defaults: &'a [Option<PhpType>],
+    /// Template declarations of a callable value (a call through a location
+    /// reads its own declarations instead).
+    pub declarations: &'a [super::phpdoc::TemplateDeclaration],
 }
 
 /// A function, method or constructor a call invokes.
@@ -745,6 +748,7 @@ pub fn callable_call_context(
             templates: &templates,
             native: &signature.native_params,
             defaults: &signature.defaults,
+            declarations: &signature.templates,
         },
         call,
         args,

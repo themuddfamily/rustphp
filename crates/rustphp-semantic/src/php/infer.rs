@@ -1775,14 +1775,17 @@ impl<'a> Analyzer<'a> {
                         _ => PhpType::Object,
                     }
                 };
-                if self.arg_types(node, env).contains(&PhpType::Never) {
+                let arguments = self.arg_types(node, env);
+                if arguments.contains(&PhpType::Never) {
                     return PhpType::Never;
                 }
                 env.invalidate_exposed();
+                let mut ty = ty;
                 if let Some(constructor) = self.db.member(&ty, MemberKind::Method, "__construct") {
                     if let Some(method) = &constructor.method {
                         env.invalidate_contained_references(node);
                         self.invalidate_argument_references(node, &method.params, env);
+                        ty = constructor_instance(ty, &constructor, node, &arguments);
                     }
                     if self.declared_no_return(
                         &constructor.location,
@@ -2950,13 +2953,17 @@ impl<'a> Analyzer<'a> {
             .iter()
             .any(|fqn| class.fqn.eq_ignore_ascii_case(fqn))
             {
-                let get = |name: &str| {
-                    bindings
-                        .iter()
-                        .find(|(n, _)| n == name)
+                // The declaration order carries the key/value slots, whatever
+                // the names (`TKey, TValue` in the stubs, `TKey, T` in
+                // Doctrine, `TKey, TModel` in Eloquent).
+                let slot = |index: usize| {
+                    class
+                        .templates
+                        .get(index)
+                        .and_then(|(name, _)| bindings.iter().find(|(n, _)| n == name))
                         .map(|(_, t)| t.clone())
                 };
-                if let (Some(k), Some(v)) = (get("TKey"), get("TValue")) {
+                if let (Some(k), Some(v)) = (slot(0), slot(1)) {
                     if v.is_known() {
                         return (k, v);
                     }
@@ -3094,6 +3101,60 @@ fn arithmetic(a: &PhpType, b: &PhpType) -> PhpType {
     }
 }
 
+/// `new Box($value)` instantiates the class's own templates from the
+/// constructor arguments (`Collection<TKey, TValue>` from `array<TKey, TValue>
+/// $items`); omitted ones keep their defaults. Bare instantiations and
+/// inherited constructors keep the receiver unparameterised.
+fn constructor_instance(
+    ty: PhpType,
+    constructor: &super::db::MemberRef,
+    call: &PhpSyntaxNode,
+    args: &[PhpType],
+) -> PhpType {
+    let PhpType::Named {
+        fqn,
+        args: existing,
+    } = &ty
+    else {
+        return ty;
+    };
+    let class = &constructor.class;
+    if !existing.is_empty() || class.templates.is_empty() || !class.fqn.eq_ignore_ascii_case(fqn) {
+        return ty;
+    }
+    let Some(declared) = class
+        .methods
+        .iter()
+        .find(|method| method.name.eq_ignore_ascii_case("__construct"))
+    else {
+        return ty;
+    };
+    let names: Vec<String> = class
+        .templates
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect();
+    let bound = template_calls::call_bindings(&names, &declared.params, call, args);
+    if bound.iter().all(|(_, ty)| !ty.is_known()) {
+        return ty;
+    }
+    let defaults = phpdoc::bind_template_arguments(&class.templates, &[]);
+    let args = names
+        .iter()
+        .map(|name| {
+            bound
+                .iter()
+                .find(|(bound, ty)| bound == name && ty.is_known())
+                .or_else(|| defaults.iter().find(|(default, _)| default == name))
+                .map_or(PhpType::Mixed, |(_, ty)| ty.clone())
+        })
+        .collect();
+    PhpType::Named {
+        fqn: fqn.clone(),
+        args,
+    }
+}
+
 /// Binds template parameters from argument types (`T $x`, `T[] $xs`,
 /// `class-string<T> $c`, `array<K, V>`).
 pub fn bind_templates<'t>(
@@ -3140,18 +3201,51 @@ pub fn bind_templates<'t>(
                 bind(pk, &key, out);
                 bind(pv, &value, out);
             }
+            (PhpType::Iterable { key: pk, value: pv }, arg)
+                if arg.collection_view().is_some() || matches!(arg, PhpType::Iterable { .. }) =>
+            {
+                let (key, value) = arg.iteration();
+                bind(pk, &key, out);
+                bind(pv, &value, out);
+            }
             (PhpType::Named { args: pa, .. }, PhpType::Named { args: aa, .. }) => {
                 for (p, a) in pa.iter().zip(aa) {
                     bind(p, a, out);
                 }
             }
             (PhpType::Union(items), arg) => {
+                // `T|null` strips the null; a plain `null` argument against a
+                // union without its own `null` member (`T|(Closure(): T)`)
+                // binds `T` itself, as a `$default = null` parameter does.
+                let bare_null = matches!(arg, PhpType::Null)
+                    && !items.iter().any(|p| matches!(p, PhpType::Null));
                 for p in items {
-                    if matches!(p, PhpType::Template(_) | PhpType::ClassString(_)) {
-                        let actual = arg.without_null();
-                        if actual != PhpType::Never {
-                            bind(p, &actual, out);
+                    match p {
+                        PhpType::Template(_) | PhpType::ClassString(_) => {
+                            let actual = if bare_null {
+                                arg.clone()
+                            } else {
+                                arg.without_null()
+                            };
+                            if actual != PhpType::Never {
+                                bind(p, &actual, out);
+                            }
                         }
+                        // `(callable(V): TKey)|string`, `Box<T>|null`: the
+                        // member shaped like the argument carries its bindings.
+                        PhpType::CallableSignature(_) if arg.callable_signature().is_some() => {
+                            bind(p, arg, out);
+                        }
+                        PhpType::Named { fqn, .. } if matches!(arg, PhpType::Named { fqn: actual, .. } if actual.eq_ignore_ascii_case(fqn)) =>
+                        {
+                            bind(p, arg, out);
+                        }
+                        PhpType::Array { .. } | PhpType::Iterable { .. }
+                            if arg.collection_view().is_some() =>
+                        {
+                            bind(p, arg, out);
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -3239,6 +3333,10 @@ mod iterable_generics_tests {
 #[cfg(test)]
 #[path = "call_template_tests.rs"]
 mod call_template_tests;
+
+#[cfg(test)]
+#[path = "vendor_collection_tests.rs"]
+mod vendor_collection_tests;
 
 #[cfg(test)]
 #[path = "callable_tests.rs"]

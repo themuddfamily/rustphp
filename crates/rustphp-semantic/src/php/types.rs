@@ -1058,6 +1058,11 @@ impl fmt::Display for PhpType {
                 ),
                 DependentType::Parameter(name) => write!(f, "${name}"),
                 DependentType::ClassConstant { class, member } => write!(f, "{class}::{member}"),
+                DependentType::Instance { receiver, args } => {
+                    write!(f, "{receiver}<")?;
+                    list(f, args, ", ")?;
+                    f.write_str(">")
+                }
             },
             PhpType::Union(items) => list(f, items, "|"),
             PhpType::Intersection(items) => list(f, items, "&"),
@@ -1653,8 +1658,16 @@ impl<'a> DocParser<'_, 'a> {
             _ => {}
         }
         if let Some(t) = keyword_type(name) {
-            // `static<T>` and other keywords with arguments: ignore them.
             if self.peek() == Some(Tok::Punct('<')) {
+                // `static<K, V>` / `self<K, V>` bind the receiver's own
+                // generic arguments; other keywords ignore their arguments.
+                if matches!(t, PhpType::Static | PhpType::SelfType) {
+                    let args = self.args()?;
+                    return Some(PhpType::dependent(DependentType::Instance {
+                        receiver: t,
+                        args,
+                    }));
+                }
                 self.args_lenient();
             }
             return Some(t);

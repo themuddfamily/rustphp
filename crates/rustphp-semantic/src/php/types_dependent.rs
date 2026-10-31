@@ -25,6 +25,12 @@ pub enum DependentType {
         class: PhpType,
         member: String,
     },
+    /// `static<A, B>` / `self<A, B>`: the late-bound receiver class with
+    /// explicit generic arguments, reduced once the receiver is known.
+    Instance {
+        receiver: PhpType,
+        args: Vec<PhpType>,
+    },
 }
 #[derive(Clone, Debug, Default)]
 pub struct DependentContext {
@@ -71,6 +77,10 @@ impl DependentType {
                 member: member.clone(),
             },
             Self::Parameter(name) => Self::Parameter(name.clone()),
+            Self::Instance { receiver, args } => Self::Instance {
+                receiver: map(receiver),
+                args: args.iter().map(&map).collect(),
+            },
         }
     }
     pub fn operands(&self) -> Vec<&PhpType> {
@@ -87,12 +97,36 @@ impl DependentType {
             } => vec![subject, target, then_type, else_type],
             Self::ClassConstant { class, .. } => vec![class],
             Self::Parameter(_) => Vec::new(),
+            Self::Instance { receiver, args } => std::iter::once(receiver).chain(args).collect(),
         }
     }
     /// Reductions that need no project index. Unknown operands remain symbolic.
     pub fn reduce(&self) -> Option<PhpType> {
         use PhpType as P;
         match self {
+            // A resolved receiver takes the written arguments; receivers
+            // without a generic shape (anonymous classes, `object`) keep theirs.
+            Self::Instance { receiver, args } => match receiver {
+                P::Named { fqn, .. } => Some(P::Named {
+                    fqn: fqn.clone(),
+                    args: args.clone(),
+                }),
+                P::Union(items) => Some(P::union(items.iter().map(|item| {
+                    Self::Instance {
+                        receiver: item.clone(),
+                        args: args.clone(),
+                    }
+                    .reduce()
+                    .unwrap_or_else(|| {
+                        P::dependent(Self::Instance {
+                            receiver: item.clone(),
+                            args: args.clone(),
+                        })
+                    })
+                }))),
+                P::Static | P::SelfType | P::Parent | P::Template(_) | P::Dependent(_) => None,
+                other => Some(other.clone()),
+            },
             Self::KeyOf(P::Collection(facts)) => {
                 let key = facts.iteration().0;
                 // An untyped open tail admits every legal PHP array key,

@@ -325,8 +325,20 @@ impl Analyzer<'_> {
             };
             let Some(parameter) = parameter else { continue };
             let wanted = parameter.ty.substitute(Some(&PhpType::SelfType), &inferred);
-            let Some(expected) = wanted.callable_signature() else {
-                continue;
+            // `(callable(V, K): bool)|null` and `callable|string` unions still
+            // carry one callable contract for the closure argument.
+            let expected = match wanted.callable_signature() {
+                Some(expected) => expected,
+                None => match &wanted {
+                    PhpType::Union(items) => {
+                        let mut callables = items.iter().filter_map(PhpType::callable_signature);
+                        match (callables.next(), callables.next()) {
+                            (Some(expected), None) => expected,
+                            _ => continue,
+                        }
+                    }
+                    _ => continue,
+                },
             };
             let Some(value) = argument.value() else {
                 continue;
@@ -339,6 +351,13 @@ impl Analyzer<'_> {
                 node = child;
             }
             if matches!(kind(&node), Some(N::Closure | N::ArrowFunction)) {
+                // The contextual pass supersedes the context-free one: its
+                // parameter and body types replace the earlier `mixed` records
+                // instead of widening them.
+                let range = node.text_range();
+                self.out
+                    .exprs
+                    .retain(|(key, _), _| !range.contains_range(*key));
                 let ty = self.closure_type(&node, env, Some(expected));
                 self.record_type((node.text_range(), node.kind().raw()), ty.clone());
                 if let Some(argument) = args.get_mut(index) {

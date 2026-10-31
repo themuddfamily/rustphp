@@ -104,7 +104,11 @@ pub fn template_names(doc: &str) -> Vec<String> {
         };
         let (tag, body) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
         let tag = strip_prefixes(tag);
-        if tag.starts_with("template") {
+        // `@template-extends Base<T>` names a supertype, not a template.
+        if matches!(
+            tag,
+            "template" | "template-covariant" | "template-contravariant"
+        ) {
             if let Some(name) = body.split_whitespace().next() {
                 out.push(name.to_string());
             }
