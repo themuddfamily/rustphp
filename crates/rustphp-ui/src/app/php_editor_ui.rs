@@ -40,6 +40,19 @@ impl GenerateMode {
     }
 }
 
+/// "Add imports for pasted code?": the names a paste left unresolved, each
+/// with a checkbox (Settings › Editor › General › Auto Import › PHP › Insert
+/// imports on paste = Ask).
+pub(super) struct PasteImportsDialog {
+    document: rustphp_text::DocumentId,
+    /// Document version right after the paste: qualifying offsets inside the
+    /// pasted text are only valid while it is unchanged.
+    version: u64,
+    /// Where the pasted text starts.
+    start: TextSize,
+    pub(super) rows: Vec<(hints::PasteImport, bool)>,
+}
+
 pub(super) struct GenerateDialog {
     document: rustphp_text::DocumentId,
     version: u64,
@@ -75,8 +88,8 @@ pub(super) struct PhpEditorUi {
     copied: Option<(String, NameContext)>,
     /// The last reference copied with Copy Reference.
     copied_reference: Option<String>,
-    /// Imports offered for a paste (Ask): `(document, fqns)`.
-    pending_imports: Option<(rustphp_text::DocumentId, Vec<String>)>,
+    /// Imports offered for a paste (Insert imports on paste = Ask).
+    pub(super) paste_imports: Option<PasteImportsDialog>,
     pub(super) generate: Option<GenerateDialog>,
     /// Inputs captured by the PHPDoc provider.
     doc_provider_for: Option<PhpDocProviderKey>,
@@ -388,77 +401,167 @@ impl IdeApp {
                 return;
             }
         }
-        let mode = self.settings.editor.preferences.php_auto_import.on_paste;
-        if mode == ImportOnPaste::Never || !pasted.contains(|c: char| c.is_uppercase()) {
+        let auto_import = &self.settings.editor.preferences.php_auto_import;
+        let mode = auto_import.on_paste;
+        if mode == ImportOnPaste::Never || !pasted.contains(|c: char| c.is_alphabetic()) {
             return;
         }
+        let options = hints::PasteImportOptions {
+            fqn_global_functions: auto_import.prefer_fqn_global_functions,
+            excluded: auto_import.excluded.clone(),
+        };
         let source = self
             .php_editor
             .copied
             .as_ref()
             .filter(|(copied, _)| copied == pasted)
             .map(|(_, ctx)| ctx.clone());
-        let fqns = hints::paste_imports(&db, source.as_ref(), pasted, &text, s);
-        if fqns.is_empty() {
+        let imports = hints::paste_imports(&db, source.as_ref(), pasted, &text, s, &options);
+        if imports.is_empty() {
             return;
         }
+        let version = self.tabs[i].state.doc.version();
         match mode {
-            ImportOnPaste::Always => self.php_add_imports(i, &fqns),
+            ImportOnPaste::Always => self.php_apply_paste_imports(i, start, version, &imports),
             _ => {
-                let identity = self.tabs[i].state.doc.identity();
-                let label = if fqns.len() == 1 {
-                    format!("Import {}", fqns[0])
-                } else {
-                    format!("Import {} classes: {}", fqns.len(), fqns.join(", "))
-                };
-                self.php_editor.pending_imports = Some((identity, fqns));
-                self.choice = Some(ChoicePopup::new(
-                    ChoiceKind::PhpPasteImports,
-                    "Add imports for pasted code?".into(),
-                    vec![
-                        ("import".into(), label),
-                        ("skip".into(), "Don't import".into()),
-                    ],
-                ));
+                self.php_editor.paste_imports = Some(PasteImportsDialog {
+                    document: self.tabs[i].state.doc.identity(),
+                    version,
+                    start,
+                    rows: imports.into_iter().map(|import| (import, true)).collect(),
+                });
             }
         }
     }
 
-    /// The Ask popup's answer.
-    pub(super) fn php_paste_imports_chosen(&mut self, key: &str) {
-        let Some((document, fqns)) = self.php_editor.pending_imports.take() else {
+    /// The Ask dialog's answer: the checked rows.
+    pub(super) fn php_paste_imports_accept(&mut self) {
+        let Some(dialog) = self.php_editor.paste_imports.take() else {
             return;
         };
-        if key != "import" {
-            return;
-        }
-        if let Some(i) = self
+        let Some(i) = self
             .tabs
             .iter()
-            .position(|t| t.state.doc.identity() == document)
-        {
-            self.php_add_imports(i, &fqns);
-        }
+            .position(|t| t.state.doc.identity() == dialog.document)
+        else {
+            return;
+        };
+        let chosen: Vec<hints::PasteImport> = dialog
+            .rows
+            .into_iter()
+            .filter_map(|(import, on)| on.then_some(import))
+            .collect();
+        self.php_apply_paste_imports(i, dialog.start, dialog.version, &chosen);
+        self.focus_editor = true;
     }
 
-    fn php_add_imports(&mut self, i: usize, fqns: &[String]) {
-        let caret = usize::from(self.tabs[i].state.primary().head());
-        let mut added = Vec::new();
-        for fqn in fqns {
-            let text = self.tabs[i].state.doc.text();
-            if let Some(edit) =
-                rustphp_semantic::php::completion::use_edit(&text, caret, "use", fqn)
+    /// Qualifies global names inside the pasted text (`\strlen`) and adds
+    /// the `use` statements, one at a time so each lands sorted into the
+    /// current import block.
+    fn php_apply_paste_imports(
+        &mut self,
+        i: usize,
+        start: TextSize,
+        version: u64,
+        imports: &[hints::PasteImport],
+    ) {
+        let mut qualified = Vec::new();
+        if self.tabs[i].state.doc.version() == version {
+            let mut edits: Vec<(TextRange, String)> = Vec::new();
+            for import in imports {
+                for offset in &import.qualify {
+                    let at = start + TextSize::new(*offset as u32);
+                    edits.push((TextRange::empty(at), "\\".into()));
+                }
+                if !import.qualify.is_empty() {
+                    qualified.push(format!("\\{}", import.fqn));
+                }
+            }
+            if !edits.is_empty()
+                && !self.tabs[i]
+                    .state
+                    .apply_text_edits(edits, "Qualify pasted names")
             {
+                qualified.clear();
+            }
+        }
+        let mut added = Vec::new();
+        for import in imports.iter().filter(|import| import.qualify.is_empty()) {
+            let text = self.tabs[i].state.doc.text();
+            let caret = usize::from(self.tabs[i].state.primary().head());
+            if let Some(edit) = rustphp_semantic::php::completion::use_edit(
+                &text,
+                caret,
+                import.use_kind(),
+                &import.fqn,
+            ) {
                 if self.tabs[i]
                     .state
                     .apply_text_edits(vec![edit], "Add import")
                 {
-                    added.push(fqn.clone());
+                    added.push(format!("{} {}", import.use_kind(), import.fqn));
                 }
             }
         }
+        let mut parts = Vec::new();
         if !added.is_empty() {
-            self.set_status(format!("Added use {}", added.join(", ")));
+            parts.push(format!("Added {}", added.join(", ")));
+        }
+        if !qualified.is_empty() {
+            parts.push(format!("Qualified {}", qualified.join(", ")));
+        }
+        if !parts.is_empty() {
+            self.set_status(parts.join("; "));
+        }
+    }
+
+    /// The "Add imports for pasted code?" dialog.
+    pub(super) fn php_paste_imports_window(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.php_editor.paste_imports.as_mut() else {
+            return;
+        };
+        let mut ok = false;
+        let mut cancel = false;
+        let mut open = true;
+        egui::Window::new(crate::i18n::tr_static("Add imports for pasted code?"))
+            .id(egui::Id::new("php_paste_imports"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(420.0)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .show_modal(ctx, |ui| {
+                ui.label(crate::i18n::tr_static(
+                    "The pasted code references names this file does not import yet.",
+                ));
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for (import, on) in &mut dialog.rows {
+                            ui.checkbox(on, import.label());
+                        }
+                    });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button(crate::i18n::tr_static("OK")).clicked() {
+                        ok = true;
+                    }
+                    if ui.button(crate::i18n::tr_static("Cancel")).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        } else if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+            ok = true;
+        }
+        if ok {
+            self.php_paste_imports_accept();
+        } else if cancel || !open {
+            self.php_editor.paste_imports = None;
+            self.focus_editor = true;
         }
     }
 
@@ -1235,5 +1338,101 @@ mod tests {
                 .count()
                 == 1
         );
+    }
+
+    #[test]
+    fn paste_imports_never_ask_always_fqn_and_exclusions() {
+        let (mut app, _dir, path) = php_app(CODE);
+        let i = app.active.unwrap();
+        let opts = app.edit_options();
+        // Unsaved edits keep the declaring files overlaid on the cold index.
+        let end = app.tabs[i].state.doc.len();
+        app.tabs[i]
+            .state
+            .apply_text_edits(vec![(TextRange::empty(end), "\n".into())], "t");
+        let end = app.tabs[i].state.doc.len();
+        caret(&mut app, usize::from(end));
+        let lib = path.with_file_name("lib.php");
+        std::fs::write(&lib, "<?php\nfunction g_helper() {}\nconst G_LIMIT = 1;\n").unwrap();
+        app.open_file(&lib);
+        let k = app.active.unwrap();
+        let end = app.tabs[k].state.doc.len();
+        app.tabs[k]
+            .state
+            .apply_text_edits(vec![(TextRange::empty(end), "\n".into())], "t");
+        let other = path.with_file_name("other.php");
+        std::fs::write(&other, "<?php\nnamespace Web;\n\n").unwrap();
+        app.open_file(&other);
+        let j = app.active.unwrap();
+        let mut now = 300.0;
+        let mut paste = |app: &mut IdeApp, copied: &str| {
+            app.php_remember_copy(i, copied);
+            let end = app.tabs[j].state.doc.len();
+            caret(app, usize::from(end));
+            app.tabs[j].state.paste(copied, &opts);
+            now += 1.0;
+            app.php_editor_tick(j, now);
+        };
+        // Never: the paste is left alone.
+        app.settings.editor.preferences.php_auto_import.on_paste = ImportOnPaste::Never;
+        paste(&mut app, "run(new User());\n");
+        assert!(!app.tabs[j].state.doc.text().contains("use "));
+        assert!(app.php_editor.paste_imports.is_none());
+        // Ask: one checkbox per name; globals are qualified under "prefer FQN".
+        app.settings.editor.preferences.php_auto_import.on_paste = ImportOnPaste::Ask;
+        app.settings
+            .editor
+            .preferences
+            .php_auto_import
+            .prefer_fqn_global_functions = true;
+        paste(&mut app, "run(new User()); g_helper(G_LIMIT);\n");
+        let rows: Vec<String> = app
+            .php_editor
+            .paste_imports
+            .as_ref()
+            .expect("Ask dialog")
+            .rows
+            .iter()
+            .map(|(import, on)| format!("{}{}", if *on { "[x] " } else { "[ ] " }, import.label()))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                "[x] use function App\\run;",
+                "[x] use App\\User;",
+                "[x] \\g_helper (global function, fully qualified)",
+                "[x] \\G_LIMIT (global constant, fully qualified)",
+            ]
+        );
+        app.php_editor.paste_imports.as_mut().unwrap().rows[0].1 = false;
+        app.php_paste_imports_accept();
+        let text = app.tabs[j].state.doc.text();
+        assert!(text.contains("use App\\User;"), "{text}");
+        assert!(!text.contains("use function App\\run;"), "{text}");
+        assert!(
+            text.contains("run(new User()); \\g_helper(\\G_LIMIT);"),
+            "{text}"
+        );
+        assert!(app.php_editor.paste_imports.is_none());
+        // Always with an excluded namespace: nothing is imported, no dialog.
+        app.settings.editor.preferences.php_auto_import.on_paste = ImportOnPaste::Always;
+        app.settings.editor.preferences.php_auto_import.excluded = vec!["App".into()];
+        paste(&mut app, "run(1);\n");
+        let text = app.tabs[j].state.doc.text();
+        assert!(!text.contains("use function App\\run;"), "{text}");
+        assert!(app.php_editor.paste_imports.is_none());
+        // Always without exclusions: inserted silently, existing imports kept once.
+        app.settings
+            .editor
+            .preferences
+            .php_auto_import
+            .excluded
+            .clear();
+        paste(&mut app, "run(new User());\n");
+        let text = app.tabs[j].state.doc.text();
+        assert!(text.contains("use function App\\run;"), "{text}");
+        assert_eq!(text.matches("use App\\User;").count(), 1, "{text}");
+        assert!(app.php_editor.paste_imports.is_none());
+        assert!(app.tabs[j].state.undo());
     }
 }

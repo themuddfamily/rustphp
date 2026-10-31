@@ -9,8 +9,8 @@ use rustphp_syntax::php::query::significant_token_at;
 use rustphp_syntax::php::{parse, PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T};
 use rustphp_syntax::rowan::NodeOrToken;
 
-use super::db::PhpDb;
-use super::names::NameContext;
+use super::db::{PhpDb, SymbolKind};
+use super::names::{NameContext, NameRole};
 use super::query::{resolve_at, unit_at, Resolved, Unit};
 use super::signature::{active_param, callee_of, short_type};
 use super::types::PhpType;
@@ -524,50 +524,112 @@ pub fn reference_paste(db: &PhpDb, reference: &str) -> Option<(String, String, S
 
 // ----- imports of pasted code ---------------------------------------------------------------
 
-/// The classes referenced by pasted PHP code that need a `use` at the paste
-/// position: names resolved in the copied code's context (`source`) when
-/// it is known, else by a unique class of that short name in the index;
-/// names the target already resolves the same way are skipped.
+/// One name of pasted code that the paste target does not resolve yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PasteImport {
+    pub role: NameRole,
+    /// Without a leading `\`.
+    pub fqn: String,
+    /// Offsets in the pasted text of unqualified global function/constant
+    /// references that are written `\name` instead of imported (Prefer FQN
+    /// for global functions and constants); empty when a `use` is inserted.
+    pub qualify: Vec<usize>,
+}
+
+impl PasteImport {
+    /// The `use` statement kind the import needs (`use` / `use function` / `use const`).
+    pub fn use_kind(&self) -> &'static str {
+        match self.role {
+            NameRole::Class => "use",
+            NameRole::Function => "use function",
+            NameRole::Constant => "use const",
+        }
+    }
+
+    /// The row shown in the Ask dialog.
+    pub fn label(&self) -> String {
+        if self.qualify.is_empty() {
+            format!("{} {};", self.use_kind(), self.fqn)
+        } else {
+            let what = match self.role {
+                NameRole::Function => "function",
+                _ => "constant",
+            };
+            format!("\\{} (global {what}, fully qualified)", self.fqn)
+        }
+    }
+}
+
+/// Settings › Editor › General › Auto Import › PHP that apply to a paste.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PasteImportOptions {
+    /// Global functions and constants are qualified with `\` inside a namespace.
+    pub fqn_global_functions: bool,
+    /// Namespaces and classes excluded from import.
+    pub excluded: Vec<String>,
+}
+
+/// The names referenced by pasted PHP code that need a `use` at the paste
+/// position (classes, functions and constants): resolved in the copied
+/// code's context (`source`) when it is known, else by a unique declaration
+/// of that short name in the index; names the target already resolves the
+/// same way, excluded namespaces and conflicting aliases are skipped.
 pub fn paste_imports(
     db: &PhpDb,
     source: Option<&NameContext>,
     pasted: &str,
     target_text: &str,
     target_offset: usize,
-) -> Vec<String> {
+    options: &PasteImportOptions,
+) -> Vec<PasteImport> {
     let target_root = parse(target_text).syntax_node();
     let target = NameContext::at(&target_root, TextSize::new(target_offset as u32));
-    let code = if pasted.trim_start().starts_with("<?") {
-        pasted.to_string()
+    let (code, prefix) = if pasted.trim_start().starts_with("<?") {
+        (pasted.to_string(), 0)
     } else {
-        format!("<?php {pasted}")
+        (format!("<?php {pasted}"), "<?php ".len())
     };
     let root = parse(&code).syntax_node();
-    let mut out: Vec<String> = Vec::new();
+    let mut out: Vec<PasteImport> = Vec::new();
+    let mut push = |role: NameRole, fqn: String, qualify: Option<usize>| {
+        if super::completion::is_excluded(&fqn, &options.excluded) {
+            return;
+        }
+        match out
+            .iter_mut()
+            .find(|o| o.role == role && o.fqn.eq_ignore_ascii_case(&fqn))
+        {
+            Some(existing) => existing.qualify.extend(qualify),
+            None => out.push(PasteImport {
+                role,
+                fqn,
+                qualify: qualify.into_iter().collect(),
+            }),
+        }
+    };
     for name in root.descendants().filter(|n| kind(n) == Some(N::Name)) {
         let Some(parent) = name.parent() else {
             continue;
         };
-        let class_position = matches!(
-            kind(&parent),
+        let role = match kind(&parent) {
             Some(
                 N::NewExpr
-                    | N::NamedType
-                    | N::InstanceofExpr
-                    | N::ClassConstFetch
-                    | N::StaticCall
-                    | N::StaticPropertyFetch
-                    | N::Attribute
-                    | N::ExtendsClause
-                    | N::ImplementsClause
-                    | N::TraitUse
-                    | N::CatchClause
-                    | N::NameList
-            )
-        );
-        if !class_position {
-            continue;
-        }
+                | N::NamedType
+                | N::InstanceofExpr
+                | N::ClassConstFetch
+                | N::StaticCall
+                | N::StaticPropertyFetch
+                | N::Attribute
+                | N::ExtendsClause
+                | N::ImplementsClause
+                | N::TraitUse
+                | N::CatchClause
+                | N::NameList,
+            ) => NameRole::Class,
+            Some(N::FuncCall) if parent.first_child().as_ref() == Some(&name) => NameRole::Function,
+            Some(N::ConstFetch) => NameRole::Constant,
+            _ => continue,
+        };
         let Some(token) = name.first_token() else {
             continue;
         };
@@ -575,10 +637,22 @@ pub fn paste_imports(
         if written.starts_with('\\')
             || matches!(
                 written.to_ascii_lowercase().as_str(),
-                "self" | "static" | "parent"
+                "self" | "static" | "parent" | "true" | "false" | "null"
             )
-            || super::types::keyword_type(written).is_some()
+            || role == NameRole::Class && super::types::keyword_type(written).is_some()
         {
+            continue;
+        }
+        let offset = usize::from(token.text_range().start()).saturating_sub(prefix);
+        // Qualified names (`Sub\Thing`, `Sub\f()`) import their first segment
+        // like a class; unqualified functions and constants are looked up by
+        // their own rules below.
+        if role != NameRole::Class && !written.contains('\\') {
+            if let Some((fqn, qualify)) =
+                paste_function_or_constant(db, source, &target, written, role, offset, options)
+            {
+                push(role, fqn, qualify);
+            }
             continue;
         }
         let first = written.split('\\').next().unwrap_or(written);
@@ -615,11 +689,74 @@ pub fn paste_imports(
         {
             continue;
         }
-        if !out.iter().any(|o| o.eq_ignore_ascii_case(&fqn)) {
-            out.push(fqn);
-        }
+        push(NameRole::Class, fqn, None);
     }
     out
+}
+
+/// An unqualified function call / constant fetch of pasted code: the
+/// declaration it meant and, for a global one under "prefer FQN", the offset
+/// to qualify. `None` when nothing is needed or the name is unknown/ambiguous.
+fn paste_function_or_constant(
+    db: &PhpDb,
+    source: Option<&NameContext>,
+    target: &NameContext,
+    name: &str,
+    role: NameRole,
+    offset: usize,
+    options: &PasteImportOptions,
+) -> Option<(String, Option<usize>)> {
+    let exists = |fqn: &str| match role {
+        NameRole::Function => db.function(fqn).is_some(),
+        _ => db.constant(fqn).is_some(),
+    };
+    let same = |a: &str, b: &str| match role {
+        NameRole::Function => a.eq_ignore_ascii_case(b),
+        _ => a == b,
+    };
+    let fqn = match source {
+        Some(ctx) => ctx
+            .resolve_function_or_constant(name, role)
+            .into_iter()
+            .find(|candidate| exists(candidate))?,
+        None => {
+            let hits: Vec<String> = db
+                .source()
+                .symbols(name, 200)
+                .into_iter()
+                .filter(|e| {
+                    matches!(
+                        (role, e.kind),
+                        (NameRole::Function, SymbolKind::Function)
+                            | (NameRole::Constant, SymbolKind::Constant)
+                    ) && same(e.name(), name)
+                })
+                .map(|e| e.fqn)
+                .collect();
+            if hits.len() != 1 {
+                return None;
+            }
+            hits.into_iter().next().unwrap()
+        }
+    };
+    let imported = match role {
+        NameRole::Function => target.functions.get(&name.to_ascii_lowercase()),
+        _ => target.constants.get(name),
+    };
+    if imported.is_some() {
+        // Already imported (the same way or as something else): leave it.
+        return None;
+    }
+    let (ns, _) = fqn.rsplit_once('\\').unwrap_or(("", fqn.as_str()));
+    if ns.is_empty() {
+        // A global name resolves through PHP's fallback; "prefer FQN" writes it explicitly.
+        return (options.fqn_global_functions && !target.namespace.is_empty())
+            .then(|| (fqn.clone(), Some(offset)));
+    }
+    if ns.eq_ignore_ascii_case(&target.namespace) {
+        return None;
+    }
+    Some((fqn, None))
 }
 
 #[cfg(test)]
@@ -807,20 +944,134 @@ mod tests {
         let pasted =
             "$u = new User();\n$m = Mailer::create();\nif ($x instanceof \\Throwable) {}\n";
         let target = "<?php namespace App\\Http;\nuse Lib\\Mailer;\n\n";
+        let options = PasteImportOptions::default();
+        let fqns = |imports: Vec<PasteImport>| -> Vec<String> {
+            imports.into_iter().map(|i| i.fqn).collect()
+        };
         assert_eq!(
-            paste_imports(&db, Some(&source), pasted, target, target.len()),
+            fqns(paste_imports(
+                &db,
+                Some(&source),
+                pasted,
+                target,
+                target.len(),
+                &options
+            )),
             vec!["App\\User".to_string()]
         );
         // Without the copied context: unique short names from the index.
         assert_eq!(
-            paste_imports(
+            fqns(paste_imports(
                 &db,
                 None,
                 "new Posts(); new Post(); new Mailer();",
                 "<?php namespace X;\n",
-                20
-            ),
+                20,
+                &options
+            )),
             vec!["App\\Posts".to_string(), "Lib\\Mailer".to_string()]
+        );
+        // The exclusion list hides whole namespaces.
+        let excluded = PasteImportOptions {
+            excluded: vec!["\\Lib".into()],
+            ..PasteImportOptions::default()
+        };
+        assert_eq!(
+            fqns(paste_imports(
+                &db,
+                None,
+                "new Posts(); new Mailer();",
+                "<?php namespace X;\n",
+                20,
+                &excluded
+            )),
+            vec!["App\\Posts".to_string()]
+        );
+    }
+
+    #[test]
+    fn imports_for_pasted_functions_and_constants() {
+        let db = db(&[
+            ("/p/User.php", LIB),
+            (
+                "/p/stubs/standard.php",
+                "<?php\nfunction strlen(string $s): int {}\nconst PHP_EOL = \"\\n\";\nfunction helper() {}\n",
+            ),
+        ]);
+        let pasted = "$n = strlen($x) . PHP_EOL;\nhelper(LIMIT);\necho \\strlen('a');\n";
+        let target = "<?php namespace App\\Http;\n\n";
+        // Without "prefer FQN": global names fall back at runtime, `helper`
+        // is ambiguous (global and App\helper) and LIMIT is unique.
+        let imports = paste_imports(&db, None, pasted, target, target.len(), &Default::default());
+        assert_eq!(
+            imports,
+            vec![PasteImport {
+                role: NameRole::Constant,
+                fqn: "App\\LIMIT".into(),
+                qualify: vec![],
+            }]
+        );
+        assert_eq!(imports[0].use_kind(), "use const");
+        assert_eq!(imports[0].label(), "use const App\\LIMIT;");
+        // With the copied context the source namespace decides `helper`.
+        let source_text = "<?php namespace App;\n";
+        let source = NameContext::at(&parse(source_text).syntax_node(), TextSize::of(source_text));
+        let imports = paste_imports(
+            &db,
+            Some(&source),
+            pasted,
+            target,
+            target.len(),
+            &PasteImportOptions {
+                fqn_global_functions: true,
+                excluded: vec![],
+            },
+        );
+        let rows: Vec<(NameRole, &str, &[usize])> = imports
+            .iter()
+            .map(|i| (i.role, i.fqn.as_str(), i.qualify.as_slice()))
+            .collect();
+        let strlen = pasted.find("strlen").unwrap();
+        let eol = pasted.find("PHP_EOL").unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                (NameRole::Function, "strlen", &[strlen][..]),
+                (NameRole::Constant, "PHP_EOL", &[eol][..]),
+                (NameRole::Function, "App\\helper", &[][..]),
+                (NameRole::Constant, "App\\LIMIT", &[][..]),
+            ]
+        );
+        assert_eq!(
+            imports[0].label(),
+            "\\strlen (global function, fully qualified)"
+        );
+        assert_eq!(imports[2].use_kind(), "use function");
+        // Same namespace, an existing import and a file without namespace need nothing.
+        let same = "<?php namespace App;\nuse function strlen;\n";
+        assert!(paste_imports(
+            &db,
+            Some(&source),
+            pasted,
+            same,
+            same.len(),
+            &Default::default()
+        )
+        .is_empty());
+        let global = "<?php\n";
+        assert_eq!(
+            paste_imports(
+                &db,
+                Some(&source),
+                pasted,
+                global,
+                global.len(),
+                &Default::default()
+            )
+            .iter()
+            .map(|i| i.fqn.as_str())
+            .collect::<Vec<_>>(),
+            vec!["App\\helper", "App\\LIMIT"]
         );
     }
 }
