@@ -248,6 +248,7 @@ pub fn spawn(id: u64, cfg: &RunConfig, plan: Plan) -> (crate::RunSession, Readin
                 listener,
                 Some(cancel.clone()),
                 Some(output.clone()),
+                None,
             )?;
             *resolved_host
                 .lock()

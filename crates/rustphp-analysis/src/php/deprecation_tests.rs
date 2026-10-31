@@ -38,15 +38,20 @@ fn resolved_rustphp_reason_diagnostic_and_fix_are_live_consumers() {
 }
 #[test]
 fn properties_constants_and_parameters_share_native_deprecation_diagnostics() {
-    let declarations = r#"<?php namespace Api;class Service {#[\rustphp\rustphp\Deprecated(reason:'field reason')]public string $field;#[\rustphp\rustphp\Deprecated(reason:'constant reason')]public const OLD=1;public function run(#[\rustphp\rustphp\Deprecated(reason:'parameter reason')]$legacy){}}"#;
-    let source="<?php function useApi(\\Api\\Service $service){$service->field;\\Api\\Service::OLD;$service->run(1);}";
+    let declarations = r#"<?php namespace Api;class Service {#[\rustphp\rustphp\Deprecated(reason:'field reason')]public string $field;#[\rustphp\rustphp\Deprecated(reason:'static reason')]public static int $shared;#[\rustphp\rustphp\Deprecated(reason:'constant reason')]public const OLD=1;public function run(#[\rustphp\rustphp\Deprecated(reason:'parameter reason')]$legacy){}}"#;
+    let source="<?php function useApi(\\Api\\Service $service){$service->field;\\Api\\Service::OLD;\\Api\\Service::$shared;$service->run(1);}";
     let db = db(declarations, source);
     let messages: Vec<_> = inspect_with(&db, Path::new("/project/use.php"), &Options::default())
         .into_iter()
         .filter(|p| p.diagnostic.code == DEPRECATED)
         .map(|p| p.diagnostic.message)
         .collect();
-    for reason in ["field reason", "constant reason", "parameter reason"] {
+    for reason in [
+        "field reason",
+        "static reason",
+        "constant reason",
+        "parameter reason",
+    ] {
         assert!(
             messages.iter().any(|m| m.contains(reason)),
             "{reason}: {messages:?}"

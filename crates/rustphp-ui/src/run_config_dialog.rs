@@ -38,6 +38,8 @@ pub struct DialogInput<'a> {
     pub project_interpreter: Option<&'a Interpreter>,
     /// Names of the configured PHP CLI interpreters.
     pub php_interpreters: &'a [String],
+    /// Names of the servers in Settings › PHP › Servers (Remote Debug, Web Page).
+    pub php_servers: &'a [String],
     pub behat_discovery: Option<&'a rustphp_test::php::behat::Discovery>,
 }
 
@@ -203,9 +205,9 @@ const FIELD_WIDTH: f32 = 420.0;
 
 fn proxy_controls_ready(spec: &ConfigurationSpec) -> bool {
     spec.kind == ConfigurationType::PhpRemoteDebug
-        && spec.php.filter_by_ide_key
-        && !spec.php.ide_key.trim().is_empty()
-        && !spec.php.proxy_address.trim().is_empty()
+        && spec.php.proxy_endpoint().is_some()
+        && !spec.php.proxy_registration_key().is_empty()
+        && spec.php.validate_remote_debug().is_ok()
 }
 
 /// Draws the dialog; `open` becomes false when it is closed.
@@ -342,7 +344,7 @@ pub fn show(
                     {
                         ui.group(|ui| {
                             ui.label(egui::RichText::new("DBGp proxy").strong());
-                            ui.label("Register this configuration's IDE key with the proxy. Registration starts the PHP debug listener; cancellation leaves it running.");
+                            ui.label("Debug (🐞) registers the proxy IDE key with the proxy host above and starts listening; cancellation leaves the listener running.");
                             let ready = proxy_controls_ready(spec);
                             ui.horizontal(|ui| {
                                 if ui.add_enabled(ready, egui::Button::new("Register IDE")).clicked() {
@@ -424,7 +426,13 @@ fn form(
     other_names: &[String],
     input: &DialogInput,
 ) -> bool {
-    let mut changed = typed_form(ui, cfg, input.php_interpreters, input.behat_discovery);
+    let mut changed = typed_form(
+        ui,
+        cfg,
+        input.php_interpreters,
+        input.php_servers,
+        input.behat_discovery,
+    );
     let typed = cfg.type_options.is_some();
     let is_test = matches!(
         cfg.kind,
@@ -671,6 +679,7 @@ fn typed_form(
     ui: &mut egui::Ui,
     cfg: &mut RunConfig,
     php_interpreters: &[String],
+    php_servers: &[String],
     behat_discovery: Option<&rustphp_test::php::behat::Discovery>,
 ) -> bool {
     let Some(spec) = &mut cfg.type_options else {
@@ -679,7 +688,7 @@ fn typed_form(
     let mut changed = false;
     ui.heading(spec.label());
     if spec.kind.is_php() {
-        let changed = php_form::fields(ui, spec, php_interpreters, behat_discovery);
+        let changed = php_form::fields(ui, spec, php_interpreters, php_servers, behat_discovery);
         let options = spec.clone();
         if changed {
             if let Ok(lowered) = options.materialize(cfg) {
@@ -898,12 +907,19 @@ mod tests {
         assert!(!proxy_controls_ready(&spec));
         spec.php.proxy_address = "proxy.internal:9001".into();
         assert!(proxy_controls_ready(&spec));
+        spec.php.proxy_address.clear();
+        spec.php.proxy_host = "proxy.internal".into();
+        assert!(proxy_controls_ready(&spec));
+        // Registration does not need the IDE-key filter, only some key.
         spec.php.filter_by_ide_key = false;
-        assert!(!proxy_controls_ready(&spec));
-        spec.php.filter_by_ide_key = true;
+        assert!(proxy_controls_ready(&spec));
         spec.php.ide_key.clear();
         assert!(!proxy_controls_ready(&spec));
-        spec.php.ide_key = "TEAM".into();
+        spec.php.proxy_ide_key = "team-ada".into();
+        assert!(proxy_controls_ready(&spec));
+        spec.php.proxy_ide_key = "team ada".into();
+        assert!(!proxy_controls_ready(&spec));
+        spec.php.proxy_ide_key = "team-ada".into();
         spec.kind = ConfigurationType::PhpScript;
         assert!(!proxy_controls_ready(&spec));
     }

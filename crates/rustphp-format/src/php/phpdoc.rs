@@ -23,38 +23,58 @@ pub(super) fn identity(text: &str) -> String {
     };
     // Layout whitespace is insignificant, but quoted literal types and inline
     // code are content. Keep their bytes so verification catches accidental
-    // changes such as turning a shape key 'a  b' into 'a b'.
-    let body = lines.join("\n");
+    // changes such as turning a shape key 'a  b' into 'a b'. The layout keeps
+    // every line with a quote verbatim, so a quote is literal only when it
+    // closes on its own line: an apostrophe in prose (`'path.`) or a lone
+    // backtick must not swallow the rest of the block, whose tag alignment
+    // the layout may legitimately change.
     let mut out = String::new();
-    let mut quote = None;
-    let mut previous = None;
-    let mut escaped = false;
     let mut space = false;
-    for ch in body.chars() {
-        if let Some(active) = quote {
-            out.push(ch);
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == active {
-                quote = None;
+    for line in &lines {
+        let mut quote = None;
+        let mut previous = None;
+        let mut escaped = false;
+        for (at, ch) in line.char_indices() {
+            if let Some(active) = quote {
+                out.push(ch);
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == active {
+                    quote = None;
+                }
+            } else if ch.is_whitespace() {
+                space = !out.is_empty();
+            } else {
+                if space {
+                    out.push(' ');
+                    space = false;
+                }
+                out.push(ch);
+                if starts_quote(previous, ch) && closes_on_line(&line[at + ch.len_utf8()..], ch) {
+                    quote = Some(ch);
+                }
             }
-        } else if ch.is_whitespace() {
-            space = !out.is_empty();
-        } else {
-            if space {
-                out.push(' ');
-                space = false;
-            }
-            out.push(ch);
-            if starts_quote(previous, ch) {
-                quote = Some(ch);
-            }
+            previous = Some(ch);
         }
-        previous = Some(ch);
+        space = !out.is_empty();
     }
     out
+}
+
+fn closes_on_line(rest: &str, quote: char) -> bool {
+    let mut escaped = false;
+    for ch in rest.chars() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == quote {
+            return true;
+        }
+    }
+    false
 }
 
 fn starts_quote(previous: Option<char>, ch: char) -> bool {
@@ -477,69 +497,29 @@ fn parse_tag(line: &str) -> Option<Tag> {
             descriptions: vec![rest.into()],
         });
     }
-    let mut depth = 0i32;
-    let mut quote = None;
-    let mut escaped = false;
-    let mut variable = None;
-    let mut type_end = rest.len();
-    for (at, ch) in rest.char_indices() {
-        if let Some(active) = quote {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == active {
-                quote = None;
-            }
-            continue;
-        }
-        if matches!(ch, '\'' | '"') {
-            quote = Some(ch);
-            continue;
-        }
-        if matches!(ch, '(' | '[' | '{' | '<') {
-            depth += 1;
-        }
-        if matches!(ch, ')' | ']' | '}' | '>') {
-            depth -= 1;
-        }
-        if depth < 0 {
-            return None;
-        }
-        if depth == 0 && ch == '$' && name_tag {
-            variable = Some(at);
-            break;
-        }
-        if depth == 0 && ch.is_whitespace() && !name_tag {
-            let previous = rest[..at].trim_end().chars().next_back();
-            let next = rest[at..].trim_start().chars().next();
-            if !matches!(previous, Some('|' | '&' | ':')) && !matches!(next, Some('|' | '&')) {
-                type_end = at;
-                break;
-            }
-        }
-    }
-    if quote.is_some() || depth != 0 {
-        return None;
-    }
-    let (ty, name, description) = if let Some(variable) = variable {
-        let mut start = variable;
-        while start > 0 && matches!(rest.as_bytes()[start - 1], b'.' | b'&') {
-            start -= 1;
-        }
-        let end = rest[variable..]
-            .find(char::is_whitespace)
-            .map_or(rest.len(), |end| variable + end);
-        (rest[..start].trim(), &rest[start..end], rest[end..].trim())
-    } else if name_tag {
-        // A @var without a name is a type-only tag; malformed @param blocks stay intact.
-        if tag != "@var" {
-            return None;
-        }
-        let end = type_prefix_end(rest)?;
-        (&rest[..end], "", rest[end..].trim())
+    let type_end = type_prefix_end(rest)?;
+    let first = &rest[..type_end];
+    let (ty, name, description) = if !name_tag {
+        (first, "", rest[type_end..].trim())
+    } else if variable_name(first) {
+        // A typeless `@param $x`.
+        ("", first, rest[type_end..].trim())
     } else {
-        (&rest[..type_end], "", rest[type_end..].trim())
+        // The name is the whitespace-delimited word right after the type. A
+        // variable later in the prose (`Class::$property`) and a name glued
+        // to its type (`string$text`) are not layout tokens: rewriting them
+        // would change the comment's text.
+        let after = rest[type_end..].trim_start();
+        let name_end = after.find(char::is_whitespace).unwrap_or(after.len());
+        let candidate = &after[..name_end];
+        if variable_name(candidate) {
+            (first, candidate, after[name_end..].trim())
+        } else if tag == "@var" {
+            // A @var without a name is a type-only tag; malformed @param blocks stay intact.
+            (first, "", rest[type_end..].trim())
+        } else {
+            return None;
+        }
     };
     Some(Tag {
         tag: tag.into(),
@@ -547,6 +527,15 @@ fn parse_tag(line: &str) -> Option<Tag> {
         name: name.into(),
         descriptions: vec![description.into()],
     })
+}
+
+/// `$name`, `...$name`, `&$name` or `&...$name`.
+fn variable_name(word: &str) -> bool {
+    let name = word.trim_start_matches(['.', '&']);
+    matches!(&word[..word.len() - name.len()], "" | "..." | "&" | "&...")
+        && name.strip_prefix('$').is_some_and(|name| {
+            !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+        })
 }
 
 fn type_prefix_end(text: &str) -> Option<usize> {
@@ -579,8 +568,11 @@ fn type_prefix_end(text: &str) -> Option<usize> {
         }
         if depth == 0 && ch.is_whitespace() {
             let previous = text[..at].trim_end().chars().next_back();
-            let next = text[at..].trim_start().chars().next();
-            if !matches!(previous, Some('|' | '&' | ':')) && !matches!(next, Some('|' | '&')) {
+            let next = text[at..].trim_start();
+            // `A & B` continues the type; `&$ref` and `&...$rest` start the name.
+            let continues = next.starts_with('|')
+                || (next.starts_with('&') && !next[1..].starts_with(['$', '.']));
+            if !matches!(previous, Some('|' | '&' | ':')) && !continues {
                 return Some(at);
             }
         }

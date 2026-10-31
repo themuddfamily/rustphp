@@ -148,6 +148,69 @@ fn exchange(proxy: &str, command: &str) -> anyhow::Result<ProxyReply> {
     Ok(reply)
 }
 
+/// A proxy address as typed in Settings / the Register IDE dialog:
+/// `host:port` (IPv6 literals in brackets). Returns the normalized address.
+pub fn parse_address(address: &str) -> Result<String, String> {
+    let address = address.trim();
+    let (host, port) = address
+        .rsplit_once(':')
+        .ok_or("Enter the DBGp proxy as host:port (for example proxy.example.test:9001)")?;
+    let host = host.trim();
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(host);
+    if bare.is_empty()
+        || bare.len() > 255
+        || (host.contains(':') && !(host.starts_with('[') && host.ends_with(']')))
+        || !bare
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b':'))
+    {
+        return Err("Enter the DBGp proxy host as a host name or IP address".into());
+    }
+    let port: u16 = port
+        .trim()
+        .parse()
+        .ok()
+        .filter(|port| *port != 0)
+        .ok_or("Enter a DBGp proxy port between 1 and 65535")?;
+    Ok(format!("{host}:{port}"))
+}
+
+/// An IDE key for `proxyinit -k`: non-empty, without whitespace or quotes
+/// (the proxy matches it against `xdebug.idekey` / `XDEBUG_SESSION`).
+pub fn validate_idekey(idekey: &str) -> Result<&str, String> {
+    let idekey = idekey.trim();
+    if idekey.is_empty()
+        || idekey.len() > 128
+        || idekey
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\\'))
+    {
+        return Err("Enter an IDE key without spaces, quotes or control characters".into());
+    }
+    Ok(idekey)
+}
+
+/// An IDE registration the proxy currently holds for this IDE.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProxyRegistration {
+    pub proxy: String,
+    pub idekey: String,
+    /// The IDE's listening port the proxy forwards engine connections to.
+    pub ide_port: u16,
+}
+
+impl ProxyRegistration {
+    pub fn describe(&self) -> String {
+        format!(
+            "IDE key '{}' registered with the DBGp proxy {}; engine connections with that key are forwarded to port {}",
+            self.idekey, self.proxy, self.ide_port
+        )
+    }
+}
+
 /// "Register IDE": `proxyinit -p PORT -k IDEKEY -m 1` (multiple sessions).
 pub fn register(proxy: &str, ide_port: u16, idekey: &str) -> anyhow::Result<ProxyReply> {
     exchange(
@@ -237,6 +300,36 @@ mod tests {
         }
         let oversized = vec![b' '; MAX_REPLY_BYTES + 1];
         assert!(parse_reply(&oversized).is_err());
+    }
+
+    #[test]
+    fn validates_proxy_addresses_and_ide_keys() {
+        assert_eq!(
+            parse_address(" proxy.test:9001 ").unwrap(),
+            "proxy.test:9001"
+        );
+        assert_eq!(parse_address("[::1]:9001").unwrap(), "[::1]:9001");
+        for bad in [
+            "",
+            "proxy.test",
+            "proxy.test:0",
+            "proxy.test:70000",
+            "::1:9001",
+            "a b:9001",
+            "proxy.test:x",
+        ] {
+            assert!(parse_address(bad).is_err(), "accepted {bad:?}");
+        }
+        assert_eq!(validate_idekey(" team-ada ").unwrap(), "team-ada");
+        for bad in ["", "team ada", "team\"ada", "team\\ada", "a\nb"] {
+            assert!(validate_idekey(bad).is_err(), "accepted {bad:?}");
+        }
+        let registration = ProxyRegistration {
+            proxy: "proxy.test:9001".into(),
+            idekey: "team-ada".into(),
+            ide_port: 9003,
+        };
+        assert!(registration.describe().contains("forwarded to port 9003"));
     }
 
     #[test]

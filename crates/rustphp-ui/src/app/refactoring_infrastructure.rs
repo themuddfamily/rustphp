@@ -1274,7 +1274,14 @@ impl IdeApp {
                     .and_then(|path| path.strip_prefix(&from).ok())
                     .map(Path::to_path_buf)
                 {
-                    tab.state.path = Some(to.join(rest));
+                    // A moved file strips to an empty remainder; joining it
+                    // would leave a trailing separator that no later save or
+                    // permission probe can open.
+                    tab.state.path = Some(if rest.as_os_str().is_empty() {
+                        to.clone()
+                    } else {
+                        to.join(rest)
+                    });
                     tab.state.synced_version = None;
                 }
             }

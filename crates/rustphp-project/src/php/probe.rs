@@ -330,6 +330,27 @@ pub const LOCAL_TIMEOUT: Duration = Duration::from_secs(10);
 pub const REMOTE_TIMEOUT: Duration = Duration::from_secs(120);
 
 fn run(interpreter: &PhpInterpreter, project_root: &Path, args: &[&str]) -> Result<String, String> {
+    run_with(interpreter, project_root, args, None)
+}
+
+/// `php <args>` through the interpreter's target, exactly as the probe runs
+/// it. `askpass_helper` replaces the IDE executable as the SSH password
+/// helper (embedders and protocol fixtures); `None` is the production path.
+pub fn output_with_askpass_helper(
+    interpreter: &PhpInterpreter,
+    project_root: &Path,
+    args: &[&str],
+    askpass_helper: Option<&Path>,
+) -> Result<String, String> {
+    run_with(interpreter, project_root, args, askpass_helper)
+}
+
+fn run_with(
+    interpreter: &PhpInterpreter,
+    project_root: &Path,
+    args: &[&str],
+    askpass_helper: Option<&Path>,
+) -> Result<String, String> {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     let line = interpreter.command_line(project_root, &args, None)?;
     let timeout = if interpreter.target.is_remote() {
@@ -338,7 +359,10 @@ fn run(interpreter: &PhpInterpreter, project_root: &Path, args: &[&str]) -> Resu
         LOCAL_TIMEOUT
     };
     let mut command = line.to_command();
-    let credentials = line.prepare_credentials(&mut command)?;
+    let credentials = match askpass_helper {
+        Some(helper) => line.prepare_credentials_with_helper(&mut command, helper)?,
+        None => line.prepare_credentials(&mut command)?,
+    };
     command.stdin(std::process::Stdio::null());
     let output = crate::probe::command_output(command, timeout).map_err(|e| match e {
         crate::probe::ProbeError::Spawn(reason) => {
@@ -358,13 +382,28 @@ fn run(interpreter: &PhpInterpreter, project_root: &Path, args: &[&str]) -> Resu
 /// Probes an interpreter through its target. Runs the interpreter: callers
 /// must only probe trusted configurations.
 pub fn probe(interpreter: &PhpInterpreter, project_root: &Path) -> Result<PhpInfo, String> {
-    let script = run(interpreter, project_root, &["-r", PROBE_SCRIPT]);
+    probe_with_askpass_helper(interpreter, project_root, None)
+}
+
+/// [`probe`] with an explicit SSH password helper (see
+/// [`output_with_askpass_helper`]).
+pub fn probe_with_askpass_helper(
+    interpreter: &PhpInterpreter,
+    project_root: &Path,
+    askpass_helper: Option<&Path>,
+) -> Result<PhpInfo, String> {
+    let script = run_with(
+        interpreter,
+        project_root,
+        &["-r", PROBE_SCRIPT],
+        askpass_helper,
+    );
     match script.and_then(|text| parse_probe_output(&text)) {
         Ok(info) => Ok(info),
         Err(reason) => {
             // Without the script (no json extension, disabled `-r`), `php -v`
             // still tells the version.
-            let banner = run(interpreter, project_root, &["-v"])
+            let banner = run_with(interpreter, project_root, &["-v"], askpass_helper)
                 .ok()
                 .and_then(|text| parse_version_banner(&text))
                 .ok_or(reason)?;
@@ -627,5 +666,131 @@ mod tests {
             String::from_utf8_lossy(&output),
             "/opt/project|/opt/project/hello.php"
         );
+    }
+
+    /// Started only by the acceptance askpass helper script.
+    #[test]
+    fn askpass_process() {
+        super::super::ssh_acceptance::askpass_process_main();
+    }
+
+    /// `RUSTPHP_SSH_ACCEPTANCE=1`: probes a real sshd with key authentication
+    /// (`ssh -i`, `BatchMode=yes`, pinned host key) and runs mapped scripts.
+    #[test]
+    fn real_ssh_key_probe() {
+        use super::super::ssh_acceptance::SshAcceptance;
+        let dir = tempfile::tempdir().unwrap();
+        let Some(ssh) = SshAcceptance::from_env(&dir.path().join("ssh")) else {
+            return;
+        };
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let remote_root = format!("/tmp/rustphp-key-probe-{}", std::process::id());
+        let mut php = ssh.key_interpreter("SSH key PHP");
+        php.options = vec![super::super::IniDirective::new("memory_limit", "77M")];
+        SshAcceptance::map(&mut php, &root, &remote_root);
+        let info = probe(&php, &root).unwrap();
+        assert!(info.version.starts_with("8.3."), "{info:?}");
+        assert_eq!(info.sapi, "cli");
+        assert!(info.has_extension("json"));
+        assert_eq!(
+            info.ini_scan_dir.as_deref(),
+            Some("/usr/local/etc/php/conf.d")
+        );
+        assert!(parse_phpinfo(&phpinfo_text(&php, &root).unwrap())
+            .iter()
+            .any(|s| s.title == "Core"));
+        // Arguments and the working directory are mapped onto the host; the
+        // `-d` option reaches the remote process.
+        std::fs::write(root.join("hello.php"), "").unwrap();
+        let code = "mkdir($argv[1]); file_put_contents($argv[1] . '/hello.php', '<?php echo getcwd(), \"|\", __FILE__, \"|\", ini_get(\"memory_limit\");');";
+        output_with_askpass_helper(&php, &root, &["-r", code, "--", &remote_root], None).unwrap();
+        let line = php
+            .command_line(
+                &root,
+                &[root.join("hello.php").to_string_lossy().into_owned()],
+                Some(&root),
+            )
+            .unwrap();
+        assert_eq!(line.program, Path::new("ssh"));
+        assert!(line.args.iter().any(|arg| arg == "BatchMode=yes"));
+        assert!(line
+            .args
+            .iter()
+            .any(|arg| arg == "StrictHostKeyChecking=yes"));
+        let output = crate::probe::command_output(line.to_command(), REMOTE_TIMEOUT).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&output),
+            format!("{remote_root}|{remote_root}/hello.php|77M")
+        );
+        output_with_askpass_helper(
+            &php,
+            &root,
+            &[
+                "-r",
+                "unlink($argv[1] . '/hello.php'); rmdir($argv[1]);",
+                "--",
+                &remote_root,
+            ],
+            None,
+        )
+        .unwrap();
+        // A wrong key is refused in batch mode instead of prompting.
+        let missing = dir.path().join("missing-key");
+        let mut wrong = ssh.key_interpreter("SSH wrong key");
+        wrong.target = super::super::PhpTarget::Ssh(
+            ssh.target(super::super::SshAuth::KeyPair { key_file: missing }),
+        );
+        assert!(matches!(
+            probe_state(&wrong, &root),
+            InterpreterState::Invalid(_)
+        ));
+    }
+
+    /// `RUSTPHP_SSH_ACCEPTANCE=1`: password authentication against a real
+    /// sshd without a TTY. The password is typed through the askpass bridge
+    /// from the password safe; a wrong saved password fails after one attempt.
+    #[cfg(unix)]
+    #[test]
+    fn real_ssh_password_probe_without_tty() {
+        use super::super::ssh_acceptance::SshAcceptance;
+        let dir = tempfile::tempdir().unwrap();
+        let Some(ssh) = SshAcceptance::from_env(&dir.path().join("ssh")) else {
+            return;
+        };
+        let helper =
+            SshAcceptance::askpass_helper(dir.path(), "php::probe::tests::askpass_process");
+        let php = ssh.password_interpreter("SSH password PHP");
+        let line = php.command_line(dir.path(), &["-v".into()], None).unwrap();
+        assert!(line.password_key.is_some());
+        assert!(line.args.iter().any(|arg| arg == "BatchMode=no"));
+        assert!(line
+            .args
+            .iter()
+            .any(|arg| arg == "NumberOfPasswordPrompts=1"));
+        assert!(!line.display().contains(ssh.password.as_deref().unwrap()));
+        let info = probe_with_askpass_helper(&php, dir.path(), Some(&helper)).unwrap();
+        assert!(info.version.starts_with("8.3."), "{info:?}");
+        assert_eq!(
+            output_with_askpass_helper(&php, dir.path(), &["-r", "echo 'pw ok';"], Some(&helper)),
+            Ok("pw ok".into())
+        );
+        // The production path uses the IDE executable as the helper; this
+        // test binary is not one, so the prompt is refused rather than answered.
+        let refused = probe(&php, dir.path()).unwrap_err();
+        assert!(
+            !refused.contains(ssh.password.as_deref().unwrap()),
+            "{refused}"
+        );
+        // A wrong saved password: one attempt, then a sanitized failure.
+        let key = match &php.target {
+            super::super::PhpTarget::Ssh(target) => target.credential_key(),
+            _ => unreachable!(),
+        };
+        rustphp_secrets::keep_for_session(&key, "not-the-password");
+        let failed =
+            output_with_askpass_helper(&php, dir.path(), &["-v"], Some(&helper)).unwrap_err();
+        assert!(!failed.contains("not-the-password"), "{failed}");
+        rustphp_secrets::keep_for_session(&key, ssh.password.as_deref().unwrap());
     }
 }

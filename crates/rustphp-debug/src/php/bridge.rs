@@ -385,19 +385,15 @@ pub(super) fn handle(
             let line = args["line"].as_u64().unwrap_or(1) as usize;
             let column = args["column"].as_u64().map(|c| c as usize);
             let before = completion_input(text, line, column);
-            let start = before
-                .rfind(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$' || c == '\\'))
-                .map_or(0, |i| {
-                    i + before[i..].chars().next().map_or(1, char::len_utf8)
-                });
-            let prefix = &before[start..];
-            let items = backend.completions(frame, prefix);
+            let (start, prefix) = completion_prefix(&before);
+            let member = prefix.contains("->");
+            let items = backend.completions(frame, &prefix);
             json!({"targets": items.iter().map(|label| json!({
                 "label": label,
                 "text": label,
                 "start": before[..start].chars().count(),
-                "length": prefix.chars().count(),
-                "type": if label.starts_with('$') { "variable" } else { "function" },
+                "length": before[start..].chars().count(),
+                "type": if member { "field" } else if label.starts_with('$') { "variable" } else { "function" },
             })).collect::<Vec<_>>()})
         }
         "configurationDone" => {
@@ -523,6 +519,33 @@ pub(super) fn handle(
     })
 }
 
+/// What the backend completes for the text `before` the cursor: the
+/// identifier being typed (byte offset `start`), or, after `->`, the whole
+/// non-executing property path with the partial member name
+/// (`$this->items->co`) so the frame's object members can be listed.
+fn completion_prefix(before: &str) -> (usize, String) {
+    let after = |i: usize| i + before[i..].chars().next().map_or(1, char::len_utf8);
+    let start = before
+        .rfind(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$' || c == '\\'))
+        .map_or(0, after);
+    let head = before[..start].trim_end();
+    if head.ends_with("->") {
+        let path_start = head
+            .rfind(|c: char| {
+                !(c.is_alphanumeric()
+                    || matches!(c, '_' | '$' | '-' | '>' | '[' | ']' | '\'' | '"'))
+            })
+            .map_or(0, |i| {
+                i + head[i..].chars().next().map_or(1, char::len_utf8)
+            });
+        let path = &head[path_start..];
+        if path.starts_with('$') {
+            return (start, format!("{path}{}", &before[start..]));
+        }
+    }
+    (start, before[start..].to_string())
+}
+
 fn completion_input(text: &str, line: usize, column: Option<usize>) -> String {
     let source_line = text.split('\n').nth(line.saturating_sub(1)).unwrap_or("");
     source_line
@@ -538,6 +561,21 @@ fn completion_input(text: &str, line: usize, column: Option<usize>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn member_completion_prefix_carries_the_property_path_before_the_arrow() {
+        assert_eq!(completion_prefix("echo $th"), (5, "$th".into()));
+        assert_eq!(completion_prefix("$this->co"), (7, "$this->co".into()));
+        assert_eq!(completion_prefix("1 + $this->"), (11, "$this->".into()));
+        assert_eq!(
+            completion_prefix("f($order->items['a']->na"),
+            (22, "$order->items['a']->na".into())
+        );
+        // Not a plain variable path: only the identifier is completed.
+        assert_eq!(completion_prefix("make()->na"), (8, "na".into()));
+        assert_eq!(completion_prefix("App\\Ser"), (0, "App\\Ser".into()));
+        assert_eq!(completion_prefix(""), (0, String::new()));
+    }
 
     #[test]
     fn php_console_completion_uses_the_requested_line_and_character_column() {

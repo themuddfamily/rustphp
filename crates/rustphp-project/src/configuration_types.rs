@@ -575,11 +575,7 @@ impl ConfigurationSpec {
     fn validate_php(&self) -> Result<(), String> {
         self.php.validate()?;
         match self.kind {
-            ConfigurationType::PhpRemoteDebug => {
-                if self.php.filter_by_ide_key && self.php.ide_key.trim().is_empty() {
-                    return Err("Specify the IDE key to filter debug connections by".into());
-                }
-            }
+            ConfigurationType::PhpRemoteDebug => self.php.validate_remote_debug()?,
             ConfigurationType::PhpBuiltInServer => {
                 let host = self.host.trim();
                 if host.is_empty() || host.contains(char::is_whitespace) || host.contains('/') {
@@ -1270,6 +1266,27 @@ pub fn compound_members<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remote_debug_spec_validates_ide_key_filter_and_proxy_settings() {
+        let mut spec = ConfigurationSpec::new(ConfigurationType::PhpRemoteDebug);
+        assert!(spec.validate().is_ok(), "{:?}", spec.validate());
+        spec.php.ide_key.clear();
+        assert!(spec.validate().unwrap_err().contains("IDE key"));
+        spec.php.filter_by_ide_key = false;
+        assert!(spec.validate().is_ok());
+        spec.php.proxy_host = "proxy.internal".into();
+        spec.php.proxy_port = 9001;
+        assert!(spec.validate().unwrap_err().contains("register"));
+        spec.php.proxy_ide_key = "team".into();
+        assert!(spec.validate().is_ok());
+        let json = serde_json::to_string(&spec).unwrap();
+        let restored: ConfigurationSpec = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored, spec);
+        assert_eq!(
+            restored.php.proxy_endpoint().as_deref(),
+            Some("proxy.internal:9001")
+        );
+    }
     #[test]
     fn factories_retain_typed_identity_and_materialize_actual_commands() {
         for kind in ConfigurationType::ALL {
