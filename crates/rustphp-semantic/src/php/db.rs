@@ -74,6 +74,12 @@ pub trait PhpSource: Send + Sync {
     fn meta_files(&self) -> Vec<PathBuf> {
         Vec::new()
     }
+    /// Changes whenever the source's files or declarations change, so a
+    /// [`PhpDb`] can drop its memoised lookups. Immutable snapshots (the
+    /// project index) keep `0`.
+    fn revision(&self) -> u64 {
+        0
+    }
 }
 
 /// A source for an untrusted project: everything of `0` except its
@@ -108,6 +114,9 @@ impl PhpSource for WithoutMeta {
     }
     fn meta_files(&self) -> Vec<PathBuf> {
         Vec::new()
+    }
+    fn revision(&self) -> u64 {
+        self.0.revision()
     }
 }
 
@@ -175,6 +184,8 @@ pub struct MemorySource {
     classes: RwLock<FxHashMap<String, Vec<PathBuf>>>,
     functions: RwLock<FxHashMap<String, Vec<PathBuf>>>,
     constants: RwLock<FxHashMap<String, Vec<PathBuf>>>,
+    /// Bumped by every insertion (databases drop their memoised lookups).
+    revision: std::sync::atomic::AtomicU64,
 }
 
 impl MemorySource {
@@ -218,6 +229,8 @@ impl MemorySource {
             namespaces::Facts::from_root(&parse.syntax_node(), parse.errors().is_empty()),
         );
         self.files.write().insert(path, Arc::from(text));
+        self.revision
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Adds every `.php` file under `dir` (sorted, for stable results).
@@ -269,6 +282,9 @@ impl PhpSource for MemorySource {
     }
     fn read(&self, path: &Path) -> Option<Arc<str>> {
         self.files.read().get(path).cloned()
+    }
+    fn revision(&self) -> u64 {
+        self.revision.load(std::sync::atomic::Ordering::Relaxed)
     }
     fn meta_files(&self) -> Vec<PathBuf> {
         let mut files: Vec<PathBuf> = self
@@ -572,14 +588,76 @@ impl Drop for ReceiverMethodsGuard {
 /// A cached augmented class: (declaration identity, extension stamp, class).
 type Augmented = (usize, u64, Arc<ClassInfo>);
 
+/// A memo table that is valid for one database revision: every entry was
+/// computed at `stamp` (see [`PhpDb::memo_stamp`]) and the whole table is
+/// dropped when the stamp moves on or the weight bound is reached.
+struct Memo<K, V> {
+    stamp: u64,
+    map: FxHashMap<K, V>,
+    weight: usize,
+    max_weight: usize,
+}
+
+impl<K: Hash + Eq, V: Clone> Memo<K, V> {
+    fn new(max_weight: usize) -> Self {
+        Memo {
+            stamp: 0,
+            map: FxHashMap::default(),
+            weight: 0,
+            max_weight,
+        }
+    }
+    fn get<Q>(&self, stamp: u64, key: &Q) -> Option<V>
+    where
+        K: std::borrow::Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        if self.stamp != stamp {
+            return None;
+        }
+        self.map.get(key).cloned()
+    }
+    fn insert(&mut self, stamp: u64, key: K, value: V, weight: usize) {
+        if self.stamp != stamp || self.weight + weight > self.max_weight {
+            self.map.clear();
+            self.weight = 0;
+            self.stamp = stamp;
+        }
+        self.weight += weight;
+        self.map.insert(key, value);
+    }
+}
+
+/// The members a type has, resolved once through its hierarchy: methods
+/// (trait adaptations, extension-provided ones) and properties/constants.
+pub(crate) struct MemberTable {
+    methods: Vec<MemberRef>,
+    others: Vec<MemberRef>,
+}
+
+/// Memo key of an inferred function return (see [`PhpDb::inferred_return`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct InferredReturnKey {
+    pub location: Location,
+    pub class: Option<String>,
+    pub receiver: Option<PhpType>,
+    pub depth: u32,
+    pub source_aware: bool,
+}
+
+/// A helper/native model pair (see `laravel::model_helpers::pair`).
+type HelperPair = Option<(Arc<ClassInfo>, Arc<ClassInfo>)>;
+
 /// The PHP semantic database.
 pub struct PhpDb {
     source: Arc<dyn PhpSource>,
     overlay: RwLock<FxHashMap<PathBuf, Arc<str>>>,
     overlay_class_names: RwLock<FxHashMap<PathBuf, Vec<String>>>,
     overlay_namespaces: RwLock<namespaces::Inventory>,
-    models: RwLock<FxHashMap<PathBuf, (u64, Arc<FileModel>)>>,
-    parses: RwLock<FxHashMap<PathBuf, (u64, PhpParse)>>,
+    /// Per file: the text the model was built from (pointer identity is the
+    /// fast path), its content hash, the model.
+    models: RwLock<FxHashMap<PathBuf, Cached<Arc<FileModel>>>>,
+    parses: RwLock<FxHashMap<PathBuf, Cached<PhpParse>>>,
     /// File texts of disk-backed sources by (modification time, length).
     disk: RwLock<FxHashMap<PathBuf, DiskText>>,
     extensions: RwLock<Vec<Arc<dyn PhpExtension>>>,
@@ -587,15 +665,36 @@ pub struct PhpDb {
     augmented: RwLock<FxHashMap<String, Augmented>>,
     meta: once_cell::sync::OnceCell<Arc<super::meta::PhpMeta>>,
     model_helpers: RwLock<Option<super::laravel::model_helpers::ModelHelperPolicy>>,
+    /// Bumped by every change made through the database (overlays,
+    /// extensions, policy, a file re-read from disk after it changed).
+    revision: std::sync::atomic::AtomicU64,
+    /// Declared classes by lower-case FQN (misses included).
+    classes: RwLock<Memo<String, Option<Arc<ClassInfo>>>>,
+    /// Helper/native model pairs by lower-case FQN.
+    helper_pairs: RwLock<Memo<String, HelperPair>>,
+    hierarchies: RwLock<Memo<PhpType, Arc<Hierarchy>>>,
+    member_tables: RwLock<Memo<PhpType, Arc<MemberTable>>>,
+    inferred_returns: RwLock<Memo<InferredReturnKey, PhpType>>,
 }
 
 /// A file text with the stamp it was read at (modification time, length).
 type DiskText = (std::time::SystemTime, u64, Arc<str>);
+/// A per-file derivation with the text (and its hash) it was built from.
+type Cached<T> = (Arc<str>, u64, T);
+/// The classes a type has members from, with template bindings.
+type Hierarchy = Vec<(Arc<ClassInfo>, Bindings)>;
 
 /// Cache bounds (entries): models are what other files need, texts are
 /// re-read cheaply when evicted.
 const MAX_MODELS: usize = 200_000;
 const MAX_TEXTS: usize = 20_000;
+/// Memo bounds: declared classes and helper pairs (entries), hierarchies
+/// (classes over all entries), member tables (members over all entries),
+/// inferred returns (entries).
+const MAX_CLASS_MEMO: usize = 100_000;
+const MAX_HIERARCHY_MEMO: usize = 200_000;
+const MAX_MEMBER_MEMO: usize = 300_000;
+const MAX_RETURN_MEMO: usize = 20_000;
 
 /// How deep the hierarchy walk goes (cycles and pathological chains).
 const MAX_HIERARCHY: usize = 24;
@@ -614,7 +713,84 @@ impl PhpDb {
             augmented: RwLock::new(FxHashMap::default()),
             meta: once_cell::sync::OnceCell::new(),
             model_helpers: RwLock::new(None),
+            revision: std::sync::atomic::AtomicU64::new(0),
+            classes: RwLock::new(Memo::new(MAX_CLASS_MEMO)),
+            helper_pairs: RwLock::new(Memo::new(MAX_CLASS_MEMO)),
+            hierarchies: RwLock::new(Memo::new(MAX_HIERARCHY_MEMO)),
+            member_tables: RwLock::new(Memo::new(MAX_MEMBER_MEMO)),
+            inferred_returns: RwLock::new(Memo::new(MAX_RETURN_MEMO)),
         }
+    }
+
+    /// The database revision: changes whenever a lookup result may change
+    /// (overlays, extensions, the helper policy, source changes, a file
+    /// that changed on disk since it was last read).
+    pub fn revision(&self) -> u64 {
+        self.revision
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ self.source.revision()
+    }
+
+    /// Drops every memoised lookup (call when the source's files changed
+    /// behind the database's back).
+    pub fn invalidate(&self) {
+        self.bump_revision();
+        self.augmented.write().clear();
+    }
+
+    fn bump_revision(&self) {
+        self.revision
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The stamp memo entries are valid for: the revision and the
+    /// extensions' knowledge.
+    fn memo_stamp(&self) -> u64 {
+        let extensions = self.extensions.read();
+        let stamp = extensions
+            .iter()
+            .fold(0u64, |acc, e| acc.wrapping_mul(31).wrapping_add(e.stamp()));
+        drop(extensions);
+        let mut h = FxHasher::default();
+        self.revision().hash(&mut h);
+        stamp.hash(&mut h);
+        h.finish()
+    }
+
+    /// Whether a lookup made now is final: nothing on this thread is being
+    /// augmented or resolved through an extension, so no provisional
+    /// (recursion-cut) result can leak into a memo.
+    fn memoizable() -> bool {
+        AUGMENTING.with(|a| a.borrow().is_empty())
+            && METHOD_RECEIVERS.with(|s| s.borrow().is_empty())
+            && FUNCTION_CONTEXTS.with(|s| s.borrow().is_empty())
+    }
+
+    /// A memoised inferred function return (see `infer.rs`).
+    pub(crate) fn inferred_return(&self, key: &InferredReturnKey) -> Option<PhpType> {
+        if !Self::memoizable() {
+            return None;
+        }
+        self.inferred_returns.read().get(self.memo_stamp(), key)
+    }
+    pub(crate) fn remember_inferred_return(
+        &self,
+        stamp_before: u64,
+        key: InferredReturnKey,
+        ty: &PhpType,
+    ) {
+        if !Self::memoizable() || stamp_before != self.memo_stamp() {
+            return;
+        }
+        self.inferred_returns
+            .write()
+            .insert(stamp_before, key, ty.clone(), 1);
+    }
+    /// The memo stamp an inference started at (results are kept only when
+    /// the database did not change meanwhile).
+    pub(crate) fn inference_stamp(&self) -> u64 {
+        self.memo_stamp()
     }
 
     /// Captured project policy; frozen database forks inherit this value rather
@@ -636,8 +812,30 @@ impl PhpDb {
             }
         };
         if changed {
+            self.bump_revision();
             self.augmented.write().clear();
         }
+    }
+    /// The verified helper/native model pair of `fqn` under the current
+    /// policy (memoised per revision: the check reads and parses the helper
+    /// files on every class lookup otherwise).
+    fn helper_pair(&self, fqn: &str) -> HelperPair {
+        let policy = self.model_helper_policy()?;
+        if !policy.admitted || policy.files.len() > 8 {
+            return None;
+        }
+        let key = fqn.trim_start_matches('\\').to_ascii_lowercase();
+        let stamp = self.memo_stamp();
+        if let Some(found) = self.helper_pairs.read().get(stamp, key.as_str()) {
+            return found;
+        }
+        let found = super::laravel::model_helpers::pair(self, fqn, &policy);
+        if Self::memoizable() && stamp == self.memo_stamp() {
+            self.helper_pairs
+                .write()
+                .insert(stamp, key, found.clone(), 1);
+        }
+        found
     }
     pub(crate) fn physical_class_declarations(&self, fqn: &str) -> Vec<Arc<ClassInfo>> {
         let mut out = Vec::new();
@@ -703,10 +901,7 @@ impl PhpDb {
         }
         let classes = self.physical_class_declarations(fqn);
         let mut files = Vec::new();
-        let helper = self
-            .model_helper_policy()
-            .and_then(|p| super::laravel::model_helpers::pair(self, fqn, &p))
-            .map(|(_, h)| h.location.path.clone());
+        let helper = self.helper_pair(fqn).map(|(_, h)| h.location.path.clone());
         for class in classes {
             if helper.as_ref() == Some(&class.location.path) {
                 continue;
@@ -718,8 +913,7 @@ impl PhpDb {
         files
     }
     pub fn is_model_helper_declaration(&self, fqn: &str, path: &Path) -> bool {
-        self.model_helper_policy()
-            .and_then(|p| super::laravel::model_helpers::pair(self, fqn, &p))
+        self.helper_pair(fqn)
             .is_some_and(|(_, helper)| helper.location.path == path)
     }
     fn model_helper_metadata(
@@ -727,10 +921,7 @@ impl PhpDb {
         base: &Arc<ClassInfo>,
         current: Arc<ClassInfo>,
     ) -> Arc<ClassInfo> {
-        if let Some((real, helper)) = self
-            .model_helper_policy()
-            .and_then(|p| super::laravel::model_helpers::pair(self, &base.fqn, &p))
-        {
+        if let Some((real, helper)) = self.helper_pair(&base.fqn) {
             if real.location == base.location {
                 return Arc::new(super::laravel::model_helpers::merge(
                     base, &current, &helper,
@@ -743,8 +934,7 @@ impl PhpDb {
         &self,
         fqn: &str,
     ) -> Vec<super::phpdoc::TemplateDeclaration> {
-        self.model_helper_policy()
-            .and_then(|p| super::laravel::model_helpers::pair(self, fqn, &p))
+        self.helper_pair(fqn)
             .filter(|(real, _)| real.templates.is_empty())
             .map(|(_, helper)| super::laravel::model_helpers::templates(self, &helper))
             .unwrap_or_default()
@@ -758,6 +948,7 @@ impl PhpDb {
     /// Plugs framework knowledge into the model.
     pub fn add_extension(&self, extension: Arc<dyn PhpExtension>) {
         self.extensions.write().push(extension);
+        self.bump_revision();
         self.augmented.write().clear();
     }
 
@@ -894,13 +1085,19 @@ impl PhpDb {
         self.overlay.write().insert(path.clone(), Arc::from(text));
         self.overlay_class_names.write().insert(path.clone(), names);
         namespaces.replace(path, facts);
+        drop(namespaces);
+        self.bump_revision();
     }
 
     pub fn remove_overlay(&self, path: &Path) {
         let mut namespaces = self.overlay_namespaces.write();
-        self.overlay.write().remove(path);
+        let removed = self.overlay.write().remove(path).is_some();
         self.overlay_class_names.write().remove(path);
         namespaces.remove(path);
+        drop(namespaces);
+        if removed {
+            self.bump_revision();
+        }
     }
 
     pub fn text(&self, path: &Path) -> Option<Arc<str>> {
@@ -914,11 +1111,13 @@ impl PhpDb {
         let stamp = std::fs::metadata(path)
             .ok()
             .and_then(|m| Some((m.modified().ok()?, m.len())));
+        let mut changed = false;
         if let Some((modified, len)) = stamp {
             if let Some((m, l, text)) = self.disk.read().get(path) {
                 if *m == modified && *l == len {
                     return Some(text.clone());
                 }
+                changed = true;
             }
         }
         let text = self.source.read(path)?;
@@ -929,16 +1128,30 @@ impl PhpDb {
             }
             disk.insert(path.to_path_buf(), (modified, len, text.clone()));
         }
+        if changed {
+            // The file changed on disk since it was read: memoised lookups
+            // through its declarations are stale.
+            self.bump_revision();
+        }
         Some(text)
     }
 
-    /// The parse of a file (cached by content).
+    /// The parse of a file (cached by content: the text it was built from,
+    /// by pointer first, then by hash — a file is hashed once per read).
     pub fn parse(&self, path: &Path) -> Option<PhpParse> {
         let text = self.text(path)?;
-        let h = hash(&text);
-        if let Some((cached, parse)) = self.parses.read().get(path) {
-            if *cached == h {
-                return Some(parse.clone());
+        let cached = self.parses.read().get(path).cloned();
+        let h = match &cached {
+            Some((t, _, parse)) if Arc::ptr_eq(t, &text) => return Some(parse.clone()),
+            _ => hash(&text),
+        };
+        if let Some((_, cached_hash, parse)) = cached {
+            if cached_hash == h {
+                // Same content read again (evicted text): keep the parse.
+                self.parses
+                    .write()
+                    .insert(path.to_path_buf(), (text, h, parse.clone()));
+                return Some(parse);
             }
         }
         let parse = parse(&text);
@@ -948,17 +1161,24 @@ impl PhpDb {
         if parses.len() > 256 {
             parses.clear();
         }
-        parses.insert(path.to_path_buf(), (h, parse.clone()));
+        parses.insert(path.to_path_buf(), (text, h, parse.clone()));
         Some(parse)
     }
 
-    /// The declarations of a file (cached by content).
+    /// The declarations of a file (cached by content, like [`PhpDb::parse`]).
     pub fn file_model(&self, path: &Path) -> Option<Arc<FileModel>> {
         let text = self.text(path)?;
-        let h = hash(&text);
-        if let Some((cached, model)) = self.models.read().get(path) {
-            if *cached == h {
-                return Some(model.clone());
+        let cached = self.models.read().get(path).cloned();
+        let h = match &cached {
+            Some((t, _, model)) if Arc::ptr_eq(t, &text) => return Some(model.clone()),
+            _ => hash(&text),
+        };
+        if let Some((_, cached_hash, model)) = cached {
+            if cached_hash == h {
+                self.models
+                    .write()
+                    .insert(path.to_path_buf(), (text, h, model.clone()));
+                return Some(model);
             }
         }
         let parse = parse(&text);
@@ -972,7 +1192,7 @@ impl PhpDb {
                 keep
             });
         }
-        models.insert(path.to_path_buf(), (h, model.clone()));
+        models.insert(path.to_path_buf(), (text, h, model.clone()));
         Some(model)
     }
 
@@ -1050,6 +1270,21 @@ impl PhpDb {
         if let Some(identity) = super::anonymous::AnonymousClassId::from_key(fqn) {
             return self.anonymous_class(&identity);
         }
+        // Memoised per revision: a lookup otherwise re-reads (and re-hashes)
+        // every candidate file, and the hierarchy walk repeats it per class.
+        let key = fqn.trim_start_matches('\\').to_ascii_lowercase();
+        let stamp = self.memo_stamp();
+        if let Some(found) = self.classes.read().get(stamp, key.as_str()) {
+            return found;
+        }
+        let found = self.declared_class_uncached(fqn);
+        if stamp == self.memo_stamp() {
+            self.classes.write().insert(stamp, key, found.clone(), 1);
+        }
+        found
+    }
+
+    fn declared_class_uncached(&self, fqn: &str) -> Option<Arc<ClassInfo>> {
         let fqn = fqn.trim_start_matches('\\');
         let files = if self.model_helper_policy().is_some() {
             self.class_declaration_files(fqn)
@@ -1212,6 +1447,26 @@ impl PhpDb {
     /// (the class, its traits, its parents with theirs, its interfaces,
     /// then `@mixin` types), each with its template bindings.
     pub fn hierarchy(&self, ty: &PhpType) -> Vec<(Arc<ClassInfo>, Bindings)> {
+        // Memoised per revision while no class is being augmented on this
+        // thread (an augmentation sees provisional declarations).
+        let memoizable = AUGMENTING.with(|a| a.borrow().is_empty());
+        let stamp = self.memo_stamp();
+        if memoizable {
+            if let Some(found) = self.hierarchies.read().get(stamp, ty) {
+                return found.as_ref().clone();
+            }
+        }
+        let out = self.hierarchy_uncached(ty);
+        if memoizable && AUGMENTING.with(|a| a.borrow().is_empty()) && stamp == self.memo_stamp() {
+            let weight = out.len().max(1);
+            self.hierarchies
+                .write()
+                .insert(stamp, ty.clone(), Arc::new(out.clone()), weight);
+        }
+        out
+    }
+
+    fn hierarchy_uncached(&self, ty: &PhpType) -> Vec<(Arc<ClassInfo>, Bindings)> {
         let mut out: Vec<(Arc<ClassInfo>, Bindings)> = Vec::new();
         let mut mixins: Vec<PhpType> = Vec::new();
         for member in intersections::components(ty) {
@@ -1419,13 +1674,32 @@ impl PhpDb {
         out
     }
 
-    fn resolved_methods(&self, ty: &PhpType) -> Vec<MemberRef> {
-        if let Some(members) = self.intersection_members(ty) {
-            return members
-                .into_iter()
-                .filter(|member| member.kind == MemberKind::Method)
-                .collect();
+    /// The members of `ty` resolved once (per revision) through its
+    /// hierarchy; `member`/`members` read from this table.
+    pub(crate) fn member_table(&self, ty: &PhpType) -> Arc<MemberTable> {
+        let memoizable = Self::memoizable();
+        let stamp = self.memo_stamp();
+        if memoizable {
+            if let Some(found) = self.member_tables.read().get(stamp, ty) {
+                return found;
+            }
         }
+        let (methods, complete) = self.compute_methods(ty);
+        let others = self.compute_others(ty);
+        let table = Arc::new(MemberTable { methods, others });
+        if memoizable && complete && Self::memoizable() && stamp == self.memo_stamp() {
+            let weight = (table.methods.len() + table.others.len()).max(1);
+            self.member_tables
+                .write()
+                .insert(stamp, ty.clone(), table.clone(), weight);
+        }
+        table
+    }
+
+    /// The methods of `ty` (hierarchy, trait adaptations, extensions);
+    /// `false` when an extension lookup was cut by the recursion guard, so
+    /// the result is provisional.
+    fn compute_methods(&self, ty: &PhpType) -> (Vec<MemberRef>, bool) {
         let receiver = receiver_type(ty);
         let mut out: Vec<MemberRef> = Vec::new();
         let mut used_traits = Vec::new();
@@ -1477,7 +1751,7 @@ impl PhpDb {
                 }
             }
         }
-        out
+        (out, entered)
     }
 
     /// The members of a value of type `ty` (first declaration of each name
@@ -1486,7 +1760,24 @@ impl PhpDb {
         if let Some(members) = self.intersection_members(ty) {
             return members;
         }
-        let mut out = self.resolved_methods(ty);
+        let table = self.member_table(ty);
+        let mut out = table.methods.clone();
+        out.extend(table.others.iter().cloned());
+        // Structural metadata refines a nominal property with the same name;
+        // methods and nominal-only properties stay available for intersections.
+        for field in structural_members(ty) {
+            out.retain(|member| {
+                !(member.kind == MemberKind::Property && member.name == field.name)
+            });
+            out.push(field);
+        }
+        out
+    }
+
+    /// The properties and constants of `ty` through its hierarchy (first
+    /// declaration of each name wins).
+    fn compute_others(&self, ty: &PhpType) -> Vec<MemberRef> {
+        let mut out: Vec<MemberRef> = Vec::new();
         let receiver = receiver_type(ty);
         let mut lexical = None;
         for (class, bindings) in self.hierarchy(ty) {
@@ -1542,14 +1833,6 @@ impl PhpDb {
                 });
             }
         }
-        // Structural metadata refines a nominal property with the same name;
-        // methods and nominal-only properties stay available for intersections.
-        for field in structural_members(ty) {
-            out.retain(|member| {
-                !(member.kind == MemberKind::Property && member.name == field.name)
-            });
-            out.push(field);
-        }
         out
     }
 
@@ -1573,62 +1856,26 @@ impl PhpDb {
                 return Some(field);
             }
         }
-        if kind == MemberKind::Method {
-            return self
-                .resolved_methods(ty)
-                .into_iter()
-                .find(|m| m.name.eq_ignore_ascii_case(name));
+        let table = self.member_table(ty);
+        match kind {
+            MemberKind::Method => table
+                .methods
+                .iter()
+                .find(|m| m.name.eq_ignore_ascii_case(name))
+                .cloned(),
+            MemberKind::Property => table
+                .others
+                .iter()
+                .find(|m| m.kind == MemberKind::Property && m.name == name)
+                .cloned(),
+            MemberKind::Constant | MemberKind::EnumCase => table
+                .others
+                .iter()
+                .find(|m| {
+                    matches!(m.kind, MemberKind::Constant | MemberKind::EnumCase) && m.name == name
+                })
+                .cloned(),
         }
-        let receiver = receiver_type(ty);
-        let mut lexical = None;
-        for (class, bindings) in self.hierarchy(ty) {
-            if class.kind != ClassKind::Trait {
-                lexical = Some(class.self_type());
-            }
-            let lexical = lexical.clone().unwrap_or_else(|| class.self_type());
-            let resolve =
-                |t: &PhpType| resolve_anonymous_self(t, receiver.as_ref(), &bindings, &lexical);
-            match kind {
-                MemberKind::Method => unreachable!("methods are resolved above"),
-                MemberKind::Property => {
-                    if let Some(p) = class.property(name) {
-                        return Some(MemberRef {
-                            kind,
-                            name: p.name.clone(),
-                            class: class.clone(),
-                            ty: self
-                                .enum_property_type(ty, &p.name)
-                                .unwrap_or_else(|| resolve(&p.ty)),
-                            is_static: p.is_static,
-                            visibility: p.visibility,
-                            location: p.location.clone(),
-                            magic: p.magic,
-                            method: None,
-                        });
-                    }
-                }
-                MemberKind::Constant | MemberKind::EnumCase => {
-                    if let Some(c) = class.constant(name) {
-                        return Some(MemberRef {
-                            kind: if c.is_case {
-                                MemberKind::EnumCase
-                            } else {
-                                MemberKind::Constant
-                            },
-                            name: c.name.clone(),
-                            class: class.clone(),
-                            ty: resolve(&c.ty),
-                            is_static: true,
-                            visibility: c.visibility,
-                            location: c.location.clone(),
-                            magic: false,
-                            method: None,
-                        });
-                    }
-                }
-            }
-        }
-        None
     }
 }
 
@@ -2199,5 +2446,123 @@ class OverrideExample {
             ("/p/B.php", "<?php class B extends A {}"),
         ]);
         assert_eq!(db.hierarchy(&PhpType::named("A")).len(), 2);
+    }
+    #[test]
+    fn edited_overlay_invalidates_memoised_lookups() {
+        let db = db(&[
+            ("/p/A.php", "<?php class A { function m(): int {} }"),
+            ("/p/B.php", "<?php class B extends A {}"),
+        ]);
+        let b = PhpType::named("B");
+        let revision = db.revision();
+        assert_eq!(
+            db.member(&b, MemberKind::Method, "m").unwrap().ty,
+            PhpType::Int
+        );
+        assert_eq!(db.hierarchy(&b).len(), 2);
+        assert!(db.declared_class("C").is_none());
+        // Memo hits: the same objects come back.
+        let first = db.declared_class("A").unwrap();
+        assert!(Arc::ptr_eq(&first, &db.declared_class("a").unwrap()));
+        assert_eq!(db.revision(), revision);
+
+        // An edited declaration changes the member and the hierarchy.
+        db.set_overlay(
+            "/p/A.php",
+            "<?php class A extends C { function m(): string {} function n(): bool {} }",
+        );
+        assert_ne!(db.revision(), revision);
+        assert_eq!(
+            db.member(&b, MemberKind::Method, "m").unwrap().ty,
+            PhpType::String
+        );
+        assert_eq!(
+            db.member(&b, MemberKind::Method, "n").unwrap().ty,
+            PhpType::Bool
+        );
+        assert!(db.declared_class("C").is_none());
+        assert_eq!(db.hierarchy(&b).len(), 2);
+        // A new declaration in an unsaved file resolves a memoised miss.
+        db.set_overlay("/p/C.php", "<?php class C { const K = 1; }");
+        assert!(db.declared_class("C").is_some());
+        assert_eq!(db.hierarchy(&b).len(), 3);
+        assert_eq!(
+            db.member(&b, MemberKind::Constant, "K").unwrap().ty,
+            PhpType::IntLiteral(1)
+        );
+        assert!(db
+            .members(&b)
+            .iter()
+            .any(|m| m.kind == MemberKind::Constant && m.name == "K"));
+        // Closing the editors restores the files on the source.
+        db.remove_overlay(Path::new("/p/A.php"));
+        db.remove_overlay(Path::new("/p/C.php"));
+        assert_eq!(
+            db.member(&b, MemberKind::Method, "m").unwrap().ty,
+            PhpType::Int
+        );
+        assert!(db.member(&b, MemberKind::Method, "n").is_none());
+        assert!(db.declared_class("C").is_none());
+        assert_eq!(db.hierarchy(&b).len(), 2);
+    }
+
+    #[test]
+    fn source_changes_invalidate_memoised_lookups() {
+        let source = Arc::new(MemorySource::new());
+        source.insert("/p/A.php", "<?php class A { public int $p; }");
+        let db = PhpDb::new(source.clone());
+        let a = PhpType::named("A");
+        assert_eq!(
+            db.member(&a, MemberKind::Property, "p").unwrap().ty,
+            PhpType::Int
+        );
+        assert!(db.declared_class("B").is_none());
+        assert!(db.member(&a, MemberKind::Method, "m").is_none());
+        source.insert("/p/A.php", "<?php class A extends B { public string $p; }");
+        source.insert("/p/B.php", "<?php class B { function m(): float {} }");
+        assert_eq!(
+            db.member(&a, MemberKind::Property, "p").unwrap().ty,
+            PhpType::String
+        );
+        assert!(db.declared_class("B").is_some());
+        assert_eq!(
+            db.member(&a, MemberKind::Method, "m").unwrap().ty,
+            PhpType::Float
+        );
+        assert_eq!(db.hierarchy(&a).len(), 2);
+        // Re-inserting the same text keeps the models (hashed once).
+        let model = db.file_model(Path::new("/p/B.php")).unwrap();
+        source.insert("/p/B.php", "<?php class B { function m(): float {} }");
+        assert!(Arc::ptr_eq(
+            &model,
+            &db.file_model(Path::new("/p/B.php")).unwrap()
+        ));
+    }
+
+    #[test]
+    fn inferred_returns_are_memoised_per_revision() {
+        let path = Path::new("/p/f.php");
+        let text = "<?php function g() { return 1; }\nfunction f() { return g(); }\n$x = f();";
+        let db = db(&[("/p/f.php", text)]);
+        let offset = rustphp_core::TextSize::new(text.find("f();").unwrap() as u32);
+        assert_eq!(
+            super::super::query::type_at(&db, path, offset),
+            Some(PhpType::IntLiteral(1))
+        );
+        assert_eq!(
+            super::super::query::type_at(&db, path, offset),
+            Some(PhpType::IntLiteral(1))
+        );
+        assert!(!db.inferred_returns.read().map.is_empty());
+        db.set_overlay(path, &text.replace("return 1;", "return 's';"));
+        assert_eq!(
+            super::super::query::type_at(&db, path, offset),
+            Some(PhpType::StringLiteral("s".into()))
+        );
+        db.remove_overlay(path);
+        assert_eq!(
+            super::super::query::type_at(&db, path, offset),
+            Some(PhpType::IntLiteral(1))
+        );
     }
 }

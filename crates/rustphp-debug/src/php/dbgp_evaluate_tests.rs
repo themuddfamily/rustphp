@@ -29,7 +29,7 @@ fn engine(with_this: bool) -> (DbgpBackend, std::thread::JoinHandle<Vec<String>>
                 "stack_get"=>if command.contains("-d 1"){r#"<stack level="1" filename="file:///test.php" lineno="3" where="caller"/>"#.into()}else{String::new()},
                 "context_names"=>r#"<context name="Locals" id="0"/>"#.into(),
                 "context_get"=>if with_this&&command.contains("-c 0"){r#"<property name="$this" fullname="$this" type="object" classname="C" children="0"/>"#.into()}else{r#"<property name="$local" fullname="$local" type="int">2</property><property name="$scalar" fullname="$scalar" type="string" size="70000">head</property>"#.into()},
-                "property_get"=>if command.contains("oversized") {r#"<property name="$oversized" fullname="$oversized" type="string" size="8388609">head</property>"#.into()} else if command.contains("scalar") {r#"<property name="$scalar" fullname="$scalar" type="string" size="70000">head</property>"#.into()} else if command.contains("missing"){r#"<error code="300"><message>Missing outer property</message></error>"#.into()}else{r#"<property name="$array" fullname="$array" type="array" children="1" numchildren="1" page="0" pagesize="100"><property name="key" fullname="$array['key']" type="int">42</property></property>"#.into()},
+                "property_get"=>if command.contains("-n $this") {r#"<property name="$this" fullname="$this" type="object" classname="C" children="1" numchildren="3" page="0" pagesize="100"><property name="count" fullname="$this->count" type="int" facet="public">2</property><property name="label" fullname="$this->label" type="string" facet="private" size="1">x</property><property name="total" fullname="C::total" type="int" facet="static public">9</property></property>"#.into()} else if command.contains("oversized") {r#"<property name="$oversized" fullname="$oversized" type="string" size="8388609">head</property>"#.into()} else if command.contains("scalar") {r#"<property name="$scalar" fullname="$scalar" type="string" size="70000">head</property>"#.into()} else if command.contains("missing"){r#"<error code="300"><message>Missing outer property</message></error>"#.into()}else{r#"<property name="$array" fullname="$array" type="array" children="1" numchildren="1" page="0" pagesize="100"><property name="key" fullname="$array['key']" type="int">42</property></property>"#.into()},
                 "eval"=>r#"<property name="result" fullname="falseIdentity" type="array" children="1" numchildren="1"><property name="child" fullname="$currentWrong" type="array" children="1" numchildren="1"><property name="leaf" fullname="$currentWrong['leaf']" type="int">7</property></property></property>"#.into(),
                 _=>String::new(),
             };
@@ -264,4 +264,32 @@ fn full_scalar_bridge_uses_only_captured_container_child_identity() {
             .count(),
         1
     );
+}
+
+#[test]
+fn member_completion_reads_the_object_path_in_the_selected_frame_without_eval() {
+    let (mut backend, worker) = engine(true);
+    assert_eq!(
+        backend.completions(Some(2), "$this->"),
+        vec!["count".to_string(), "label".to_string()]
+    );
+    assert_eq!(
+        backend.completions(Some(1), "$this->la"),
+        vec!["label".to_string()]
+    );
+    assert!(backend.completions(Some(1), "$this->label").is_empty());
+    // Effectful or ambiguous bases are never read or executed.
+    assert!(backend.completions(Some(1), "make()->na").is_empty());
+    assert!(backend.completions(Some(1), "$a[$b]->na").is_empty());
+    assert!(backend.completions(Some(99), "$this->").is_empty());
+    drop(backend);
+    let commands = worker.join().unwrap();
+    let reads: Vec<_> = commands
+        .iter()
+        .filter(|c| c.starts_with("property_get"))
+        .collect();
+    assert_eq!(reads.len(), 3, "{reads:?}");
+    assert!(reads[0].contains("-d 1") && reads[0].contains("-n $this"));
+    assert!(reads[1].contains("-d 0") && reads[2].contains("-d 0"));
+    assert!(!commands.iter().any(|c| c.starts_with("eval ")));
 }

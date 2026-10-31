@@ -119,6 +119,11 @@ impl DebugSession {
         );
     }
     pub fn debugger_system_info(&mut self) {
+        // A debugpy/pydevd extension: the PHP (DBGp) bridge has no system info
+        // and would only log "not supported" in the debug console.
+        if self.is_php() {
+            return;
+        }
         self.optional_request("", "pydevdSystemInfo", json!({}), false, None);
     }
     pub fn set_debugger_property(&mut self, properties: Value) {

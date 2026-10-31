@@ -1054,6 +1054,38 @@ impl DebugBackend for DbgpBackend {
             return Vec::new();
         }
         let mut out: Vec<String> = Vec::new();
+        if let Some((base, member)) = prefix.rsplit_once("->") {
+            // Members of an object reached through a non-executing property
+            // path (`$this->items->`): read with `property_get` in the frame.
+            let Some(path) = frame_evaluation::property_path(base) else {
+                return Vec::new();
+            };
+            let context = self
+                .property_contexts
+                .get(&(depth, path.clone()))
+                .copied()
+                .unwrap_or(0);
+            let Ok(children) = self.property_children(depth, context, &path) else {
+                return Vec::new();
+            };
+            let lower = member.to_ascii_lowercase();
+            out.extend(
+                children
+                    .into_iter()
+                    .filter(|p| !p.facet.as_deref().is_some_and(|f| f.contains("static")))
+                    .map(|p| p.name)
+                    .filter(|name| {
+                        name.chars()
+                            .all(|c| c.is_alphanumeric() || c == '_' || !c.is_ascii())
+                            && !name.starts_with(|c: char| c.is_ascii_digit())
+                    })
+                    .filter(|name| name.to_ascii_lowercase().starts_with(&lower) && name != member),
+            );
+            out.sort();
+            out.dedup();
+            out.truncate(200);
+            return out;
+        }
         if prefix.starts_with('$') {
             for context in [0u32, 1] {
                 if let Ok(response) = self.call(

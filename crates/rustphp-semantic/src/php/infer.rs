@@ -2861,6 +2861,19 @@ impl<'a> Analyzer<'a> {
         if self.infer_calls == 0 {
             return PhpType::Mixed;
         }
+        // Memoised per database revision: a loop fixed point asks for the
+        // same callee's return many times over.
+        let key = super::db::InferredReturnKey {
+            location: location.clone(),
+            class: class.as_ref().map(|c| c.fqn.clone()),
+            receiver: receiver.cloned(),
+            depth: self.infer_calls,
+            source_aware: self.path.is_some(),
+        };
+        if let Some(ty) = self.db.inferred_return(&key) {
+            return ty;
+        }
+        let stamp = self.db.inference_stamp();
         let Some(parse) = self.db.parse(&location.path) else {
             return PhpType::Mixed;
         };
@@ -2882,7 +2895,9 @@ impl<'a> Analyzer<'a> {
         if let Some(receiver) = receiver {
             environment.insert("this".into(), receiver.clone());
         }
-        inner.function(&func, environment)
+        let ty = inner.function(&func, environment);
+        self.db.remember_inferred_return(stamp, key, &ty);
+        ty
     }
 
     /// The class named by the class part of `X::…` (names, `self`,
