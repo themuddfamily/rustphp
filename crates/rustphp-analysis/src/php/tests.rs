@@ -1700,3 +1700,33 @@ fn redundant_casts_preserve_literal_kinds_and_collection_facts() {
 
 #[path = "generic_collection_contract_tests.rs"]
 mod generic_collection_contract_tests;
+
+#[test]
+fn runtime_methods_introduced_after_the_level_are_reported() {
+    let path = PathBuf::from("/project/lazy.php");
+    let source = "<?php\n$d = new \\DateTimeImmutable();\n$micro = $d->getMicrosecond();\n$stamp = $d->getTimestamp();\n";
+    let db = db_with(&[(path.clone(), source.into())]);
+    for (level, expected) in [((8, 3), 1), ((8, 4), 0)] {
+        let problems = inspect_with(
+            &db,
+            &path,
+            &Options {
+                level: Some(level),
+                ..Default::default()
+            },
+        );
+        let unavailable: Vec<_> = problems
+            .iter()
+            .filter(|problem| problem.diagnostic.code == UNAVAILABLE_ELEMENT)
+            .collect();
+        assert_eq!(unavailable.len(), expected, "{}", render(source, &problems));
+        if let Some(problem) = unavailable.first() {
+            assert!(
+                problem.diagnostic.message.contains("getMicrosecond")
+                    && problem.diagnostic.message.contains("since PHP 8.4"),
+                "{}",
+                problem.diagnostic.message
+            );
+        }
+    }
+}

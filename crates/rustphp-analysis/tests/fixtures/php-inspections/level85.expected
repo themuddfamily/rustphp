@@ -1,0 +1,13 @@
+5:7 PhpDeprecatedSyntaxInspection: Using a single underscore '_' as a class name is deprecated since PHP 8.4
+9:24 PhpDeprecatedSyntaxInspection: Implementing 'Serializable' without '__serialize()' and '__unserialize()' is deprecated since PHP 8.1
+20:21 PhpDeprecatedSyntaxInspection: Returning by reference from a 'void' function is deprecated since PHP 8.1 [fix: Remove '&']
+26:17 PhpDeprecatedSyntaxInspection: Calling 'get_class()' without arguments is deprecated since PHP 8.3 [fix: Pass '$this']
+27:19 PhpDeprecatedSyntaxInspection: Calling 'get_parent_class()' without arguments is deprecated since PHP 8.3 [fix: Pass '$this']
+33:26 PhpDeprecatedSyntaxInspection: The partially supported callable 'self::name' is deprecated since PHP 8.2 [fix: Replace with 'self::name(...)']
+42:17 PhpDeprecatedSyntaxInspection: 'continue' targeting a 'switch' is equivalent to 'break' (deprecated since PHP 7.3); use 'continue 2' to continue the enclosing loop [fix: Replace with 'break']
+47:14 PhpDeprecatedSyntaxInspection: The '(integer)' cast is deprecated since PHP 8.5; use '(int)' [fix: Replace with '(int)']
+48:13 PhpDeprecatedSyntaxInspection: The '(boolean)' cast is deprecated since PHP 8.5; use '(bool)' [fix: Replace with '(bool)']
+49:14 PhpDeprecatedSyntaxInspection: The '(double)' cast is deprecated since PHP 8.5; use '(float)' [fix: Replace with '(float)']
+50:14 PhpDeprecatedSyntaxInspection: The '(binary)' cast is deprecated since PHP 8.5; use '(string)' [fix: Replace with '(string)']
+51:16 PhpDeprecatedSyntaxInspection: The backtick operator is deprecated since PHP 8.5; call shell_exec() instead [fix: Replace with 'shell_exec()']
+51:16 PhpSecurityShellInjectionInspection: Shell command built from variables: escape them with escapeshellarg()

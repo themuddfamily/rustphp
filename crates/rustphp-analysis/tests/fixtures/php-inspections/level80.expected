@@ -1,0 +1,17 @@
+7:5 PhpLanguageLevelInspection: Constants in traits are available since PHP 8.2 (the project's language level is 8.0) [fix: Switch to PHP 8.2 language level]
+14:3 PhpLanguageLevelInspection: The '#[\AllowDynamicProperties]' attribute is available since PHP 8.2 (the project's language level is 8.0) [fix: Switch to PHP 8.2 language level]
+17:5 PhpLanguageLevelInspection: Final class constants are available since PHP 8.1 (the project's language level is 8.0) [fix: Switch to PHP 8.1 language level]
+19:7 PhpLanguageLevelInspection: The '#[\Override]' attribute is available since PHP 8.3 (the project's language level is 8.0) [fix: Switch to PHP 8.3 language level]
+20:21 PhpOverrideWithoutParentInspection: 'run' has #[\Override] but no parent declares it
+20:25 PhpLanguageLevelInspection: DNF types are available since PHP 8.2 (the project's language level is 8.0) [fix: Switch to PHP 8.2 language level]
+20:80 PhpLanguageLevelInspection: 'new' in an initializer is available since PHP 8.1 (the project's language level is 8.0) [fix: Switch to PHP 8.1 language level]
+22:16 PhpLanguageLevelInspection: Arbitrary static variable initializers are available since PHP 8.3 (the project's language level is 8.0) [fix: Switch to PHP 8.3 language level]
+24:21 PhpLanguageLevelInspection: Dynamic class constant fetch is available since PHP 8.3 (the project's language level is 8.0) [fix: Switch to PHP 8.3 language level]
+25:18 PhpElementNotAvailableInLanguageLevelInspection: 'array_first' is available since PHP 8.5 (the project's language level is 8.0)
+26:18 PhpElementNotAvailableInLanguageLevelInspection: 'json_validate' is available since PHP 8.3 (the project's language level is 8.0)
+30:7 PhpLanguageLevelInspection: The '#[\Deprecated]' attribute is available since PHP 8.4 (the project's language level is 8.0) [fix: Switch to PHP 8.4 language level]
+41:28 PhpOptionalBeforeRequiredParametersInspection: Optional parameter '$first' declared before required parameter '$fourth' is implicitly treated as required (deprecated since PHP 8.0) [fix: Remove the default value]
+41:31 PhpUnusedParameterInspection: Parameter '$second' is never used
+41:40 PhpUnusedParameterInspection: Parameter '$third' is never used
+41:63 PhpUnusedParameterInspection: Parameter '$fourth' is never used
+43:14 PhpRemovedSyntaxInspection: The '(real)' cast was removed in PHP 8.0 [fix: Replace with '(float)']
