@@ -166,11 +166,13 @@ pub fn parse(value: &Value) -> Result<ProfileReport> {
             entry.0 += inclusive;
             entry.1 += i128::from(m.memory.unwrap_or(0));
             entry.2 |= m.memory.is_none();
-        } else {
-            ensure!(callee == "main()", "XHProf root must be main()");
+        } else if callee == "main()" {
             roots += 1;
             elapsed = inclusive;
         }
+        // Other parentless entries (Tideways-XHProf records functions called
+        // from an included file's top level, and its own disable call, that
+        // way) are kept as functions without callers.
         let function = functions
             .entry(callee.into())
             .or_insert_with(|| stats(callee));
@@ -298,6 +300,26 @@ mod tests {
                 .total_memory_bytes,
             None
         );
+    }
+
+    #[test]
+    fn parentless_entries_are_kept_without_inventing_a_caller() {
+        let raw = serde_json::json!({
+            "main()": {"ct": 1, "wt": 5, "mu": 128},
+            "App\\work": {"ct": 1, "wt": 4000, "mu": 64},
+            "App\\work==>usleep": {"ct": 1, "wt": 2000, "mu": 0},
+        });
+        let report = parse(&raw).unwrap();
+        let work = report
+            .functions
+            .iter()
+            .find(|f| f.name == "App\\work")
+            .unwrap();
+        assert!(work.callers.is_empty());
+        assert_eq!(work.tottime, 0.002);
+        assert_eq!(report.elapsed, 0.000005);
+        assert_eq!(report.total_calls, 3);
+        assert!(parse(&serde_json::json!({"f": {"ct": 1, "wt": 1}})).is_err());
     }
 
     #[test]

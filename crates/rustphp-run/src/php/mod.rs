@@ -17,6 +17,7 @@ pub mod interpreter;
 pub mod phing;
 pub mod preview;
 pub mod quality;
+pub mod snapshots;
 pub mod spx;
 pub mod symfony;
 pub mod web;

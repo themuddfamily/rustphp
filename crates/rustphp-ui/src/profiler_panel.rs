@@ -132,6 +132,17 @@ impl ProfilerPanel {
         servers
     }
 
+    /// Chooses the PHP server whose mappings translate the next opened
+    /// snapshot (the "PHP snapshot server" combo); `None` leaves paths as
+    /// recorded. Unknown names are dropped like a removed server.
+    #[cfg(test)]
+    pub(crate) fn select_php_snapshot_server(&mut self, root: &Path, name: Option<&str>) {
+        let servers = self.available_php_snapshot_servers(root);
+        self.snapshot_server = name
+            .filter(|name| servers.iter().any(|server| server == name))
+            .map(str::to_string);
+    }
+
     pub(crate) fn set_accessibility_owner(&mut self, available: bool) {
         self.accessibility_blocked = !available;
     }
@@ -162,6 +173,10 @@ impl ProfilerPanel {
         self.log.push((message, false));
         if let Some(path) = &report.raw_file {
             self.file_path = path.display().to_string();
+        }
+        // Symbol-only formats have no project files to filter by.
+        if report.engine.starts_with("xhprof") || report.engine == "spx" {
+            self.project_only = false;
         }
         self.graph_root = None;
         self.selected = None;

@@ -1,8 +1,11 @@
 //! Xdebug profiler in the IDE: "Run with Profile" of PHP configurations
 //! (the launch gets `-dzend_extension=xdebug -dxdebug.mode=profile …` and
 //! the snapshot becomes the Profiler tool window's report), Tools ›
-//! Analyze Xdebug Profiler Snapshot, and opening `cachegrind.out.*` files in
-//! the Profiler. Also Tools › Deployment › Compare with Deployed Version.
+//! Analyze Xdebug Profiler Snapshot, and opening `cachegrind.out.*`,
+//! php-spx (`spx-full-*`, flat reports) and XHProf / Tideways (`.xhprof`,
+//! `.xhprof.json`, `.tideways…`) snapshots in the Profiler with the selected
+//! PHP server's path mappings. Also Tools › Deployment › Compare with
+//! Deployed Version.
 
 use rustphp_run::php::xdebug_profile;
 use std::io::Write;
@@ -421,14 +424,16 @@ impl IdeApp {
         true
     }
 
-    /// Shows an Xdebug snapshot in the Profiler tool window.
+    /// Shows an Xdebug, SPX or XHProf / Tideways snapshot in the Profiler
+    /// tool window, mapping recorded paths through the Profiler's selected
+    /// PHP server (or the single mapped server).
     pub(super) fn open_xdebug_snapshot(&mut self, path: &Path) {
         let root = self.project_root();
         let server = self.profiler_panel.php_snapshot_server(&root);
-        match xdebug_profile::load_snapshot_for_project_server(path, &root, server) {
+        match rustphp_run::php::snapshots::load_for_project_server(path, &root, server) {
             Ok(report) => {
-                self.profiler_panel
-                    .show_report(report, format!("Xdebug snapshot {}", path.display()));
+                let message = format!("{} snapshot {}", report.engine, path.display());
+                self.profiler_panel.show_report(report, message);
                 self.bottom = Some(BottomTool::Profiler);
             }
             Err(e) => self.set_status(format!("Cannot read {}: {e:#}", path.display())),
@@ -459,29 +464,272 @@ impl IdeApp {
         }
     }
 
-    /// Tools › Analyze Xdebug Profiler Snapshot: the newest snapshot of the
-    /// project (`.rustphp/profiles`), else of Xdebug's default output
-    /// directory; the Profiler's path field opens any other.
+    /// Tools › Analyze Xdebug Profiler Snapshot: the newest Xdebug, SPX or
+    /// XHProf snapshot of the project (`.rustphp/profiles`), else of the
+    /// profilers' default output directories; the Profiler's path field opens
+    /// any other.
     pub(super) fn analyze_xdebug_snapshot(&mut self) {
         let root = self.project_root();
         let since = std::time::UNIX_EPOCH;
-        let found = [
-            snapshot_dir(&root),
-            root.clone(),
-            std::env::temp_dir(),
-            PathBuf::from("/tmp"),
-        ]
-        .iter()
-        .find_map(|dir| xdebug_profile::newest_snapshot(dir, since));
+        let found = rustphp_run::php::snapshots::default_snapshot_dirs(&root)
+            .iter()
+            .find_map(|dir| rustphp_run::php::snapshots::newest_snapshot(dir, since));
         match found {
             Some(path) => self.open_xdebug_snapshot(&path),
             None => {
                 self.bottom = Some(BottomTool::Profiler);
                 self.set_status(
-                    "No cachegrind.out.* snapshot found: enter its path in the Profiler and choose Open",
+                    "No cachegrind.out.*, spx-full-* or .xhprof snapshot found: enter its path in the Profiler and choose Open",
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod snapshot_import_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn fixtures() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../rustphp-run/tests/fixtures/php-profilers")
+    }
+
+    const SPX_KEY: &str = "spx-full-20261031_190852-2ec06ba967af-1-1804289383";
+
+    fn app_with_servers(root: &Path, servers: &[(&str, &str)]) -> IdeApp {
+        let mut settings = rustphp_project::php::PhpProjectSettings::default();
+        for (name, remote) in servers {
+            settings.servers.push(rustphp_project::php::PhpServer {
+                name: (*name).into(),
+                host: "localhost".into(),
+                port: 80,
+                use_path_mappings: true,
+                mappings: vec![("$PROJECT_DIR$".into(), (*remote).into())],
+                ..Default::default()
+            });
+        }
+        settings.save(root).unwrap();
+        std::fs::copy(
+            fixtures().join("profile_me.php"),
+            root.join("profile_me.php"),
+        )
+        .unwrap();
+        super::super::php_run_ui::tests::app_with_project(root)
+    }
+
+    fn file_of(app: &IdeApp, name: &str) -> String {
+        app.profiler_panel
+            .report
+            .as_ref()
+            .expect("report shown")
+            .functions
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap_or_else(|| panic!("{name}"))
+            .file
+            .clone()
+    }
+
+    #[test]
+    fn spx_and_xhprof_snapshots_open_in_the_profiler_with_the_chosen_server_mapping() {
+        let dir = crate::run_context::tests::ScratchDir::new("profiler-spx-open");
+        let root = dir.0.clone();
+        let mut app = app_with_servers(&root, &[("staging", "/var/www/html"), ("docker", "/work")]);
+        app.bottom = None;
+        let spx = fixtures().join(format!("{SPX_KEY}.json"));
+        app.open_xdebug_snapshot(&spx);
+        assert_eq!(app.bottom, Some(BottomTool::Profiler));
+        assert_eq!(
+            file_of(&app, "/work/profile_me.php"),
+            "/work/profile_me.php",
+            "two mapped servers: paths stay as recorded until one is chosen"
+        );
+        assert!(app
+            .profiler_panel
+            .log
+            .iter()
+            .any(|(line, _)| line.starts_with("spx snapshot ")));
+        app.profiler_panel
+            .select_php_snapshot_server(&root, Some("docker"));
+        app.open_xdebug_snapshot(&spx);
+        let local = root.join("profile_me.php").display().to_string();
+        assert_eq!(file_of(&app, "/work/profile_me.php"), local);
+        let report = app.profiler_panel.report.as_ref().unwrap();
+        assert_eq!(report.engine, "spx");
+        assert_eq!(report.total_calls, 1979);
+        assert_eq!(
+            report
+                .functions
+                .iter()
+                .find(|f| f.name == "App\\work")
+                .unwrap()
+                .callers[0]
+                .file,
+            local
+        );
+        app.profiler_panel
+            .select_php_snapshot_server(&root, Some("staging"));
+        app.open_xdebug_snapshot(&spx);
+        assert_eq!(
+            file_of(&app, "/work/profile_me.php"),
+            "/work/profile_me.php"
+        );
+
+        for name in [
+            "profile_me.xhprof.json",
+            "profile_me.tideways",
+            "spx-flat.txt",
+        ] {
+            app.open_xdebug_snapshot(&fixtures().join(name));
+            let report = app.profiler_panel.report.as_ref().unwrap();
+            assert!(
+                report
+                    .functions
+                    .iter()
+                    .any(|f| f.name.ends_with("App\\Greeter::greet")),
+                "{name}"
+            );
+        }
+        app.open_xdebug_snapshot(&root.join("profile_me.php"));
+        assert!(
+            format!("{:?}", app.status).contains("not an Xdebug, SPX or XHProf"),
+            "{:?}",
+            app.status
+        );
+    }
+
+    #[test]
+    fn tools_analyze_opens_the_newest_project_snapshot_of_any_format() {
+        let dir = crate::run_context::tests::ScratchDir::new("profiler-analyze-newest");
+        let root = dir.0.clone();
+        let mut app = app_with_servers(&root, &[("docker", "/work")]);
+        let profiles = snapshot_dir(&root);
+        std::fs::create_dir_all(&profiles).unwrap();
+        for name in [format!("{SPX_KEY}.json"), format!("{SPX_KEY}.txt.gz")] {
+            std::fs::copy(fixtures().join(&name), profiles.join(&name)).unwrap();
+        }
+        app.analyze_xdebug_snapshot();
+        assert_eq!(
+            file_of(&app, "/work/profile_me.php"),
+            root.join("profile_me.php").display().to_string()
+        );
+        std::fs::copy(
+            fixtures().join("profile_me.xhprof.json"),
+            profiles.join("later.xhprof.json"),
+        )
+        .unwrap();
+        let later = std::fs::OpenOptions::new()
+            .write(true)
+            .open(profiles.join("later.xhprof.json"))
+            .unwrap();
+        later
+            .set_modified(std::time::SystemTime::now() + Duration::from_secs(120))
+            .unwrap();
+        app.analyze_xdebug_snapshot();
+        assert_eq!(app.profiler_panel.report.as_ref().unwrap().engine, "xhprof");
+    }
+
+    /// Real "Run with Profile" through a Docker PHP interpreter whose image
+    /// loads Xdebug (`RUSTPHP_DOCKER_PROFILE_ACCEPTANCE=1`, image from
+    /// `RUSTPHP_XDEBUG_IMAGE`, default `rustphp-xdebug:8.3` = php:8.3-cli +
+    /// `pecl install xdebug`). The snapshot is written inside the container,
+    /// fetched after exit and its `/opt/project` paths map to host files.
+    #[test]
+    fn docker_run_with_profile_collects_and_maps_the_container_snapshot() {
+        if std::env::var_os("RUSTPHP_DOCKER_PROFILE_ACCEPTANCE").is_none() {
+            eprintln!("skipped: set RUSTPHP_DOCKER_PROFILE_ACCEPTANCE=1 with Docker available");
+            return;
+        }
+        use rustphp_project::php::remote::{DockerTarget, PhpTarget};
+        let image =
+            std::env::var("RUSTPHP_XDEBUG_IMAGE").unwrap_or_else(|_| "rustphp-xdebug:8.3".into());
+        let dir = crate::run_context::tests::ScratchDir::new("profiler-docker-run");
+        let root = dir.0.clone();
+        rustphp_project::php::PhpInterpreterList {
+            interpreters: vec![rustphp_project::php::PhpInterpreter::remote(
+                "Docker Xdebug",
+                PhpTarget::Docker(DockerTarget {
+                    image,
+                    ..Default::default()
+                }),
+                "php",
+            )],
+        }
+        .save(&rustphp_project::php::project_store_path(&root))
+        .unwrap();
+        let mut settings = rustphp_project::php::PhpProjectSettings::default();
+        settings.interpreter = Some("Docker Xdebug".into());
+        settings.save(&root).unwrap();
+        std::fs::copy(
+            fixtures().join("profile_me.php"),
+            root.join("profile_me.php"),
+        )
+        .unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(&root);
+        let launch =
+            rustphp_project::configuration_types::php_script_config(&root.join("profile_me.php"));
+        // The toolbar / Run menu path: typed-configuration gate, materialize,
+        // then `start_php_profile` wraps the remote command exactly once.
+        app.launch_config(launch, crate::run_context::RunMode::Profile);
+        assert!(app.profiler_panel.is_running(), "{:?}", app.status);
+        let command = app
+            .profiler_panel
+            .log
+            .first()
+            .map(|(line, _)| line.clone())
+            .unwrap_or_default();
+        assert_eq!(command.matches("--entrypoint").count(), 1, "{command}");
+        assert!(
+            command.find("-dxdebug.mode=profile") > command.find("--entrypoint"),
+            "{command}"
+        );
+        let start = Instant::now();
+        while app.profiler_panel.is_running() {
+            assert!(
+                start.elapsed() < Duration::from_secs(180),
+                "{:?}",
+                app.profiler_panel.log
+            );
+            app.profiler_panel.poll();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        app.profiler_panel.poll();
+        let report = app
+            .profiler_panel
+            .report
+            .clone()
+            .unwrap_or_else(|| panic!("{:?}", app.profiler_panel.log));
+        let fib = report
+            .functions
+            .iter()
+            .find(|f| f.name == "App\\fib")
+            .unwrap();
+        assert_eq!(fib.ncalls, 1973);
+        assert_eq!(fib.file, root.join("profile_me.php").display().to_string());
+        assert_eq!(fib.line, 5);
+        assert!(fib
+            .callers
+            .iter()
+            .all(|c| !c.file.starts_with("/opt/project")));
+        assert!(
+            report
+                .functions
+                .iter()
+                .all(|f| !f.file.starts_with("/opt/project")),
+            "unmapped container paths"
+        );
+        assert!(root
+            .join(".rustphp/profiles")
+            .read_dir()
+            .unwrap()
+            .next()
+            .is_some());
+        assert!(app
+            .profiler_panel
+            .log
+            .iter()
+            .any(|(line, _)| line.contains("Profile: ")));
     }
 }
 

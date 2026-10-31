@@ -137,8 +137,10 @@ pub fn parse(meta: &serde_json::Value, text: &str) -> Result<ProfileReport> {
         );
         ensure!(functions.len() < MAX_FUNCTIONS, "Too many SPX functions");
         ensure!(names.insert(symbol), "Duplicate SPX function symbol");
+        let (file, line) = symbol_location(symbol);
         functions.push(FunctionStats {
-            file: "<SPX symbol>".into(),
+            file,
+            line,
             name: symbol.into(),
             own_memory_bytes: memory.map(|_| 0),
             total_memory_bytes: memory.map(|_| 0),
@@ -267,9 +269,11 @@ pub fn parse(meta: &serde_json::Value, text: &str) -> Result<ProfileReport> {
     }
     for ((caller, callee), (calls, own, inclusive)) in edges {
         let name = functions[caller].name.clone();
+        let file = functions[caller].file.clone();
+        let line = functions[caller].line;
         functions[callee].callers.push(CallerRef {
-            file: "<SPX symbol>".into(),
-            line: 0,
+            file,
+            line,
             name,
             ncalls: calls,
             primitive_calls: calls,
@@ -295,6 +299,17 @@ pub fn parse(meta: &serde_json::Value, text: &str) -> Result<ProfileReport> {
         functions,
         ..Default::default()
     })
+}
+
+/// SPX names a script's top-level code by its absolute path (the main script,
+/// included files); that is a file location at line 1, so path mappings and
+/// navigation apply. Other symbols carry no source location.
+fn symbol_location(symbol: &str) -> (String, usize) {
+    if symbol.starts_with('/') && !symbol.contains("::") && !symbol.contains('@') {
+        (symbol.into(), 1)
+    } else {
+        ("<SPX symbol>".into(), 0)
+    }
 }
 
 fn metric_unit(key: &str) -> &'static str {
@@ -330,6 +345,12 @@ mod tests {
         assert_eq!(r.functions[1].total_memory_bytes, Some(-40));
         assert_eq!(r.callers_of(1), vec![(0, 1)]);
         assert_eq!(r.functions[0].line, 0);
+        assert!(r.functions[0].is_builtin());
+        let scripted = parse(&metadata(), &TRACE.replace("{main}", "/srv/app/index.php")).unwrap();
+        assert_eq!(scripted.functions[0].file, "/srv/app/index.php");
+        assert_eq!(scripted.functions[0].line, 1);
+        assert_eq!(scripted.functions[1].callers[0].file, "/srv/app/index.php");
+        assert_eq!(symbol_location("App\\Job::run"), ("<SPX symbol>".into(), 0));
     }
     #[test]
     fn recursive_calls_preserve_primitive_cumulative_time() {

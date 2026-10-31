@@ -1943,7 +1943,7 @@ impl IdeApp {
             self.open_data_archive(path);
             return;
         }
-        if rustphp_run::php::xdebug_profile::is_snapshot_name(path) && path.is_file() {
+        if rustphp_run::php::snapshots::is_snapshot_name(path) && path.is_file() {
             self.open_xdebug_snapshot(path);
             return;
         }

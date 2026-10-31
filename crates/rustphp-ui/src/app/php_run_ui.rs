@@ -417,6 +417,9 @@ impl IdeApp {
             ConfigurationType::PhpScript | ConfigurationType::PhpBuiltInServer if debug => {
                 self.launch_php_debug(cfg)
             }
+            // Run with Profile: the generic launch path binds the interpreter
+            // and `start_php_profile` runs the script under Xdebug.
+            ConfigurationType::PhpScript if mode == crate::run_context::RunMode::Profile => false,
             ConfigurationType::PhpScript | ConfigurationType::PhpBuiltInServer
                 if mode != crate::run_context::RunMode::Run =>
             {

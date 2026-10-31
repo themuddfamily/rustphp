@@ -1,0 +1,170 @@
+{
+    "main()==>load::work\/profile_me.php": {
+        "ct": 1,
+        "wt": 73,
+        "cpu": 74,
+        "mu": 73552,
+        "pmu": 76776
+    },
+    "App\\Greeter::greet==>str_repeat": {
+        "ct": 3,
+        "wt": 1,
+        "cpu": 2,
+        "mu": 648,
+        "pmu": 0
+    },
+    "App\\work==>App\\Greeter::greet": {
+        "ct": 3,
+        "wt": 10,
+        "cpu": 10,
+        "mu": 1504,
+        "pmu": 0
+    },
+    "App\\work==>usleep": {
+        "ct": 1,
+        "wt": 2103,
+        "cpu": 25,
+        "mu": 520,
+        "pmu": 0
+    },
+    "App\\fib@13==>App\\fib@14": {
+        "ct": 2,
+        "wt": 1,
+        "cpu": 3,
+        "mu": 520,
+        "pmu": 0
+    },
+    "App\\fib@12==>App\\fib@13": {
+        "ct": 26,
+        "wt": 11,
+        "cpu": 12,
+        "mu": 1104,
+        "pmu": 0
+    },
+    "App\\fib@11==>App\\fib@12": {
+        "ct": 134,
+        "wt": 71,
+        "cpu": 75,
+        "mu": 1688,
+        "pmu": 0
+    },
+    "App\\fib@10==>App\\fib@11": {
+        "ct": 352,
+        "wt": 219,
+        "cpu": 246,
+        "mu": 2272,
+        "pmu": 0
+    },
+    "App\\fib@9==>App\\fib@10": {
+        "ct": 512,
+        "wt": 541,
+        "cpu": 550,
+        "mu": 3176,
+        "pmu": 0
+    },
+    "App\\fib@8==>App\\fib@9": {
+        "ct": 438,
+        "wt": 883,
+        "cpu": 843,
+        "mu": 3760,
+        "pmu": 0
+    },
+    "App\\fib@7==>App\\fib@8": {
+        "ct": 254,
+        "wt": 1116,
+        "cpu": 1058,
+        "mu": 4344,
+        "pmu": 0
+    },
+    "App\\fib@6==>App\\fib@7": {
+        "ct": 128,
+        "wt": 1251,
+        "cpu": 1198,
+        "mu": 4928,
+        "pmu": 0
+    },
+    "App\\fib@5==>App\\fib@6": {
+        "ct": 64,
+        "wt": 1324,
+        "cpu": 1259,
+        "mu": 5512,
+        "pmu": 0
+    },
+    "App\\fib@4==>App\\fib@5": {
+        "ct": 32,
+        "wt": 1363,
+        "cpu": 1285,
+        "mu": 6096,
+        "pmu": 0
+    },
+    "App\\fib@3==>App\\fib@4": {
+        "ct": 16,
+        "wt": 1377,
+        "cpu": 1305,
+        "mu": 6680,
+        "pmu": 0
+    },
+    "App\\fib@2==>App\\fib@3": {
+        "ct": 8,
+        "wt": 1386,
+        "cpu": 1312,
+        "mu": 7264,
+        "pmu": 0
+    },
+    "App\\fib@1==>App\\fib@2": {
+        "ct": 4,
+        "wt": 1390,
+        "cpu": 1315,
+        "mu": 8488,
+        "pmu": 0
+    },
+    "App\\fib==>App\\fib@1": {
+        "ct": 2,
+        "wt": 1397,
+        "cpu": 1320,
+        "mu": 9072,
+        "pmu": 0
+    },
+    "App\\work==>App\\fib": {
+        "ct": 1,
+        "wt": 1398,
+        "cpu": 1322,
+        "mu": 9656,
+        "pmu": 0
+    },
+    "App\\Greeter::count==>count": {
+        "ct": 1,
+        "wt": 1,
+        "cpu": 1,
+        "mu": 528,
+        "pmu": 0
+    },
+    "App\\work==>App\\Greeter::count": {
+        "ct": 1,
+        "wt": 5,
+        "cpu": 5,
+        "mu": 1120,
+        "pmu": 0
+    },
+    "main()==>App\\work": {
+        "ct": 1,
+        "wt": 3539,
+        "cpu": 1376,
+        "mu": 13632,
+        "pmu": 0
+    },
+    "main()==>xhprof_disable": {
+        "ct": 1,
+        "wt": 0,
+        "cpu": 1,
+        "mu": 520,
+        "pmu": 0
+    },
+    "main()": {
+        "ct": 1,
+        "wt": 3685,
+        "cpu": 1511,
+        "mu": 86120,
+        "pmu": 76776
+    }
+}
