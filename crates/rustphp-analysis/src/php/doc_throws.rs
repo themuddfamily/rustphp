@@ -549,6 +549,7 @@ impl Graph<'_> {
                     options: self.options,
                     signatures: HashMap::new(),
                     throws: Default::default(),
+                    anonymous_vars: HashMap::new(),
                 };
                 // A callee's own throw needs only the edge into that callee.
                 // Its documented contract stays seeded even when a body catch

@@ -137,6 +137,10 @@ pub enum PhpType {
     Intersection(Vec<PhpType>),
 }
 
+/// Array-like members a union keeps apart before they collapse into one
+/// widened collection (see [`PhpType::union`]).
+const MAX_ARRAY_MEMBERS: usize = 8;
+
 impl PhpType {
     pub fn shape_fields(&self) -> Option<&[(String, PhpType, bool)]> {
         match self {
@@ -272,11 +276,31 @@ impl PhpType {
             out.retain(|t| !matches!(t, PhpType::True | PhpType::False));
             out.push(PhpType::Bool);
         }
+        if out.iter().filter(|t| t.is_array_like()).count() > MAX_ARRAY_MEMBERS {
+            // Loop fixed points write distinct cardinality / append facts on
+            // every pass; nested arrays multiply them. Past the bound the
+            // array members collapse into one widened collection so a union
+            // stays finite instead of growing exponentially.
+            let (arrays, mut rest): (Vec<_>, Vec<_>) =
+                out.into_iter().partition(PhpType::is_array_like);
+            if let Some(merged) = PhpType::Union(arrays).collection_view() {
+                rest.push(merged.into_type());
+            }
+            out = rest;
+        }
         match out.len() {
             0 => PhpType::Never,
             1 => out.pop().unwrap(),
             _ => PhpType::Union(out),
         }
+    }
+
+    /// An array type: a structural array, a shape or a collection with facts.
+    fn is_array_like(&self) -> bool {
+        matches!(
+            self,
+            PhpType::Collection(_) | PhpType::Shape(_) | PhpType::Array { .. }
+        )
     }
 
     /// The members of a union (the type itself otherwise).
@@ -1842,6 +1866,32 @@ impl<'a> DocParser<'_, 'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A loop fixed point writes a distinct cardinality fact per pass; a
+    /// union of many such collections collapses into one widened member
+    /// instead of growing without bound (nested arrays multiplied it).
+    #[test]
+    fn unions_bound_distinct_array_facts() {
+        let lists = (0..40u64).map(|n| {
+            PhpType::list(PhpType::Int, false)
+                .collection_view()
+                .map(|mut facts| {
+                    facts.min_len = n;
+                    facts.into_type()
+                })
+                .unwrap()
+        });
+        let union = PhpType::union(lists.chain([PhpType::Null]));
+        assert_eq!(union.members().len(), 2, "{union}");
+        let facts = union.without_null().collection_view().unwrap();
+        assert_eq!(facts.min_len, 0);
+        assert_eq!(facts.iteration().1, PhpType::Int);
+        let nested =
+            PhpType::union((0..40u64).map(|n| {
+                PhpType::list(PhpType::list(PhpType::IntLiteral(n as i64), false), false)
+            }));
+        assert!(nested.members().len() <= MAX_ARRAY_MEMBERS + 1, "{nested}");
+    }
 
     struct Ns;
     impl TypeNames for Ns {
