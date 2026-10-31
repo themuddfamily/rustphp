@@ -443,6 +443,7 @@ mod tests {
             &["--stop-on-failure".into()],
             &options,
             true,
+            false,
         )
         .unwrap();
         assert!(args.contains(&"-dxdebug.mode=profile".into()));

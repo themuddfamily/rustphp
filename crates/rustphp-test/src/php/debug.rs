@@ -94,6 +94,7 @@ mod tests {
                 &[],
                 &options,
                 true,
+                false,
             )
             .unwrap();
             assert!(!args.iter().any(|arg| arg == "-dxdebug.mode=debug"));
