@@ -35,6 +35,7 @@ new Target();
         docs: false,
         strings: false,
         potential: false,
+        ..Default::default()
     };
     assert!(app.php_native_find_usages_at(&path, offset, None, options));
     assert!(app
@@ -168,6 +169,7 @@ fn native_rerun_keeps_original_target_carets_and_independent_pinned_options() {
         docs: false,
         strings: false,
         potential: false,
+        ..Default::default()
     };
     assert!(app.php_native_find_usages_at(&path, offset, None, second_options));
     app.usage_ui.pin();
@@ -223,7 +225,8 @@ fn native_projected_doc_slots_are_suppressed_when_docs_are_disabled() {
         NativePhpUsageOptions {
             docs: false,
             strings: false,
-            potential: false
+            potential: false,
+            ..Default::default()
         }
     ));
     assert!(app
@@ -341,4 +344,77 @@ fn target_key_ignores_new_override_family_members_but_preserves_declaring_identi
         *declaring = "App\\Other".into();
     }
     assert_ne!(NativeTargetKey::from(&symbol), before);
+}
+
+#[test]
+fn overriding_option_limits_the_member_family_and_text_occurrences_scan_project_files() {
+    let base = "<?php namespace App;\nclass Base { public function run(): void {} }\n";
+    let child = "<?php namespace App;\nclass Child extends Base { public function run(): void {} }\n(new Child())->run();\n";
+    let readme = "# Notes\nCall run on the model; `running` is a different word.\n";
+    let (root, mut app) = project(&[
+        ("Base.php", base),
+        ("Child.php", child),
+        ("README.md", readme),
+    ]);
+    let path = root.path().join("Base.php");
+    let offset = TextSize::new((base.find("run").unwrap() + 1) as u32);
+    let family = NativePhpUsageOptions {
+        potential: false,
+        ..Default::default()
+    };
+    assert!(app.php_native_find_usages_at(&path, offset, None, family));
+    assert!(app
+        .usage_ui
+        .session
+        .hits
+        .iter()
+        .any(|hit| hit.usage.path.ends_with("Child.php") && hit.kind != Kind::Text));
+    assert!(app
+        .usage_ui
+        .session
+        .hits
+        .iter()
+        .all(|hit| hit.kind != Kind::Text));
+
+    let declaring_only = NativePhpUsageOptions {
+        potential: false,
+        overriding: false,
+        ..Default::default()
+    };
+    assert!(app.php_native_find_usages_at(&path, offset, None, declaring_only));
+    assert!(
+        app.usage_ui
+            .session
+            .hits
+            .iter()
+            .all(|hit| hit.usage.path.ends_with("Base.php")),
+        "the override and its call belong to Child when the family is off"
+    );
+
+    let with_text = NativePhpUsageOptions {
+        text: true,
+        ..declaring_only
+    };
+    assert!(app.php_native_find_usages_at(&path, offset, None, with_text));
+    let text: Vec<_> = app
+        .usage_ui
+        .session
+        .hits
+        .iter()
+        .filter(|hit| hit.kind == Kind::Text)
+        .collect();
+    assert!(text.iter().any(
+        |hit| hit.usage.path.ends_with("README.md") && hit.usage.line_text.contains("Call run")
+    ));
+    assert!(
+        text.iter()
+            .all(|hit| !hit.usage.line_text.contains("different word")
+                || hit.usage.range.len() == TextSize::new(3)),
+        "`running` is not a whole-word match"
+    );
+    assert!(text.iter().any(|hit| hit.usage.path.ends_with("Child.php")
+        && hit.usage.line_text.contains("->run()")
+        && hit.usage.non_code
+        && hit.class == "Text occurrences"));
+    assert!(text.iter().all(|hit| !hit.usage.path.ends_with("Base.php")));
 }

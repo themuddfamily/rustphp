@@ -61,10 +61,14 @@ pub struct StructureItem {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum StructureKind {
+    /// A PHP `namespace` declaration grouping the file's declarations.
+    Namespace,
     Class,
     Function,
     Method,
     Variable,
+    /// A constant: `const`, class constant or enum case (PHP).
+    Constant,
     Import,
 }
 

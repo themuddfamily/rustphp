@@ -15009,10 +15009,12 @@ fn completion_badge(kind: CompletionKind) -> (&'static str, Color32) {
 fn structure_badge(kind: crate::editor::syntax_support::StructureKind) -> (&'static str, Color32) {
     use crate::editor::syntax_support::StructureKind as K;
     match kind {
+        K::Namespace => ("n", Color32::from_rgb(0x80, 0x80, 0x80)),
         K::Class => ("C", Color32::from_rgb(0x4A, 0x88, 0xC7)),
         K::Function => ("f", Color32::from_rgb(0x59, 0xA8, 0x69)),
         K::Method => ("m", Color32::from_rgb(0x59, 0xA8, 0x69)),
         K::Variable => ("v", Color32::from_rgb(0xB0, 0x8A, 0x2E)),
+        K::Constant => ("c", Color32::from_rgb(0xB0, 0x8A, 0x2E)),
         K::Import => ("i", Color32::from_rgb(0x80, 0x80, 0x80)),
     }
 }

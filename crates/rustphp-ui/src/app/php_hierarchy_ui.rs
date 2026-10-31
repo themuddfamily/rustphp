@@ -404,8 +404,31 @@ impl IdeApp {
         true
     }
 
+    /// The class or method the name under the caret resolves to through
+    /// the semantic model (native engine): the called method of
+    /// `$shape->area()` or the referenced class, not the enclosing one.
+    fn php_semantic_target(&mut self, offset: u32) -> Option<PhpTarget> {
+        use rustphp_semantic::php::{resolve_at, MemberKind, Resolved};
+        let i = self.php_native_nav_tab()?;
+        let (db, path) = self.php_nav_db(i);
+        match resolve_at(&db, &path, TextSize::new(offset))? {
+            Resolved::Member(member) if member.kind == MemberKind::Method && !member.magic => {
+                Some(PhpTarget::Method(
+                    member.class.fqn.trim_start_matches('\\').to_owned(),
+                    member.name.clone(),
+                ))
+            }
+            Resolved::Class { fqn, .. } => {
+                Some(PhpTarget::Class(fqn.trim_start_matches('\\').to_owned()))
+            }
+            _ => None,
+        }
+    }
+
     /// Go to Implementation(s) (Ctrl+Alt+B) in a PHP file: subtypes of the
-    /// class at the caret, or overrides of the method.
+    /// class at the caret, or overrides of the method (the method a call
+    /// resolves to under the native engine, else the declaration around the
+    /// caret).
     pub(super) fn php_goto_implementation(&mut self) -> bool {
         let Some((path, offset)) = self.php_active() else {
             return false;
@@ -413,10 +436,11 @@ impl IdeApp {
         let Some(build) = self.php_index.current() else {
             return false;
         };
-        let Some(target) = self
-            .php_text(&path)
-            .and_then(|text| php_target_at(&text, offset))
-        else {
+        let target = self.php_semantic_target(offset).or_else(|| {
+            self.php_text(&path)
+                .and_then(|text| php_target_at(&text, offset))
+        });
+        let Some(target) = target else {
             return false;
         };
         let index = &build.index;

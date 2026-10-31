@@ -534,14 +534,14 @@ pub(super) fn variable_definition(
 }
 
 impl IdeApp {
-    fn php_native_nav_tab(&self) -> Option<usize> {
+    pub(super) fn php_native_nav_tab(&self) -> Option<usize> {
         self.active.filter(|i| {
             self.tabs[*i].state.language == Language::Php
                 && self.settings.php_language_server.native_code_insight()
         })
     }
 
-    fn php_nav_db(&mut self, i: usize) -> (Arc<PhpDb>, PathBuf) {
+    pub(super) fn php_nav_db(&mut self, i: usize) -> (Arc<PhpDb>, PathBuf) {
         let path = self.tabs[i].state.path.clone().unwrap_or_else(|| {
             PathBuf::from(format!("untitled-{}.php", self.tabs[i].view.id.value()))
         });
@@ -852,6 +852,119 @@ fn phpdoc_type_usages(
     occurrences.dedup();
 }
 
+/// "Search for text occurrences": whole-word matches of `name` in project
+/// text files (comments, strings and non-PHP files such as README or YAML)
+/// that are not already confirmed usages. Bounded by file count and size.
+fn text_occurrences(
+    root: &Path,
+    name: &str,
+    open: &[(PathBuf, String)],
+    taken: &std::collections::BTreeSet<(PathBuf, u32)>,
+) -> Vec<rustphp_search::usages::results::Hit> {
+    const MAX_FILES: usize = 4_000;
+    const MAX_BYTES: u64 = 256 * 1024;
+    const MAX_HITS: usize = 500;
+    const EXTENSIONS: &[&str] = &[
+        "php", "phtml", "md", "txt", "json", "yaml", "yml", "xml", "html", "htm", "twig", "neon",
+        "ini", "env", "js", "ts", "css", "scss", "sql", "csv", "toml", "dist", "rst",
+    ];
+    if name.len() < 2 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return Vec::new();
+    }
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+        if depth > 24 || out.len() >= MAX_FILES {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for path in entries {
+            let file_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if path.is_dir() {
+                if !matches!(
+                    file_name.as_str(),
+                    "vendor" | "node_modules" | ".git" | ".rustphp" | ".idea" | "target"
+                ) {
+                    walk(&path, out, depth + 1);
+                }
+            } else if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+                && file_name != "composer.lock"
+            {
+                out.push(path);
+            }
+            if out.len() >= MAX_FILES {
+                return;
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(root, &mut files, 0);
+    for (path, _) in open {
+        if path.starts_with(root) && !files.contains(path) {
+            files.push(path.clone());
+        }
+    }
+    let word = |text: &str, start: usize, end: usize| {
+        let before = text[..start].bytes().next_back();
+        let after = text[end..].bytes().next();
+        !before.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !after.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    let mut hits = Vec::new();
+    for path in files {
+        if hits.len() >= MAX_HITS {
+            break;
+        }
+        let text = match open.iter().find(|(p, _)| *p == path) {
+            Some((_, text)) => std::borrow::Cow::Borrowed(text.as_str()),
+            None => {
+                if !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= MAX_BYTES) {
+                    continue;
+                }
+                match std::fs::read_to_string(&path) {
+                    Ok(text) if !text.contains('\0') => std::borrow::Cow::Owned(text),
+                    _ => continue,
+                }
+            }
+        };
+        for (start, _) in text.match_indices(name) {
+            let end = start + name.len();
+            if !word(&text, start, end) || taken.contains(&(path.clone(), start as u32)) {
+                continue;
+            }
+            let line_start = text[..start].rfind('\n').map_or(0, |at| at + 1);
+            let line_end = text[start..].find('\n').map_or(text.len(), |at| start + at);
+            let usage = rustphp_semantic::usages::Usage {
+                path: path.clone(),
+                range: TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32)),
+                line: text[..start].bytes().filter(|byte| *byte == b'\n').count(),
+                column: start - line_start,
+                line_text: text[line_start..line_end].to_string(),
+                is_write: false,
+                is_definition: false,
+                dynamic: false,
+                non_code: true,
+            };
+            let mut hit = rustphp_search::usages::results::Hit::from_usage(usage);
+            hit.kind = rustphp_search::usages::results::Kind::Text;
+            hit.class = "Text occurrences".into();
+            hits.push(hit);
+            if hits.len() >= MAX_HITS {
+                break;
+            }
+        }
+    }
+    hits
+}
+
 /// Immutable declaration identity for one native usage session. Hierarchy
 /// membership can grow between reruns; the declaring identity must not change.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -921,9 +1034,14 @@ impl IdeApp {
             }
             return false;
         };
-        let Some(symbol) =
-            rustphp_refactor::php::occurrences::symbol_at(&ws, &path, native_offset, true)
-        else {
+        // "Overriding / implementing members": the member's whole hierarchy
+        // family, else the declaring class only.
+        let Some(symbol) = rustphp_refactor::php::occurrences::symbol_at(
+            &ws,
+            &path,
+            native_offset,
+            options.overriding,
+        ) else {
             if blade {
                 self.set_status("No PHP symbol at this Blade position");
                 return expected_key.is_none();
@@ -1069,6 +1187,23 @@ impl IdeApp {
                 hit.module = crate::i18n::tr_static(reason.label()).into();
             }
             hits.push(hit);
+        }
+        if options.text
+            && !matches!(
+                symbol,
+                rustphp_refactor::php::occurrences::Symbol::Variable { .. }
+            )
+        {
+            let open: Vec<(PathBuf, String)> = self
+                .tabs
+                .iter()
+                .filter_map(|tab| Some((tab.state.path.clone()?, tab.state.doc.text())))
+                .collect();
+            let taken: std::collections::BTreeSet<(PathBuf, u32)> = hits
+                .iter()
+                .map(|hit| (hit.usage.path.clone(), u32::from(hit.usage.range.start())))
+                .collect();
+            hits.extend(text_occurrences(&self.project_root(), &name, &open, &taken));
         }
         let count = hits
             .iter()

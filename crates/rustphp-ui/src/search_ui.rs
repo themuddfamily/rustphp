@@ -3407,6 +3407,89 @@ mod tests {
     }
 
     #[test]
+    fn php_member_and_qualified_queries_filter_by_class_and_vendor_needs_non_project_items() {
+        let source = "<?php\nnamespace Demo;\nclass Order {\n    public const STATUS = 1;\n    public int $total = 0;\n    public function total(): int { return 1; }\n}\nclass Invoice { public function total(): int { return 2; } }\n";
+        let scratch = Scratch::new(
+            "php-member-queries",
+            &[
+                (
+                    "composer.json",
+                    r#"{"autoload":{"psr-4":{"Demo\\":"src/"}}}"#,
+                ),
+                ("src/Order.php", source),
+                (
+                    "vendor/composer/installed.json",
+                    r#"{"packages":[{"name":"acme/lib","install-path":"../acme/lib","autoload":{"psr-4":{"Acme\\":"src/"}}}]}"#,
+                ),
+                (
+                    "vendor/acme/lib/src/Order.php",
+                    "<?php\nnamespace Acme;\nclass Order {}\n",
+                ),
+            ],
+        );
+        let cache = tempfile::tempdir().unwrap();
+        let built = crate::php_index::build(&scratch.0, &[], cache.path(), None);
+        let mut search = SearchEverywhere {
+            tab: EverywhereTab::Symbols,
+            query: "Order::total".into(),
+            ..Default::default()
+        };
+        search.set_php_index(Some(Arc::new(built)));
+        let keymap = Keymap::default_keymap();
+        let items = |search: &SearchEverywhere| -> Vec<(String, String, usize)> {
+            search
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    NavItem::Symbol {
+                        name,
+                        container,
+                        line,
+                        ..
+                    } => Some((name.clone(), container.clone(), *line)),
+                    _ => None,
+                })
+                .collect()
+        };
+        search.rebuild(&scratch.0, &keymap, &[]);
+        // `Class::member` keeps members of that class only (Invoice::total is out).
+        let found = items(&search);
+        assert!(found.contains(&("total".to_string(), "Demo\\Order".to_string(), 5)));
+        assert!(found
+            .iter()
+            .all(|(_, container, _)| container == "Demo\\Order"));
+        search.query = "Order->tot".into();
+        search.rebuild(&scratch.0, &keymap, &[]);
+        assert_eq!(
+            items(&search),
+            [("$total".to_string(), "Demo\\Order".to_string(), 4)]
+        );
+        search.query = "Order::STAT".into();
+        search.rebuild(&scratch.0, &keymap, &[]);
+        assert_eq!(
+            items(&search),
+            [("STATUS".to_string(), "Demo\\Order".to_string(), 3)]
+        );
+        // A qualified query matches the FQN; vendor classes need "Include non-project items".
+        search.tab = EverywhereTab::Classes;
+        search.query = "\\Demo\\Ord".into();
+        search.rebuild(&scratch.0, &keymap, &[]);
+        assert_eq!(
+            items(&search),
+            [("Order".to_string(), "Demo".to_string(), 2)]
+        );
+        search.query = "Acme\\Order".into();
+        search.rebuild(&scratch.0, &keymap, &[]);
+        assert!(items(&search).is_empty(), "vendor class hidden by default");
+        search.include_non_project = true;
+        search.rebuild(&scratch.0, &keymap, &[]);
+        assert!(search.items.iter().any(|item| matches!(item,
+            NavItem::Symbol { name, container, location, .. }
+                if name == "Order" && container == "Acme" && location == "acme/lib")));
+        let _ = std::fs::remove_dir_all(&scratch.0);
+    }
+
+    #[test]
     fn php_class_search_and_unsaved_member_overlay_hide_stale_index_symbols() {
         let source = "<?php\nnamespace Demo;\nclass Base {}\nclass Order extends Base {\n    public function total(): int { return 1; }\n}\nfunction order_total(): void {}\n";
         let scratch = Scratch::new("php-symbol-overlay", &[("src/Order.php", source)]);

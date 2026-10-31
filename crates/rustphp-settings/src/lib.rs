@@ -360,6 +360,10 @@ impl Default for ProjectViewSettings {
 #[serde(default)]
 pub struct StructureSettings {
     pub show_fields: bool,
+    /// Class constants and enum cases (PHP).
+    pub show_constants: bool,
+    /// Methods and functions.
+    pub show_methods: bool,
     pub show_inherited: bool,
     pub show_imports: bool,
     pub show_dunder: bool,
@@ -374,6 +378,8 @@ impl Default for StructureSettings {
     fn default() -> Self {
         Self {
             show_fields: true,
+            show_constants: true,
+            show_methods: true,
             show_inherited: false,
             show_imports: false,
             show_dunder: true,

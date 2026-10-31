@@ -1,9 +1,10 @@
 //! Native PHP Structure view and File Structure (roadmap "PHP Structure
-//! view & File Structure", P4 native part): class-likes (with `extends`,
-//! `implements`, kind), their methods (parameters, return type), properties
-//! (type), constants, enum cases and trait uses, and top-level functions
-//! and constants. Visibility shows as a `+`/`#`/`-` marker in the detail;
-//! inherited members are added by the Structure view from the PHP model.
+//! view & File Structure", P4 native part): namespaces, class-likes (with
+//! `extends`, `implements`, kind), their methods (parameters, return type),
+//! properties (type), constants, enum cases and trait uses, and top-level
+//! functions and constants. Visibility shows as a `+`/`#`/`-` marker in the
+//! detail; inherited members are added by the Structure view from the PHP
+//! model.
 
 use rustphp_core::TextRange;
 use rustphp_syntax::php::ast::{self, ClassLike, FunctionLike, Member, Modifier, PhpAstNode};
@@ -140,7 +141,7 @@ fn members(out: &mut Vec<StructureItem>, text: &str, class: &ClassLike, depth: u
                         (
                             name.name(),
                             format!("{value}  {vis} const"),
-                            K::Variable,
+                            K::Constant,
                             item.syntax().text_range(),
                             name.syntax().text_range(),
                             depth,
@@ -160,7 +161,7 @@ fn members(out: &mut Vec<StructureItem>, text: &str, class: &ClassLike, depth: u
                     (
                         name.name(),
                         format!("{value}  case"),
-                        K::Variable,
+                        K::Constant,
                         c.syntax().text_range(),
                         name.syntax().text_range(),
                         depth,
@@ -192,9 +193,32 @@ pub fn outline(text: &str) -> Vec<StructureItem> {
     let parse = rustphp_syntax::php::parse(text);
     let root = parse.syntax_node();
     let mut out = Vec::new();
+    // Declarations nest under the namespace that holds them (`namespace A;`
+    // applies to the statements after it, `namespace A { … }` to its block).
+    let mut base = 0usize;
     for node in root.descendants() {
         if out.len() > 20_000 {
             break;
+        }
+        if let Some(namespace) = ast::NamespaceDecl::cast(node.clone()) {
+            let Some(name) = namespace.name() else {
+                continue;
+            };
+            let name_range = name.syntax().text_range();
+            push(
+                &mut out,
+                text,
+                (
+                    compact(name.syntax()),
+                    "  namespace".into(),
+                    K::Namespace,
+                    node.text_range(),
+                    name_range,
+                    0,
+                ),
+            );
+            base = 1;
+            continue;
         }
         // Only declarations at the file/namespace level (closures and
         // anonymous classes inside functions are not listed).
@@ -253,10 +277,10 @@ pub fn outline(text: &str) -> Vec<StructureItem> {
                     K::Class,
                     node.text_range(),
                     name.syntax().text_range(),
-                    0,
+                    base,
                 ),
             );
-            members(&mut out, text, &class, 1);
+            members(&mut out, text, &class, base + 1);
         } else if let Some(func) = ast::FunctionDecl::cast(node.clone()) {
             let Some(name) = func.name() else { continue };
             let (params, ret) = function_detail(&FunctionLike::FunctionDecl(func.clone()));
@@ -269,7 +293,7 @@ pub fn outline(text: &str) -> Vec<StructureItem> {
                     K::Function,
                     node.text_range(),
                     name.syntax().text_range(),
-                    0,
+                    base,
                 ),
             );
         } else if let Some(decl) = ast::ConstDecl::cast(node.clone()) {
@@ -281,10 +305,10 @@ pub fn outline(text: &str) -> Vec<StructureItem> {
                     (
                         name.name(),
                         "  const".into(),
-                        K::Variable,
+                        K::Constant,
                         item.syntax().text_range(),
                         name.syntax().text_range(),
-                        0,
+                        base,
                     ),
                 );
             }
@@ -300,28 +324,71 @@ mod tests {
     #[test]
     fn classes_members_functions_and_constants() {
         let text = "<?php\nnamespace App;\n\nconst VERSION = '1';\n\ninterface Shape { public function area(): float; }\n\nfinal class Square implements Shape\n{\n    use HasName;\n    public const SIDES = 4;\n    private int $side = 1;\n    public function area(): float { $f = function () {}; return 1.0; }\n    protected static function make(int $side): static {}\n}\n\nenum Suit: string { case Hearts = 'H'; }\n\nfunction helper(string $a = 'x'): void {}\n";
-        let rows: Vec<(String, String, usize)> = outline(text)
-            .into_iter()
-            .map(|i| (i.name, i.detail, i.depth))
+        let items = outline(text);
+        let rows: Vec<(String, String, usize)> = items
+            .iter()
+            .map(|i| (i.name.clone(), i.detail.clone(), i.depth))
             .collect();
         let expect: Vec<(&str, &str, usize)> = vec![
-            ("VERSION", "  const", 0),
-            ("Shape", "  interface", 0),
-            ("area()", ": float  +", 1),
-            ("Square", " implements Shape", 0),
-            ("use HasName", "", 1),
-            ("SIDES", " = 4  + const", 1),
-            ("$side", ": int  -", 1),
-            ("area()", ": float  +", 1),
-            ("make(int $side)", ": static  # static", 1),
-            ("Suit", "  enum", 0),
-            ("Hearts", " = 'H'  case", 1),
-            ("helper(string $a = 'x')", ": void", 0),
+            ("App", "  namespace", 0),
+            ("VERSION", "  const", 1),
+            ("Shape", "  interface", 1),
+            ("area()", ": float  +", 2),
+            ("Square", " implements Shape", 1),
+            ("use HasName", "", 2),
+            ("SIDES", " = 4  + const", 2),
+            ("$side", ": int  -", 2),
+            ("area()", ": float  +", 2),
+            ("make(int $side)", ": static  # static", 2),
+            ("Suit", "  enum", 1),
+            ("Hearts", " = 'H'  case", 2),
+            ("helper(string $a = 'x')", ": void", 1),
         ];
         let rows: Vec<(&str, &str, usize)> = rows
             .iter()
             .map(|(a, b, c)| (a.as_str(), b.as_str(), *c))
             .collect();
         assert_eq!(rows, expect);
+        let kinds: Vec<(&str, K)> = items.iter().map(|i| (i.name.as_str(), i.kind)).collect();
+        assert_eq!(kinds[0], ("App", K::Namespace));
+        assert!(kinds.contains(&("VERSION", K::Constant)));
+        assert!(kinds.contains(&("SIDES", K::Constant)));
+        assert!(kinds.contains(&("Hearts", K::Constant)));
+        assert!(kinds.contains(&("$side", K::Variable)));
+        assert_eq!(&text[items[0].name_range], "App");
+    }
+
+    #[test]
+    fn braced_namespaces_group_their_block_and_global_files_stay_flat() {
+        let text = "<?php
+namespace A {
+    class One {}
+}
+namespace B {
+    function two() {}
+}
+";
+        let rows: Vec<(String, usize)> = outline(text)
+            .into_iter()
+            .map(|i| (i.name, i.depth))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("A".to_string(), 0),
+                ("One".to_string(), 1),
+                ("B".to_string(), 0),
+                ("two()".to_string(), 1)
+            ]
+        );
+        let flat: Vec<usize> = outline(
+            "<?php
+class Plain { const X = 1; }
+",
+        )
+        .into_iter()
+        .map(|i| i.depth)
+        .collect();
+        assert_eq!(flat, vec![0, 1]);
     }
 }
