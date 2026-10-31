@@ -431,8 +431,34 @@ pub fn analyze(
     lookup: &dyn PhpInterpreterLookup,
     trusted: bool,
 ) -> Result<Vec<Finding>, String> {
+    analyze_cancellable(
+        tool,
+        config,
+        root,
+        files,
+        lookup,
+        trusted,
+        &rustphp_core::CancellationToken::new(),
+    )
+}
+
+/// [`analyze`] whose owned process tree is killed as soon as `cancel` is
+/// cancelled (for example when project trust is revoked).
+pub fn analyze_cancellable(
+    tool: QualityTool,
+    config: &ToolConfig,
+    root: &Path,
+    files: &[PathBuf],
+    lookup: &dyn PhpInterpreterLookup,
+    trusted: bool,
+    cancel: &rustphp_core::CancellationToken,
+) -> Result<Vec<Finding>, String> {
     let command = tool_command(tool, config, root, Purpose::Analyze(files), lookup, trusted)?;
-    let output = run_tool(&command, Duration::from_secs(config.timeout_secs.max(1)))?;
+    let output = super::execution::run_tool_cancellable(
+        &command,
+        Duration::from_secs(config.timeout_secs.max(1)),
+        cancel,
+    )?;
     let mut findings =
         super::parse_output(tool, &output.stdout, root, config).map_err(|error| {
             let detail = output
@@ -460,11 +486,37 @@ pub fn fix_file(
     lookup: &dyn PhpInterpreterLookup,
     trusted: bool,
 ) -> Result<(), String> {
+    fix_file_cancellable(
+        tool,
+        config,
+        root,
+        file,
+        lookup,
+        trusted,
+        &rustphp_core::CancellationToken::new(),
+    )
+}
+
+/// [`fix_file`] whose owned fixer process tree is killed as soon as `cancel`
+/// is cancelled. An untrusted project never starts a project-local fixer.
+pub fn fix_file_cancellable(
+    tool: QualityTool,
+    config: &ToolConfig,
+    root: &Path,
+    file: &Path,
+    lookup: &dyn PhpInterpreterLookup,
+    trusted: bool,
+    cancel: &rustphp_core::CancellationToken,
+) -> Result<(), String> {
     if !tool.fixes() {
         return Err(format!("{} does not fix files", tool.label()));
     }
     let command = tool_command(tool, config, root, Purpose::Fix(file), lookup, trusted)?;
-    let output = run_tool(&command, Duration::from_secs(config.timeout_secs.max(1)))?;
+    let output = super::execution::run_tool_cancellable(
+        &command,
+        Duration::from_secs(config.timeout_secs.max(1)),
+        cancel,
+    )?;
     // phpcbf exits 1 when it fixed everything, 2 when unfixable problems remain.
     let ok = match tool {
         QualityTool::Phpcs => matches!(output.code, Some(0..=2)),
@@ -499,10 +551,50 @@ pub fn format_text(
     lookup: &dyn PhpInterpreterLookup,
     trusted: bool,
 ) -> Result<String, String> {
+    format_text_cancellable(
+        tool,
+        config,
+        root,
+        path,
+        text,
+        lookup,
+        trusted,
+        &rustphp_core::CancellationToken::new(),
+    )
+}
+
+/// The synchronous [`format_text`] bound to `cancel`: the call returns
+/// `Err("… cancelled")` promptly once the token is cancelled (project trust
+/// revoked, editor closed), its owned formatter process tree is killed, and
+/// no result produced after the cancellation is ever returned, so the caller's
+/// text stays as it was. Untrusted projects never start a project-local
+/// formatter binary.
+#[allow(clippy::too_many_arguments)]
+pub fn format_text_cancellable(
+    tool: QualityTool,
+    config: &ToolConfig,
+    root: &Path,
+    path: &Path,
+    text: &str,
+    lookup: &dyn PhpInterpreterLookup,
+    trusted: bool,
+    cancel: &rustphp_core::CancellationToken,
+) -> Result<String, String> {
+    const CANCELLED: &str = "PHP formatter cancelled";
+    if cancel.is_cancelled() {
+        return Err(CANCELLED.into());
+    }
     if let Some(command) =
         super::remote_format::format_command(tool, config, root, path, text, lookup, trusted)?
     {
-        let output = run_tool(&command, Duration::from_secs(config.timeout_secs.max(1)))?;
+        let output = super::execution::run_tool_cancellable(
+            &command,
+            Duration::from_secs(config.timeout_secs.max(1)),
+            cancel,
+        )?;
+        if cancel.is_cancelled() {
+            return Err(CANCELLED.into());
+        }
         return super::remote_format::formatted_output(tool, output);
     }
     let dir = tempfile::Builder::new()
@@ -515,6 +607,11 @@ pub fn format_text(
         .unwrap_or_else(|| "file.php".into());
     let copy = dir.path().join(name);
     std::fs::write(&copy, text).map_err(|error| error.to_string())?;
-    fix_file(tool, config, root, &copy, lookup, trusted)?;
+    fix_file_cancellable(tool, config, root, &copy, lookup, trusted, cancel)?;
+    // A fixer that finished in the same instant as the cancellation must not
+    // publish its output either: the caller's document is left unchanged.
+    if cancel.is_cancelled() {
+        return Err(CANCELLED.into());
+    }
     std::fs::read_to_string(&copy).map_err(|error| error.to_string())
 }
