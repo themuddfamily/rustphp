@@ -94,6 +94,16 @@ impl ModelHelperPolicy {
         self.files.iter().any(|p| p == path)
     }
 }
+/// The leading bytes the header may start in (the first 8192 offsets), cut
+/// at a character boundary. This check runs on every class lookup under a
+/// helper policy, so it is a substring search rather than a window scan.
+fn header_prefix(text: &str) -> &str {
+    let mut end = text.len().min(8192 + HEADER.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
 /// Strong generated provenance from the official ModelsCommand output, not a
 /// filename heuristic. Every CST node must be inert namespace/import/empty
 /// class syntax; executable members or statements disqualify the whole file.
@@ -102,13 +112,7 @@ pub(crate) fn generated(db: &PhpDb, path: &Path) -> bool {
     let Some(text) = db.text(path) else {
         return false;
     };
-    if text.len() > MAX_BYTES
-        || !text
-            .as_bytes()
-            .windows(HEADER.len())
-            .take(8192)
-            .any(|window| window == HEADER.as_bytes())
-    {
+    if text.len() > MAX_BYTES || !header_prefix(&text).contains(HEADER) {
         return false;
     }
     let Some(parse) = db.parse(path) else {

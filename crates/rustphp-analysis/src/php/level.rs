@@ -402,7 +402,7 @@ impl Cx<'_> {
             return;
         };
         if super::rebound_this(object.syntax())
-            || super::anonymous_instance(object.syntax())
+            || self.anonymous_instance(object.syntax())
             || node.ancestors().any(|a| kind(&a) == Some(N::TraitDecl))
         {
             return;

@@ -8,7 +8,12 @@
 - parses every indexed project/vendor PHP file (or an even sample with `--limit`);
 - runs type inference over every function and method body, and counts the member
   receivers (`$x->…`) whose class type is known;
-- runs the native PHP inspections and counts problems per inspection;
+- runs the native PHP inspections and counts problems per inspection under the
+  "rustphp default" profile (`registry::enabled_by_default`): opt-in inspections such
+  as missing doc comments, Yoda conditions or missing `declare(strict_types=1)` are not
+  counted, so the totals stay comparable across runs as inspections are added; the
+  number of dropped problems is reported per corpus, and `--inspections all` counts
+  every registered inspection;
 - formats every file with the PSR-12 preset and checks that the result is idempotent and
   structurally identical to the input.
 
@@ -20,11 +25,17 @@ Drupal. Regenerate it with the shared resource caps (`cg` sets `RAYON_NUM_THREAD
 cg run -p rustphp-analysis --example php_corpus -- \
   --corpus laravel+symfony=<dir with composer.json and vendor/> \
   --corpus wordpress=<wordpress dir> --corpus drupal=<drupal dir> \
-  --cache <tmp dir> --out qa/php-corpus/REPORT.md --limit 3000
+  --cache <tmp dir> --out qa/php-corpus/REPORT.md --limit 3000 \
+  [--inspections default|all]
 ```
 
 Set `RUSTPHP_CORPUS_SHOW=PhpUndefinedMethodInspection` to print up to 60
-sample locations for that inspection while checking a corpus. Regenerate
+sample locations for that inspection while checking a corpus. Set
+`RUSTPHP_CORPUS_TRACE=1` to print a `start`/`done` line per file with its phase
+times and the peak RSS so far (to find a file that hangs or explodes), and pass
+`--only <path substring>` to check only matching files. Run the built example
+binary directly (not through the Cargo wrapper, which holds the shared build lock)
+under `nice`, `taskset`, `RAYON_NUM_THREADS` and a `ulimit -v` memory cap. Regenerate
 `REPORT.md` after changing inspection behavior; the current report is not
 verification evidence for newer code until regenerated.
 
