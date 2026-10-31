@@ -1279,4 +1279,75 @@ mod tests {
         let plan = app.php_plan(&st).unwrap();
         assert_eq!(plan.usages(), 2);
     }
+
+    #[test]
+    fn moved_class_editor_saves_to_its_new_path() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().to_path_buf();
+        std::fs::write(
+            dir.join("composer.json"),
+            r#"{"autoload":{"psr-4":{"App\\":"src/"}}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join("src/Model")).unwrap();
+        std::fs::create_dir_all(dir.join("src/Service")).unwrap();
+        let user = dir.join("src/Model/User.php");
+        std::fs::write(
+            &user,
+            "<?php\n\nnamespace App\\Model;\n\nclass User\n{\n}\n",
+        )
+        .unwrap();
+        let service = dir.join("src/Service/UserService.php");
+        std::fs::write(
+            &service,
+            "<?php\n\nnamespace App\\Service;\n\nuse App\\Model\\User;\n\nclass UserService\n{\n    public function create(): User\n    {\n        return new User();\n    }\n}\n",
+        )
+        .unwrap();
+        let mut app = IdeApp::new(
+            Settings {
+                reopen_last_project: false,
+                ..Default::default()
+            },
+            None,
+        );
+        app.open_project(&dir);
+        app.open_file(&user);
+        let index = app.active.unwrap();
+        let text = app.tabs[index].state.doc.text();
+        let at = TextSize::from(text.find("User\n").unwrap() as u32 + 1);
+        app.tabs[index].state.carets = vec![crate::editor::Caret::at(at)];
+        assert!(app.php_refactor_action(Action::MoveRefactoring));
+        let Dialog::PhpRefactor(mut st) = std::mem::replace(&mut app.dialog, Dialog::None) else {
+            panic!("move dialog, status {:?}", app.status);
+        };
+        assert_eq!(st.name, "App\\Model");
+        st.name = "App\\Service".into();
+        let (plan, inputs) = app.php_plan_checked(&st).unwrap();
+        app.php_show_plan_with_inputs(plan, false, inputs);
+        let moved = dir.join("src/Service/User.php");
+        assert!(moved.exists(), "status {:?}", app.status);
+        assert!(app.tabs[index]
+            .state
+            .path
+            .as_ref()
+            .is_some_and(|path| path.ends_with("src/Service/User.php")));
+        assert!(app.tabs[index]
+            .state
+            .doc
+            .text()
+            .contains("namespace App\\Service;"));
+        let ctx = egui::Context::default();
+        app.handle_action(Action::Save, &ctx);
+        assert!(
+            !app.tabs[index].state.doc.is_modified(),
+            "status {:?}",
+            app.status
+        );
+        assert!(std::fs::read_to_string(&moved)
+            .unwrap()
+            .contains("namespace App\\Service;"));
+        assert!(std::fs::read_to_string(&service)
+            .unwrap()
+            .contains("use App\\Service\\User;"));
+    }
 }

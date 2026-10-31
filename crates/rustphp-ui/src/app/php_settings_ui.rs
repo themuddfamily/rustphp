@@ -670,8 +670,14 @@ impl IdeApp {
                                     None => tr_static("Not available").into(),
                                 },
                             );
-                            row(ui, "Extensions:", info.extensions.join(", "));
                         });
+                    // Outside the grid: a grid cell never wraps, and a long
+                    // extension list would widen the Settings window past the
+                    // screen (and persist that size).
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new(tr_static("Extensions:")).color(dim));
+                        ui.label(info.extensions.join(", "));
+                    });
                     if let Some(ini) = &info.ini_loaded {
                         let local = !interpreter.target.is_remote();
                         if ui
