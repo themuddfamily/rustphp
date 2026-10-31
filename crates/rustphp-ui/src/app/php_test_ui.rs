@@ -40,8 +40,8 @@ static NEXT_PHP_COVERAGE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::A
 /// State of PHP test features kept on the app.
 #[derive(Default)]
 pub(crate) struct PhpTests {
-    /// Clover file of a running "Run with Coverage" and its suite name.
-    coverage: Option<(PathBuf, String)>,
+    /// Clover file of a running "Run with Coverage", its suite name and driver.
+    coverage: Option<(PathBuf, String, CoverageDriver)>,
     profile: Option<TestProfile>,
     create: Option<CreateTest>,
     /// Settings › PHP › Test Frameworks being edited, per project root.
@@ -234,7 +234,7 @@ impl IdeApp {
         php.coverage = Some(driver);
         php.coverage_file = Some(file.clone());
         php.debug = None;
-        self.php_tests.coverage = Some((file, name.to_string()));
+        self.php_tests.coverage = Some((file, name.to_string(), driver));
     }
 
     /// PHPUnit / Pest configurations run in the Test Runner. Returns true when consumed.
@@ -418,7 +418,7 @@ impl IdeApp {
             last.args,
             options,
         ) {
-            if let Some((file, _)) = self.php_tests.coverage.take() {
+            if let Some((file, _, _)) = self.php_tests.coverage.take() {
                 let _ = std::fs::remove_file(file);
             }
             self.php_tests.profile = None;
@@ -599,14 +599,42 @@ impl IdeApp {
             self.set_status(error);
         }
     }
+}
 
+/// PHPUnit's runner warning when neither PCOV nor Xdebug is loaded (php-code-coverage ≥ 10).
+const NO_LINE_COVERAGE_DRIVER: &str =
+    "No code coverage driver available that supports line coverage";
+
+/// The status shown when a "Run with Coverage" test run wrote no Clover
+/// report: names the driver that failed instead of a generic hint.
+fn missing_coverage_message(
+    driver: CoverageDriver,
+    error: &str,
+    no_driver_warning: bool,
+) -> String {
+    match driver {
+        CoverageDriver::Phpdbg => {
+            "No coverage report from the PHP test run: phpdbg is not supported by this PHPUnit/php-code-coverage version (the phpdbg driver was removed in php-code-coverage 10); use PCOV or Xdebug in Settings › PHP › Test Frameworks › Coverage driver".to_string()
+        }
+        driver if no_driver_warning => format!(
+            "No coverage report from the PHP test run: PHPUnit found no line-coverage driver ({} is not loaded for this interpreter); install PCOV or Xdebug, or pick another driver in Settings › PHP › Test Frameworks",
+            driver.label()
+        ),
+        driver => format!(
+            "No coverage report from the PHP test run ({error}); check that the {} coverage driver is installed",
+            driver.label()
+        ),
+    }
+}
+
+impl IdeApp {
     /// Per frame: import the Clover report once a "Run with Coverage" test run ends.
     pub(super) fn poll_php_test_coverage(&mut self) {
         self.poll_php_test_profile();
         if self.test_panel.is_running() {
             return;
         }
-        let Some((file, name)) = self.php_tests.coverage.take() else {
+        let Some((file, name, driver)) = self.php_tests.coverage.take() else {
             return;
         };
         let root = self.project_root();
@@ -620,9 +648,14 @@ impl IdeApp {
                 self.coverage_panel.accept_external(name, report);
                 self.set_status("Coverage of the PHP test run is shown in the editor gutter and the Coverage tool window");
             }
-            Err(error) => self.set_status(format!(
-                "No coverage report from the PHP test run ({error}); check that the coverage driver is installed"
-            )),
+            Err(error) => {
+                let message = missing_coverage_message(
+                    driver,
+                    &error,
+                    self.test_panel.output_contains(NO_LINE_COVERAGE_DRIVER),
+                );
+                self.set_status(message);
+            }
         }
         let _ = std::fs::remove_file(&file);
     }
@@ -1061,6 +1094,38 @@ mod tests {
     }
 
     #[test]
+    fn missing_clover_report_names_the_failed_driver() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let mut app = super::super::php_run_ui::tests::app_with_project(root);
+        let mut options = PhpTestOptions::default();
+        app.configure_php_test_coverage("unit tests", &mut options, CoverageDriver::Phpdbg);
+        assert_eq!(options.coverage, Some(CoverageDriver::Phpdbg));
+        // PHPUnit 13 ran under phpdbg: a runner warning and no Clover file.
+        app.test_panel
+            .push_output(&format!("1) {NO_LINE_COVERAGE_DRIVER}"), false);
+        app.poll_php_test_coverage();
+        let status = app.status.as_ref().map(|s| s.0.clone()).unwrap_or_default();
+        assert!(
+            status.contains("phpdbg is not supported by this PHPUnit/php-code-coverage version")
+                && status.contains("use PCOV or Xdebug"),
+            "{status}"
+        );
+        assert!(app.php_tests.coverage.is_none());
+
+        let message = missing_coverage_message(CoverageDriver::Pcov, "No such file", true);
+        assert!(
+            message.contains("no line-coverage driver (PCOV is not loaded"),
+            "{message}"
+        );
+        let message = missing_coverage_message(CoverageDriver::Xdebug, "No such file", false);
+        assert!(
+            message.contains("(No such file)") && message.contains("Xdebug coverage driver"),
+            "{message}"
+        );
+    }
+
+    #[test]
     fn php_coverage_reports_have_unique_paths_across_windows() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
@@ -1137,7 +1202,8 @@ mod tests {
         assert_eq!(last.framework, Framework::Pest);
         assert_eq!(
             last.options.php.as_ref().unwrap().coverage,
-            Some(CoverageDriver::Xdebug)
+            Some(CoverageDriver::Auto),
+            "the Test Frameworks default driver (Auto: PCOV, Xdebug, phpdbg)"
         );
         assert_eq!(
             last.targets,

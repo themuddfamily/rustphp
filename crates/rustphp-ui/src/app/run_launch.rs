@@ -1830,6 +1830,17 @@ impl IdeApp {
         let mut open = true;
         let theme = self.theme.clone();
         let behat_discovery = self.php_behat_dialog_snapshot(ctx);
+        let php_servers: Vec<String> = {
+            let root = self.project.as_ref().map(|p| p.root.clone());
+            self.settings_ui.php.ensure_loaded(root.as_deref());
+            self.settings_ui
+                .php
+                .project
+                .servers
+                .iter()
+                .map(|server| server.name.clone())
+                .collect()
+        };
         let Some(p) = &mut self.project else {
             return false;
         };
@@ -1850,6 +1861,7 @@ impl IdeApp {
                 interpreters: &p.interpreters,
                 project_interpreter: p.interpreter.as_ref(),
                 php_interpreters: &php_interpreters,
+                php_servers: &php_servers,
                 behat_discovery: behat_discovery.as_ref(),
             };
             crate::run_config_dialog::show(ctx, &theme, &mut p.run_configs, &input, &mut open)
@@ -1872,23 +1884,18 @@ impl IdeApp {
             let Some(spec) = cfg.type_options.as_ref() else {
                 continue;
             };
-            let proxy = spec.php.proxy_address.trim();
-            let key = spec.php.ide_key.trim();
-            let result = if register {
-                match self.ensure_php_listening() {
-                    Some(port) => {
-                        self.start_php_remote_debug(&cfg);
-                        rustphp_debug::php::proxy::register(proxy, port, key).map(|_| {
-                            format!("Registered IDE key '{key}' with the DBGp proxy {proxy}")
-                        })
-                    }
-                    None => Err(anyhow::anyhow!("not listening for debug connections")),
-                }
-            } else {
-                rustphp_debug::php::proxy::unregister(proxy, key)
-                    .map(|_| format!("Cancelled the registration of '{key}' at {proxy}"))
+            let Some(proxy) = spec.php.proxy_endpoint() else {
+                continue;
             };
-            self.set_status(result.unwrap_or_else(|error| format!("DBGp proxy: {error}")));
+            let key = spec.php.proxy_registration_key();
+            if register {
+                // Starts listening and registers the key with the proxy (status inside).
+                self.start_php_remote_debug(&cfg);
+            } else {
+                let result = rustphp_debug::php::proxy::unregister(&proxy, key)
+                    .map(|_| format!("Cancelled the registration of '{key}' at {proxy}"));
+                self.set_status(result.unwrap_or_else(|error| format!("DBGp proxy: {error}")));
+            }
         }
         if let Some((cfg, mode)) = launch {
             self.approve_run_configuration(&cfg, mode);

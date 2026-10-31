@@ -7,10 +7,20 @@
 //! ```text
 //! cg run -p rustphp-analysis --example php_corpus -- \
 //!     --corpus laravel+symfony=/path/frameworks --corpus wordpress=/path/wordpress \
-//!     --cache /tmp/…/cache --out qa/php-corpus/REPORT.md [--limit N]
+//!     --cache /tmp/…/cache --out qa/php-corpus/REPORT.md [--limit N] \
+//!     [--inspections default|all]
 //! ```
 //!
+//! Inspection problems are counted under the "rustphp default" profile
+//! (`registry::enabled_by_default`), so reports stay comparable across
+//! runs as opt-in inspections are added; `--inspections all` counts every
+//! registered inspection.
+//!
 //! Work is spread over the Rayon pool (`RAYON_NUM_THREADS` caps it).
+//! `RUSTPHP_CORPUS_TRACE=1` prints a `start`/`done` line per file (phase
+//! times and peak RSS) to locate a file that hangs or explodes, and
+//! `--only <substring>` restricts the checked files to matching paths
+//! (the `--limit` sample is taken after the filter).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 use rustphp_analysis::php::project::ProjectIndex;
+use rustphp_analysis::php::registry;
 use rustphp_index::php::PhpOrigin;
 use rustphp_semantic::php::query::unit_at;
 use rustphp_semantic::php::PhpType;
@@ -34,6 +45,9 @@ struct Stats {
     receivers: usize,
     receivers_typed: usize,
     problems: BTreeMap<String, usize>,
+    /// Problems of inspections the "rustphp default" profile disables,
+    /// dropped unless `--inspections all` (counted for the report).
+    problems_opt_in: usize,
     format_changed: usize,
     format_unchanged: usize,
     format_refused: usize,
@@ -73,6 +87,38 @@ fn known(ty: &PhpType) -> bool {
     !matches!(ty, PhpType::Mixed) && !ty.class_names().is_empty()
 }
 
+/// Which registered inspections count as problems.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Inspections {
+    /// The "rustphp default" profile: opt-in inspections are dropped.
+    Default,
+    /// Every registered inspection.
+    All,
+}
+
+impl Inspections {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "default" => Some(Self::Default),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+
+    fn counts(self, code: &str) -> bool {
+        self == Self::All || registry::enabled_by_default(code)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Default => {
+                "rustphp default (opt-in inspections excluded; `--inspections all` counts them)"
+            }
+            Self::All => "all registered inspections (`--inspections all`)",
+        }
+    }
+}
+
 /// Receivers of `->` / `?->` member accesses inside a function-like body.
 fn receivers(node: &PhpSyntaxNode) -> Vec<PhpSyntaxNode> {
     node.descendants()
@@ -95,12 +141,17 @@ fn run_file(
     project: &ProjectIndex,
     db: &rustphp_semantic::php::PhpDb,
     style: &PhpStyle,
+    inspections: Inspections,
     path: &Path,
     stats: &Mutex<Stats>,
 ) {
     let Ok(text) = std::fs::read_to_string(path) else {
         return;
     };
+    let trace = std::env::var_os("RUSTPHP_CORPUS_TRACE").is_some();
+    if trace {
+        eprintln!("start {}", path.display());
+    }
     let started = Instant::now();
     let parse = rustphp_syntax::php::parse(&text);
     let parse_time = started.elapsed();
@@ -143,6 +194,17 @@ fn run_file(
         Err(_) => None,
     };
     let format_time = started.elapsed();
+    if trace {
+        eprintln!(
+            "done {} parse {:.2}s infer {:.2}s inspect {:.2}s format {:.2}s rss {} MB",
+            path.display(),
+            parse_time.as_secs_f64(),
+            infer_time.as_secs_f64(),
+            inspect_time.as_secs_f64(),
+            format_time.as_secs_f64(),
+            peak_rss_kb() / 1024
+        );
+    }
     let _ = project;
     let mut s = stats.lock().unwrap();
     s.files += 1;
@@ -153,6 +215,10 @@ fn run_file(
     s.receivers_typed += typed;
     let show = std::env::var("RUSTPHP_CORPUS_SHOW").ok();
     for p in &problems {
+        if !inspections.counts(p.diagnostic.code.as_str()) {
+            s.problems_opt_in += 1;
+            continue;
+        }
         *s.problems.entry(p.diagnostic.code.to_string()).or_default() += 1;
         if show.as_deref() == Some(p.diagnostic.code.as_str()) && s.shown < 60 {
             s.shown += 1;
@@ -190,7 +256,14 @@ fn run_file(
     s.format_time += format_time;
 }
 
-fn run_corpus(name: &str, root: &Path, cache: &Path, limit: usize) -> Corpus {
+fn run_corpus(
+    name: &str,
+    root: &Path,
+    cache: &Path,
+    limit: usize,
+    inspections: Inspections,
+    only: Option<&str>,
+) -> Corpus {
     let cache = cache.join(name);
     let _ = std::fs::remove_dir_all(&cache);
     let started = Instant::now();
@@ -210,6 +283,9 @@ fn run_corpus(name: &str, root: &Path, cache: &Path, limit: usize) -> Corpus {
         .map(|f| f.path.clone())
         .collect();
     files.sort();
+    if let Some(only) = only {
+        files.retain(|f| f.to_string_lossy().contains(only));
+    }
     if files.len() > limit {
         // An even sample across the corpus.
         let step = files.len().div_ceil(limit);
@@ -219,7 +295,7 @@ fn run_corpus(name: &str, root: &Path, cache: &Path, limit: usize) -> Corpus {
     let stats = Mutex::new(Stats::default());
     files
         .par_iter()
-        .for_each(|path| run_file(&project, &db, &style, path, &stats));
+        .for_each(|path| run_file(&project, &db, &style, inspections, path, &stats));
     Corpus {
         name: name.into(),
         root: root.into(),
@@ -239,10 +315,11 @@ fn pct(a: usize, b: usize) -> String {
     }
 }
 
-fn report(corpora: &[Corpus], threads: usize) -> String {
+fn report(corpora: &[Corpus], threads: usize, inspections: Inspections) -> String {
     let mut out = String::from("# PHP quality corpus report\n\n");
     out.push_str(&format!(
-        "Generated by `crates/rustphp-analysis/examples/php_corpus.rs` (`RAYON_NUM_THREADS`={threads}, dev profile). Times are CPU-summed per phase over the worker threads; index times are wall-clock.\n\n"
+        "Generated by `crates/rustphp-analysis/examples/php_corpus.rs` (`RAYON_NUM_THREADS`={threads}, dev profile). Times are CPU-summed per phase over the worker threads; index times are wall-clock.\n\nInspection profile: {}.\n\n",
+        inspections.label()
     ));
     out.push_str("| Corpus | Files indexed | Files checked | Lines | Parse OK | Receivers typed | Problems | Format: idempotent | Format: unsafe / refused | Index cold | Index warm | Peak RSS |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n");
     for c in corpora {
@@ -295,6 +372,13 @@ fn report(corpora: &[Corpus], threads: usize) -> String {
         for e in &s.unsafe_examples {
             out.push_str(&format!("  - unsafe: `{e}`\n"));
         }
+        if inspections == Inspections::Default {
+            out.push_str(&format!(
+                "- Inspection problems: {} counted, {} of opt-in inspections not counted\n",
+                s.problems.values().sum::<usize>(),
+                s.problems_opt_in
+            ));
+        }
         let mut top: Vec<(&String, &usize)> = s.problems.iter().collect();
         top.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
         out.push_str("\nInspection problems by inspection:\n\n| Inspection | Count |\n|---|---|\n");
@@ -310,6 +394,8 @@ fn main() {
     let mut out = PathBuf::from("qa/php-corpus/REPORT.md");
     let mut cache = std::env::temp_dir().join("rustphp-php-corpus-cache");
     let mut limit = usize::MAX;
+    let mut inspections = Inspections::Default;
+    let mut only: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -321,6 +407,13 @@ fn main() {
             "--out" => out = PathBuf::from(args.next().expect("--out file")),
             "--cache" => cache = PathBuf::from(args.next().expect("--cache dir")),
             "--limit" => limit = args.next().and_then(|v| v.parse().ok()).expect("--limit N"),
+            "--only" => only = Some(args.next().expect("--only path-substring")),
+            "--inspections" => {
+                inspections = args
+                    .next()
+                    .and_then(|v| Inspections::parse(&v))
+                    .expect("--inspections default|all")
+            }
             other => panic!("unknown argument {other}"),
         }
     }
@@ -332,7 +425,7 @@ fn main() {
             continue;
         }
         eprintln!("corpus {name}…");
-        let c = run_corpus(&name, &root, &cache, limit);
+        let c = run_corpus(&name, &root, &cache, limit, inspections, only.as_deref());
         eprintln!(
             "  {} files checked in {:.1} s index cold / {:.1} s warm",
             c.stats.files,
@@ -341,7 +434,7 @@ fn main() {
         );
         results.push(c);
     }
-    let text = report(&results, threads);
+    let text = report(&results, threads, inspections);
     if let Some(dir) = out.parent() {
         let _ = std::fs::create_dir_all(dir);
     }

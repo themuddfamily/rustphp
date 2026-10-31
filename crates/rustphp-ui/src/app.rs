@@ -311,6 +311,7 @@ mod php_new_class_ui;
 mod php_phing_ui;
 mod php_plugin_ui;
 mod php_project_ui;
+mod php_proxy_ui;
 mod php_quality_ui;
 mod php_refactor_ui;
 mod php_related_navigation;
@@ -1124,6 +1125,7 @@ pub struct IdeApp {
     /// Xdebug listener, pending PHP debug launches and incoming connections.
     php_debug: php_debug_ui::PhpDebugState,
     php_browser_helper: php_debug_browser_ui::BrowserHelperUi,
+    php_proxy: php_proxy_ui::PhpProxyUi,
     dotenv_job: Option<php_config_ui::DotenvJob>,
     dialog_workspace: dialog_workspace::State,
     shortcuts_applied: bool,
@@ -1498,6 +1500,7 @@ impl IdeApp {
             php_debug_listening: None,
             php_debug: Default::default(),
             php_browser_helper: Default::default(),
+            php_proxy: Default::default(),
             dotenv_job: None,
             dialog_workspace: Default::default(),
             shortcuts_applied: false,
@@ -8321,6 +8324,8 @@ impl IdeApp {
             Generate => self.open_generate(),
             AnalyzeStackTrace => self.open_stack_trace_analysis(None, None, false),
             AnalyzeXdebugSnapshot => self.analyze_xdebug_snapshot(),
+            PhpRegisterIde => self.open_php_proxy_dialog(),
+            PhpCancelIdeRegistration => self.cancel_php_proxy_registration(),
             DebugLogSettings => self.open_debug_log_settings(),
             Run => self.run_action(false),
             CoverageContext => self.focused_context_action(
@@ -9345,6 +9350,10 @@ impl IdeApp {
                     self.open_php_browser_helper();
                     ui.close();
                 }
+                ui.menu_button("Xdebug", |ui| {
+                    item(ui, &mut pending, Action::PhpRegisterIde);
+                    item(ui, &mut pending, Action::PhpCancelIdeRegistration);
+                });
                 if crate::PYTHON { ui.menu_button("Python formatters", |ui| {
                     for (label, tool) in [("Black", "black"), ("Ruff", "ruff"), ("isort", "isort"), ("autopep8", "autopep8"), ("yapf", "yapf")] {
                         if ui.button(crate::i18n::tr_static(label)).clicked() { self.start_external_formatter(tool, false); ui.close(); }
@@ -14097,6 +14106,7 @@ impl eframe::App for IdeApp {
         self.poll_native_skeletons(&ctx);
         self.dialogs(&ctx);
         self.php_browser_helper_window(&ctx);
+        self.php_proxy_window(&ctx);
         self.interpreter_management_frame(&ctx);
         self.poll_run_workflows(&ctx);
         self.run_console_dialog(&ctx);

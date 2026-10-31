@@ -6149,6 +6149,7 @@ dependencies = [
  "regex",
  "roxmltree 0.20.0",
  "rustphp-core",
+ "rustphp-packages",
  "rustphp-project",
  "rustphp-secrets",
  "rustphp-settings",

@@ -155,3 +155,136 @@ fn live_xdebug_init_feature_breakpoint_step_stack_and_local_property() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// The evaluate console during a live session: DBGp `eval` in the current
+/// frame, property-path reads in an outer frame and completions of the
+/// frame's variables and object members.
+#[test]
+fn live_xdebug_console_evaluates_in_frame_and_completes_members() {
+    let Ok(php) = which::which("php") else {
+        eprintln!("SKIP real DBGp: PHP CLI is not installed");
+        return;
+    };
+    if !xdebug_available(&php) {
+        eprintln!("SKIP real DBGp: Xdebug is not installed");
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let script = directory.path().join("console.php");
+    std::fs::write(
+        &script,
+        "<?php\nclass Cart {\n    public int $count = 2;\n    private string $label = 'basket';\n    public static int $created = 1;\n    public function total(int $price): int {\n        $sum = $this->count * $price;\n        return $sum;\n    }\n}\n$cart = new Cart();\n$outer = 'main';\n$answer = $cart->total(21);\necho \"answer=$answer\\n\";\n",
+    )
+    .unwrap();
+    let listener = XdebugListener::start(&[0], true, 1).unwrap();
+    let environment = debug_environment(
+        DebuggerKind::Xdebug3,
+        "127.0.0.1",
+        listener.port(),
+        "RUSTPHP-LIVE-CONSOLE",
+        xdebug_extension_to_load(&php).as_deref(),
+    );
+    let child = Command::new(&php)
+        .args(&environment.php_args)
+        .arg(&script)
+        .env_remove("PHP_IDE_CONFIG")
+        .envs(environment.env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _child = OwnedPhp(child);
+    let connection = listener
+        .next_timeout(Duration::from_secs(8))
+        .expect("installed Xdebug did not connect")
+        .connection;
+    let mut backend =
+        DbgpBackend::new(connection, PathMapper::default(), DbgpOptions::default()).unwrap();
+    let breakpoint = backend.set_breakpoints(
+        &script,
+        &[BreakpointRequest {
+            line: 8,
+            ..Default::default()
+        }],
+    );
+    assert!(breakpoint[0].verified, "{breakpoint:?}");
+    backend.configuration_done().unwrap();
+    stop_within(&mut backend, "breakpoint");
+    let frames = backend.stack().unwrap();
+    assert_eq!(frames[0].name, "Cart->total");
+    assert_eq!(frames[1].name, "{main}");
+
+    // Arbitrary PHP runs in the current frame and its result expands.
+    let result = backend
+        .evaluate("$sum + $this->count", Some(frames[0].id), "repl")
+        .unwrap();
+    assert_eq!(result.value, "44", "{result:?}");
+    let list = backend
+        .evaluate("[$price, strtoupper('ok')]", Some(frames[0].id), "repl")
+        .unwrap();
+    assert!(list.reference > 0, "{list:?}");
+    let children = backend.variables(list.reference).unwrap();
+    assert_eq!(children.len(), 2, "{children:?}");
+    assert_eq!(children[0].value, "21");
+    assert!(children[1].value.contains("OK"), "{children:?}");
+    let failure = backend
+        .evaluate("undefined_function_xyz()", Some(frames[0].id), "repl")
+        .unwrap_err()
+        .to_string();
+    assert!(!failure.is_empty());
+
+    // Variable paths read from an outer frame; arbitrary code does not run there.
+    let outer = backend
+        .evaluate("$outer", Some(frames[1].id), "repl")
+        .unwrap();
+    assert!(outer.value.contains("main"), "{outer:?}");
+    let count = backend
+        .evaluate("$cart->count", Some(frames[1].id), "repl")
+        .unwrap();
+    assert_eq!(count.value, "2");
+    assert!(backend
+        .evaluate("$outer . '!'", Some(frames[1].id), "repl")
+        .is_err());
+
+    // Completions: frame variables, object members (no statics after ->).
+    let variables = backend.completions(Some(frames[0].id), "$");
+    assert!(
+        variables.contains(&"$sum".to_string())
+            && variables.contains(&"$price".to_string())
+            && variables.contains(&"$this".to_string()),
+        "{variables:?}"
+    );
+    assert_eq!(
+        backend.completions(Some(frames[0].id), "$pr"),
+        vec!["$price".to_string()]
+    );
+    let members = backend.completions(Some(frames[0].id), "$this->");
+    assert_eq!(
+        members,
+        vec!["count".to_string(), "label".to_string()],
+        "{members:?}"
+    );
+    assert_eq!(
+        backend.completions(Some(frames[0].id), "$this->co"),
+        vec!["count".to_string()]
+    );
+    assert_eq!(
+        backend.completions(Some(frames[1].id), "$cart->la"),
+        vec!["label".to_string()]
+    );
+    let outer_variables = backend.completions(Some(frames[1].id), "$ou");
+    assert_eq!(outer_variables, vec!["$outer".to_string()]);
+    assert!(backend
+        .completions(Some(frames[0].id), "str_rep")
+        .contains(&"str_repeat".to_string()));
+    backend.resume(Resume::Continue).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut terminated = false;
+    while Instant::now() < deadline && !terminated {
+        terminated = backend
+            .poll_events(Duration::from_millis(100))
+            .contains(&BackendEvent::Terminated);
+    }
+    assert!(terminated, "Xdebug did not terminate after continue");
+}

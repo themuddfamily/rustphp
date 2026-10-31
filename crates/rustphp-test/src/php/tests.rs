@@ -216,6 +216,7 @@ fn command_lines_for_coverage_and_debug() {
         &["--stop-on-failure".into()],
         &options,
         false,
+        false,
     )
     .unwrap();
     assert_eq!(program, PathBuf::from("/usr/bin/php"));
@@ -251,14 +252,135 @@ fn command_lines_for_coverage_and_debug() {
         &[],
         &options,
         true,
+        false,
     )
     .unwrap();
     assert!(args.contains(&"-dextension=pcov".to_string()));
+    assert!(args.contains(&"-dpcov.enabled=1".to_string()));
+    assert!(args.contains(&format!("-dpcov.directory={}", root.display())));
     assert!(args.contains(&"-dxdebug.mode=debug".to_string()));
     assert!(args.contains(&"-dxdebug.client_port=9003".to_string()));
     assert!(!args.contains(&"-dzend_extension=xdebug".to_string()));
     assert!(args.contains(&"--colors=never".to_string()));
     assert!(args.iter().any(|a| a.ends_with("vendor/bin/pest")));
+    // PCOV already loaded (php.ini): no second `extension=pcov` (a PHP warning).
+    options.debug = None;
+    let (_, args, _) = command_args(
+        Framework::PhpUnit,
+        Path::new("php"),
+        root,
+        &[],
+        &[],
+        &options,
+        false,
+        true,
+    )
+    .unwrap();
+    assert!(!args.contains(&"-dextension=pcov".to_string()), "{args:?}");
+    assert!(args.contains(&"-dpcov.enabled=1".to_string()));
+    assert!(!args.iter().any(|a| a.starts_with("-dxdebug")));
+}
+
+#[test]
+fn auto_coverage_driver_prefers_pcov_then_xdebug_then_phpdbg() {
+    use CoverageDriver::*;
+    assert_eq!(Auto.resolve(true, true), Pcov);
+    assert_eq!(Auto.resolve(true, false), Pcov);
+    assert_eq!(Auto.resolve(false, true), Xdebug);
+    assert_eq!(Auto.resolve(false, false), Phpdbg);
+    for driver in [Xdebug, Pcov, Phpdbg] {
+        assert_eq!(driver.resolve(true, true), driver);
+    }
+    assert_eq!(CoverageDriver::default(), Auto);
+    assert_eq!(serde_json::to_string(&Auto).unwrap(), "\"auto\"");
+    assert_eq!(
+        serde_json::from_str::<CoverageDriver>("\"pcov\"").unwrap(),
+        Pcov
+    );
+    // Detection probes the local PHP when one is installed.
+    if let Ok(php) = which::which("php") {
+        let resolved = Auto.detect(&php, &[]);
+        assert_ne!(resolved, Auto);
+        let pcov = std::process::Command::new(&php)
+            .args(["-r", "echo extension_loaded('pcov') ? 'yes' : 'no';"])
+            .output()
+            .map(|o| o.stdout == b"yes")
+            .unwrap_or(false);
+        if pcov {
+            assert_eq!(resolved, Pcov);
+        } else {
+            assert_ne!(resolved, Pcov);
+        }
+    }
+}
+
+#[test]
+fn phpdbg_is_rejected_for_php_code_coverage_10_and_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert_eq!(phpdbg_unsupported(root), None, "unknown versions pass");
+    std::fs::create_dir_all(root.join("vendor/composer")).unwrap();
+    let installed = root.join("vendor/composer/installed.json");
+    std::fs::write(
+        &installed,
+        r#"{"packages":[{"name":"phpunit/phpunit","version":"13.4.3"},{"name":"phpunit/php-code-coverage","version":"14.4.1"}]}"#,
+    )
+    .unwrap();
+    let reason = phpdbg_unsupported(root).expect("php-code-coverage 14 has no phpdbg driver");
+    assert!(
+        reason.starts_with(
+            "phpdbg is not supported by this PHPUnit/php-code-coverage version (PHPUnit 13.4.3 / php-code-coverage 14.4.1"
+        ),
+        "{reason}"
+    );
+    assert!(reason.ends_with("use PCOV or Xdebug as the coverage driver"));
+    // Composer 1 wrote a bare array; php-code-coverage 9 still drove phpdbg.
+    std::fs::write(
+        &installed,
+        r#"[{"name":"phpunit/phpunit","version":"9.6.0"},{"name":"phpunit/php-code-coverage","version":"v9.2.30"}]"#,
+    )
+    .unwrap();
+    assert_eq!(phpdbg_unsupported(root), None);
+    std::fs::write(
+        &installed,
+        r#"[{"name":"phpunit/phpunit","version":"10.5.0"}]"#,
+    )
+    .unwrap();
+    assert!(
+        phpdbg_unsupported(root).is_some(),
+        "PHPUnit 10 implies php-code-coverage 10"
+    );
+
+    // A phpdbg "Run with Coverage" fails to start with that reason instead of
+    // running the tests without a report.
+    std::fs::write(
+        &installed,
+        r#"{"packages":[{"name":"phpunit/php-code-coverage","version":"14.4.1"}]}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
+    std::fs::write(root.join("vendor/bin/phpunit"), "<?php").unwrap();
+    let options = crate::TestRunOptions {
+        php: Some(PhpTestOptions {
+            coverage: Some(CoverageDriver::Phpdbg),
+            coverage_file: Some(root.join("clover.xml")),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let error = crate::TestRun::start_with(
+        1,
+        Framework::PhpUnit,
+        Path::new("php"),
+        root,
+        &[],
+        &[],
+        &options,
+    )
+    .err()
+    .expect("phpdbg coverage does not start")
+    .to_string();
+    assert!(error.contains("phpdbg is not supported"), "{error}");
 }
 
 #[test]

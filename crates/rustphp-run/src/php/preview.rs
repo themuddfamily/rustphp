@@ -459,14 +459,18 @@ pub(super) struct RemoteRelay {
 }
 
 impl RemoteRelay {
+    #[cfg(test)]
     fn start(line: CommandLine, listener: std::net::TcpListener) -> Result<Self, String> {
-        Self::start_owned(line, listener, None, None)
+        Self::start_owned(line, listener, None, None, None)
     }
+    /// `askpass_helper` replaces the IDE executable as the SSH password helper
+    /// (embedders and protocol fixtures); `None` is the production path.
     pub(super) fn start_owned(
         line: CommandLine,
         listener: std::net::TcpListener,
         cancellation: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
         output: Option<crossbeam_channel::Sender<crate::OutputChunk>>,
+        askpass_helper: Option<&Path>,
     ) -> Result<Self, String> {
         use std::io::{BufRead, Read, Write};
         use std::sync::{
@@ -483,7 +487,10 @@ impl RemoteRelay {
             } else {
                 Stdio::null()
             });
-        let credentials = line.prepare_credentials(&mut command)?;
+        let credentials = match askpass_helper {
+            Some(helper) => line.prepare_credentials_with_helper(&mut command, helper)?,
+            None => line.prepare_credentials(&mut command)?,
+        };
         crate::process_tree::ProcessTree::prepare(&mut command);
         let mut child = command
             .spawn()
@@ -808,6 +815,18 @@ impl PreviewServer {
         state: &Path,
         reload: bool,
     ) -> Result<Self, String> {
+        Self::start_remote_with_askpass_helper(interpreter, root, state, reload, None)
+    }
+
+    /// [`Self::start_remote`] with an explicit SSH password helper in place of
+    /// the IDE executable (embedders and protocol fixtures).
+    pub fn start_remote_with_askpass_helper(
+        interpreter: &PhpInterpreter,
+        root: &Path,
+        state: &Path,
+        reload: bool,
+        askpass_helper: Option<&Path>,
+    ) -> Result<Self, String> {
         if !interpreter.target.is_remote() {
             return Err("Select a remote PHP interpreter for remote preview".into());
         }
@@ -820,7 +839,7 @@ impl PreviewServer {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
             let port = listener.local_addr().map_err(|e| e.to_string())?.port();
             let line = relayed_command(interpreter, &root, reload)?;
-            let relay = RemoteRelay::start(line, listener)?;
+            let relay = RemoteRelay::start_owned(line, listener, None, None, askpass_helper)?;
             return Ok(Self {
                 root,
                 port,

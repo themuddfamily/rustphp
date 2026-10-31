@@ -192,6 +192,102 @@ fn xdebug_coverage_writes_clover() {
         .any(|s| s.name == "App\\Calc::add" && s.covered == 1));
 }
 
+/// PCOV (loaded for the system PHP): Clover XML with line, class and method
+/// coverage; the extension is not loaded a second time, and the `Auto`
+/// driver resolves to PCOV ahead of Xdebug.
+#[test]
+fn pcov_coverage_writes_clover_and_auto_prefers_it() {
+    let Some(root) = project() else { return };
+    let pcov_loaded = std::process::Command::new("php")
+        .args(["-r", "echo extension_loaded('pcov') ? 'yes' : 'no';"])
+        .output()
+        .map(|o| o.stdout == b"yes")
+        .unwrap_or(false);
+    if !pcov_loaded {
+        eprintln!("PCOV is not loaded; skipping");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for driver in [CoverageDriver::Pcov, CoverageDriver::Auto] {
+        let clover = dir.path().join(format!("{driver:?}.xml"));
+        let options = TestRunOptions {
+            php: Some(PhpTestOptions {
+                coverage: Some(driver),
+                coverage_file: Some(clover.clone()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let target = format!("{CLASS}::testAddPasses");
+        let mut run = TestRun::start_with(
+            1,
+            Framework::PhpUnit,
+            Path::new("php"),
+            &root,
+            std::slice::from_ref(&target),
+            &[],
+            &options,
+        )
+        .expect("the run starts");
+        assert!(
+            run.command_line.contains("-dpcov.enabled=1")
+                && run
+                    .command_line
+                    .contains(&format!("-dpcov.directory={}", root.display())),
+            "{driver:?}: {}",
+            run.command_line
+        );
+        assert!(
+            !run.command_line.contains("-dextension=pcov") && !run.command_line.contains("xdebug"),
+            "{driver:?}: {}",
+            run.command_line
+        );
+        let mut events = Vec::new();
+        let start = Instant::now();
+        while run.is_running() && start.elapsed() < Duration::from_secs(120) {
+            events.extend(run.poll());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        events.extend(run.poll());
+        assert!(
+            events.iter().any(|e| matches!(e, TestEvent::Result(r) if r.id == target && r.outcome == Outcome::Passed)),
+            "{events:?}"
+        );
+        assert!(
+            !events.iter().any(
+                |e| matches!(e, TestEvent::Output(line, _) if line.contains("already loaded"))
+            ),
+            "{events:?}"
+        );
+        let report = rustphp_run::coverage_clover::load_clover_xml(
+            &std::fs::read_to_string(&clover).expect("clover written"),
+            &root,
+        )
+        .unwrap();
+        let calc = report
+            .files
+            .iter()
+            .find(|f| f.path.ends_with("src/Calc.php"))
+            .expect("Calc.php measured");
+        assert_eq!(calc.executed, [8], "add() ran");
+        assert_eq!(calc.missing, [13, 14, 16], "div() did not");
+        let symbols: Vec<(&str, &str, usize, usize)> = report
+            .symbols
+            .iter()
+            .map(|s| (s.name.as_str(), s.kind.as_str(), s.covered, s.statements))
+            .collect();
+        assert_eq!(
+            symbols,
+            [
+                ("App\\Calc", "class", 1, 4),
+                ("App\\Calc::add", "method", 1, 1),
+                ("App\\Calc::div", "method", 0, 3),
+            ]
+        );
+        assert!((report.total_percent - 25.0).abs() < 0.01);
+    }
+}
+
 /// ParaTest (`parallel`): the same results as PHPUnit, reported through
 /// ParaTest's TeamCity output.
 #[test]

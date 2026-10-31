@@ -11,7 +11,7 @@ mod tests;
 const MAX_EXPRESSION: usize = 64 * 1024;
 /// A deliberately bounded, non-executing property path. Engine-supplied
 /// fullnames have separate provenance and are passed back verbatim (DBGp7.11).
-fn property_path(expression: &str) -> Option<String> {
+pub(super) fn property_path(expression: &str) -> Option<String> {
     fn ident(bytes: &[u8], at: &mut usize) -> bool {
         let start = *at;
         while *at < bytes.len()

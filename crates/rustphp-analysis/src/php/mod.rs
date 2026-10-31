@@ -134,6 +134,7 @@ pub fn inspect_with(db: &PhpDb, path: &Path, options: &Options) -> Vec<Problem> 
         options,
         signatures: HashMap::new(),
         throws: Default::default(),
+        anonymous_vars: HashMap::new(),
     };
     cx.run();
     let mut problems = cx.problems;
@@ -158,6 +159,9 @@ struct Cx<'a> {
     /// Declared signatures by declaration location (see [`signature`]).
     signatures: HashMap<(std::path::PathBuf, TextRange), Option<Arc<signature::Signature>>>,
     throws: doc::ThrowsCache,
+    /// Variables assigned an anonymous class instance, by scope range (see
+    /// [`Cx::anonymous_instance`]).
+    anonymous_vars: HashMap<TextRange, HashSet<String>>,
 }
 
 fn kind(node: &PhpSyntaxNode) -> Option<N> {
@@ -182,36 +186,30 @@ fn short_name(fqn: &str) -> &str {
 /// `$this` inside a closure or arrow function, which `Closure::bind()` /
 /// `->call()` may rebind to another object.
 fn rebound_this(object: &PhpSyntaxNode) -> bool {
-    object.text().to_string().trim() == "$this"
+    // Only a variable can be `$this`; a call chain's receiver text would be
+    // the whole preceding chain (quadratic on long fluent chains).
+    kind(object) == Some(N::Variable)
+        && object.text().to_string().trim() == "$this"
         && object
             .ancestors()
             .take_while(|a| !matches!(kind(a), Some(N::MethodDecl | N::FunctionDecl)))
             .any(|a| matches!(kind(&a), Some(N::Closure | N::ArrowFunction)))
 }
 
-/// A variable assigned an anonymous class instance in its function (its
-/// inferred type is only the parent class).
-fn anonymous_instance(object: &PhpSyntaxNode) -> bool {
-    let name = object.text().to_string();
-    let name = name.trim();
-    if !name.starts_with('$') || name == "$this" {
-        return false;
-    }
-    let scope = object.ancestors().find(|a| {
-        matches!(
-            kind(a),
-            Some(N::MethodDecl | N::FunctionDecl | N::Closure | N::SourceFile)
+/// The written form of an expression that can be an assignment target
+/// (a variable, property or element), the key of [`Cx::anonymous_instance`].
+fn target_text(object: &PhpSyntaxNode) -> Option<String> {
+    matches!(
+        kind(object),
+        Some(
+            N::Variable
+                | N::PropertyFetch
+                | N::NullsafePropertyFetch
+                | N::StaticPropertyFetch
+                | N::ArrayDimFetch
         )
-    });
-    scope.is_some_and(|s| {
-        s.descendants().filter_map(ast::AssignExpr::cast).any(|a| {
-            a.target()
-                .is_some_and(|t| t.syntax().text().to_string().trim() == name)
-                && a.value().is_some_and(
-                    |v| matches!(v, Expr::NewExpr(ref n) if n.anonymous_class().is_some()),
-                )
-        })
-    })
+    )
+    .then(|| object.text().to_string().trim().to_string())
 }
 
 fn guarded(node: &PhpSyntaxNode, guards: &[&str]) -> bool {
@@ -234,6 +232,46 @@ fn guarded(node: &PhpSyntaxNode, guards: &[&str]) -> bool {
 }
 
 impl<'a> Cx<'a> {
+    /// A variable assigned an anonymous class instance in its function (its
+    /// inferred type is only the parent class). The assigned targets are
+    /// collected once per scope: scanning the scope for every member access
+    /// was quadratic on large files.
+    fn anonymous_instance(&mut self, object: &PhpSyntaxNode) -> bool {
+        let Some(name) = target_text(object) else {
+            return false;
+        };
+        if !name.starts_with('$') || name == "$this" {
+            return false;
+        }
+        let Some(scope) = object.ancestors().find(|a| {
+            matches!(
+                kind(a),
+                Some(N::MethodDecl | N::FunctionDecl | N::Closure | N::SourceFile)
+            )
+        }) else {
+            return false;
+        };
+        let key = scope.text_range();
+        self.anonymous_vars
+            .entry(key)
+            .or_insert_with(|| {
+                scope
+                    .descendants()
+                    .filter_map(ast::AssignExpr::cast)
+                    .filter(|a| {
+                        a.value().is_some_and(
+                            |v| matches!(v, Expr::NewExpr(ref n) if n.anonymous_class().is_some()),
+                        )
+                    })
+                    .filter_map(|a| {
+                        a.target()
+                            .map(|t| t.syntax().text().to_string().trim().to_string())
+                    })
+                    .collect()
+            })
+            .contains(&name)
+    }
+
     fn report(
         &mut self,
         code: &str,
@@ -705,7 +743,7 @@ impl<'a> Cx<'a> {
         let (Some(object), Some(name)) = (call.object(), call.name()) else {
             return;
         };
-        if rebound_this(object.syntax()) || anonymous_instance(object.syntax()) {
+        if rebound_this(object.syntax()) || self.anonymous_instance(object.syntax()) {
             return;
         }
         let Some(ty) = self.type_of(object.syntax()) else {
@@ -847,7 +885,7 @@ impl<'a> Cx<'a> {
         }
         if node
             .first_child()
-            .is_some_and(|o| rebound_this(&o) || anonymous_instance(&o))
+            .is_some_and(|o| rebound_this(&o) || self.anonymous_instance(&o))
         {
             return;
         }

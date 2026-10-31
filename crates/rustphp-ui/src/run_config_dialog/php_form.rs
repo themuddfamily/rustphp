@@ -191,11 +191,56 @@ fn server_rows(ui: &mut egui::Ui, spec: &mut ConfigurationSpec) -> bool {
     changed
 }
 
+/// Remote Debug: the server (Settings › PHP › Servers) whose path mappings
+/// apply to connections of this configuration; blank asks on each unknown
+/// connection. A name that is no longer configured stays editable.
+fn server_choice(ui: &mut egui::Ui, spec: &mut ConfigurationSpec, servers: &[String]) -> bool {
+    let mut changed = false;
+    let label = ui.label(crate::i18n::tr_static("Server (Settings › PHP › Servers)"));
+    let selected = spec.php.server_name.trim().to_string();
+    let missing = !selected.is_empty() && !servers.contains(&selected);
+    let shown = if selected.is_empty() {
+        crate::i18n::tr_static("<none: ask on incoming connection>").to_string()
+    } else if missing {
+        crate::i18n::tr_fmt("{name} (not configured)", &[("name", &selected)])
+    } else {
+        selected.clone()
+    };
+    egui::ComboBox::from_id_salt("php_remote_debug_server")
+        .selected_text(shown)
+        .width(FIELD_WIDTH)
+        .show_ui(ui, |ui| {
+            if ui
+                .selectable_label(
+                    selected.is_empty(),
+                    crate::i18n::tr_static("<none: ask on incoming connection>"),
+                )
+                .clicked()
+            {
+                spec.php.server_name.clear();
+                changed = true;
+            }
+            for name in servers {
+                if ui.selectable_label(selected == *name, name).clicked() {
+                    spec.php.server_name = name.clone();
+                    changed = true;
+                }
+            }
+            if missing && ui.selectable_label(true, &selected).clicked() {
+                changed = true;
+            }
+        })
+        .combo_labelled(&label);
+    ui.end_row();
+    changed
+}
+
 /// The PHP type's own fields; `true` when something changed.
 pub(super) fn fields(
     ui: &mut egui::Ui,
     spec: &mut ConfigurationSpec,
     interpreters: &[String],
+    php_servers: &[String],
     behat_discovery: Option<&rustphp_test::php::behat::Discovery>,
 ) -> bool {
     let mut changed = false;
@@ -359,12 +404,7 @@ pub(super) fn fields(
                 changed |= text_row(ui, "Xdebug IDE key", &mut spec.php.ide_key, "RUSTPHP");
             }
             ConfigurationType::PhpRemoteDebug => {
-                changed |= text_row(
-                    ui,
-                    "Server (Settings › PHP › Servers)",
-                    &mut spec.php.server_name,
-                    "path mappings come from this server",
-                );
+                changed |= server_choice(ui, spec, php_servers);
                 ui.label(crate::i18n::tr_static("Connections"));
                 changed |= ui
                     .checkbox(
@@ -374,11 +414,39 @@ pub(super) fn fields(
                     .changed();
                 ui.end_row();
                 changed |= text_row(ui, "IDE key (session id)", &mut spec.php.ide_key, "RUSTPHP");
+                ui.label(egui::RichText::new(crate::i18n::tr_static("DBGp proxy")).strong());
+                ui.label(
+                    egui::RichText::new(crate::i18n::tr_static(
+                        "Registered with the proxy when debugging starts",
+                    ))
+                    .small(),
+                );
+                ui.end_row();
                 changed |= text_row(
                     ui,
-                    "DBGp proxy host:port",
-                    &mut spec.php.proxy_address,
-                    "optional; e.g. debug-proxy:9001",
+                    "Proxy host",
+                    &mut spec.php.proxy_host,
+                    "blank: no proxy; e.g. debug-proxy",
+                );
+                ui.label(crate::i18n::tr_static("Proxy port"));
+                let mut port = if spec.php.proxy_port == 0 {
+                    rustphp_project::php_run::DBGP_PROXY_PORT
+                } else {
+                    spec.php.proxy_port
+                };
+                if ui
+                    .add(egui::DragValue::new(&mut port).range(1..=65535))
+                    .changed()
+                {
+                    spec.php.proxy_port = port;
+                    changed = true;
+                }
+                ui.end_row();
+                changed |= text_row(
+                    ui,
+                    "Proxy IDE key",
+                    &mut spec.php.proxy_ide_key,
+                    "blank: the IDE key above",
                 );
             }
             _ => {}

@@ -4,31 +4,7 @@ use super::super::*;
 use rustphp_semantic::php::{deprecation, model::Location};
 impl Cx<'_> {
     pub(super) fn attribute_member_deprecation(&mut self, node: &PhpSyntaxNode) {
-        if !matches!(
-            kind(node),
-            Some(
-                N::PropertyFetch
-                    | N::NullsafePropertyFetch
-                    | N::StaticPropertyFetch
-                    | N::ClassConstFetch
-                    | N::ConstFetch
-            )
-        ) {
-            return;
-        }
-        let Some(name) = node
-            .children()
-            .filter(|n| matches!(kind(n), Some(N::Identifier | N::Name | N::Variable)))
-            .last()
-        else {
-            return;
-        };
-        let Some(resolved) =
-            rustphp_semantic::php::query::resolve_at(self.db, self.path, name.text_range().start())
-        else {
-            return;
-        };
-        let Some(location) = resolved.location() else {
+        let Some((name, location)) = self.member_declaration(node) else {
             return;
         };
         let Some(metadata) = deprecation::declaration(self.db, &location)
@@ -44,6 +20,96 @@ impl Cx<'_> {
             name.text_range(),
             metadata.message(&name.text().to_string()),
         );
+    }
+    /// The declaration a property, class constant or constant reference
+    /// names, with the reference's name node. Resolved through the unit's
+    /// cached inference (`Cx::types`): a fresh `query::resolve_at` per node
+    /// re-infers the enclosing function for every member access, which made
+    /// inspections quadratic on large classes.
+    fn member_declaration(&mut self, node: &PhpSyntaxNode) -> Option<(PhpSyntaxNode, Location)> {
+        let member_location = |member: rustphp_semantic::php::MemberRef| {
+            (!member.location.path.as_os_str().is_empty()).then_some(member.location)
+        };
+        match kind(node)? {
+            N::PropertyFetch | N::NullsafePropertyFetch => {
+                let receiver = node.first_child()?;
+                let name = node
+                    .children()
+                    .filter(|n| kind(n) == Some(N::Identifier))
+                    .last()?;
+                let ty = self.type_of(&receiver)?.without_null();
+                let member = self
+                    .db
+                    .member(&ty, MemberKind::Property, &name.text().to_string())?;
+                Some((name, member_location(member)?))
+            }
+            N::StaticPropertyFetch => {
+                let class = node.first_child()?;
+                let name = node
+                    .children()
+                    .filter(|n| kind(n) == Some(N::Variable))
+                    .last()
+                    .filter(|n| *n != class)?;
+                let ty = self.static_class_type(&class)?;
+                let property = name.text().to_string();
+                let member =
+                    self.db
+                        .member(&ty, MemberKind::Property, property.trim_start_matches('$'))?;
+                Some((name, member_location(member)?))
+            }
+            N::ClassConstFetch => {
+                let class = node.first_child()?;
+                let name = node
+                    .children()
+                    .filter(|n| kind(n) == Some(N::Identifier))
+                    .last()?;
+                let ident = name.text().to_string();
+                let ty = self.static_class_type(&class)?;
+                if ident.eq_ignore_ascii_case("class") {
+                    let fqn = ty.class_names().first()?.to_string();
+                    let class = self.db.class(&fqn)?;
+                    return Some((name, class.location.clone()));
+                }
+                let member = self.db.member(&ty, MemberKind::Constant, &ident)?;
+                Some((name, member_location(member)?))
+            }
+            N::ConstFetch => {
+                let name = node.children().find(|n| kind(n) == Some(N::Name))?;
+                let written = name_text(&name);
+                if matches!(
+                    written
+                        .trim_start_matches('\\')
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "true" | "false" | "null"
+                ) {
+                    return None;
+                }
+                let candidates = self
+                    .names(node)
+                    .resolve_function_or_constant(&written, NameRole::Constant);
+                let constant = self.db.first_constant(&candidates)?;
+                Some((name, constant.location))
+            }
+            _ => None,
+        }
+    }
+    /// The class type of the class part of `X::…` (`self`/`static`/`parent`,
+    /// a name, or an expression holding an object or class string).
+    fn static_class_type(&mut self, class: &PhpSyntaxNode) -> Option<PhpType> {
+        if kind(class) == Some(N::Name) {
+            let text = name_text(class);
+            return Some(match text.to_ascii_lowercase().as_str() {
+                "self" | "static" => self.enclosing_class(class)?.self_type(),
+                "parent" => PhpType::named(self.enclosing_class(class)?.parent.clone()?),
+                _ => PhpType::named(self.names(class).resolve_class_name(&text)),
+            });
+        }
+        match self.type_of(class)? {
+            PhpType::ClassString(Some(t)) => Some(*t),
+            t @ PhpType::Named { .. } => Some(t),
+            _ => None,
+        }
     }
     pub(super) fn attribute_parameter_deprecation(&mut self, node: &PhpSyntaxNode) {
         let Some(callee) = self.callee(node) else {

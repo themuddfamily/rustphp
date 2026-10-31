@@ -89,12 +89,31 @@ fn web_debugger(spec: &ConfigurationSpec, settings: &PhpProjectSettings) -> PhpS
 }
 
 fn zend_web_debug_url(spec: &ConfigurationSpec, port: u16) -> Result<String, String> {
+    zend_web_session_url(spec, port, None)
+}
+
+/// The Zend `start_debug` URL of a local web page; with `session_id`, the
+/// request also carries `debug_session_id` (so the engine's session is routed
+/// to this configuration) and `original_url`.
+fn zend_web_session_url(
+    spec: &ConfigurationSpec,
+    port: u16,
+    session_id: Option<&str>,
+) -> Result<String, String> {
     let plain = rustphp_run::php::web_page_url(spec, false)?;
     let parsed = url::Url::parse(&plain).map_err(|error| error.to_string())?;
     if !matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "::1")) {
         return Err("For remote Zend web servers, enter the server-reachable IDE host in Tools › PHP Browser Debugger Helper before opening the debug URL".into());
     }
-    rustphp_run::php::web::zend_web_page_url(spec, "127.0.0.1", port)
+    let mut trigger = rustphp_debug::php::zend_web::ZendTrigger::new("127.0.0.1", port)?;
+    if let Some(session_id) = session_id {
+        // The fragment never reaches the server; `original_url` is the request.
+        let original = plain
+            .split_once('#')
+            .map_or(plain.as_str(), |(base, _)| base);
+        trigger = trigger.with_session(session_id).with_original_url(original);
+    }
+    trigger.url(&plain)
 }
 
 fn zend_http_request_text(spec: &ConfigurationSpec, port: u16) -> Result<String, String> {
@@ -312,13 +331,31 @@ impl IdeApp {
                     );
                     return true;
                 }
+                let zend_session = zend.then(rustphp_debug::php::zend_web::new_session_id);
                 let url = if zend {
-                    zend_web_debug_url(spec, self.settings_ui.php.project.debug.zend_port)
+                    zend_web_session_url(
+                        spec,
+                        self.settings_ui.php.project.debug.zend_port,
+                        zend_session.as_deref(),
+                    )
                 } else {
                     rustphp_run::php::web_page_url(spec, debug)
                 };
                 match url {
                     Ok(url) => {
+                        if let Some(session_id) = &zend_session {
+                            let root = self.project_root();
+                            let mappings = self
+                                .settings_ui
+                                .php
+                                .project
+                                .servers
+                                .iter()
+                                .find(|server| server.name == spec.php.server_name.trim())
+                                .map(|server| server.path_mappings(&root))
+                                .unwrap_or_default();
+                            self.expect_zend_web_session(session_id, cfg, mappings);
+                        }
                         let profile = Some(spec.php.browser.trim())
                             .filter(|browser| !browser.is_empty())
                             .map(str::to_string);
@@ -472,6 +509,23 @@ pub(super) mod tests {
             git_branch: None,
         });
         app
+    }
+
+    #[test]
+    fn zend_web_session_url_carries_session_id_and_original_url() {
+        let mut spec = ConfigurationSpec::new(ConfigurationType::PhpWebPage);
+        spec.php.server_url = "http://localhost:8080/".into();
+        spec.target = "shop/?page=2#cart".into();
+        assert_eq!(
+            zend_web_session_url(&spec, 10137, Some("4711")).unwrap(),
+            "http://localhost:8080/shop/?page=2&start_debug=1&debug_host=127.0.0.1&debug_port=10137&debug_stop=1&debug_session_id=4711&debug_start_session=1&send_sess_end=1&original_url=http%3A%2F%2Flocalhost%3A8080%2Fshop%2F%3Fpage%3D2#cart"
+        );
+        assert_eq!(
+            zend_web_session_url(&spec, 10137, None).unwrap(),
+            zend_web_debug_url(&spec, 10137).unwrap()
+        );
+        spec.php.server_url = "http://example.test/".into();
+        assert!(zend_web_session_url(&spec, 10137, Some("4711")).is_err());
     }
 
     #[test]
