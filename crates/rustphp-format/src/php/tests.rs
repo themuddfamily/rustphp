@@ -1101,3 +1101,62 @@ fn assignment_alignment_converges_when_ordinary_operator_spaces_are_disabled() {
     let out = stable_with("<?php\n$a=1;\n$longer=2;\n", &style);
     assert!(out.contains("$a      =1;\n$longer =2;"), "{out}");
 }
+
+#[test]
+fn phpdoc_prose_variables_glued_names_and_unmatched_quotes_stay_structure_safe() {
+    // Corpus regressions (sodium_compat, robo, Symfony, WordPress): a
+    // `Class::$property` in prose and a `string$text` tag are not layout
+    // tokens, and an unmatched apostrophe or backtick must not hide a
+    // legitimate alignment change from the structure check.
+    assert_eq!(
+        super::phpdoc::identity("/**\n * Summary 'path.\n *\n * @throws \\A   When\n */"),
+        super::phpdoc::identity("/**\n * Summary 'path.\n *\n * @throws \\A When\n */")
+    );
+    let aligned = with(&[
+        ("ALIGN_PHPDOC_PARAM_NAMES", "true"),
+        ("ALIGN_PHPDOC_COMMENTS", "true"),
+    ]);
+    let property = "<?php\n\nfunction f()\n{\n    /** @var bool The original value of ParagonIE_Sodium_Compat::$fastMult */\n    $orig = ParagonIE_Sodium_Compat::$fastMult;\n}\n";
+    assert_eq!(fmt(property), property);
+    assert_eq!(stable_with(property, &aligned), property);
+    let counted = "<?php\n\n/** @var int Count of $items */\n$n = 1;\n";
+    assert_eq!(stable_with(counted, &aligned), counted);
+    let glued = "<?php\n\n/**\n * Provide debugging notification.\n *\n * @param string$text\n * @param null|array $context\n */\nfunction g($text, $context = null)\n{\n}\n";
+    assert_eq!(fmt(glued), glued);
+    let out = stable_with(glued, &aligned);
+    assert!(out.contains("* @param string$text\n"), "{out}");
+    let variadic = "<?php\n\n/**\n * @param int $x First\n * @param string ...$rest Others\n * @param array &$ref By reference\n */\nfunction v($x, ...$rest)\n{\n}\n";
+    let out = stable_with(variadic, &aligned);
+    assert!(
+        out.contains(
+            "* @param int    $x       First\n * @param string ...$rest Others\n * @param array  &$ref    By reference"
+        ),
+        "{out}"
+    );
+    let apostrophe = "<?php\n\nclass A\n{\n    /**\n     * @param string|null $savePath Path of directory to save session files\n     *                              '/path', 'N;/path', or 'N;octal-mode;/path\n     *\n     * @throws \\InvalidArgumentException On invalid $savePath\n     * @throws \\RuntimeException         When failing to create the save directory\n     */\n    public function __construct(?string $savePath = null)\n    {\n    }\n}\n";
+    let out = fmt(apostrophe);
+    assert!(
+        out.contains("* @throws \\RuntimeException When failing"),
+        "{out}"
+    );
+    assert!(out.contains("'N;octal-mode;/path\n"), "{out}");
+    let backtick = "<?php\n\n/**\n * @since 2.0 Throws an `ArgumentCount` exception instead of the base `Exception.\n *\n * @throws \\A\\InvalidArgument When the passed argument is not an array or null.\n * @throws \\A\\ArgumentCount   On incorrect number of array elements (`authbasicbadargs`).\n */\nfunction h($args = null)\n{\n}\n";
+    let out = fmt(backtick);
+    assert!(
+        out.contains("* @throws \\A\\ArgumentCount On incorrect"),
+        "{out}"
+    );
+    let prose = "<?php\n\n/**\n * The default columns include 'domain' and 'path.\n *\n * @param string[]      $search_columns Array of column names.\n * @param string        $search         Text being searched.\n */\nfunction s($search_columns, $search)\n{\n}\n";
+    let out = fmt(prose);
+    assert!(
+        out.contains("* @param string[] $search_columns Array of column names.\n * @param string $search Text being searched."),
+        "{out}"
+    );
+    let doubled = "<?php\n\n/**\n * THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED\n * WARRANTIES.\n *\n * @author      Michal Migurski <mike-json@teczno.com>\n * @version     CVS: $Id: JSON.php 305040 2010-11-02 23:19:03Z alan_k $\n */\nfunction j()\n{\n}\n";
+    let out = fmt(doubled);
+    assert!(out.contains("* @author Michal Migurski"), "{out}");
+    assert!(
+        out.contains("* @version CVS: $Id: JSON.php 305040 2010-11-02 23:19:03Z alan_k $"),
+        "{out}"
+    );
+}
