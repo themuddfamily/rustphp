@@ -11,6 +11,7 @@
 //! down 320 96 [ctrl|shift|alt]...
 //! up 600 137
 //! drag 320 96 600 137 [ctrl]   # press, interpolated moves, release
+//! scroll 320 400 -120      # mouse wheel at a point (px; negative = down)
 //! key S ctrl               # key press + release (egui key names)
 //! key C ctrl               # Copy event, as winit sends for Ctrl+C (Ctrl+X: Cut)
 //! hold ctrl                # keep modifiers held (e.g. Ctrl for Ctrl+Tab, Tab, …)
@@ -39,6 +40,11 @@ pub enum Step {
     },
     /// Secondary (right) button press + release.
     RightClick(Pos2),
+    /// Mouse wheel at a point: `delta` in points (negative y scrolls down).
+    Scroll {
+        pos: Pos2,
+        delta: egui::Vec2,
+    },
     Key {
         key: Key,
         mods: Modifiers,
@@ -122,6 +128,12 @@ pub fn parse(src: &str) -> Result<VecDeque<Step>, String> {
                 let pos = Pos2::new(num(1)?, num(2)?);
                 out.push_back(Step::Move(pos));
                 out.push_back(Step::RightClick(pos));
+            }
+            "scroll" => {
+                let pos = Pos2::new(num(1)?, num(2)?);
+                let delta = egui::Vec2::new(0.0, num(3)?);
+                out.push_back(Step::Move(pos));
+                out.push_back(Step::Scroll { pos, delta });
             }
             "drag" => {
                 let (a, b) = (Pos2::new(num(1)?, num(2)?), Pos2::new(num(3)?, num(4)?));
@@ -279,6 +291,18 @@ impl InputPlayer {
                     modifiers: mods,
                 });
             }
+            Step::Scroll { pos, delta } => {
+                if self.last_pos != Some(pos) {
+                    raw.events.push(Event::PointerMoved(pos));
+                    self.last_pos = Some(pos);
+                }
+                raw.events.push(Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta,
+                    phase: egui::TouchPhase::Move,
+                    modifiers: self.mods,
+                });
+            }
             Step::RightClick(pos) => {
                 raw.events.push(Event::PointerButton {
                     pos,
@@ -341,6 +365,35 @@ impl InputPlayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scroll_moves_the_pointer_and_sends_a_wheel_event() {
+        let steps = parse("scroll 320 400 -120\n").unwrap();
+        let pos = Pos2::new(320.0, 400.0);
+        assert_eq!(steps[0], Step::Move(pos));
+        assert_eq!(
+            steps[1],
+            Step::Scroll {
+                pos,
+                delta: egui::Vec2::new(0.0, -120.0)
+            }
+        );
+        let mut player = InputPlayer::new(steps);
+        let mut raw = RawInput::default();
+        assert!(player.feed(&mut raw));
+        player.feed(&mut raw);
+        assert!(raw.events.iter().any(|event| matches!(
+            event,
+            Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, .. } if delta.y == -120.0
+        )));
+        assert_eq!(
+            raw.events
+                .iter()
+                .filter(|event| matches!(event, Event::PointerMoved(_)))
+                .count(),
+            1
+        );
+    }
 
     #[test]
     fn parses_commands() {
