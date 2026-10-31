@@ -312,69 +312,162 @@ fn pest_expectation_chain(
     }
 }
 
-/// A project-defined Pest extension has a declaration only when a unique
-/// literal name and closure are registered in the project's Pest bootstrap.
-fn pest_extension_target(
-    project: &Path,
-    name: &str,
-) -> Option<rustphp_semantic::php::model::Location> {
-    let path = project.join("tests/Pest.php");
-    let source = std::fs::read_to_string(&path).ok()?;
+/// Where a Pest expectation method resolves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PestExpectationNav {
+    /// One declaration (a Pest method or a uniquely registered extension).
+    Unique(rustphp_semantic::php::model::Location),
+    /// Several registrations: the same literal name registered more than
+    /// once, or expectations registered under computed names (a plugin
+    /// looping over `expect()->extend($name, …)`). Literal matches first.
+    Ambiguous(Vec<rustphp_semantic::php::model::Location>),
+}
+
+/// One `expect()->extend(<name>, <closure>)` registration.
+struct PestExtension {
+    /// The literal name, `None` for a computed one.
+    name: Option<String>,
+    location: rustphp_semantic::php::model::Location,
+}
+
+/// Files that can register Pest extensions at bootstrap: the project's
+/// `tests/Pest.php` and Composer's autoloaded files (plugins register
+/// expectations in `autoload.files`).
+fn pest_registration_files(project: &Path) -> Vec<PathBuf> {
+    const LIMIT: usize = 256;
+    let mut files = vec![project.join("tests/Pest.php")];
+    let vendor = project.join("vendor");
+    if let Ok(autoload) = std::fs::read_to_string(vendor.join("composer/autoload_files.php")) {
+        for line in autoload.lines() {
+            let line = line.trim();
+            let Some((base, rest)) = line
+                .split_once("$vendorDir . '")
+                .map(|(_, rest)| (vendor.clone(), rest))
+                .or_else(|| {
+                    line.split_once("$baseDir . '")
+                        .map(|(_, rest)| (project.to_path_buf(), rest))
+                })
+            else {
+                continue;
+            };
+            let Some((relative, _)) = rest.split_once('\'') else {
+                continue;
+            };
+            let path = base.join(relative.trim_start_matches('/'));
+            if !files.contains(&path) {
+                files.push(path);
+            }
+            if files.len() >= LIMIT {
+                break;
+            }
+        }
+    }
+    files
+}
+
+/// Every `expect()->extend(…)` registration in `path` (none when the file
+/// does not mention `extend(`).
+fn pest_extensions_in(path: &Path) -> Vec<PestExtension> {
+    let Some(source) = std::fs::read_to_string(path).ok() else {
+        return Vec::new();
+    };
+    if !source.contains("extend(") {
+        return Vec::new();
+    }
     let parse = rustphp_syntax::php::parse(&source);
-    let mut matches = parse.syntax_node().descendants().filter_map(|call| {
-        if call.kind().node() != Some(N::MethodCall) {
-            return None;
-        }
-        let mut children = call.children();
-        let receiver = children.next()?;
-        let method = children.next()?;
-        let args = children.next()?;
-        if receiver.kind().node() != Some(N::FuncCall)
-            || receiver
-                .first_child()?
-                .text()
-                .to_string()
-                .trim_start_matches('\\')
-                != "expect"
-            || method.text() != "extend"
-            || args.kind().node() != Some(N::ArgList)
-        {
-            return None;
-        }
-        let mut args = args
-            .children()
-            .filter(|arg| arg.kind().node() == Some(N::Arg));
-        let literal = args.next()?.first_child()?;
-        if literal.kind().node() != Some(N::Literal) {
-            return None;
-        }
-        let token = literal
-            .descendants_with_tokens()
-            .filter_map(|element| element.into_token())
-            .find(|token| token.kind().token() == Some(T::ConstantEncapsedString))?;
-        let quoted = token.text();
-        let quote = quoted.chars().next()?;
-        if !matches!(quote, '\'' | '"') || !quoted.ends_with(quote) {
-            return None;
-        }
-        let quoted = quoted.get(1..quoted.len().saturating_sub(1))?;
-        if quoted != name || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return None;
-        }
-        let body = args.next()?.first_child()?;
-        if !matches!(body.kind().node(), Some(N::Closure | N::ArrowFunction)) {
-            return None;
-        }
-        Some(rustphp_semantic::php::model::Location {
-            path: path.clone(),
-            range: rustphp_core::TextRange::at(
-                token.text_range().start() + TextSize::new(1),
-                TextSize::new(name.len() as u32),
-            ),
+    parse
+        .syntax_node()
+        .descendants()
+        .filter_map(|call| {
+            if call.kind().node() != Some(N::MethodCall) {
+                return None;
+            }
+            let mut children = call.children();
+            let receiver = children.next()?;
+            let method = children.next()?;
+            let args = children.next()?;
+            if receiver.kind().node() != Some(N::FuncCall)
+                || receiver
+                    .first_child()?
+                    .text()
+                    .to_string()
+                    .trim_start_matches('\\')
+                    != "expect"
+                || method.text() != "extend"
+                || args.kind().node() != Some(N::ArgList)
+            {
+                return None;
+            }
+            let mut args = args
+                .children()
+                .filter(|arg| arg.kind().node() == Some(N::Arg));
+            let first = args.next()?;
+            let body = args.next()?.first_child()?;
+            let literal = first.first_child()?;
+            if literal.kind().node() == Some(N::Literal) {
+                if !matches!(body.kind().node(), Some(N::Closure | N::ArrowFunction)) {
+                    return None;
+                }
+                let token = literal
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .find(|token| token.kind().token() == Some(T::ConstantEncapsedString))?;
+                let quoted = token.text();
+                let quote = quoted.chars().next()?;
+                if !matches!(quote, '\'' | '"') || !quoted.ends_with(quote) {
+                    return None;
+                }
+                let name = quoted.get(1..quoted.len().saturating_sub(1))?;
+                if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                    return None;
+                }
+                return Some(PestExtension {
+                    name: Some(name.to_string()),
+                    location: rustphp_semantic::php::model::Location {
+                        path: path.to_path_buf(),
+                        range: rustphp_core::TextRange::at(
+                            token.text_range().start() + TextSize::new(1),
+                            TextSize::new(name.len() as u32),
+                        ),
+                    },
+                });
+            }
+            // A computed name (`$name`, `"toBe$suffix"`, `$names[$i]`): the
+            // registration site is the candidate.
+            Some(PestExtension {
+                name: None,
+                location: rustphp_semantic::php::model::Location {
+                    path: path.to_path_buf(),
+                    range: first.text_range(),
+                },
+            })
         })
-    });
-    let first = matches.next()?;
-    matches.next().is_none().then_some(first)
+        .collect()
+}
+
+/// A project-defined or plugin Pest extension: unique when exactly one
+/// literal registration of `name` exists and no plugin registers computed
+/// names; otherwise every literal and computed registration is a candidate.
+fn pest_extension_target(project: &Path, name: &str) -> Option<PestExpectationNav> {
+    let mut literal = Vec::new();
+    let mut dynamic = Vec::new();
+    for file in pest_registration_files(project) {
+        for extension in pest_extensions_in(&file) {
+            match extension.name.as_deref() {
+                Some(registered) if registered == name => literal.push(extension.location),
+                Some(_) => {}
+                None => dynamic.push(extension.location),
+            }
+        }
+    }
+    match (literal.len(), dynamic.len()) {
+        (0, 0) => None,
+        (1, 0) => literal.pop().map(PestExpectationNav::Unique),
+        _ => {
+            literal.extend(dynamic);
+            Some(PestExpectationNav::Ambiguous(literal))
+        }
+    }
 }
 
 fn pest_expectation_target(
@@ -382,7 +475,7 @@ fn pest_expectation_target(
     root: &rustphp_syntax::php::PhpSyntaxNode,
     token: &rustphp_syntax::php::PhpSyntaxToken,
     project: &Path,
-) -> Option<rustphp_semantic::php::model::Location> {
+) -> Option<PestExpectationNav> {
     let identifier = token.parent()?;
     if identifier.kind().node() != Some(N::Identifier) {
         return None;
@@ -395,7 +488,7 @@ fn pest_expectation_target(
     let receiver = call.first_child()?;
     let mode = pest_expectation_chain(db, root, &receiver, &vendor)?;
     pest_chain_method(db, &vendor, token.text(), mode)
-        .map(|(location, _)| location)
+        .map(|(location, _)| PestExpectationNav::Unique(location))
         .or_else(|| pest_extension_target(project, token.text()))
 }
 
@@ -473,9 +566,30 @@ impl IdeApp {
         let Some(token) = rustphp_syntax::php::query::significant_token_at(&root, offset) else {
             return false;
         };
-        if let Some(location) = pest_expectation_target(&db, &root, &token, &self.project_root()) {
-            self.navigate_to(&location.path, location.range);
-            return true;
+        match pest_expectation_target(&db, &root, &token, &self.project_root()) {
+            Some(PestExpectationNav::Unique(location)) => {
+                self.navigate_to(&location.path, location.range);
+                return true;
+            }
+            Some(PestExpectationNav::Ambiguous(locations)) => {
+                let count = locations.len();
+                let locations = locations
+                    .into_iter()
+                    .map(|l| features::Location {
+                        path: l.path,
+                        range: l.range,
+                        is_stub: false,
+                    })
+                    .collect();
+                self.navigate_locations(locations, "Cannot find declaration to go to");
+                self.set_status(format!(
+                    "Ambiguous Pest expectation '{}': {count} registration{} (literal and computed names)",
+                    token.text(),
+                    if count == 1 { "" } else { "s" }
+                ));
+                return true;
+            }
+            None => {}
         }
         if token.kind().token() == Some(T::ConstantEncapsedString) {
             if let Some(location) = string_target(&db, &path, &root, &token) {
@@ -1206,7 +1320,10 @@ mod tests {
         }
         let extension_path = dir.path().join("tests/Pest.php");
         std::fs::write(&extension_path, format!("{extension}{extension}")).unwrap();
-        assert!(pest_extension_target(dir.path(), "toBeSpecial").is_none());
+        assert!(matches!(
+            pest_extension_target(dir.path(), "toBeSpecial"),
+            Some(PestExpectationNav::Ambiguous(locations)) if locations.len() == 2
+        ));
         std::fs::remove_file(
             dir.path()
                 .join("vendor/pestphp/pest/src/Expectations/OppositeExpectation.php"),
@@ -1217,6 +1334,200 @@ mod tests {
             rustphp_syntax::php::query::significant_token_at(&root, ((usage + 2) as u32).into())
                 .unwrap();
         assert!(pest_expectation_target(&db, &root, &token, dir.path()).is_none());
+    }
+
+    /// Expectations a plugin registers under computed names
+    /// (`expect()->extend($name, …)` in a Composer-autoloaded file) cannot be
+    /// matched by name: Ctrl+B offers every registration in a chooser (the
+    /// literal project one first) with an "ambiguous" status; a single
+    /// computed registration is opened directly; without computed
+    /// registrations a unique literal name still resolves silently.
+    #[test]
+    fn pest_dynamic_plugin_registrations_are_ambiguous_and_offer_a_chooser() {
+        let functions = "<?php\nuse Pest\\Expectation;\nfunction expect(mixed $value = null): Expectation { return new Expectation($value); }\n";
+        let mixin = "<?php\nnamespace Pest\\Mixins;\nfinal class Expectation {\n    public function toBe(mixed $value): self { return $this; }\n}\n";
+        let project_extension =
+            "<?php\nexpect()->extend('toBeFoo', function () { return $this->toBe('foo'); });\n";
+        let plugin = "<?php\nforeach (['toBeFoo', 'toBeBar'] as $name) {\n    expect()->extend($name, fn () => $this->toBe($name));\n}\nexpect()->extend('toBeBaz', fn () => $this->toBe('baz'));\n";
+        let autoload = "<?php\n$vendorDir = dirname(__DIR__);\n$baseDir = dirname($vendorDir);\nreturn array(\n    'a1' => $vendorDir . '/acme/pest-plugin-foo/src/Autoload.php',\n    'b2' => $baseDir . '/tests/Pest.php',\n);\n";
+        let main = "<?php\nexpect($x)->toBeFoo();\nexpect($x)->toBeBaz();\nexpect($x)->toBeBar();\nexpect($x)->toBe(1);\n";
+        let (mut app, dir) = app_with(&[
+            ("vendor/pestphp/pest/src/Functions.php", functions),
+            ("vendor/pestphp/pest/src/Mixins/Expectation.php", mixin),
+            ("vendor/composer/autoload_files.php", autoload),
+            ("vendor/acme/pest-plugin-foo/src/Autoload.php", plugin),
+            ("tests/Pest.php", project_extension),
+            ("tests/Feature/ExampleTest.php", main),
+        ]);
+        let test = dir.path().join("tests/Feature/ExampleTest.php");
+        let plugin_path = dir
+            .path()
+            .join("vendor/acme/pest-plugin-foo/src/Autoload.php");
+        let pest_php = dir.path().join("tests/Pest.php");
+        let files = pest_registration_files(dir.path());
+        assert_eq!(files, [pest_php.clone(), plugin_path.clone()]);
+
+        // Literal project registration + computed plugin ones: a chooser.
+        app.open_file(&test);
+        caret(&mut app, main.find("toBeFoo()").unwrap() + 2);
+        let offset = app.tabs[app.active.unwrap()].state.primary().head();
+        assert!(app.php_native_declaration(offset));
+        let popup = app.choice.as_ref().expect("a declaration chooser");
+        assert_eq!(popup.title, "Choose Declaration");
+        assert_eq!(
+            popup
+                .items
+                .iter()
+                .map(|(k, _)| k.as_str())
+                .collect::<Vec<_>>(),
+            ["Pest.php", "Autoload.php"]
+        );
+        assert_eq!(app.location_choices.len(), 2);
+        assert_eq!(app.location_choices[0].path, pest_php);
+        assert_eq!(
+            usize::from(app.location_choices[0].range.start()),
+            project_extension.find("'toBeFoo'").unwrap() + 1
+        );
+        assert_eq!(app.location_choices[1].path, plugin_path);
+        assert_eq!(
+            usize::from(app.location_choices[1].range.start()),
+            plugin.find("$name, fn").unwrap()
+        );
+        assert!(app.status.as_ref().is_some_and(
+            |(s, _)| s.starts_with("Ambiguous Pest expectation 'toBeFoo': 2 registrations")
+        ));
+        assert_eq!(at(&app).0, test, "no navigation before a choice");
+        app.choice = None;
+
+        // A unique literal plugin name and computed registrations: ambiguous too.
+        caret(&mut app, main.find("toBeBaz()").unwrap() + 2);
+        let offset = app.tabs[app.active.unwrap()].state.primary().head();
+        assert!(app.php_native_declaration(offset));
+        assert_eq!(app.location_choices.len(), 2);
+        assert!(app.location_choices.iter().all(|l| l.path == plugin_path));
+        app.choice = None;
+
+        // Only computed registrations match: the single site opens directly.
+        std::fs::write(
+            &plugin_path,
+            "<?php\nforeach ($names as $name) {\n    expect()->extend($name, fn () => $this->toBe($name));\n}\n",
+        )
+        .unwrap();
+        app.open_file(&test);
+        caret(&mut app, main.find("toBeBar()").unwrap() + 2);
+        let offset = app.tabs[app.active.unwrap()].state.primary().head();
+        assert!(app.php_native_declaration(offset));
+        assert!(app.choice.is_none());
+        assert_eq!(
+            at(&app),
+            (
+                plugin_path.clone(),
+                "<?php\nforeach ($names as $name) {\n    expect()->extend(".len()
+            )
+        );
+        assert!(app.status.as_ref().is_some_and(
+            |(s, _)| s.starts_with("Ambiguous Pest expectation 'toBeBar': 1 registration ")
+        ));
+
+        // Pest's own methods are never ambiguous, and without computed
+        // registrations the unique project name resolves silently.
+        std::fs::write(&plugin_path, "<?php\n").unwrap();
+        app.open_file(&test);
+        app.status = None;
+        caret(&mut app, main.find("toBe(1)").unwrap() + 2);
+        let offset = app.tabs[app.active.unwrap()].state.primary().head();
+        assert!(app.php_native_declaration(offset));
+        assert_eq!(
+            at(&app).0,
+            dir.path()
+                .join("vendor/pestphp/pest/src/Mixins/Expectation.php")
+        );
+        app.open_file(&test);
+        caret(&mut app, main.find("toBeFoo()").unwrap() + 2);
+        let offset = app.tabs[app.active.unwrap()].state.primary().head();
+        assert!(app.php_native_declaration(offset));
+        assert!(app.choice.is_none() && app.status.is_none());
+        assert_eq!(
+            at(&app),
+            (pest_php, project_extension.find("'toBeFoo'").unwrap() + 1)
+        );
+    }
+
+    /// Live acceptance against the installed Pest (`RUSTPHP_PHP_TEST_PROJECT`
+    /// or `/tmp/rustpy-work/tmp/p3fx`, linked as `vendor`): `->not->toBe`,
+    /// `->each->toBeInt`, a unique `expect()->extend('toBeFoo', …)` and a
+    /// plugin registering computed names.
+    #[test]
+    fn pest_expectation_navigation_against_installed_pest() {
+        let fixture = std::env::var_os("RUSTPHP_PHP_TEST_PROJECT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp/rustpy-work/tmp/p3fx"));
+        let pest = fixture.join("vendor/pestphp/pest/src");
+        if !pest.join("Mixins/Expectation.php").is_file() {
+            eprintln!("SKIP Pest navigation acceptance: no installed Pest fixture");
+            return;
+        }
+        let project_extension =
+            "<?php\nexpect()->extend('toBeFoo', function () { return $this->toBe('foo'); });\n";
+        let plugin = "<?php\nforeach (['toBeDynamic'] as $name) {\n    expect()->extend($name, fn () => $this->toBe($name));\n}\n";
+        let autoload = "<?php\n$vendorDir = dirname(__DIR__);\n$baseDir = dirname($vendorDir);\nreturn array(\n    'a1' => $vendorDir . '/acme/pest-plugin-dyn/src/Autoload.php',\n    'b2' => $baseDir . '/tests/Pest.php',\n);\n";
+        let main = "<?php\nuse App\\Calc;\n\nit('navigates', function () {\n    expect((new Calc)->add(1, 1))->not->toBe(3);\n    expect([1, 2])->each->toBeInt();\n    expect('foo')->toBeFoo();\n    expect('x')->toBeDynamic();\n});\n";
+        let (mut app, dir) = app_with(&[
+            ("tests/Pest.php", project_extension),
+            ("tests/Feature/NavigationTest.php", main),
+            ("vendor/composer/autoload_files.php", autoload),
+            ("vendor/acme/pest-plugin-dyn/src/Autoload.php", plugin),
+        ]);
+        std::os::unix::fs::symlink(
+            fixture.join("vendor/pestphp"),
+            dir.path().join("vendor/pestphp"),
+        )
+        .unwrap();
+        let test = dir.path().join("tests/Feature/NavigationTest.php");
+        let mixin = std::fs::read_to_string(pest.join("Mixins/Expectation.php")).unwrap();
+        let mixin_path = dir
+            .path()
+            .join("vendor/pestphp/pest/src/Mixins/Expectation.php");
+        for (usage, method) in [("not->toBe(3)", "toBe"), ("each->toBeInt()", "toBeInt")] {
+            app.open_file(&test);
+            let usage = main.find(usage).unwrap() + usage.find(method).unwrap();
+            caret(&mut app, usage + 2);
+            let offset = app.tabs[app.active.unwrap()].state.primary().head();
+            assert!(app.php_native_declaration(offset), "{method}");
+            let (path, start) = at(&app);
+            // The linked vendor directory may open under its real path.
+            assert_eq!(
+                std::fs::canonicalize(&path).unwrap(),
+                std::fs::canonicalize(&mixin_path).unwrap(),
+                "{method}"
+            );
+            let declared = mixin.find(&format!("public function {method}(")).unwrap()
+                + "public function ".len();
+            assert_eq!(start, declared, "{method}");
+        }
+        app.open_file(&test);
+        caret(&mut app, main.find("toBeFoo()").unwrap() + 2);
+        let offset = app.tabs[app.active.unwrap()].state.primary().head();
+        assert!(app.php_native_declaration(offset));
+        assert_eq!(
+            app.location_choices.len(),
+            2,
+            "literal + computed plugin registration"
+        );
+        assert!(app.choice.is_some());
+        app.choice = None;
+        caret(&mut app, main.find("toBeDynamic()").unwrap() + 2);
+        let offset = app.tabs[app.active.unwrap()].state.primary().head();
+        assert!(app.php_native_declaration(offset));
+        assert_eq!(
+            at(&app).0,
+            dir.path()
+                .join("vendor/acme/pest-plugin-dyn/src/Autoload.php")
+        );
+        assert!(app
+            .status
+            .as_ref()
+            .is_some_and(|(s, _)| s.starts_with("Ambiguous Pest expectation 'toBeDynamic'")));
     }
 
     #[test]

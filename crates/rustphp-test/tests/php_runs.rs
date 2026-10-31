@@ -313,3 +313,265 @@ fn paratest_runs_in_parallel_with_the_same_results() {
     assert_eq!(failed, 3, "{events:?}");
     assert!(summary.exit_code.is_some_and(|code| code != 0));
 }
+
+/// The PHPUnit version-matrix projects (`composer require --dev
+/// phpunit/phpunit:^9` / `^10` / `^11` next to each other, see
+/// `RUSTPHP_PHPUNIT_MATRIX`, default `/tmp/rustpy-work/tmp/p3-phpunit`):
+/// `phpunit9` runs annotated tests, `phpunit10` annotated and attributed
+/// ones, `phpunit11` attributed ones.
+fn matrix_project(name: &str) -> Option<PathBuf> {
+    let base = std::env::var_os("RUSTPHP_PHPUNIT_MATRIX")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp/rustpy-work/tmp/p3-phpunit"));
+    let dir = base.join(name);
+    dir.join("vendor/bin/phpunit").is_file().then_some(dir)
+}
+
+fn expected_class_results(class: &str) -> Vec<(String, Outcome)> {
+    vec![
+        (format!("{class}::testAddPasses"), Outcome::Passed),
+        (format!("{class}::testAddFails"), Outcome::Failed),
+        (format!("{class}::testSkipped"), Outcome::Skipped),
+        (format!("{class}::testError"), Outcome::Error),
+        (
+            format!("{class}::testSums[\"one plus one\"]"),
+            Outcome::Passed,
+        ),
+        (
+            format!("{class}::testSums[\"two plus two\"]"),
+            Outcome::Failed,
+        ),
+    ]
+}
+
+/// PHPUnit 9, 10 and 11 (annotations: `@dataProvider` / `@group`;
+/// attributes: `#[DataProvider]` / `#[Group]`): the same tree, rerun of the
+/// failed ids, one data set and one group through every version.
+#[test]
+fn phpunit_version_matrix_annotations_and_attributes() {
+    let matrix = [
+        ("phpunit9", vec!["AnnotatedCalcTest"]),
+        ("phpunit10", vec!["AnnotatedCalcTest", "AttributedCalcTest"]),
+        ("phpunit11", vec!["AttributedCalcTest"]),
+    ];
+    let mut covered = 0;
+    for (name, classes) in matrix {
+        let Some(root) = matrix_project(name) else {
+            eprintln!("no {name} project; skipping");
+            continue;
+        };
+        covered += 1;
+        let version = std::process::Command::new("php")
+            .arg(root.join("vendor/bin/phpunit"))
+            .arg("--version")
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        let major = name.trim_start_matches("phpunit");
+        assert!(
+            version.starts_with(&format!("PHPUnit {major}.")),
+            "{name}: {version}"
+        );
+        let ids: Vec<String> = classes
+            .iter()
+            .map(|class| format!("tests/{class}.php::Tests\\{class}"))
+            .collect();
+        let expected: Vec<(String, Outcome)> = ids
+            .iter()
+            .flat_map(|class| expected_class_results(class))
+            .collect();
+        let (results, summary, events) = run(Framework::PhpUnit, &root, &["tests"], None);
+        assert_eq!(results, expected, "{name}: {events:?}");
+        assert!(summary.exit_code.is_some_and(|code| code != 0), "{name}");
+        assert_eq!(
+            (
+                summary.passed,
+                summary.failed,
+                summary.skipped,
+                summary.errors
+            ),
+            (2 * ids.len(), 2 * ids.len(), ids.len(), ids.len()),
+            "{name}"
+        );
+        // Failure locations point into the test (not PHPUnit) for every version.
+        let fails = format!("{}::testAddFails", ids[0]);
+        let traceback = events
+            .iter()
+            .find_map(|e| match e {
+                TestEvent::Result(r) if r.id == fails => Some(r.traceback.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            traceback.lines().next().map(str::trim),
+            Some(format!("{}/tests/{}.php:19", root.display(), classes[0]).as_str()),
+            "{name}: {traceback}"
+        );
+        let failed: Vec<&str> = results
+            .iter()
+            .filter(|(_, outcome)| outcome.is_problem())
+            .map(|(id, _)| id.as_str())
+            .collect();
+        let (rerun, _, events) = run(Framework::PhpUnit, &root, &failed, None);
+        assert_eq!(
+            rerun.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            failed,
+            "{name}: {events:?}"
+        );
+        let options = PhpTestOptions {
+            groups: vec!["slow".into()],
+            ..Default::default()
+        };
+        let (group, _, events) = run(Framework::PhpUnit, &root, &["tests"], Some(options));
+        assert_eq!(
+            group,
+            ids.iter()
+                .map(|class| (format!("{class}::testAddFails"), Outcome::Failed))
+                .collect::<Vec<_>>(),
+            "{name}: {events:?}"
+        );
+        let one = format!("{}::testSums[\"one plus one\"]", ids[0]);
+        let (data_set, summary, events) = run(Framework::PhpUnit, &root, &[&one], None);
+        assert_eq!(data_set, [(one, Outcome::Passed)], "{name}: {events:?}");
+        assert!(summary.is_success(), "{name}");
+    }
+    if covered == 0 {
+        eprintln!("no PHPUnit matrix projects; skipping");
+    }
+}
+
+/// `RUSTPHP_DOCKER_TESTS=1` with the `phpunit11` matrix project: the suite
+/// runs on a Docker interpreter (`php:8.3-cli`, project mounted at
+/// `/opt/project`), and the container's locations and failure frames are
+/// mapped back to the host project in the tree and in the rerun.
+#[test]
+fn docker_remote_phpunit_maps_container_paths_to_the_host() {
+    if std::env::var_os("RUSTPHP_DOCKER_TESTS").is_none() {
+        return;
+    }
+    let Some(root) = matrix_project("phpunit11") else {
+        eprintln!("no phpunit11 project; skipping");
+        return;
+    };
+    use rustphp_project::php::{
+        project_store_path, DockerTarget, PhpInterpreter, PhpInterpreterList, PhpTarget,
+    };
+    let name = "Docker php:8.3-cli";
+    PhpInterpreterList {
+        interpreters: vec![PhpInterpreter::remote(
+            name,
+            PhpTarget::Docker(DockerTarget {
+                image: "php:8.3-cli".into(),
+                ..Default::default()
+            }),
+            "php",
+        )],
+    }
+    .save(&project_store_path(&root))
+    .unwrap();
+    let options = PhpTestOptions {
+        interpreter: name.into(),
+        ..Default::default()
+    };
+    let run_options = TestRunOptions {
+        php: Some(options.clone()),
+        ..Default::default()
+    };
+    let mut first = TestRun::start_with(
+        1,
+        Framework::PhpUnit,
+        Path::new("php"),
+        &root,
+        &["tests".to_string()],
+        &[],
+        &run_options,
+    )
+    .expect("the run starts");
+    assert!(
+        first.command_line.starts_with("docker run --rm -i -v ")
+            && first
+                .command_line
+                .contains(&format!("{}:/opt/project", root.display()))
+            && first
+                .command_line
+                .contains("php /opt/project/vendor/bin/phpunit --teamcity tests"),
+        "{}",
+        first.command_line
+    );
+    let mut events = Vec::new();
+    let start = Instant::now();
+    while first.is_running() && start.elapsed() < Duration::from_secs(120) {
+        events.extend(first.poll());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    events.extend(first.poll());
+    let class = "tests/AttributedCalcTest.php::Tests\\AttributedCalcTest";
+    let results: Vec<(String, Outcome)> = events
+        .iter()
+        .filter_map(|e| match e {
+            TestEvent::Result(r) => Some((r.id.clone(), r.outcome)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results, expected_class_results(class), "{events:?}");
+    // The container ran PHP 8.3; the tree knows the host files.
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, TestEvent::Output(line, _) if line.contains("Runtime:") && line.contains("PHP 8.3."))),
+        "{events:?}"
+    );
+    let host_file = root.join("tests/AttributedCalcTest.php");
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            TestEvent::Collected { id, path: Some(path), .. }
+                if id == &format!("{class}::testAddFails") && path == &host_file
+        )),
+        "{events:?}"
+    );
+    let tracebacks: Vec<(String, String)> = events
+        .iter()
+        .filter_map(|e| match e {
+            TestEvent::Result(r) if r.outcome.is_problem() => {
+                Some((r.id.clone(), r.traceback.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tracebacks,
+        [
+            (
+                format!("{class}::testAddFails"),
+                format!("{}:19", host_file.display())
+            ),
+            (
+                format!("{class}::testError"),
+                format!(
+                    "{}:14\n{}:29",
+                    root.join("src/Calc.php").display(),
+                    host_file.display()
+                )
+            ),
+            (
+                format!("{class}::testSums[\"two plus two\"]"),
+                format!("{}:40", host_file.display())
+            ),
+        ]
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, TestEvent::Result(r) if r.traceback.contains("/opt/project"))),
+        "container paths leaked: {events:?}"
+    );
+    // Rerun the failed ids through the same interpreter: only those run.
+    let failed: Vec<&str> = tracebacks.iter().map(|(id, _)| id.as_str()).collect();
+    let (rerun, _, events) = run(Framework::PhpUnit, &root, &failed, Some(options));
+    assert_eq!(
+        rerun.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+        failed,
+        "{events:?}"
+    );
+}
