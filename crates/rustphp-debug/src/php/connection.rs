@@ -316,3 +316,51 @@ impl Drop for XdebugListener {
         self.stop.store(true, Ordering::Release);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn engine(port: u16, idekey: &str) -> TcpStream {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let init = format!(
+            r#"<init fileuri="file:///srv/a.php" language="PHP" protocol_version="1.0" appid="1" idekey="{idekey}"><engine version="3.5.3">Xdebug</engine></init>"#
+        );
+        write!(stream, "{}\0{init}\0", init.len()).unwrap();
+        stream
+    }
+
+    /// Settings › PHP › Debug: "Max. simultaneous connections" refuses
+    /// engines beyond the limit until a session ends; "Can accept external
+    /// connections" decides between loopback and all interfaces.
+    #[test]
+    fn max_connections_and_external_binding() {
+        let listener = XdebugListener::start(&[0], true, 1).unwrap();
+        assert!(listener.addresses().iter().all(|a| a.ip().is_loopback()));
+        let port = listener.port();
+        let _first = engine(port, "ONE");
+        let held = listener
+            .next_timeout(Duration::from_secs(5))
+            .expect("first engine accepted");
+        assert_eq!(held.connection.init.idekey.as_deref(), Some("ONE"));
+        // Beyond the limit: the socket is closed without a handshake.
+        let mut refused = engine(port, "TWO");
+        refused
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut byte = [0u8; 1];
+        assert!(matches!(refused.read(&mut byte), Ok(0) | Err(_)));
+        assert!(listener.next_timeout(Duration::from_millis(300)).is_none());
+        // Ending the session frees the slot.
+        drop(held);
+        std::thread::sleep(Duration::from_millis(100));
+        let _third = engine(port, "THREE");
+        let accepted = listener
+            .next_timeout(Duration::from_secs(5))
+            .expect("slot freed");
+        assert_eq!(accepted.connection.init.idekey.as_deref(), Some("THREE"));
+
+        let external = XdebugListener::start(&[0], false, 2).unwrap();
+        assert!(external.addresses().iter().any(|a| a.ip().is_unspecified()));
+    }
+}

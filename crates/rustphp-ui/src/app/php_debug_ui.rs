@@ -1051,7 +1051,19 @@ impl IdeApp {
             .as_deref()
             .map(|r| server.path_mappings(r))
             .unwrap_or_default();
-        let first = self.settings_ui.php.project.debug.break_at_first_line;
+        // The same first-line rules as a known server: the "force" options
+        // apply when the accepted mapping still misses the file or maps it
+        // outside the project.
+        let mapper = PathMapper::new(mappings.clone());
+        let inside = mapper
+            .to_local(&form.fileuri)
+            .zip(root.as_ref())
+            .is_some_and(|(local, root)| local.starts_with(root));
+        let first = break_at_first_line(
+            &self.settings_ui.php.project.debug,
+            mapper.is_mapped(&form.fileuri),
+            inside,
+        );
         let config = RunConfig {
             name: server.name.clone(),
             ..Default::default()
@@ -1431,6 +1443,492 @@ mod tests {
             app.php_debug.launches.is_empty(),
             "remote debug waits only while listening"
         );
+        let _ = std::fs::remove_dir_all(&dir.0);
+    }
+
+    /// A scripted DBGp peer connecting to the IDE's listener like Xdebug:
+    /// `init` with `fileuri`/`idekey`, `eval` answers for `request_info`
+    /// (`PHP_IDE_CONFIG` = `ide_config`, no web request), every run/step
+    /// command ends the script. Returns the commands it received.
+    fn scripted_engine(
+        port: u16,
+        fileuri: &str,
+        idekey: Option<&str>,
+        ide_config: &str,
+    ) -> std::thread::JoinHandle<Vec<String>> {
+        use std::io::{BufRead, BufReader, Write};
+        let fileuri = fileuri.to_string();
+        let idekey = idekey.map(str::to_string);
+        let ide_config = ide_config.to_string();
+        std::thread::spawn(move || {
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(20)))
+                .unwrap();
+            let idekey = idekey
+                .map(|k| format!(r#" idekey="{k}""#))
+                .unwrap_or_default();
+            let init = format!(
+                r#"<init fileuri="{fileuri}" language="PHP" protocol_version="1.0" appid="1"{idekey}><engine version="3.5.3">Xdebug</engine></init>"#
+            );
+            write!(stream, "{}\0{init}\0", init.len()).unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut commands = Vec::new();
+            let mut status = "starting";
+            loop {
+                let mut bytes = Vec::new();
+                match reader.read_until(0, &mut bytes) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let command = String::from_utf8_lossy(&bytes[..bytes.len() - 1]).into_owned();
+                let words: Vec<&str> = command.split_whitespace().collect();
+                let name = words[0];
+                let tid = words
+                    .iter()
+                    .position(|w| *w == "-i")
+                    .map(|i| words[i + 1])
+                    .unwrap_or("0");
+                let response = match name {
+                    "status" => format!(
+                        r#"<response command="status" transaction_id="{tid}" status="{status}" reason="ok"/>"#
+                    ),
+                    "run" | "step_into" | "step_over" | "step_out" | "stop" => {
+                        status = "stopped";
+                        format!(
+                            r#"<response command="{name}" transaction_id="{tid}" status="stopped" reason="ok"/>"#
+                        )
+                    }
+                    "eval" => {
+                        // The expression travels base64 encoded after `--`.
+                        let code = command
+                            .rsplit("-- ")
+                            .next()
+                            .and_then(rustphp_debug::php::dbgp::base64_decode)
+                            .map(|b| String::from_utf8_lossy(&b).into_owned())
+                            .unwrap_or_default();
+                        let value = if code.contains("PHP_IDE_CONFIG") {
+                            ide_config.as_str()
+                        } else {
+                            ""
+                        };
+                        let encoded = rustphp_debug::php::dbgp::base64_encode(value.as_bytes());
+                        format!(
+                            r#"<response command="eval" transaction_id="{tid}"><property type="string" size="{}" encoding="base64"><![CDATA[{encoded}]]></property></response>"#,
+                            value.len()
+                        )
+                    }
+                    "breakpoint_set" => format!(
+                        r#"<response command="breakpoint_set" transaction_id="{tid}" id="7"/>"#
+                    ),
+                    "breakpoint_list" => {
+                        format!(r#"<response command="breakpoint_list" transaction_id="{tid}"/>"#)
+                    }
+                    "feature_get" => format!(
+                        r#"<response command="feature_get" transaction_id="{tid}" feature_name="breakpoint_types" supported="1">line conditional call return exception</response>"#
+                    ),
+                    _ => format!(
+                        r#"<response command="{name}" transaction_id="{tid}" success="1"/>"#
+                    ),
+                };
+                let _ = write!(stream, "{}\0{response}\0", response.len());
+                commands.push(command);
+                if status == "stopped" {
+                    // Like Xdebug, an ended script closes the connection.
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    break;
+                }
+            }
+            commands
+        })
+    }
+
+    /// Drives the IDE until the scripted peer finished; returns its commands.
+    fn drive_until_finished(
+        app: &mut IdeApp,
+        engine: std::thread::JoinHandle<Vec<String>>,
+    ) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let start = std::time::Instant::now();
+        while !engine.is_finished() {
+            assert!(
+                start.elapsed().as_secs() < 20,
+                "scripted engine never finished"
+            );
+            app.poll_php_debug(&ctx);
+            if let Some(session) = app.debug.as_mut() {
+                session.poll();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        engine.join().unwrap()
+    }
+
+    fn resume_commands(commands: &[String]) -> Vec<&str> {
+        commands
+            .iter()
+            .filter_map(|c| c.split_whitespace().next())
+            .filter(|name| matches!(*name, "run" | "step_into" | "step_over" | "step_out"))
+            .collect()
+    }
+
+    /// "Ignore external connections through unregistered server
+    /// configurations": an unknown web connection is dropped without the
+    /// Incoming Connection dialog; otherwise the dialog is offered.
+    #[test]
+    fn ignore_unregistered_setting_drops_unknown_connections() {
+        let dir = crate::run_context::tests::ScratchDir::new("php-ignore");
+        let mut app = super::super::php_run_ui::tests::app_with_project(&dir.0);
+        app.settings_ui.php.ensure_loaded(Some(&dir.0));
+        app.settings_ui.php.project.debug.xdebug_ports = vec![0];
+        app.settings_ui.php.project.debug.ignore_unregistered = true;
+        let port = app.ensure_php_listening().unwrap();
+        let engine = scripted_engine(port, "file:///srv/app/index.php", None, "serverName=web");
+        let commands = drive_until_finished(&mut app, engine);
+        assert!(app.php_debug.incoming.is_empty());
+        assert!(app.debug.is_none());
+        assert!(resume_commands(&commands).is_empty(), "{commands:?}");
+
+        app.settings_ui.php.project.debug.ignore_unregistered = false;
+        let engine = scripted_engine(port, "file:///srv/app/index.php", None, "serverName=web");
+        let ctx = egui::Context::default();
+        let start = std::time::Instant::now();
+        while app.php_debug.incoming.is_empty() {
+            assert!(start.elapsed().as_secs() < 20, "no incoming dialog");
+            app.poll_php_debug(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let form = &app.php_debug.incoming[0];
+        assert_eq!(form.info.server_name.as_deref(), Some("web"));
+        assert_eq!(form.name, "web");
+        assert_eq!(form.remote_root, "/srv/app");
+        app.php_debug.incoming.clear();
+        drop(engine);
+        app.toggle_php_listening();
+        let _ = std::fs::remove_dir_all(&dir.0);
+    }
+
+    /// "Break at first line", "Force break … when no path mapping specified"
+    /// and "… when a script is outside the project" decide whether a local
+    /// script starts with `step_into` or `run`.
+    #[test]
+    fn first_line_settings_pick_step_into_or_run() {
+        let dir = crate::run_context::tests::ScratchDir::new("php-first-line");
+        let inside = dir.0.join("inside.php");
+        std::fs::write(&inside, "<?php echo 1;\n").unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+        let outside = outside_dir.path().join("outside.php");
+        std::fs::write(&outside, "<?php echo 2;\n").unwrap();
+        let uri = |p: &Path| rustphp_debug::php::mapping::path_to_uri(&p.to_string_lossy());
+        let mut app = super::super::php_run_ui::tests::app_with_project(&dir.0);
+        app.settings_ui.php.ensure_loaded(Some(&dir.0));
+        app.settings_ui.php.project.debug.xdebug_ports = vec![0];
+        let port = app.ensure_php_listening().unwrap();
+        let run = |app: &mut IdeApp, script: &Path| {
+            let engine = scripted_engine(port, &uri(script), None, "");
+            let commands = drive_until_finished(app, engine);
+            resume_commands(&commands)
+                .first()
+                .map(|s| s.to_string())
+                .unwrap_or_default()
+        };
+        // Defaults: force options on, break at first line off.
+        assert_eq!(run(&mut app, &inside), "run");
+        assert_eq!(run(&mut app, &outside), "step_into");
+        app.settings_ui
+            .php
+            .project
+            .debug
+            .force_break_outside_project = false;
+        app.settings_ui.php.project.debug.force_break_no_mapping = false;
+        assert_eq!(run(&mut app, &outside), "run");
+        app.settings_ui.php.project.debug.break_at_first_line = true;
+        assert_eq!(run(&mut app, &inside), "step_into");
+        app.toggle_php_listening();
+        let _ = std::fs::remove_dir_all(&dir.0);
+    }
+
+    /// "Resolve breakpoints if unavailable on current line" is negotiated as
+    /// the engine's `resolved_breakpoints` feature; "Notify if debug session
+    /// was finished without being paused" reports a session that ended
+    /// without a stop.
+    #[test]
+    fn resolve_and_notify_settings_reach_the_engine_and_status() {
+        let dir = crate::run_context::tests::ScratchDir::new("php-resolve-notify");
+        let script = dir.0.join("run.php");
+        std::fs::write(&script, "<?php echo 1;\n").unwrap();
+        let uri = rustphp_debug::php::mapping::path_to_uri(&script.to_string_lossy());
+        let mut app = super::super::php_run_ui::tests::app_with_project(&dir.0);
+        app.settings_ui.php.ensure_loaded(Some(&dir.0));
+        app.settings_ui.php.project.debug.xdebug_ports = vec![0];
+        app.settings_ui.php.project.debug.resolve_breakpoints = false;
+        app.settings_ui.php.project.debug.notify_not_paused = false;
+        let port = app.ensure_php_listening().unwrap();
+        let feature = |commands: &[String]| {
+            commands
+                .iter()
+                .find(|c| c.starts_with("feature_set") && c.contains("-n resolved_breakpoints"))
+                .cloned()
+                .unwrap_or_default()
+        };
+        let commands = drive_until_finished(&mut app, scripted_engine(port, &uri, None, ""));
+        assert!(feature(&commands).ends_with("-v 0"), "{commands:?}");
+        let ctx = egui::Context::default();
+        let settle = |app: &mut IdeApp| {
+            for _ in 0..30 {
+                app.poll_php_debug(&ctx);
+                if let Some(session) = app.debug.as_mut() {
+                    session.poll();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        settle(&mut app);
+        assert!(
+            !app.status
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("without being paused")),
+            "{:?}",
+            app.status
+        );
+        assert!(
+            app.php_debug.sessions.is_empty(),
+            "the ended session is retired"
+        );
+
+        app.settings_ui.php.project.debug.resolve_breakpoints = true;
+        app.settings_ui.php.project.debug.notify_not_paused = true;
+        let commands = drive_until_finished(&mut app, scripted_engine(port, &uri, None, ""));
+        assert!(feature(&commands).ends_with("-v 1"), "{commands:?}");
+        settle(&mut app);
+        assert!(
+            app.status
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("without being paused")),
+            "{:?}",
+            app.status
+        );
+        app.toggle_php_listening();
+        let _ = std::fs::remove_dir_all(&dir.0);
+    }
+
+    /// A real `php -S` web request with Xdebug: `PHP_IDE_CONFIG
+    /// serverName=web` matches the configured server, its path mappings turn
+    /// the document root into the project and the breakpoint in the project
+    /// file stops the request.
+    #[test]
+    fn php_web_server_request_matches_the_server_by_name_and_maps_paths() {
+        let Some(php) = php_with_xdebug() else {
+            return;
+        };
+        let dir = crate::run_context::tests::ScratchDir::new("php-server-match");
+        let local = dir.0.join("index.php");
+        let source = "<?php\n$greeting = 'hi';\n$answer = strlen($greeting) + 40;\necho $answer;\n";
+        std::fs::write(&local, source).unwrap();
+        let docroot = tempfile::tempdir().unwrap();
+        std::fs::write(docroot.path().join("index.php"), source).unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(&dir.0);
+        app.settings_ui.php.ensure_loaded(Some(&dir.0));
+        app.settings_ui.php.project.debug.xdebug_ports = vec![0];
+        app.settings_ui.php.project.debug.break_at_first_line = false;
+        app.settings_ui.php.project.servers.push(PhpServer {
+            name: "web".into(),
+            host: "127.0.0.1".into(),
+            port: 0,
+            use_path_mappings: true,
+            mappings: vec![(
+                rustphp_project::php::project_settings::PROJECT_DIR_MACRO.into(),
+                docroot.path().to_string_lossy().into_owned(),
+            )],
+            ..Default::default()
+        });
+        app.breakpoints.toggle(&local, 3);
+        let port = app.ensure_php_listening().unwrap();
+        let web_port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut args: Vec<String> = Vec::new();
+        if let Some(extension) = xdebug_extension_to_load(&php) {
+            args.push(format!("-dzend_extension={extension}"));
+        }
+        args.extend([
+            "-dxdebug.mode=debug".into(),
+            "-dxdebug.start_with_request=trigger".into(),
+            "-dxdebug.client_host=127.0.0.1".into(),
+            format!("-dxdebug.client_port={port}"),
+            "-S".into(),
+            format!("127.0.0.1:{web_port}"),
+            "-t".into(),
+            docroot.path().to_string_lossy().into_owned(),
+        ]);
+        let mut server = std::process::Command::new(&php)
+            .args(&args)
+            .env("PHP_IDE_CONFIG", "serverName=web")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let start = std::time::Instant::now();
+        while std::net::TcpStream::connect(("127.0.0.1", web_port)).is_err() {
+            assert!(start.elapsed().as_secs() < 20, "php -S did not start");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // The request blocks while the session is paused: send it aside.
+        let request = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", web_port)).unwrap();
+            write!(
+                stream,
+                "GET /index.php?XDEBUG_TRIGGER=1 HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n"
+            )
+            .unwrap();
+            let mut body = String::new();
+            let _ = stream.read_to_string(&mut body);
+            body
+        });
+        let ctx = egui::Context::default();
+        let start = std::time::Instant::now();
+        loop {
+            assert!(
+                start.elapsed().as_secs() < 30,
+                "no stop: status {:?}, incoming {}",
+                app.status,
+                app.php_debug.incoming.len()
+            );
+            app.poll_php_debug(&ctx);
+            if let Some(session) = app.debug.as_mut() {
+                session.poll();
+                if session.is_stopped() && !session.frames.is_empty() {
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let session = app.debug.as_mut().unwrap();
+        assert_eq!(session.config.name, "web");
+        assert_eq!(session.frames[0].line, 3);
+        assert_eq!(session.frames[0].path.as_deref(), Some(local.as_path()));
+        assert!(
+            app.php_debug.incoming.is_empty(),
+            "no dialog for a known server"
+        );
+        session.continue_();
+        let body = request.join().unwrap();
+        assert!(body.ends_with("42"), "{body:?}");
+        app.toggle_php_listening();
+        let _ = server.kill();
+        let _ = server.wait();
+        let _ = std::fs::remove_dir_all(&dir.0);
+    }
+
+    /// `RUSTPHP_DOCKER_TESTS=1` with an image that has Xdebug enabled
+    /// (`RUSTPHP_XDEBUG_IMAGE`, default `rustphp-xdebug:8.3` built from
+    /// `php:8.3-cli` + `pecl install xdebug`): Debug of a PHP Script through
+    /// the Docker interpreter reaches the listener on `host.docker.internal`
+    /// and stops at the breakpoint with the container path mapped back.
+    #[test]
+    fn docker_debug_php_script_stops_at_a_mapped_breakpoint() {
+        use rustphp_project::php::{
+            project_store_path, DockerTarget, PhpInterpreter, PhpInterpreterList, PhpTarget,
+        };
+        if std::env::var_os("RUSTPHP_DOCKER_TESTS").is_none() {
+            return;
+        }
+        let image = std::env::var("RUSTPHP_XDEBUG_IMAGE")
+            .unwrap_or_else(|_| "rustphp-xdebug:8.3".to_string());
+        let present = std::process::Command::new("docker")
+            .args(["image", "inspect", &image])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !present {
+            eprintln!("SKIP Docker Xdebug: image {image} is not available");
+            return;
+        }
+        let dir = crate::run_context::tests::ScratchDir::new("php-docker-debug");
+        let script = dir.0.join("calc.php");
+        std::fs::write(
+            &script,
+            "<?php\nfunction add($a, $b) {\n    $sum = $a + $b;\n    return $sum;\n}\necho add(2, 3), \"\\n\";\n",
+        )
+        .unwrap();
+        let name = "Docker Xdebug";
+        PhpInterpreterList {
+            interpreters: vec![PhpInterpreter::remote(
+                name,
+                PhpTarget::Docker(DockerTarget {
+                    image,
+                    ..Default::default()
+                }),
+                "php",
+            )],
+        }
+        .save(&project_store_path(&dir.0))
+        .unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(&dir.0);
+        app.settings_ui.php.ensure_loaded(Some(&dir.0));
+        app.settings_ui.php.project.debug.xdebug_ports = vec![0];
+        app.settings_ui.php.project.debug.accept_external = true;
+        app.breakpoints.toggle(&script, 4);
+        let mut cfg = rustphp_run::php::script_config(&script);
+        cfg.type_options.as_mut().unwrap().php.interpreter_id = name.into();
+        assert!(app.launch_php_debug(&cfg));
+        assert!(app.php_debug.is_listening(), "{:?}", app.status);
+        let ctx = egui::Context::default();
+        let start = std::time::Instant::now();
+        let mut requested = false;
+        loop {
+            assert!(
+                start.elapsed().as_secs() < 120,
+                "no stop: status {:?}, debug {:?}, run output {:?}",
+                app.status,
+                app.debug.as_ref().map(|d| d.state.clone()),
+                app.run_panel
+                    .sessions
+                    .iter()
+                    .map(|s| (s.command_line.clone(), s.console.text()))
+                    .collect::<Vec<_>>()
+            );
+            app.poll_php_debug(&ctx);
+            for session in &mut app.run_panel.sessions {
+                session.poll();
+            }
+            if let Some(session) = app.debug.as_mut() {
+                session.poll();
+                if session.is_stopped() && !session.frames.is_empty() && !session.scopes.is_empty()
+                {
+                    let reference = session.scopes[0].variables_reference;
+                    if !requested {
+                        session.request_variables(reference);
+                        requested = true;
+                    }
+                    if let Some(vars) = session.variables.get(&reference) {
+                        assert!(
+                            vars.iter().any(|v| v.name == "$sum" && v.value == "5"),
+                            "{vars:?}"
+                        );
+                        break;
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let session = app.debug.as_mut().unwrap();
+        assert_eq!(session.frames[0].name, "add");
+        assert_eq!(session.frames[0].line, 4);
+        assert_eq!(
+            session.frames[0].path.as_deref(),
+            Some(script.as_path()),
+            "container path mapped back to the project"
+        );
+        session.stop();
+        app.toggle_php_listening();
+        for session in &mut app.run_panel.sessions {
+            session.stop();
+        }
         let _ = std::fs::remove_dir_all(&dir.0);
     }
 }
