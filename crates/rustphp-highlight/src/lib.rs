@@ -10,9 +10,11 @@
 //! by language name.
 
 mod bundled_extra;
+mod general_keys;
 mod php_keys;
 mod python_defaults;
 mod python_keys;
+pub use general_keys::{general_attribute_key, general_attribute_tag, GENERAL_ATTRIBUTE_KEYS};
 pub use php_keys::{
     php_attribute_page, php_attribute_tag, php_background_only, PhpSchemePage,
     PHP_ATTRIBUTE_ALIASES, PHP_ATTRIBUTE_KEYS, PHP_REFERENCE_ATTRIBUTE_KEYS,
@@ -152,6 +154,12 @@ pub enum HighlightTag {
     Rainbow6,
     /// Unused imports and local variables (grayed out instead of underlined).
     Unused,
+    /// Uses of deprecated symbols (struck through), `DEPRECATED_ATTRIBUTES`.
+    Deprecated,
+    /// Unresolved references, `WRONG_REFERENCES_ATTRIBUTES`.
+    UnknownSymbol,
+    /// Warning-level background overlay (`@internal` usages), `WARNING_ATTRIBUTES`.
+    Warning,
     // PHP attributes (rustphp `PHP_*` keys, see [`PHP_ATTRIBUTE_KEYS`]).
     // Each falls back to the generic tag rustphp inherits from.
     PhpKeyword,

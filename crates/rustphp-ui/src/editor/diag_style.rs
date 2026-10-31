@@ -1,7 +1,14 @@
-//! How problems look in the editor, after PyCharm's text attributes: unused
-//! imports and local variables are grayed out with no underline, uses of
-//! deprecated APIs are struck through, and every other problem gets a wavy
-//! underline in its severity's color.
+//! How problems look in the editor, after PyCharm's and rustphp's text
+//! attributes: unused imports and local variables are grayed out with no
+//! underline (`NOT_USED_ELEMENT_ATTRIBUTES`), uses of deprecated APIs are
+//! struck through (`DEPRECATED_ATTRIBUTES`), unresolved PHP symbols are
+//! colored like `WRONG_REFERENCES_ATTRIBUTES`, `@internal` usages carry the
+//! `WARNING_ATTRIBUTES` background under their lexical color, and every
+//! other problem gets a wavy underline in its severity's color.
+//!
+//! Only the native engines drive these attributes: findings of external
+//! annotators and language servers carry a `tool:` prefixed code and are
+//! never promoted to semantic highlighting.
 
 use rustphp_core::{Diagnostic, TextRange};
 use rustphp_highlight::{HighlightTag, Span};
@@ -13,11 +20,21 @@ pub enum Look {
     Wave,
     /// Gray text ([`HighlightTag::Unused`]), no underline.
     Unused,
-    /// A line through the text.
+    /// A line through the text ([`HighlightTag::Deprecated`]), no underline.
     StrikeOut,
+    /// An `@internal` symbol used outside its package: the warning wave plus
+    /// the [`HighlightTag::Warning`] background.
+    Internal,
+    /// An undefined PHP symbol: the error wave plus
+    /// [`HighlightTag::UnknownSymbol`] text.
+    Unresolved,
 }
 
 pub fn look(d: &Diagnostic) -> Look {
+    // `tool:code` findings come from quality tools or language servers.
+    if d.code.contains(':') {
+        return Look::Wave;
+    }
     match d.code.as_str() {
         "PyUnusedImports" | "PyUnusedLocal" => Look::Unused,
         // Unused symbols are greyed; deprecated and removed ones struck through.
@@ -31,7 +48,36 @@ pub fn look(d: &Diagnostic) -> Look {
         "PyDeprecation" | "PhpDeprecationInspection" | "PhpRemovedFunctionInspection" => {
             Look::StrikeOut
         }
+        "PhpInternalEntityUsedInspection" => Look::Internal,
+        "PhpUndefinedVariableInspection"
+        | "PhpUndefinedFunctionInspection"
+        | "PhpUndefinedClassInspection"
+        | "PhpUndefinedClassInPhpDocInspection"
+        | "PhpUndefinedMethodInspection"
+        | "PhpUndefinedFieldInspection"
+        | "PhpUndefinedConstantInspection"
+        | "PhpUndefinedNamespaceInspection"
+        | "PhpUndefinedGotoLabelInspection" => Look::Unresolved,
         _ => Look::Wave,
+    }
+}
+
+/// The text attribute that replaces the lexical one for a problem's text
+/// (`None`: the lexical color stays).
+pub fn semantic_tag(look: Look) -> Option<HighlightTag> {
+    match look {
+        Look::Unused => Some(HighlightTag::Unused),
+        Look::StrikeOut => Some(HighlightTag::Deprecated),
+        Look::Unresolved => Some(HighlightTag::UnknownSymbol),
+        Look::Internal | Look::Wave => None,
+    }
+}
+
+/// The background attribute layered under a problem's lexical color.
+pub fn overlay_tag(look: Look) -> Option<HighlightTag> {
+    match look {
+        Look::Internal => Some(HighlightTag::Warning),
+        _ => None,
     }
 }
 
@@ -46,81 +92,176 @@ pub fn messages_at(diags: &[Diagnostic], offset: rustphp_core::TextSize) -> Vec<
         .collect()
 }
 
-/// The text to gray out, sorted and disjoint: unused locals, and unused
-/// imports widened to their alias (`path as p`) or, when no name of the
-/// statement is used, to the whole `import` statement.
-pub fn unused_ranges(diags: &[Diagnostic], parse: &Parse) -> Vec<TextRange> {
-    let root = parse.syntax_node();
-    let end = root.text_range().end();
+/// The text whose attribute an inspection replaces, sorted and disjoint
+/// (the earlier problem wins where two overlap): unused locals, unused
+/// Python imports widened to their alias (`path as p`) or, when no name of
+/// the statement is used, to the whole `import` statement (`parse` is the
+/// Python tree; PHP ranges are used as reported), deprecated and
+/// unresolved symbols.
+pub fn semantic_ranges(
+    diags: &[Diagnostic],
+    parse: Option<&Parse>,
+) -> Vec<(TextRange, HighlightTag)> {
+    let root = parse.map(|parse| parse.syntax_node());
+    let end = root.as_ref().map(|root| root.text_range().end());
     let unused_imports: Vec<TextRange> = diags
         .iter()
         .filter(|d| d.code == "PyUnusedImports")
         .map(|d| d.range)
         .collect();
-    let mut ranges: Vec<TextRange> = Vec::new();
+    let mut ranges: Vec<(TextRange, HighlightTag)> = Vec::new();
     for d in diags
         .iter()
-        .filter(|d| look(d) == Look::Unused && d.range.end() <= end)
+        .filter(|d| end.is_none_or(|end| d.range.end() <= end))
     {
+        let Some(tag) = semantic_tag(look(d)) else {
+            continue;
+        };
         let mut range = d.range;
         if d.code == "PyUnusedImports" {
-            let node = match root.covering_element(d.range) {
-                NodeOrToken::Node(n) => Some(n),
-                NodeOrToken::Token(t) => t.parent(),
-            };
-            if let Some(alias) =
-                node.and_then(|n| n.ancestors().find(|a| a.kind() == SyntaxKind::IMPORT_ALIAS))
-            {
-                range = alias.text_range();
-                if let Some(stmt) = alias.parent().filter(|p| {
-                    matches!(
-                        p.kind(),
-                        SyntaxKind::IMPORT_STMT | SyntaxKind::IMPORT_FROM_STMT
-                    )
-                }) {
-                    let all_unused = stmt
-                        .children()
-                        .filter(|c| c.kind() == SyntaxKind::IMPORT_ALIAS)
-                        .all(|a| {
-                            unused_imports
-                                .iter()
-                                .any(|r| a.text_range().contains_range(*r))
-                        });
-                    if all_unused {
-                        range = stmt.text_range();
+            if let Some(root) = &root {
+                let node = match root.covering_element(d.range) {
+                    NodeOrToken::Node(n) => Some(n),
+                    NodeOrToken::Token(t) => t.parent(),
+                };
+                if let Some(alias) =
+                    node.and_then(|n| n.ancestors().find(|a| a.kind() == SyntaxKind::IMPORT_ALIAS))
+                {
+                    range = alias.text_range();
+                    if let Some(stmt) = alias.parent().filter(|p| {
+                        matches!(
+                            p.kind(),
+                            SyntaxKind::IMPORT_STMT | SyntaxKind::IMPORT_FROM_STMT
+                        )
+                    }) {
+                        let all_unused = stmt
+                            .children()
+                            .filter(|c| c.kind() == SyntaxKind::IMPORT_ALIAS)
+                            .all(|a| {
+                                unused_imports
+                                    .iter()
+                                    .any(|r| a.text_range().contains_range(*r))
+                            });
+                        if all_unused {
+                            range = stmt.text_range();
+                        }
                     }
                 }
             }
         }
-        ranges.push(range);
+        if !range.is_empty() {
+            ranges.push((range, tag));
+        }
     }
-    ranges.sort_by_key(|r| r.start());
-    let mut merged: Vec<TextRange> = Vec::with_capacity(ranges.len());
-    for r in ranges {
+    disjoint(ranges)
+}
+
+/// `ranges` sorted by start with overlaps resolved: same-tag neighbours
+/// merge, otherwise the earlier range keeps its text.
+fn disjoint(mut ranges: Vec<(TextRange, HighlightTag)>) -> Vec<(TextRange, HighlightTag)> {
+    ranges.sort_by_key(|(r, _)| (r.start(), r.end()));
+    let mut merged: Vec<(TextRange, HighlightTag)> = Vec::with_capacity(ranges.len());
+    for (r, tag) in ranges {
         match merged.last_mut() {
-            Some(last) if r.start() <= last.end() => *last = last.cover(r),
-            _ => merged.push(r),
+            Some((last, last_tag)) if r.start() < last.end() => {
+                if *last_tag == tag {
+                    *last = last.cover(r);
+                } else if r.end() > last.end() {
+                    let rest = TextRange::new(last.end(), r.end());
+                    merged.push((rest, tag));
+                }
+            }
+            Some((last, last_tag)) if r.start() == last.end() && *last_tag == tag => {
+                *last = last.cover(r);
+            }
+            _ => merged.push((r, tag)),
         }
     }
     merged
 }
 
+/// The text to gray out, sorted and disjoint (see [`semantic_ranges`]).
+pub fn unused_ranges(diags: &[Diagnostic], parse: &Parse) -> Vec<TextRange> {
+    semantic_ranges(diags, Some(parse))
+        .into_iter()
+        .filter(|(_, tag)| *tag == HighlightTag::Unused)
+        .map(|(range, _)| range)
+        .collect()
+}
+
+/// Background overlays (sorted, disjoint) that keep the lexical foreground.
+pub fn overlay_ranges(diags: &[Diagnostic]) -> Vec<(TextRange, HighlightTag)> {
+    disjoint(
+        diags
+            .iter()
+            .filter(|d| !d.range.is_empty())
+            .filter_map(|d| overlay_tag(look(d)).map(|tag| (d.range, tag)))
+            .collect(),
+    )
+}
+
+/// The overlay tag covering `offset`, if any (`overlays` sorted, disjoint).
+pub fn overlay_at(
+    overlays: &[(TextRange, HighlightTag)],
+    offset: rustphp_core::TextSize,
+) -> Option<HighlightTag> {
+    let i = overlays.partition_point(|(r, _)| r.end() <= offset);
+    overlays
+        .get(i)
+        .filter(|(r, _)| r.start() <= offset)
+        .map(|(_, tag)| *tag)
+}
+
+/// `range` cut at every overlay boundary inside it, each piece with its
+/// overlay tag (`overlays` sorted, disjoint).
+pub fn overlay_segments(
+    overlays: &[(TextRange, HighlightTag)],
+    range: TextRange,
+) -> Vec<(TextRange, Option<HighlightTag>)> {
+    let mut cuts = vec![range.start(), range.end()];
+    let first = overlays.partition_point(|(r, _)| r.end() <= range.start());
+    for (r, _) in overlays[first..]
+        .iter()
+        .take_while(|(r, _)| r.start() < range.end())
+    {
+        cuts.push(r.start().max(range.start()));
+        cuts.push(r.end().min(range.end()));
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts.windows(2)
+        .map(|pair| {
+            (
+                TextRange::new(pair[0], pair[1]),
+                overlay_at(overlays, pair[0]),
+            )
+        })
+        .collect()
+}
+
 /// `spans` with the (sorted, disjoint) `ranges` re-tagged as
 /// [`HighlightTag::Unused`].
 pub fn with_unused(spans: Vec<Span>, ranges: &[TextRange]) -> Vec<Span> {
+    let ranges: Vec<(TextRange, HighlightTag)> =
+        ranges.iter().map(|r| (*r, HighlightTag::Unused)).collect();
+    with_semantic(spans, &ranges)
+}
+
+/// `spans` with each of the (sorted, disjoint) `ranges` re-tagged.
+pub fn with_semantic(spans: Vec<Span>, ranges: &[(TextRange, HighlightTag)]) -> Vec<Span> {
     if ranges.is_empty() {
         return spans;
     }
     let mut out = Vec::with_capacity(spans.len() + ranges.len() * 2);
     let mut first = 0;
     for s in spans {
-        while first < ranges.len() && ranges[first].end() <= s.range.start() {
+        while first < ranges.len() && ranges[first].0.end() <= s.range.start() {
             first += 1;
         }
         let mut cursor = s.range.start();
-        for r in ranges[first..]
+        for (r, _) in ranges[first..]
             .iter()
-            .take_while(|r| r.start() < s.range.end())
+            .take_while(|(r, _)| r.start() < s.range.end())
         {
             if r.start() > cursor {
                 out.push(Span {
@@ -137,9 +278,9 @@ pub fn with_unused(spans: Vec<Span>, ranges: &[TextRange]) -> Vec<Span> {
             });
         }
     }
-    out.extend(ranges.iter().map(|r| Span {
+    out.extend(ranges.iter().map(|(r, tag)| Span {
         range: *r,
-        tag: HighlightTag::Unused,
+        tag: *tag,
     }));
     out.sort_by_key(|s| s.range.start());
     out
@@ -227,7 +368,11 @@ mod tests {
         );
         assert_eq!(
             look(&diag(src, "$x", 2, "PhpUndefinedVariableInspection")),
-            Look::Wave
+            Look::Unresolved
+        );
+        assert_eq!(
+            look(&diag(src, "$x", 2, "PhpInternalEntityUsedInspection")),
+            Look::Internal
         );
     }
 
@@ -289,5 +434,164 @@ mod rustphp_deprecation_tests {
                 .iter()
                 .any(|s| s.contains("Use modern"))
         );
+    }
+}
+
+#[cfg(test)]
+mod php_semantic_tests {
+    use super::*;
+    use rustphp_semantic::php::{MemorySource, PhpDb};
+    use std::{path::Path, sync::Arc};
+
+    const USE_PHP: &str = "<?php\nuse App\\Unused;\nuse Acme\\Lib\\Thing;\n\nfunction run(): void\n{\n    $x = 1;\n    legacy();\n    new Thing();\n    missing_fn();\n}\n";
+
+    fn fixture() -> (Vec<Diagnostic>, Vec<Span>) {
+        let source = MemorySource::new();
+        source.insert(
+            "/project/vendor/acme/lib/src/Thing.php",
+            "<?php\nnamespace Acme\\Lib;\n/** @internal */\nclass Thing {}\n",
+        );
+        source.insert(
+            "/project/src/api.php",
+            "<?php\n/** @deprecated use modern() */\nfunction legacy(): void {}\nfunction modern(): void {}\n",
+        );
+        source.insert(
+            "/project/src/Unused.php",
+            "<?php\nnamespace App;\nclass Unused {}\n",
+        );
+        source.insert("/project/src/use.php", USE_PHP);
+        let db = PhpDb::new(Arc::new(source));
+        let diagnostics: Vec<Diagnostic> =
+            rustphp_analysis::php::inspect(&db, Path::new("/project/src/use.php"))
+                .into_iter()
+                .map(|p| p.diagnostic)
+                .collect();
+        (diagnostics, rustphp_highlight::highlight_php(USE_PHP))
+    }
+
+    fn tagged(spans: &[Span], tag: HighlightTag) -> Vec<&'static str> {
+        spans
+            .iter()
+            .filter(|s| s.tag == tag)
+            .map(|s| &USE_PHP[s.range])
+            .collect()
+    }
+
+    #[test]
+    fn native_inspections_drive_unused_deprecated_internal_and_unknown_attributes() {
+        let (diagnostics, lexical) = fixture();
+        let codes: Vec<&str> = diagnostics.iter().map(|d| d.code.as_str()).collect();
+        for code in [
+            "PhpUnusedAliasInspection",
+            "PhpUnusedLocalVariableInspection",
+            "PhpDeprecationInspection",
+            "PhpInternalEntityUsedInspection",
+            "PhpUndefinedFunctionInspection",
+        ] {
+            assert!(codes.contains(&code), "{code} missing from {codes:?}");
+        }
+        let ranges = semantic_ranges(&diagnostics, None);
+        let spans = with_semantic(lexical.clone(), &ranges);
+        assert_eq!(
+            tagged(&spans, HighlightTag::Unused),
+            vec!["App\\Unused", "$x"]
+        );
+        assert_eq!(tagged(&spans, HighlightTag::Deprecated), vec!["legacy"]);
+        assert_eq!(
+            tagged(&spans, HighlightTag::UnknownSymbol),
+            vec!["missing_fn"]
+        );
+        // The `@internal` class keeps its lexical color under the warning background.
+        assert!(tagged(&spans, HighlightTag::Warning).is_empty());
+        let overlays = overlay_ranges(&diagnostics);
+        let internal: Vec<&str> = overlays
+            .iter()
+            .map(|(r, tag)| {
+                assert_eq!(*tag, HighlightTag::Warning);
+                &USE_PHP[*r]
+            })
+            .collect();
+        assert!(internal.contains(&"Thing"), "{internal:?}");
+        let thing = USE_PHP.rfind("Thing").unwrap() as u32;
+        assert!(spans
+            .iter()
+            .any(|s| { s.range.start() == thing.into() && s.tag == HighlightTag::PhpClass }));
+        assert_eq!(
+            overlay_at(&overlays, (thing + 1).into()),
+            Some(HighlightTag::Warning)
+        );
+        assert_eq!(overlay_at(&overlays, 0.into()), None);
+        // Every re-tagged span still tiles the lexical text without gaps or overlaps.
+        for pair in spans.windows(2) {
+            assert!(pair[0].range.end() <= pair[1].range.start(), "{pair:?}");
+        }
+        let lexical_len: u32 = lexical.iter().map(|s| u32::from(s.range.len())).sum();
+        let painted_len: u32 = spans.iter().map(|s| u32::from(s.range.len())).sum();
+        assert!(painted_len >= lexical_len);
+    }
+
+    #[test]
+    fn external_findings_never_become_semantic_attributes() {
+        let (diagnostics, _) = fixture();
+        let mut external: Vec<Diagnostic> = diagnostics
+            .iter()
+            .map(|d| {
+                let mut d = d.clone();
+                d.code = format!("intelephense:{}", d.code).into();
+                d
+            })
+            .collect();
+        assert!(external.iter().all(|d| look(d) == Look::Wave));
+        assert!(semantic_ranges(&external, None).is_empty());
+        assert!(overlay_ranges(&external).is_empty());
+        external.push(Diagnostic::new(
+            TextRange::new(6.into(), 9.into()),
+            rustphp_core::Severity::Warning,
+            "phpstan:PhpUnusedAliasInspection",
+            "",
+        ));
+        assert!(semantic_ranges(&external, None).is_empty());
+    }
+
+    #[test]
+    fn overlapping_attributes_stay_disjoint_and_segments_follow_overlays() {
+        let r = |a: u32, b: u32| TextRange::new(a.into(), b.into());
+        let got = disjoint(vec![
+            (r(10, 20), HighlightTag::Deprecated),
+            (r(0, 5), HighlightTag::Unused),
+            (r(15, 25), HighlightTag::UnknownSymbol),
+            (r(5, 8), HighlightTag::Unused),
+            (r(30, 32), HighlightTag::Unused),
+            (r(31, 33), HighlightTag::Unused),
+        ]);
+        assert_eq!(
+            got,
+            vec![
+                (r(0, 8), HighlightTag::Unused),
+                (r(10, 20), HighlightTag::Deprecated),
+                (r(20, 25), HighlightTag::UnknownSymbol),
+                (r(30, 33), HighlightTag::Unused),
+            ]
+        );
+        let overlays = vec![
+            (r(4, 8), HighlightTag::Warning),
+            (r(12, 14), HighlightTag::Warning),
+        ];
+        assert_eq!(
+            overlay_segments(&overlays, r(2, 13)),
+            vec![
+                (r(2, 4), None),
+                (r(4, 8), Some(HighlightTag::Warning)),
+                (r(8, 12), None),
+                (r(12, 13), Some(HighlightTag::Warning)),
+            ]
+        );
+        assert_eq!(
+            overlay_segments(&overlays, r(20, 24)),
+            vec![(r(20, 24), None)]
+        );
+        assert_eq!(semantic_tag(Look::Internal), None);
+        assert_eq!(overlay_tag(Look::Internal), Some(HighlightTag::Warning));
+        assert_eq!(overlay_tag(Look::Unresolved), None);
     }
 }

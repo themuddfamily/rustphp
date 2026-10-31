@@ -1017,6 +1017,7 @@ fn user_scheme_names() -> Vec<String> {
 pub(super) fn tag_label(tag: HighlightTag) -> String {
     if let Some((_, _, name)) = rustphp_highlight::PHP_ATTRIBUTE_KEYS
         .iter()
+        .chain(rustphp_highlight::GENERAL_ATTRIBUTE_KEYS)
         .find(|(_, t, _)| *t == tag)
     {
         return name.replace("//", " › ");
