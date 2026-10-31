@@ -13,6 +13,7 @@ pub mod proxy;
 pub mod routing;
 pub mod templates;
 pub mod zend;
+pub mod zend_web;
 pub mod zeroconf;
 
 pub use backend::{DbgpBackend, DbgpOptions, DebugBackend};

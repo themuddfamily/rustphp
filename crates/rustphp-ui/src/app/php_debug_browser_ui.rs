@@ -33,6 +33,15 @@ impl BrowserHelperUi {
         spec.target = self.web_url.trim().to_string();
         zend_web_page_url(&spec, &self.client_host, port)
     }
+
+    /// "Generate toolbar cookie": the `ZendDebuggerCookie` the Zend browser
+    /// toolbar would set for the reachable IDE host and listener port.
+    fn generate_zend_cookie(&mut self, port: u16) -> Result<(), String> {
+        let trigger = rustphp_debug::php::zend_web::ZendTrigger::new(&self.client_host, port)?;
+        self.cookie_name = rustphp_debug::php::zend_web::COOKIE_NAME.into();
+        self.cookie_value = trigger.cookie_value();
+        Ok(())
+    }
 }
 
 impl IdeApp {
@@ -65,7 +74,7 @@ impl IdeApp {
                     ui.selectable_value(&mut self.php_browser_helper.zend, true, "Zend Debugger");
                 });
                 if self.php_browser_helper.zend {
-                    ui.label(crate::i18n::tr_static("Zend toolbar cookies vary by version. Copy the exact cookie name and value from your toolbar; RustPHP does not guess either value."));
+                    ui.label(crate::i18n::tr_static("The Zend browser toolbar sets a ZendDebuggerCookie carrying the start_debug parameters. Generate it for this IDE, or paste the exact name and value from your toolbar when its version differs."));
                     ui.horizontal(|ui| {
                         ui.label(crate::i18n::tr_static("Toolbar cookie name:"));
                         ui.text_edit_singleline(&mut self.php_browser_helper.cookie_name);
@@ -74,6 +83,15 @@ impl IdeApp {
                         ui.label(crate::i18n::tr_static("Toolbar cookie value:"));
                         ui.text_edit_singleline(&mut self.php_browser_helper.cookie_value);
                     });
+                    if ui
+                        .add_enabled(zend_port != 0, egui::Button::new(crate::i18n::tr_static("Generate toolbar cookie")))
+                        .on_hover_text(crate::i18n::tr_static("start_debug=1&debug_host=<reachable IDE host>&debug_port=<Zend listener port>&debug_stop=1"))
+                        .clicked()
+                    {
+                        if let Err(error) = self.php_browser_helper.generate_zend_cookie(zend_port) {
+                            status = Some(error);
+                        }
+                    }
                     ui.separator();
                     ui.label(crate::i18n::tr_static("Alternatively, debug one web page using Zend's start_debug query. The IDE address must be reachable from that web server (127.0.0.1 only for a local server)."));
                     ui.horizontal(|ui| {
@@ -201,5 +219,27 @@ mod tests {
         assert!(helper.bookmarklets[0].1.contains("captured%2Fvalue"));
         assert!(!helper.bookmarklets[0].1.contains("XDEBUG_TRIGGER"));
         assert!(state.zend_url(0).is_err());
+    }
+
+    #[test]
+    fn generated_zend_cookie_matches_the_web_trigger() {
+        let mut state = BrowserHelperUi {
+            zend: true,
+            client_host: "10.0.0.5".into(),
+            ..Default::default()
+        };
+        state.generate_zend_cookie(10137).unwrap();
+        assert_eq!(state.cookie_name, "ZendDebuggerCookie");
+        assert_eq!(
+            state.cookie_value,
+            "start_debug=1&debug_host=10.0.0.5&debug_port=10137&debug_stop=1"
+        );
+        let helper = state.helper().unwrap();
+        assert!(helper.bookmarklets[0]
+            .1
+            .contains("\"ZendDebuggerCookie\"+'='+\"start_debug=1&debug_host=10.0.0.5&debug_port=10137&debug_stop=1\""));
+        state.client_host = "bad host".into();
+        assert!(state.generate_zend_cookie(10137).is_err());
+        assert!(state.generate_zend_cookie(0).is_err());
     }
 }

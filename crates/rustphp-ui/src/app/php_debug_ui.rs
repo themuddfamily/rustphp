@@ -168,9 +168,23 @@ impl IdeApp {
             // Remote Debug configurations wait only while listening.
             self.php_debug.launches.retain(|l| l.run_session.is_some());
             self.set_status(tr_static("Stopped listening for PHP debug connections"));
+            // A DBGp proxy registration would forward to the closed port.
+            self.release_php_proxy_registration();
         } else if let Some(port) = self.ensure_php_listening() {
+            let proxy = self
+                .php_proxy
+                .registered
+                .as_ref()
+                .filter(|registration| registration.ide_port == port)
+                .map(|registration| {
+                    format!(
+                        "; the DBGp proxy {} forwards IDE key '{}'",
+                        registration.proxy, registration.idekey
+                    )
+                })
+                .unwrap_or_default();
             self.set_status(format!(
-                "{} ({port})",
+                "{} ({port}){proxy}",
                 tr_static("Listening for PHP debug connections")
             ));
         }
@@ -213,6 +227,7 @@ impl IdeApp {
 
     /// Per frame: accept connections, watch launches and finished sessions.
     pub(super) fn poll_php_debug(&mut self, ctx: &egui::Context) {
+        self.poll_php_proxy();
         let mut accepted = Vec::new();
         if let Some(listener) = &self.php_debug.listener {
             while let Some(incoming) = listener.try_next() {
@@ -477,21 +492,34 @@ impl IdeApp {
         let root = self.project_root();
         let script = backend.script.clone();
         let uri_for_launch = rustphp_debug::php::mapping::path_to_uri(&script);
-        let candidates: Vec<_> = self
+        // A web trigger / toolbar cookie with the launch's `debug_session_id`
+        // names its configuration outright, like an Xdebug IDE key.
+        let session_id = backend.session_id().map(str::to_string);
+        let by_session: Vec<_> = self
             .php_debug
             .launches
             .iter()
             .enumerate()
-            .filter(|(_, launch)| {
-                let zend = launch
-                    .config
-                    .env
-                    .get("RUSTPHP_DEBUG_KIND")
-                    .is_some_and(|kind| kind == "\"ZendDebugger\"");
-                let local = PathMapper::new(launch.mappings.clone()).to_local(&uri_for_launch);
-                zend && local.is_some_and(|path| path.starts_with(&root))
-            })
+            .filter(|(_, launch)| session_id.as_deref().is_some_and(|id| launch.key == id))
             .collect();
+        let candidates: Vec<_> = if by_session.is_empty() {
+            self.php_debug
+                .launches
+                .iter()
+                .enumerate()
+                .filter(|(_, launch)| {
+                    let zend = launch
+                        .config
+                        .env
+                        .get("RUSTPHP_DEBUG_KIND")
+                        .is_some_and(|kind| kind == "\"ZendDebugger\"");
+                    let local = PathMapper::new(launch.mappings.clone()).to_local(&uri_for_launch);
+                    zend && local.is_some_and(|path| path.starts_with(&root))
+                })
+                .collect()
+        } else {
+            by_session
+        };
         if candidates.len() == 1 {
             let (index, launch) = candidates[0];
             let mappings = launch.mappings.clone();
@@ -837,6 +865,30 @@ impl IdeApp {
     /// (the URL carries `XDEBUG_SESSION_START`).
     pub(super) fn prepare_php_web_debug(&mut self) -> Option<u16> {
         self.ensure_php_listening()
+    }
+
+    /// A Zend web request started with `debug_session_id`: the session the
+    /// engine opens for it is named after `cfg` and uses `mappings`.
+    pub(super) fn expect_zend_web_session(
+        &mut self,
+        session_id: &str,
+        cfg: &RunConfig,
+        mappings: Vec<PathMapping>,
+    ) {
+        let mut config = cfg.clone();
+        config
+            .env
+            .insert("RUSTPHP_DEBUG_KIND".into(), "\"ZendDebugger\"".into());
+        self.php_debug.launches.retain(|l| l.key != session_id);
+        self.php_debug.launches.push(PhpLaunch {
+            key: session_id.to_string(),
+            name: cfg.name.clone(),
+            config,
+            mappings,
+            run_session: None,
+            test_run: false,
+            connections: 0,
+        });
     }
 
     /// "Incoming Connection From Xdebug".

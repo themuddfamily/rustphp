@@ -30,6 +30,7 @@ use super::backend::{
 };
 use super::dbgp::Property;
 use super::mapping::PathMapper;
+use super::zend_web;
 
 /// Default Zend Debugger port.
 pub const ZEND_PORT: u16 = 10137;
@@ -504,6 +505,10 @@ pub struct ZendBackend {
     ended: bool,
     /// The URL / script of the session (from the session-started message).
     pub script: String,
+    /// The request query of the session-started message and what it says
+    /// about the web trigger (`debug_session_id`, `original_url`, …).
+    pub query: String,
+    pub request: zend_web::ZendRequest,
 }
 
 impl ZendBackend {
@@ -528,6 +533,8 @@ impl ZendBackend {
         let mut fields = Reader::new(&payload);
         let _file = fields.string();
         let uri = fields.string().unwrap_or_default();
+        let query = fields.string().unwrap_or_default();
+        let request = zend_web::parse_query(&query);
         let mut backend = ZendBackend {
             stream,
             incoming: rx,
@@ -551,6 +558,8 @@ impl ZendBackend {
             pause_requested: false,
             ended: false,
             script: uri,
+            query,
+            request,
         };
         let (_, response) = backend.request(
             msg::SET_PROTOCOL_REQUEST,
@@ -567,6 +576,12 @@ impl ZendBackend {
     /// Path mappings, once the IDE knows which server the script runs on.
     pub fn set_mapper(&mut self, mapper: PathMapper) {
         self.mapper = mapper;
+    }
+
+    /// The `debug_session_id` the request was started with, when the IDE's
+    /// web trigger (or toolbar cookie) carried one.
+    pub fn session_id(&self) -> Option<&str> {
+        self.request.session_id.as_deref()
     }
 
     /// Sends a request; returns its id.
@@ -2135,6 +2150,68 @@ mod tests {
         let seen = engine.join().unwrap();
         assert!(seen.contains(&msg::SET_PROTOCOL_REQUEST));
         assert!(seen.contains(&msg::START_REQUEST));
+    }
+
+    /// The session-started message carries the request query; the IDE reads
+    /// the `debug_session_id` / `original_url` its web trigger put there.
+    #[test]
+    fn handshake_reads_the_web_trigger_from_the_session_query() {
+        let listener = ZendListener::bind(0, true).unwrap();
+        let port = listener.port();
+        let trigger = zend_web::ZendTrigger::new("127.0.0.1", port)
+            .unwrap()
+            .with_session("4711")
+            .with_original_url("http://app.test/index.php?a=1");
+        let query = trigger.query();
+        // Bounded peer: every socket operation times out and the thread
+        // reports through a channel, so a protocol mismatch fails the test
+        // instead of hanging it.
+        let (done_tx, done_rx) = crossbeam_channel::bounded(1);
+        let engine = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            s.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+            let start = Writer::default()
+                .string("/srv/app/index.php")
+                .string("/srv/app/index.php")
+                .string(&query)
+                .string("")
+                .int(PROTOCOL_ID)
+                .message(msg::SESSION_STARTED_NOTIFICATION);
+            s.write_all(&start).unwrap();
+            let (kind, payload) = read_message(&mut s).unwrap();
+            assert_eq!(kind, msg::SET_PROTOCOL_REQUEST);
+            let id = Reader::new(&payload).int().unwrap();
+            let body = Writer::default().int(id).int(PROTOCOL_ID);
+            s.write_all(&body.message(kind + msg::RESPONSE_OFFSET))
+                .unwrap();
+            // The IDE's disconnect sends CLOSE_SESSION (or the read times out).
+            let closing = read_message(&mut s).map(|(kind, _)| kind).ok();
+            let _ = done_tx.send(closing);
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let stream = loop {
+            if let Some(s) = listener.try_accept() {
+                break s;
+            }
+            assert!(Instant::now() < deadline, "the fake engine never connected");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let mut backend = ZendBackend::handshake(stream, PathMapper::default()).unwrap();
+        assert_eq!(backend.script, "/srv/app/index.php");
+        assert_eq!(backend.session_id(), Some("4711"));
+        assert_eq!(
+            backend.request.original_url.as_deref(),
+            Some("http://app.test/index.php?a=1")
+        );
+        assert_eq!(backend.request.port, Some(port));
+        assert!(backend.request.stop_at_first_line);
+        backend.disconnect(true);
+        assert_eq!(
+            done_rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Some(msg::CLOSE_SESSION_NOTIFICATION)
+        );
+        engine.join().unwrap();
     }
 
     #[test]
