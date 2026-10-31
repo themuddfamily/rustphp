@@ -398,3 +398,100 @@ fn real_rector_and_deptrac_runs() {
         );
     }
 }
+
+/// PHP trust rules: the synchronous external formatter never starts a
+/// project-local fixer in an untrusted project, and a running fixer is killed
+/// (descendants included) as soon as its token is cancelled, for example when
+/// trust is revoked, without publishing any output.
+#[cfg(unix)]
+#[test]
+fn synchronous_formatter_never_runs_untrusted_and_dies_on_cancellation() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let executable = root.join("vendor/bin/php-cs-fixer");
+    let started = root.join("started.marker");
+    let late = root.join("late.marker");
+    std::fs::write(
+        &executable,
+        format!(
+            "#!/bin/sh\nprintf started > '{}'\nfor file do :; done\n(sleep 0.6; printf late > '{}'; printf '<?php // formatted\\n' > \"$file\") &\nwait\n",
+            started.display(),
+            late.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let source = root.join("src/Sample.php");
+    let text = "<?php // unformatted\n";
+    std::fs::write(&source, text).unwrap();
+    let config = ToolConfig {
+        path: "vendor/bin/php-cs-fixer".into(),
+        ..ToolConfig::for_tool(QualityTool::PhpCsFixer)
+    };
+    let format = |trusted: bool, cancel: &rustphp_core::CancellationToken| {
+        format_text_cancellable(
+            QualityTool::PhpCsFixer,
+            &config,
+            &root,
+            &source,
+            text,
+            &PathInterpreter,
+            trusted,
+            cancel,
+        )
+    };
+
+    // Untrusted: the project-local binary is refused before it starts.
+    let error = format(false, &rustphp_core::CancellationToken::new()).unwrap_err();
+    assert!(!started.exists(), "untrusted formatter ran: {error}");
+
+    // Trusted, then cancelled while the fixer is running: killed promptly,
+    // its descendant never writes, and no output is published.
+    let cancel = rustphp_core::CancellationToken::new();
+    let worker = {
+        let cancel = cancel.clone();
+        let (config, root, source) = (config.clone(), root.clone(), source.clone());
+        std::thread::spawn(move || {
+            format_text_cancellable(
+                QualityTool::PhpCsFixer,
+                &config,
+                &root,
+                &source,
+                text,
+                &PathInterpreter,
+                true,
+                &cancel,
+            )
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !started.exists() {
+        assert!(Instant::now() < deadline, "formatter did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let revoked = Instant::now();
+    cancel.cancel();
+    let error = worker.join().unwrap().unwrap_err();
+    assert!(revoked.elapsed() < Duration::from_secs(2), "{error}");
+    assert!(error.contains("cancelled"), "{error}");
+    std::thread::sleep(Duration::from_millis(900));
+    assert!(!late.exists(), "formatter descendant survived cancellation");
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), text);
+
+    // An already-cancelled token starts nothing.
+    std::fs::remove_file(&started).unwrap();
+    let error = format(true, &cancel).unwrap_err();
+    assert!(error.contains("cancelled"), "{error}");
+    assert!(!started.exists(), "formatter started after cancellation");
+
+    // Trusted and uncancelled: the fixer's output is returned.
+    let formatted = format(true, &rustphp_core::CancellationToken::new()).unwrap();
+    assert_eq!(formatted, "<?php // formatted\n");
+    assert!(started.exists());
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), text);
+}

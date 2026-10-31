@@ -1077,6 +1077,74 @@ impl CoverageRun {
     }
 }
 
+#[cfg(not(feature = "python"))]
+pub fn coverage_available(_interpreter: &Path) -> bool {
+    false
+}
+#[cfg(not(feature = "python"))]
+pub fn find_config(_dir: &Path) -> Option<(PathBuf, bool)> {
+    None
+}
+#[cfg(not(feature = "python"))]
+fn import_python_report(
+    _path: &Path,
+    _root: &Path,
+    _python: &Path,
+) -> anyhow::Result<CoverageReport> {
+    anyhow::bail!("Python coverage import requires the python feature")
+}
+#[cfg(not(feature = "python"))]
+pub fn html_report(
+    _python: &Path,
+    _data_file: &Path,
+    _rcfile: Option<&Path>,
+    _out_dir: &Path,
+    _cwd: &Path,
+) -> anyhow::Result<PathBuf> {
+    anyhow::bail!("Python coverage HTML generation requires the python feature")
+}
+#[cfg(not(feature = "python"))]
+pub fn run_with_coverage_opts(
+    _id: u64,
+    _cfg: &RunConfig,
+    _interpreter: Option<&Interpreter>,
+    _project_root: &Path,
+    _options: &CoverageOptions,
+) -> anyhow::Result<CoverageRun> {
+    anyhow::bail!("Python coverage execution requires the python feature")
+}
+
+/// Compatibility handle: Python coverage cannot construct a run in this build.
+#[cfg(not(feature = "python"))]
+#[non_exhaustive]
+pub struct CoverageRun {
+    pub id: u64,
+    pub name: String,
+    pub command_line: String,
+}
+#[cfg(not(feature = "python"))]
+impl CoverageRun {
+    pub fn poll(&mut self) -> Vec<(String, bool)> {
+        Vec::new()
+    }
+    pub fn is_running(&self) -> bool {
+        false
+    }
+    pub fn stop(&mut self) {}
+    pub fn report(&self) -> Option<&CoverageReport> {
+        None
+    }
+    pub fn exit_code(&self) -> Option<i32> {
+        None
+    }
+    pub fn error(&self) -> Option<&str> {
+        Some("Python coverage execution requires the python feature")
+    }
+    pub fn elapsed(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1206,73 +1274,5 @@ mod tests {
             kept_data_file(Path::new("/proj"), "a/../b"),
             Path::new("/proj/.rustphp/coverage/a_.._b.coverage")
         );
-    }
-}
-
-#[cfg(not(feature = "python"))]
-pub fn coverage_available(_interpreter: &Path) -> bool {
-    false
-}
-#[cfg(not(feature = "python"))]
-pub fn find_config(_dir: &Path) -> Option<(PathBuf, bool)> {
-    None
-}
-#[cfg(not(feature = "python"))]
-fn import_python_report(
-    _path: &Path,
-    _root: &Path,
-    _python: &Path,
-) -> anyhow::Result<CoverageReport> {
-    anyhow::bail!("Python coverage import requires the python feature")
-}
-#[cfg(not(feature = "python"))]
-pub fn html_report(
-    _python: &Path,
-    _data_file: &Path,
-    _rcfile: Option<&Path>,
-    _out_dir: &Path,
-    _cwd: &Path,
-) -> anyhow::Result<PathBuf> {
-    anyhow::bail!("Python coverage HTML generation requires the python feature")
-}
-#[cfg(not(feature = "python"))]
-pub fn run_with_coverage_opts(
-    _id: u64,
-    _cfg: &RunConfig,
-    _interpreter: Option<&Interpreter>,
-    _project_root: &Path,
-    _options: &CoverageOptions,
-) -> anyhow::Result<CoverageRun> {
-    anyhow::bail!("Python coverage execution requires the python feature")
-}
-
-/// Compatibility handle: Python coverage cannot construct a run in this build.
-#[cfg(not(feature = "python"))]
-#[non_exhaustive]
-pub struct CoverageRun {
-    pub id: u64,
-    pub name: String,
-    pub command_line: String,
-}
-#[cfg(not(feature = "python"))]
-impl CoverageRun {
-    pub fn poll(&mut self) -> Vec<(String, bool)> {
-        Vec::new()
-    }
-    pub fn is_running(&self) -> bool {
-        false
-    }
-    pub fn stop(&mut self) {}
-    pub fn report(&self) -> Option<&CoverageReport> {
-        None
-    }
-    pub fn exit_code(&self) -> Option<i32> {
-        None
-    }
-    pub fn error(&self) -> Option<&str> {
-        Some("Python coverage execution requires the python feature")
-    }
-    pub fn elapsed(&self) -> Duration {
-        Duration::ZERO
     }
 }
