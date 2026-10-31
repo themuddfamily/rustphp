@@ -10,6 +10,8 @@
 //! members remain visible unless current flow has proved them absent.
 //! Vague values retain the existing conservative diagnostic suppression.
 
+#[path = "generic_offset_arguments.rs"]
+mod generic_offset_arguments;
 #[path = "offset_access.rs"]
 mod offset_access;
 
@@ -447,6 +449,7 @@ impl Cx<'_> {
             Some(N::ArrayDimFetch) => {
                 self.array_key(node);
                 self.offset_access(node);
+                self.generic_offset_arguments(node);
             }
             Some(N::ArrayItem) => self.array_key(node),
             Some(N::MethodDecl) => self.signature_compatibility(node),

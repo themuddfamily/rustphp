@@ -1433,7 +1433,11 @@ impl<'a> Analyzer<'a> {
                 match &base {
                     PhpType::Null => PhpType::Null,
                     PhpType::Named { .. } => self
-                        .method_type(&base, "offsetGet")
+                        .db
+                        .array_access_method(&base, "offsetGet")
+                        .map(|method| method.ty.erase_templates())
+                        .filter(PhpType::is_known)
+                        .or_else(|| self.method_type(&base, "offsetGet"))
                         .unwrap_or(PhpType::Mixed),
                     _ => runtime_array_element(&base, key.as_deref()),
                 }
@@ -2355,6 +2359,19 @@ impl<'a> Analyzer<'a> {
                 return self.write_indirect(target, &ty, env);
             }
             Some(N::ArrayDimFetch) => {
+                // ArrayAccess writes invoke a method on the existing object;
+                // they do not replace the receiver with an array or Mixed.
+                if self
+                    .out
+                    .offset_receivers
+                    .get(&target.text_range())
+                    .is_some_and(|receiver| {
+                        self.db.array_access_method(receiver, "offsetSet").is_some()
+                    })
+                {
+                    self.record_type(range_kind, ty);
+                    return true;
+                }
                 if let Some(places) = self.variable_places(target, env) {
                     let before = env.clone();
                     let mut branches = Vec::new();

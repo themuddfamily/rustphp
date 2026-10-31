@@ -121,6 +121,27 @@ impl PhpDb {
         });
         context.lexical_class = owner.as_ref().map(|class| class.fqn.clone());
         if let (Some(owner), Some(receiver)) = (owner, receiver) {
+            let bindings = self
+                .hierarchy(receiver)
+                .into_iter()
+                .filter(|(class, _)| class.fqn.eq_ignore_ascii_case(&owner.fqn))
+                .map(|(_, bindings)| bindings)
+                .collect::<Vec<_>>();
+            if let Some(first) = bindings
+                .first()
+                .filter(|first| bindings.iter().all(|next| next == *first))
+            {
+                context.bindings = first.clone();
+                if let Some(method) = owner
+                    .methods
+                    .iter()
+                    .find(|method| Some(&method.location) == origin)
+                {
+                    context
+                        .bindings
+                        .retain(|(name, _)| !method.templates.contains(name));
+                }
+            }
             if owner.kind == ClassKind::Trait {
                 context.lexical_class = self
                     .hierarchy(receiver)
@@ -218,6 +239,11 @@ impl PhpDb {
             defaults,
         } = parameters;
         let mut context = self.dependent_context(origin, receiver);
+        // Method-local templates shadow class templates. Class arguments are
+        // receiver contracts, never inferred afresh from a conflicting input.
+        context
+            .bindings
+            .retain(|(name, _)| !templates.contains(name));
         let strict = crate::php::call_coercion::strict_call(call);
         let mut converted_args = args.to_vec();
         let mut values: Vec<Option<PhpType>> = vec![None; params.len()];
@@ -325,12 +351,14 @@ impl PhpDb {
             };
             context.parameters.push((param.name.clone(), value));
         }
-        context.bindings = crate::php::infer::template_calls::call_bindings(
-            templates,
-            params,
-            call,
-            &converted_args,
-        );
+        context
+            .bindings
+            .extend(crate::php::infer::template_calls::call_bindings(
+                templates,
+                params,
+                call,
+                &converted_args,
+            ));
         if !spread {
             for (index, param) in params.iter().enumerate() {
                 if !supplied[index]
