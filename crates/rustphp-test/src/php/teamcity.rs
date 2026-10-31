@@ -183,7 +183,8 @@ fn is_error(message: &str, comparison: bool) -> bool {
     if comparison || message.starts_with("Failed asserting") {
         return false;
     }
-    let head = message.split(':').next().unwrap_or("");
+    // PHPUnit 9 writes `DivisionByZeroError : message`.
+    let head = message.split(':').next().unwrap_or("").trim();
     !head.is_empty()
         && !head.contains(' ')
         && (head.ends_with("Error") || head.ends_with("Exception"))
@@ -245,8 +246,11 @@ impl TeamCityParser {
         };
         details
             .lines()
-            .map(|line| match line.rsplit_once(':') {
-                Some((file, number)) if number.chars().all(|c| c.is_ascii_digit()) => {
+            // PHPUnit 9 pads every frame (` /path/T.php:12 `).
+            .map(|line| match line.trim().rsplit_once(':') {
+                Some((file, number))
+                    if !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()) =>
+                {
                     format!("{}:{number}", mapper.map(Path::new(file)).display())
                 }
                 _ => line.to_string(),
@@ -457,5 +461,46 @@ mod tests {
             false
         ));
         assert!(!is_error("This test did not perform any assertions", false));
+        assert!(is_error("DivisionByZeroError : div by zero", false));
+    }
+
+    /// PHPUnit 9 pads frames with spaces and writes `Error : message`; a
+    /// remote (Docker) run maps `/opt/project` frames and locations back to
+    /// the host project.
+    #[test]
+    fn phpunit_9_padded_frames_and_remote_paths_map_to_the_host() {
+        let root = Path::new("/home/u/app");
+        let mut parser = TeamCityParser::new(root);
+        parser.set_mapper(rustphp_run::php::PathMapper::new([(
+            "/home/u/app",
+            "/opt/project",
+        )]));
+        let mut events = Vec::new();
+        for line in [
+            "##teamcity[testSuiteStarted name='Tests\\CalcTest' locationHint='php_qn:///opt/project/tests/CalcTest.php::\\Tests\\CalcTest' flowId='1']",
+            "##teamcity[testStarted name='testError' locationHint='php_qn:///opt/project/tests/CalcTest.php::\\Tests\\CalcTest::testError' flowId='1']",
+            "##teamcity[testFailed name='testError' message='DivisionByZeroError : div by zero' details=' /opt/project/src/Calc.php:14|n /opt/project/tests/CalcTest.php:29|n ' duration='0' flowId='1']",
+            "##teamcity[testFinished name='testError' duration='0' flowId='1']",
+            "##teamcity[testSuiteFinished name='Tests\\CalcTest' flowId='1']",
+        ] {
+            events.extend(parser.line(line, false));
+        }
+        let result = events
+            .iter()
+            .find_map(|event| match event {
+                TestEvent::Result(result) => Some(result),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(result.id, "tests/CalcTest.php::Tests\\CalcTest::testError");
+        assert_eq!(result.outcome, Outcome::Error);
+        assert_eq!(
+            result.traceback,
+            "/home/u/app/src/Calc.php:14\n/home/u/app/tests/CalcTest.php:29"
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            TestEvent::Collected { id, .. } if id == "tests/CalcTest.php::Tests\\CalcTest"
+        )));
     }
 }

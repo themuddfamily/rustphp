@@ -1835,6 +1835,156 @@ mod tests {
         assert_eq!(panel.failed_targets(), [failed_id, dataset_id]);
     }
 
+    /// `RUSTPHP_DOCKER_TESTS=1` with the PHPUnit 11 matrix project: the
+    /// Test Runner tree is built from the container's mapped TeamCity output
+    /// and a failed test opens the host file; Rerun Failed Tests runs the
+    /// failed ids through the same Docker interpreter.
+    #[test]
+    fn docker_phpunit_tree_opens_host_files_and_reruns_failed() {
+        use rustphp_project::php::{
+            project_store_path, DockerTarget, PhpInterpreter, PhpInterpreterList, PhpTarget,
+        };
+        use rustphp_test::php::PhpTestOptions;
+
+        if std::env::var_os("RUSTPHP_DOCKER_TESTS").is_none() {
+            return;
+        }
+        let root = std::env::var_os("RUSTPHP_PHPUNIT_MATRIX")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp/rustpy-work/tmp/p3-phpunit"))
+            .join("phpunit11");
+        if !root.join("vendor/bin/phpunit").is_file() {
+            eprintln!("SKIP Docker PHPUnit fixture: phpunit11 project is unavailable");
+            return;
+        }
+        let name = "Docker php:8.3-cli";
+        PhpInterpreterList {
+            interpreters: vec![PhpInterpreter::remote(
+                name,
+                PhpTarget::Docker(DockerTarget {
+                    image: "php:8.3-cli".into(),
+                    ..Default::default()
+                }),
+                "php",
+            )],
+        }
+        .save(&project_store_path(&root))
+        .unwrap();
+        let options = TestRunOptions {
+            php: Some(PhpTestOptions {
+                interpreter: name.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let class = "tests/AttributedCalcTest.php::Tests\\AttributedCalcTest";
+        let failed_id = format!("{class}::testAddFails");
+        let error_id = format!("{class}::testError");
+        let data_set_id = format!("{class}::testSums[\"two plus two\"]");
+        let mut panel = TestPanel::default();
+        panel
+            .start_with(
+                Framework::PhpUnit,
+                Path::new("php"),
+                &root,
+                vec!["tests".into()],
+                Vec::new(),
+                options,
+            )
+            .unwrap();
+        assert!(
+            panel.output_contains("docker run --rm -i -v")
+                && panel.output_contains("/opt/project/vendor/bin/phpunit --teamcity"),
+            "{:?}",
+            panel.output
+        );
+        wait(&mut panel);
+        assert!(
+            !panel.is_running(),
+            "PHPUnit did not finish: {:?}",
+            panel.output
+        );
+        let outcomes: Vec<(String, Outcome)> = ids(&panel.tree)
+            .into_iter()
+            .filter_map(|id| panel.results.get(&id).map(|r| (id, r.outcome)))
+            .collect();
+        assert_eq!(
+            outcomes,
+            [
+                (format!("{class}::testAddPasses"), Outcome::Passed),
+                (failed_id.clone(), Outcome::Failed),
+                (format!("{class}::testSkipped"), Outcome::Skipped),
+                (error_id.clone(), Outcome::Error),
+                (
+                    format!("{class}::testSums[\"one plus one\"]"),
+                    Outcome::Passed
+                ),
+                (data_set_id.clone(), Outcome::Failed),
+            ],
+            "{:?}",
+            panel.output
+        );
+        fn find<'a>(nodes: &'a [Node], id: &str) -> Option<&'a Node> {
+            nodes
+                .iter()
+                .find_map(|n| (n.id == id).then_some(n).or_else(|| find(&n.children, id)))
+        }
+        let host_file = root.join("tests/AttributedCalcTest.php");
+        assert_eq!(
+            find(&panel.tree, &failed_id).and_then(|n| n.path.clone()),
+            Some(host_file.clone()),
+            "the tree node knows the host file"
+        );
+        // Double-clicking the failed test navigates to the mapped host frame.
+        let traceback = &panel.results[&failed_id].traceback;
+        assert_eq!(
+            rustphp_test::parse_failure_location(traceback, &root),
+            Some((host_file.clone(), 19)),
+            "{traceback}"
+        );
+        // An error's Jump to Failure lands on the test's own frame; the
+        // src/Calc.php frame above it is mapped as well.
+        let error_traceback = &panel.results[&error_id].traceback;
+        assert_eq!(
+            rustphp_test::parse_failure_location(error_traceback, &root),
+            Some((host_file.clone(), 29)),
+            "{error_traceback}"
+        );
+        assert_eq!(
+            error_traceback.lines().next(),
+            Some(format!("{}:14", root.join("src/Calc.php").display()).as_str())
+        );
+        assert!(
+            !panel
+                .results
+                .values()
+                .any(|r| r.traceback.contains("/opt/project")),
+            "container paths leaked into the tree"
+        );
+        assert_eq!(
+            panel.failed_targets(),
+            [failed_id.clone(), error_id.clone(), data_set_id.clone()]
+        );
+        panel.rerun_failed().unwrap();
+        assert_eq!(
+            panel.last_run().unwrap().targets,
+            [failed_id.clone(), error_id.clone(), data_set_id.clone()]
+        );
+        assert!(
+            panel.output_contains("docker run --rm -i -v"),
+            "{:?}",
+            panel.output
+        );
+        wait(&mut panel);
+        assert!(
+            !panel.is_running(),
+            "PHPUnit rerun did not finish: {:?}",
+            panel.output
+        );
+        assert_eq!(panel.results.len(), 3, "{:?}", panel.results.keys());
+        assert_eq!(panel.failed_targets(), [failed_id, error_id, data_set_id]);
+    }
+
     #[test]
     fn php_source_changes_schedule_auto_test_for_php_runs() {
         let root = tempfile::tempdir().unwrap();
